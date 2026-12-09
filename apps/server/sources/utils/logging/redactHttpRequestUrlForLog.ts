@@ -1,4 +1,5 @@
 import { redactPublicShareCapabilityUrl } from '@happier-dev/protocol/crypto/publicShareCapabilityUrl';
+import { mightContainPublicShareCapabilityPath } from './redactServerLogValue';
 
 /**
  * Returns the log-safe projection of an HTTP request URL.
@@ -16,7 +17,18 @@ import { redactPublicShareCapabilityUrl } from '@happier-dev/protocol/crypto/pub
  * strings or re-implement capability templating at call sites.
  */
 export function redactHttpRequestUrlForLog(rawUrl: string): string {
-    const queryOrFragmentStart = rawUrl.search(/[?#]/);
+    const queryIndex = rawUrl.indexOf('?');
+    const fragmentIndex = rawUrl.indexOf('#');
+    let queryOrFragmentStart = -1;
+    if (queryIndex !== -1 && fragmentIndex !== -1) {
+        queryOrFragmentStart = queryIndex < fragmentIndex ? queryIndex : fragmentIndex;
+    } else if (queryIndex !== -1) {
+        queryOrFragmentStart = queryIndex;
+    } else if (fragmentIndex !== -1) {
+        queryOrFragmentStart = fragmentIndex;
+    }
     const pathname = queryOrFragmentStart === -1 ? rawUrl : rawUrl.slice(0, queryOrFragmentStart);
-    return redactPublicShareCapabilityUrl(pathname);
+    return pathname.includes('/') && mightContainPublicShareCapabilityPath(pathname)
+        ? redactPublicShareCapabilityUrl(pathname)
+        : pathname;
 }

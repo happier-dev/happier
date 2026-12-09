@@ -1,7 +1,19 @@
 import { AnyClientUpgradeRequiredV1Schema, CLIENT_UPGRADE_REQUIRED_ERROR_CODE, CLIENT_UPGRADE_REQUIRED_HTTP_STATUS } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 import { SESSION_ORGANIZATION_CURRENT_PROJECTION_VERSION, SESSION_ORGANIZATION_LEGACY_MAX_ATTENTION_STANDINGS } from '@happier-dev/protocol/sessions/organization/constants';
 import { CreateOrUpdateSessionOrganizationFolderRequestSchema, CreateOrUpdateSessionOrganizationFolderResponseSchema, CreateOrUpdateSessionOrganizationTagRequestSchema, CreateOrUpdateSessionOrganizationTagResponseSchema, DeleteSessionOrganizationLabelRequestSchema, DeleteSessionOrganizationLabelResponseSchema, DeleteSessionOrganizationFolderRequestSchema, DeleteSessionOrganizationFolderResponseSchema, DeleteSessionOrganizationTagRequestSchema, DeleteSessionOrganizationTagResponseSchema, ImportLegacySessionOrganizationRequestSchema, ImportLegacySessionOrganizationResponseSchema, MoveSessionFolderAssignmentsRequestSchema, MoveSessionFolderAssignmentsResponseSchema, ReorderSessionOrganizationRequestSchema, ReorderSessionOrganizationResponseSchema, UpsertSessionOrganizationLabelRequestSchema, UpsertSessionOrganizationLabelResponseSchema } from '@happier-dev/protocol/sessions/organization/mutations';
+import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { SessionOrganizationSnapshotRequestSchema, SessionOrganizationSnapshotResponseSchema, sessionOrganizationSnapshotRequestFromQueryV1 } from '@happier-dev/protocol/sessions/organization/snapshot';
+
+let resolvedSnapshotRequestSchema: typeof SessionOrganizationSnapshotRequestSchema | null = null;
+function getResolvedSnapshotRequestSchema(): typeof SessionOrganizationSnapshotRequestSchema {
+    if (resolvedSnapshotRequestSchema === null) {
+        void SessionOrganizationSnapshotRequestSchema._zod;
+        resolvedSnapshotRequestSchema = getResolvedLazyDefinitionValue(
+            SessionOrganizationSnapshotRequestSchema,
+        ) as typeof SessionOrganizationSnapshotRequestSchema;
+    }
+    return resolvedSnapshotRequestSchema;
+}
 import { SetSessionAppearanceRequestSchema, SetSessionAppearanceResponseSchema } from '@happier-dev/protocol/sessions/organization/appearances';
 import { z } from "zod/mini";
 import { ResourceSpaceMembershipMutationV1Schema, ResourceSpaceMembershipMutationResultV1Schema, ResourceSpaceMembershipQueryV1Schema, ResourceSpaceMembershipQueryResultV1Schema } from '@happier-dev/protocol/collections/spaces/resourceSpaceMembershipV1';
@@ -69,7 +81,7 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
             },
         },
     }, async (request, reply) => {
-        const parsedRequest = SessionOrganizationSnapshotRequestSchema.safeParse(sessionOrganizationSnapshotRequestFromQueryV1(request.query));
+        const parsedRequest = getResolvedSnapshotRequestSchema().safeParse(sessionOrganizationSnapshotRequestFromQueryV1(request.query));
         if (!parsedRequest.success) {
             return reply.code(400).send({ error: "invalid-session-organization-snapshot-request" });
         }

@@ -6,7 +6,31 @@ import {
 import { warn } from "@/utils/logging/log";
 import { inTx } from "@/storage/inTx";
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { SessionMessageAccountActorV1Schema, deriveSessionMessageAuthorAccountIdV1, type SessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
+import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
+import { SessionMessageAccountActorV1Schema, type SessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
+import { parseSessionMessageRole } from '@/app/session/messageRole/resolveSessionMessageRole';
+import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
+
+let resolvedAccountActorSchema: typeof SessionMessageAccountActorV1Schema | null = null;
+function getResolvedAccountActorSchema(): typeof SessionMessageAccountActorV1Schema {
+    if (resolvedAccountActorSchema === null) {
+        void SessionMessageAccountActorV1Schema._zod;
+        resolvedAccountActorSchema = getResolvedLazyDefinitionValue(
+            SessionMessageAccountActorV1Schema,
+        ) as typeof SessionMessageAccountActorV1Schema;
+    }
+    return resolvedAccountActorSchema;
+}
+
+let resolvedActorAccountIdSchema: (typeof SessionMessageAccountActorV1Schema)['shape']['accountId'] | null = null;
+function getResolvedActorAccountIdSchema() {
+    if (resolvedActorAccountIdSchema === null) {
+        const shapeSchema = getResolvedAccountActorSchema().shape.accountId;
+        void shapeSchema._zod;
+        resolvedActorAccountIdSchema = getResolvedLazyDefinitionValue(shapeSchema);
+    }
+    return resolvedActorAccountIdSchema;
+}
 
 /**
  * The transcript/Pending columns this projector reads. `authorAccountId` is the
@@ -24,7 +48,7 @@ function projectAccountActor(
     profile: ReturnType<typeof projectAccountDisplayProfileV1> | null,
     accessibility?: SessionMessageAccountActorV1['accessibility'],
 ): SessionMessageAccountActorV1 {
-    return SessionMessageAccountActorV1Schema.parse({
+    return getResolvedAccountActorSchema().parse({
         v: 1,
         accountId,
         profile,
@@ -68,7 +92,7 @@ export async function projectAuthenticatedAccountActorsById(
     }
     if (firstNonNull === -1) return new Array<SessionMessageAccountActorV1 | null>(length).fill(null);
 
-    const accountIdSchema = SessionMessageAccountActorV1Schema.shape.accountId;
+    const accountIdSchema = getResolvedActorAccountIdSchema();
     const validatedByRawId = new Map<string, string | null>();
     const validAccountIds = new Array<string | null>(length).fill(null);
     const uniqueAccountIds: string[] = [];
@@ -131,10 +155,9 @@ export async function projectAuthenticatedAccountActorsById(
 }
 
 function readSessionMessageActorAccountId(row: SessionMessageAccountActorSourceRow): string | null {
-    const accountId = deriveSessionMessageAuthorAccountIdV1({
-        messageRole: row.messageRole,
-        inputAdmissionReceipt: row.inputAdmissionReceipt,
-    }, 'stored');
+    if (parseSessionMessageRole(row.messageRole) !== 'user') return null;
+    const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
+    const accountId = receipt?.issuer === 'authenticatedAccount' ? receipt.actorAccountId : null;
     if (accountId === null) return null;
     if (row.authorAccountId != null && row.authorAccountId !== accountId) {
         warn({

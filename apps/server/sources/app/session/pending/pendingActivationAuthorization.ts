@@ -2,8 +2,7 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from '@prisma/client';
 import { z } from 'zod/mini';
-import { PendingRequestedActionV1StoredSchema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { PendingRequestedActionV1StoredSchema, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { ManagedWakeTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
@@ -15,7 +14,7 @@ import { getActivePrismaRuntime } from '@/storage/db';
 import { publishManagedWakeChangeInTx, readManagedPendingActivationHoldReasonInTx, resolveManagedWakeTargetInTx } from '@/app/machines/managed/managedWake';
 import { projectManagedMachine } from '@/app/machines/managed/managedRows';
 import type { AccountChangePublication } from '@/app/changes/markAccountChanged';
-import { isCurrentSessionInputMachineTargetInTx, areCurrentSessionInputMachineTargetsInTx } from '@/app/session/messages/sessionInputAdmission';
+import { isCurrentSessionInputMachineTargetInTx, areCurrentSessionInputMachineTargetsInTx, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 import { readPendingSessionInputAdmission } from './pendingInputAdmission';
 export { readPendingOwnerInputAdmission } from './pendingInputAdmission';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE, type EffectiveSessionAccess } from '@/app/session/access/sessionAccess';
@@ -37,16 +36,38 @@ function getStoredManagedWakeTargetSchema(): typeof ManagedWakeTargetV1Schema {
     return resolvedStoredManagedWakeTargetSchema;
 }
 
-let resolvedStoredInputAdmissionReceiptSchema: typeof SessionInputAdmissionReceiptV1Schema | null = null;
-function getStoredInputAdmissionReceiptSchema(): typeof SessionInputAdmissionReceiptV1Schema {
-    if (resolvedStoredInputAdmissionReceiptSchema === null) {
-        const stored = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema);
-        void stored._zod;
-        resolvedStoredInputAdmissionReceiptSchema = getResolvedLazyDefinitionValue(
-            stored,
-        ) as typeof SessionInputAdmissionReceiptV1Schema;
+let resolvedStoredRequestedActionSchema: typeof PendingRequestedActionV1StoredSchema | null = null;
+function getStoredRequestedActionSchema(): typeof PendingRequestedActionV1StoredSchema {
+    if (resolvedStoredRequestedActionSchema === null) {
+        void PendingRequestedActionV1StoredSchema._zod;
+        resolvedStoredRequestedActionSchema = getResolvedLazyDefinitionValue(
+            PendingRequestedActionV1StoredSchema,
+        ) as typeof PendingRequestedActionV1StoredSchema;
     }
-    return resolvedStoredInputAdmissionReceiptSchema;
+    return resolvedStoredRequestedActionSchema;
+}
+
+const ORDINARY_PENDING_REQUESTED_ACTION_KINDS = new Set(["enqueue", "steer_if_active", "steer_now", "send_now"]);
+
+function parseStoredPendingRequestedActionFast(value: unknown): PendingRequestedActionV1 | null {
+    if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+        const proto = Object.getPrototypeOf(value);
+        if (proto === Object.prototype || proto === null) {
+            const record = value as Record<string, unknown>;
+            if (record.v === 1 && typeof record.kind === "string" && ORDINARY_PENDING_REQUESTED_ACTION_KINDS.has(record.kind)) {
+                let keyCount = 0;
+                for (const _ in record) {
+                    keyCount += 1;
+                    if (keyCount > 2) break;
+                }
+                if (keyCount === 2) {
+                    return record as PendingRequestedActionV1;
+                }
+            }
+        }
+    }
+    const parsed = getStoredRequestedActionSchema().safeParse(value);
+    return parsed.success ? parsed.data : null;
 }
 // The shared writer also serves MySQL's existing VARCHAR(191) column. Store
 // closed diagnostic values without repeating object keys; never truncate facts.
@@ -147,10 +168,11 @@ export async function readPendingActivationHoldReasonsInTx(tx: Tx, input: Readon
         resumeRequested: boolean;
     }>();
     for (const row of input.rows) {
-        const action = PendingRequestedActionV1StoredSchema.safeParse(row.requestedAction ?? { v: 1, kind: 'enqueue' });
         if (row.status !== 'queued' || row.targetExecutionRunId != null || row.deliveryState != null
-            || row.providerAction != null || !action.success
-            || !(action.data.kind === 'enqueue' || shouldArmPendingActivationAuthorization({ requestedAction: action.data }))) continue;
+            || row.providerAction != null) continue;
+        const action = parseStoredPendingRequestedActionFast(row.requestedAction ?? { v: 1, kind: 'enqueue' });
+        if (!action
+            || !(action.kind === 'enqueue' || shouldArmPendingActivationAuthorization({ requestedAction: action }))) continue;
         const receipt = readPendingSessionInputAdmission({ sessionId: input.sessionId, accountId: session.accountId,
             pending: { messageRole: typeof row.messageRole === 'string' ? row.messageRole : null,
                 authorAccountId: row.authorAccountId, inputAdmissionReceipt: row.inputAdmissionReceipt } });
@@ -263,27 +285,29 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
         where: { sessionId_localId: { sessionId: params.sessionId, localId: params.requestId }, targetExecutionRunId: null },
         select: ACTIVATION_ELIGIBILITY_SELECT,
     });
-    const requestedAction = PendingRequestedActionV1StoredSchema.safeParse(eligible?.requestedAction);
-    const inputAdmissionReceipt = getStoredInputAdmissionReceiptSchema().safeParse(
-        eligible?.inputAdmissionReceipt,
-    );
     if (
         !eligible
-        || !inputAdmissionReceipt.success
-        || !['authenticatedAccount', 'authenticatedMachine'].includes(inputAdmissionReceipt.data.issuer)
         || eligible.messageRole !== 'user'
         || eligible.status !== 'queued'
         || eligible.deliveryState !== null
         || eligible.providerAction !== null
-        || !requestedAction.success
+    ) return undefined;
+    const requestedAction = parseStoredPendingRequestedActionFast(eligible.requestedAction);
+    if (
+        !requestedAction
         || !shouldArmPendingActivationAuthorization({
-            requestedAction: requestedAction.data,
+            requestedAction,
             resumeWhenAvailable: params.resumeWhenAvailable,
         })
     ) return undefined;
+    const inputAdmissionReceipt = readStoredSessionInputAdmissionReceipt(eligible.inputAdmissionReceipt);
+    if (
+        !inputAdmissionReceipt
+        || (inputAdmissionReceipt.issuer !== 'authenticatedAccount' && inputAdmissionReceipt.issuer !== 'authenticatedMachine')
+    ) return undefined;
     if (!params.admittedInTransaction) {
         const controllerAccountIds = await readPendingActivationControllerAccountIdsInTx(
-            params.tx, inputAdmissionReceipt.data.admittedTarget?.machineId,
+            params.tx, inputAdmissionReceipt.admittedTarget?.machineId,
         );
         await acquireSessionAccountCursorLocksInTx(params.tx, [params.sessionId], controllerAccountIds);
         const currentEligible = await params.tx.sessionPendingMessage.findUnique({
@@ -291,7 +315,7 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
             select: ACTIVATION_ELIGIBILITY_SELECT,
         });
         const currentControllerAccountIds = await readPendingActivationControllerAccountIdsInTx(
-            params.tx, inputAdmissionReceipt.data.admittedTarget?.machineId,
+            params.tx, inputAdmissionReceipt.admittedTarget?.machineId,
         );
         // Standalone arming can wait on Accounts after reading the receipt. Rejoin
         // the complete admission with its current receipt instead of committing a
@@ -332,7 +356,7 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     // Shared input can trigger the custodian's existing managed wake policy;
     // it cannot acquire ordinary Session start authority or vendor control.
     if (params.currentAccess.level !== 'owner' && !managedTarget) return undefined;
-    if (inputAdmissionReceipt.data.issuer === 'authenticatedMachine' && !managedTarget && !admittedTarget) return undefined;
+    if (inputAdmissionReceipt.issuer === 'authenticatedMachine' && !managedTarget && !admittedTarget) return undefined;
     if (priorTarget && managedTarget && priorTarget.managedId !== managedTarget.managedId) return undefined;
     await params.tx.session.update({
         where: { id: params.sessionId },

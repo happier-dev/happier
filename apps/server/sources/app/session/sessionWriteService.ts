@@ -13,7 +13,7 @@ import { nextSessionUsageTiming } from './metadata/sessionUsageTiming';
 import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { projectSessionInputRepliesFromTurnInTx } from './messages/sessionMessageReply';
 import * as z from 'zod/mini';
-import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, SessionInputPermissionModesDisjointError } from "./messages/sessionInputAdmission";
+import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, readStoredSessionInputAdmissionReceipt, SessionInputPermissionModesDisjointError } from "./messages/sessionInputAdmission";
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import type { VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
@@ -64,7 +64,7 @@ import { VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG } from '@happier-dev/protoc
 import { ExactSessionTurnEndMutationV1Schema, SessionTurnMutationActionV1Schema, SessionTurnMutationV1Schema, type SessionTurnMutationActionV1, type SessionTurnMutationDecisionV1, type SessionTurnMutationReceiptV1, type SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { sanitizeSessionRuntimeIssueV1, type PrimaryTurnStatusV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { sessionRuntimeScheduledWakesEqual, SessionRuntimeActivityProjectionSchema, SessionRuntimeActivitySnapshotSchema, SessionRuntimeScheduledWakeSchema, type SessionRuntimeScheduledWakeOutcome, type SessionRuntimeActivityState, type SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
+import { parseSessionRuntimeActivityProjectionFields, sessionRuntimeScheduledWakesEqual, SessionRuntimeActivitySnapshotSchema, SessionRuntimeScheduledWakeSchema, type SessionRuntimeScheduledWakeOutcome, type SessionRuntimeActivityState, type SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { SessionTranscriptObservationProvenanceV1Schema, isRecoveredHistoryTranscriptObservationProvenance, type SessionTranscriptObservationProvenanceV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionInputAdmissionReceiptV1Schema, type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -631,16 +631,15 @@ function getTranscriptProvenanceSchema(): typeof SessionTranscriptObservationPro
     return resolvedTranscriptProvenanceSchema;
 }
 
-let resolvedStoredInputAdmissionReceiptSchema: typeof SessionInputAdmissionReceiptV1Schema | null = null;
-function getStoredInputAdmissionReceiptSchema(): typeof SessionInputAdmissionReceiptV1Schema {
-    if (resolvedStoredInputAdmissionReceiptSchema === null) {
-        const storedRead = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema);
-        void storedRead._zod;
-        resolvedStoredInputAdmissionReceiptSchema = getResolvedLazyDefinitionValue(
-            storedRead,
-        ) as typeof SessionInputAdmissionReceiptV1Schema;
+let resolvedRuntimeActivitySnapshotSchema: typeof SessionRuntimeActivitySnapshotSchema | null = null;
+function getRuntimeActivitySnapshotSchema(): typeof SessionRuntimeActivitySnapshotSchema {
+    if (resolvedRuntimeActivitySnapshotSchema === null) {
+        void SessionRuntimeActivitySnapshotSchema._zod;
+        resolvedRuntimeActivitySnapshotSchema = getResolvedLazyDefinitionValue(
+            SessionRuntimeActivitySnapshotSchema,
+        ) as typeof SessionRuntimeActivitySnapshotSchema;
     }
-    return resolvedStoredInputAdmissionReceiptSchema;
+    return resolvedRuntimeActivitySnapshotSchema;
 }
 
 let resolvedUsageTimingBoundsSchema: typeof UsageTimingBoundsV1Schema | null = null;
@@ -665,7 +664,7 @@ function toSessionMessageWriteRow(row: SessionMessageWriteRowInput): SessionMess
         : getTranscriptProvenanceSchema().safeParse(rawProvenance);
     const parsedReceipt = row.inputAdmissionReceipt === null || row.inputAdmissionReceipt === undefined
         ? null
-        : getStoredInputAdmissionReceiptSchema().safeParse(row.inputAdmissionReceipt).data ?? null;
+        : readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt) ?? null;
     return {
         ...rest,
         messageRole: parseSessionMessageRole(row.messageRole),
@@ -2809,20 +2808,23 @@ function parseStoredRuntimeActivityProjection(value: Readonly<{
         ? null
         : normalizeRuntimeActivityInteger(value.runtimeActivityObservedAt);
     const revision = normalizeRuntimeActivityInteger(value.runtimeActivityRevision);
-    const parsed = SessionRuntimeActivityProjectionSchema.safeParse({
-        state: value.runtimeActivityState,
-        activeCount: value.runtimeActivityActiveCount,
-        ...(value.runtimeActivityScheduledWake != null ? { scheduledWake: value.runtimeActivityScheduledWake } : {}),
-        observedAt,
-        revision,
+    if (revision === null || (value.runtimeActivityObservedAt !== null && observedAt === null)) {
+        return null;
+    }
+    const parsed = parseSessionRuntimeActivityProjectionFields({
+        runtimeActivityState: value.runtimeActivityState,
+        runtimeActivityActiveCount: value.runtimeActivityActiveCount,
+        ...(value.runtimeActivityScheduledWake != null ? { runtimeActivityScheduledWake: value.runtimeActivityScheduledWake } : {}),
+        runtimeActivityObservedAt: observedAt,
+        runtimeActivityRevision: revision,
     });
-    if (!parsed.success) return null;
+    if (parsed.kind !== "valid") return null;
     return {
-        runtimeActivityState: parsed.data.state,
-        runtimeActivityActiveCount: parsed.data.activeCount,
-        ...(parsed.data.scheduledWake ? { runtimeActivityScheduledWake: parsed.data.scheduledWake } : {}),
-        runtimeActivityObservedAt: parsed.data.observedAt,
-        runtimeActivityRevision: parsed.data.revision,
+        runtimeActivityState: parsed.projection.state,
+        runtimeActivityActiveCount: parsed.projection.activeCount,
+        ...(parsed.projection.scheduledWake ? { runtimeActivityScheduledWake: parsed.projection.scheduledWake } : {}),
+        runtimeActivityObservedAt: parsed.projection.observedAt,
+        runtimeActivityRevision: parsed.projection.revision,
     };
 }
 
@@ -2911,7 +2913,7 @@ export async function writeSessionRuntimeActivityProjectionInTx(params: {
     retireWakeOutcome?: true;
 }): Promise<SessionRuntimeActivityProjectionInTxResult> {
     const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
-    const snapshot = SessionRuntimeActivitySnapshotSchema.safeParse({
+    const snapshot = getRuntimeActivitySnapshotSchema().safeParse({
         state: params.state,
         activeCount: params.activeCount,
         ...(params.scheduledWake !== undefined ? { scheduledWake: params.scheduledWake } : {}),
@@ -3075,7 +3077,7 @@ export async function updateSessionRuntimeActivityProjection(params: SessionRunt
     activeCount: unknown;
     scheduledWake?: unknown;
 }): Promise<AuthorizedSessionRuntimeActivityProjectionResult> {
-    const snapshot = SessionRuntimeActivitySnapshotSchema.safeParse({
+    const snapshot = getRuntimeActivitySnapshotSchema().safeParse({
         state: params.state,
         activeCount: params.activeCount,
         ...(params.scheduledWake !== undefined ? { scheduledWake: params.scheduledWake } : {}),

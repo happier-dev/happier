@@ -48,9 +48,26 @@ function isCredentialKey(key: string): boolean {
     return CREDENTIAL_KEY_LOWERCASE_SET.has(key.toLowerCase());
 }
 
+/**
+ * Cheap literal precheck matching the exact case-sensitive path prefixes of
+ * `redactPublicShareCapabilityUrl`: when none appear, all 8 RegExp passes are
+ * mathematically guaranteed to be no-ops.
+ */
+export function mightContainPublicShareCapabilityPath(text: string): boolean {
+    return text.includes('/s/')
+        || text.includes('/a/')
+        || text.includes('/share/')
+        || text.includes('/join')
+        || text.includes('/auth/')
+        || text.includes('/v1/public-share')
+        || text.includes('/v1/plugins/');
+}
+
 export function redactServerLogText(text: string): string {
     const withRefreshRedacted = text.includes('hpr1.') ? redactBugReportSensitiveText(text) : text;
-    return withRefreshRedacted.includes('/') ? redactPublicShareCapabilityUrl(withRefreshRedacted) : withRefreshRedacted;
+    return withRefreshRedacted.includes('/') && mightContainPublicShareCapabilityPath(withRefreshRedacted)
+        ? redactPublicShareCapabilityUrl(withRefreshRedacted)
+        : withRefreshRedacted;
 }
 
 export function isPlainLogRecord(value: unknown): value is Record<string, unknown> {
@@ -172,16 +189,14 @@ function redactContainer(
         }
 
         const record = input as Record<string, unknown>;
-        const keys = Object.keys(record);
         let clone: Record<string, unknown> | null = null;
-        for (let i = 0; i < keys.length; i += 1) {
-            const key = keys[i]!;
+        for (const key in record) {
             const field = record[key];
             if (key === 'toJSON' && typeof field === 'function') {
                 if (clone === null) {
                     clone = {};
-                    for (let j = 0; j < i; j += 1) {
-                        const prevKey = keys[j]!;
+                    for (const prevKey in record) {
+                        if (prevKey === key) break;
                         clone[prevKey] = record[prevKey];
                     }
                 }
@@ -194,8 +209,8 @@ function redactContainer(
                 clone[key] = redactedField;
             } else if (!Object.is(redactedField, field)) {
                 clone = {};
-                for (let j = 0; j < i; j += 1) {
-                    const prevKey = keys[j]!;
+                for (const prevKey in record) {
+                    if (prevKey === key) break;
                     clone[prevKey] = record[prevKey];
                 }
                 clone[key] = redactedField;

@@ -34,8 +34,40 @@ function unwrapLazyZodSchema<TSchema extends object>(schema: TSchema): TSchema {
     return getResolvedLazyDefinitionValue(schema);
 }
 
-/** Resolve the lazy wrapper once and invoke the canonical stored-content schema directly per row. */
+/**
+ * Fast-path canonical stored message content envelopes (`{ t: "encrypted", c }` and
+ * `{ t: "plain", v }`) while failing closed to `SessionStoredMessageContentSchema`
+ * for legacy strings, `{ ciphertext }`, or malformed/non-plain values.
+ */
 function parseStoredSessionMessageContentFast(value: unknown): SessionStoredMessageContent | null {
+    if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+        const proto = Object.getPrototypeOf(value);
+        if (proto === Object.prototype || proto === null) {
+            const record = value as Record<string, unknown>;
+            if (typeof record.ciphertext !== "string") {
+                if (record.t === "encrypted" && typeof record.c === "string" && record.c.length > 0) {
+                    let keyCount = 0;
+                    for (const _ in record) {
+                        keyCount += 1;
+                        if (keyCount > 2) break;
+                    }
+                    return keyCount === 2
+                        ? (record as SessionStoredMessageContent)
+                        : { t: "encrypted", c: record.c };
+                }
+                if (record.t === "plain" && "v" in record) {
+                    let keyCount = 0;
+                    for (const _ in record) {
+                        keyCount += 1;
+                        if (keyCount > 2) break;
+                    }
+                    return keyCount === 2
+                        ? (record as SessionStoredMessageContent)
+                        : { t: "plain", v: record.v };
+                }
+            }
+        }
+    }
     const schema = resolvedStoredMessageContentSchema ??= unwrapLazyZodSchema(SessionStoredMessageContentSchema);
     const parsed = schema.safeParse(value);
     return parsed.success ? parsed.data : null;

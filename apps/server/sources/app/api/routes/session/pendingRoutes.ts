@@ -56,7 +56,8 @@ import { SessionExecutionRunPendingEnqueueRequestV1Schema } from '@happier-dev/p
 import { PendingDeliveryBlockedReasonSchema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { PendingLocalIdSchema } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { PendingMessageMutationFingerprintV1Schema } from '@happier-dev/protocol/sessions/pending/pendingMessageMutationFingerprintV1';
-import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { DEFAULT_PENDING_REQUESTED_ACTION_V1, PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { PendingActivationFailureRequestV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { SessionStoredMessageContentSchema, StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
@@ -75,6 +76,17 @@ import { UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWork
 
 type SessionStoredMessageContent = z.infer<typeof SessionStoredMessageContentSchema>;
 const pendingUsageTimingSchema = z.optional(z.nullable(UsageTimingBoundsV1Schema));
+
+let resolvedPendingRequestedActionSchema: typeof PendingRequestedActionV1Schema | null = null;
+function getResolvedPendingRequestedActionSchema(): typeof PendingRequestedActionV1Schema {
+    if (resolvedPendingRequestedActionSchema === null) {
+        void PendingRequestedActionV1Schema._zod;
+        resolvedPendingRequestedActionSchema = getResolvedLazyDefinitionValue(
+            PendingRequestedActionV1Schema,
+        ) as typeof PendingRequestedActionV1Schema;
+    }
+    return resolvedPendingRequestedActionSchema;
+}
 
 function toPendingJson(row: PendingMessageRow) {
     return {
@@ -703,10 +715,13 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             const admissionMode = requestedDeliveryMode === "continuation_if_no_queued_user_input"
                 ? "continuation_if_no_queued_user_input" as const
                 : undefined;
-            const requestedAction =
+            const rawRequestedAction =
                 body && typeof body === "object" && "requestedAction" in body
-                    ? PendingRequestedActionV1Schema.parse((body as { requestedAction?: unknown }).requestedAction)
-                    : PendingRequestedActionV1Schema.parse({ v: 1, kind: "enqueue" });
+                    ? (body as { requestedAction?: unknown }).requestedAction
+                    : undefined;
+            const requestedAction = rawRequestedAction === undefined
+                ? DEFAULT_PENDING_REQUESTED_ACTION_V1
+                : getResolvedPendingRequestedActionSchema().parse(rawRequestedAction);
             const resumeWhenAvailable = body && typeof body === "object" && "resumeWhenAvailable" in body
                 ? (body as { resumeWhenAvailable?: true }).resumeWhenAvailable
                 : undefined;

@@ -364,12 +364,15 @@ function parseNullableDate(value: string | Date | null): Date | null {
     return value instanceof Date ? value : new Date(value);
 }
 
+const EMPTY_SESSION_GRANTS = Object.freeze([]) as unknown as SessionAccessProjectionRow["grants"];
+const EMPTY_APPLICABLE_GRANTS: readonly ApplicableSessionGrant[] = Object.freeze([]);
+
 function parseRawGrants(raw: PostgresSessionAccessRawRow["grants"]): SessionAccessProjectionRow["grants"] {
-    const parsed: readonly PostgresSessionAccessGrantJson[] = raw === null
-        ? []
-        : typeof raw === "string"
-            ? (JSON.parse(raw) as PostgresSessionAccessGrantJson[])
-            : raw;
+    if (raw === null) return EMPTY_SESSION_GRANTS;
+    const parsed: readonly PostgresSessionAccessGrantJson[] = typeof raw === "string"
+        ? (JSON.parse(raw) as PostgresSessionAccessGrantJson[])
+        : raw;
+    if (parsed.length === 0) return EMPTY_SESSION_GRANTS;
     return parsed.map(grant => ({
         id: grant.id,
         principalKind: grant.principalKind,
@@ -762,8 +765,39 @@ export type SessionAccessCapabilityRequest = Pick<SessionAccessOperationInput, '
 type SessionAccessActor = Omit<SessionAccessOperationInput, 'capability' | 'accessMode'>;
 type SessionTeamQualifications = Awaited<ReturnType<typeof qualifySessionTeamAuthenticationsInTx>>;
 
+function createOwnerEffectiveSessionAccess(accountId: string, row: SessionAccessProjectionRow): EffectiveSessionAccess {
+    return {
+        accountId,
+        sessionId: row.id,
+        level: "owner",
+        relationshipKinds: EMPTY_RELATIONSHIP_KINDS,
+        audienceContext: null,
+        sources: OWNER_ONLY_SOURCES,
+        capabilities: getOwnerOnlyCapabilities(),
+        primaryTeamId: row.primaryTeamId ?? null,
+    };
+}
+
 /** Single-operation callers consume the same batch-of-one capability decision. */
 export async function resolveSessionAccessForOperation(reader: Tx, input: SessionAccessOperationInput): Promise<SessionAccessOperationDecision> {
+    const auth = input.authentication;
+    if (
+        input.row !== undefined
+        && !auth.sessionRuntimePrincipal
+        && !auth.apiTokenGrant
+        && !auth.contentDisclosureSessionId
+    ) {
+        const row = input.row;
+        if (!row || row.id !== input.sessionId) return { status: "unavailable" };
+        if (row.accountId === input.accountId && row.grants.length === 0) {
+            if (!isActiveHomeAccountStatus(row.account.status)) return { status: "unavailable" };
+            const access = createOwnerEffectiveSessionAccess(input.accountId, row);
+            if (input.capability !== undefined && !access.capabilities[input.capability]) {
+                return { status: "unavailable" };
+            }
+            return { status: "allowed", access };
+        }
+    }
     const { capability, accessMode, ...actor } = input;
     return (await resolveSessionAccessCapabilityDecisions(reader, actor, [{ capability, accessMode }]))[0]!;
 }
@@ -801,8 +835,17 @@ async function resolveSessionAccessCapabilityDecisionsFromRow(reader: Tx, actor:
     const collective = !runtimePrincipal && !owner && shareable
         && requests.some(request => request.accessMode !== 'legacy_owner_or_direct');
     const contributions = !runtimePrincipal && (owner || shareable) ? matchSessionGrantContributions(row, actor.accountId, collective) : [];
+    let independentGrants: readonly ApplicableSessionGrant[] = EMPTY_APPLICABLE_GRANTS;
+    if (contributions.length > 0) {
+        const collected: ApplicableSessionGrant[] = [];
+        for (let i = 0; i < contributions.length; i += 1) {
+            const item = contributions[i]!;
+            if (!item.team) collected.push(item.grant);
+        }
+        independentGrants = collected;
+    }
     const independent = runtimeAccess ?? ((owner && isActiveHomeAccountStatus(row.account.status)) || (!owner && shareable)
-        ? projectApplicableSessionGrants(actor.accountId, row.id, owner, contributions.filter(item => !item.team).map(item => item.grant)) : null);
+        ? projectApplicableSessionGrants(actor.accountId, row.id, owner, independentGrants) : null);
     const independentAccess = independent ? { ...independent, primaryTeamId: row.primaryTeamId ?? null } : null;
     let qualificationTeams: Array<Readonly<{ id: string; authenticationPolicy: unknown }>> | null = null;
     if (teamQualifications === undefined && contributions.length > 0) {
@@ -862,25 +905,31 @@ async function resolveSessionAccessCapabilityDecisionsFromRow(reader: Tx, actor:
             ? 'forbidden' : 'unavailable',
     });
     let disclosure: Promise<boolean> | undefined;
-    const admit = async (resolved: EffectiveSessionAccess, projected: EffectiveSessionAccess, request: SessionAccessCapabilityRequest): Promise<SessionAccessOperationDecision> => {
+    const admit = (resolved: EffectiveSessionAccess, projected: EffectiveSessionAccess, request: SessionAccessCapabilityRequest): SessionAccessOperationDecision | Promise<SessionAccessOperationDecision> => {
         if (request.capability !== undefined && !(exactTokenAction ? resolved : projected).capabilities[request.capability]) {
             return missingCapability(request, resolved, projected);
         }
         if (request.capability === 'readTranscript' && destinationSessionId && destinationSessionId !== actor.sessionId) {
             disclosure ??= mayInjectSessionContextInTx(reader, { configuringAccountId: actor.accountId, sourceSessionId: actor.sessionId,
                 destinationSessionId, authentication: actor.authentication }).then(result => result.ok);
-            if (!await disclosure) return { status: 'unavailable' };
+            return disclosure.then(ok => (ok ? { status: 'allowed', access: projected } : { status: 'unavailable' }));
         }
         return { status: 'allowed', access: projected };
     };
     const decisions: SessionAccessOperationDecision[] = [];
     for (const request of requests) {
         if (runtimePrincipal || request.accessMode === 'legacy_owner_or_direct' || independentAccess?.level === 'owner') {
-            decisions.push(independentAccess ? await admit(independentAccess, cappedIndependent!, request) : { status: 'unavailable' });
+            if (!independentAccess) {
+                decisions.push({ status: 'unavailable' });
+            } else {
+                const admitted = admit(independentAccess, cappedIndependent!, request);
+                decisions.push(admitted instanceof Promise ? await admitted : admitted);
+            }
             continue;
         }
         if (access && (request.capability === undefined || access.capabilities[request.capability])) {
-            decisions.push(await admit(access, cappedCollective!, request));
+            const admitted = admit(access, cappedCollective!, request);
+            decisions.push(admitted instanceof Promise ? await admitted : admitted);
             continue;
         }
         const relevant = unqualified.filter(({ capabilities }) => request.capability === undefined || capabilities[request.capability]);
@@ -956,15 +1005,44 @@ export async function resolveSessionAccessCapabilitiesForRowsInTx(reader: Tx, ac
         for (const row of rows) for (const result of results) result.set(row.id, { status: 'unavailable' });
         return results;
     }
-    const teams = principal || requests.every(request => request.accessMode === 'legacy_owner_or_direct') ? [] : rows
-        .filter(row => row.accountId !== actor.accountId && isSessionTranscriptShareable(row))
-        .flatMap(sessionGrantTeams);
-    const qualifications = teams.length === 0
+    const canUseOwnerFastPath = !principal
+        && !actor.authentication.apiTokenGrant
+        && !actor.authentication.contentDisclosureSessionId;
+    const collectiveNeeded = !principal && requests.some(request => request.accessMode !== 'legacy_owner_or_direct');
+    let teams: ReturnType<typeof sessionGrantTeams> | null = null;
+    if (collectiveNeeded) {
+        for (let i = 0; i < rows.length; i += 1) {
+            const row = rows[i]!;
+            if (row.accountId !== actor.accountId && row.grants.length > 0 && isSessionTranscriptShareable(row)) {
+                const rowTeams = sessionGrantTeams(row);
+                if (rowTeams.length > 0) (teams ??= []).push(...rowTeams);
+            }
+        }
+    }
+    const qualifications = teams === null
         ? EMPTY_TEAM_QUALIFICATIONS
         : await qualifySessionTeamAuthenticationsInTx(reader, { ...actor, teams });
-    for (const row of rows) {
+    for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+        const row = rows[rowIndex]!;
+        if (canUseOwnerFastPath && row.accountId === actor.accountId && row.grants.length === 0) {
+            if (!isActiveHomeAccountStatus(row.account.status)) {
+                for (let i = 0; i < results.length; i += 1) results[i]!.set(row.id, { status: 'unavailable' });
+            } else {
+                const ownerAccess = createOwnerEffectiveSessionAccess(actor.accountId, row);
+                for (let i = 0; i < requests.length; i += 1) {
+                    const cap = requests[i]!.capability;
+                    results[i]!.set(
+                        row.id,
+                        cap === undefined || ownerAccess.capabilities[cap]
+                            ? { status: 'allowed', access: ownerAccess }
+                            : { status: 'unavailable' },
+                    );
+                }
+            }
+            continue;
+        }
         const decisions = await resolveSessionAccessCapabilityDecisionsFromRow(reader, { ...actor, sessionId: row.id }, requests, row, qualifications);
-        decisions.forEach((decision, index) => results[index]!.set(row.id, decision));
+        for (let i = 0; i < decisions.length; i += 1) results[i]!.set(row.id, decisions[i]!);
     }
     return results;
 }

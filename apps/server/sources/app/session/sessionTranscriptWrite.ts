@@ -690,10 +690,12 @@ export async function writeSessionTranscriptMessageInTx(
     await acquireSessionAccountCursorLocksInTx(tx, [params.sessionId], [], { reuseHeldAudience: true });
     const createdAt = params.createdAt ?? new Date();
     // A surviving author is derived in the same transaction as the immutable receipt.
-    const admittedAuthorId = deriveSessionMessageAuthorAccountIdV1({
-        messageRole: params.messageRole,
-        inputAdmissionReceipt: params.inputAdmissionReceipt,
-    });
+    const admittedAuthorId = params.messageRole === 'user' && params.inputAdmissionReceipt != null
+        ? deriveSessionMessageAuthorAccountIdV1({
+            messageRole: params.messageRole,
+            inputAdmissionReceipt: params.inputAdmissionReceipt,
+        })
+        : null;
     const canRunCombinedInsert =
         admittedAuthorId === null || params.knownAuthorAccountProfile?.id === admittedAuthorId;
     if (canRunCombinedInsert) {
