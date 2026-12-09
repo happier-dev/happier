@@ -4,15 +4,21 @@ import { planetLightForProgress } from '@happier-dev/brand/planet';
 import type { HostedVoiceBalance } from '@happier-dev/protocol/voice/hostedVoice';
 
 import {
+  useAccountPlan,
+  type AccountPlanEntry,
+} from '@/sync/domains/plans/accountPlanResource';
+import {
   useHostedVoiceBalance,
   type HostedVoiceBalanceEntry,
 } from '@/sync/domains/voice/hostedVoiceBalanceResource';
+import { t } from '@/text';
+import { supportsHappierVoicePackCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 /**
  * Happier Voice minutes as every surface reads them (the Voice status card, Dictation's Happier Voice row, the
  * minutes sheet and the live dock). It projects the balance owner's facts; it decides nothing the server decides
- * (status and remaining time). Purchasing is unavailable in this client.
+ * (status, configured pack offers). Checkout availability also reflects the supported client platform.
  *
  * `remainingSeconds` is everything spendable; pack seconds are part of it and are spent after the month's own.
  */
@@ -23,6 +29,7 @@ export type HappierVoiceMinutes = Readonly<{
   packMinutes: number;
   status: HostedVoiceBalance['status'];
   canPurchaseTopUp: boolean;
+  packOffers: NonNullable<HostedVoiceBalance['packOffers']>;
   resetsAtMs: number;
   /** Daybreak progress for the planet: any minutes keep a crescent, none is night (lab v12 `lightLook`). */
   lightProgress: number;
@@ -30,6 +37,7 @@ export type HappierVoiceMinutes = Readonly<{
 
 /** A part minute still counts: 0 is shown only when nothing is left. */
 const toMinutes = (seconds: number) => Math.ceil(seconds / 60);
+const NO_PACK_OFFERS: NonNullable<HostedVoiceBalance['packOffers']> = [];
 
 export function projectHappierVoiceMinutes(
   balance: HostedVoiceBalance,
@@ -47,7 +55,8 @@ export function projectHappierVoiceMinutes(
     monthlyIncludedMinutes: Math.floor(balance.monthlyIncludedSeconds / 60),
     packMinutes: toMinutes(packSeconds),
     status: balance.status,
-    canPurchaseTopUp: false,
+    canPurchaseTopUp: balance.canPurchaseTopUp && supportsHappierVoicePackCheckout() && Boolean(balance.packOffers?.length),
+    packOffers: balance.packOffers ?? NO_PACK_OFFERS,
     resetsAtMs: Date.parse(balance.resetsAt),
     lightProgress: fraction > 0 ? 0.18 + 0.82 * fraction : 0,
   };
@@ -84,4 +93,21 @@ export function useHappierVoiceMinutes(
     () => (entry.data ? projectHappierVoiceMinutes(entry.data) : null),
     [entry.data],
   );
+}
+
+/** `''` = a confirmed account with no plan (Free); `null` = the plan is not known (never read, or the read failed). */
+const selectPlanName = (entry: AccountPlanEntry): string | null =>
+  entry.data ? (entry.data.plan?.name ?? '') : null;
+const selectConcurrentConversations = (
+  entry: AccountPlanEntry,
+): number | null => entry.data?.limits.voiceConcurrentSessions ?? null;
+
+/** The plan's name for minute copy. Never "Free" after a failed read: an unknown plan is `null`. */
+export function useHappierVoicePlanName(): string | null {
+  const name = useAccountPlan(selectPlanName);
+  return name === null ? null : name || t('planSurface.free');
+}
+
+export function useHappierVoiceConcurrentConversations(): number | null {
+  return useAccountPlan(selectConcurrentConversations);
 }

@@ -29,10 +29,32 @@ export type VoiceSettingsPagesCopy = Readonly<{
       usedUpBodyShort: string;
       lowLeaseWarning: (params: { minutes: number }) => string;
       switchToOwnStack: string;
+      step: (params: { step: number; total: number }) => string;
+      sheetLede: string;
+      packTitle: string;
+      addonTitle: string;
       leftNow: string;
       thisPack: string;
+      afterYouPay: string;
+      addon: string;
+      everyMonth: string;
       thisMonth: string;
       minutesValue: (params: { minutes: number }) => string;
+      plusMinutesValue: (params: { minutes: number }) => string;
+      perMonthValue: (params: { minutes: number }) => string;
+      continueToCheckout: string;
+      packFine: string;
+      addonFine: string;
+      pendingTitle: string;
+      pendingLede: string;
+      stepCheckoutOpened: string;
+      stepPayment: string;
+      stepWaiting: string;
+      stepMinutesAdded: string;
+      pendingFine: string;
+      notConfirmedYet: string;
+      addedTitle: (params: { minutes: number }) => string;
+      addedLede: string;
     }>;
     hub: Readonly<{
       description: string;
@@ -341,10 +363,32 @@ export const en: VoiceSettingsPagesCopy = {
       usedUpBodyShort: 'The conversation stopped at 0 min, so nothing extra was charged.',
       lowLeaseWarning: ({ minutes }) => `${minutes} min of Happier Voice left · this conversation stops at 0`,
       switchToOwnStack: 'Switch to your own stack',
+      step: ({ step, total }) => `${step} of ${total}`,
+      sheetLede: 'Minutes arrive when checkout completes.',
+      packTitle: 'Top-up pack',
+      addonTitle: 'Voice add-on',
       leftNow: 'left now',
       thisPack: 'this pack',
+      afterYouPay: 'after you pay',
+      addon: 'add-on',
+      everyMonth: 'every month',
       thisMonth: 'this month',
       minutesValue: ({ minutes }) => `${minutes} min`,
+      plusMinutesValue: ({ minutes }) => `+${minutes} min`,
+      perMonthValue: ({ minutes }) => `+${minutes} / mo`,
+      continueToCheckout: 'Continue to checkout',
+      packFine: 'Opens checkout · never renews',
+      addonFine: 'Billed with your plan · cancel any time',
+      pendingTitle: 'Finishing checkout',
+      pendingLede: 'Checkout is open in your browser. Your minutes arrive as soon as the payment is confirmed.',
+      stepCheckoutOpened: 'Checkout opened',
+      stepPayment: 'Payment',
+      stepWaiting: 'waiting',
+      stepMinutesAdded: 'Minutes added',
+      pendingFine: 'Nothing is charged until the payment is confirmed.',
+      notConfirmedYet: 'Not confirmed yet. Check again in a moment.',
+      addedTitle: ({ minutes }) => `${minutes} minutes added`,
+      addedLede: 'They’re used after your monthly minutes.',
     },
     hub: {
       description: 'Talk with your agents out loud, and dictate into any message.',

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HostedVoiceBalance } from '@happier-dev/protocol/voice/hostedVoice';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import {
   createAccountTokenForTests,
   createHomeGovernanceHarness,
@@ -14,16 +15,28 @@ import {
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
+import { HAPPIER_APP_LINK_ORIGIN } from '@/constants/downloadUrls';
 import {
   getAppliedActiveServerSnapshot,
   isAppliedActiveServerRuntimeAvailable,
   publishAppliedActiveServerSnapshot,
 } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
-// HTTP is the boundary; the sheet reads the active Account balance.
+// The system browser and the server are the boundaries; the sheet's contract is the checkout it asks for and the
+// minutes the server reports afterwards.
+const opened: string[] = [];
+vi.mock('@/utils/url/openExternalUrl', () => ({
+  openExternalUrl: async (url: string) => {
+    opened.push(url);
+    return true;
+  },
+}));
+
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { getStorage } = await import('@/sync/domains/state/storage');
+const { resetAccountPlanResourceForTests } =
+  await import('@/sync/domains/plans/accountPlanResource');
 const { t } = await import('@/text');
 const { HappierVoiceMinutesSheet } = await import('./HappierVoiceMinutesSheet');
 
@@ -35,6 +48,10 @@ function balance(remainingMinutes: number): HostedVoiceBalance {
     resetsAt: '2027-01-01T00:00:00Z',
     planId: 'plus',
     canPurchaseTopUp: true,
+    packOffers: [
+      { minutes: 75, amountMinor: 875, currency: 'EUR' },
+      { minutes: 240, amountMinor: 2195, currency: 'EUR' },
+    ],
     status: remainingMinutes > 0 ? 'ready' : 'depleted',
   };
 }
@@ -46,9 +63,7 @@ describe('HappierVoiceMinutesSheet', () => {
   const initialAvailable = isAppliedActiveServerRuntimeAvailable();
   let serverId: string;
 
-  beforeEach(async () => {
-    Platform.OS = 'web';
-    await homes.reset();
+  async function seedCloudHome() {
     serverId = await homes.addHome({
       name: 'Happier Cloud',
       serverUrl: HAPPIER_CLOUD_SERVER_URL,
@@ -67,6 +82,13 @@ describe('HappierVoiceMinutesSheet', () => {
     getStorage().setState({
       profileScope: { serverId, accountId: 'account-a' },
     });
+  }
+
+  beforeEach(async () => {
+    Platform.OS = 'web';
+    opened.length = 0;
+    await homes.reset();
+    resetAccountPlanResourceForTests();
   });
 
   afterEach(async () => {
@@ -74,33 +96,99 @@ describe('HappierVoiceMinutesSheet', () => {
     standardCleanup();
     getStorage().setState(initialStorage, true);
     await homes.reset();
+    vi.unstubAllGlobals();
     publishAppliedActiveServerSnapshot(initialApplied, initialAvailable);
   });
 
-  it.each([18, 0])('shows the authoritative %i minute balance without offering checkout', async (left) => {
-    homes.answer(serverId, '/v1/voice/balance', { body: balance(left) });
+  it.each(['browser', 'desktop'] as const)('buys the chosen pack on %s and shows the minutes the server added', async (host) => {
+    if (host === 'desktop') {
+      vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
+    }
+    await seedCloudHome();
+    let left = 0;
+    const checkouts: unknown[] = [];
+    homes.answer(serverId, '/v1/voice/balance', {
+      select: () => ({ body: balance(left) }),
+    });
+    homes.answer(serverId, '/v1/account/plan', { status: 503, body: {} });
+    homes.answer(serverId, 'POST /v1/billing/checkout', {
+      select: (input) => {
+        checkouts.push(input);
+        return { body: { url: 'https://polar.example.test/checkout/abc' } };
+      },
+    });
+    homes.answer(serverId, 'POST /v1/billing/refresh', { body: {} });
+
     const onClose = vi.fn();
-    const screen = await renderScreen(<HappierVoiceMinutesSheet onClose={onClose} />);
-    await act(async () => { await Promise.resolve(); });
-    expect(screen.findAllByTestId('voice-minutes-balance')).not.toHaveLength(0);
-    expect(screen.getTextContent()).toContain(t('settingsVoice.pages.minutes.minutesValue', { minutes: left }));
-    expect(screen.findAllByTestId('voice-minutes-pay')).toHaveLength(0);
-    expect(screen.findAllByTestId('voice-minutes-pack')).toHaveLength(0);
-    expect(homes.requestsFor('/v1/account/plan')).toHaveLength(0);
-    expect(homes.requestsFor('/v1/billing/checkout')).toHaveLength(0);
-    const close = screen.root.findAll(node => node.props.testID === 'voice-minutes-close'
-      && typeof node.props.onPress === 'function')[0];
-    expect(close).toBeTruthy();
-    await act(async () => { close!.props.onPress(); });
+    const screen = await renderScreen(
+      <HappierVoiceMinutesSheet onClose={onClose} accountId="account-a" />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const press = async (testID: string) => {
+      const node = screen.root.findAll(
+        (candidate) =>
+          candidate.props.testID === testID &&
+          typeof candidate.props.onPress === 'function',
+      )[0];
+      if (!node) throw new Error(`missing ${testID}`);
+      await act(async () => {
+        await node.props.onPress();
+      });
+    };
+
+    expect(screen.findAllByTestId('voice-minutes-pack-size:60')).toHaveLength(0);
+    expect(screen.findAllByTestId('voice-minutes-addon')).toHaveLength(0);
+    expect(screen.getTextContent()).toContain('€8.75');
+    await press('voice-minutes-pack-size:240');
+    expect(screen.getTextContent()).toContain('€21.95');
+    await press('voice-minutes-pay');
+    expect(checkouts).toEqual([
+      expect.objectContaining({
+        product: 'voice_pack:240',
+        ...(host === 'desktop' ? { returnUrl: `${HAPPIER_APP_LINK_ORIGIN}/settings/plan` } : {}),
+      }),
+    ]);
+    expect(opened).toEqual(['https://polar.example.test/checkout/abc']);
+    expect(screen.findAllByTestId('voice-minutes-pending')).not.toHaveLength(0);
+
+    // Not confirmed yet: Check again says so and stays on the pending step.
+    await press('voice-minutes-check-again');
+    expect(screen.findAllByTestId('voice-minutes-not-yet')).not.toHaveLength(0);
+
+    // The server now reports the pack: the result is the difference between the two reads.
+    left = 240;
+    await press('voice-minutes-check-again');
+    expect(screen.findAllByTestId('voice-minutes-added')).not.toHaveLength(0);
+    expect(screen.getTextContent()).toContain(
+      t('settingsVoice.pages.minutes.addedTitle', { minutes: 240 }),
+    );
+
+    await press('voice-minutes-finish');
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps an unavailable balance unknown and offers only Close', async () => {
-    homes.answer(serverId, '/v1/voice/balance', { status: 404, body: { error: 'not_found' } });
-    const screen = await renderScreen(<HappierVoiceMinutesSheet onClose={vi.fn()} />);
-    await act(async () => { await Promise.resolve(); });
-    expect(screen.findAllByTestId('voice-minutes-balance-recap')).toHaveLength(0);
-    expect(screen.findAllByTestId('voice-minutes-pay')).toHaveLength(0);
-    expect(screen.getTextContent()).toContain(t('settingsVoice.pages.minutes.managed'));
-  });
+  it.each(['missing offers', 'empty offers', 'server unavailable', 'native'] as const)(
+    'does not offer checkout with %s',
+    async (state) => {
+      await seedCloudHome();
+      if (state === 'native') Platform.OS = 'ios';
+      const current = balance(0);
+      if (state === 'missing offers') delete current.packOffers;
+      if (state === 'empty offers') current.packOffers = [];
+      if (state === 'server unavailable') current.canPurchaseTopUp = false;
+      homes.answer(serverId, '/v1/voice/balance', { body: current });
+      homes.answer(serverId, '/v1/account/plan', { status: 503, body: {} });
+      const screen = await renderScreen(
+        <HappierVoiceMinutesSheet onClose={vi.fn()} accountId="account-a" />,
+      );
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.findAllByTestId('voice-minutes-pack-size:75')).toHaveLength(0);
+      const pay = screen.root.findAll((node) => node.props.testID === 'voice-minutes-pay');
+      expect(pay.every((node) => node.props.disabled === true)).toBe(true);
+      expect(screen.getTextContent()).toContain(t('planSurface.checkoutUnavailable'));
+      expect(opened).toHaveLength(0);
+    },
+  );
 });
