@@ -344,9 +344,8 @@ function mountAccessSim(sec) {
 }
 
 /* ── Engines and sources (#engines): what the Workbench does per engine, and where databases come from ───────────────
-   Engines: packages/plugin-sdk/src/database/schemas/databaseTargets.ts (postgresql 14–18, mysql 8.0/8.4, sqlite; MariaDB
-   is refused by the MySQL Workbench dialect in packages/databases/src/connection/mysql.ts:159, and stays a deploy/backup
-   template). Plans: postgresql/mysql/sqlite operations.ts. Stats: pg_stat_statements, performance_schema digests,
+   Engines: PostgreSQL 14–18, MySQL 8.0/8.4 and MariaDB through the MySQL connection type, and SQLite.
+   Plans: postgresql/mysql/sqlite operations.ts. Stats: pg_stat_statements, performance_schema digests,
    SQLite dbstat. Activity cancel: PostgreSQL; lock waits: PostgreSQL & MySQL (InnoDB + metadata locks). Index advice:
    PostgreSQL 16+ with hypopg. Capture proxy: PostgreSQL. Logical backups: PostgreSQL, MySQL, MariaDB (SQLite helper not
    yet published; volume backups cover other services). Targets: databaseTargetIdentityV1.ts. */
@@ -367,9 +366,9 @@ const DB_MATRIX = [
   ['Query plans', 'Explain and analyze', 'Explain and analyze', 'Plan'],
   ['Staged edits, reviewed first', Y, Y, Y],
   ['Export rows as CSV or JSON', Y, Y, Y],
-  ['Slow statements', Y, Y, N],
+  ['Slow statements', Y, 'With Performance Schema', N],
   ['Table and index health', 'Paged, size-ordered', Y, Y],
-  ['Live activity & locks', 'See, locks & cancel', 'See & locks', N],
+  ['Live activity & locks', 'See, locks & cancel', 'See & locks (InnoDB on MariaDB)', N],
   ['Index advice', '16+ with hypopg', N, N],
   ['N+1 capture while you build', Y, N, N],
   ['Encrypted backups', 'Logical + volume', 'Logical + volume', 'Volume'],
@@ -381,7 +380,7 @@ const enginesHTML = `<div class="dbm ed-sheet">
     <ul class="ed-rail">${DB_SOURCES.map(([ic, t, s]) => `<li>${dotIcon(ic, 24)}<span><b>${esc(t)}</b><small>${esc(s)}</small></span></li>`).join('')}</ul>
   </div>
   <div class="dbm__tbl ed-glass">
-    <div class="dbm__tr dbm__tr--head" role="row"><span role="columnheader">What you can do</span><span role="columnheader"><canvas data-mark="postgres" data-size="18" aria-hidden="true"></canvas>PostgreSQL 14–18</span><span role="columnheader">MySQL 8.0 / 8.4</span><span role="columnheader">SQLite</span></div>
+    <div class="dbm__tr dbm__tr--head" role="row"><span role="columnheader">What you can do</span><span role="columnheader"><canvas data-mark="postgres" data-size="18" aria-hidden="true"></canvas>PostgreSQL 14–18</span><span role="columnheader">MySQL 8.0 / 8.4 and MariaDB</span><span role="columnheader">SQLite</span></div>
     ${DB_MATRIX.map(([t, ...c]) => `<div class="dbm__tr" role="row"><span role="rowheader">${esc(t)}</span>${c.map((v) => `<span role="cell">${v}</span>`).join('')}</div>`).join('')}
   </div>
 </div>`;
@@ -419,7 +418,7 @@ const MATRIX_CODE = {
   html: `<span class="c-sun">Deploy templates</span>   PostgreSQL 17 (+ PgBouncer), MySQL 8.4,
                    MariaDB 11.8, MongoDB 8.0, Redis 7
 <span class="c-sun">Managed targets</span>    Neon, Supabase, Railway
-<span class="c-sun">Workbench</span>          PostgreSQL 14–18, MySQL 8.0 / 8.4, SQLite,
+<span class="c-sun">Workbench</span>          PostgreSQL 14–18, MySQL 8.0 / 8.4, MariaDB, SQLite,
                    plus engines from plugins
 <span class="c-sun">Logical backups</span>    PostgreSQL, MySQL, MariaDB (+ volume backups)
 <span class="c-sun">Index advice</span>       PostgreSQL 16+ with hypopg, direct connection;
@@ -544,7 +543,7 @@ export default {
         { icon: 'cloud', href: '#deploy-connect', title: 'Managed Neon, Supabase &amp; Railway', text: 'Link Neon or Supabase (PostgreSQL with PR preview branches and pooled + direct URLs), or Railway (PostgreSQL and MySQL).' },
         { icon: 'key', href: '#deploy-connect', title: 'Connect apps with zero plaintext secrets', text: 'Inject DATABASE_URL and DIRECT_URL via Saved Secret references, agents never see raw passwords.' },
         { icon: 'branch', href: '#topology', title: 'Private server-to-server networking', text: 'Reach databases on another server over Tailscale (private IP only) or Happier Iroh forwarding.' },
-        { icon: 'database', href: '#workbench', title: 'One Database Workbench', text: 'Browse tables, follow foreign keys, filter by type, and inspect Structure for PostgreSQL 14–18, MySQL 8.0/8.4, and SQLite. Rows travel under your Account’s encryption mode.' },
+        { icon: 'database', href: '#workbench', title: 'One Database Workbench', text: 'Browse tables, follow foreign keys, filter by type, and inspect Structure for PostgreSQL 14–18, MySQL 8.0/8.4, MariaDB, and SQLite. Rows travel under your Account’s encryption mode.' },
         { icon: 'terminal', href: '#workbench', title: 'SQL Console on desktop, web, iOS &amp; Android', text: 'Autocomplete, separate typed parameters, read-only EXPLAIN / EXPLAIN ANALYZE, query Stop, and native iOS and Android Console support.' },
         { icon: 'review', href: '#workbench', title: 'Transactional staged edits', text: 'Review old → new cell and row diffs before applying in one transaction with conflict protection.' },
         { icon: 'team', href: '#agent-access-sim', title: 'Team editors, Guest Link read &amp; Agent Read', text: 'Pick the people, Teams and groups who can edit rows, share a Deployment Link read-only with Guests and receipt history, and hold deployed agents at Read with typed write refusals.' },
@@ -564,7 +563,7 @@ export default {
       id: 'engines',
       eyebrow: 'Every database you touch',
       title: 'One client for your dev, production and managed databases',
-      lede: 'PostgreSQL (14–18), MySQL (8.0 and 8.4) and SQLite are built in, and plugins can add more engines. Here is where your databases come from, and what you can do with each engine.',
+      lede: 'PostgreSQL (14–18), MySQL (8.0 and 8.4), MariaDB, and SQLite are built in, and plugins can add more engines. Here is where your databases come from, and what you can do with each engine.',
       html: enginesHTML,
       mount: mountEngines,
     },
@@ -621,7 +620,7 @@ export default {
       id: 'workbench',
       eyebrow: 'Database Workbench',
       title: 'Browse tables, explain queries, and stage safe edits on any device',
-      lede: 'Built-in support for PostgreSQL 14–18, MySQL 8.0/8.4, and SQLite (plus third-party engine plugins), right beside your coding Session and on iOS and Android. Rows and results go straight from your machine to your device, end-to-end encrypted when your Account uses encryption.',
+      lede: 'Built-in support for PostgreSQL 14–18, MySQL 8.0/8.4, MariaDB, and SQLite (plus third-party engine plugins), right beside your coding Session and on iOS and Android. Rows and results go straight from your machine to your device, end-to-end encrypted when your Account uses encryption.',
       beats: [
         {
           time: 'Step 1',
@@ -908,7 +907,7 @@ export default {
           body: 'Which databases you can deploy, browse, back up and test indexes on in this release.',
           specs: [
             ['Deploy templates', 'PostgreSQL 17 (+ PgBouncer), MySQL 8.4, MariaDB 11.8, MongoDB 8.0, Redis 7'],
-            ['Workbench', 'PostgreSQL 14–18, MySQL 8.0 / 8.4, SQLite, plus engines from plugins'],
+            ['Workbench', 'PostgreSQL 14–18, MySQL 8.0 / 8.4, MariaDB, SQLite, plus engines from plugins'],
             ['Backups', 'Logical dumps for PostgreSQL, MySQL and MariaDB, plus any data volume'],
             ['Index testing', 'Direct PostgreSQL 16+ with hypopg (qualifying SELECT *)'],
           ],
@@ -952,7 +951,7 @@ export default {
       items: [
         [
           'Which databases can I open, deploy and back up?',
-          'The Workbench opens PostgreSQL (14–18), MySQL (8.0 and 8.4) and SQLite, and plugins can add more engines. It lists dev databases in your worktrees, every database you deploy with Happier, and linked Neon and Supabase (PostgreSQL) and Railway (PostgreSQL and MySQL) databases; a .sqlite, .db or .sqlite3 file opens read-only straight from a worktree’s Files list, or connect any database with a saved connection string. Deploy templates cover PostgreSQL 17 (with optional PgBouncer), MySQL 8.4, MariaDB 11.8, MongoDB 8.0 and Redis 7; MariaDB, MongoDB and Redis are deploy and backup templates, not Workbench engines. Logical backups cover PostgreSQL (with two-phase restore) and MySQL or MariaDB (restored into a new private database), with volume backups for SQLite, MongoDB, Redis and any other data volume.',
+          'The Workbench opens PostgreSQL (14–18), MySQL (8.0 and 8.4), MariaDB and SQLite, and plugins can add more engines. It lists dev databases in your worktrees and linked Neon, Supabase and Railway databases. Open a .sqlite, .db or .sqlite3 file read-only from a worktree’s Files list, or connect a supported database with its connection string. Deploy templates cover PostgreSQL 17 (with optional PgBouncer), MySQL 8.4, MariaDB 11.8, MongoDB 8.0 and Redis 7. Logical backups cover PostgreSQL (with two-phase restore) and MySQL or MariaDB (restored into a new private database), with volume backups for SQLite, MongoDB, Redis and any other data volume.',
         ],
         [
           'How does internal networking between servers work without exposing database ports?',
@@ -999,6 +998,6 @@ export default {
     title: 'Own your data, tune your queries, and prove every restore',
     text: 'Join the 0.3 alpha for early access to Database Workbench, HypoPG index insights, restic backups, and #0-3-alpha on Discord.',
     gaTitle: 'Own your data, tune your queries, and prove every restore',
-    gaText: 'Deploy PostgreSQL, MySQL, MariaDB, MongoDB or Redis on your own servers, open PostgreSQL, MySQL and SQLite in Database Workbench, tune queries with HypoPG index insights, and keep verified restic backups.',
+    gaText: 'Deploy PostgreSQL, MySQL, MariaDB, MongoDB or Redis on your own servers, open PostgreSQL, MySQL, MariaDB and SQLite in Database Workbench, tune queries with HypoPG index insights, and keep verified restic backups.',
   },
 };

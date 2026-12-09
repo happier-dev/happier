@@ -4,6 +4,26 @@ import type { DatabaseStatsSqlPlanV1 } from '../stats.js';
 
 type ActivityRead = Extract<DatabaseStatsReadV1, { group: 'activity' }>;
 
+export function compileMariaDbActivityStatsV1(operation: ActivityRead, lockWaitsVisible = true): DatabaseStatsSqlPlanV1 {
+    const { activityKey, page } = operation.selection;
+    const parameters = [...(activityKey === undefined ? [] : [activityKey]), page.rows + 1, page.offset ?? 0];
+    return statsSqlPlan('mysql', operation, { sql: `WITH requested AS (
+        SELECT ID, STATE, COMMAND FROM information_schema.PROCESSLIST
+        WHERE DB=DATABASE() ${activityKey === undefined ? '' : 'AND ID=?'}
+        ORDER BY ID LIMIT ? OFFSET ?
+    )
+    SELECT CAST(r.ID AS CHAR) AS \`key\`, r.STATE AS state, r.COMMAND AS wait_class
+    ${lockWaitsVisible ? `, (SELECT JSON_ARRAYAGG(DISTINCT CAST(holder.trx_mysql_thread_id AS CHAR))
+        FROM information_schema.INNODB_TRX waiter
+        JOIN information_schema.INNODB_LOCK_WAITS w ON w.requesting_trx_id=waiter.trx_id
+        JOIN information_schema.INNODB_TRX holder ON holder.trx_id=w.blocking_trx_id
+        WHERE waiter.trx_mysql_thread_id=r.ID) AS blocking_keys` : ''}
+    FROM requested r ORDER BY r.ID`, parameters }, rows => rows.map(row => ({
+        key: statsText(row, 'key'), ...statsOptional('state', statsText(row, 'state') || undefined), ...statsShape(undefined),
+        ...statsOptional('waitClass', statsText(row, 'wait_class')), blockingKeys: statsJsonArray(row.blocking_keys).map(String),
+    })), lockWaitsVisible ? ['partial_observation'] : ['partial_observation', 'visibility_restricted']);
+}
+
 // MySQL 8.4 mdl.cc, MDL_lock::m_object_lock_strategy. A granted lock on the
 // same object is a blocker only if its mode conflicts with the request.
 const grantedConflict = `CASE waiting.LOCK_TYPE

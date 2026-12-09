@@ -16,11 +16,11 @@ import type {
     DatabaseStatementResultV1,
     DatabaseValueV1,
 } from '@happier-dev/plugin-sdk/database';
-import { admitMysqlWorkbenchStatement } from './statement.js';
+import { admitMysqlWorkbenchStatement, type MysqlLexicalOptions } from './statement.js';
 import { fitDatabaseRowsRead, relationCatalogueContinuation } from '../resultEnvelope.js';
 import { projectDatabaseCellRange } from '../cellRange.js';
 import { databaseRowsBindingV1 } from '../rows.js';
-import { compileMysqlActivityStatsV1 } from './activity.js';
+import { compileMariaDbActivityStatsV1, compileMysqlActivityStatsV1 } from './activity.js';
 import { compileMysqlStatsV1, decodeMysqlTableEstimates, mysqlSelectedTableEstimateHint, mysqlStatsVisibilityRestricted, mysqlTableEstimateColumns } from './stats.js';
 import { statsNativeRowsV1, statsOperationResultV1, type DatabaseStatsExecutionContextV1, type DatabaseStatsSqlPlanV1 } from '../stats.js';
 
@@ -34,7 +34,7 @@ export interface MysqlNativeResult {
 }
 export interface MysqlCompiledStatement { text: string; values: Array<string | number | boolean | Buffer | null> }
 export type MysqlQuery = (statement: MysqlCompiledStatement) => Promise<MysqlNativeResult>;
-export interface MysqlExecutionOptions { noBackslashEscapes?: boolean; ansiQuotes?: boolean; stats?: DatabaseStatsExecutionContextV1 }
+export interface MysqlExecutionOptions extends MysqlLexicalOptions { performanceSchema?: boolean; stats?: DatabaseStatsExecutionContextV1 }
 
 // Stable MySQL wire protocol column types. BOOL is a TINYINT on this boundary, not a distinct boolean type.
 const wireTypes: Readonly<Record<number, string>> = {
@@ -129,7 +129,7 @@ export function compileMysqlFilter(filter: DatabaseFilterV1, statement: MysqlCom
     }
 }
 
-async function structure(query: MysqlQuery, relation: DatabaseRelationV1, full = false): Promise<DatabaseRelationStructureV1> {
+async function structure(query: MysqlQuery, relation: DatabaseRelationV1, options: MysqlExecutionOptions, full = false): Promise<DatabaseRelationStructureV1> {
     const details = full ? `
         UNION ALL
         SELECT 3,k.CONSTRAINT_NAME,k.REFERENCED_TABLE_SCHEMA,k.REFERENCED_TABLE_NAME,
@@ -155,7 +155,7 @@ async function structure(query: MysqlQuery, relation: DatabaseRelationV1, full =
         SELECT 1,c.COLUMN_NAME,c.DATA_TYPE,c.COLUMN_TYPE,c.IS_NULLABLE,c.COLUMN_DEFAULT,c.EXTRA,c.ORDINAL_POSITION
         FROM selected t JOIN information_schema.COLUMNS c USING (TABLE_SCHEMA,TABLE_NAME)
         UNION ALL
-        SELECT 2,i.INDEX_NAME,CAST(i.NON_UNIQUE AS CHAR),i.COLUMN_NAME,i.COLLATION,i.EXPRESSION,NULL,i.SEQ_IN_INDEX
+        SELECT 2,i.INDEX_NAME,CAST(i.NON_UNIQUE AS CHAR),i.COLUMN_NAME,i.COLLATION,${options.dialect === 'mariadb' ? 'NULL' : 'i.EXPRESSION'},NULL,i.SEQ_IN_INDEX
         FROM selected t JOIN information_schema.STATISTICS i USING (TABLE_SCHEMA,TABLE_NAME)
         ${full ? '' : "WHERE i.INDEX_NAME='PRIMARY'"}
         ${details}
@@ -305,8 +305,8 @@ export function compileMysqlEdit(relation: DatabaseRelationV1, change: DatabaseE
     }
     return statement;
 }
-async function readCell(query: MysqlQuery, input: DatabaseCellReadInputV1): Promise<DatabaseOperationResultV1> {
-    const metadata = await structure(query, input.relation);
+async function readCell(query: MysqlQuery, input: DatabaseCellReadInputV1, options: MysqlExecutionOptions): Promise<DatabaseOperationResultV1> {
+    const metadata = await structure(query, input.relation, options);
     if (!metadata.primaryKey.length || input.key.length !== metadata.primaryKey.length || metadata.primaryKey.some(column => !input.key.some(item => item.column === column))) invalid('primary_key_required');
     const definition = metadata.columns.find(column => column.name === input.column);
     if (!definition) invalid('unknown_column');
@@ -369,9 +369,9 @@ export async function executeMysqlOperation(input: DatabaseOperationInputV1, que
                 ? { complete: false, reason: 'page', continuation: relationCatalogueContinuation(input, relations.at(-1)!.relation) }
                 : { complete: true } };
         }
-        case 'relation.structure': return { ok: true, operation: input.operation, structure: await structure(query, input.relation, true) };
+        case 'relation.structure': return { ok: true, operation: input.operation, structure: await structure(query, input.relation, options, true) };
         case 'rows.read': {
-            const metadata = await structure(query, input.relation); const plan = compileMysqlRowsRead(input, metadata);
+            const metadata = await structure(query, input.relation, options); const plan = compileMysqlRowsRead(input, metadata);
             return decodeMysqlRowsRead(input, metadata, plan, await query(plan.statement));
         }
         case 'statement.run': {
@@ -390,11 +390,13 @@ export async function executeMysqlOperation(input: DatabaseOperationInputV1, que
             return { ok: true, operation: input.operation, results };
         }
         case 'statement.explain': {
-            const native = await query({ text: `EXPLAIN ${input.mode === 'analyze' ? 'ANALYZE ' : 'FORMAT=JSON '}${admitMysqlWorkbenchStatement(input.statement.sql, options)}`, values: input.statement.parameters.map(mysqlParameter) });
-            return { ok: true, operation: input.operation, format: input.mode === 'analyze' ? 'text' : 'json', plan: native.rows.map(row => scalar(row, 0)).join('\n'), completeness: { complete: true } };
+            const textPlan = input.mode === 'analyze' && options.dialect !== 'mariadb';
+            const prefix = input.mode === 'plan' ? 'EXPLAIN FORMAT=JSON' : textPlan ? 'EXPLAIN ANALYZE' : 'ANALYZE FORMAT=JSON';
+            const native = await query({ text: `${prefix} ${admitMysqlWorkbenchStatement(input.statement.sql, options)}`, values: input.statement.parameters.map(mysqlParameter) });
+            return { ok: true, operation: input.operation, format: textPlan ? 'text' : 'json', plan: native.rows.map(row => scalar(row, 0)).join('\n'), completeness: { complete: true } };
         }
         case 'edits.apply': {
-            const metadata = await structure(query, input.relation);
+            const metadata = await structure(query, input.relation, options);
             // Compile every change before the first mutation, using the one metadata result.
             const statements = input.changes.map(change => compileMysqlEdit(input.relation, change, metadata));
             let inserted = 0n; let updated = 0n; let deleted = 0n;
@@ -417,7 +419,7 @@ export async function executeMysqlOperation(input: DatabaseOperationInputV1, que
             }
             return { ok: true, operation: input.operation, status: 'committed', inserted: String(inserted), updated: String(updated), deleted: String(deleted) };
         }
-        case 'cell.read': return readCell(query, input);
+        case 'cell.read': return readCell(query, input, options);
         case 'activity.cancel':
         case 'stats.enable': return unavailable('unsupported_engine');
         case 'stats.read': {
@@ -431,11 +433,18 @@ export async function executeMysqlOperation(input: DatabaseOperationInputV1, que
                 return statsOperationResultV1('mysql', input.request, plan, resultSets, context);
             };
             try {
-                return await read(compileMysqlStatsV1(input.request));
+                return await read(compileMysqlStatsV1(input.request, options));
             } catch (error) {
+                if (input.request.group !== 'activity') throw error;
+                const { code } = mysqlFailureCause(error);
+                if (options.dialect === 'mariadb') {
+                    // PROCESS is required for InnoDB lock tables. PROCESSLIST still shows the login's sessions.
+                    if (code !== 'ER_SPECIFIC_ACCESS_DENIED_ERROR') throw error;
+                    return read(compileMariaDbActivityStatsV1(input.request, false));
+                }
                 // Existing Activity grants can see InnoDB waits without the
                 // metadata_locks and setup_instruments tables.
-                if (input.request.group !== 'activity' || !mysqlStatsVisibilityRestricted(mysqlFailureCause(error).code)) throw error;
+                if (!mysqlStatsVisibilityRestricted(code)) throw error;
                 return read(compileMysqlActivityStatsV1(input.request, false));
             }
         }

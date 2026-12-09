@@ -149,23 +149,24 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
         finally { if (activeRequest === pending) activeRequest = undefined; }
     };
     let lexical: MysqlExecutionOptions;
+    let readOnlyVariable: 'transaction_read_only' | 'tx_read_only';
     let autocommit = false;
     let sessionReadOnly: boolean | undefined;
     let stats: Readonly<{ database: string; currentUser: string; databaseIdentity: string }> | undefined;
     try {
         await race(new Promise<void>((resolve, reject) => core.connect(error => error ? reject(error) : resolve())), openingSignal);
-        const [native, fields] = await race(client.query('SELECT VERSION(),@@SESSION.sql_mode,DATABASE(),CURRENT_USER(),@@hostname,@@port,@@SESSION.autocommit,@@SESSION.transaction_read_only'), openingSignal);
+        const [native, fields] = await race(client.query('SELECT VERSION(),@@SESSION.sql_mode,DATABASE(),CURRENT_USER(),@@hostname,@@port,@@SESSION.autocommit,@@GLOBAL.performance_schema'), openingSignal);
         const frame = mysqlNativeResult(native, fields);
         const version = frame.rows[0]?.[0]; const mode = frame.rows[0]?.[1];
         if (typeof version !== 'string' || typeof mode !== 'string') throw new Error('MySQL omitted session metadata');
-        if (/mariadb/iu.test(version)) throw new MysqlOperationError({ ok: false, status: 'unavailable', code: 'database_engine_unavailable', reason: 'MariaDB is not supported by the MySQL workbench dialect' });
+        const dialect = /mariadb/iu.test(version) ? 'mariadb' : 'mysql';
+        readOnlyVariable = dialect === 'mariadb' ? 'tx_read_only' : 'transaction_read_only';
         const modes = new Set(mode.split(','));
-        lexical = { noBackslashEscapes: modes.has('NO_BACKSLASH_ESCAPES'), ansiQuotes: modes.has('ANSI_QUOTES') };
+        lexical = { dialect, noBackslashEscapes: modes.has('NO_BACKSLASH_ESCAPES'), ansiQuotes: modes.has('ANSI_QUOTES'),
+            performanceSchema: String(frame.rows[0]?.[7]) === '1' };
         const database = frame.rows[0]?.[2]; const currentUser = frame.rows[0]?.[3];
         const serverHostname = frame.rows[0]?.[4]; const serverPort = frame.rows[0]?.[5];
         autocommit = String(frame.rows[0]?.[6]) === '1';
-        const readOnly = String(frame.rows[0]?.[7]);
-        sessionReadOnly = readOnly === '1' ? true : readOnly === '0' ? false : undefined;
         if (typeof database === 'string' && typeof currentUser === 'string' && typeof serverHostname === 'string'
             && (typeof serverPort === 'string' || typeof serverPort === 'number')) {
             stats = { database, currentUser, databaseIdentity: JSON.stringify({ database, serverHostname, serverPort: String(serverPort) }) };
@@ -233,7 +234,7 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
             const write = input.operation === 'edits.apply' || (input.operation === 'statement.run' && input.mode === 'write')
                 || (input.operation === 'statement.explain' && input.accessMode === 'write');
             if (sessionReadOnly !== !write) {
-                await control(`SET SESSION transaction_read_only=${write ? '0' : '1'}`);
+                await control(`SET SESSION ${readOnlyVariable}=${write ? '0' : '1'}`);
                 sessionReadOnly = !write;
             }
             if (write || consoleStatement || !autocommit) {
@@ -287,6 +288,7 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
         run: (nativeQuery: (sql: string) => Promise<MysqlNativeResult>) => Promise<T>): Promise<T> => schedule(async () => {
         if (operationSignal?.aborted) throw new DatabaseReadRoleError(readRoleFailure('database_cancelled', 'cancelled'));
         if (closed || terminalError) throw new DatabaseReadRoleError(readRoleFailure('database_connection_unavailable'));
+        if (lexical.dialect === 'mariadb') throw new DatabaseReadRoleError(readRoleFailure('unsupported_action'));
         const cancellation = operationSignal ? AbortSignal.any([operationSignal, lifetime.signal]) : lifetime.signal;
         const onAbort = () => { void close().catch(() => {}); };
         const nativeQuery = async (sql: string): Promise<MysqlNativeResult> => {

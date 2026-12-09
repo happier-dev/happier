@@ -8,7 +8,7 @@ Use Database Workbench to inspect the database behind a checkout or deployment.
 ## Availability
 
 This guide describes unreleased 0.3 development with the Database plugin
-available on the Machine. Workbench includes PostgreSQL, MySQL and SQLite.
+available on the Machine. Workbench includes PostgreSQL, MySQL, MariaDB and SQLite.
 Enabled plugins can contribute other database engines, with their own supported
 operations. Check the operations shown for your selected database and login.
 
@@ -40,6 +40,10 @@ Choose **Connect privately** and select or create a Saved Secret. The connection
 is private to your Account, and its credential stays in Saved Secrets until you
 remove it. **Remove connection** keeps the Saved Secret by default. You can also
 choose to delete a private Saved Secret through its own confirmation.
+
+For MariaDB, paste a `mysql://` or `mariadb://` connection string for an existing
+database login. The same addresses work with **A database server, once**.
+Workbench uses the MySQL connection type and detects MariaDB when it connects.
 
 ### Connect once
 
@@ -121,6 +125,10 @@ blocking them, even when another Workbench read is stuck behind the lock.
 MySQL **Activity** shows InnoDB row-lock and table metadata-lock waits, including
 queries queued behind DDL. If the login cannot read the metadata lock instrument
 or it is off, Activity reports that coverage and still shows available row-lock waits.
+On MariaDB, **Activity** shows the sessions visible to the login and InnoDB row-lock
+blockers when the login has `PROCESS`. Activity reports partial coverage for
+table metadata locks. **Tables** and **Indexes** still show catalog data when
+Performance Schema is off. Statement statistics and I/O counters require it.
 For a worktree with capture enabled, **Queries** shows captured statements and
 PostgreSQL transactions for the selected database. Open a statement to inspect
 masked parameters and errors when available, or open a transaction to see its

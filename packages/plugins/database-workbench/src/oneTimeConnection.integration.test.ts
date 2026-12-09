@@ -55,8 +55,6 @@ const runId = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
 
 type Engine = Readonly<{
   label: string;
-  /** The engine authenticates the login, then refuses a server family it does not support. */
-  refusedWith?: string;
   engine: string;
   start(canary: string): Promise<string>;
   stop(): Promise<void>;
@@ -117,7 +115,6 @@ function mysqlFamily(image: string): Engine {
   let started = false;
   return {
     label: image, engine: 'mysql',
-    ...(image.startsWith('mariadb') ? { refusedWith: 'database_engine_unavailable' } : {}),
     async start(canary) {
       await run(docker, [
         'run',
@@ -346,14 +343,6 @@ describe('one-time database connection keeps its credential out of every record'
           connectionId: mintOneTimeConnectionId(),
         } as const;
         const oneTimeConnection = { connectionString: address, placement };
-        if (engine.refusedWith) {
-          // MariaDB is refused by the MySQL Workbench dialect after it authenticates; the refusal keeps the address out too.
-          const refusal = await kit.invokeAction(describeId, { operation: 'describe', target, oneTimeConnection }, person)
-            .catch((error: unknown) => error);
-          outcomes.push(refusal);
-          expect(textOf(refusal)).toContain(engine.refusedWith);
-          return;
-        }
         const described = (await kit.invokeAction(
           describeId,
           { operation: 'describe', target, oneTimeConnection },

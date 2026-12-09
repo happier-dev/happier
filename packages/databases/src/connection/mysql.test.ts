@@ -20,7 +20,7 @@ function nativeConnection(database: string | null = 'native_fixture', version = 
     const respond = (sql: string) => {
         executions.push(sql);
         if (sql.startsWith('SELECT VERSION()')) {
-            return nativeFrame(['version', 'sql_mode', 'database', 'current_user', 'server_hostname', 'server_port', 'autocommit', 'read_only'],
+            return nativeFrame(['version', 'sql_mode', 'database', 'current_user', 'server_hostname', 'server_port', 'autocommit', 'performance_schema'],
                 [[version, 'NO_BACKSLASH_ESCAPES,ANSI_QUOTES', database, 'happier_ro@localhost', 'native-server', '3306', 1, 0]]);
         }
         if (sql.includes('AS size_bytes')) return nativeFrame(['size_bytes', 'table_bytes', 'index_bytes'], [['9007199254740993', '9007199254740992', '1']]);
@@ -122,17 +122,25 @@ it('uses one native prepared stream for a demanded SQL page and retains a rerun'
     } finally { await connection.close(); }
 });
 
-it('keeps absent selected-database facts unavailable and preserves MariaDB refusal', async () => {
+it('keeps absent selected-database facts unavailable', async () => {
     nativeConnection(null);
     const connection = await openMysqlConnection('mysql://happier_ro:private@unreachable.invalid');
     try {
         expect(await connection.execute({ operation: 'stats.read', target, request: { kind: 'stats.read', group: 'size', selection: {} } }))
             .toMatchObject({ ok: false, status: 'unavailable', code: 'database_operation_unavailable' });
     } finally { await connection.close(); }
-    const maria = nativeConnection('native_fixture', '11.4.5-MariaDB');
-    await expect(openMysqlConnection('mysql://happier_ro:private@unreachable.invalid/native_fixture'))
-        .rejects.toMatchObject({ failure: { status: 'unavailable', code: 'database_engine_unavailable' } });
-    expect(maria.core.destroy).toHaveBeenCalledOnce();
+});
+
+it('holds MariaDB dialect and instrumentation facts across demands on the same connection', async () => {
+    const native = nativeConnection('native_fixture', '10.11.20-MariaDB');
+    const connection = await openMysqlConnection('mysql://happier_ro:private@unreachable.invalid/native_fixture');
+    try {
+        const request = { kind: 'stats.read', group: 'statements', selection: { page: { rows: 10 }, order: 'calls' } } as const;
+        for (const _ of [1, 2]) expect(await connection.execute({ operation: 'stats.read', target, request }))
+            .toMatchObject({ ok: true, observation: { status: 'unavailable', reason: 'instrumentation_disabled' } });
+        expect(native.executions.filter(sql => sql.startsWith('SELECT VERSION()'))).toHaveLength(1);
+        expect(native.query.mock.calls.slice(1).map(([sql]) => sql)).toEqual(['SET SESSION tx_read_only=1']);
+    } finally { await connection.close(); }
 });
 
 it('preserves unclassified statistics engine and transport failures instead of guessing prerequisites', async () => {

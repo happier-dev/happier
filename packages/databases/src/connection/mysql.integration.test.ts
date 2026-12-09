@@ -4,14 +4,158 @@ import { Duplex } from 'node:stream';
 import { promisify } from 'node:util';
 import { expect, it, vi } from 'vitest';
 import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
+import { createConnection } from 'mysql2/promise';
 import { withDatabaseConnectionLogin } from '../connection.js';
 import { openMysqlConnection } from './mysql.js';
 
 const run = promisify(execFile);
 const image = process.env.HAPPIER_TEST_NATIVE_MYSQL_IMAGE;
+const maria11 = process.env.HAPPIER_TEST_NATIVE_MARIADB_IMAGE;
+const maria10 = process.env.HAPPIER_TEST_NATIVE_MARIADB_OLDER_IMAGE;
 const target = { kind: 'connection' as const, ownerAccountId: 'account', connectionId: 'fixture' };
 // This exact bridge uses Bash and cat shipped by the current mysql:8.4 template.
 const proxy = 'exec 3<>/dev/tcp/127.0.0.1/3306; cat <&3 & reader=$!; cat <&0 >&3 & writer=$!; wait -n "$reader" "$writer"; kill "$reader" "$writer" 2>/dev/null; wait';
+
+const workbenchFixtures = [
+    { image, client: 'mysql', instrumentation: true },
+    { image: maria11, client: 'mariadb', instrumentation: false },
+    { image: maria10, client: 'mariadb', instrumentation: true },
+] as const;
+
+for (const fixture of workbenchFixtures) {
+    it.skipIf(!fixture.image)(`runs Workbench operations on ${fixture.image ?? fixture.client}`, async () => {
+        const name = `happier-workbench-mysql-family-${randomUUID()}`;
+        const database = 'native_fixture';
+        const relation = { schema: database, name: 'items' };
+        await run('docker', ['run', '--detach', '--rm', '--name', name, '--publish', '127.0.0.1::3306',
+            '--env', 'MYSQL_ROOT_PASSWORD=native-admin', '--env', 'MYSQL_ROOT_HOST=%', '--env', `MYSQL_DATABASE=${database}`,
+            fixture.image!, `--performance-schema=${fixture.instrumentation ? 'ON' : 'OFF'}`, '--innodb-use-native-aio=0']);
+        const sql = (statement: string) => run('docker', ['exec', '--env', 'MYSQL_PWD=native-admin', name, fixture.client,
+            '--protocol=TCP', '--host=127.0.0.1', '--user=root', '--batch', '--skip-column-names', '-e', statement]);
+        try {
+            await vi.waitFor(async () => { expect((await sql('SELECT 1')).stdout.trim()).toBe('1'); }, { timeout: 60_000 });
+            await sql(`CREATE TABLE ${database}.items(id INT PRIMARY KEY, label VARCHAR(50)) ENGINE=InnoDB;
+                INSERT INTO ${database}.items VALUES (1, 'original');
+                CREATE USER 'reader'@'%' IDENTIFIED BY 'native-reader';
+                GRANT SELECT ON ${database}.* TO 'reader'@'%'`);
+            const address = (await run('docker', ['port', name, '3306/tcp'])).stdout.trim();
+            const url = `${fixture.client}://${address}/${database}`;
+            const login = withDatabaseConnectionLogin(url, 'root', 'native-admin');
+            const connection = await openMysqlConnection(login);
+            const select = { sql: 'SELECT label FROM items WHERE id=?', parameters: [{ type: 'integer', value: '1' }] } as const;
+            const statement = { ...select, parameters: [...select.parameters] };
+            const read = () => connection.execute({ operation: 'statement.run', target, mode: 'read', statement, demand: { rows: 1 } });
+            try {
+                expect(await connection.execute({ operation: 'schemas.list', target, page: { rows: 10 } }))
+                    .toMatchObject({ ok: true, schemas: expect.arrayContaining([{ name: database }]) });
+                expect(await connection.execute({ operation: 'relations.list', target, schema: database, page: { rows: 10 } }))
+                    .toMatchObject({ ok: true, relations: [{ relation }] });
+                expect(await read()).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ value: 'original' }] }] }] });
+                expect(await connection.execute({ operation: 'relation.structure', target, relation }))
+                    .toMatchObject({ ok: true, structure: { primaryKey: ['id'] } });
+                expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: {
+                    sql: "UPDATE items SET label='escaped'", parameters: [],
+                } })).toMatchObject({ ok: false, code: 'database_engine_error' });
+                expect(await connection.execute({ operation: 'edits.apply', target, relation, changes: [{
+                    kind: 'update', key: [{ column: 'id', value: { type: 'integer', value: '1' } }],
+                    original: [{ column: 'label', value: { type: 'text', value: 'original' } }],
+                    values: [{ column: 'label', value: { kind: 'value', cell: { type: 'text', value: 'changed' } } }],
+                }] })).toMatchObject({ ok: true, status: 'committed', updated: '1' });
+                expect(await read()).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ value: 'changed' }] }] }] });
+                if (fixture.client === 'mariadb') {
+                    for (const sql of ["SET STATEMENT max_statement_time=1 FOR TRUNCATE items", '/*M! TRUNCATE items */',
+                        '/*!50700 SELECT */ TRUNCATE items', 'SHUTDOWN']) {
+                        expect(await connection.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction',
+                            statements: [{ sql, parameters: [] }] }))
+                            .toMatchObject({ ok: false, code: 'unsupported_action' });
+                    }
+                    const analyzed = await connection.execute({ operation: 'statement.explain', target, accessMode: 'write', mode: 'analyze',
+                        statement: { sql: "UPDATE items SET label='analyzed' WHERE id=1", parameters: [] } });
+                    expect(analyzed).toMatchObject({ ok: true, operation: 'statement.explain', format: 'json' });
+                    expect(await read()).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ value: 'changed' }] }] }] });
+                }
+
+                for (const mode of ['plan', 'analyze'] as const) {
+                    const explanation = await connection.execute({ operation: 'statement.explain', target, accessMode: 'read', mode, statement });
+                    expect(explanation).toMatchObject({ ok: true, operation: 'statement.explain',
+                        format: mode === 'analyze' && fixture.client === 'mysql' ? 'text' : 'json' });
+                    if (explanation.ok && explanation.operation === 'statement.explain' && explanation.format === 'json') {
+                        expect(JSON.parse(explanation.plan)).toHaveProperty('query_block');
+                        if (mode === 'analyze') expect(explanation.plan).toContain('"r_loops"');
+                    }
+                }
+
+                for (const request of [
+                    { kind: 'stats.read', group: 'size', selection: {} },
+                    { kind: 'stats.read', group: 'tables', selection: { relation } },
+                    { kind: 'stats.read', group: 'indexes', selection: { relation } },
+                    { kind: 'stats.read', group: 'statements', selection: { page: { rows: 10 }, order: 'calls' } },
+                    { kind: 'stats.read', group: 'activity', selection: { page: { rows: 10 } } },
+                ] as const) {
+                    const result = await connection.execute({ operation: 'stats.read', target, request });
+                    expect(result).toMatchObject({ ok: true, observation: { engineId: 'mysql', group: request.group } });
+                    expect(DatabaseOperationResultV1Schema.safeParse(result).success).toBe(true);
+                    if (request.group === 'statements' && !fixture.instrumentation) {
+                        expect(result).toMatchObject({ observation: { status: 'unavailable', reason: 'instrumentation_disabled' } });
+                    } else {
+                        expect(result).toMatchObject({ observation: { status: 'available' } });
+                    }
+                    if (request.group === 'activity' && fixture.client === 'mariadb') {
+                        expect(result).toMatchObject({ observation: { coverage: { status: 'partial' }, data: [expect.objectContaining({ key: expect.any(String) })] } });
+                    }
+                    if (request.group === 'tables' && !fixture.instrumentation) {
+                        expect(result).toMatchObject({ observation: { coverage: { status: 'partial', reasons: ['instrumentation_disabled'] }, data: [{ relation }] } });
+                        if (result.ok && result.operation === 'stats.read' && result.observation.status === 'available' && result.observation.group === 'tables') {
+                            expect(result.observation.data[0]).not.toHaveProperty('rowsRead');
+                        }
+                    }
+                }
+
+                if (fixture.client === 'mariadb') {
+                    const activity = { operation: 'stats.read', target, request: {
+                        kind: 'stats.read', group: 'activity', selection: { page: { rows: 10 } },
+                    } } as const;
+                    const reader = await openMysqlConnection(withDatabaseConnectionLogin(url, 'reader', 'native-reader'));
+                    try {
+                        expect(await reader.execute(activity)).toMatchObject({ ok: true, observation: { status: 'available',
+                            coverage: { status: 'partial', reasons: ['partial_observation', 'visibility_restricted'] },
+                            data: [{ key: expect.stringMatching(/^\d+$/u), blockingKeys: [] }],
+                        } });
+                    } finally { await reader.close(); }
+                    const holder = await createConnection(login);
+                    try {
+                        await holder.beginTransaction();
+                        await holder.query("UPDATE items SET label='locked' WHERE id=1");
+                        const waiter = await openMysqlConnection(login);
+                        const pending = waiter.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction',
+                            statements: [{ sql: "UPDATE items SET label='waiter' WHERE id=1", parameters: [] }] });
+                        try {
+                            await vi.waitFor(async () => {
+                                expect(await connection.execute(activity)).toMatchObject({ ok: true, observation: {
+                                    data: expect.arrayContaining([expect.objectContaining({ blockingKeys: [String(holder.threadId)] })]),
+                                } });
+                            }, { timeout: 60_000 });
+                        } finally {
+                            try { await holder.rollback(); await pending; }
+                            finally { await waiter.close(); }
+                        }
+                    } finally { await holder.end(); }
+                }
+
+                const abort = new AbortController();
+                const pending = connection.execute({ operation: 'statement.run', target, mode: 'read', statement: {
+                    sql: 'SELECT SLEEP(60)', parameters: [],
+                }, demand: { rows: 1 } }, abort.signal);
+                await vi.waitFor(async () => {
+                    expect((await sql(`SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE DB='${database}' AND INFO='SELECT SLEEP(60)'`)).stdout.trim()).toBe('1');
+                }, { timeout: 60_000 });
+                abort.abort();
+                expect(await pending).toMatchObject({ ok: false, status: 'cancelled', code: 'database_cancelled' });
+                expect((await sql(`SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE DB='${database}' AND INFO='SELECT SLEEP(60)'`)).stdout.trim()).toBe('0');
+            } finally { await connection.close(); }
+        } finally { await run('docker', ['stop', name]); }
+    }, 120_000);
+}
 
 it.skipIf(!image)('uses container-local MySQL authority with lossless native frames and cancellation on its borrowed streams', async () => {
     const name = `happier-native-mysql-${randomUUID()}`;

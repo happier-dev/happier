@@ -16,13 +16,14 @@ export class DatabaseStatementError extends Error {
     constructor(readonly reason: string) { super('The database statement is unavailable'); this.name = 'DatabaseStatementError'; }
 }
 
-export type MysqlLexicalOptions = Readonly<{ noBackslashEscapes?: boolean; ansiQuotes?: boolean }>;
+export type MysqlLexicalOptions = Readonly<{ noBackslashEscapes?: boolean; ansiQuotes?: boolean; dialect?: 'mysql' | 'mariadb' }>;
 
 /** Shared lexical mechanics for the two SQL dialects without psql's streaming
  * dump grammar. Each dialect chooses its own quoting/comment rules here. */
 export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite', options: MysqlLexicalOptions = {}): Readonly<{
     tokens: readonly DatabaseLexicalToken[];
     ranges: readonly DatabaseStatementRange[];
+    hasExecutableComments: boolean;
 }> {
     if (sql.includes('\0')) throw new DatabaseStatementError('binary_sql_input');
     const tokens: DatabaseLexicalToken[] = [];
@@ -33,6 +34,7 @@ export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite', optio
     let statementStart: number | undefined;
     let statementEnd = 0;
     let executableComment = false;
+    let hasExecutableComments = false;
     const emit = (kind: DatabaseLexicalToken['kind'], start: number) => {
         tokens.push({ kind, start, end: index });
         statementEnd = index;
@@ -54,9 +56,11 @@ export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite', optio
             continue;
         }
         if (char === '/' && next === '*') {
-            if (engine === 'mysql' && sql[index + 2] === '!') {
+            const executableMarker = sql[index + 2] === '!' ? 1
+                : options.dialect === 'mariadb' && sql.startsWith('M!', index + 2) ? 2 : 0;
+            if (engine === 'mysql' && executableMarker) {
                 statementStart ??= index;
-                executableComment = true; index += 3;
+                executableComment = true; hasExecutableComments = true; index += 2 + executableMarker;
                 while (/[0-9]/.test(sql[index] ?? '')) index++;
             } else {
                 const end = sql.indexOf('*/', index + 2);
@@ -103,7 +107,7 @@ export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite', optio
     if (executableComment) throw new DatabaseStatementError('incomplete_sql_input');
     finish(statementEnd);
     if (!ranges.length) throw new DatabaseStatementError('incomplete_sql_input');
-    return { tokens, ranges };
+    return { tokens, ranges, hasExecutableComments };
 }
 
 /** Resolve one statement's parameter tokens using native bind order. SQLite
