@@ -84,7 +84,9 @@ describe('MachineDetailScreen capabilities request', () => {
         network.respond(RPC_METHODS.CAPABILITIES_DETECT, { protocolVersion: 1, results: {} });
         const screen = await home.render(MachinePageScreen);
         await flushHookEffects({ cycles: 3, turns: 2 });
-        expect(screen.findAllByProps({ testID: 'machine-page-row-terminal' }).length).toBeGreaterThan(0);
+        // Settings owns the Terminal card since machine-surfaces-1204 b5 (166ab778ced).
+        expect(screen.findAllByProps({ testID: 'machine-page-tab-body.overview' }).length).toBeGreaterThan(0);
+        expect(screen.findAllByProps({ testID: 'machine-settings-terminal.card' })).toHaveLength(0);
         expect(detailsRequests()).toHaveLength(0);
     });
 });
