@@ -13,7 +13,7 @@ import { createPolarClient } from "@/app/billing/polarClient";
 import { reconcileBillingForRef } from "@/app/billing/reconcileBilling";
 import { billingRoutes } from "@/app/billing/registerBillingRoutes";
 import { resolveVoiceQuotaWindow } from "@/app/voice/voiceQuotaWindow";
-import { reconcileVoicePackOrdersInTx } from "@/app/voice/voicePackLedger";
+import { readVoicePackBalanceInTx, reconcileVoicePackOrdersInTx } from "@/app/voice/voicePackLedger";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
@@ -103,7 +103,7 @@ it("projects the authenticated account balance and admits only known personas an
     }
 });
 
-it("reserves and settles monthly seconds before spending the immutable pack credit", async () => {
+it.each([false, true])("settles monthly before pack credit (lot expires after admission: %s)", async (expiresAfterAdmission) => {
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-pack-metering-", env: {
         HAPPIER_FEATURE_VOICE__ENABLED: "true",
         VOICE_FREE_MINUTES_PER_MONTH: "1",
@@ -136,10 +136,28 @@ it("reserves and settles monthly seconds before spending the immutable pack cred
         expect((await callback("claim", { sessionId })).statusCode).toBe(200);
         const now = Date.now();
         expect((await callback("close", { sessionId, startedAtMs: now, endedAtMs: now + 75_000, durationSeconds: 75 })).statusCode).toBe(200);
+        const admittedAt = new Date("2027-12-06T12:00:00Z");
+        const afterExpiry = new Date("2027-12-07T12:00:00Z");
+        if (expiresAfterAdmission) {
+            await db.voicePackCreditEntry.update({
+                where: { key: "polar:voice-pack:test-order" },
+                data: { createdAt: new Date("2026-12-07T00:00:00Z") },
+            });
+            await db.voiceSessionLease.update({ where: { id: leaseId }, data: { createdAt: admittedAt } });
+        }
         const complete = () => app.inject({ method: "POST", url: "/v1/voice/session/complete", headers,
             payload: { leaseId, providerConversationId: sessionId } });
         expect((await complete()).json()).toEqual({ ok: true, durationSeconds: 75 });
         expect((await complete()).json()).toEqual({ ok: true, durationSeconds: 75 });
+        if (expiresAfterAdmission) {
+            expect(await db.voicePackCreditEntry.findUnique({ where: { key: `voice:lease:${leaseId}` } }))
+                .toMatchObject({ seconds: -15, createdAt: admittedAt });
+            await inTx(tx => reconcileVoicePackOrdersInTx(tx, account.id, [{
+                id: "replacement-order", grantSeconds: 60, refund: null, purchasedAt: afterExpiry,
+            }]));
+            expect(await inTx(tx => readVoicePackBalanceInTx(tx, account.id, afterExpiry))).toMatchObject({ balance: 60 });
+            return;
+        }
         expect(await balance()).toMatchObject({ remainingSeconds: 45, packRemainingSeconds: 45 });
         expect(await db.voicePackCreditEntry.findMany({ where: { accountId: account.id }, orderBy: { seconds: "desc" } }))
             .toMatchObject([{ seconds: 60 }, { seconds: -15 }]);

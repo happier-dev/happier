@@ -133,6 +133,7 @@ export async function completeVoiceSession(input: Readonly<{
                         packReservedSeconds: true,
                         purpose: true,
                         providerUsage: true,
+                        createdAt: true,
                         claimedAt: true,
                         endedAt: true,
                         expiresAt: true,
