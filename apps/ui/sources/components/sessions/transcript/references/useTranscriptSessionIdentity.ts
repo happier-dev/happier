@@ -34,6 +34,7 @@ export type TranscriptSessionReferenceIdentity = Readonly<{
 
 const NO_IDENTITIES: readonly TranscriptSessionReferenceIdentity[] = Object.freeze([]);
 const NO_FACTS: readonly unknown[] = Object.freeze([]);
+const EMPTY_REFERENCE_SCOPE = Object.freeze({});
 
 /**
  * The same identity for a message's inline `@Session` chips, in input order, through one store
@@ -47,6 +48,15 @@ export function useTranscriptSessionReferenceIdentities(
   const enabled = sessionIds.length > 0;
   const activeServerId = useActiveServerSnapshot(enabled && !serverId?.trim()).serverId;
   const isSessionVisible = useSessionRecordingVisibility(enabled);
+  const subscriptionScope = React.useMemo(() => {
+    if (!enabled) return EMPTY_REFERENCE_SCOPE;
+    const normalizedIds: string[] = [];
+    for (const sessionId of sessionIds) {
+      const trimmed = sessionId.trim();
+      if (trimmed && !normalizedIds.includes(trimmed)) normalizedIds.push(trimmed);
+    }
+    return normalizedIds.length > 0 ? { sessions: normalizedIds } : EMPTY_REFERENCE_SCOPE;
+  }, [enabled, sessionIds]);
   const facts = useStorage(useShallow((state) => {
     if (!enabled) return NO_FACTS;
     const out: unknown[] = [];
@@ -60,7 +70,7 @@ export function useTranscriptSessionReferenceIdentities(
       );
     }
     return out;
-  }));
+  }), subscriptionScope);
   return React.useMemo(() => {
     if (facts.length === 0) return NO_IDENTITIES;
     return sessionIds.map((sessionId, index): TranscriptSessionReferenceIdentity => {

@@ -51,7 +51,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { collectPluginUnionChanges, unionMemberKey } from './projectionUnionChanges';
 import { derivePluginUiExecutionOriginCandidateFacts, type PluginUiExecutionOriginCandidateFacts } from './projectionUnionCandidates';
 export type { PluginUiExecutionOriginCandidateFacts } from './projectionUnionCandidates';
-import { DECLARATION_MAP_KEYS, UNION_MAP_KEYS, pluginSliceKeys, prepareProjectionPluginIndex,
+import { DECLARATION_MAP_KEYS, UNION_MAP_KEYS, pluginSliceKeys, prepareProjectionPluginIndex, prepareSinglePluginSlice,
     publishProjectionPluginIndex, publishProjectionWithInstalledPackages, readPublishedInstalledProjectionDeclaration, readPublishedProjectionPluginIndex,
     type PublishedProjectionPluginIndex, type UnionMapKey } from './projectionUnionIndex';
 import {
@@ -528,13 +528,14 @@ export function createPluginUiProjectionUnionPublication() {
                 return snapshot;
             }
             comparisons = retainDeclarationComparisons(nextMembers.flatMap(member => member.projection ? [member.projection] : []), comparisons);
-            const previousIndex = readPublishedProjectionPluginIndex(snapshot.pluginUiProjection);
-            source = prepareUnionPublicationSource(nextMembers, snapshot.pluginUiProjection, comparisons, source);
+            const previousProjection = snapshot.pluginUiProjection;
+            const previousIndex = readPublishedProjectionPluginIndex(previousProjection);
+            source = prepareUnionPublicationSource(nextMembers, previousProjection, comparisons, source);
             snapshot = retainPluginUiProjectionValue(snapshot, derivePluginUiProjectionUnion(nextMembers, nextSelections ?? new Map(), comparisons,
                 new Map(source.supplyFacts.map(({ member, facts }) => [member, { facts }])))) as PluginUiProjectionUnion;
             if (snapshot.pluginUiProjection) {
                 const model = publishProjectionPluginIndex(snapshot.pluginUiProjection,
-                    prepareProjectionPluginIndex(snapshot.pluginUiProjection, previousIndex));
+                    prepareProjectionPluginIndex(snapshot.pluginUiProjection, previousIndex, previousProjection));
                 if (model !== snapshot.pluginUiProjection) snapshot = Object.freeze({ ...snapshot, pluginUiProjection: model });
             }
             source = refreshUnionDeclaredOrigins(source, snapshot.pluginUiProjection, source.pluginIds);
@@ -680,9 +681,10 @@ export function createInstalledPluginUiProjectionPublication() {
                 const cold = snapshot === null && runtime === null ? prepareColdDeclarations?.(installed) : null;
                 if (cold) snapshot = cold;
                 else {
+                    const previousSnapshot = snapshot;
                     snapshot = retainPluginUiProjectionValue(snapshot,
                         deriveInstalledPluginUiProjection(installed, runtime, materializations, selections, comparisons, completeUiPluginIds)) as PluginUiProjectionModel | null;
-                    if (snapshot) snapshot = publishProjectionPluginIndex(snapshot, prepareProjectionPluginIndex(snapshot, previousIndex));
+                    if (snapshot) snapshot = publishProjectionPluginIndex(snapshot, prepareProjectionPluginIndex(snapshot, previousIndex, previousSnapshot));
                 }
                 const nextInstalled = new Map<PluginUiProjectionModel, PublishedProjectionPluginIndex>();
                 for (const model of installed) nextInstalled.set(model, installedIndexes.get(model)
@@ -815,7 +817,7 @@ function replacePublishedPluginSlices(previous: PublishedProjectionPluginIndex,
     if (changed.size === 0) return previous;
     const slices = { ...previous.slices };
     for (const [id, sliceModel] of changed) {
-        const slice = sliceModel ? prepareProjectionPluginIndex(sliceModel, previous).slices[id] : undefined;
+        const slice = sliceModel ? prepareSinglePluginSlice(id, sliceModel, previous.slices[id]) : undefined;
         if (slice) Object.defineProperty(slices, id, { value: slice, enumerable: true, configurable: true, writable: true });
         else delete slices[id];
     }
@@ -1280,14 +1282,46 @@ type DeclarationComparisons = {
     manifestsById: Map<string, NonNullable<MaterializationDeclarationComparison['manifest']>[]>;
     artifactsByKey: Map<string, PluginMachineMaterializationV1['uiArtifacts'][number][]>;
     artifactSetDigests: WeakMap<PluginMachineMaterializationV1['uiArtifacts'], ReturnType<typeof digestPluginMachineUiArtifactSetV1>>;
+    /** Deduplicated canonical declaration shapes per pluginId (avoids O(M * P) scans over slice aliases). */
+    canonicalFamiliesByPluginId: Map<string, DeclarationComparisonFamilies[]>;
     /** Models whose plugin slices this owner already registered in `projections`. */
     registeredSlices: WeakSet<PluginUiProjectionModel>;
 };
 const declarationComparisonOptions = { omitUndefinedObjectMembers: true } as const;
+const EMPTY_COMPARISON_FAMILY: readonly DeclarationComparisonEntry[] = Object.freeze([]);
 
 function createDeclarationComparisons(): DeclarationComparisons {
     return { entries: new WeakMap(), projections: new Map(), materializations: new Map(), manifestsById: new Map(), artifactsByKey: new Map(),
-        artifactSetDigests: new WeakMap(), registeredSlices: new WeakSet() };
+        artifactSetDigests: new WeakMap(), canonicalFamiliesByPluginId: new Map(), registeredSlices: new WeakSet() };
+}
+
+function registerCanonicalComparisonFamilies(
+    buckets: Map<string, DeclarationComparisonFamilies[]>,
+    pluginId: string,
+    canonical: DeclarationComparisonFamilies,
+): void {
+    let bucket = buckets.get(pluginId);
+    if (!bucket) {
+        buckets.set(pluginId, [canonical]);
+    } else if (!bucket.includes(canonical)) {
+        bucket.push(canonical);
+    }
+}
+
+function areDeclarationComparisonFamiliesEqual(
+    left: DeclarationComparisonFamilies,
+    right: DeclarationComparisonFamilies,
+): boolean {
+    if (left === right) return true;
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+        const a = left[i]!;
+        const b = right[i]!;
+        if (a === b) continue;
+        if (a.length !== b.length) return false;
+        if (!sameStrictJsonValue(a, b, declarationComparisonOptions)) return false;
+    }
+    return true;
 }
 
 /** Records facts that are already interned; registration itself never compares content. */
@@ -1348,10 +1382,19 @@ function retainDeclarationComparisons(models: readonly PluginUiProjectionModel[]
         const facts = previousInput && previous.materializations.get(previousInput);
         if (facts) registerMaterializationDeclarationComparison(next, materialization, facts);
     }
+    const retainedComparisons = new Set<ProjectionDeclarationComparison>();
     for (const model of models) {
         if (next.projections.has(model)) continue;
         const comparison = previous.projections.get(model);
-        if (comparison) next.projections.set(model, comparison);
+        if (comparison) {
+            next.projections.set(model, comparison);
+            retainedComparisons.add(comparison);
+        }
+    }
+    for (const comparison of retainedComparisons) {
+        for (const [pluginId, canonical] of comparison.familiesByPluginId) {
+            registerCanonicalComparisonFamilies(next.canonicalFamiliesByPluginId, pluginId, canonical);
+        }
     }
     return next;
 }
@@ -1411,38 +1454,59 @@ function readProjectionDeclarationComparison(model: PluginUiProjectionModel, com
     if (previous) return previous;
     const declarationFamilies = declarationMaps(model);
     const families = [...declarationFamilies, model.resourcesById];
-    const groupedFamiliesByPluginId = new Map<string, DeclarationComparisonEntry[][]>();
+    const familyCount = families.length;
+    const groupedFamiliesByPluginId = new Map<string, (DeclarationComparisonEntry[] | undefined)[]>();
     const stampedPluginIds = new Set<string>();
-    for (const [index, family] of families.entries()) {
-        for (const [key, entry] of Object.entries(family)) {
+    for (let index = 0; index < familyCount; index += 1) {
+        const family = families[index]!;
+        if (family === EMPTY_PLUGIN_UI_PROJECTION[UNION_MAP_KEYS[index]!] ) continue;
+        for (const key in family) {
+            if (!Object.hasOwn(family, key)) continue;
+            const entry = family[key];
             const record = asRecord(entry);
             const pluginId = record?.pluginId;
             if (!record || typeof pluginId !== 'string') continue;
             let grouped = groupedFamiliesByPluginId.get(pluginId);
             if (!grouped) {
-                grouped = Array.from({ length: families.length }, (): DeclarationComparisonEntry[] => []);
+                grouped = new Array<DeclarationComparisonEntry[] | undefined>(familyCount);
                 groupedFamiliesByPluginId.set(pluginId, grouped);
             }
-            grouped[index]!.push([key, readDeclarationComparisonSnapshot(record, comparisons)]);
+            let bucket = grouped[index];
+            if (!bucket) {
+                bucket = [];
+                grouped[index] = bucket;
+            }
+            bucket.push(Object.freeze([key, readDeclarationComparisonSnapshot(record, comparisons)] as const));
             if (index < declarationFamilies.length && !stampedPluginIds.has(pluginId)
                 && readPluginUiProjectionEntryExecutionOrigin(entry) !== null) stampedPluginIds.add(pluginId);
         }
     }
     const familiesByPluginId = new Map<string, DeclarationComparisonFamilies>();
-    for (const [pluginId, grouped] of groupedFamiliesByPluginId) {
-        for (const family of grouped) {
-            family.sort(([left], [right]) => compareCodeUnits(left, right));
-            for (const entry of family) Object.freeze(entry);
-            Object.freeze(family);
+    for (const [pluginId, sparseGrouped] of groupedFamiliesByPluginId) {
+        const normalized = new Array<readonly DeclarationComparisonEntry[]>(familyCount);
+        for (let i = 0; i < familyCount; i += 1) {
+            const family = sparseGrouped[i];
+            if (!family) {
+                normalized[i] = EMPTY_COMPARISON_FAMILY;
+            } else {
+                if (family.length > 1) family.sort(([left], [right]) => compareCodeUnits(left, right));
+                normalized[i] = Object.freeze(family);
+            }
         }
-        Object.freeze(grouped);
+        const grouped: DeclarationComparisonFamilies = Object.freeze(normalized);
         let canonical: DeclarationComparisonFamilies = grouped;
-        const compared = new Set<DeclarationComparisonFamilies>();
-        for (const other of comparisons.projections.values()) {
-            const candidate = other.familiesByPluginId.get(pluginId);
-            if (!candidate || compared.has(candidate)) continue;
-            compared.add(candidate);
-            if (sameStrictJsonValue(candidate, grouped, declarationComparisonOptions)) { canonical = candidate; break; }
+        const candidates = comparisons.canonicalFamiliesByPluginId.get(pluginId);
+        if (candidates) {
+            for (let i = 0; i < candidates.length; i += 1) {
+                const candidate = candidates[i]!;
+                if (areDeclarationComparisonFamiliesEqual(candidate, grouped)) {
+                    canonical = candidate;
+                    break;
+                }
+            }
+        }
+        if (canonical === grouped) {
+            registerCanonicalComparisonFamilies(comparisons.canonicalFamiliesByPluginId, pluginId, canonical);
         }
         // This owner compares source-neutral views of admitted projection
         // facts. Ingress remains with the transport/Availability schemas.

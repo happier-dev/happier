@@ -1,7 +1,7 @@
 import { DEFAULT_LANGUAGE, SUPPORTED_LANGUAGE_CODES, SUPPORTED_LANGUAGES, getLanguageEnglishName, getLanguageNativeName, type SupportedLanguage } from './_all';
 import type { Translations } from './_types';
 import { commitPreferredLanguage, getPreferredLanguage, normalizePreferredLanguage, resolveLanguageFromDeviceLocales } from './preferredLanguage';
-import { hasLocaleBundle, preloadLocaleBundle, readLocaleBundle } from './localeBundlesSync';
+import { hasLocaleBundle, preloadLocaleBundle, readLocaleBundle, type LocaleBundle } from './localeBundlesSync';
 import type { BundledPluginTranslationKey } from './bundledPluginTranslationKeys.generated';
 
 export { DEFAULT_LANGUAGE, SUPPORTED_LANGUAGE_CODES, SUPPORTED_LANGUAGES, getLanguageEnglishName, getLanguageNativeName, type SupportedLanguage };
@@ -51,6 +51,10 @@ export type TranslationKeyNoParams = {
 
 let requestedLanguageOverride: SupportedLanguage | null = null;
 
+const MISSING_TRANSLATION = Symbol('missingTranslation');
+const defaultLanguageCacheByBundle = new WeakMap<LocaleBundle, Map<string, unknown>>();
+const pairedLanguageCacheByActiveBundle = new WeakMap<LocaleBundle, WeakMap<LocaleBundle, Map<string, unknown>>>();
+
 function isTranslationFunction(value: unknown): value is TranslationFunction {
     return typeof value === 'function';
 }
@@ -60,41 +64,96 @@ function getTranslationTree(language: SupportedLanguage): TranslationNode {
 }
 
 function getValueAtPath(root: TranslationNode, key: string): unknown {
-    const parts = key.split('.').filter(Boolean);
-    if (parts.length === 0) return undefined;
-
+    const len = key.length;
+    if (len === 0) return undefined;
     let current: unknown = root;
-    for (const part of parts) {
-        if (!current || typeof current !== 'object') return undefined;
-        current = (current as TranslationNode)[part];
+    let start = 0;
+    let matchedAny = false;
+    while (start < len) {
+        const dot = key.indexOf('.', start);
+        const end = dot === -1 ? len : dot;
+        if (end > start) {
+            matchedAny = true;
+            if (!current || typeof current !== 'object') return undefined;
+            const segment = start === 0 && end === len ? key : key.slice(start, end);
+            current = (current as TranslationNode)[segment];
+        }
+        if (dot === -1) break;
+        start = dot + 1;
     }
-    return current;
+    return matchedAny ? current : undefined;
+}
+
+function getResolutionCache(
+    activeBundle: LocaleBundle | undefined,
+    defaultBundle: LocaleBundle | undefined,
+): Map<string, unknown> | null {
+    if (!activeBundle) {
+        if (!defaultBundle) return null;
+        let cache = defaultLanguageCacheByBundle.get(defaultBundle);
+        if (!cache) {
+            cache = new Map();
+            defaultLanguageCacheByBundle.set(defaultBundle, cache);
+        }
+        return cache;
+    }
+    if (!defaultBundle || activeBundle === defaultBundle) {
+        let cache = defaultLanguageCacheByBundle.get(activeBundle);
+        if (!cache) {
+            cache = new Map();
+            defaultLanguageCacheByBundle.set(activeBundle, cache);
+        }
+        return cache;
+    }
+    let byDefault = pairedLanguageCacheByActiveBundle.get(activeBundle);
+    if (!byDefault) {
+        byDefault = new WeakMap();
+        pairedLanguageCacheByActiveBundle.set(activeBundle, byDefault);
+    }
+    let cache = byDefault.get(defaultBundle);
+    if (!cache) {
+        cache = new Map();
+        byDefault.set(defaultBundle, cache);
+    }
+    return cache;
 }
 
 function resolveRawTranslationValue(key: string): unknown {
     const activeLanguage = getPreferredLanguage();
-    const activeValue = getValueAtPath(getTranslationTree(activeLanguage) as TranslationNode, key);
-    if (activeValue !== undefined) return activeValue;
+    const activeBundle = readLocaleBundle(activeLanguage);
+    const defaultBundle = activeLanguage === DEFAULT_LANGUAGE ? activeBundle : readLocaleBundle(DEFAULT_LANGUAGE);
+    const cache = getResolutionCache(activeBundle, defaultBundle);
+    if (cache) {
+        const cached = cache.get(key);
+        if (cached !== undefined) {
+            return cached === MISSING_TRANSLATION ? undefined : cached;
+        }
+    }
 
-    const englishValue = getValueAtPath(getTranslationTree(DEFAULT_LANGUAGE), key);
-    if (englishValue !== undefined) return englishValue;
+    let resolved: unknown;
+    if (activeBundle) {
+        resolved = getValueAtPath(activeBundle.host as TranslationNode, key);
+    }
+    if (resolved === undefined && defaultBundle && defaultBundle !== activeBundle) {
+        resolved = getValueAtPath(defaultBundle.host as TranslationNode, key);
+    }
+    if (resolved === undefined && activeBundle) {
+        resolved = (activeBundle.plugins as Readonly<Record<string, string | undefined>>)[key];
+    }
+    if (resolved === undefined && defaultBundle && defaultBundle !== activeBundle) {
+        resolved = (defaultBundle.plugins as Readonly<Record<string, string | undefined>>)[key];
+    }
 
-    const activePluginBundle = readLocaleBundle(activeLanguage)?.plugins;
-    const activePluginValue = (activePluginBundle as Readonly<Record<string, string>> | undefined)?.[key];
-    if (activePluginValue !== undefined) return activePluginValue;
-
-    return readLocaleBundle(DEFAULT_LANGUAGE)?.plugins[key];
+    if (cache) {
+        cache.set(key, resolved === undefined ? MISSING_TRANSLATION : resolved);
+    }
+    return resolved;
 }
 
 function resolveStringValue(key: string): string {
     const value = resolveRawTranslationValue(key);
     if (typeof value === 'string') return value;
     return key;
-}
-
-function resolveCallableTranslation(key: TranslationKey): TranslationFunction | null {
-    const value = resolveRawTranslationValue(key);
-    return isTranslationFunction(value) ? value : null;
 }
 
 function collectTranslationKeys(node: TranslationNode, prefix = '', out: string[] = []): string[] {
@@ -195,11 +254,11 @@ export function t<K extends TranslationKey>(
     key: K,
     ...params: TranslationParams<K> extends never ? [] : [params: TranslationParams<K>]
 ): string {
-    const callable = resolveCallableTranslation(key);
-    if (callable) {
-        return capitalizeLeadingCommonNoun(callable(params[0] as never), params[0]);
+    const value = resolveRawTranslationValue(key);
+    if (isTranslationFunction(value)) {
+        return capitalizeLeadingCommonNoun(value(params[0] as never), params[0]);
     }
-    return resolveStringValue(key);
+    return typeof value === 'string' ? value : key;
 }
 
 export function tLoose(key: string): string {

@@ -8,6 +8,9 @@ import { useSessionTranscriptSource } from '../source/SessionTranscriptSourceCon
 import type { ChatTranscriptListItem } from '../chatListTypes';
 import { readWorkflowTurnProvenance } from '../turnGrouping/workflowTranscriptTurns';
 
+const EMPTY_QUIET_TURN_IDS: readonly string[] = Object.freeze([]);
+const EMPTY_QUIET_TURN_STORAGE_SCOPE = Object.freeze({});
+
 /**
  * Turns kept whole as one row: producer-observed quiet workflow turns and trigger-run folds.
  * Exact invocation subscriptions: unrelated Run traffic never rebuilds the transcript.
@@ -33,12 +36,25 @@ export function useQuietWorkflowTurnIds(items: readonly ChatTranscriptListItem[]
     const runFoldIds = React.useMemo(() => items.flatMap((item) => (
         item.kind === 'turn' && item.workflowRun && !revealsTurn(item.turn) ? [item.id] : []
     )).join('\u0000'), [items, revealsTurn]);
+    const subscriptionScope = React.useMemo(() => {
+        if (source.kind !== 'app' || references.length === 0) return EMPTY_QUIET_TURN_STORAGE_SCOPE;
+        const runKeys: string[] = [];
+        for (const reference of references) {
+            const key = workflowRunStoreKey(reference.runId);
+            if (!runKeys.includes(key)) runKeys.push(key);
+        }
+        return {
+            ...(source.serverId ? { profileScope: true as const } : {}),
+            workflowRunInvocationsByRunId: runKeys,
+        };
+    }, [references, source.kind, source.serverId]);
     const ids = useStorage(useShallow((state) => {
         // Static/public or another Home's transcript must not consume private Account facts.
-        if (source.kind !== 'app' || (source.serverId && (!state.profileScope
-            || !areServerProfileIdentifiersEquivalent(state.profileScope.serverId, source.serverId)))) return [];
+        if (source.kind !== 'app' || references.length === 0) return EMPTY_QUIET_TURN_IDS;
+        if (source.serverId && (!state.profileScope
+            || !areServerProfileIdentifiersEquivalent(state.profileScope.serverId, source.serverId))) return EMPTY_QUIET_TURN_IDS;
         return references.flatMap((reference) => state.workflowRunInvocationsByRunId[workflowRunStoreKey(reference.runId)]
             ?.factsById[reference.invocationRecordId]?.notificationCondition === 'suppressed' ? [reference.turnId] : []);
-    }));
+    }), subscriptionScope);
     return React.useMemo(() => new Set(runFoldIds ? [...ids, ...runFoldIds.split('\u0000')] : ids), [ids, runFoldIds]);
 }

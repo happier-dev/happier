@@ -59,39 +59,70 @@ export function markChangedStorageKeys<T extends object>(
 
 const EMPTY_PATH: readonly PropertyKey[] = Object.freeze([]);
 
+function readProperty(value: unknown, key: PropertyKey): unknown {
+    return value !== null && typeof value === 'object'
+        ? (value as Record<PropertyKey, unknown>)[key]
+        : undefined;
+}
+
 /** Diff only demanded keys; replacement snapshots and ordinary domain writes use exactly this path. */
 export function publishStoragePaths(prefix: readonly PropertyKey[], next: unknown, previous: unknown, event: Notification,
     equal?: (path: readonly PropertyKey[], next: unknown, previous: unknown) => boolean): void {
     let branch: Node | undefined = root;
     for (const key of prefix) branch = branch?.children.get(key);
     if (!branch) return;
-    const ready = new Set<Subscription>();
-    const property = (value: unknown, key: PropertyKey): unknown => value !== null && typeof value === 'object'
-        ? Reflect.get(value, key) : undefined;
+    let firstNodeSubscriptions: Set<Subscription> | null = null;
+    let ready: Set<Subscription> | null = null;
     const visit = (current: Node, path: readonly PropertyKey[], after: unknown, before: unknown) => {
         if (equal ? equal(path, after, before) : Object.is(after, before)) return;
-        for (const subscription of current.subscriptions) ready.add(subscription);
+        if (current.subscriptions.size > 0) {
+            if (ready !== null) {
+                for (const subscription of current.subscriptions) ready.add(subscription);
+            } else if (firstNodeSubscriptions === null) {
+                firstNodeSubscriptions = current.subscriptions;
+            } else if (firstNodeSubscriptions !== current.subscriptions) {
+                ready = new Set(firstNodeSubscriptions);
+                for (const subscription of current.subscriptions) ready.add(subscription);
+            }
+        }
         if (current.children.size === 0) return;
         const hint = after !== null && typeof after === 'object' ? changedKeysByObject.get(after) : undefined;
         if (hint && hint.previous === before) {
             if (hint.keys.size <= current.children.size) {
                 for (const key of hint.keys) {
                     const child = current.children.get(key);
-                    if (child) visit(child, equal ? [...path, key] : EMPTY_PATH, property(after, key), property(before, key));
+                    if (child) visit(child, equal ? [...path, key] : EMPTY_PATH, readProperty(after, key), readProperty(before, key));
                 }
             } else {
                 for (const [key, child] of current.children) {
-                    if (hint.keys.has(key)) visit(child, equal ? [...path, key] : EMPTY_PATH, property(after, key), property(before, key));
+                    if (hint.keys.has(key)) visit(child, equal ? [...path, key] : EMPTY_PATH, readProperty(after, key), readProperty(before, key));
                 }
             }
             return;
         }
-        for (const [key, child] of current.children) visit(child, equal ? [...path, key] : EMPTY_PATH, property(after, key), property(before, key));
+        for (const [key, child] of current.children) visit(child, equal ? [...path, key] : EMPTY_PATH, readProperty(after, key), readProperty(before, key));
     };
     visit(branch, equal ? prefix : EMPTY_PATH, next, previous);
-    if (ready.size === 0) return;
-    if (ready.size === 1) {
-        const subscription = ready.values().next().value!;
+    const resolvedReady = ready as Set<Subscription> | null;
+    const resolvedFirst = firstNodeSubscriptions as Set<Subscription> | null;
+    if (resolvedReady === null) {
+        if (!resolvedFirst || resolvedFirst.size === 0) return;
+        // A single node's Set is already in strictly ascending registration order;
+        // snapshot the order watermark so listeners added mid-dispatch wait for the next write.
+        const dispatchWatermark = nextOrder;
+        for (const subscription of resolvedFirst) {
+            if (!subscription.active || subscription.order >= dispatchWatermark) continue;
+            try {
+                subscription.listener(event);
+            } catch (error) {
+                console.error('[storage] Subscriber failed', error);
+            }
+        }
+        return;
+    }
+    if (resolvedReady.size === 0) return;
+    if (resolvedReady.size === 1) {
+        const subscription = resolvedReady.values().next().value!;
         if (!subscription.active) return;
         try {
             subscription.listener(event);
@@ -101,7 +132,7 @@ export function publishStoragePaths(prefix: readonly PropertyKey[], next: unknow
         return;
     }
     // Keep the existing subscribe contract's registration order across changed keys.
-    for (const subscription of [...ready].sort((left, right) => left.order - right.order)) {
+    for (const subscription of [...resolvedReady].sort((left, right) => left.order - right.order)) {
         if (!subscription.active) continue;
         try {
             subscription.listener(event);

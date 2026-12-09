@@ -2082,23 +2082,50 @@ function accountDeclarationObservation(state: AvailabilityProjectionState,
 }
 
 /** Bundle acquisition changes Account declarations, never the already admitted Machine census. */
-function deriveDeclarationAvailabilityObservations(state: AvailabilityProjectionState, pluginId: string,
+function deriveDeclarationAvailabilityObservations(state: AvailabilityProjectionState, pluginIds: ReadonlySet<string>,
     previousSelections: AvailabilityAccountUiProjection['selections'], selections: AvailabilityAccountUiProjection['selections'],
     previous: AvailabilityObservations): AvailabilityObservations {
-    const before = previousSelections.find(selected => selected.manifest.id === pluginId);
-    const selected = selections.find(selected => selected.manifest.id === pluginId);
-    const targets = (selection: typeof selected) => selection
-        ? [pluginId, ...selection.manifest.contributes.targetedPluginContributions.map(contribution => contribution.target.pluginId)] : [];
-    const nextTargets = new Set(targets(selected));
-    const affected = new Set([...targets(before), ...nextTargets]);
-    const declaration = selected ? accountDeclarationObservation(state, selected) : undefined;
+    if (pluginIds.size === 0) return previous;
+    const previousByPlugin = new Map<string, AvailabilityAccountUiProjection['selections'][number]>();
+    for (const row of previousSelections) {
+        if (pluginIds.has(row.manifest.id)) previousByPlugin.set(row.manifest.id, row);
+    }
+    const nextByPlugin = new Map<string, AvailabilityAccountUiProjection['selections'][number]>();
+    for (const row of selections) {
+        if (pluginIds.has(row.manifest.id)) nextByPlugin.set(row.manifest.id, row);
+    }
+    const affected = new Set<string>();
+    const additionsByTarget = new Map<string, AvailabilityObservation['value']['accountDeclarations'][number][]>();
+    for (const pluginId of pluginIds) {
+        const before = previousByPlugin.get(pluginId);
+        if (before) {
+            affected.add(pluginId);
+            for (const c of before.manifest.contributes.targetedPluginContributions) affected.add(c.target.pluginId);
+        }
+        const selected = nextByPlugin.get(pluginId);
+        if (selected) {
+            const declaration = accountDeclarationObservation(state, selected);
+            const targetSet = new Set<string>([pluginId]);
+            for (const c of selected.manifest.contributes.targetedPluginContributions) targetSet.add(c.target.pluginId);
+            for (const target of targetSet) {
+                affected.add(target);
+                let list = additionsByTarget.get(target);
+                if (!list) {
+                    list = [];
+                    additionsByTarget.set(target, list);
+                }
+                list.push(declaration);
+            }
+        }
+    }
     const byPluginId = new Map(previous.byPluginId);
     let changed = false;
     for (const target of affected) {
         const prior = previous.byPluginId.get(target) ?? previous.empty;
+        const additions = additionsByTarget.get(target);
         const accountDeclarations = Object.freeze([
-            ...prior.value.accountDeclarations.filter(row => row.manifest.id !== pluginId),
-            ...(declaration && nextTargets.has(target) ? [declaration] : []),
+            ...prior.value.accountDeclarations.filter(row => !pluginIds.has(row.manifest.id)),
+            ...(additions ?? []),
         ].sort((left, right) => compareCodeUnits(left.manifest.id, right.manifest.id)));
         if (sameStrictJsonValue(prior.value.accountDeclarations, accountDeclarations)) continue;
         changed = true;
@@ -2197,22 +2224,41 @@ function deriveAvailabilityObservations(state: AvailabilityProjectionState,
 function deriveAccountUiProjection(input: Readonly<{
     scope: ServerAccountScope;
     hostBundledUi: readonly PreparedBundledUiDeclaration[];
-}>, state: AvailabilityProjectionState, previous?: AvailabilityAccountUiProjection, pluginId?: string): AvailabilityAccountUiProjection {
+}>, state: AvailabilityProjectionState, previous?: AvailabilityAccountUiProjection, pluginIds?: string | ReadonlySet<string>): AvailabilityAccountUiProjection {
+    const scopedPluginIds: ReadonlySet<string> | undefined = pluginIds === undefined
+        ? undefined
+        : typeof pluginIds === 'string' ? new Set([pluginIds]) : pluginIds;
     // Declaration fulfillment already names the changed input. Keep census admission
-    // and sorting at snapshot publication; derive only this plugin's contribution rows.
-    const candidates = pluginId === undefined ? input.hostBundledUi : state.bundledUiByPluginId.get(pluginId) ?? [];
+    // and sorting at snapshot publication; derive only the named plugin(s)' contribution rows.
+    const candidates = scopedPluginIds === undefined
+        ? input.hostBundledUi
+        : [...scopedPluginIds].flatMap(id => state.bundledUiByPluginId.get(id) ?? []);
     const bundles = candidates.filter(bundle => readCurrentHostBundle(state, input.scope, candidates, bundle.pluginId));
-    const selection = pluginId === undefined ? undefined : readAccountExecutionSelection(state, input.scope, pluginId, true);
-    const selections = selection ? selection.kind === 'available' ? [selection] : []
-        : readAccountExecutionSelections(state, input.scope, input.hostBundledUi, true);
-    if (previous?.bundles?.length === bundles.length
+    const selections = scopedPluginIds === undefined
+        ? readAccountExecutionSelections(state, input.scope, input.hostBundledUi, true)
+        : [...scopedPluginIds].sort().flatMap(id => {
+            const selected = readAccountExecutionSelection(state, input.scope, id, true);
+            return selected.kind === 'available' ? [selected] : [];
+        });
+    if (scopedPluginIds === undefined
+        && previous?.bundles?.length === bundles.length
         && bundles.every((bundle, index) => bundle === previous?.bundles![index])
         && sameStrictJsonValue(previous?.selections, selections)) {
         return { bundles, selections, model: previous?.model ?? null };
     }
+    const bundlesByPluginId = new Map<string, PreparedBundledUiDeclaration>();
+    for (const bundle of bundles) {
+        if (!bundlesByPluginId.has(bundle.pluginId)) bundlesByPluginId.set(bundle.pluginId, bundle);
+    }
+    const candidatesByPluginId = candidates === bundles ? bundlesByPluginId : new Map<string, PreparedBundledUiDeclaration>();
+    if (candidatesByPluginId !== bundlesByPluginId) {
+        for (const candidate of candidates) {
+            if (!candidatesByPluginId.has(candidate.pluginId)) candidatesByPluginId.set(candidate.pluginId, candidate);
+        }
+    }
     const entries = Object.assign({}, ...bundles.map(bundle => bundle.entriesById),
         ...selections.map(selected => {
-            const bundle = bundles.find(bundle => bundle.pluginId === selected.manifest.id);
+            const bundle = bundlesByPluginId.get(selected.manifest.id);
             // The declaration's static model has no occurrence. A Resource document
             // uses the current Account presentation occurrence for its entire inventory.
             const bindsDocument = selected.manifest.contributes.ui.renderers.some(renderer =>
@@ -2242,13 +2288,24 @@ function deriveAccountUiProjection(input: Readonly<{
     const dragSources: Record<string, PluginUiProjectionModel['dragSourcesById'][string]> = {};
     const dropTargets: Record<string, PluginUiProjectionModel['dropTargetsById'][string]> = {};
     const connectedAccountDescriptors: Record<string, NonNullable<PluginUiProjectionModel['connectedAccountDescriptorsById']>[string]> = {};
-    const accountAgents = selections.flatMap(({ manifest }) => (manifest.contributes.agents ?? []).map(agent => ({
-        identity: { pluginId: manifest.id, localId: agent.id }, title: resolvePluginLocalizedStringV2Text(agent.title),
-        providerRequirements: agent.providerRequirements,
-        connectedAccounts: agent.connectedAccounts?.map(purpose => ({
-            service: qualifyPluginContributionReferenceV1(purpose.service, manifest.id),
-        })),
-    })));
+    let cachedAccountAgents: ReadonlyArray<{
+        identity: { pluginId: string; localId: string };
+        title: string;
+        providerRequirements: NonNullable<PluginPortableReleaseManifestV1['contributes']['agents']>[number]['providerRequirements'];
+        connectedAccounts: { service: ReturnType<typeof qualifyPluginContributionReferenceV1> }[] | undefined;
+    }> | undefined;
+    const readAccountAgents = () => {
+        if (!cachedAccountAgents) {
+            cachedAccountAgents = selections.flatMap(({ manifest }) => (manifest.contributes.agents ?? []).map(agent => ({
+                identity: { pluginId: manifest.id, localId: agent.id }, title: resolvePluginLocalizedStringV2Text(agent.title),
+                providerRequirements: agent.providerRequirements,
+                connectedAccounts: agent.connectedAccounts?.map(purpose => ({
+                    service: qualifyPluginContributionReferenceV1(purpose.service, manifest.id),
+                })),
+            })));
+        }
+        return cachedAccountAgents;
+    };
     for (const selected of selections) {
         const { manifest, custodyId } = selected;
         const hostAccountOrigin = accountUiOrigins.get(manifest.id)!;
@@ -2264,7 +2321,9 @@ function deriveAccountUiProjection(input: Readonly<{
             const id = buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: definition.id });
             machineSetupPresets[id] = Object.freeze({ id, pluginId: manifest.id, pluginVersion: manifest.version, definition });
         }
-        const graphs = accountActionArtifactGraphs(selected, candidates);
+        const graphs = !selected.release
+            ? (candidatesByPluginId.get(manifest.id)?.accountActionArtifactGraphs ?? [])
+            : accountActionArtifactGraphs(selected, candidates);
         const projectAccountArtifact = (contributionId: string, executable: Readonly<{ artifactId: string; exportName: string }>) => {
             const matching = graphs.filter(graph => graph.tier === 'reactNative' && graph.artifactId === executable.artifactId
                 && graph.executable.exports.includes(executable.exportName));
@@ -2294,7 +2353,7 @@ function deriveAccountUiProjection(input: Readonly<{
             }
             connectedAccountDescriptors[buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: definition.id })] = Object.freeze({
                 id: definition.id, pluginId: manifest.id, occurrenceId: custodyId, definition, hostAccountOrigin,
-                nativeLoginRequiredBy: resolveConnectedAccountNativeLoginConstraintsV1({ pluginId: manifest.id, localId: definition.id }, accountAgents),
+                nativeLoginRequiredBy: resolveConnectedAccountNativeLoginConstraintsV1({ pluginId: manifest.id, localId: definition.id }, readAccountAgents()),
             });
         }
         const packageAssetsById = new Map(selected.release?.packageAssetArchive?.resources.map(resource => [resource.resourceId, resource]));
@@ -2321,6 +2380,8 @@ function deriveAccountUiProjection(input: Readonly<{
                 hostAccountOrigin, accountResourceDeclaration: resource,
             });
         }
+        let accountKvAdmission: ReturnType<typeof readCurrentAccountKvCapabilityAdmission> | undefined;
+        const manifestBundledExecution = state.bundledUiByPluginId.get(manifest.id)?.[0]?.accountExecution;
         for (const action of manifest.contributes.actions ?? []) {
             if (action.execution.target === 'daemon') continue;
             const execution = action.execution;
@@ -2328,7 +2389,7 @@ function deriveAccountUiProjection(input: Readonly<{
             const requestedAccess = action.hostAccess ?? [];
             const optionalAccess = manifest.hostAccess.optional.filter(request => requestedAccess.includes(request.id));
             const requiredAccess = manifest.hostAccess.required.filter(request => requestedAccess.includes(request.id));
-            const accountKvAdmission = readCurrentAccountKvCapabilityAdmission(state, input.scope, { pluginId: manifest.id }, candidates);
+            const currentAccountKvAdmission = (accountKvAdmission ??= readCurrentAccountKvCapabilityAdmission(state, input.scope, { pluginId: manifest.id }, candidates));
             const key = buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: action.id });
             actions[key] = Object.freeze({ id: action.id, pluginId: manifest.id,
                 pluginVersion: manifest.version, occurrenceId: custodyId, title: action.title,
@@ -2343,14 +2404,14 @@ function deriveAccountUiProjection(input: Readonly<{
                 ...(action.confirmation ? { confirmation: action.confirmation } : {}),
                 ...(action.confirmationWhen ? { confirmationWhen: action.confirmationWhen } : {}),
                 available: compatible, hostAccountOrigin,
-                ...(selected.release || state.bundledUiByPluginId.get(manifest.id)?.[0]?.accountExecution
+                ...(selected.release || manifestBundledExecution
                     ? { accountActionDeclaration: action } : {}),
                 authorization: { generation: { targetGeneration: custodyId, desiredGeneration: custodyId, appliedGeneration: null },
                     resourceSelections: optionalAccess.map(request => ({ id: request.id, required: true })), scopedGrants: [],
                     serviceAvailability: [...requiredAccess, ...optionalAccess].map(request => ({ id: request.id, required: true,
                         status: requiredAccess.includes(request) && (request.capability === 'connectedAccounts'
                             || request.capability === 'network'
-                            || request.capability === 'storage.account' && accountKvAdmission.kind === 'available')
+                            || request.capability === 'storage.account' && currentAccountKvAdmission.kind === 'available')
                             ? 'available' as const : 'unavailable' as const })),
                     operatingSystemAuthorization: [] },
             });
@@ -2427,7 +2488,7 @@ function deriveAccountUiProjection(input: Readonly<{
             || (selected.manifest.contributes.connectedAccountDescriptors?.length ?? 0) > 0
             || selected.manifest.contributes.resources?.some(resource => resource.source !== 'dynamic' || resource.execution?.target === 'account'))
             .map(selected => {
-                const bundle = bundles.find(candidate => candidate.pluginId === selected.manifest.id);
+                const bundle = bundlesByPluginId.get(selected.manifest.id);
                 return [selected.manifest.id, { id: selected.manifest.id,
                 displayName: resolvePluginLocalizedStringV2Text(selected.manifest.displayName),
                 version: selected.manifest.version, enabled: true, occurrenceId: selected.custodyId,
@@ -2443,11 +2504,11 @@ function deriveAccountUiProjection(input: Readonly<{
     }) : null;
     const retained = retainAccountUiProjectionRows(previous?.model, model);
     const prepared = retained ? preparePluginUiProjectionOrigins(retained) : null;
-    if (pluginId !== undefined && previous) {
+    if (scopedPluginIds !== undefined && previous) {
         return {
-            bundles: [...previous.bundles.filter(bundle => bundle.pluginId !== pluginId), ...bundles],
-            selections: [...previous.selections.filter(selected => selected.manifest.id !== pluginId), ...selections],
-            model: replaceAccountUiDeclarationSlice(previous.model, prepared, pluginId),
+            bundles: [...previous.bundles.filter(bundle => !scopedPluginIds.has(bundle.pluginId)), ...bundles],
+            selections: [...previous.selections.filter(selected => !scopedPluginIds.has(selected.manifest.id)), ...selections],
+            model: replaceAccountUiDeclarationSlice(previous.model, prepared, scopedPluginIds),
         };
     }
     return { bundles, selections, model: prepared };
@@ -2915,33 +2976,38 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
         observations = nextObservations;
         return true;
     };
-    const publishDeclaration = (pluginId: string) => {
-        if (!state || !derived || !observations) return false;
+    const publishDeclarations = (pluginIds: ReadonlySet<string>) => {
+        if (!state || !derived || !observations || pluginIds.size === 0) return false;
         const nextState = Object.freeze({ ...state, bundledUiByPluginId });
         let installed = derived.installed;
         let installedPlugins = derived.uiInputs.installedPlugins;
         if (installed.kind === 'available') {
-            const prior = installed.plugins.find(plugin => plugin.pluginId === pluginId);
-            if (prior) {
+            const updatedByPluginId = new Map<string, typeof installed.plugins[number]>();
+            for (const prior of installed.plugins) {
+                if (!pluginIds.has(prior.pluginId)) continue;
                 const updated = readInstalledPluginRows(nextState, nextState.scope,
                     prior.installations.map(installation => installation.materialization), [prior])[0]!;
-                if (updated !== prior) {
-                    installed = Object.freeze({ ...installed,
-                        plugins: Object.freeze(installed.plugins.map(plugin => plugin === prior ? updated : plugin)) });
-                    // UI rows can predate a clock-only census update. Match only this
-                    // group's canonical identities, preserving its existing UI order.
+                if (updated !== prior) updatedByPluginId.set(prior.pluginId, updated);
+            }
+            if (updatedByPluginId.size > 0) {
+                installed = Object.freeze({ ...installed,
+                    plugins: Object.freeze(installed.plugins.map(plugin => updatedByPluginId.get(plugin.pluginId) ?? plugin)) });
+                // UI rows can predate a clock-only census update. Match only each
+                // changed group's canonical identities, preserving its existing UI order.
+                installedPlugins = installedPlugins && Object.freeze(installedPlugins.map(plugin => {
+                    const updated = updatedByPluginId.get(plugin.pluginId);
+                    if (!updated) return plugin;
                     const installations = new Map(updated.installations.map(installation =>
                         [materializationLookupKey(installation.materialization), installation] as const));
-                    installedPlugins = installedPlugins && Object.freeze(installedPlugins.map(plugin => plugin.pluginId === pluginId
-                        ? Object.freeze({ ...plugin, installations: Object.freeze(plugin.installations.map(installation =>
-                            installations.get(materializationLookupKey(installation.materialization))!)) }) : plugin));
-                }
+                    return Object.freeze({ ...plugin, installations: Object.freeze(plugin.installations.map(installation =>
+                        installations.get(materializationLookupKey(installation.materialization))!)) });
+                }));
             }
         }
-        const accountUi = deriveAccountUiProjection({ scope: nextState.scope, hostBundledUi }, nextState, derived.accountUi, pluginId);
+        const accountUi = deriveAccountUiProjection({ scope: nextState.scope, hostBundledUi }, nextState, derived.accountUi, pluginIds);
         const uiInputs = installedPlugins === derived.uiInputs.installedPlugins && accountUi.model === derived.uiInputs.accountUiProjection
             ? derived.uiInputs : Object.freeze({ ...derived.uiInputs, installedPlugins, accountUiProjection: accountUi.model });
-        const nextObservations = deriveDeclarationAvailabilityObservations(nextState, pluginId,
+        const nextObservations = deriveDeclarationAvailabilityObservations(nextState, pluginIds,
             derived.accountUi.selections, accountUi.selections, observations);
         const changed = uiInputs !== derived.uiInputs || nextObservations !== observations;
         state = nextState;
@@ -3003,17 +3069,30 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
         // A catalog demand consumes the whole set. Keep acquisition shared, but
         // publish once when that set settles instead of re-rendering on every asset arrival.
         const declarations = await Promise.allSettled(pluginIds.map(loadBundledDeclaration));
-        let changed = false;
+        const replacementsByPrevious = new Map<PreparedBundledUiDeclaration, PreparedBundledUiDeclaration>();
+        const loadedPluginIds = new Set<string>();
+        let nextBundledUiByPluginId: Map<string, readonly PreparedBundledUiDeclaration[]> | null = null;
         for (const result of declarations) {
             if (result.status !== 'fulfilled' || !result.value) continue;
             const prepared = result.value;
             declarationLoads.delete(prepared.pluginId);
-            const bundle = bundledUiByPluginId.get(prepared.pluginId)?.[0];
+            const bundle = (nextBundledUiByPluginId ?? bundledUiByPluginId).get(prepared.pluginId)?.[0];
             // An overlapping individual or catalog demand may already have published this load.
             if (bundle?.normalizedManifest) continue;
-            hostBundledUi = Object.freeze(hostBundledUi.map(current => current === bundle ? prepared : current));
-            bundledUiByPluginId = new Map(bundledUiByPluginId).set(prepared.pluginId, Object.freeze([prepared]));
-            changed = publishDeclaration(prepared.pluginId) || changed;
+            if (bundle) replacementsByPrevious.set(bundle, prepared);
+            nextBundledUiByPluginId ??= new Map(bundledUiByPluginId);
+            nextBundledUiByPluginId.set(prepared.pluginId, Object.freeze([prepared]));
+            loadedPluginIds.add(prepared.pluginId);
+        }
+        let changed = false;
+        if (loadedPluginIds.size > 0) {
+            if (replacementsByPrevious.size > 0) {
+                hostBundledUi = Object.freeze(hostBundledUi.map(current => replacementsByPrevious.get(current) ?? current));
+            }
+            if (nextBundledUiByPluginId) {
+                bundledUiByPluginId = nextBundledUiByPluginId;
+            }
+            changed = publishDeclarations(loadedPluginIds);
         }
         if (changed) notify();
         const failure = declarations.find(result => result.status === 'rejected');

@@ -60,7 +60,11 @@ export function SavedAutomationDraft({ draft, serverId }: Readonly<{ draft: Draf
     // The draft is the Action result's saved snapshot (always off). The focused Account's Automation projection
     // holds the persisted set once any Session surface has read it or a write committed, so a reloaded card
     // reads its real state there; an Account outside that projection keeps the snapshot and this card's own write.
-    const live = useStorage(current => current.workflowTriggerSetsById[draft.set.automationId]);
+    const triggerSetScope = React.useMemo(
+        () => ({ workflowTriggerSetsById: [draft.set.automationId] as const }),
+        [draft.set.automationId],
+    );
+    const live = useStorage(current => current.workflowTriggerSetsById[draft.set.automationId], triggerSetScope);
     const liveTrigger = live?.triggers.find(row => row.id === draft.trigger.id);
     const set = live && liveTrigger ? live : draft.set;
     const trigger = live && liveTrigger ? liveTrigger : draft.trigger;

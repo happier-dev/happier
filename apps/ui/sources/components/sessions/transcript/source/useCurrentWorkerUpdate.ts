@@ -10,6 +10,8 @@ import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useSessionTranscriptSource } from './SessionTranscriptSourceContext';
 
+const EMPTY_WORKER_UPDATE_SCOPE = Object.freeze({});
+
 /** Historical notices keep their result; only the latest notice in this exact transcript owns live answers. A null message reads nothing. */
 export function useCurrentWorkerUpdate(update: WorkerUpdateV1, messageId: string | null, serverId: string | null | undefined): boolean {
     const source = useSessionTranscriptSource();
@@ -23,6 +25,13 @@ export function useCurrentWorkerUpdate(update: WorkerUpdateV1, messageId: string
         return updates[update.workerKind]?.[update.workerId]?.messageId === messageId;
     }
     const activeServerId = useActiveServerSnapshot(Boolean(source.serverId)).serverId;
+    const normalizedSessionId = normalizeSessionAddress(source.serverId, source.sessionId)?.sessionId ?? '';
+    const subscriptionScope = React.useMemo(
+        () => (messageId === null || !normalizedSessionId
+            ? EMPTY_WORKER_UPDATE_SCOPE
+            : { sessions: [normalizedSessionId] as const, sessionMessages: [normalizedSessionId] as const }),
+        [messageId, normalizedSessionId],
+    );
     const selector = React.useMemo(() => {
         const address = normalizeSessionAddress(source.serverId, source.sessionId);
         return (state: StorageState) => {
@@ -31,6 +40,6 @@ export function useCurrentWorkerUpdate(update: WorkerUpdateV1, messageId: string
             return transcript?.latestWorkerUpdates?.[update.workerKind]?.[update.workerId]?.messageId === messageId;
         };
     }, [source, activeServerId, update.workerId, update.workerKind, messageId]);
-    const current = useStorage(selector);
+    const current = useStorage(selector, subscriptionScope);
     return sameHome && !history.hasNewer && current;
 }

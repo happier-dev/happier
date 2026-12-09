@@ -6,6 +6,52 @@ import type { StorageState } from '@/sync/store/types';
 import { publishStoragePaths, storageScopePaths, subscribeStoragePaths, type StorageSubscriptionScope } from './storageSubscriptions';
 
 let selectorReader: ((state: StorageState) => StorageState) | undefined;
+let activeTrackedKeys: PropertyKey[] | null = null;
+let activeWholeState = false;
+
+const proxyByState = new WeakMap<StorageState, StorageState>();
+
+function recordTrackedKey(key: PropertyKey): void {
+    const keys = activeTrackedKeys;
+    if (!keys) return;
+    // Most selectors touch 1-3 root keys; linear dedup avoids Set allocation per read.
+    for (let i = 0; i < keys.length; i += 1) {
+        if (keys[i] === key) return;
+    }
+    keys.push(key);
+}
+
+const rootProxyHandler: ProxyHandler<StorageState> = {
+    get(target, key) {
+        recordTrackedKey(key);
+        return (target as unknown as Record<PropertyKey, unknown>)[key];
+    },
+    has(target, key) {
+        recordTrackedKey(key);
+        return key in target;
+    },
+    ownKeys(target) {
+        activeWholeState = true;
+        return Reflect.ownKeys(target);
+    },
+};
+
+function getTrackedStateProxy(state: StorageState): StorageState {
+    let proxy = proxyByState.get(state);
+    if (!proxy) {
+        proxy = new Proxy(state, rootProxyHandler);
+        proxyByState.set(state, proxy);
+    }
+    return proxy;
+}
+
+function sameTrackedKeys(a: readonly PropertyKey[], b: readonly PropertyKey[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+        if (a[i] !== b[i]) return false;
+    }
+    return true;
+}
 
 /** Domain queries use their captured get(); collect those reads at the same selector boundary. */
 export function readStorageState(state: StorageState): StorageState {
@@ -74,42 +120,23 @@ export function scopeStorageSubscriptions(store: StoreApi<StorageState>): Scoped
             let lastScope: StorageSubscriptionScope | undefined;
             let lastTrackedKeys: PropertyKey[] | null = null;
             let lastWholeState = false;
-            let activeKeys: PropertyKey[] | null = null;
-            let activeWholeState = false;
-            const recordKey = (key: PropertyKey) => {
-                const keys = activeKeys;
-                if (!keys) return;
-                // Most selectors touch 1-3 root keys; linear dedup avoids Set allocation per read.
-                for (let i = 0; i < keys.length; i += 1) {
-                    if (keys[i] === key) return;
-                }
-                keys.push(key);
-            };
-            const proxyHandler: ProxyHandler<StorageState> = {
-                get(target, key, receiver) { recordKey(key); return Reflect.get(target, key, receiver); },
-                has(target, key) { recordKey(key); return Reflect.has(target, key); },
-                ownKeys(target) { activeWholeState = true; return Reflect.ownKeys(target); },
-            };
+            const scratchKeys: PropertyKey[] = [];
             const bind = () => paths.length > 0
                 ? subscribeStoragePaths(paths, event => { if (event.kind === 'state') notify?.(event.state, event.previous); })
                 : undefined;
-            const sameKeys = (a: readonly PropertyKey[], b: readonly PropertyKey[]): boolean => {
-                if (a.length !== b.length) return false;
-                for (let i = 0; i < a.length; i += 1) {
-                    if (a[i] !== b[i]) return false;
-                }
-                return true;
-            };
             const read = (state: StorageState, select: (state: StorageState) => T | StorageState, scope?: StorageSubscriptionScope) => {
-                const keys: PropertyKey[] = [];
-                const previousKeys = activeKeys;
+                // Reuse the hook-local scratch buffer on non-reentrant reads to avoid per-read array churn.
+                const useScratch = activeTrackedKeys !== scratchKeys;
+                const keys = useScratch ? scratchKeys : [];
+                if (useScratch) keys.length = 0;
+                const previousKeys = activeTrackedKeys;
                 const previousWholeState = activeWholeState;
-                activeKeys = keys;
+                activeTrackedKeys = keys;
                 activeWholeState = false;
-                // Only the root is proxied: records, arrays, classes and selector results retain their real identity.
-                const view = new Proxy(state, proxyHandler);
+                // Reuse one root Proxy per StorageState snapshot across all mounted selectors.
+                const view = getTrackedStateProxy(state);
                 const previousReader = selectorReader;
-                selectorReader = input => input === state ? view : new Proxy(input, proxyHandler);
+                selectorReader = getTrackedStateProxy;
                 let value: T | StorageState;
                 let wholeState = false;
                 try {
@@ -117,7 +144,7 @@ export function scopeStorageSubscriptions(store: StoreApi<StorageState>): Scoped
                     wholeState = activeWholeState;
                 } finally {
                     selectorReader = previousReader;
-                    activeKeys = previousKeys;
+                    activeTrackedKeys = previousKeys;
                     activeWholeState = previousWholeState;
                 }
                 const whole = value === view || wholeState;
@@ -127,7 +154,7 @@ export function scopeStorageSubscriptions(store: StoreApi<StorageState>): Scoped
                     lastTrackedKeys !== null
                     && whole === lastWholeState
                     && scope === lastScope
-                    && (whole || sameKeys(keys, lastTrackedKeys))
+                    && (whole || sameTrackedKeys(keys, lastTrackedKeys))
                 ) {
                     return value === view ? state : value;
                 }
@@ -153,7 +180,7 @@ export function scopeStorageSubscriptions(store: StoreApi<StorageState>): Scoped
                 }
                 lastScope = scope;
                 lastWholeState = whole;
-                lastTrackedKeys = keys;
+                lastTrackedKeys = useScratch ? keys.slice() : keys;
                 const changed = paths.length !== nextPaths.length || paths.some((path, index) =>
                     path.length !== nextPaths[index].length || path.some((key, part) => key !== nextPaths[index][part]));
                 if (changed) {
