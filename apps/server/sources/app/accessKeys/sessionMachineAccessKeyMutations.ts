@@ -144,6 +144,17 @@ async function readRequesterMachineAvailabilityInTx(
     return { state: projectSessionMachineAccessWithdrawal(admission, hasRetainedAccessKey && machine !== null) ?? "missing" };
 }
 
+export async function readSessionMachineEnvelopeInTx(
+    tx: Tx,
+    binding: SessionMachineAccessKeyBinding,
+): Promise<Uint8Array | null> {
+    const row = await tx.accessKey.findUnique({
+        where: { accountId_machineId_sessionId: binding },
+        select: { machineEnvelope: true },
+    });
+    return row?.machineEnvelope ?? null;
+}
+
 /** A denied current grant only proves withdrawal alongside an exact retained binding to a known Machine. */
 export function projectSessionMachineAccessWithdrawal(
     admission: MachineAdmission,

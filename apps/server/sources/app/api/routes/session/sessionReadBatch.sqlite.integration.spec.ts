@@ -22,6 +22,8 @@ import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonV
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { encodeSessionOwnerMetadataEnvelopeV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { machineInstallationDataKeyContextV1, openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { packSessionDataKeyBundleV0, serializeSessionDataKeyValue } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1,
     sealSessionSharedDisplayEnvelopeV1Sync, sealSessionDataKeyBundleV0, SessionListQueryV1Schema } from '@happier-dev/protocol';
@@ -39,6 +41,7 @@ import { evaluateAccountStoredContentCompatibility } from '@/app/clientCompatibi
 import type { Fastify } from '@/app/api/types';
 import { readSessionDetails, registerSessionListingRoutes } from './registerSessionListingRoutes';
 import { registerSessionReadBatchRoute } from './registerSessionReadBatchRoute';
+import { registerAccountEncryptionRoutes } from '../account/registerAccountEncryptionRoutes';
 import { SessionListQueryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { registerSessionMessageRoutes } from './registerSessionMessageRoutes';
 import { registerSessionTurnMutationRoute } from './registerSessionTurnMutationRoute';
@@ -284,6 +287,97 @@ describe('Session id-batched reads (SQLite integration)', () => {
             await db.session.delete({ where: { id } });
             await db.machine.delete({ where: { id: machine.id } });
             await db.account.deleteMany({ where: { id: { in: [owner.id, participant.id] } } });
+        }
+    });
+
+    it('serves Restricted Session resume detail and the installation envelope only for current placement', async () => {
+        const content = tweetnacl.box.keyPair();
+        const owner = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(content.publicKey), encryptionMode: 'e2ee',
+        } });
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const signIn = await db.accountSignIn.create({ data: { accountId: custodian.id, kind: 'terminal' } });
+        const homeId = await getOrCreateServerIdentityId();
+        const machineId = crypto.randomUUID();
+        const installationId = crypto.randomUUID();
+        const installationXWing = await createXWingDraft11Recipient(randomBytes(32));
+        const machine = await db.machine.create({ data: { id: machineId, accountId: custodian.id, signInId: signIn.id,
+            installationId, installationPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey),
+            installationXWingPublicKey: Buffer.from(installationXWing.publicKey), accessClass: 'restricted', metadata: '{}' } });
+        const other = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
+            installationId: crypto.randomUUID(), accessClass: 'restricted', metadata: '{}' } });
+        const token = await auth.createToken(custodian.id, { restrictedMachine: { v: 1, homeId, machineId, installationId } },
+            { kind: 'restricted_machine', authority: 'account_automation', signIn: { existing: signIn.id } });
+        const sessionId = crypto.randomUUID();
+        const otherSessionId = crypto.randomUUID();
+        const keylessSessionId = crypto.randomUUID();
+        const key = randomBytes(32);
+        const metadata = encodeBase64(await sealSessionDataKeyBundleV0({ v: 1 }, key));
+        const ownerMetadata = encodeSessionOwnerMetadataEnvelopeV1(sealSessionOwnerMetadataEnvelopeV1({
+            material: { type: 'dataKey', machineKey: content.secretKey, publicKey: content.publicKey },
+            ownerMetadata: { v: 1 }, randomBytes,
+        }));
+        const recipient = { accountId: custodian.id, homeId, machineId, installationId };
+        const scope = { purpose: 'session' as const, sessionId };
+        const envelope = sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'session',
+            context: machineInstallationDataKeyContextV1(recipient, scope), dataKey: key,
+            recipientPublicKey: installationXWing.publicKey, kem: await loadXWingDraft11(), randomBytes });
+        const accountEnvelope = sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'session', dataKey: key,
+            recipientPublicKey: content.publicKey, randomBytes });
+        const placement = { ...recipient, accountId: owner.id };
+        try {
+            await db.session.createMany({ data: [
+                { id: sessionId, runtimeMachineTarget: { ...placement, sessionId } },
+                { id: otherSessionId, runtimeMachineTarget: { ...placement, sessionId: otherSessionId,
+                    machineId: other.id, installationId: other.installationId } },
+                { id: keylessSessionId, runtimeMachineTarget: { ...placement, sessionId: keylessSessionId } },
+            ].map(row => ({ ...row, accountId: owner.id, tag: row.id, encryptionMode: 'e2ee',
+                metadataLayoutVersion: 1, metadata, ownerMetadata })) });
+            await db.sessionDataKeyEnvelope.create({ data: { sessionId, recipientAccountId: owner.id, encryptedDataKey: Buffer.from(accountEnvelope) } });
+            // A retained grant to the previous placement must not survive as read authority.
+            await db.accessKey.createMany({ data: [sessionId, otherSessionId].map(id => ({
+                accountId: owner.id, sessionId: id, machineId, data: 'account-only-key', machineEnvelope: Buffer.from(envelope),
+            })) });
+            await withAuthenticatedTestApp(app => {
+                registerSessionListingRoutes(app);
+                registerAccountEncryptionRoutes(app);
+            }, async app => {
+                const headers = { authorization: `Bearer ${token}`, ...currentAccountStoredContentCompatibilityHeaders };
+                const read = (url: string) => app.inject({ method: 'GET', url, headers });
+                const own = await read(`/v2/sessions/${sessionId}`);
+                expect.soft(own.statusCode, own.body).toBe(200);
+                if (own.statusCode === 200) {
+                    const body = V2SessionByIdResponseSchema.parse(own.json());
+                    expect(Object.keys(body).sort()).toEqual(['accessKey', 'session']);
+                    expect(body.session).toMatchObject({ id: sessionId, metadata, encryptionMode: 'e2ee', dataEncryptionKey: null });
+                    expect(own.body).not.toContain('account-only-key');
+                    expect(own.json().accessKey).toEqual({ machineEnvelope: encodeBase64(envelope) });
+                    const delivered = decodeBase64(own.json().accessKey.machineEnvelope);
+                    expect(Buffer.from((await openMachineInstallationDataKeyEnvelopeV1({
+                        envelope: delivered, recipient, installationXWing, scope,
+                    }))!)).toEqual(key);
+                }
+                const foreign = await read(`/v2/sessions/${otherSessionId}`);
+                expect.soft(foreign.statusCode).toBe(403);
+                expect.soft(foreign.json()).toEqual({ error: 'credential_scope_denied' });
+                const keyless = await read(`/v2/sessions/${keylessSessionId}`);
+                expect.soft(keyless.statusCode, keyless.body).toBe(200);
+                if (keyless.statusCode === 200) expect(keyless.json().accessKey).toEqual({ machineEnvelope: null });
+                const currentness = await read('/v1/account/encryption/currentness');
+                expect.soft(currentness.statusCode).toBe(403);
+                expect.soft(currentness.json()).toEqual({ error: 'present_user_required' });
+                await db.session.update({ where: { id: sessionId }, data: {
+                    runtimeMachineTarget: { ...placement, sessionId, installationId: other.installationId },
+                } });
+                const replaced = await read(`/v2/sessions/${sessionId}`);
+                expect.soft(replaced.statusCode).toBe(403);
+                expect.soft(replaced.json()).toEqual({ error: 'credential_scope_denied' });
+            }, { authentication: 'real' });
+        } finally {
+            await db.accessKey.deleteMany({ where: { accountId: owner.id } });
+            await db.session.deleteMany({ where: { accountId: owner.id } });
+            await db.machine.deleteMany({ where: { id: { in: [machine.id, other.id] } } });
+            await db.account.deleteMany({ where: { id: { in: [owner.id, custodian.id] } } });
         }
     });
 

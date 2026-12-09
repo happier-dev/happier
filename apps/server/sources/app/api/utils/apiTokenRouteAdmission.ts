@@ -1,4 +1,5 @@
 import { z } from "zod/mini";
+import { encodeBase64 } from "privacy-kit";
 
 import type {
     RestrictedCredentialRouteBinding,
@@ -29,6 +30,9 @@ import {
     type ExactAutomationWorkerPublisher,
 } from "@/app/api/routes/automations/automationWorkerPublisher";
 import { db } from "@/storage/db";
+import type { Tx } from "@/storage/inTx";
+import { readSessionMachineEnvelopeInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
+import { readStoredCommittedSessionInputMachineTarget } from "@/app/session/messages/sessionInputAdmission";
 import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { MANAGED_SESSION_BIRTH_HEADER_V1, readSessionLaunchHeaderV1,
     SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -260,6 +264,34 @@ export function resolveEnrolledRestrictedMachineScope(
     registeredMachineId: string | null | undefined,
 ): VerifiedAuthToken["restrictedMachine"] {
     return scope && registeredMachineId === scope.machineId ? scope : undefined;
+}
+
+function isRestrictedMachineSessionResumeRoute(request: AuthenticatedRouteRequest): boolean {
+    return request.method === "GET" && request.routeOptions?.url === "/v2/sessions/:sessionId";
+}
+
+/** Decide exact placement in the snapshot used to read the Session detail. */
+export async function resolveRestrictedMachineSessionResumeAdmissionInTx(
+    tx: Tx,
+    request: AuthenticatedRouteRequest,
+): Promise<Readonly<{ accountId: string; machineEnvelope: string | null }> | undefined> {
+    if (request.authTokenKind !== "restricted_machine" || !isRestrictedMachineSessionResumeRoute(request)) return undefined;
+    const scope = resolveEnrolledRestrictedMachineScope(request.authRestrictedMachine, request.authMachineId);
+    const sessionId = readRecord(request.params)?.sessionId;
+    if (!scope || typeof sessionId !== "string") return undefined;
+
+    const session = await tx.session.findUnique({
+        where: { id: sessionId },
+        select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true },
+    });
+    const target = session && readStoredCommittedSessionInputMachineTarget(session);
+    if (!target || target.homeId !== scope.homeId || target.machineId !== scope.machineId
+        || target.installationId !== scope.installationId) return undefined;
+
+    const envelope = await readSessionMachineEnvelopeInTx(tx, {
+        accountId: target.accountId, machineId: scope.machineId, sessionId,
+    });
+    return { accountId: target.accountId, machineEnvelope: envelope ? encodeBase64(envelope) : null };
 }
 
 type RestrictedMachineRunRoute = "claim" | "accepted-snapshot.resolve" | "initialize";
@@ -548,8 +580,10 @@ export function isRestrictedAuthTokenDeniedForRoute(
             if (request.method === "GET") {
                 const path = request.routeOptions?.url;
                 // Before registration, the signed scope is present but its sign-in has no Machine binding.
+                if (!resolveEnrolledRestrictedMachineScope(scope, request.authMachineId)) return true;
+                // The detail route consults the committed placement inside its read snapshot.
+                if (isRestrictedMachineSessionResumeRoute(request)) return false;
                 return (path !== "/v1/machines/:id" && path !== "/v1/machines/:id/installation-data-key")
-                    || !resolveEnrolledRestrictedMachineScope(scope, request.authMachineId)
                     || readRecord(request.params)?.id !== scope.machineId;
             }
             const body = readRecord(request.body);

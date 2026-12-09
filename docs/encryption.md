@@ -4478,6 +4478,16 @@ body under the installation key. The Home checks current placement for both
 reads. The installed transport exposes neither the Account's AccessKey data
 nor grant writes. The daemon must present both authorities for all three calls.
 
+An enrolled Restricted installation can read an existing Session at
+`GET /v2/sessions/:sessionId` when the committed placement matches the same
+Home, Machine and installation. This read uses the installed bearer and the
+persisted placement. It returns Session runtime detail with
+`session.dataEncryptionKey` set to null and a top-level
+`accessKey.machineEnvelope` containing the Session key sealed to the installation,
+or null when no installation envelope exists. Another placement receives
+`403 credential_scope_denied`. The Account currentness read continues to return
+`403 present_user_required`.
+
 For a Run pinned by an armed Always-On Automation enrollment, the installation
 can sign a Workflow claim, resolve the accepted snapshot, and initialize that
 Run at attempt one. All three requests carry the same sealed Run grant. Home

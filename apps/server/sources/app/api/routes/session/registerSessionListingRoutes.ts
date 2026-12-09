@@ -71,7 +71,7 @@ import { readSessionAccessProjectionContextInTx, resolveSessionAccessForRowsInTx
 import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { listQueuedExecutionRunPendingTargetsForSessions } from "@/app/session/pending/pendingMessageService";
 import { loadPendingActivationPublicationsInTx } from '@/app/session/pending/publishPendingMutation';
-import { PRESENT_USER_REQUIRED_ERROR } from "@/app/api/utils/apiTokenRouteAdmission";
+import { PRESENT_USER_REQUIRED_ERROR, resolveRestrictedMachineSessionResumeAdmissionInTx } from "@/app/api/utils/apiTokenRouteAdmission";
 import { projectSessionManagerForRowsInTx, readSessionFinishedTurnsInTx, SESSION_FINISHED_TURN_SELECT } from "@/app/session/awareness/sessionManagerProjection";
 import { projectSessionTurnWaitingHttpResponse } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
 import { readAcceptedSessionTeamCredentialProviderModelBindingsInTx } from '@/app/teams/credentials/sessionBinding';
@@ -1346,8 +1346,11 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
 }
 
 /** Scalar consumers use the same admitted fact loader as batches. */
-export async function readSessionDetail(input: SessionDetailInput & Readonly<{ sessionId: string }>): Promise<SessionDetailResponse> {
-    const result = (await readSessionDetails({ ...input, sessionIds: [input.sessionId] })).get(input.sessionId)!;
+export async function readSessionDetail(
+    input: SessionDetailInput & Readonly<{ sessionId: string }>,
+    tx?: Tx,
+): Promise<SessionDetailResponse> {
+    const result = (await readSessionDetails({ ...input, sessionIds: [input.sessionId] }, tx ? { tx } : undefined)).get(input.sessionId)!;
     if (result.status === 'rejected') throw result.reason;
     return result.value;
 }
@@ -1558,7 +1561,29 @@ export function registerSessionListingRoutes(app: Fastify) {
             },
         },
     }, async (request, reply) => {
-        const result = await readSessionDetail({ userId: request.userId, sessionId: request.params.sessionId, authentication: readSessionAccessAuthenticationFromRequest(request), accessProjectionVersion: request.query?.accessProjectionVersion, storedContentCompatibility: readAccountStoredContentCompatibilityForHttpRequest(request),
+        const input = {
+            sessionId: request.params.sessionId,
+            authentication: readSessionAccessAuthenticationFromRequest(request),
+            accessProjectionVersion: request.query?.accessProjectionVersion,
+            storedContentCompatibility: readAccountStoredContentCompatibilityForHttpRequest(request),
+        };
+        if (request.authTokenKind === "restricted_machine") {
+            const result = await captureReadSnapshot(async tx => {
+                const admission = await resolveRestrictedMachineSessionResumeAdmissionInTx(tx, request);
+                if (!admission) return { status: 403, body: { error: "credential_scope_denied" } } as const;
+
+                // Only this admitted Session uses its owner's stored runtime projection.
+                const detail = await readSessionDetail({ ...input, userId: admission.accountId, runtimeSnapshot: true }, tx);
+                if (detail.status !== 200) return detail;
+                return { status: 200, body: parseProjectedSessionByIdResponse({
+                    session: { ...detail.body.session, dataEncryptionKey: null },
+                    accessKey: { machineEnvelope: admission.machineEnvelope },
+                }) } as const;
+            });
+            if (result.status === 200) return reply.serializer(JSON.stringify).code(200).send(result.body);
+            return reply.code(result.status).send(result.body);
+        }
+        const result = await readSessionDetail({ ...input, userId: request.userId,
             ...(request.query?.projection === SESSION_DETAIL_FINISHED_TURN_PROJECTION
                 ? { runtimeSnapshot: true, finishedTurn: true }
                 : request.query?.projection === SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION ? { runtimeSnapshot: true } : {}) });
