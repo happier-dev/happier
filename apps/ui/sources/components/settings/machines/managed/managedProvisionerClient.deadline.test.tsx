@@ -1,4 +1,9 @@
 import * as React from 'react';
+import nacl from 'tweetnacl';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExternalActionMachineBootstrapV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -24,6 +29,27 @@ afterEach(async () => {
     vi.restoreAllMocks();
 });
 
+// Substitute only Home HTTP: real custody, authorization and cancellation owners execute.
+const installationPublicKey = encodeBase64(nacl.box.keyPair().publicKey, 'base64');
+function controllerHttp(path: string, homeId: string, init?: RequestInit): Response | null {
+    if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === 'controller'
+        ? { ...createPlainMachineRowFixture({ id, accountId: 'catalog-owner', machine: createManagedControllerMachineFixture({ id, installationId: 'installation', installationPublicKey }) }), installationId: 'installation', installationPublicKey } : null);
+    if (!path.startsWith('/v1/actions/') || !path.endsWith('/execution-authorization')) return null;
+    const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+    const actionId = ActionIdSchema.parse(path.slice('/v1/actions/'.length, -'/execution-authorization'.length));
+    return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-authorization', binding: {
+        accountId: 'catalog-owner', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
+        machineId: 'controller', installationId: 'installation', custodianAccountId: 'catalog-owner', accountEncryptionMode: 'plain',
+        actionId, requestId: request.envelope.requestId, target: request.envelope.target,
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+    } }));
+}
+function readEnvelope(init?: RequestInit) {
+    const body: unknown = JSON.parse(String(init?.body));
+    const carrier = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
+    return ExternalActionRequestEnvelopeV1Schema.parse(carrier.success ? carrier.data.envelope : body);
+}
+
 describe('managed catalog request lifetime', () => {
     it('keeps slow Account preparation and dispatch within the caller lifetime', async () => {
         const serverUrl = 'https://catalog-preparation.example.test';
@@ -42,6 +68,8 @@ describe('managed catalog request lifetime', () => {
         let requestSignal: AbortSignal | null | undefined;
         setRuntimeFetch(async (url, init) => {
             const path = new URL(String(url)).pathname;
+            const controllerResponse = controllerHttp(path, homeId, init);
+            if (controllerResponse) return controllerResponse;
             if (path === '/v1/account/encryption') {
                 const pending = new Promise<void>(resolve => { releasePreparation = resolve; });
                 preparationIssued();
@@ -63,10 +91,11 @@ describe('managed catalog request lifetime', () => {
         const pending = createDefaultActionExecutor().execute('machines.provisioners.list',
             { homeId, controller: { machineId: 'controller', installationId: 'installation' } },
             { serverId: homeId, expectedAccountId: 'catalog-owner', surface: 'ui', authority: 'present_user', actionRequestId: 'preparation-read', signal: caller.signal });
-        await preparing;
+        await Promise.race([preparing, pending.then(result => { throw new Error(`Action settled before preparation: ${JSON.stringify(result)}`); })]);
         await vi.advanceTimersByTimeAsync(DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS + 1);
         releasePreparation();
-        await dispatched;
+        await vi.advanceTimersByTimeAsync(0);
+        await Promise.race([dispatched, pending.then(result => { throw new Error(`Action settled before dispatch: ${JSON.stringify(result)}`); })]);
         await vi.advanceTimersByTimeAsync(DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS + 1);
         expect(requestSignal?.aborted).toBe(false);
         const settled = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
@@ -84,7 +113,7 @@ describe('managed catalog request lifetime', () => {
         await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: homeId }, { token });
         const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
         await publishMachineInventoryForTest({ serverId: homeId, accountId: 'catalog-owner' }, [createManagedControllerMachineFixture({
-            id: 'controller', installationId: 'installation', activeAt: Date.now(), kind: 'persistent',
+            id: 'controller', installationId: 'installation', installationPublicKey, activeAt: Date.now(), kind: 'persistent',
         })]);
         let issued!: () => void;
         const dispatched = new Promise<void>(resolve => { issued = resolve; });
@@ -93,6 +122,8 @@ describe('managed catalog request lifetime', () => {
         // Only HTTP is substituted. The real Action, scope, catalog hook and mount lifetime run.
         setRuntimeFetch(async (url, init) => {
             const path = new URL(String(url)).pathname;
+            const controllerResponse = controllerHttp(path, homeId, init);
+            if (controllerResponse) return controllerResponse;
             if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
             if (path === '/v1/auth/ping') return Response.json({});
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
@@ -111,6 +142,7 @@ describe('managed catalog request lifetime', () => {
         const screen = await renderScreen(<ListPresentationProvider value="page">
             <MachineProvisionerPicker serverId={homeId} />
         </ListPresentationProvider>);
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
         await dispatched;
         await act(async () => { await vi.advanceTimersByTimeAsync(DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS + 1); });
         expect(catalogSignal?.aborted).toBe(false);
@@ -135,15 +167,14 @@ describe('managed catalog request lifetime', () => {
         let requestSignal: AbortSignal | null | undefined;
         setRuntimeFetch(async (url, init) => {
             const path = new URL(String(url)).pathname;
+            const controllerResponse = controllerHttp(path, homeId, init);
+            if (controllerResponse) return controllerResponse;
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v1/machines') return Response.json([ExternalActionMachineBootstrapV1Schema.parse({ id: 'controller', kind: 'persistent', active: true,
                 installationId: 'installation', revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null,
                 access: { custodian: { accountId: 'catalog-owner', displayName: 'Catalog owner' }, accessState: 'ready', role: 'manage', resourceMode: 'plain' } })]);
-            // The controller row is read through the batched Machine reader.
-            if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, machineId => machineId === 'controller'
-                ? { ...createPlainMachineRowFixture({ id: 'controller', accountId: 'catalog-owner' }), installationId: 'installation' } : null);
             requestSignal = init?.signal;
-            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
+            const envelope = readEnvelope(init);
             const pending = new Promise<void>(resolve => { release = resolve; });
             issued();
             await pending;
@@ -167,13 +198,15 @@ describe('managed catalog request lifetime', () => {
                             ...(actionId !== 'machines.provisioners.list' ? { contribution: { pluginId: 'custom.compute', localId: 'vm' } } : {}),
                             ...(actionId === 'machines.provisioners.options' ? { selectors: {} } : {}) },
                     context: { surface: 'ui', authority: 'present_user', actionRequestId: actionId } });
+                await vi.advanceTimersByTimeAsync(0);
                 await Promise.race([dispatched, pending.then(result => {
-                    throw new Error(`Action settled before dispatch: ${JSON.stringify(result)}`);
+                    throw new Error(`Action ${actionId} settled before dispatch: ${JSON.stringify(result)}`);
                 })]);
                 await vi.advanceTimersByTimeAsync(DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS + 1);
                 expect(requestSignal?.aborted).toBe(false);
                 release();
-                expect(await pending).toMatchObject({ ok: true });
+                const result = await pending;
+                expect(result, `${actionId}: ${JSON.stringify(result)}`).toMatchObject({ ok: true });
             }
         } finally { account.dispose(); }
     });
