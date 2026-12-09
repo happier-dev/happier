@@ -26,32 +26,32 @@ const environment = { serverId: text, environmentId: text };
 const maybe = (schema: ReturnType<typeof defineProtocolString>) =>
   defineProtocolUnion([schema, defineProtocolLiteral(null)]).optional();
 
-export const exceptionOccurrencesReadInputSchema = defineProtocolObject(
-  {
-    ...environment,
-    fingerprint: text,
-    page: defineProtocolObject(
-      {
-        limit: defineProtocolNumber({ integer: true, minimum: 1 }),
-        before: defineProtocolObject(
-          { at: time, id: text },
-          { policy: 'closed' },
-        ).optional(),
-      },
-      { policy: 'closed' },
-    ),
-    /** Demand one occurrence's redacted stack; list items never carry stacks. */
-    occurrenceId: text.optional(),
-    /** Read its detail without walking the occurrence list. */
-    detailOnly: defineProtocolLiteral(true).optional(),
-    /** Demand the group's per-bucket counts and Requests affected over an authored retained window. */
-    window: defineProtocolObject(
-      { since: time, until: time, bucketMs: defineProtocolNumber({ integer: true, minimum: 1 }) },
-      { policy: 'closed' },
-    ).optional(),
-  },
-  { policy: 'closed' },
-);
+const occurrenceReadFields = {
+  ...environment,
+  page: defineProtocolObject(
+    {
+      limit: defineProtocolNumber({ integer: true, minimum: 1 }),
+      before: defineProtocolObject(
+        { at: time, id: text },
+        { policy: 'closed' },
+      ).optional(),
+    },
+    { policy: 'closed' },
+  ),
+  /** Demand one occurrence's redacted stack; list items never carry stacks. */
+  occurrenceId: text.optional(),
+  /** Read its detail without walking the occurrence list. */
+  detailOnly: defineProtocolLiteral(true).optional(),
+  /** Demand the group's per-bucket counts and Requests affected over an authored retained window. */
+  window: defineProtocolObject(
+    { since: time, until: time, bucketMs: defineProtocolNumber({ integer: true, minimum: 1 }) },
+    { policy: 'closed' },
+  ).optional(),
+};
+export const exceptionOccurrencesReadInputSchema = defineProtocolUnion([
+  defineProtocolObject({ ...occurrenceReadFields, fingerprint: text }, { policy: 'closed' }),
+  defineProtocolObject({ ...occurrenceReadFields, issueId: text }, { policy: 'closed' }),
+]);
 const occurrenceSchema = defineProtocolObject(
   {
     id: text,

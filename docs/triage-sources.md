@@ -676,7 +676,9 @@ The portable Account Actions discover the source and read issue metadata while
 the collector is offline. The scan lists the reader's own records first, then
 records shared with them, using owner-relative refs for the shared records.
 Occurrences and stacks stay on the collector and are read on demand through
-`happier.telemetry/actions/capture/exceptions/occurrences/read`.
+`happier.telemetry/actions/capture/exceptions/occurrences/read`. The Team-shared
+detail uses the Issue ID. The Environment admits the read before the collector
+resolves the stored fingerprint. The Account source omits the raw grouping value.
 
 ### Operations failure investigation (0.3 development source)
 

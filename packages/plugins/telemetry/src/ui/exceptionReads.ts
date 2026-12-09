@@ -53,12 +53,11 @@ type Cursor = NonNullable<
   Extract<OccurrencesResult, { status: 'ok' }>['nextCursor']
 >;
 
-/** Where this issue's occurrences live: the Environment on the viewer's Home, grouped by fingerprint. */
+/** An Environment occurrence read on the viewer's Home. */
 export type ExceptionOccurrenceAddressV1 = Readonly<{
   serverId: string;
   environmentId: string;
-  fingerprint: string;
-}>;
+} & ({ fingerprint: string } | { issueId: string })>;
 
 export type ExceptionReadFailureV1 = Readonly<{
   code: string;

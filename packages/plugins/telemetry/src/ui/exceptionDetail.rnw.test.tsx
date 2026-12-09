@@ -541,17 +541,36 @@ describe('the Happier exception detail', () => {
       ? 'Code: telemetry_collector_read_failed' : 'telemetry_collector_read_failed')).resolves.toBeDefined();
   });
 
-  it('sends a Team-shared issue to its owner’s collector instead of reading', async () => {
+  it('opens the Team-shared issue’s occurrences by its Issue ID', async () => {
     const { page, calls } = await mount(
       (await detailInput(true, 'occurrences')) as unknown as JsonValue,
       okRead,
     );
     await vi.waitFor(async () => {
-      await expect(
-        page.getByText('Occurrences stay with the owner'),
-      ).resolves.toBeDefined();
+      await expect(page.getByText('v1.43 · api-2')).resolves.toBeDefined();
     });
-    expect(calls).toEqual([]);
+    expect(calls).toEqual([{
+      localId: 'capture/exceptions/occurrences/read',
+      input: {
+        serverId: 'home-1',
+        environmentId: 'env-production',
+        issueId: 'issue-1',
+        page: { limit: 25 },
+        window: expect.objectContaining({ bucketMs: expect.any(Number) }),
+      },
+    }]);
+  });
+
+  it('keeps the typed Environment refusal visible beside a Team-shared issue', async () => {
+    const { page } = await mount(
+      (await detailInput(true, 'occurrences')) as unknown as JsonValue,
+      async () => { throw new PluginError({ code: 'deployment_access_denied', message: 'This Environment refused occurrence access.' }); },
+    );
+    await vi.waitFor(async () => {
+      await expect(page.getByText('This Environment refused occurrence access.')).resolves.toBeDefined();
+    });
+    await page.press(await page.getByRole('button', { name: 'Details' }));
+    await expect(page.getByText('deployment_access_denied')).resolves.toBeDefined();
   });
 
   it('keeps the issue usable when the collector is away and reads again on Retry', async () => {

@@ -50,6 +50,13 @@ type IssueRows = Map<string, ExceptionIssueRow>;
 const UNAVAILABLE = 'telemetry_issue_projection_unavailable';
 const CONFLICT = 'plugin_collection_conflict';
 
+function issueNotFound(): PluginError {
+  return new PluginError({
+    code: 'telemetry_issue_not_found',
+    message: 'The issue is not available on this collector.',
+  });
+}
+
 function signalAborted(error: unknown): boolean {
   return error instanceof Error && error.name === 'AbortError';
 }
@@ -271,6 +278,12 @@ export function createExceptionIssueWriter(
 
   return {
     status: (): ExceptionIssueProjectionStatus => status,
+    /** Resolve an Issue ID inside the caller's already admitted Environment. */
+    async readOccurrenceFingerprint(environment: ExceptionIssueEnvironment, rowId: string, signal: AbortSignal): Promise<string> {
+      const current = await options.issues.get(rowId, { signal });
+      if (!current || current.value.environmentId !== environment.environmentId) throw issueNotFound();
+      return current.value.fingerprint;
+    },
     reconcileEnvironments(environmentIds: readonly string[]) {
       // Only assigned Environments retain their Account row projection.
       // Work in flight can finish into a retired map without retaining it.
@@ -351,11 +364,7 @@ export function createExceptionIssueWriter(
         const rows = known.get(input.environment.environmentId)?.rows;
         const cached = rows?.get(input.rowId);
         const current = cached ?? await options.issues.get(input.rowId);
-        const absent = () => new PluginError({
-          code: 'telemetry_issue_not_found',
-          message: 'The issue is not available on this collector.',
-        });
-        if (!current || current.value.environmentId !== input.environment.environmentId) throw absent();
+        if (!current || current.value.environmentId !== input.environment.environmentId) throw issueNotFound();
         rows?.set(input.rowId, current);
         const [group] = await options.store.exceptionGroups({
           worktree: input.environment.partition,
@@ -367,7 +376,7 @@ export function createExceptionIssueWriter(
           const refreshed = refreshExceptionIssue(existing.value, group, now());
           return refreshed === existing.value ? null : refreshed;
         }, cached !== undefined);
-        if (!row) throw absent();
+        if (!row) throw issueNotFound();
         const settledRow = await reconcileGrant(row, rows);
         if (settledRow.value.teamGrantFailure) throw new PluginError({ code: settledRow.value.teamGrantFailure.code });
         return settledRow;

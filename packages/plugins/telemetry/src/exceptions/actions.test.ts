@@ -15,6 +15,8 @@ import { startCollectorIssueProjection } from './collectorIssues.js';
 import { exceptionOccurrencesReadResultSchema } from './contracts.js';
 import { TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1 } from './issueRecord.js';
 import type { ExceptionIssueTransition } from './issueWriter.js';
+import { exceptionLocalRefV1, TELEMETRY_EXCEPTION_SOURCE_DESCRIPTOR_V1, TELEMETRY_EXCEPTION_SOURCE_V1 } from './source.js';
+import { TELEMETRY_EXCEPTION_SOURCE_ACTION_IDS } from './sourceActions.js';
 
 const local = (id: string) =>
   database.databaseActionLocalIdV1(id as database.DatabaseActionIdV1);
@@ -316,6 +318,53 @@ describe('native exception Actions on the collector', () => {
           services: { storage: { account: { collection: () => account.collection } } as unknown as PluginServices['storage'] } },
       ));
       expect(await readIssue()).toMatchObject({ kind: 'present', detailData: { status: 'resolved' } });
+
+      const serverId = 'home';
+      const environmentId = 'env';
+      const sharedContext = { surface: 'plugin' as const, accountScope: { serverId, accountId: 'member-1' } };
+      const shared = TriageGetResultV1Schema.parse(await host.invokeAction(
+        TELEMETRY_EXCEPTION_SOURCE_ACTION_IDS.get,
+        { v: 1, instance, localRef: exceptionLocalRefV1(row!.rowId, 'collector-owner') },
+        { ...sharedContext, services: { storage: { account: { collection: () => ({
+          sharing: { get: async () => ({ ...row!, ownerAccountId: 'collector-owner', access: 'view' }) },
+        }) } } as unknown as PluginServices['storage'] } },
+      ));
+      if (shared.kind !== 'present') throw new Error('Expected the Team-shared issue');
+      expect(shared.detailData).not.toHaveProperty('fingerprint');
+      const readById = (issueId: string, selectedEnvironment = environmentId) => host.invokeAction(
+        local(database.TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1),
+        { serverId, environmentId: selectedEnvironment, issueId, page: { limit: 1 }, occurrenceId: 'exception:b' },
+        sharedContext,
+      );
+      const beforeSharedRead = admissions;
+      const fromShared = await readById(shared.localRef.entryId);
+      expect(fromShared).toMatchObject({
+        status: 'ok', items: [{ id: 'exception:b' }], stacktrace: 'at total (/srv/app/cart.js:4:9)',
+      });
+      expect(JSON.stringify(fromShared)).not.toContain('fp-1');
+      expect(admissions - beforeSharedRead).toBe(1);
+
+      const foreign = createInMemoryAccountCollection({
+        definition: TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1,
+        pluginId: 'happier.telemetry',
+      });
+      await foreign.collection.put({ ...row!.value, id: 'foreign-issue' }, { expectedRevision: 'absent' });
+      const beforeRefusals = { statements: fixture.statements.length, admissions };
+      refuse = true;
+      await expect(readById(shared.localRef.entryId)).rejects.toMatchObject({ code: 'deployment_access_denied' });
+      refuse = false;
+      for (const [issueId, scope] of [
+        ['foreign-issue', environmentId],
+        ['missing-issue', environmentId],
+        [shared.localRef.entryId, 'other'],
+      ] as const) {
+        await expect(readById(issueId, scope)).rejects.toMatchObject({
+          code: 'telemetry_issue_not_found',
+          message: 'The issue is not available on this collector.',
+        });
+      }
+      expect(admissions - beforeRefusals.admissions).toBe(4);
+      expect(fixture.statements).toHaveLength(beforeRefusals.statements);
 
       const edit = (operation: Record<string, unknown>, environmentId = 'env') => host.invokeAction(
         local(database.TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1),

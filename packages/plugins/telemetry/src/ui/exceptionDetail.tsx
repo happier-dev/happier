@@ -8,8 +8,7 @@
  *
  * Issue facts (title, status, counts, versions) are Account data and arrive with the exact read.
  * Occurrences and stacks stay on the collector and are read only while their panel is open. A
- * Team-shared issue carries no collector address: its occurrences live on the owner's collector,
- * and the surface says so instead of reading.
+ * Team-shared issue uses its Issue ID so the collector can admit the read without exposing its grouping value.
  */
 
 import * as React from 'react';
@@ -354,13 +353,13 @@ function SharedNote(): React.ReactElement {
 
 /* ---------------------------------------------------------- collector reads */
 
-function SharedOccurrences(): React.ReactElement {
+function OccurrenceHomeUnavailable(): React.ReactElement {
   return (
     <EmptyState
-      title="Occurrences stay with the owner"
-      titleKey="plugins.telemetry.exceptions.sharedOccurrences"
-      description="A Team shared this issue with you. Its title, counts and status are here; its occurrences and stacks live on the owner’s collector."
-      descriptionKey="plugins.telemetry.exceptions.sharedOccurrences.description"
+      title="Occurrences unavailable"
+      titleKey="plugins.telemetry.exceptions.occurrenceHomeUnavailable"
+      description="Open this issue from its Home to read occurrences and stacks."
+      descriptionKey="plugins.telemetry.exceptions.occurrenceHomeUnavailable.description"
     />
   );
 }
@@ -899,24 +898,25 @@ function ExceptionDetailBody({
   const nowMs = Date.now();
   const serverId = accountScope?.serverId;
   const fingerprint = data.fingerprint;
+  const issueId = input.observation.entryRef.entryId;
+  const shared = fingerprint === undefined;
+  const writeServerId = shared ? undefined : serverId;
   const address = React.useMemo(
     (): ExceptionOccurrenceAddressV1 | null =>
-      serverId === undefined || fingerprint === undefined
+      serverId === undefined
         ? null
-        : { serverId, environmentId: data.environmentId, fingerprint },
-    [data.environmentId, fingerprint, serverId],
+        : { serverId, environmentId: data.environmentId, ...(fingerprint === undefined ? { issueId } : { fingerprint }) },
+    [data.environmentId, fingerprint, issueId, serverId],
   );
   const controller = useExceptionOccurrences(address, signal);
   const traceSource = React.useMemo(() => address === null ? null : ({
     kind: 'environment' as const, serverId: address.serverId, environmentId: address.environmentId,
   }), [address]);
   const trace = useOccurrenceTrace(traceSource, controller.selected?.traceId ?? null, signal);
-  const shared = fingerprint === undefined;
-
   const panels: Readonly<Record<string, React.ReactNode>> = {
     'stack-trace':
       address === null ? (
-        <SharedOccurrences />
+        <OccurrenceHomeUnavailable />
       ) : (
         <StackTracePanel
           controller={controller}
@@ -929,7 +929,7 @@ function ExceptionDetailBody({
       ),
     occurrences:
       address === null ? (
-        <SharedOccurrences />
+        <OccurrenceHomeUnavailable />
       ) : (
         <OccurrencesPanel
           controller={controller}
@@ -939,11 +939,11 @@ function ExceptionDetailBody({
       ),
     // Lifecycle writes go through the collector's single writer, which holds the owner's record.
     actions:
-      address === null ? null : (
+      writeServerId === undefined ? null : (
         <ExceptionWrites
           data={data}
-          issueId={input.observation.entryRef.entryId}
-          serverId={address.serverId}
+          issueId={issueId}
+          serverId={writeServerId}
         />
       ),
   };
@@ -956,17 +956,17 @@ function ExceptionDetailBody({
       retention={PANEL_RETENTION}
       ariaLabel={text('plugins.telemetry.exceptions.tabsLabel', 'Exception detail sections')}
       panels={{ ...panels, overview: <OverviewPanel data={data} shared={shared}
-        controller={address === null ? null : controller} locale={locale} nowMs={nowMs} metadataEditor={metadataEditor} /> }}
+        controller={shared || address === null ? null : controller} locale={locale} nowMs={nowMs} metadataEditor={metadataEditor} /> }}
     />
   );
   return (
     <Screen safeArea>
       {panel === 'overview' && serverId !== undefined && data.teamGrantFailure ? (
-        <ExceptionGrantFailure data={data} issueId={input.observation.entryRef.entryId} serverId={serverId} signal={signal} />
+        <ExceptionGrantFailure data={data} issueId={issueId} serverId={serverId} signal={signal} />
       ) : null}
       {/* The header's own write: Resolve beside Investigate, one press. The actions panel keeps every write. */}
-      {panel === 'actions' || address === null ? renderPanel() : (
-        <ExceptionWrites data={data} issueId={input.observation.entryRef.entryId} serverId={address.serverId} header>
+      {panel === 'actions' || writeServerId === undefined ? renderPanel() : (
+        <ExceptionWrites data={data} issueId={issueId} serverId={writeServerId} header>
           {renderPanel}
         </ExceptionWrites>
       )}
