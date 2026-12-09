@@ -228,6 +228,7 @@ export function createQualifiedExternalSessionHookDaemonIngress(input: Readonly<
     machineId: string;
     projection: Projection;
     isFeatureEnabled(): boolean;
+    waitForBootstrap?: (signal: AbortSignal) => Promise<void> | null;
     shouldCommit?: () => boolean;
     readAccountScopeKey?: () => string | null;
     resolveDurableCurrentLink?: (
@@ -244,6 +245,7 @@ export function createQualifiedExternalSessionHookDaemonIngress(input: Readonly<
     const resolveDurable = input.resolveDurableCurrentLink
         ?? resolveDurableCurrentLink;
     return createQualifiedExternalSessionHookIngress({
+        waitForBootstrap: input.waitForBootstrap,
         readAccountScopeKey: input.readAccountScopeKey ?? (() =>
             getActiveAccountSettingsSnapshot()?.scopeKey?.trim() || null),
         shouldCommit: () => (

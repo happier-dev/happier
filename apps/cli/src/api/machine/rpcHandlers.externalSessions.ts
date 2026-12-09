@@ -1,4 +1,5 @@
 import { createExternalSessionActionOperationOwner } from '@/session/actions/externalSessions/actionOperationOwner';
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { EXTERNAL_SESSION_IMPORT_PUBLICATION_FENCE_VERSION_V1, EXTERNAL_SESSION_RUNTIME_BOUND_ADMISSION_VERSION_V3 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { EXTERNAL_SESSION_SOURCE_UNAVAILABLE_OCCURRENCE_EVENT_V1 } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
@@ -652,13 +653,13 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
   let sessionHookListener: Promise<QualifiedExternalSessionHookListener> | null = null;
   let sessionHookTransition: Promise<PluginSessionHookManagementDaemonHost | null>
     = Promise.resolve(null);
-  let sessionHookLifecycleDisposed = false;
+  const sessionHookLifecycleStop = new AbortController();
   const reconcileSessionHookLifecycle =
     (): Promise<PluginSessionHookManagementDaemonHost | null> => {
       sessionHookTransition = sessionHookTransition
         .catch(() => null)
         .then(async () => {
-        const enabled = !sessionHookLifecycleDisposed
+        const enabled = !sessionHookLifecycleStop.signal.aborted
           && params.machineId !== undefined
           && resolveSessionHookFeatureDecision().state === 'enabled';
         if (!enabled) {
@@ -678,13 +679,19 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
           PluginSessionHookManagementDaemonHost | null = null;
         let expectedListener:
           Promise<QualifiedExternalSessionHookListener> | null = null;
+        let bootstrap: Promise<void> | null = null;
         const ingress = createQualifiedExternalSessionHookDaemonIngress({
           machineId: params.machineId!,
           projection: observationProjection,
+          // The retained endpoint binds before its durable grants are restored.
+          waitForBootstrap: (signal) => bootstrap && raceWithAbort(
+            bootstrap,
+            AbortSignal.any([signal, sessionHookLifecycleStop.signal]),
+          ),
           isFeatureEnabled: () =>
             resolveSessionHookFeatureDecision().state === 'enabled',
           shouldCommit: () => (
-            !sessionHookLifecycleDisposed
+            !sessionHookLifecycleStop.signal.aborted
             && expectedHost !== null
             && expectedListener !== null
             && sessionHookHost === expectedHost
@@ -707,7 +714,8 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
         sessionHookListener = listener;
         sessionHookHost = host;
         try {
-          await host.hydrate();
+          bootstrap = host.hydrate();
+          await bootstrap;
         } catch (error) {
           // Listener startup gates active monitoring hydration, not the host's
           // durable passive-status and exact-custody cleanup operations. Keep
@@ -732,6 +740,8 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
             () => undefined,
           );
           throw error;
+        } finally {
+          bootstrap = null;
         }
         return host;
       });
@@ -1226,7 +1236,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
         'session_hook_hydration',
         () => unsubscribeSessionHookHydration?.(),
       );
-      sessionHookLifecycleDisposed = true;
+      sessionHookLifecycleStop.abort();
       await runCleanup(
         'session_hook_lifecycle',
         reconcileSessionHookLifecycle,

@@ -94,6 +94,7 @@ type CurrentLinkResolution =
     | Readonly<{ state: 'blocked' }>;
 
 type QualifiedExternalSessionHookIngressParams = Readonly<{
+    waitForBootstrap?: (signal: AbortSignal) => Promise<void> | null;
     shouldCommit?: () => boolean;
     readAccountScopeKey?: () => string | null;
     acquireRuntime(input: Readonly<{
@@ -471,15 +472,11 @@ export function createQualifiedExternalSessionHookIngress(
         async handleAuthenticatedEvent(
             input: QualifiedExternalSessionHookDeliveryInput,
         ): Promise<QualifiedExternalSessionHookDeliveryResult> {
-            const principal = principalsByToken.get(input.token);
             const totalDeadlineAtMs =
                 input.forwardingStartedAtMs + TOTAL_FORWARDING_DEADLINE_MS;
             const receivedAtMs = now();
             if (
-                !principal
-                || principal.state !== 'enabled'
-                || input.eventId !== principal.eventId
-                || !Number.isSafeInteger(input.observedAtMs)
+                !Number.isSafeInteger(input.observedAtMs)
                 || input.observedAtMs < 0
                 || input.observedAtMs > receivedAtMs
                 || !Number.isSafeInteger(input.forwardingStartedAtMs)
@@ -488,6 +485,24 @@ export function createQualifiedExternalSessionHookIngress(
                 || totalDeadlineAtMs <= receivedAtMs
                 || input.signal.aborted
             ) {
+                return { state: 'rejected' };
+            }
+            let principal = principalsByToken.get(input.token);
+            if (principal?.state !== 'enabled') {
+                const bootstrap = params.waitForBootstrap?.(input.signal);
+                if (bootstrap) {
+                    try {
+                        await bootstrap;
+                    } catch {
+                        return { state: 'rejected' };
+                    }
+                    if (input.signal.aborted || totalDeadlineAtMs <= now()) {
+                        return { state: 'rejected' };
+                    }
+                    principal = principalsByToken.get(input.token);
+                }
+            }
+            if (principal?.state !== 'enabled' || input.eventId !== principal.eventId) {
                 return { state: 'rejected' };
             }
             const accountScopeKeyAtStart =
