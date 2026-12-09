@@ -25,6 +25,7 @@ import { validateWorkflowDefinition } from './workflowValidationV1.js';
 import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
 import { actionStartTargetUnavailableV1 } from '../actions/executor/actionStartDiagnostics.js';
 import { sessionModelSelectionV2TeamBindingIntent } from '../providers/selection/v2.js';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '../providers/catalog/reasoningEffort.js';
 
 const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
 const context = {
@@ -180,6 +181,21 @@ const admitOriginSessionAuthority: NonNullable<MaterializeWorkflowAcceptedSnapsh
   }) === null;
 
 describe('materializeWorkflowAcceptedSnapshotV1', () => {
+  it.each([{ authored: '', selected: undefined }, { authored: 'high', selected: 'high' }])(
+    'projects the admitted Workflow effort $authored',
+    async ({ authored, selected }) => {
+      const result = await materialize({ definition: { ...definition, defaults: { agentTarget,
+        sessionConfigOptionOverrides: { v: 1, updatedAt: 0, overrides: {
+          [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: authored, updatedAt: 0 },
+        } },
+      } } });
+      if (!result.ok) throw new Error(result.error.code);
+      const [step] = await readWorkflowAcceptedAgentStartLeavesV1(result.snapshot);
+      expect(step?.engine).toEqual({ agentTargetKey: 'agent:happier.agent.codex/codex',
+        ...(selected === undefined ? {} : { effort: selected }),
+      });
+    },
+  );
   it('consumes the owner-validated root without reparsing it while still validating a newly resolved child', async () => {
     let prepared = false;
     const authored = new Proxy({ ...definition, blocks: [...definition.blocks,

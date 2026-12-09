@@ -8,6 +8,7 @@ import { admitAgentStartV1, readAgentMachineReachRefusalV1, AgentStartSessionCal
 import { SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
 import { BackendTargetKeyV2InputSchema, PersistedBackendTargetRefV2Schema, buildBackendTargetKeyV2, parseBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { normalizeConnectedServiceSelectionInput } from '../../connect/normalizeConnectedServiceSelectionInput.js';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortSelection } from '../../providers/catalog/reasoningEffort.js';
 import { AgentStartBaselineSelectionErrorV1, resolveAgentStartBaselineSelectionV1 } from './agentStartBaselineSelectionV1.js';
 export { resolveAgentStartBaselineSelectionV1 } from './agentStartBaselineSelectionV1.js';
 import { createPersonalSessionModelSelection, PersonalSessionModelRefSchema, projectSessionModelRefToExecutionModelSelection, projectSessionModelSelectionV2ToV1, SessionModelSelectionSchema, type SessionModelSelection } from '../../providers/selection/v2.js';
@@ -381,9 +382,9 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
     const projectSelectedEngine = (input: Readonly<Record<string, unknown>>, kind: 'spawn_new' | 'execution_run') => {
         if (!overrideEngine || !selected?.agentTarget)
             return input;
-        const effort = selected.sessionConfigOptionOverrides?.overrides.reasoning_effort?.value;
+        const effort = readProviderReasoningEffortSelection(selected.sessionConfigOptionOverrides?.overrides);
         const projected = projectAgentStartSelectionV1(input, { engine: { agentTargetKey: buildBackendTargetKeyV2(selected.agentTarget),
-                ...(selected.modelSelection ? { modelId: selected.modelSelection.ref.modelId } : {}), ...(typeof effort === 'string' ? { effort } : {}) },
+                ...(selected.modelSelection ? { modelId: selected.modelSelection.ref.modelId } : {}), ...(effort !== undefined ? { effort } : {}) },
             ...(kind === 'spawn_new' && selected.profileId ? { profileId: selected.profileId } : {}),
         }, kind, baseline, selected.modelSelection);
         // A native Execution Action profile is plugin-owned execution policy, not
@@ -853,11 +854,11 @@ export function projectAgentStartSelectionV1(input: Readonly<Record<string, unkn
         if (kind === 'spawn_new') {
             const configuration = SessionSpawnNewInputV2Schema.shape.configuration.parse(result.configuration);
             result.configuration = { model: { value: null, updatedAtMs: 0 }, mode: { value: null, updatedAtMs: 0 }, permissionIntent: { value: null, updatedAtMs: 0 }, ...configuration,
-                options: { ...configuration?.options, reasoning_effort: { value: stamped.engine.effort, updatedAtMs: 0 } } };
+                options: { ...configuration?.options, [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: stamped.engine.effort, updatedAtMs: 0 } } };
         }
         else {
             const overrides = AcpConfigOptionOverridesV1Schema.safeParse(input.sessionConfigOptionOverrides);
-            result.sessionConfigOptionOverrides = { v: 1, updatedAt: 0, overrides: { ...(overrides.success ? overrides.data.overrides : {}), reasoning_effort: { value: stamped.engine.effort, updatedAt: 0 } } };
+            result.sessionConfigOptionOverrides = { v: 1, updatedAt: 0, overrides: { ...(overrides.success ? overrides.data.overrides : {}), [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: stamped.engine.effort, updatedAt: 0 } } };
         }
     }
     return result;

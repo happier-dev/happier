@@ -13,6 +13,7 @@ import { isLaunchProfileV2, type AiLaunchProfile } from '../profiles/read.js';
 import type { ResolvedRoleV1 } from '../prompts/roles/rolesV1.js';
 import { resolveRoleSelectionV1 } from '../prompts/roles/resolveRoleSelectionV1.js';
 import { roleEngineModelFieldsV1 } from '../prompts/roles/roleArtifactV1.js';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortSelection } from '../providers/catalog/reasoningEffort.js';
 import { findAssignedProviderModelCredentialBinding, readAuthoredSessionModelSelection } from '../teams/credentials/sessionBindingIntentV1.js';
 import { parseAgentPermissionIntentV1Alias, type AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, type WorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
@@ -210,13 +211,13 @@ function agentLeaf(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'machineId' | 'wor
       facts: start.facts };
   }
   const agentTargetKey = buildBackendTargetKeyV2(selection.agentTarget!);
-  const effort = selection.sessionConfigOptionOverrides?.overrides.reasoning_effort?.value;
+  const effort = readProviderReasoningEffortSelection(selection.sessionConfigOptionOverrides?.overrides);
   const modelSelection = readAuthoredSessionModelSelection(selection);
   return {
     sourceKey: leaf.sourceKey, blockId: leaf.blockId, kind: leaf.executionTarget.kind,
     ...(leaf.role ? { roleId: leaf.role.roleId } : {}),
     engine: { agentTargetKey, ...roleEngineModelFieldsV1(modelSelection?.ref),
-      ...(typeof effort === 'string' ? { effort } : {}) },
+      ...(effort !== undefined ? { effort } : {}) },
     runsAs: leaf.executionTarget.kind === 'session' ? { kind: 'session' }
       : { kind: 'background_run', intent: leaf.role?.runsAs.kind === 'background_run' ? leaf.role.runsAs.intent : 'delegate' },
     workspaceWrites: leaf.role?.workspaceWrites ?? 'allow',
@@ -811,12 +812,12 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                     if (!roleResult.ok) return { ok: false, error: { ...roleResult.refusal, blockId: leaf.id } };
                     role = roleResult.selection;
                   }
+                  const authoredEffort = chosenLaunch.configuration?.options[PROVIDER_REASONING_EFFORT_OPTION_ID]?.value;
                   if (role.runsAs.kind !== 'session' || role.engine?.agentTargetKey !== buildBackendTargetKeyV2(chosenLaunch.agentTarget)
                     || authoredModel && role.engine.modelId !== authoredModel.ref.modelId
                     || chosenLaunch.profileId !== undefined && role.profileId !== chosenLaunch.profileId
                     || chosenLaunch.configuration?.model.value && role.engine.modelId !== chosenLaunch.configuration.model.value
-                    || chosenLaunch.configuration?.options.reasoning_effort?.value
-                      && role.engine.effort !== chosenLaunch.configuration.options.reasoning_effort.value) return unavailable(leaf.id);
+                    || authoredEffort && role.engine.effort !== authoredEffort) return unavailable(leaf.id);
                 }
                 let projected: unknown = role ? projectAgentStartSelectionV1(chosenLaunch,
                   { engine: role.engine!, ...(role.profileId ? { profileId: role.profileId } : {}) }, 'spawn_new',
