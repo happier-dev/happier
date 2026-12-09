@@ -116,13 +116,12 @@ export function blueskyAdapter(transport: Transport, origin: string, session: Bl
         if (!first) return undefined;
         if (first.type === 'video/mp4') return { $type: 'app.bsky.embed.video',
             video: await videoBlob(transport, origin, session, first), ...(first.altText ? { alt: first.altText } : {}) };
-        const images = [];
-        for (const entry of media) {
+        const images = await Promise.all(media.map(async (entry) => {
             const result = jsonBody(await request(transport, { url: xrpc(origin, 'com.atproto.repo.uploadBlob'),
                 method: 'POST', headers: { 'content-type': entry.type }, body: await entry.read(0, entry.size) }, { token }));
             if (!result.blob) throw refusal('media_invalid');
-            images.push({ image: result.blob, alt: entry.altText ?? '' });
-        }
+            return { image: result.blob, alt: entry.altText ?? '' };
+        }));
         return { $type: 'app.bsky.embed.images', images };
     }
     async function publish(part: Part, reply?: ReplyTarget) {

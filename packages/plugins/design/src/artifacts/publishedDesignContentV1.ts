@@ -23,6 +23,7 @@ export const PublishedDesignSystemV1Schema = DesignSystemV1Schema.safeExtend({ p
     });
 
 const readUtf8 = new TextDecoder('utf-8', { fatal: true });
+const writeUtf8 = new TextEncoder();
 
 function invalidSnapshot(): never {
     throw new PluginError({ code: 'design_invalid_snapshot', message: 'The published Design snapshot is invalid.' });
@@ -72,7 +73,7 @@ export function freezePublishedDesignTemplateV1(work: DesignWorkV1, media: Desig
     const frozen = freezeDesignPreview(work, media);
     const bytes = frozen.media ? encodeDesignPackageV1({
         snapshot: frozen.snapshot, assets: [...frozen.media.assets.values()], fontFaces: frozen.media.fontFaces,
-    }) : new TextEncoder().encode(frozen.snapshot);
+    }) : writeUtf8.encode(frozen.snapshot);
     decodePublishedDesignContentV1('designTemplate', bytes);
     return bytes;
 }
@@ -89,7 +90,7 @@ export function freezePublishedDesignSystemV1(system: DesignSystemV1, media: Des
         snapshot,
         assets: [...media?.assets.values() ?? []].filter(asset => assetIds.has(asset.assetId)),
         fontFaces: media?.fontFaces.filter(face => assetIds.has(face.assetId)),
-    }) : new TextEncoder().encode(snapshot);
+    }) : writeUtf8.encode(snapshot);
     decodePublishedDesignContentV1('designSystem', bytes);
     return bytes;
 }

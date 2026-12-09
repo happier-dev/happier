@@ -270,9 +270,12 @@ export function projectTriageTaskPropertiesV1(
           // A person the directory no longer lists (or that is not read yet) can still be removed from this task. One
           // list per unchanged people and assignees, so the pill keeps its identity across renders (round-9 P2 #2).
           choices: cachedChoiceList(people, current.map(id => `${id}\u0001${nameOf(id) ?? ''}`).join('\u0000'),
-            () => [...people, ...current.filter(id => !people.some(choice => choice.id === id))
-              .map(id => ({ id, label: nameOf(id) ?? text('plugins.triage.tasks.assignees.unnamed', 'Someone') }))]
-              .map(choice => ({ ...choice, person: choice.label }))),
+            () => {
+              const indexed = choiceIndex(people);
+              return [...people, ...current.filter(id => !indexed.has(id))
+                .map(id => ({ id, label: nameOf(id) ?? text('plugins.triage.tasks.assignees.unnamed', 'Someone') }))]
+                .map(choice => ({ ...choice, person: choice.label }));
+            }),
           ...(directory !== undefined ? {} : { directory: input.assigneeDirectory?.state ?? { status: 'unavailable',
             unavailableLabel: text('plugins.triage.tasks.assignees.unlisted', 'This source\u2019s people can\u2019t be listed here') } }),
           ...fieldCommit(input, (next: readonly string[]) => ({ assigneeIds: [...next] })),
@@ -295,8 +298,11 @@ export function projectTriageTaskPropertiesV1(
           // A label the directory no longer lists can still be removed from this task. The closed chips name only the
           // chosen labels, through the directory's id lookup; the whole list is read when the picker opens (round-9 P2 #1).
           choices: cachedChoiceList(directory, current.join('\u0000'),
-            () => [...directory, ...current.filter(id => !directory.some(choice => choice.id === id))
-              .map(id => ({ id, label: id }))],
+            () => {
+              const indexed = choiceIndex(directory);
+              return [...directory, ...current.filter(id => !indexed.has(id))
+                .map(id => ({ id, label: id }))];
+            },
             id => choiceIndex(directory).get(id) ?? (current.includes(id) ? { id, label: id } : undefined)),
           chips: true,
           ...fieldCommit(input, (next: readonly string[]) => ({ labelIds: [...next] })),

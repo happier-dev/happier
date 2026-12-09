@@ -4,6 +4,7 @@
  */
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { parseThemeColorValue } from '@happier-dev/plugin-sdk/ui';
+import { formatDesignMonthDay } from '../designIntlCache.js';
 
 import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import type { DesignLayerTreeV1, DesignWorkV1 } from '../../artifacts/designWorkV1.js';
@@ -118,12 +119,10 @@ export function designDateLabel(epochMs: number | undefined, now = Date.now()) {
   const day = 86_400_000;
   const start = new Date(now);
   start.setHours(0, 0, 0, 0);
-  if (epochMs >= start.getTime()) return 'today';
-  if (epochMs >= start.getTime() - day) return 'yesterday';
-  return new Date(epochMs).toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-  });
+  const startMs = start.getTime();
+  if (epochMs >= startMs) return 'today';
+  if (epochMs >= startMs - day) return 'yesterday';
+  return formatDesignMonthDay(epochMs);
 }
 
 /** A CSS colour (hex, rgb, or the specimen's `color-mix(in srgb, A p%, B)`) as an rgba a native view paints; else null. */
@@ -155,8 +154,10 @@ export function designTokenSwatches(
 ): readonly string[] {
   const swatches = new Set<string>();
   for (const value of Object.values(specimenTokens(modes, kind))) {
-    const colour = parseThemeColorValue(value) ? designNativeColour(value) : null;
-    if (colour) swatches.add(colour);
+    const parsed = parseThemeColorValue(value);
+    if (!parsed) continue;
+    const [red, green, blue] = parsed.rgb;
+    swatches.add(`rgba(${Math.round(red! * 255)}, ${Math.round(green! * 255)}, ${Math.round(blue! * 255)}, ${parsed.alpha})`);
   }
   return [...swatches];
 }

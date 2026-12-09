@@ -45,15 +45,21 @@ export async function adoptAntigravityLegacyConversation(input: Readonly<{
   for (const root of new Set([launchRoot, machineRoot])) {
     const legacy = join(root, LEGACY_APP_DATA_DIR);
     if (!await exists(join(legacy, 'conversations', `${id}.db`))) continue;
-    await mkdir(join(native, 'conversations'), { recursive: true });
-    await mkdir(join(native, 'brain'), { recursive: true });
+    await Promise.all([
+      mkdir(join(native, 'conversations'), { recursive: true }),
+      mkdir(join(native, 'brain'), { recursive: true }),
+    ]);
     // SQLite sidecars hold committed pages that were not yet checkpointed.
-    for (const suffix of ['.db-wal', '.db-shm', '.meta']) {
-      await copyIfPresent(join(legacy, 'conversations', `${id}${suffix}`), join(native, 'conversations', `${id}${suffix}`));
-    }
-    if (await exists(join(legacy, 'brain', id))) {
-      await cp(join(legacy, 'brain', id), join(native, 'brain', id), { recursive: true, force: false, errorOnExist: false });
-    }
+    await Promise.all([
+      ...(['.db-wal', '.db-shm', '.meta'] as const).map((suffix) =>
+        copyIfPresent(join(legacy, 'conversations', `${id}${suffix}`), join(native, 'conversations', `${id}${suffix}`)),
+      ),
+      (async () => {
+        if (await exists(join(legacy, 'brain', id))) {
+          await cp(join(legacy, 'brain', id), join(native, 'brain', id), { recursive: true, force: false, errorOnExist: false });
+        }
+      })(),
+    ]);
     // The database lands last so a partial copy is never mistaken for an adopted conversation.
     await copyIfPresent(join(legacy, 'conversations', `${id}.db`), join(native, 'conversations', `${id}.db`));
     return 'adopted';

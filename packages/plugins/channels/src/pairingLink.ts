@@ -3,9 +3,10 @@ import { MAX_CONVERSATION_PAIRING_DEEP_LINK_TEMPLATE_UTF8_BYTES } from '@happier
 import { normalizeConversationPairingToken } from './commands.js';
 
 const PAIRING_TOKEN_MARKER = '{{token}}';
+const UTF8_ENCODER = new TextEncoder();
 
 function isPairingTemplate(value: string): boolean {
-  if (new TextEncoder().encode(value).byteLength > MAX_CONVERSATION_PAIRING_DEEP_LINK_TEMPLATE_UTF8_BYTES) {
+  if (UTF8_ENCODER.encode(value).byteLength > MAX_CONVERSATION_PAIRING_DEEP_LINK_TEMPLATE_UTF8_BYTES) {
     return false;
   }
   return value.split(PAIRING_TOKEN_MARKER).length - 1 === 1;

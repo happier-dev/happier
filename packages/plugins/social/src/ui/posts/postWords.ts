@@ -177,20 +177,48 @@ export function attentionWords(
 }
 
 const MAX_COMPACT_NUMBER_CACHE = 32;
+let cachedNumberFormatCtor: typeof Intl.NumberFormat | undefined;
 const compactNumberFormatters = new Map<string, Intl.NumberFormat>();
+const localizedNumberFormatters = new Map<string, Intl.NumberFormat>();
+
+function resolveNumberFormatCtor(): typeof Intl.NumberFormat | undefined {
+  const ctor = typeof Intl !== 'undefined' && typeof Intl.NumberFormat === 'function'
+    ? Intl.NumberFormat
+    : undefined;
+  if (ctor !== cachedNumberFormatCtor) {
+    compactNumberFormatters.clear();
+    localizedNumberFormatters.clear();
+    cachedNumberFormatCtor = ctor;
+  }
+  return ctor;
+}
 
 export function compactNumber(value: number, locale: string): string {
+  const ctor = resolveNumberFormatCtor();
+  if (ctor === undefined) return String(value);
   let formatter = compactNumberFormatters.get(locale);
   if (!formatter) {
     if (compactNumberFormatters.size >= MAX_COMPACT_NUMBER_CACHE) {
       const oldest = compactNumberFormatters.keys().next().value;
       if (oldest !== undefined) compactNumberFormatters.delete(oldest);
     }
-    formatter = new Intl.NumberFormat(locale, {
+    formatter = new ctor(locale, {
       notation: 'compact',
       maximumFractionDigits: 1,
     });
     compactNumberFormatters.set(locale, formatter);
+  }
+  return formatter.format(value);
+}
+
+export function formatLocalizedNumber(value: number, locale?: string): string {
+  const ctor = resolveNumberFormatCtor();
+  if (ctor === undefined) return String(value);
+  const key = locale ?? '';
+  let formatter = localizedNumberFormatters.get(key);
+  if (formatter === undefined) {
+    formatter = new ctor(locale);
+    localizedNumberFormatters.set(key, formatter);
   }
   return formatter.format(value);
 }

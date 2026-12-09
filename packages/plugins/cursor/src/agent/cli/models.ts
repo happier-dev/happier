@@ -20,26 +20,25 @@ export type CursorCliModelDescriptor = Readonly<{
 
 const CURSOR_MODELS_ARGS = Object.freeze(['models'] as const);
 const MODEL_ROW_PATTERN = /^([^\s]+)\s+-\s+(.+)$/u;
-
-function stripMarker(value: string, marker: string): string {
-  return value.replace(new RegExp(`\\s*\\(${marker}\\)`, 'giu'), '').trim();
-}
+const MODEL_CURRENT_PATTERN = /\(current(?:,\s*default)?\)/iu;
+const MODEL_DEFAULT_PATTERN = /\((?:current,\s*)?default\)/iu;
+const MODEL_MARKER_PATTERN = /\s*\((?:current,\s*default|current|default)\)/giu;
 
 export function parseCursorCliModelsOutput(output: string): readonly CursorCliModelDescriptor[] {
-  return output
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .flatMap((line): CursorCliModelDescriptor[] => {
-      const match = MODEL_ROW_PATTERN.exec(line);
-      if (!match) return [];
-      const id = match[1]?.trim() ?? '';
-      const rawName = match[2]?.trim() ?? '';
-      if (!id || !rawName || id === 'Tip:') return [];
-      const current = /\(current(?:,\s*default)?\)/iu.test(rawName);
-      const isDefault = /\((?:current,\s*)?default\)/iu.test(rawName);
-      const name = stripMarker(stripMarker(stripMarker(rawName, 'current,\\s*default'), 'current'), 'default');
-      return [{ id, name, current, default: isDefault }];
-    });
+  const models: CursorCliModelDescriptor[] = [];
+  for (const rawLine of output.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    const match = MODEL_ROW_PATTERN.exec(line);
+    if (!match) continue;
+    const id = match[1]?.trim() ?? '';
+    const rawName = match[2]?.trim() ?? '';
+    if (!id || !rawName || id === 'Tip:') continue;
+    const current = MODEL_CURRENT_PATTERN.test(rawName);
+    const isDefault = MODEL_DEFAULT_PATTERN.test(rawName);
+    const name = rawName.replace(MODEL_MARKER_PATTERN, '').trim();
+    models.push({ id, name, current, default: isDefault });
+  }
+  return models;
 }
 
 export async function readCursorCliModels(params: Readonly<{

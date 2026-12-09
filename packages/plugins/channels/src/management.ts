@@ -212,6 +212,7 @@ import {
   readSessionPullRequestProvider,
 } from './providerContributions.js';
 import { recommendConversationRecovery } from './recoveryRecommendation.js';
+const MANAGEMENT_UTF8_ENCODER = new TextEncoder();
 
 export {
   readConversationBindingManagementRows,
@@ -4023,7 +4024,7 @@ async function createConversationBindingWithAudience(
     'triggerId' in scopedIdentity ? scopedIdentity.triggerId : null,
   ]);
   const newBindingId = scopedBindingIdentity === undefined ? createBindingId() : `binding-pr-${encodeUnpaddedBase64Url(new Uint8Array(
-    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(scopedBindingIdentity)),
+    await crypto.subtle.digest('SHA-256', MANAGEMENT_UTF8_ENCODER.encode(scopedBindingIdentity)),
   ))}`;
   let resolvedTarget: ConversationBindingTargetV1 | undefined;
   if (scopedIdentity !== undefined) {
@@ -4521,7 +4522,8 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
         const { contribution } = providerResult.value!;
         const links = resolveSessionPullRequestLinksV1(bindings.map(({ binding }) => binding), contribution.descriptor.pullRequests!)
           .find(link => link.sessionId === request.sessionId)?.pullRequestLinks ?? [];
-        const selectedPullRequests = new Set(links.filter(link => request.states.includes(link.state ?? 'unknown'))
+        const selectedStates = new Set(request.states);
+        const selectedPullRequests = new Set(links.filter(link => selectedStates.has(link.state ?? 'unknown'))
           .map(link => JSON.stringify([link.repository, link.number])));
         for (const { binding } of bindings) {
           const pr = pullRequestOf(binding)!;

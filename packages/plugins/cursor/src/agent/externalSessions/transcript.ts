@@ -12,10 +12,16 @@ export function decodeCursorNativeRecord(data: unknown, offset: number, fallback
 }> {
   const id = `cursor:${offset}`;
   const unsupported = () => ({ item: createExternalSessionUnsupportedTranscriptItem({ agentId: 'cursor', id, createdAtMs: fallbackTime }), partial: true });
-  if (!isRecord(data) || Object.keys(data).some(key => !['role', 'message', 'content', 'timestamp'].includes(key))
-    || (data.role !== 'user' && data.role !== 'assistant')) return unsupported();
+  if (!isRecord(data) || (data.role !== 'user' && data.role !== 'assistant')) return unsupported();
+  for (const key in data) {
+    if (key !== 'role' && key !== 'message' && key !== 'content' && key !== 'timestamp') return unsupported();
+  }
   const message = isRecord(data.message) ? data.message : null;
-  if (message && Object.keys(message).some(key => key !== 'content')) return unsupported();
+  if (message) {
+    for (const key in message) {
+      if (key !== 'content') return unsupported();
+    }
+  }
   const content = message?.content ?? data.content;
   let text: string;
   if (typeof content === 'string') text = content;

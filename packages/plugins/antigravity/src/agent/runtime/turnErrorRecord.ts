@@ -14,8 +14,10 @@ const USER_INPUT_STEP_TYPE = 14;
 /** CORTEX_STEP_TYPE_PLANNER_RESPONSE: the model answered (and the turn went on past any earlier error). */
 const PLANNER_RESPONSE_STEP_TYPE = 15;
 
+const UTF8_DECODER = new TextDecoder();
+
 function decodePayload(payload: unknown): string | null {
-  if (payload instanceof Uint8Array) return new TextDecoder().decode(payload);
+  if (payload instanceof Uint8Array) return UTF8_DECODER.decode(payload);
   return typeof payload === 'string' ? payload : null;
 }
 

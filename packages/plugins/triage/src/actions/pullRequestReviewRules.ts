@@ -8,6 +8,9 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 import type { PullRequestReviewRuleOccurrenceV1, PullRequestReviewStepRulesV1 } from './entrySessionProtocol.js';
 
+const UTF8_DECODER = new TextDecoder();
+const REGEX_META_CHARS = '.+^${}()|[]\\';
+
 /** The Account artifact shares these path and ref globs across browser and Node runtimes. */
 function compileGlob(pattern: string): RegExp {
     let source = '';
@@ -26,7 +29,7 @@ function compileGlob(pattern: string): RegExp {
         } else if (char === '?') {
             source += '[^/]';
         } else {
-            source += char.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+            source += REGEX_META_CHARS.includes(char) ? `\\${char}` : char;
         }
     }
     return new RegExp(`^${source}$`);
@@ -56,7 +59,7 @@ export async function readPullRequestReviewRules(params: Readonly<{
     let base: ReturnType<typeof BaseFileRulesV1Schema.parse> = {};
     if (read.data.success) {
         try {
-            const json = new TextDecoder().decode(decodeBase64(read.data.contentBase64));
+            const json = UTF8_DECODER.decode(decodeBase64(read.data.contentBase64));
             base = BaseFileRulesV1Schema.parse(JSON.parse(json));
         } catch {
             return { kind: 'invalid' };

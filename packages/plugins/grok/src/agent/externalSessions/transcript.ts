@@ -31,19 +31,27 @@ export function decodeGrokRecord(value: unknown, offset: number, endOffsetBytes 
     endOffsetBytes,
     item: createExternalSessionUnsupportedTranscriptItem({ agentId: 'grok', id, createdAtMs }),
   });
-  if (!record(value) || !['user', 'assistant'].includes(String(value.type))
-    || Object.keys(value).some(key => !['type', 'content', 'timestamp'].includes(key))) return unsupported();
+  if (!record(value) || (value.type !== 'user' && value.type !== 'assistant')) return unsupported();
+  for (const key in value) {
+    if (key !== 'type' && key !== 'content' && key !== 'timestamp') return unsupported();
+  }
   let text: string;
   if (typeof value.content === 'string') text = value.content;
   else if (Array.isArray(value.content)) {
     const pieces: string[] = [];
     for (const block of value.content) {
       if (!record(block)) return unsupported();
-      if (block.type === 'text' && typeof block.text === 'string' && Object.keys(block).every(key => key === 'type' || key === 'text')) pieces.push(block.text);
-      // Native invocation arguments/name/id are metadata, never prose hits.
-      else if (block.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string'
-        && Object.keys(block).every(key => ['type', 'id', 'name', 'input'].includes(key))) continue;
-      else return unsupported();
+      if (block.type === 'text' && typeof block.text === 'string') {
+        for (const key in block) {
+          if (key !== 'type' && key !== 'text') return unsupported();
+        }
+        pieces.push(block.text);
+      } else if (block.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string') {
+        // Native invocation arguments/name/id are metadata, never prose hits.
+        for (const key in block) {
+          if (key !== 'type' && key !== 'id' && key !== 'name' && key !== 'input') return unsupported();
+        }
+      } else return unsupported();
     }
     text = pieces.join('\n');
   } else return unsupported();

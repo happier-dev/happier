@@ -35,6 +35,7 @@ import type { HostedCredentialChoice } from '../surfaceData.js';
 import { fileName, ThreadPreview, type SocialNetworkMark } from './PostDetail.js';
 import {
   accountTitle,
+  formatLocalizedNumber,
   networkName,
   type SocialClock,
   type SocialTranslate,
@@ -182,7 +183,7 @@ function targetLine(t: SocialTranslate, target: SocialDraftTarget, images: numbe
     : ` · ${t('plugins.social.compose.images', '{count} images', { count: images })}`;
   if (target.count === null || target.max === null)
     return `${networkName(target.account.network)}${attached}`;
-  const count = `${target.count.toLocaleString()}/${target.max.toLocaleString()}`;
+  const count = `${formatLocalizedNumber(target.count)}/${formatLocalizedNumber(target.max)}`;
   return target.state === 'over'
     ? t('plugins.social.compose.over', '{network} · {count}, over the limit', {
         network: networkName(target.account.network),

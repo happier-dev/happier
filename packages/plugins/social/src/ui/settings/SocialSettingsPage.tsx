@@ -22,6 +22,7 @@ import {
 } from '../model.js';
 import {
   accountTitle,
+  formatLocalizedNumber,
   networkName,
   type SocialTranslate,
 } from '../posts/postWords.js';
@@ -82,7 +83,7 @@ function capabilityLine(t: SocialTranslate, provider: SocialProviderFacts, local
     provider.maxLength >= Number.MAX_SAFE_INTEGER
       ? t('plugins.social.settings.cap.unlimited', 'No length limit')
       : t('plugins.social.settings.cap.length', 'Up to {count} characters', {
-          count: provider.maxLength.toLocaleString(locale),
+          count: formatLocalizedNumber(provider.maxLength, locale),
         }),
     provider.supportsThreads ? t('plugins.social.settings.cap.threads', 'Multi-post threads') : null,
     provider.supportsVideo ? t('plugins.social.settings.cap.video', 'Video') : null,

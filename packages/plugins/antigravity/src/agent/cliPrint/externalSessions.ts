@@ -1117,6 +1117,12 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
           || candidate.title?.toLowerCase().includes(searchTerm)
         ));
         const candidates: AgentExternalSessionCandidate[] = [];
+        const baseEnvelopeBytes = Buffer.byteLength(JSON.stringify(ok({
+          candidates: [],
+          nextCursor: null,
+          searchIncomplete: true,
+        })));
+        let candidatesBytes = 0;
         for (let index = 0; index < filtered.length; index += 1) {
           const candidate = filtered[index];
           if (!candidate) continue;
@@ -1131,15 +1137,19 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
                 directoryEntryOffset: candidate.directoryEntryOffset,
               })
             : null;
-          const proposed = ok({
-            candidates: [...candidates, mapped],
-            nextCursor,
-            searchIncomplete: true,
-          });
-          if (!isAgentExternalSessionsResultWithinByteBudget(
-            proposed,
-            request.maxSerializedBytes,
-          )) {
+          const itemBytes = Buffer.byteLength(JSON.stringify(mapped));
+          const commaBytes = candidates.length > 0 ? 1 : 0;
+          const cursorDeltaBytes = nextCursor === null ? 0 : Buffer.byteLength(JSON.stringify(nextCursor)) - 4;
+          const fits = baseEnvelopeBytes + candidatesBytes + commaBytes + itemBytes + cursorDeltaBytes <= request.maxSerializedBytes
+            || isAgentExternalSessionsResultWithinByteBudget(
+              ok({
+                candidates: [...candidates, mapped],
+                nextCursor,
+                searchIncomplete: true,
+              }),
+              request.maxSerializedBytes,
+            );
+          if (!fits) {
             if (candidates.length === 0) {
               return createAgentExternalSessionsProducerOverflowFailure(
                 'Antigravity candidate result cannot fit the valid serialized-byte bound.',
@@ -1162,6 +1172,7 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
             });
           }
           candidates.push(mapped);
+          candidatesBytes += commaBytes + itemBytes;
         }
         const result = ok({
           candidates,

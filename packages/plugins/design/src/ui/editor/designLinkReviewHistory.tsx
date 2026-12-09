@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
+import { formatDesignTime } from '../designIntlCache.js';
 import type { DesignCommentThread } from './designCollaboration.js';
 
 const GUEST_RELATION = 'Guest (unverified)';
@@ -40,8 +41,10 @@ export function projectHistoricalLinkReviewMessages(
 ): DesignCommentThread[] {
     const byId = new Map(messages.map(message => [message.id, message]));
     const rootOf = (message: HistoricalReviewMessageInput) => {
+        if (!message.replyTo || !byId.has(message.replyTo)) return message;
         let current = message;
-        for (const seen = new Set<string>(); current.replyTo && byId.has(current.replyTo) && !seen.has(current.id);) {
+        const seen = new Set<string>();
+        while (current.replyTo && byId.has(current.replyTo) && !seen.has(current.id)) {
             seen.add(current.id);
             current = byId.get(current.replyTo)!;
         }
@@ -50,7 +53,9 @@ export function projectHistoricalLinkReviewMessages(
     const grouped = new Map<string, HistoricalReviewMessageInput[]>();
     for (const message of [...messages].sort((left, right) => left.createdAt - right.createdAt)) {
         const root = rootOf(message);
-        grouped.set(root.id, [...(grouped.get(root.id) ?? []), message]);
+        const bucket = grouped.get(root.id);
+        if (bucket) bucket.push(message);
+        else grouped.set(root.id, [message]);
     }
     return [...grouped.entries()].map(([rootId, threadMessages]) => ({
         id: `link-history:${discussionId}:${rootId}`,
@@ -74,7 +79,7 @@ export function projectHistoricalLinkReviewMessages(
                     agent: false,
                     relation: isGuest ? GUEST_RELATION : 'Owner',
                 },
-                at: new Date(message.createdAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }),
+                at: formatDesignTime(message.createdAt),
             };
         }),
     }));
@@ -101,11 +106,14 @@ export async function loadPreviousLinkReviewHistory(input: Readonly<{
     const historicalIds = page.discussions
         .map(discussion => discussion.id)
         .filter(id => !input.activeDiscussionIds?.has(id));
-    const entries: DesignLinkReviewHistoryEntry[] = [];
-    for (const discussionId of historicalIds) {
+    const loaded = await Promise.all(historicalIds.map(async (discussionId) => {
         const read = await input.readDiscussion(discussionId);
         const threads = projectHistoricalLinkReviewMessages(discussionId, read.messages);
-        if (threads.length > 0) entries.push({ discussionId, threads });
+        return threads.length > 0 ? { discussionId, threads } : null;
+    }));
+    const entries: DesignLinkReviewHistoryEntry[] = [];
+    for (const entry of loaded) {
+        if (entry !== null) entries.push(entry);
     }
     return { entries, next: page.next };
 }

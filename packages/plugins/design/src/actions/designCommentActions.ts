@@ -12,6 +12,7 @@ import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import type { DesignCommentThread, DesignProposalReviewItem } from '../ui/editor/designCollaboration.js';
+import { formatDesignTime } from '../ui/designIntlCache.js';
 import { designLayerName } from '../ui/editor/designWorkProjection.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { defineDesignAccountAction } from './designActions.js';
@@ -42,7 +43,7 @@ export function projectDesignDiscussionMessage(row: DiscussionOpenedMessageV1) {
         id: row.id, text: body, parts,
         author: { name, initials: name.split(/\s+/u).slice(0, 2).map(word => word[0]).join('').toUpperCase(),
             color: 'var(--dce-accent)', agent: row.producerV1?.kind === 'agent' },
-        at: new Date(row.createdAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }),
+        at: formatDesignTime(row.createdAt),
     } };
 }
 
@@ -127,8 +128,10 @@ export function projectDesignLinkReview(
 ): DesignCommentThread[] {
     const byId = new Map(comments.map(comment => [comment.id, comment]));
     const rootOf = (comment: DesignLinkReviewComment) => {
+        if (!comment.replyTo || !byId.has(comment.replyTo)) return comment;
         let current = comment;
-        for (const seen = new Set<string>(); current.replyTo && byId.has(current.replyTo) && !seen.has(current.id);) {
+        const seen = new Set<string>();
+        while (current.replyTo && byId.has(current.replyTo) && !seen.has(current.id)) {
             seen.add(current.id);
             current = byId.get(current.replyTo)!;
         }
@@ -137,7 +140,9 @@ export function projectDesignLinkReview(
     const threads = new Map<string, DesignLinkReviewComment[]>();
     for (const comment of [...comments].sort((left, right) => left.createdAt - right.createdAt)) {
         const root = rootOf(comment);
-        threads.set(root.id, [...threads.get(root.id) ?? [], comment]);
+        const bucket = threads.get(root.id);
+        if (bucket) bucket.push(comment);
+        else threads.set(root.id, [comment]);
     }
     return [...threads.entries()].map(([rootId, messages]) => {
         const pin = messages[0]!.content?.publicReview?.pin;
@@ -170,7 +175,7 @@ export function projectDesignLinkReview(
                     id: message.id, text, ...(parts.length ? { parts } : {}), hidden: message.hidden, ...(message.email ? { email: message.email } : {}),
                     author: { name, initials: name.split(/\s+/u).slice(0, 2).map(word => word[0]).join('').toUpperCase(),
                         color: 'var(--dce-accent)', agent: false, relation: owner ? 'Owner' : GUEST_RELATION },
-                    at: new Date(message.createdAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }),
+                    at: formatDesignTime(message.createdAt),
                 };
             }),
         };

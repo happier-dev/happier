@@ -11,6 +11,9 @@ import { createDesignPackageAssetV1, type DesignPackageAssetV1, type DesignPacka
 import { importDesignSvg, type DesignLayerTreeV1 } from './designMarkup.js';
 import { serializeDesignMarkup } from './designCode.js';
 
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+const UTF8_ENCODER = new TextEncoder();
+
 export const DESIGN_RASTER_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
 export const DESIGN_IMAGE_MIME_TYPES = [...DESIGN_RASTER_MIME_TYPES, 'image/svg+xml'] as const;
 export const DESIGN_SVG_IMPORT_MODES = ['editable', 'keep-original'] as const;
@@ -23,8 +26,8 @@ export const DesignUploadedImageV1Schema = z.strictObject({
 
 export function sanitizeDesignSvgBytes(bytes: Uint8Array): Uint8Array {
     try {
-        const tree = importDesignSvg(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-        return new TextEncoder().encode(serializeDesignMarkup(tree, { syntax: 'xml' }));
+        const tree = importDesignSvg(UTF8_FATAL_DECODER.decode(bytes));
+        return UTF8_ENCODER.encode(serializeDesignMarkup(tree, { syntax: 'xml' }));
     } catch {
         throw new PluginError({ code: 'design_package_invalid', message: 'Choose a valid SVG image.' });
     }
@@ -33,7 +36,7 @@ export function sanitizeDesignSvgBytes(bytes: Uint8Array): Uint8Array {
 /** Validates UTF-8 SVG structure while preserving original bytes unchanged for keep-original image mode. */
 export function validateKeepOriginalSvgBytes(bytes: Uint8Array): Uint8Array {
     try {
-        const source = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        const source = UTF8_FATAL_DECODER.decode(bytes);
         if (!/<svg[\s>]/iu.test(source)) throw new Error('missing svg root');
         return bytes;
     } catch {
@@ -172,7 +175,7 @@ function fontUnavailable(): never {
 function parseFontFaces(css: Uint8Array): FontFaceSource[] {
     const faces: FontFaceSource[] = [];
     try {
-        const sheet = postcss.parse(new TextDecoder('utf-8', { fatal: true }).decode(css));
+        const sheet = postcss.parse(UTF8_FATAL_DECODER.decode(css));
         sheet.walkAtRules('font-face', rule => {
             const descriptors = new Map<string, string>();
             rule.each(node => {

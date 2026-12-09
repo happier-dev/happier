@@ -98,7 +98,11 @@ function attributeText(values: Record<string, TelemetryValue>, ...keys: string[]
 
 /** Semconv 1.45 token names; inclusion is SHOULD, so positive cache/reasoning remains unknown. */
 function genAiUsage(values: Record<string, TelemetryValue>, rawAttributes: unknown): DatabaseCaptureCostMetadataV1 | undefined {
-    if (!Object.keys(values).some(key => key.startsWith('gen_ai.usage.'))) return undefined;
+    let hasGenAiUsage = false;
+    for (const key in values) {
+        if (key.startsWith('gen_ai.usage.')) { hasGenAiUsage = true; break; }
+    }
+    if (!hasGenAiUsage) return undefined;
     // Reuse the typed OTLP decoder: an int64 is numeric, a numeric-looking string attribute is not.
     const typedValues = attributes(rawAttributes, true);
     function numeric(key: string): number | undefined {
@@ -233,8 +237,14 @@ function span(value: unknown, resource: NormalizedResourceIdentity, normalizeSta
     const legacyUserAgent = attributeText(values, 'http.user_agent');
     const userAgent = method || route || httpStatusCode !== undefined || legacyUserAgent
         ? attributeText(values, 'user_agent.original') || legacyUserAgent : undefined;
-    const parameters = Object.fromEntries(Object.entries(values).filter(([key]) => key.startsWith('db.query.parameter.')));
-    const normalized = statement === undefined ? undefined : normalizeStatement(statement, parameters);
+    let normalized: ReturnType<NormalizeDatabaseStatement> | undefined;
+    if (statement !== undefined) {
+        const parameters: Record<string, TelemetryValue> = {};
+        for (const key in values) {
+            if (key.startsWith('db.query.parameter.')) parameters[key] = values[key]!;
+        }
+        normalized = normalizeStatement(statement, parameters);
+    }
     const executionIdentity = isDatabase ? readDatabaseExecutionId(values[DATABASE_EXECUTION_ID_ATTRIBUTE]) : undefined;
     const callsite = attributeText(values, 'code.function.name', 'code.function');
     const exceptions = spanExceptions(input.events, scopeName);
@@ -286,12 +296,16 @@ function metricAttributeIdentity(value: TelemetryValue): string {
         : item !== null && typeof item === 'object' ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => [key, canonical(value)])) : item;
     return createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
 }
+const METRIC_DIMENSION_KEYS = [
+    'http.route', 'http.request.method', 'http.response.status_code', 'http.method', 'http.status_code',
+    'v8js.gc.type', 'v8js.heap.space.name', 'nodejs.gc.type', 'jvm.gc.name', 'jvm.gc.action',
+    'jvm.memory.type', 'jvm.memory.pool.name', 'dotnet.gc.heap.generation', 'go.memory.type',
+] as const;
+
 /** Only semantic dimensions used by route/runtime views leave the ingress boundary. */
 function metricDimensions(values: Record<string, TelemetryValue>): MetricDimensions {
     const selected: Record<string, string | number | boolean> = {};
-    for (const key of ['http.route', 'http.request.method', 'http.response.status_code', 'http.method', 'http.status_code',
-        'v8js.gc.type', 'v8js.heap.space.name', 'nodejs.gc.type', 'jvm.gc.name', 'jvm.gc.action',
-        'jvm.memory.type', 'jvm.memory.pool.name', 'dotnet.gc.heap.generation', 'go.memory.type']) {
+    for (const key of METRIC_DIMENSION_KEYS) {
         const value = values[key];
         if (typeof value === 'string') selected[key] = redactBugReportSensitiveText(value);
         else if (typeof value === 'boolean' || typeof value === 'number') selected[key] = value;
@@ -303,7 +317,7 @@ function metricDimensions(values: Record<string, TelemetryValue>): MetricDimensi
     return selected;
 }
 function metricNumber(value: unknown): number {
-    if (typeof value === 'string' && ['NaN', 'Infinity', '-Infinity'].includes(value)) throw new OtlpDecodeError('Non-finite metric value');
+    if (value === 'NaN' || value === 'Infinity' || value === '-Infinity') throw new OtlpDecodeError('Non-finite metric value');
     if (typeof value !== 'number' || !Number.isFinite(value)) throw new OtlpDecodeError('Expected a finite metric value');
     return value;
 }
@@ -358,6 +372,9 @@ function normalizeMetricsEnvelope(input: Record<string, unknown>): NormalizedTel
             const scope = record(rawScope);
             const instrumentation = scope.scope === undefined ? {} : record(scope.scope);
             const streamIdentity = metricAttributeIdentity([identityAttributes, attributes(instrumentation.attributes, true)]);
+            const scopeName = redactOptionalText(text(instrumentation.name));
+            const scopeVersion = redactOptionalText(text(instrumentation.version));
+            const scopeSchemaUrl = redactOptionalText(text(scope.schemaUrl));
             for (const rawMetric of list(scope.metrics)) {
                 const metric = record(rawMetric);
                 const supported = ['gauge', 'sum', 'histogram'].filter(key => metric[key] !== undefined);
@@ -369,14 +386,35 @@ function normalizeMetricsEnvelope(input: Record<string, unknown>): NormalizedTel
                 }
                 const metricType = supported[0] as 'gauge' | 'sum' | 'histogram';
                 const data = record(metric[metricType]);
-                for (const point of list(data.dataPoints)) {
+                const dataPoints = list(data.dataPoints);
+                if (dataPoints.length === 0) continue;
+                const name = text(metric.name);
+                if (!name || (data.isMonotonic !== undefined && typeof data.isMonotonic !== 'boolean')) {
+                    rejectedRecords += dataPoints.length;
+                    continue;
+                }
+                let temporality: NormalizedMetricPoint['temporality'];
+                try {
+                    temporality = metricType === 'gauge' ? 'unspecified' : metricTemporality(data.aggregationTemporality);
+                } catch (error) {
+                    if (!(error instanceof OtlpDecodeError)) throw error;
+                    rejectedRecords += dataPoints.length;
+                    continue;
+                }
+                const metricBase = {
+                    ...resourceBase,
+                    streamIdentity,
+                    name: redactBugReportSensitiveText(name),
+                    unit: redactBugReportSensitiveText(text(metric.unit) ?? ''),
+                    scopeName,
+                    scopeVersion,
+                    scopeSchemaUrl,
+                    temporality,
+                };
+                const isMonotonic = data.isMonotonic === true;
+                for (const point of dataPoints) {
                     try {
-                        const name = text(metric.name);
-                        if (!name) throw new OtlpDecodeError('Metric name is missing');
-                        if (data.isMonotonic !== undefined && typeof data.isMonotonic !== 'boolean') throw new OtlpDecodeError('Invalid Sum monotonicity');
-                        metrics.push(metricPoint(point, { ...resourceBase, streamIdentity, name: redactBugReportSensitiveText(name), unit: redactBugReportSensitiveText(text(metric.unit) ?? ''),
-                            scopeName: redactOptionalText(text(instrumentation.name)), scopeVersion: redactOptionalText(text(instrumentation.version)), scopeSchemaUrl: redactOptionalText(text(scope.schemaUrl)),
-                            temporality: metricType === 'gauge' ? 'unspecified' : metricTemporality(data.aggregationTemporality) }, metricType, data.isMonotonic === true));
+                        metrics.push(metricPoint(point, metricBase, metricType, isMonotonic));
                     } catch (error) { if (!(error instanceof OtlpDecodeError)) throw error; rejectedRecords += 1; }
                 }
             }
@@ -398,9 +436,9 @@ export function normalizeOtlpEnvelope(signal: OtlpSignal, envelope: unknown, nor
         const identity = resourceIdentity(resourceAttributes);
         for (const scopeValue of list(resource[signal === 'traces' ? 'scopeSpans' : 'scopeLogs'])) {
             const scope = record(scopeValue);
+            const scopeName = scope.scope === undefined ? undefined : text(record(scope.scope).name);
             for (const item of list(scope[signal === 'traces' ? 'spans' : 'logRecords'])) {
                 try {
-                    const scopeName = scope.scope === undefined ? undefined : text(record(scope.scope).name);
                     if (signal === 'traces') spans.push(span(item, identity, normalizeStatement, scopeName));
                     else logs.push(log(item, identity, scopeName));
                 } catch (error) {

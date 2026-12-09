@@ -57,7 +57,8 @@ export function sameTriageFilterSelectionV1(
   const leftLabels = left.labels ?? [];
   const rightLabels = right.labels ?? [];
   return left.tasks === right.tasks && left.ready === right.ready
-    && leftLabels.length === rightLabels.length && leftLabels.every(label => rightLabels.includes(label))
+    && leftLabels.length === rightLabels.length
+    && (rightLabels.length <= 4 ? leftLabels.every(label => rightLabels.includes(label)) : (() => { const set = new Set(rightLabels); return leftLabels.every(label => set.has(label)); })())
     && sameFacet('sources', left.sources, right.sources)
     && sameFacet('types', left.types, right.types)
     && sameFacet('scopes', left.scopes, right.scopes)

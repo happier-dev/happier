@@ -26,8 +26,7 @@ export function mastodonProvider(io: Transport, { origin, token, identity, confi
         maxVideoSizeBytes: positive(mediaLimits.video_size_limit) ?? null,
     };
     async function publish(part: Part, parent?: string, key: string = randomUUID()) {
-        const ids: string[] = [];
-        for (const media of part.media ?? []) {
+        const ids = await Promise.all((part.media ?? []).map(async (media) => {
             const form = new FormData();
             form.set('file', new Blob([Uint8Array.from(await media.read(0, media.size))], { type: media.type }), media.name);
             if (media.altText) form.set('description', media.altText);
@@ -43,8 +42,8 @@ export function mastodonProvider(io: Transport, { origin, token, identity, confi
                     if (status.status !== 206) break;
                 }
             }
-            ids.push(id);
-        }
+            return id;
+        }));
         const result = jsonBody(await request(io, { url: statuses, method: 'POST', ...json({
             status: part.text, ...(parent ? { in_reply_to_id: parent } : {}), ...(ids.length ? { media_ids: ids } : {}),
         }), headers: { 'content-type': 'application/json', 'idempotency-key': key } }, { token, publication: true }));

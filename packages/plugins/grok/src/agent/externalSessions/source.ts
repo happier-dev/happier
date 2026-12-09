@@ -230,18 +230,26 @@ export async function grokFile(
   return (await grokFileWithStat(root, session, name, preResolvedRoot)).path;
 }
 
+const UTF8_FATAL_DECODER = new TextDecoder('utf8', { fatal: true });
+const GROK_SUMMARY_KNOWN_FIELDS = new Set(['info', 'generated_title', 'session_summary', 'current_model_id', 'head_branch',
+  'num_chat_messages', 'num_messages', 'created_at', 'updated_at', 'last_active_at']);
+
 export async function readGrokSummary(root: string, session: GrokSession, preResolvedRoot?: string) {
   const { path: summaryPath, info } = await grokFileWithStat(root, session, 'summary.json', preResolvedRoot);
   const bytes = await readFile(summaryPath);
   let value: unknown;
-  try { value = JSON.parse(new TextDecoder('utf8', { fatal: true }).decode(bytes)); } catch { throw new GrokSourceError('unsupported'); }
+  try { value = JSON.parse(UTF8_FATAL_DECODER.decode(bytes)); } catch { throw new GrokSourceError('unsupported'); }
   // The pinned upstream evidence is an unversioned dialect. An explicit future
   // version or semantic field is not silently interpreted as that dialect.
-  const known = new Set(['info', 'generated_title', 'session_summary', 'current_model_id', 'head_branch',
-    'num_chat_messages', 'num_messages', 'created_at', 'updated_at', 'last_active_at']);
-  if (!record(value) || Object.keys(value).some(key => !known.has(key)) || !record(value.info)
-    || value.info.id !== session.id || typeof value.info.cwd !== 'string'
-    || Object.keys(value.info).some(key => key !== 'id' && key !== 'cwd')) throw new GrokSourceError('unsupported');
+  if (!record(value) || !record(value.info) || value.info.id !== session.id || typeof value.info.cwd !== 'string') {
+    throw new GrokSourceError('unsupported');
+  }
+  for (const key in value) {
+    if (!GROK_SUMMARY_KNOWN_FIELDS.has(key)) throw new GrokSourceError('unsupported');
+  }
+  for (const key in value.info) {
+    if (key !== 'id' && key !== 'cwd') throw new GrokSourceError('unsupported');
+  }
   const createdAtMs = parseTimestampMs(value.created_at);
   const updatedAtMs = parseTimestampMs(value.last_active_at) ?? parseTimestampMs(value.updated_at) ?? createdAtMs
     ?? Math.trunc(Number(info.mtimeMs));

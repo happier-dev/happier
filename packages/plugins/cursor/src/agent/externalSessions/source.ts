@@ -106,8 +106,11 @@ export async function readCursorMetadata(file: CursorNativeFile): Promise<Readon
   let data: unknown;
   try { data = JSON.parse(await readFile(file.metadataPath, 'utf8')); }
   catch (error) { if (error instanceof SyntaxError) return { supported: false }; throw error; }
-  if (!isRecord(data) || data.schemaVersion !== 1
-    || Object.keys(data).some(key => !['schemaVersion', 'createdAtMs', 'updatedAtMs', 'cwd', 'hasConversation', 'title'].includes(key))) return { supported: false };
+  if (!isRecord(data) || data.schemaVersion !== 1) return { supported: false };
+  for (const key in data) {
+    if (key !== 'schemaVersion' && key !== 'createdAtMs' && key !== 'updatedAtMs'
+      && key !== 'cwd' && key !== 'hasConversation' && key !== 'title') return { supported: false };
+  }
   return { supported: true,
     ...(typeof data.title === 'string' ? { title: data.title } : {}),
     ...(typeof data.cwd === 'string' ? { cwd: data.cwd } : {}),

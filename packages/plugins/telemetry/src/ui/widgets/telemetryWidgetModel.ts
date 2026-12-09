@@ -219,6 +219,7 @@ export function intervalMetricValue(
   return (interval) => interval.value;
 }
 
+const TELEMETRY_WIDGET_UTF8_DECODER = new TextDecoder();
 const MAX_TELEMETRY_NUMBER_FORMATTERS = 64;
 let lastTelemetryNumberFormatCtor: typeof Intl.NumberFormat | undefined;
 const telemetryNumberFormatters = new Map<string, Intl.NumberFormat>();
@@ -280,13 +281,20 @@ export function describeTelemetryEnvironment(
 ): string | null {
   let payload: unknown;
   try {
-    payload = JSON.parse(new TextDecoder().decode(bytes));
+    payload = JSON.parse(TELEMETRY_WIDGET_UTF8_DECODER.decode(bytes));
   } catch {
     return null;
   }
   const page = readRecord(payload);
   const items = Array.isArray(page?.items) ? page.items : [];
-  const item = items.map(readRecord).find((row) => readRecord(row?.environment)?.id === environmentId);
+  let item: Record<string, unknown> | undefined;
+  for (const rawItem of items) {
+    const row = readRecord(rawItem);
+    if (readRecord(row?.environment)?.id === environmentId) {
+      item = row ?? undefined;
+      break;
+    }
+  }
   if (!item) return null;
   const parts = [readText(item.projectSourceName), readText(item.title)].filter(
     (part): part is string => part !== null,
