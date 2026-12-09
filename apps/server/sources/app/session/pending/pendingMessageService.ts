@@ -721,7 +721,7 @@ export type PendingMessageDriveReach = Readonly<{
     verifiedDriveReach?: VerifiedMachineDriveReach;
 }>;
 
-type EnqueuePendingMessageInput = {
+type PendingMessageInput = {
     usageTimingV1?: UsageTimingBoundsV1 | null;
     nextTurnNote?: SessionInputAdmissionReceiptV1['nextTurnNote'];
     executionRunFrontier?: ExecutionRunFollowFrontierWitness;
@@ -742,11 +742,12 @@ type EnqueuePendingMessageInput = {
     resumeWhenAvailable?: true;
     requestEqualityEvidenceV1?: SessionInputRequestEqualityEvidenceV1;
     diagnosticCorrelationId?: string;
-    driveReach: PendingMessageDriveReach | null;
 } & (
     | Readonly<{ ciphertext: string; content?: never }>
     | Readonly<{ content: PrismaJson.SessionPendingMessageContent; ciphertext?: never }>
 );
+
+type EnqueuePendingMessageInput = PendingMessageInput & { driveReach: PendingMessageDriveReach | null };
 
 type PendingMessageAdmissionContext =
     | (Readonly<{
@@ -792,7 +793,7 @@ function isAuthenticatedAccountRetryOfHostVerifiedEncryptedBytes(params: Readonl
 }
 
 export async function enqueuePendingMessage(
-    params: Omit<EnqueuePendingMessageInput, "driveReach"> & Readonly<{ authentication: SessionAccessAuthentication;
+    params: PendingMessageInput & Readonly<{ authentication: SessionAccessAuthentication;
         followSourceApp?: Pick<Fastify, 'forwardRpcForUser'>;
         driveReach?: PendingMessageDriveReach | null }>,
 ): Promise<EnqueuePendingMessageResult> {
