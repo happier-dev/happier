@@ -68,7 +68,7 @@ function isSystemProcessSupervisor(processRoot, status, ownerUid) {
   } catch { return false; }
 }
 
-function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, processIds } = {}) {
+function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pathnamesOnly = false, processIds } = {}) {
   const paths = [], identities = new Set();
   // One census reads every same-UID process; most map the same runtime libraries many times. A path's
   // identity is observed once per census (descriptor links below still identify each opened inode).
@@ -88,7 +88,7 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pr
       const addPath = path => {
         paths.push(path.replace(/ \(deleted\)$/, ''));
         // Sockets, pipes and anon inodes (`socket:[n]`) are kernel objects, never files in a temp root.
-        if (bindingsOnly || !path.startsWith('/') || observedPaths.has(path)) return;
+        if (bindingsOnly || pathnamesOnly || !path.startsWith('/') || observedPaths.has(path)) return;
         observedPaths.add(path);
         try { identities.add(identity(statSync(path))); }
         catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -105,7 +105,7 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pr
       // Detached children can retain scratch or served cache/asset graphs
       // without keeping descriptors open. Observe explicit non-secret paths,
       // never emit their environment or inventory contents.
-      for (const binding of readFileSync(join(processRoot, 'environ'), 'utf8').split('\0')) {
+      for (const binding of pathnamesOnly ? [] : readFileSync(join(processRoot, 'environ'), 'utf8').split('\0')) {
         for (const name of ['TMPDIR', 'HAPPIER_REMOTE_EXEC_COMMAND_TEMP', 'HAPPIER_STACK_REPO_DIR', 'HAPPIER_UI_METRO_CACHE_ROOT', 'HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY', 'HAPPIER_QA_BROWSER_PROFILE']) {
           if (binding.startsWith(`${name}=/`)) addBinding(binding.slice(name.length + 1));
         }
@@ -121,7 +121,7 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pr
         try {
           const target = readlinkSync(link);
           addPath(target);
-          if (target.startsWith('/')) identities.add(identity(statSync(link)));
+          if (!pathnamesOnly && target.startsWith('/')) identities.add(identity(statSync(link)));
         } catch (error) {
           // A descriptor may close during inspection. Missing cwd for a live
           // userspace process is unknown, not proof that it owns no root.
@@ -149,16 +149,17 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pr
   return { paths, identities };
 }
 
-function processReferences(procRoot, ownerUid, { bindingsOnly = false, processIds } = {}) {
-  try { return collectProcessReferences(procRoot, ownerUid, { bindingsOnly, processIds }); }
+function processReferences(procRoot, ownerUid, { bindingsOnly = false, pathnamesOnly = false, processIds } = {}) {
+  try { return collectProcessReferences(procRoot, ownerUid, { bindingsOnly, pathnamesOnly, processIds }); }
   catch (error) {
     // Nondumpable same-UID processes still hold real references. Acquire one
     // complete read-only observation with existing noninteractive authorization,
     // reusing this collector instead of spawning sudo for every proc entry.
     // Unknown UID/visibility remains closed, and deletion keeps the caller's UID.
     if (!error.canRetryPrivilegedReferences || procRoot !== '/proc' || ownerUid !== process.getuid()) throw error;
-    const result = spawnSync('sudo', ['-n', '--', process.execPath, fileURLToPath(import.meta.url),
-      bindingsOnly ? '--observe-temp-bindings' : '--observe-process-references', String(ownerUid)], {
+    const operation = bindingsOnly ? '--observe-temp-bindings'
+      : pathnamesOnly ? '--observe-process-pathnames' : '--observe-process-references';
+    const result = spawnSync('sudo', ['-n', '--', process.execPath, fileURLToPath(import.meta.url), operation, String(ownerUid)], {
       encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: Infinity,
       input: processIds === undefined ? '' : JSON.stringify(processIds),
     });
@@ -369,15 +370,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       if (!info.isDirectory() || info.uid !== process.getuid()) throw new Error('Owned temporary directory required');
       removeOwnedDirectorySync(directory);
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
-  } else if (['--observe-process-references', '--observe-temp-bindings'].includes(process.argv[2])) {
+  } else if (['--observe-process-references', '--observe-temp-bindings', '--observe-process-pathnames'].includes(process.argv[2])) {
     const ownerUid = Number(process.argv[3]);
     if (process.argv.length !== 4 || !Number.isSafeInteger(ownerUid) || ownerUid < 0) throw new Error('process reference owner UID unavailable');
     const bindingsOnly = process.argv[2] === '--observe-temp-bindings';
+    const pathnamesOnly = process.argv[2] === '--observe-process-pathnames';
     const request = readFileSync(0, 'utf8').trim();
     const processIds = request ? JSON.parse(request) : undefined;
     if (processIds !== undefined && (!Array.isArray(processIds) || !processIds.length
       || !processIds.every(pid => typeof pid === 'string' && /^\d+$/.test(pid)))) throw new Error('process custody census unavailable');
-    const references = collectProcessReferences('/proc', ownerUid, { bindingsOnly, processIds });
+    const references = collectProcessReferences('/proc', ownerUid, { bindingsOnly, pathnamesOnly, processIds });
     process.stdout.write(JSON.stringify({ paths: references.paths, identities: [...references.identities] }) + '\n');
   } else console.error(JSON.stringify(reapHistoricalTempRoots(process.argv[2])));
 }

@@ -8,7 +8,8 @@ import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { test } from 'node:test';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
-import { reclaimPrivateSourceWebExports, sourceBundleBuildLockPath, withSourceBundlePublication } from './build_source_runtime.mjs';
+import { activatePreparedSourceRuntimeSelection, reclaimPrivateSourceWebExports, reclaimSourceBundles, sourceBundleBuildLockPath, withSourceBundlePublication } from './build_source_runtime.mjs';
+import { beginPendingSourceStart } from '../runtime/shared/pending_source_start.mjs';
 import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { startRunningStackOwner, writeRunningStackState } from '../testkit/core/running_stack_owner.mjs';
 import { withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
@@ -24,6 +25,57 @@ async function completedBundle(stacksRoot, name, completedMs = Date.now(), sourc
   await utimes(recordPath, completedMs / 1000, completedMs / 1000);
   return { directory, entrypoint };
 }
+
+test('shared runtime reclaim pins cwd, fd and maps without pinning a hardlink in a different bundle',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await createTempFixture(t, { prefix: 'hstack-runtime-path-retention-' });
+    const stacksRoot = fixture.path('stacks');
+    const [cwd, fd, maps, obsolete] = await Promise.all(['cwd', 'fd', 'maps', 'obsolete']
+      .map((name, index) => completedBundle(stacksRoot, name, 1000 + index)));
+    await completedBundle(stacksRoot, 'newest', 2000);
+    await link(fd.entrypoint, join(obsolete.directory, 'shared-payload'));
+    const fakePid = '31415';
+    const proc = fixture.path('proc');
+    await mkdir(join(proc, fakePid, 'fd'), { recursive: true });
+    await writeFile(join(proc, fakePid, 'status'), `Uid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
+    await writeFile(join(proc, fakePid, 'cmdline'), '/usr/bin/service\0');
+    await symlink(cwd.directory, join(proc, fakePid, 'cwd'));
+    await symlink(fd.entrypoint, join(proc, fakePid, 'fd/3'));
+    await writeFile(join(proc, fakePid, 'maps'), `1000-2000 r--p 00000000 08:02 123 ${maps.entrypoint}\n`);
+    // Redirect only the process-table boundary. No process environment is needed.
+    for (const [owner, methods] of [[fs, ['readdirSync', 'readFileSync', 'readlinkSync', 'statSync']],
+      [fs.promises, ['readdir', 'readFile']]]) {
+      for (const method of methods) {
+        const original = owner[method];
+        t.mock.method(owner, method, (path, ...args) => original(
+          /^\/proc(?:\/|$)/.test(String(path)) ? proc + String(path).slice(5) : path, ...args));
+      }
+    }
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    assert.deepEqual((await reclaimSourceBundles({ stacksRoot })).sharedRoots, [obsolete.directory]);
+    assert.deepEqual((await reclaimSourceBundles({ stacksRoot, dryRun: false })).sharedRoots, [obsolete.directory]);
+    for (const { entrypoint } of [cwd, fd, maps]) assert.ok(existsSync(entrypoint));
+    assert.equal(existsSync(obsolete.directory), false);
+  });
+
+test('activating a prepared selection reclaims obsolete shared runtimes and preserves the selected bundle',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await createTempFixture(t, { prefix: 'hstack-runtime-activation-retention-' });
+    const stacksRoot = fixture.path('stacks');
+    const stackBaseDir = join(stacksRoot, 'consumer');
+    const obsolete = await completedBundle(stacksRoot, 'obsolete', 1000);
+    const selected = await completedBundle(stacksRoot, 'selected', 2000);
+    await completedBundle(stacksRoot, 'newest', 3000);
+    const built = { identity: 'selected', entrypoint: selected.entrypoint, runtimeDir: join(selected.directory, 'apps/server') };
+    await writeFile(join(selected.directory, 'source-bundle.json'), JSON.stringify({ ...built, component: 'server' }));
+    await utimes(join(selected.directory, 'source-bundle.json'), 2, 2);
+    const pending = await beginPendingSourceStart({ stackBaseDir, activation: true, repoDir: fixture.root });
+    t.after(() => pending.dispose());
+    await activatePreparedSourceRuntimeSelection({ stackBaseDir, components: { server: built }, pending });
+    assert.equal(existsSync(obsolete.entrypoint), false);
+    assert.ok(existsSync(selected.entrypoint));
+  });
 
 test('maintenance retains unselected compiled, source and web products of the latest two named cuts',
   { skip: process.platform !== 'linux' }, async t => {

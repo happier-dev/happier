@@ -29,7 +29,7 @@ import { probeCliDistRuntimeImport } from '../utils/cli/cliDistIntegrity.mjs';
 import { pendingSourceSelectionAwaitsActivation, retainPendingSourcePreparation, updatePendingSourcePreparationPhase } from '../runtime/shared/pending_source_start.mjs';
 import { readBundledPluginPackageResourceRelativePaths } from '../../../../packages/cli-common/bundledPluginResources.mjs';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
-import { HISTORICAL_TEMP_RETENTION_MS, reapHistoricalTempRoots } from '../utils/dev_targets/historical_temp_roots.mjs';
+import { HISTORICAL_TEMP_RETENTION_MS, observeHistoricalTempProcessReferences, reapHistoricalTempRoots } from '../utils/dev_targets/historical_temp_roots.mjs';
 import { assertWebArtifactPayload } from '../runtime/shared/web_payload.mjs';
 import { readPublishedSourceRuntimeRecord, readSelectedSourceRuntimeRecord, readSourceRuntimeBundleRecord, sourceBundleCandidatePath, sourceRuntimeCandidateKey } from '../runtime/shared/source_bundle_record.mjs';
 import { resolveDependencyInstallRoot, resolveDependencyRefreshMarkerPath, resolveDependencyRefreshLockPath, withDependencyConsumption } from '../utils/proc/dependency_refresh.mjs';
@@ -809,14 +809,37 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
   // Dry-run qualifies shared products exactly like a real run, without retiring them.
   let nominations = (!reclaimShared ? [] : candidates)
     .filter(candidate => !isPinned(candidate.directory));
-  // Reuse the filesystem reclamation owner's descriptor, mapping and inode
-  // observation: a live reader need not name its open bundle in argv.
+  // A live reader need not name its open bundle in argv.
   if (process.platform !== 'linux') nominations = [];
   else if (nominations.length) {
+    // Shared runtime payloads have independent names for deduplicated files.
+    // A live descriptor or mapping pins its own path, even if another runtime
+    // has a hardlink to the same inode. Retiring the other name is safe.
+    const isSharedRuntime = candidate => dirname(candidate.directory) === bundleRoot
+      && /^(?:\.retired-)?runtime-/.test(basename(candidate.directory));
+    const sharedRuntimes = nominations.filter(isSharedRuntime);
+    let activeRuntimePaths = [];
+    if (sharedRuntimes.length) {
+      try {
+        ({ paths: activeRuntimePaths } = observeHistoricalTempProcessReferences('/proc', process.getuid(), { pathnamesOnly: true }));
+      } catch (error) {
+        console.error(`[source-bundle] retaining shared runtimes: ${error.message}`);
+        return { observationUnavailable: true, stacks: [] };
+      }
+    }
     const qualified = new Set();
-    for (const parent of new Set(nominations.map(candidate => dirname(candidate.directory)))) {
+    for (const candidate of sharedRuntimes) {
+      const directory = candidate.directory;
+      if (candidate.info.uid !== process.getuid()) continue;
+      const [canonicalDirectory] = canonicalSourceReferences([directory]);
+      if (canonicalDirectory && !activeRuntimePaths.some(path => path === canonicalDirectory || path.startsWith(canonicalDirectory + sep))) {
+        qualified.add(directory);
+      }
+    }
+    const legacy = nominations.filter(candidate => !isSharedRuntime(candidate));
+    for (const parent of new Set(legacy.map(candidate => dirname(candidate.directory)))) {
       const observation = reapHistoricalTempRoots(parent, '/proc', {
-        candidateNames: nominations.filter(candidate => dirname(candidate.directory) === parent).map(candidate => basename(candidate.directory)),
+        candidateNames: legacy.filter(candidate => dirname(candidate.directory) === parent).map(candidate => basename(candidate.directory)),
         minimumAgeMs: null, dryRun: true,
         retainCandidate: directory => { qualified.add(directory); return false; },
       });
@@ -924,6 +947,13 @@ export async function reclaimSourceBundles({ stacksRoot, repoDir, dryRun = true,
     dryRun, privateStackNames: [], reclaimShared: true, reclaimStoppedRevisionClones: true, signal });
 }
 
+async function retainAfterSourcePublication({ stackBaseDir, repoDir, bundleRoot, newest, signal }) {
+  try { await retainSourceBundles({ stacksRoot: dirname(stackBaseDir), repoDir, bundleRoot, newest, signal }); }
+  catch (error) {
+    console.error(`[source-bundle] published graph retained; reclamation failed (${error.code ?? error.message})`);
+  }
+}
+
 /** Runtime and finite web products share completion and reclamation custody.
  * The consumer pins/selects the completed product inside this short section;
  * qualification and recursive retirement run after publication release. */
@@ -981,10 +1011,7 @@ export async function withSourceBundlePublication({ stackBaseDir, repoDir, outpu
     });
     published = true;
     const retainStarted = performance.now();
-    try { await retainSourceBundles({ stacksRoot: dirname(stackBaseDir), repoDir, bundleRoot, newest: outputDir, signal }); }
-    catch (error) {
-      console.error(`[source-bundle] published graph retained; reclamation failed (${error.code ?? error.message})`);
-    }
+    try { await retainAfterSourcePublication({ stackBaseDir, repoDir, bundleRoot, newest: outputDir, signal }); }
     finally { retainMs = performance.now() - retainStarted; }
     return result;
   } catch (error) {
@@ -1592,13 +1619,15 @@ export async function admitSourceRuntimeReload({ stackBaseDir, components, ui, p
       logSourceRuntimePhase('server', 'replacement-smoke', started, undefined, logger);
     }
   }
-  return { activate: () => activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending }) };
+  return { activate: () => activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending,
+    repoDir: env.HAPPIER_STACK_REPO_DIR }) };
 }
 
-export async function activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending }) {
+export async function activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending, repoDir }) {
   const sourceRoot = join(stackBaseDir, 'source-runtime');
-  return await pending.publishSelection(() => withSourceBundlePublicationCustody({
-    bundleRoot: join(dirname(stackBaseDir), 'source-bundles'), signal: pending.signal, operation: 'activation',
+  const bundleRoot = join(dirname(stackBaseDir), 'source-bundles');
+  await pending.publishSelection(() => withSourceBundlePublicationCustody({
+    bundleRoot, signal: pending.signal, operation: 'activation',
   }, async () => {
     const previous = new Map();
     try {
@@ -1625,6 +1654,7 @@ export async function activatePreparedSourceRuntimeSelection({ stackBaseDir, com
       throw error;
     }
   }));
+  await retainAfterSourcePublication({ stackBaseDir, repoDir, bundleRoot, signal: pending.signal });
 }
 
 async function buildSourceRuntimeBundleInProcess({ repoDir, outputDir, component, serverComponent, dbProvider, retainedPluginUiInventoryPath, retainedRuntime, sharedSourceInputs, pinCheckout, env = process.env, signal }) {
