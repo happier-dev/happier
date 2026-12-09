@@ -113,39 +113,48 @@ export function useLinkedWorkbench(
 ): LinkedWorkbench {
   const { hostApi } = context;
   const targetKey = workbenchTargetKey(target);
-  const { pending, revision } = usePluginHostReadiness(target.kind === 'worktree');
+  const { pending, ready, revision } = usePluginHostReadiness(target.kind === 'worktree');
+  // The target key keeps the same mounted reads when only the relation or host readiness changes.
+  const client = React.useMemo(() => createHostWorkbenchClient(hostApi, { pageLocation, pageTarget: target, pageDisplay: display }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [hostApi, targetKey, pageLocation]);
+  React.useEffect(() => () => client.dispose(), [client]);
   const [attempt, setAttempt] = React.useState(0);
   const retry = React.useCallback(() => setAttempt(current => current + 1), []);
   const [settled, setSettled] = React.useState<{
-    hostApi: RenderContext['hostApi'];
-    targetKey: string;
+    client: typeof client;
     attempt: number;
     revision: number;
     result: LinkedWorkbenchFailure | LinkedWorkbenchReady;
   }>();
+  const current = settled?.client === client ? settled : undefined;
+  const mounted = current?.result.status === 'ready';
+  const connection = React.useRef({ client, ready, pending, revision });
+  React.useLayoutEffect(() => {
+    const previous = connection.current;
+    connection.current = { client, ready, pending, revision };
+    if (mounted && previous.client === client && (previous.ready !== ready || previous.pending !== pending || previous.revision !== revision)) {
+      // A transport subscription can die with the Machine. Release it without replacing the mounted read models.
+      client.releaseReadDemand?.(target);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, mounted, ready, pending, revision]);
   React.useEffect(() => {
-    if (pending) return;
-    const client = createHostWorkbenchClient(hostApi, { pageLocation, pageTarget: target,
-      pageDisplay: display });
-    let active = true;
+    if (pending || mounted) return;
+    client.releaseReadDemand?.(target);
     const request = new AbortController();
     const settle = (result: LinkedWorkbenchFailure | LinkedWorkbenchReady) => {
-      if (active) setSettled({ hostApi, targetKey, attempt, revision, result });
+      if (!request.signal.aborted) setSettled({ client, attempt, revision, result });
     };
     void client.describe(target, request.signal).then(
       ({ descriptor }) => settle({ status: 'ready', descriptor, client }),
       error => settle({ status: 'unavailable', error }),
     );
-    return () => {
-      active = false;
-      request.abort();
-      client.dispose();
-    };
-    // The target key keeps the same demand when only the relation changes.
+    return () => request.abort();
+    // The client is already scoped to this target's canonical key.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hostApi, targetKey, attempt, pageLocation, pending, revision]);
-  if (pending || settled?.hostApi !== hostApi || settled.targetKey !== targetKey
-    || settled.attempt !== attempt || settled.revision !== revision)
-    return { status: 'loading' };
-  return settled.result.status === 'unavailable' ? { ...settled.result, retry } : settled.result;
+  }, [client, attempt, pending, revision, mounted]);
+  if (current?.result.status === 'ready') return current.result;
+  if (pending || current?.attempt !== attempt || current.revision !== revision) return { status: 'loading' };
+  return { ...current.result, retry };
 }

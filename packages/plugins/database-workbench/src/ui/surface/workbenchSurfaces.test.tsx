@@ -819,6 +819,96 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it.each(['target_unavailable', 'database_engine_error'] as const)('keeps the mounted rows and rail when Refresh returns %s', async code => {
+    const answers = daemonAnswers([descriptor]);
+    const refusal = new PluginError({ code });
+    let readable = true;
+    const executeAction = vi.fn(async (call: PluginUiTestkitExecuteActionInput) => {
+      if (!readable && call.action === databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) throw refusal;
+      return answers(call);
+    });
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1280);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: code, mountNonce: code },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      subPath: encodeWorkbenchSubPath({ mode: 'data', relation: invoices }, descriptor.target),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction },
+    });
+    try {
+      await fixture.findByRole('button', { name: 'invoices' });
+      expect(await fixture.getByText('48212')).toBeTruthy();
+      readable = false;
+      await fixture.press(await fixture.getByRole('button', { name: 'Refresh' }));
+      expect(await fixture.getByText('48212')).toBeTruthy();
+      expect(await fixture.getByRole('button', { name: 'invoices' })).toBeTruthy();
+      await fixture.press(await fixture.findByRole('button', { name: 'Details' }));
+      expect(await fixture.getByText(`Code: ${code}`)).toBeTruthy();
+
+      readable = true;
+      executeAction.mockClear();
+      await fixture.press(await fixture.getByRole('button', { name: 'Try again' }));
+      await settle(20);
+      expect(await fixture.queryByRole('button', { name: 'Try again' })).toBeUndefined();
+      expect(await fixture.getByText('48212')).toBeTruthy();
+      expect(executeAction.mock.calls.map(([call]) => call.action)).toEqual([
+        databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1),
+      ]);
+    } finally { await fixture.dispose(); width.mockRestore(); }
+  });
+
+  it('keeps the mounted database through temporary Machine readmission', async () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1280);
+    const surfaceContext = createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+      pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' },
+      target: { kind: 'app' }, machineExecutionReady: true });
+    const connection = connectionResourceHandlers();
+    let reachable = true;
+    const watchResource = vi.fn(async () => {
+      if (!reachable) throw new PluginError({ code: 'target_unavailable' });
+      return connection.watchResource();
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'mounted-readmission', mountNonce: 'same-workbench' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      subPath: encodeWorkbenchSubPath({ mode: 'data', relation: invoices }, descriptor.target),
+      surfaceContext,
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connection, watchResource, executeAction: daemonAnswers([descriptor]) },
+    });
+    try {
+      await fixture.findByRole('button', { name: 'invoices' });
+      expect(await fixture.getByText('48212')).toBeTruthy();
+      reachable = false;
+      await fixture.updateSurface({ ...surfaceContext, machineExecutionReady: false, machineConnectionPending: true });
+      expect(await fixture.getByText('48212')).toBeTruthy();
+      expect(await fixture.getByRole('button', { name: 'invoices' })).toBeTruthy();
+      await fixture.updateSurface({ ...surfaceContext, machineExecutionReady: false, machineConnectionPending: false });
+      expect(await fixture.getByText('48212')).toBeTruthy();
+      expect(await fixture.getByRole('button', { name: 'invoices' })).toBeTruthy();
+      await fixture.press(await fixture.getByRole('button', { name: 'Refresh' }));
+      await fixture.press(await fixture.findByRole('button', { name: 'Details' }));
+      expect(await fixture.getByText('Code: target_unavailable')).toBeTruthy();
+      expect(await fixture.getByText('48212')).toBeTruthy();
+      expect(await fixture.getByRole('button', { name: 'invoices' })).toBeTruthy();
+      expect(watchResource).toHaveBeenCalledTimes(2);
+
+      reachable = true;
+      await fixture.updateSurface(surfaceContext);
+      expect(watchResource).toHaveBeenCalledTimes(2);
+      await fixture.press(await fixture.getByRole('button', { name: 'Try again' }));
+      await settle(20);
+      expect(await fixture.queryByRole('button', { name: 'Try again' })).toBeUndefined();
+      expect(await fixture.getByText('48212')).toBeTruthy();
+      expect(await fixture.getByRole('button', { name: 'invoices' })).toBeTruthy();
+      expect(watchResource).toHaveBeenCalledTimes(3);
+    } finally { await fixture.dispose(); width.mockRestore(); }
+  });
+
   it.each(['unavailable', 'stopped'] as const)('keeps the rail mounted and navigable beside a %s database’s state (lab dbFind/offline, D2)', async state => {
     const stopped = state === 'stopped';
     const target = stopped

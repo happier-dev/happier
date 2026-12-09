@@ -52,6 +52,7 @@ import {
 import { sameWorkbenchRowQuery } from '../location.js';
 import type { WorkbenchChange, WorkbenchLocation } from '../models.js';
 import { CellText, presentCell } from './cells.js';
+import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 import { gridRowKey, isIdentifierColumn, namingColumnIndex, useGridAnatomy } from './grid.js';
 import { NewRow } from './NewRow.js';
 import { RelationHeader } from './RelationHeader.js';
@@ -796,7 +797,8 @@ export function RelationData(
             ? { unkeyed: { insert: Boolean(page.capabilities.insert && page.insertColumns) } } : {})}
           filters={
             <Stack gap="xsmall">
-              {page.status === 'stale' ? recovery.render({ size: 'pane' }) : null}
+              {page.status === 'stale' ? recovery.render({ size: 'pane' })
+                ?? <CatalogueReadFailure error={page.error} refresh={page.refresh} /> : null}
               {mountId ? <RowFilters
                 columns={page.columns}
                 conditions={location.conditions}
