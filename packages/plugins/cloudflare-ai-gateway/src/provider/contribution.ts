@@ -23,6 +23,7 @@ const accountGatewayHeaders = {
   },
 };
 const accountBearer = { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } as const;
+const gatewayBearer = { kind: 'httpHeader', name: 'cf-aig-authorization', format: 'bearer' } as const;
 const quotaTelemetry = { headers: ['anthropic-ratelimit-*', 'anthropic-priority-*', 'x-ratelimit-*', 'retry-after'] };
 
 export const CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION = {
@@ -90,7 +91,7 @@ export const CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION = {
       id: 'cloudflare-anthropic-gateway',
       protocols: ['anthropic'],
       uses: ['probe', 'runtime'],
-      destination: { kind: 'httpHeader', name: 'cf-aig-authorization', format: 'bearer' },
+      destination: gatewayBearer,
       additionalCredentials: [{
         slotId: 'anthropicApiKey',
         label: 'Anthropic API key',
@@ -100,7 +101,7 @@ export const CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION = {
       id: 'cloudflare-responses-gateway',
       protocols: ['openai-responses'],
       uses: ['probe', 'runtime'],
-      destination: { kind: 'httpHeader', name: 'cf-aig-authorization', format: 'bearer' },
+      destination: gatewayBearer,
     }, {
       id: 'cloudflare-chat-account',
       protocols: ['openai-chat'],
@@ -154,6 +155,55 @@ export const CLOUDFLARE_AI_GATEWAY_ACCOUNT_PROVIDER_CONTRIBUTION = {
   catalog: { source: 'manual', manualModelPolicy: 'allowed' },
 } satisfies ProviderContribution;
 
+export const CLOUDFLARE_AI_GATEWAY_AUTO_ROUTER_CONTRIBUTION = {
+  v: 1,
+  id: 'cloudflare-ai-gateway-auto-router',
+  name: 'Cloudflare AI Gateway (Auto Router)',
+  websiteUrl: 'https://developers.cloudflare.com/ai-gateway/features/routing/auto-router/',
+  kind: 'aggregator',
+  endpointTemplates: [{
+    id: 'cloudflare-auto-router-chat',
+    protocol: 'openai-chat',
+    requiresEndpointOverride: true,
+    addressConstraint: {
+      origin: 'https://gateway.ai.cloudflare.com',
+      pathSegments: ['v1', null, null, 'compat'],
+    },
+    modelIdPattern: '^cloudflare/auto$',
+    publicHeaders,
+    publicHeaderHints: {
+      ...publicHeaderHints,
+      'cf-aig-allowed-models': 'Limit routing to comma-separated model IDs or patterns.',
+      'cf-aig-allowed-providers': 'Limit routing to comma-separated provider slugs.',
+      'cf-aig-no-session-affinity': 'True disables affinity for this connection.',
+    },
+    capabilities: {
+      streaming: 'supported',
+      toolRoundTrips: 'unknown',
+      statefulResponses: 'unsupported',
+      reasoningControls: 'unknown',
+    },
+  }],
+  credential: {
+    kind: 'apiKey',
+    slotId: 'apiKey',
+    required: true,
+    keyUrl: 'https://dash.cloudflare.com/profile/api-tokens',
+    authorityDescription: 'Supply an AI Gateway Run token. It can use every gateway in its Cloudflare account, including stored BYOK credentials.',
+    transports: [{
+      id: 'cloudflare-auto-router-gateway-bearer',
+      protocols: ['openai-chat'],
+      uses: ['runtime'],
+      destination: gatewayBearer,
+    }],
+  },
+  catalog: {
+    source: 'static',
+    manualModelPolicy: 'catalog-only',
+    staticModels: [{ id: 'cloudflare/auto', name: 'Cloudflare Auto Router' }],
+  },
+} satisfies ProviderContribution;
+
 // Cloudflare's Account Chat and native OpenRouter Chat have different endpoint
 // and credential contracts. Provider contributions admit one endpoint per protocol.
 export const CLOUDFLARE_AI_GATEWAY_OPENROUTER_PROVIDER_CONTRIBUTION = {
@@ -194,7 +244,7 @@ export const CLOUDFLARE_AI_GATEWAY_OPENROUTER_PROVIDER_CONTRIBUTION = {
       additionalCredentials: [{
         slotId: 'gatewayToken',
         label: 'Cloudflare AI Gateway Run token',
-        destination: { kind: 'httpHeader', name: 'cf-aig-authorization', format: 'bearer' },
+        destination: gatewayBearer,
       }],
     }],
   },

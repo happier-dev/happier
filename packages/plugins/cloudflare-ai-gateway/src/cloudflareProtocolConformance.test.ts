@@ -70,6 +70,51 @@ it('admits published Cloudflare dynamic routes only on the account Chat wire', (
   }
 });
 
+it('binds Cloudflare Auto Router on its documented compatibility Chat gateway', async () => {
+  const provider = ProviderContributionV1Schema.parse(CLOUDFLARE_MANIFEST.contributes.providers.find(row => row.id === 'cloudflare-ai-gateway-auto-router'));
+  const endpoint = provider.endpointTemplates[0];
+  const model = 'staticModels' in provider.catalog ? provider.catalog.staticModels.find(row => row.id === 'cloudflare/auto') : undefined;
+  const target = OPENCODE_MANIFEST.contributes.agents[0]!;
+  if (!endpoint || !model || !provider.credential || !target.providerRequirements) throw new Error('Expected the Auto Router Chat route');
+  const agentTargetKey = `agent:${OPENCODE_MANIFEST.id}/${target.id}`;
+  const contributionKey = `${CLOUDFLARE_MANIFEST.id}/${provider.id}`;
+  const baseUrl = 'https://gateway.ai.cloudflare.com/v1/account/gateway/compat';
+  const filters = { 'cf-aig-allowed-models': 'anthropic/*', 'cf-aig-allowed-providers': 'anthropic' };
+  const routeConnection = ProviderConnectionV1Schema.parse({ ...connection(), source: { kind: 'contribution', contributionKey },
+    endpointOverrides: [{ endpointTemplateId: endpoint.id, baseUrl, publicHeaders: filters }] });
+  const effective = resolveEffectiveProviderEndpointV1({ connection: routeConnection, template: endpoint });
+  expect(() => resolveEffectiveProviderEndpointV1({
+    connection: { ...routeConnection, endpointOverrides: [{ endpointTemplateId: endpoint.id, baseUrl: baseUrl.replace('/compat', '/openrouter') }] },
+    template: endpoint,
+  })).toThrow(TypeError);
+  const compatible = resolveProviderBindingCompatibilityWithFingerprintV1({
+    agentTargetKey, agent: target.providerRequirements, adapterVersion: openCodeAdapter.adapterVersion,
+    endpoints: provider.endpointTemplates, credential: provider.credential, model,
+  });
+  expect(compatible.result).toMatchObject({ status: 'experimental', selectedProtocol: 'openai-chat' });
+  const transport = selectProviderRuntimeCredentialTransportV1({
+    agent: target.providerRequirements, protocol: endpoint.protocol, transports: provider.credential.transports,
+  });
+  if (!transport || !effective.baseUrl) throw new Error('The saved connection cannot admit Auto Router');
+  const prepared = openCodeAdapter.prepare({ v: 1, connectionId: routeConnection.id, agentTargetKey });
+  const output = await openCodeAdapter.materialize({ v: 1, prepared,
+    binding: { v: 1, agentTargetKey, contributionKey, selection: { connectionId: routeConnection.id, model },
+      endpoint: { endpointTemplateId: endpoint.id, protocol: endpoint.protocol, normalizedUrl: effective.baseUrl, publicHeaders: effective.publicHeaders },
+      compatibilityFingerprint: compatible.compatibilityFingerprint, runtimeCredentialTransport: transport },
+    credential: { kind: 'apiKey', transport, value: 'fixture-cloudflare-gateway-key' },
+  });
+  if (output.kind !== 'spawnEnv') throw new Error('Expected OpenCode launch environment');
+  const config = output.env.find(row => row.name === 'OPENCODE_CONFIG_CONTENT')?.value;
+  if (!config) throw new Error('Expected admitted OpenCode config');
+  expect(config).not.toContain('fixture-cloudflare-gateway-key');
+  expect(JSON.parse(config)).toMatchObject({
+    model: `${prepared.adapterBindingKey}/cloudflare/auto`,
+    provider: { [prepared.adapterBindingKey!]: { options: {
+      baseURL: baseUrl, headers: { ...filters, 'cf-aig-authorization': 'Bearer {env:HAPPIER_OPENCODE_PROVIDER_API_KEY}' },
+    } } },
+  });
+});
+
 it('binds two independent keys for Cloudflare’s native OpenRouter Chat route', async () => {
   const provider = CLOUDFLARE_MANIFEST.contributes.providers.find(row => row.id === 'cloudflare-ai-gateway-openrouter');
   expect(provider, 'Cloudflare must offer its provider-native OpenRouter route').toBeDefined();

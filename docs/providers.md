@@ -552,6 +552,15 @@ configured gateway. [Dynamic routes](https://developers.cloudflare.com/ai-gatewa
 and [model aliases](https://developers.cloudflare.com/ai-gateway/features/routing/model-aliases/)
 are configured in Cloudflare.
 
+**Cloudflare AI Gateway (Auto Router)** uses Chat at
+`https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/compat`. Its single
+catalog model is `cloudflare/auto`. The chosen AI Gateway Run token goes in
+`cf-aig-authorization`. The existing public-header editor accepts model and
+provider allowlists and the connection-wide affinity override. The
+`cf-aig-no-wholesale` default still applies. The documented request uses
+Cloudflare's compatibility Chat endpoint, and the pairing remains experimental.
+[Cloudflare Auto Router](https://developers.cloudflare.com/ai-gateway/features/routing/auto-router/)
+
 The same plugin also contributes **Cloudflare AI Gateway (OpenRouter)**. Its
 native Chat endpoint uses `https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/openrouter`
 and preserves OpenRouter model IDs such as `author/model:free`. It binds the

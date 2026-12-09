@@ -97,6 +97,20 @@ has a target that supports the selected protocol. Set `cf-aig-gateway-id` to
 the gateway that owns the route or alias. [Dynamic routes](https://developers.cloudflare.com/ai-gateway/features/routing/dynamic-routing/) ·
 [Model aliases](https://developers.cloudflare.com/ai-gateway/features/routing/model-aliases/)
 
+## Use Cloudflare Auto Router with OpenCode
+
+1. Choose **Cloudflare AI Gateway (Auto Router)** in **Settings → Providers**.
+2. Set the Chat base URL to `https://gateway.ai.cloudflare.com/v1/ACCOUNT_ID/GATEWAY_ID/compat`.
+3. Bind a Cloudflare token with AI Gateway Run permission as the connection key.
+4. Choose **Cloudflare Auto Router** (`cloudflare/auto`) and confirm the experimental pairing.
+
+Set `cf-aig-allowed-models` or `cf-aig-allowed-providers` to constrain the
+eligible routes. Use `cf-aig-no-session-affinity` to disable affinity for
+this connection. Check the gateway's provider credentials and Unified
+Billing settings before a test turn. Happier applies the existing default
+prepaid-billing restriction to this connection. The gateway decides which
+underlying model runs. [Cloudflare Auto Router](https://developers.cloudflare.com/ai-gateway/features/routing/auto-router/)
+
 ## Connect Kilo through OpenRouter
 
 1. In **Settings → Providers**, choose **Cloudflare AI Gateway (OpenRouter)** and add a connection.
@@ -111,10 +125,11 @@ The Cloudflare token authenticates the gateway and the OpenRouter key authentica
 Addresses stay within their selected endpoint family. Changing an address cannot
 switch its authentication method or model spelling. Development source declares
 Messages for Claude Code, Responses for Codex and account Chat characterized
-with OpenCode, plus native OpenRouter Chat for Kilo. All retain manual model entry and experimental capability
-consent. OpenCode's Responses driver
-cannot preserve gateway-only authentication and is incompatible with that
-endpoint. Copilot cannot preserve the required custom request policy; its
+with OpenCode, plus Auto Router Chat for OpenCode and native OpenRouter Chat
+for Kilo. Auto Router has one declared model. The other connections retain
+manual model entry. These pairings require experimental capability consent.
+OpenCode's Responses driver cannot preserve gateway-only authentication for
+that endpoint. Copilot cannot preserve the required custom request policy; its
 Responses candidate is not offered. FX and Gemini are not direct pairings for
 these endpoint contracts.
 
@@ -137,10 +152,10 @@ credential facts make that endpoint unready without affecting an unused family.
 
 ## If setup fails
 
-The initial catalog is manual: Test and Refresh do not perform a remote model
-or authentication probe. Use local binding readiness and an ordinary test turn;
-an unavailable probe is not a failed login or proof of a working token. An empty
-model list needs manual model entry, not a guessed catalog URL.
+The gateway catalogs use manual model entry or the fixed Auto Router ID. Test
+and Refresh do not perform a remote model or authentication probe. Use the
+connection's local readiness and then run a test turn to check your token.
+For a manual catalog, enter a model ID to populate an empty list.
 
 For an unready endpoint, check its exact family address, required routing header,
 Saved Secret bindings and machine authority. For a vendor authentication or
