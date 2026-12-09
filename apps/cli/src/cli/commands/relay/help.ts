@@ -1,21 +1,10 @@
 import { existsSync } from 'node:fs';
-import { renderHelpPage } from '@happier-dev/cli-common/output';
 import { evaluateFeatureBuildPolicy } from '@happier-dev/protocol/features/buildPolicy';
 import { getCanonicalFeatureId } from '@happier-dev/protocol/features/catalog';
 import { resolveEmbeddedFeaturePolicyEnv, resolveFeatureBuildPolicyFromEnvOrEmbedded } from '@happier-dev/protocol/features/embeddedFeaturePolicy';
 import { applyFeatureDependencies, evaluateFeatureDecisionBase } from '@happier-dev/protocol/features/featureDecisionEngine';
 import type { FeatureDecision, FeatureId } from '@happier-dev/protocol';
 import { showRelayHostHelp } from './hostHelp';
-
-// Built-in `homeRelay` provider descriptors in canonical catalog order, verified against
-// `filterRelayAccessProviderDescriptors` in w42eCliMcpHillclimb.cost.test.ts.
-const HOME_RELAY_ACCESS_PROVIDERS = [
-  { id: 'localOnly' },
-  { id: 'lan' },
-  { id: 'tailscaleServe', buildPolicyFeatureId: 'setup.relayAccess.allowTailscale' as const },
-  { id: 'tailscaleFunnel', buildPolicyFeatureId: 'setup.relayAccess.allowTailscale' as const },
-  { id: 'cloudflareNamed', buildPolicyFeatureId: 'setup.relayAccess.allowCloudflareTunnel' as const },
-] as const;
 
 function hasInstalledOrganizationPolicySource(): boolean {
   if (process.platform === 'linux') return existsSync('/etc/happier/policy.json');
@@ -64,39 +53,14 @@ function isBuildPolicyFeatureEnabledWithoutOrgPolicy(featureId: FeatureId, env: 
   return resolve(featureId).state === 'enabled';
 }
 
-function renderFastRelayAccessHelp(env: NodeJS.ProcessEnv = process.env): void {
-  const allowed = {
-    'setup.relayAccess.allowTailscale': isBuildPolicyFeatureEnabledWithoutOrgPolicy('setup.relayAccess.allowTailscale', env),
-    'setup.relayAccess.allowCloudflareTunnel': isBuildPolicyFeatureEnabledWithoutOrgPolicy('setup.relayAccess.allowCloudflareTunnel', env),
-  };
-  const providerIds = HOME_RELAY_ACCESS_PROVIDERS
-    .filter((entry) => !('buildPolicyFeatureId' in entry) || allowed[entry.buildPolicyFeatureId])
-    .map((entry) => entry.id);
-  console.log(renderHelpPage({
-    title: 'happier relay access',
-    subtitle: 'Relay share URL configuration',
-    usage: [
-      { label: 'happier relay access status [--ssh <user@host>] [--ssh-port <number>] [--ssh-auth agent|keyfile|password] [--identity-file <path>] [--ssh-config-file <path>] [--known-hosts-path <path>] [--trusted-host-key <line>] [--yes] [--json]', description: 'Show configured method + current share URL (if available)' },
-      { label: 'happier relay access configure --provider <provider-id> [--config <json>] [--credential-refs <json>] [--upstream-url <url>] [--ssh <user@host>] [--ssh-port <number>] [--ssh-auth agent|keyfile|password] [--identity-file <path>] [--ssh-config-file <path>] [--known-hosts-path <path>] [--trusted-host-key <line>] [--yes] [--json]', description: 'Configure share URL strategy' },
-      { label: 'happier relay access disable [--ssh <user@host>] [--ssh-port <number>] [--ssh-auth agent|keyfile|password] [--identity-file <path>] [--ssh-config-file <path>] [--known-hosts-path <path>] [--trusted-host-key <line>] [--yes] [--json]', description: 'Disable share URL strategy (remove persisted config)' },
-    ],
-    notes: [
-      `Providers: ${providerIds.join(', ')}`,
-      'String config fields also accept --<field> <value>. Credentials use Saved Secret or Connected Account references, never raw values.',
-      'The share URL may require completing provider setup on the host before it becomes available.',
-      'Share URLs are provider status only. Home routes are admitted through server-published connection descriptors.',
-      'When using --ssh, Happier manages an app-scoped known_hosts file (StrictHostKeyChecking=yes). Use --yes to auto-accept host trust prompts in non-interactive runs.',
-    ],
-  }));
-}
-
 async function showRelayAccessHelpDynamic(): Promise<void> {
-  if (!hasInstalledOrganizationPolicySource()) {
-    renderFastRelayAccessHelp();
+  const { showRelayAccessHelp } = await import('./accessHelp');
+  if (hasInstalledOrganizationPolicySource()) {
+    const { resolveCliFeatureDecision } = await import('@/features/featureDecisionService');
+    showRelayAccessHelp(featureId => resolveCliFeatureDecision({ featureId, env: process.env }).state === 'enabled');
     return;
   }
-  const { showRelayAccessHelp } = await import('./accessHelp');
-  showRelayAccessHelp();
+  showRelayAccessHelp(featureId => isBuildPolicyFeatureEnabledWithoutOrgPolicy(featureId, process.env));
 }
 
 export async function printRelayFamilyHelp(args: readonly string[]): Promise<void> {

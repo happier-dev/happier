@@ -1,10 +1,10 @@
 import { readAvailableRelayAccessDescriptors, showRelayAccessHelp } from './accessHelp';
-export { showRelayAccessHelp } from './accessHelp';
+import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 
 import type { SshAuth } from '@/capabilities/systemTasks/ssh/sshTransport';
 import type { RelayAccessConfig, RelayAccessExecutionContext, RelayAccessProviderId } from "@happier-dev/cli-common/relayAccess";
 import type * as systemTasks from '@happier-dev/cli-common/systemTasks';
-import type { SystemTaskJsonObject } from '@happier-dev/protocol';
+import type { FeatureId, SystemTaskJsonObject } from '@happier-dev/protocol';
 import type { getActiveServerProfile } from '@/server/serverProfiles';
 import type { ServerSelectionMutationMode } from '../backgroundServiceFollowUp';
 
@@ -133,10 +133,14 @@ function takeFlagValue(args: string[], flag: string): Readonly<{ value: string |
     return { value, rest };
 }
 
+function isRelayAccessFeatureEnabled(featureId: FeatureId): boolean {
+    return resolveCliFeatureDecision({ featureId, env: process.env }).state === 'enabled';
+}
+
 function normalizeProviderId(value: string | null): RelayAccessProviderId {
     const raw = String(value ?? '').trim();
     if (!raw) throw new Error('Missing required flag: --provider');
-    const descriptor = readAvailableRelayAccessDescriptors().find(candidate => candidate.id === raw);
+    const descriptor = readAvailableRelayAccessDescriptors(isRelayAccessFeatureEnabled).find(candidate => candidate.id === raw);
     if (!descriptor) throw new Error('Invalid or unavailable relay access provider');
     return descriptor.id;
 }
@@ -834,7 +838,7 @@ export async function runRelayAccessSubcommand(
     const sub = String(args[0] ?? "").trim();
     const wantsHelp = args.includes('--help') || args.includes('-h');
     if (!sub || sub === 'help' || sub === '--help' || sub === '-h' || wantsHelp) {
-        showRelayAccessHelp();
+        showRelayAccessHelp(isRelayAccessFeatureEnabled);
         process.exitCode = 0;
         return true;
     }
@@ -851,7 +855,7 @@ export async function runRelayAccessSubcommand(
             await cmdDisable(rest);
             return true;
         default:
-            showRelayAccessHelp();
+            showRelayAccessHelp(isRelayAccessFeatureEnabled);
             throw new Error(`Unknown relay access subcommand: ${sub}`);
     }
 }

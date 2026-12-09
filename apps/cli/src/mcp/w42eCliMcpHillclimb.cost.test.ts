@@ -11,7 +11,6 @@ import { prepareHostedMcpToolHandlers } from './hosted/handlers';
 import { createRemoteMcpOutputRedaction } from './bridges/connectRemoteMcpClient';
 import { projectMcpToolNames } from './runtime/projectMcpToolNames';
 import { printRelayFamilyHelp } from '@/cli/commands/relay/help';
-import { showRelayAccessHelp } from '@/cli/commands/relay/accessHelp';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cliSrcRoot = resolve(here, '..');
@@ -23,38 +22,33 @@ describe('W42-E CLI & MCP hill-climb cost contracts', () => {
     delete process.env.HAPPIER_BUILD_FEATURES_DENY;
   });
 
-  it('keeps relay/help.ts free of eager relayAccess and featureDecisionService imports while matching showRelayAccessHelp byte-for-byte', async () => {
+  it('keeps relay help on the lightweight catalog and renders the same policy-filtered providers for both help commands', async () => {
     const source = readFileSync(resolve(cliSrcRoot, 'cli/commands/relay/help.ts'), 'utf8');
     expect(source).not.toMatch(/^\s*import\s+.*from\s+['"]\.\/accessHelp['"]/m);
     expect(source).not.toMatch(/^\s*import\s+.*from\s+['"]@happier-dev\/cli-common\/relayAccess['"]/m);
     expect(source).not.toMatch(/^\s*import\s+.*from\s+['"]@\/features\/featureDecisionService['"]/m);
+    const renderer = readFileSync(resolve(cliSrcRoot, 'cli/commands/relay/accessHelp.ts'), 'utf8');
+    expect(renderer).not.toMatch(/^\s*import\s+.*from\s+['"]@happier-dev\/cli-common\/relayAccess['"]/m);
+    expect(renderer).not.toMatch(/^\s*import\s+.*from\s+['"]@\/features\/featureDecisionService['"]/m);
 
-    const cases: ReadonlyArray<Readonly<{ allow?: string; deny?: string }>> = [
-      {},
-      { deny: 'setup.relayAccess.allowTailscale' },
-      { deny: 'setup.relayAccess.allowCloudflareTunnel' },
-      { deny: 'setup.relayAccess.allowTailscale,setup.relayAccess.allowCloudflareTunnel' },
+    const cases = [
+      { deny: '', providers: 'localOnly, lan, tailscaleServe, tailscaleFunnel, cloudflareNamed' },
+      { deny: 'setup.relayAccess.allowTailscale', providers: 'localOnly, lan, cloudflareNamed' },
+      { deny: 'setup.relayAccess.allowCloudflareTunnel', providers: 'localOnly, lan, tailscaleServe, tailscaleFunnel' },
+      { deny: 'setup.relayAccess.allowTailscale,setup.relayAccess.allowCloudflareTunnel', providers: 'localOnly, lan' },
     ];
 
     for (const envCase of cases) {
       delete process.env.HAPPIER_BUILD_FEATURES_ALLOW;
-      delete process.env.HAPPIER_BUILD_FEATURES_DENY;
-      if (envCase.allow) process.env.HAPPIER_BUILD_FEATURES_ALLOW = envCase.allow;
-      if (envCase.deny) process.env.HAPPIER_BUILD_FEATURES_DENY = envCase.deny;
-
-      const fastLines: string[] = [];
-      const refLines: string[] = [];
-      const logSpy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
-        fastLines.push(args.map(String).join(' '));
-      });
+      process.env.HAPPIER_BUILD_FEATURES_DENY = envCase.deny;
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
       await printRelayFamilyHelp(['relay', 'access', '--help']);
-      logSpy.mockImplementation((...args: unknown[]) => {
-        refLines.push(args.map(String).join(' '));
-      });
-      showRelayAccessHelp();
+      const accessPage = logSpy.mock.calls[0]?.[0];
+      expect(accessPage).toContain(`Providers: ${envCase.providers}\n`);
+      logSpy.mockClear();
+      await printRelayFamilyHelp(['relay', '--help']);
+      expect(logSpy.mock.calls.map(args => args[0])).toContain(accessPage);
       logSpy.mockRestore();
-
-      expect(fastLines).toEqual(refLines);
     }
   });
 

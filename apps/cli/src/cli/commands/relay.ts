@@ -24,7 +24,7 @@ export async function handleRelayCommand(args: string[], signal?: AbortSignal): 
 
   try {
     if (!subcommand || subcommand === 'help' || subcommand === '--help' || subcommand === '-h') {
-      (await import('./relay/help')).showRelayHelp();
+      await (await import('./relay/help')).showRelayHelp();
       return;
     }
 
@@ -82,7 +82,7 @@ export async function handleRelayCliCommand(context: CommandContext): Promise<vo
     }
     console.error(errorFrame(error instanceof Error ? error.message : 'Unknown error'));
     if (isArgumentUsageError(error)) {
-      (await import('./relay/help')).showRelayHelp();
+      await (await import('./relay/help')).showRelayHelp();
     }
     if (process.env.DEBUG) console.error(error);
     process.exitCode = typeof process.exitCode === 'number' && process.exitCode > 1 ? process.exitCode : 1;
