@@ -6,6 +6,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { collectBundledArtifactViewers } from '../../../scripts/workspaces/collectBundledArtifactViewers.mjs';
 import { PUBLIC_RENDERER_ASSET_PATHS } from './publicRendererAssetPaths.mjs';
+import { publicRendererNativeOnlyPlugin } from './publicRendererNativeOnlyPlugin.mjs';
 
 const defaultProjectDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -43,6 +44,7 @@ export async function buildPublicShareViewerBundle({ projectDir = defaultProject
         },
         define: { 'process.env.NODE_ENV': '"production"', '__DEV__': 'false' },
         legalComments: 'eof',
+        plugins: [publicRendererNativeOnlyPlugin],
     };
     const { viewers, inputPaths } = await collectBundledArtifactViewers(repoRoot);
     const byKind = [...viewers];
@@ -60,7 +62,7 @@ export async function buildPublicShareViewerBundle({ projectDir = defaultProject
     const result = await build({
         ...options,
         entryPoints: [entry],
-        plugins: [{ name: 'public-share-artifact-viewers', setup({ onResolve, onLoad }) {
+        plugins: [publicRendererNativeOnlyPlugin, { name: 'public-share-artifact-viewers', setup({ onResolve, onLoad }) {
             onResolve({ filter: /^happier:public-artifact-viewers$/ }, () => ({ path: 'artifact-viewers', namespace: 'public-share' }));
             onResolve({ filter: /^\.\/publicDeclarativeViewer$/ }, () => ({ path: `./${lazyAssets.get(declarativeEntry).id}.js`, external: true }));
             onResolve({ filter: /^\.\/[a-f0-9]{64}\.js$/, namespace: 'public-share' }, ({ path }) => ({ path, external: true }));

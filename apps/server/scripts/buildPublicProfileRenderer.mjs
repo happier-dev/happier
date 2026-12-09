@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PUBLIC_RENDERER_ASSET_PATHS } from './publicRendererAssetPaths.mjs';
+import { publicRendererNativeOnlyPlugin } from './publicRendererNativeOnlyPlugin.mjs';
 import { readPublicProfileAssetFiles } from './publicProfileAssetFiles.mjs';
 
 const defaultProjectDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -32,6 +33,7 @@ export async function buildPublicProfileRenderer({ projectDir = defaultProjectDi
             'react-native-web': reactNativeWeb,
             'react-native-svg': requireServer.resolve('react-native-svg/lib/module/elements.web.js'),
         },
+        plugins: [publicRendererNativeOnlyPlugin],
         define: { 'process.env.NODE_ENV': '"production"', '__DEV__': 'false' },
         legalComments: 'eof',
     });

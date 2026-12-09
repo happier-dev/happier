@@ -10,6 +10,7 @@ import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSh
 import type { PluginUiArtifactsManifestV2 } from '../hostedWebRuntime.js';
 
 import { PluginUiBuildError } from './errors.js';
+import { isSvgAndroidTouchSoundImport } from './isSvgAndroidTouchSoundImport.js';
 import {
     discoverExecutablePluginUiArtifacts,
     discoverHostedStaticPluginUiArtifacts,
@@ -142,8 +143,8 @@ async function collectHostedStaticFiles(
                         // The SVG web implementation shares a touchable mixin with native.
                         // Its Android-only sound require still needs a target at bundle time.
                         const svgTouchSoundNamespace = 'hosted-ui-svg-android-sound';
-                        builder.onResolve({ filter: /^\.\.\/fabric\/NativeSvgSoundModule(\.js)?$/ }, ({ path, importer }) => {
-                            if (!/[/\\]react-native-svg[/\\]lib[/\\](?:module|commonjs)[/\\]lib[/\\]SvgTouchableMixin\.js$/u.test(importer)) {
+                        builder.onResolve({ filter: /NativeSvgSoundModule/ }, ({ path, importer }) => {
+                            if (!isSvgAndroidTouchSoundImport(path, importer)) {
                                 return undefined;
                             }
                             return { path, namespace: svgTouchSoundNamespace };

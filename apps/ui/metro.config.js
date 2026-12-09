@@ -9,6 +9,7 @@ const { createMetroCacheStore } = require('./scripts/metroCache.cjs');
 const { protectMetroDependencyConsumption, processMetroDependencyChanges } = require('./scripts/metroDependencyConsumption.cjs');
 const { builtinModules } = require("node:module");
 const { createNodeBuiltinBoundary } = require('./scripts/metroNodeBuiltinBoundary.cjs');
+const { isSvgAndroidTouchSoundImport } = require('../../packages/plugin-sdk/src/ui/build/isSvgAndroidTouchSoundImport.ts');
 const { matchPackageExport, substitutePackageExportTarget } = require('../../packages/cli-common/packageExportMatch.cjs');
 const {
   getSentryExpoConfig
@@ -963,6 +964,9 @@ function resolvePackageNameShadowedByArtifactAssetExt(context, moduleName) {
 const defaultResolveRequest = config.resolver.resolveRequest;
 const shikiGrammarRegistryPath = require('./scripts/shikiGrammarRegistry.cjs').resolveShikiGrammarRegistry(__dirname);
 const resolveAppRequest = (context, moduleName, platform) => {
+  if (platform === 'web' && isSvgAndroidTouchSoundImport(moduleName, context?.originModulePath)) {
+    return { type: 'empty' };
+  }
   if (platform === 'web' && context?.originModulePath && moduleName.startsWith('.')
     && path.resolve(path.dirname(context.originModulePath), moduleName) === shikiGrammarRegistryPath) {
     return { type: 'sourceFile', filePath: path.join(__dirname,
