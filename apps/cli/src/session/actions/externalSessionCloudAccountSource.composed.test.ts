@@ -8,6 +8,7 @@ import { expect, it, vi } from 'vitest';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountProfileV4Schema,
   sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { SessionLookupByTagsRequestV2Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -151,9 +152,9 @@ it('uses only the admitted requester Connected Account through the daemon Extern
     });
     app.post('/v2/sessions/lookup-by-tags', async request => {
       expect(request.headers.authorization).toBe(`Bearer ${token}`);
-      const body = request.body as { tags: string[]; matchExternalIdentity: boolean };
-      expect(body.matchExternalIdentity).toBe(true);
-      const matched = linkedRow && linkedTag !== null && body.tags.includes(linkedTag);
+      const { tags, matchExternalIdentity } = SessionLookupByTagsRequestV2Schema.parse(request.body);
+      const matched = linkedRow && linkedTag !== null && tags.includes(linkedTag);
+      if (!matchExternalIdentity) return { sessions: matched ? [linkedRow] : [] };
       return matched ? { sessions: [linkedRow], externalIdentities: [{
         sessionId: linkedSessionId, externalIdentityTag: storedIdentity, tagMatched: true,
       }] } : { sessions: [], externalIdentities: [] };
