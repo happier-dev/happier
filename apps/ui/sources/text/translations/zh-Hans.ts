@@ -19453,6 +19453,7 @@ settingsSession: {
       recipientEncryptionSetupRequired: "尚未完成加密设置",
       recipientEncryptionRepairRequired: "其加密密钥需要修复后才能打开",
       recipientFinishSharing: "完成共享",
+      allowTeamAutomations: '允许团队自动化',
       recipientReadinessUnavailable: "无法检查谁可以打开此机密。请重试。",
       shareDisclosureTitle: "共享此机密？",
       shareDisclosureTargetCount: ({ count }: { count: number }) => `${count} 位接收者`,

@@ -19744,6 +19744,7 @@ settingsSession: {
       recipientEncryptionSetupRequired: "暗号化の設定がまだ完了していません",
       recipientEncryptionRepairRequired: "開くには暗号鍵の修復が必要です",
       recipientFinishSharing: "共有を完了",
+      allowTeamAutomations: 'チームの自動化を許可',
       recipientReadinessUnavailable: "このシークレットを開けるユーザーを確認できませんでした。もう一度お試しください。",
       shareDisclosureTitle: "このシークレットを共有しますか？",
       shareDisclosureTargetCount: ({ count }: { count: number }) => `${count} 人`,

@@ -19470,6 +19470,7 @@ settingsSession: {
       recipientEncryptionSetupRequired: "Aún no ha terminado de configurar el cifrado",
       recipientEncryptionRepairRequired: "Sus claves de cifrado necesitan reparación antes de poder abrirlo",
       recipientFinishSharing: "Terminar de compartir",
+      allowTeamAutomations: 'Permitir automatizaciones del equipo',
       recipientReadinessUnavailable: "No se pudo comprobar quién puede abrir este secreto. Vuelve a intentarlo.",
       shareDisclosureTitle: "¿Compartir este secreto?",
       shareDisclosureTargetCount: ({ count }: { count: number }) =>

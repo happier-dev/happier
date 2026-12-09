@@ -25,6 +25,7 @@ import {
     deleteSavedSecretResourceInTx,
     listSavedSecretResourceMaterialsForAccountInTx,
     listSavedSecretResourcesForAccountInTx,
+    listSavedSecretResourcePageForAccountInTx,
     promoteSavedSecretResourceInTx,
     repairSavedSecretResourceKeyEnvelopesInTx,
     setSavedSecretResourceGrantsInTx,
@@ -241,6 +242,46 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         const updated = await inTx(tx => listSavedSecretResourcesForAccountInTx(tx, owner.id));
         expect(updated.find(entry => 'name' in entry && entry.name === replacement.name))
             .toMatchObject({ storage: { kind: 'value' }, revision: 2 });
+    });
+
+    it('projects consent for the exact shared secret to its owner or qualified Team admin on demand', async () => {
+        vi.stubEnv('HAPPIER_FEATURE_TEAMS__ENABLED', '1');
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const admin = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Workflow operators' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'owner' },
+            { teamId: team.id, accountId: admin.id, role: 'admin' },
+            { teamId: team.id, accountId: member.id, role: 'member' },
+        ] });
+        const resourceId = 'scope-for-workflows';
+        const content = { v: 2 as const, name: 'Deployment token', kind: 'token' as const, source: {
+            kind: 'external' as const, contribution: { pluginId: 'happier.secret-source.onepassword', localId: 'onepassword' },
+            account: 'workflow-test', reference: 'op://private-sentinel/item/field',
+        } };
+        const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content });
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
+            accountId: owner.id, resourceId, displayName: content.name, kind: content.kind,
+            encryptionMode: 'plain', storedContent, teamGrants: [team.id],
+        }))).toMatchObject({ ok: true });
+        await db.savedSecretTeamGrant.updateMany({ where: { resourceId, teamId: team.id }, data: { allowTeamAutomations: true } });
+
+        const read = async (actorAccountId: string, selection: { automationScopesResourceId?: string; sharedWithTeamId?: string }) => {
+            const result = await inTx(tx => listSavedSecretResourcePageForAccountInTx(tx, {
+                actorAccountId, authentication: { authenticationAuthority: 'present_user' }, ...selection,
+            }));
+            if (!result.ok) throw new Error(result.error);
+            return SharedSavedSecretListOutputV1Schema.parse(result.value).resources;
+        };
+        const scope = { grant: { kind: 'team', teamId: team.id }, allowed: true };
+        expect((await read(owner.id, {}))[0]).not.toHaveProperty('automationScopes');
+        expect(await read(owner.id, { automationScopesResourceId: resourceId })).toMatchObject([{ automationScopes: [scope] }]);
+        const teamSelection = { automationScopesResourceId: resourceId, sharedWithTeamId: team.id };
+        const adminRows = await read(admin.id, teamSelection);
+        expect(adminRows).toMatchObject([{ audience: null, automationScopes: [scope] }]);
+        expect(JSON.stringify(adminRows)).not.toContain('private-sentinel');
+        expect((await read(member.id, teamSelection))[0]).not.toHaveProperty('automationScopes');
     });
 
     it('shares only external references at Plain create, grant, promotion and update boundaries', async () => {

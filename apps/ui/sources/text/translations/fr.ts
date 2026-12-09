@@ -19344,6 +19344,7 @@ settingsSession: {
       recipientEncryptionSetupRequired: "N'a pas encore terminé la configuration du chiffrement",
       recipientEncryptionRepairRequired: "Ses clés de chiffrement doivent être réparées avant de pouvoir l'ouvrir",
       recipientFinishSharing: "Terminer le partage",
+      allowTeamAutomations: 'Autoriser les automatisations de l’équipe',
       recipientReadinessUnavailable: "Impossible de vérifier qui peut ouvrir ce secret. Réessaie.",
       shareDisclosureTitle: "Partager ce secret ?",
       shareDisclosureTargetCount: ({ count }: { count: number }) =>

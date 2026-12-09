@@ -685,7 +685,9 @@ can allow unattended automations through an existing share. The scope belongs
 to that share. Home checks it when arming and checks it again before a queued
 Run starts, including when cloud policy selects a Full Machine. Revoking the
 scope blocks new starts and leaves the ordinary share in place. Home's
-hosted-worker permissions still govern whether Home can read a secret.
+hosted-worker permissions still govern whether Home can read a secret. The Saved Secret access editor displays
+this permission per existing share. Changing the switch updates that grant
+without reading the secret or replacing its audience.
 
 Imported software passkeys use one `SavedSecretResource` per key, through the
 same `secrets.create` writer and envelope. Their `v: 2` source contains the RP id,

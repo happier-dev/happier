@@ -968,7 +968,8 @@ async function readSavedSecretScopedResourceIdsInTx(tx: Tx, input: Readonly<{
     const resourceIds = [...new Set([...teamIds, ...groupIds])].sort();
     const shareScopes = new Map(resourceIds.map(id => [id,
         resourceTeamShareScopeV1({ team: teamIds.has(id), group: groupIds.has(id) })!]));
-    return { ok: true as const, resourceIds, shareScopes };
+    return { ok: true as const, resourceIds, shareScopes,
+        mayManageAutomationScopes: resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).manageCredentials };
 }
 
 /** Count and page consume the same viewer-qualified Team grant selection. */
@@ -984,18 +985,25 @@ export async function countSavedSecretResourcesInTx(tx: Tx, input: Readonly<{
 export async function listSavedSecretResourcePageForAccountInTx(tx: Tx, input: SharedSavedSecretListInputV1 & Readonly<{
     actorAccountId: string; authentication?: TeamOperationAuthenticationContext;
 }>) {
-    if (input.sharedWithTeamId === undefined && input.cursor === undefined && input.limit === undefined && !input.includeHostedWorkerConsents) {
+    const automationScopesResourceId = input.automationScopesResourceId;
+    if (input.sharedWithTeamId === undefined && input.cursor === undefined && input.limit === undefined
+        && !input.includeHostedWorkerConsents && automationScopesResourceId === undefined) {
         return { ok: true as const, value: { resources: await listSavedSecretResourcesForAccountInTx(tx, input.actorAccountId, input.authentication) } };
     }
     let rows: readonly StoredResourceRow[];
     let qualifiedTeamIds: ReadonlySet<string>;
-    let catalogScope: Readonly<{ teamId: string; shareScopes: ReadonlyMap<string, ResourceTeamShareScopeV1> }> | undefined;
+    let catalogScope: Readonly<{
+        teamId: string; shareScopes: ReadonlyMap<string, ResourceTeamShareScopeV1>; mayManageAutomationScopes: boolean;
+    }> | undefined;
     let nextCursor: string | null;
     if (input.sharedWithTeamId !== undefined) {
         const scope = await readSavedSecretScopedResourceIdsInTx(tx, { ...input, sharedWithTeamId: input.sharedWithTeamId });
         if (!scope.ok) return scope;
-        catalogScope = { teamId: input.sharedWithTeamId, shareScopes: scope.shareScopes };
-        const remaining = input.cursor === undefined ? scope.resourceIds : scope.resourceIds.filter(id => id > input.cursor!);
+        catalogScope = { teamId: input.sharedWithTeamId, shareScopes: scope.shareScopes,
+            mayManageAutomationScopes: scope.mayManageAutomationScopes };
+        const resourceIds = automationScopesResourceId === undefined ? scope.resourceIds
+            : scope.resourceIds.filter(id => id === automationScopesResourceId);
+        const remaining = input.cursor === undefined ? resourceIds : resourceIds.filter(id => id > input.cursor!);
         const selected = input.limit === undefined ? remaining : remaining.slice(0, input.limit);
         const selectedRows: StoredResourceRow[] = [];
         for (const ids of portableQueryChunks({ values: selected, bindingsPerValue: 1, fixedBindings: 5 })) {
@@ -1015,7 +1023,9 @@ export async function listSavedSecretResourcePageForAccountInTx(tx: Tx, input: S
         for (;;) {
             const take = wanted === undefined ? undefined : wanted - qualified.length;
             const candidates = await tx.savedSecretResource.findMany({
-                where: { ...authorizedSavedSecretRowWhere(input.actorAccountId), ...(after === undefined ? {} : { id: { gt: after } }) },
+                where: { ...authorizedSavedSecretRowWhere(input.actorAccountId),
+                    ...(after === undefined && automationScopesResourceId === undefined
+                        ? {} : { id: { equals: automationScopesResourceId, gt: after } }) },
                 select: authorizedSavedSecretRowSelect(input.actorAccountId), orderBy: { id: 'asc' },
                 ...(take === undefined ? {} : { take }),
             });
@@ -1037,8 +1047,28 @@ export async function listSavedSecretResourcePageForAccountInTx(tx: Tx, input: S
     const resources = rows.flatMap(row => {
         const entry = projectRow(row, input.actorAccountId,
             resolveEncryptedMaterialStatus(readiness, row.keyEnvelopes?.[0] ?? null), qualifiedTeamIds, input.includeHostedWorkerConsents);
+        if (!entry) return [];
         const sharedWithTeamScope = catalogScope?.shareScopes.get(row.id);
-        return entry ? [sharedWithTeamScope ? { ...entry, sharedWithTeamScope } : entry] : [];
+        const ownsGrant = input.actorAccountId === row.ownerAccountId;
+        const managedTeamId = catalogScope?.mayManageAutomationScopes ? catalogScope.teamId : null;
+        const automationScopes = row.id === automationScopesResourceId && 'ref' in entry && (ownsGrant || managedTeamId !== null)
+            ? [
+                ...(ownsGrant ? row.accountGrants.map(grant => ({
+                    grant: { kind: 'account' as const, accountId: grant.accountId }, allowed: grant.allowTeamAutomations,
+                })) : []),
+                ...row.teamGrants.filter(grant => ownsGrant || grant.teamId === managedTeamId).map(grant => ({
+                    grant: { kind: 'team' as const, teamId: grant.teamId }, allowed: grant.allowTeamAutomations,
+                })),
+                ...row.groupGrants.filter(grant => ownsGrant || grant.teamGroup.teamId === managedTeamId).map(grant => ({
+                    grant: { kind: 'group' as const, teamId: grant.teamGroup.teamId, groupId: grant.teamGroupId },
+                    allowed: grant.allowTeamAutomations,
+                })),
+            ] : undefined;
+        return [{
+            ...entry,
+            ...(sharedWithTeamScope === undefined ? {} : { sharedWithTeamScope }),
+            ...(automationScopes === undefined ? {} : { automationScopes }),
+        }];
     });
     return { ok: true as const, value: { resources, nextCursor } };
 }

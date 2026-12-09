@@ -19297,6 +19297,7 @@ settingsSession: {
       recipientEncryptionSetupRequired: "Nie zakończyła jeszcze konfiguracji szyfrowania",
       recipientEncryptionRepairRequired: "Jej klucze szyfrowania wymagają naprawy, zanim będzie mogła go otworzyć",
       recipientFinishSharing: "Dokończ udostępnianie",
+      allowTeamAutomations: 'Zezwól na automatyzacje zespołu',
       recipientReadinessUnavailable: "Nie udało się sprawdzić, kto może otworzyć ten sekret. Spróbuj ponownie.",
       shareDisclosureTitle: "Udostępnić ten sekret?",
       shareDisclosureTargetCount: ({ count }: { count: number }) =>

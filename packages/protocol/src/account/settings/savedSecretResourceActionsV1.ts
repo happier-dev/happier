@@ -2,10 +2,10 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ManagedResourceDependencyV1Schema, ManagedResourceDispositionV1Schema } from '../../machines/managed/managedDependencyV1.js';
 import { HostedTermsAcceptanceSchema } from '../../auth/hostedTermsAcceptance.js';
-import { PrincipalRefV1Schema } from '../../teams/principal.js';
 
 import { AccountSettingsStoredContentEnvelopeSchema } from './accountSettingsStoredContentEnvelope.js';
 import { SavedSecretCatalogAccountSummaryV1Schema, SavedSecretCatalogResultV1Schema, SavedSecretResourceRecipientEnvelopeV1Schema,
+  SavedSecretGrantAutomationScopeV1Schema,
   type SavedSecretResourceEnvelopeCensusRecipientV1 } from './savedSecretCatalogV1.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../encryptionMode.js';
 import { HostedWorkerSecretPurposeV1Schema, SavedSecretResourceStoredContentV1Schema } from './savedSecretResourceContentSchemaV1.js';
@@ -237,6 +237,7 @@ export type AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 = z.infer<ty
 
 export const SharedSavedSecretListInputV1Schema = lazyZodSchema(() => z.strictObject({
   includeHostedWorkerConsents: z.optional(z.literal(true)),
+  automationScopesResourceId: z.optional(ResourceIdSchema),
   sharedWithTeamId: z.optional(GrantIdSchema),
   cursor: z.optional(ResourceIdSchema),
   // This catalog has no existing page ceiling or default. The caller selects
@@ -476,9 +477,6 @@ export const SharedSavedSecretPromoteInputV1Schema = lazyZodSchema(() => (<T ext
   }
 })));
 export type SharedSavedSecretPromoteInputV1 = z.infer<typeof SharedSavedSecretPromoteInputV1Schema>;
-
-const SavedSecretGrantAutomationScopeV1Schema = lazyZodSchema(() =>
-  z.strictObject({ grant: PrincipalRefV1Schema, allowed: z.boolean() }));
 
 export const SharedSavedSecretGrantsSetInputV1Schema = lazyZodSchema(() => z.strictObject({
   resourceId: ResourceIdSchema,

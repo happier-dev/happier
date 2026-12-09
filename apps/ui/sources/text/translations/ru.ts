@@ -19423,6 +19423,7 @@ settingsSession: {
       recipientEncryptionSetupRequired: "Ещё не завершил настройку шифрования",
       recipientEncryptionRepairRequired: "Его ключи шифрования нужно восстановить, прежде чем он сможет открыть секрет",
       recipientFinishSharing: "Завершить общий доступ",
+      allowTeamAutomations: 'Разрешить автоматизации команды',
       recipientReadinessUnavailable: "Не удалось проверить, кто может открыть этот секрет. Попробуйте ещё раз.",
       shareDisclosureTitle: "Поделиться этим секретом?",
       shareDisclosureTargetCount: ({ count }: { count: number }) =>

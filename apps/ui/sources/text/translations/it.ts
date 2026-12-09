@@ -19835,6 +19835,7 @@ settingsSession: {
       recipientEncryptionSetupRequired: "Non ha ancora completato la configurazione della crittografia",
       recipientEncryptionRepairRequired: "Le sue chiavi di crittografia vanno riparate prima che possa aprirlo",
       recipientFinishSharing: "Completa la condivisione",
+      allowTeamAutomations: 'Consenti le automazioni del team',
       recipientReadinessUnavailable: "Impossibile verificare chi può aprire questo segreto. Riprova.",
       shareDisclosureTitle: "Condividere questo segreto?",
       shareDisclosureTargetCount: ({ count }: { count: number }) =>

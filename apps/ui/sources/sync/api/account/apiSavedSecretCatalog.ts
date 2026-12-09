@@ -35,13 +35,17 @@ export type SavedSecretCatalogReadResult =
 export async function readSavedSecretCatalogMetadataInContext(
     context: Pick<LazyActionAccountContext, 'serverId' | 'accountId' | 'request' | 'assertCurrent'>,
     signal?: AbortSignal,
-    selection?: Pick<SharedSavedSecretListInputV1, 'includeHostedWorkerConsents'>,
+    selection?: Pick<SharedSavedSecretListInputV1, 'includeHostedWorkerConsents' | 'automationScopesResourceId' | 'sharedWithTeamId'>,
 ): Promise<Readonly<{ ok: true; resources: ReturnType<typeof SharedSavedSecretListOutputV1Schema.parse>['resources'] }>
     | Readonly<{ ok: false; failure: HomeDomainFailure }>> {
-    const query = selection?.includeHostedWorkerConsents ? '?includeHostedWorkerConsents=true' : '';
+    const query = new URLSearchParams();
+    if (selection?.includeHostedWorkerConsents) query.set('includeHostedWorkerConsents', 'true');
+    if (selection?.automationScopesResourceId) query.set('automationScopesResourceId', selection.automationScopesResourceId);
+    if (selection?.sharedWithTeamId) query.set('sharedWithTeamId', selection.sharedWithTeamId);
+    const encoded = query.toString();
     const result = await requestHomeDomain({
         scope: { serverId: context.serverId, accountId: context.accountId },
-        path: `/v1/account/saved-secrets/resources${query}`, effect: 'read', method: 'GET',
+        path: `/v1/account/saved-secrets/resources${encoded ? `?${encoded}` : ''}`, effect: 'read', method: 'GET',
         input: undefined, schema: SharedSavedSecretListOutputV1Schema, signal, requestAuthority: context,
     });
     return result.ok ? { ok: true, resources: withSavedSecretProviderLabels(result.value.resources.map(entry => ({ entry })),

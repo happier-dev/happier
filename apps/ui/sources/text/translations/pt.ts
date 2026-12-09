@@ -19939,6 +19939,7 @@ settingsSession: {
       recipientEncryptionSetupRequired: "Ainda não terminou de configurar a criptografia",
       recipientEncryptionRepairRequired: "As chaves de criptografia dela precisam de reparo antes de abri-lo",
       recipientFinishSharing: "Concluir compartilhamento",
+      allowTeamAutomations: 'Permitir automações da equipe',
       recipientReadinessUnavailable: "Não foi possível verificar quem pode abrir este segredo. Tente novamente.",
       shareDisclosureTitle: "Compartilhar este segredo?",
       shareDisclosureTargetCount: ({ count }: { count: number }) =>

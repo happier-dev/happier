@@ -2007,6 +2007,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             recipientEncryptionSetupRequired: '尚未完成加密設定',
             recipientEncryptionRepairRequired: '其加密金鑰需要修復後才能開啟',
             recipientFinishSharing: '完成共用',
+            allowTeamAutomations: '允許團隊自動化',
             recipientReadinessUnavailable: '無法檢查誰可以開啟這個機密。請再試一次。',
             shareDisclosureTitle: '要共用這個機密嗎？',
             shareDisclosureTargetCount: ({ count }: { count: number }) => `${count} 位接收者`,

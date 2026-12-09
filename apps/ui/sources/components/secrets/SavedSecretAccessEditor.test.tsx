@@ -29,11 +29,16 @@ await import('@/sync/ops/actions/defaultActionExecutor');
 const { teamSummaryFixture, teamGroupFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
 let home: Awaited<ReturnType<typeof serveSavedSecretEditorHomes>> | null = null;
 let testScope = { serverId: '', accountId: 'account-owner' };
+let automationScopeCatalogResponse: (() => Response) | null = null;
 beforeEach(async () => {
     home = await serveSavedSecretEditorHomes({
         homes: [{ key: 'home-a', serverUrl: 'https://saved-secret-access.test',
             accountId: 'account-owner', serverIdentityId: 'srv_saved_secret_access' }],
         route: request => {
+            if (request.path === '/v1/account/saved-secrets/resources'
+                && request.url.searchParams.get('automationScopesResourceId') === 'resource-1') {
+                return automationScopeCatalogResponse?.();
+            }
             if (request.path === '/v1/user/search') return Response.json({ users: [
                 { id: 'account-new', firstName: 'New', lastName: 'Person', username: 'new-person', avatar: null, bio: null, status: 'none', publicKey: null },
                 { id: 'account-old', firstName: 'Old', lastName: 'Person', username: 'old-person', avatar: null, bio: null, status: 'none', publicKey: null },
@@ -69,6 +74,7 @@ afterEach(async () => {
     await standardCleanup();
     await home?.dispose();
     home = null;
+    automationScopeCatalogResponse = null;
     confirmDisclosure.mockReset();
     confirmDisclosure.mockResolvedValue(true);
 });
@@ -90,6 +96,39 @@ const grantWrites = () => home!.mutations.filter(request => request.path === sav
 const promotionWrites = () => home!.mutations.filter(request => request.path === savedSecretPromotePath);
 
 describe('SavedSecretAccessEditor', () => {
+    it('updates automation consent for one existing share without replacing the audience or opening the secret', async () => {
+        const { SavedSecretAccessEditor } = await import('./SavedSecretAccessEditor');
+        const { Switch } = await import('@/components/ui/forms/Switch');
+        const team = { kind: 'team' as const, teamId: 'team-new', name: 'New Team' };
+        const target = { ...entry, audience: { accounts: [], teams: [team], groups: [] } };
+        const grant = { kind: 'team' as const, teamId: team.teamId };
+        let allowed = false;
+        automationScopeCatalogResponse = () => Response.json({
+            resources: [{ ...target, automationScopes: [{ grant, allowed }] }],
+        });
+        home!.respondToMutations(request => {
+            const input = SharedSavedSecretGrantsSetInputV1Schema.parse(request.body);
+            allowed = input.automationScope?.allowed === true;
+            return Response.json({ resourceId: input.resourceId, revision: input.expectedRevision });
+        });
+        const screen = await renderScreen(<SavedSecretAccessEditor target={{ kind: 'shared', entry: target }}
+            scope={testScope} onClose={() => {}} onSaved={async () => {}} />);
+        const toggle = () => screen.findAllByType(Switch).find(node => node.props.testID === 'saved-secret-automation-scope-team:team-new');
+        await vi.waitFor(() => expect(toggle()?.props.value).toBe(false));
+        await act(async () => { invokeTestInstanceHandler(toggle()!, 'onValueChange', true); });
+        await vi.waitFor(() => expect(toggle()?.props.value).toBe(true));
+        expect(grantWrites().map(request => request.body)).toEqual([{
+            resourceId: 'resource-1', expectedRevision: entry.revision,
+            accountGrants: [], teamGrants: [], groupGrants: [],
+            automationScope: { grant, allowed: true },
+        }]);
+        await act(async () => { invokeTestInstanceHandler(toggle()!, 'onValueChange', false); });
+        await vi.waitFor(() => expect(toggle()?.props.value).toBe(false));
+        expect(SharedSavedSecretGrantsSetInputV1Schema.parse(grantWrites()[1]!.body).automationScope)
+            .toEqual({ grant, allowed: false });
+        expect(home!.requests.filter(request => request.path === '/v1/account/saved-secrets/resources/materials')).toEqual([]);
+    });
+
     it('publishes only its visible approval navigation and retires the address when the link disappears', async () => {
         const { SavedSecretAccessEditor } = await import('./SavedSecretAccessEditor');
         const { RoundButton } = await import('@/components/ui/buttons/RoundButton');

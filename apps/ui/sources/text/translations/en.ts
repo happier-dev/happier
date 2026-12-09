@@ -22270,6 +22270,7 @@ const enSecrets = {
     recipientEncryptionRepairRequired:
       'Their encryption keys need repair before they can open it',
     recipientFinishSharing: 'Finish sharing',
+    allowTeamAutomations: 'Allow Team automations',
     recipientReadinessUnavailable:
       "Couldn't check who can open this secret. Try again.",
     shareDisclosureTitle: 'Share this secret?',

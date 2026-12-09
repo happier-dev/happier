@@ -1,5 +1,5 @@
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { formatSavedSecretCatalogReferenceV1, formatSavedSecretCatalogFingerprintV1, SavedSecretCatalogEntryV1Schema, SavedSecretResourceEnvelopeCensusRequestV1Schema, SavedSecretResourceEnvelopeCensusResponseV1Schema, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema, type SavedSecretResourceEnvelopeCensusRecipientV1, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { formatSavedSecretCatalogReferenceV1, formatSavedSecretCatalogFingerprintV1, SavedSecretCatalogEntryV1Schema, SavedSecretResourceEnvelopeCensusRequestV1Schema, SavedSecretResourceEnvelopeCensusResponseV1Schema, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema, type SavedSecretGrantAutomationScopeV1, type SavedSecretResourceEnvelopeCensusRecipientV1, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { listAccountSettingsSavedSecretReferences, listSavedSecretPersonalImportSourceReferencesV1, listSavedSecretReferenceCatalogRefsV1, promotePersonalSavedSecretReference,
     promoteLegacyInferenceSavedSecretReferenceV1, promoteLegacyVoiceSavedSecretReferenceV1,
     type SavedSecretLegacyInferenceCredentialV1, type SavedSecretLegacyChatCredentialV1, type SavedSecretLegacyVoiceCredentialV1,
@@ -2043,15 +2043,20 @@ export async function setSavedSecretResourceGrants(params: Readonly<{
     scope: ServerAccountScope;
     resourceId: string;
     expectedRevision: number;
-    encryptionMode: 'plain' | 'e2ee';
-    accountGrants: readonly string[];
-    teamGrants: readonly string[];
-    groupGrants: readonly string[];
-    decryptDataKeyEnvelope: (encryptedDataKey: string) => Promise<Uint8Array | null>;
-}> & SavedSecretApprovalHandlers<SavedSecretMutationOutput>): Promise<SavedSecretResourceOperationResult> {
+}> & (
+    | Readonly<{ automationScope: SavedSecretGrantAutomationScopeV1 }>
+    | Readonly<{
+        automationScope?: never;
+        encryptionMode: 'plain' | 'e2ee';
+        accountGrants: readonly string[];
+        teamGrants: readonly string[];
+        groupGrants: readonly string[];
+        decryptDataKeyEnvelope: (encryptedDataKey: string) => Promise<Uint8Array | null>;
+    }>
+) & SavedSecretApprovalHandlers<SavedSecretMutationOutput>): Promise<SavedSecretResourceOperationResult> {
     let resourceDataKey: Uint8Array | null = null;
     try {
-        if (params.encryptionMode === 'e2ee') {
+        if (!params.automationScope && params.encryptionMode === 'e2ee') {
             const catalog = await readSavedSecretCatalog(params.scope);
             if (!catalog.ok) return { ok: false, reason: 'unavailable' };
             const resource = catalog.resources.find((candidate): candidate is HealthySavedSecretResourceMaterialV1 => (
@@ -2066,7 +2071,7 @@ export async function setSavedSecretResourceGrants(params: Readonly<{
         }
 
         const finishApproved = async (value: SavedSecretMutationOutput) => {
-            if (params.encryptionMode === 'e2ee') {
+            if (!params.automationScope && params.encryptionMode === 'e2ee') {
                 await repairApprovedSavedSecretResourceEnvelopesBestEffort({
                     scope: params.scope,
                     resourceId: params.resourceId,
@@ -2082,9 +2087,9 @@ export async function setSavedSecretResourceGrants(params: Readonly<{
             input: {
                 resourceId: params.resourceId,
                 expectedRevision: params.expectedRevision,
-                accountGrants: [...params.accountGrants],
-                teamGrants: [...params.teamGrants],
-                groupGrants: [...params.groupGrants],
+                ...(params.automationScope
+                    ? { accountGrants: [], teamGrants: [], groupGrants: [], automationScope: params.automationScope }
+                    : { accountGrants: [...params.accountGrants], teamGrants: [...params.teamGrants], groupGrants: [...params.groupGrants] }),
             },
             parse: (value) => SharedSavedSecretMutationOutputV1Schema.parse(value),
             onApprovalSucceeded: finishApproved,
@@ -2093,7 +2098,7 @@ export async function setSavedSecretResourceGrants(params: Readonly<{
         if (outcome.kind !== 'succeeded') {
             return projectSavedSecretResourceOperationFailure(outcome.failure);
         }
-        if (params.encryptionMode === 'e2ee' && resourceDataKey) {
+        if (!params.automationScope && params.encryptionMode === 'e2ee' && resourceDataKey) {
             await repairSavedSecretResourceEnvelopesBestEffort({
                 scope: params.scope,
                 resourceId: params.resourceId,

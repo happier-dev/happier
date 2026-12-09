@@ -19623,6 +19623,7 @@ settingsSession: {
             recipientEncryptionSetupRequired: 'Hat die Einrichtung der Verschlüsselung noch nicht abgeschlossen',
             recipientEncryptionRepairRequired: 'Ihre Schlüssel müssen repariert werden, bevor sie es öffnen kann',
             recipientFinishSharing: 'Teilen abschließen',
+            allowTeamAutomations: 'Team-Automatisierungen erlauben',
             recipientReadinessUnavailable: 'Konnte nicht prüfen, wer dieses Secret öffnen kann. Versuch es erneut.',
             shareDisclosureTitle: 'Dieses Secret teilen?',
             shareDisclosureTargetCount: ({ count }: { count: number }) => count === 1 ? '1 Empfänger' : `${count} Empfänger`,

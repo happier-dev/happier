@@ -16,6 +16,7 @@ import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../encryptionMo
 import { ContentPublicKeyFingerprintSchema } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import { ACCOUNT_CONTENT_PUBLIC_KEY_BYTES_V1 } from '../../crypto/accountContentKeyBindingFormatV1.js';
 import { TeamGroupNameProjectionV1Schema } from '../../teams/groupLabel.js';
+import { PrincipalRefV1Schema } from '../../teams/principal.js';
 import { ResourceCurrentAccountRecipientV1Schema, ResourceTeamShareScopeV1Schema } from '../../teams/resourceGrantAccessV1.js';
 
 export const SavedSecretResourceEncryptionModeV1Schema = lazyZodSchema(() => z.enum(['plain', 'e2ee']));
@@ -64,6 +65,10 @@ export const SavedSecretCatalogAudienceV1Schema = lazyZodSchema(() => z.strictOb
 }));
 export type SavedSecretCatalogAudienceV1 = z.infer<typeof SavedSecretCatalogAudienceV1Schema>;
 
+export const SavedSecretGrantAutomationScopeV1Schema = lazyZodSchema(() =>
+  z.strictObject({ grant: PrincipalRefV1Schema, allowed: z.boolean() }));
+export type SavedSecretGrantAutomationScopeV1 = z.infer<typeof SavedSecretGrantAutomationScopeV1Schema>;
+
 export const SavedSecretCatalogEntryV1Schema = lazyZodSchema(() => z.strictObject({
   sharedWithTeamScope: z.optional(ResourceTeamShareScopeV1Schema),
   ref: z.string().check(z.minLength(1), z.maxLength(256)),
@@ -75,6 +80,7 @@ export const SavedSecretCatalogEntryV1Schema = lazyZodSchema(() => z.strictObjec
   storage: z.optional(SavedSecretStorageDescriptorV1Schema),
   /** Owner-only metadata for selecting a consented Home credential. */
   hostedWorkerConsents: z.optional(z.array(HostedWorkerSecretConsentV1Schema)),
+  automationScopes: z.optional(z.array(SavedSecretGrantAutomationScopeV1Schema)),
   encryptionMode: z._default(z.optional(z.nullable(SavedSecretResourceEncryptionModeV1Schema)), null),
   owner: z._default(z.optional(z.nullable(SavedSecretCatalogAccountSummaryV1Schema)), null),
   accessSources: z._default(z.optional(z.array(SavedSecretCatalogAccessSourceV1Schema)), []),
