@@ -3481,6 +3481,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1': () => import('../../workflows/triggers/workflowTriggerActionsV1.js'),
     '@happier-dev/protocol/workflows/triggers/workflowTriggerPostSummaryV1': () => import('../../workflows/triggers/workflowTriggerPostSummaryV1.js'),
     '@happier-dev/protocol/workflows/workMapProjectionV1': () => import('../../workflows/workMapProjectionV1.js'),
+    '@happier-dev/protocol/workflows/workflowActionOutputRefusalV1': () => import('../../workflows/workflowActionOutputRefusalV1.js'),
     '@happier-dev/protocol/workflows/workflowActionTextV1': () => import('../../workflows/workflowActionTextV1.js'),
     '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1': () => import('../../workflows/workflowAnomalyBacktestV1.js'),
     '@happier-dev/protocol/workflows/workflowAuthoringEqualityV1': () => import('../../workflows/workflowAuthoringEqualityV1.js'),

@@ -3480,6 +3480,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1': () => require('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1'),
     '@happier-dev/protocol/workflows/triggers/workflowTriggerPostSummaryV1': () => require('@happier-dev/protocol/workflows/triggers/workflowTriggerPostSummaryV1'),
     '@happier-dev/protocol/workflows/workMapProjectionV1': () => require('@happier-dev/protocol/workflows/workMapProjectionV1'),
+    '@happier-dev/protocol/workflows/workflowActionOutputRefusalV1': () => require('@happier-dev/protocol/workflows/workflowActionOutputRefusalV1'),
     '@happier-dev/protocol/workflows/workflowActionTextV1': () => require('@happier-dev/protocol/workflows/workflowActionTextV1'),
     '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1': () => require('@happier-dev/protocol/workflows/workflowAnomalyBacktestV1'),
     '@happier-dev/protocol/workflows/workflowAuthoringEqualityV1': () => require('@happier-dev/protocol/workflows/workflowAuthoringEqualityV1'),
