@@ -24,6 +24,7 @@ import { createAgentLaunchObserver, type AgentLaunchObserverBoundaries } from '@
 import { createCodexAgentRuntime } from '../../../../../../../packages/plugins/codex/src/agent/runtime/engine';
 import { prepareSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalTransport';
 import { createOhMyPiAgentRuntime } from '../../../../../../../packages/plugins/ohmypi/src/agent/runtime/engine';
+import { PLUGIN_MANIFEST as OH_MY_PI_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/ohmypi/src/manifest';
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import type { AgentAcpTerminalEvidence, AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createGeminiAgentRuntime } from '../../../../../../../packages/plugins/gemini/src/agent/runtime/factory';
@@ -1482,6 +1483,16 @@ function writePublicComposerAgent(dir: string): string {
                 update: { sessionUpdate: 'tool_call_update', toolCallId: 'opaque-call', name: 'lookup',
                   _meta: { example: { toolCall: { internal: false, mcp: { server: 'docs', tool: 'lookup' } } } } } } });
               ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario === 'ohmypi-retry-notifications') {
+              for (const [method, params] of [
+                ['_omp/retry/start', { sessionId: 'foreign-session', attempt: 10, delayMs: 2000, maxAttempts: 10 }],
+                ['_omp/retry/start', { sessionId, attempt: 0, delayMs: 2000, maxAttempts: 3 }],
+                ['_omp/retry/start', { sessionId, attempt: 2, delayMs: 2000, maxAttempts: 3,
+                  errorMessage: 'synthetic native diagnostic' }],
+                ['_omp/retry/end', { sessionId, attempt: 2, success: true }],
+              ]) send({ jsonrpc: '2.0', method, params });
+              update(sessionId, 'OK');
+              ok(request.id, { stopReason: 'end_turn' });
             } else if (scenario === 'tool-hooks') {
               send({
                 jsonrpc: '2.0',
@@ -1931,6 +1942,52 @@ describe('createPublicAcpSession', () => {
         expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(1);
         expect(events.filter(event => event.kind === 'turn-failed' || event.kind === 'turn-cancelled')).toEqual([]);
       } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
+
+  it('projects Oh My Pi retry notices for the active ACP Session without exposing native diagnostics', async () => {
+    await withTempDir('happier-public-acp-ohmypi-retry-', async dir => {
+      const fixture = createFixture(dir, 'ohmypi-retry-notifications');
+      const { signal } = fixture.dependencies;
+      const pluginId = OH_MY_PI_PLUGIN_MANIFEST.id;
+      const sessionId = 'ohmypi-retry';
+      const agent = PluginAgentContributionV2Schema.parse(OH_MY_PI_PLUGIN_MANIFEST.contributes.agents?.[0]);
+      const runtime = await createOhMyPiAgentRuntime({ plugin: { id: pluginId, version: '0.0.0' },
+        agent: { id: agent.id }, signal });
+      const services = createUnavailablePluginServices();
+      const context = createAcpSessionRuntimeContextFixture({ agent, pluginId, sessionId, directory: dir, signal,
+        services: { ...services, connectedAccounts: { ...services.connectedAccounts,
+          getBinding: async () => null,
+          watch(_purpose, listener) {
+            queueMicrotask(() => listener({ kind: 'resync', authorityChanged: false }));
+            return { dispose() {} };
+          },
+        } },
+        protocols: { acp: {
+          open: (request, options) => createPublicAcpSession(request, { ...options, transport: fixture.options.transport },
+            { ...fixture.dependencies, agentId: agent.id, pluginId }),
+          openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, fixture.dependencies),
+        } },
+      });
+      try {
+        const session = await runtime.sessions!.open({ kind: 'create', sessionId, cwd: dir }, context.context);
+        const events: AgentSessionRuntimeEvent[] = [];
+        const subscription = session.watch(event => { events.push(AgentSessionRuntimeEventSchema.parse(event)); });
+        try {
+          await session.send({ inputIds: ['retry-input'], input: { text: 'probe' },
+            delivery: { kind: 'newTurn', turnId: 'retry-turn' } });
+          await collectUntil(events, 'turn-complete');
+          expect(events.filter(event => event.kind === 'message-delta')).toMatchObject([{ text: 'OK' }]);
+          expect(events.filter(event => event.kind === 'turn-progress')
+            .map(event => ({ turnId: event.turnId, retry: event.retry ?? null }))).toEqual([
+            { turnId: 'retry-turn', retry: { attempt: 2, reason: 'unknown' } },
+            { turnId: 'retry-turn', retry: null },
+          ]);
+          expect(events.findIndex(event => event.kind === 'turn-start'))
+            .toBeLessThan(events.findIndex(event => event.kind === 'turn-progress'));
+          expect(JSON.stringify(events)).not.toContain('synthetic native diagnostic');
+        } finally { subscription.dispose(); await session.dispose(); }
+      } finally { await context.dispose(); }
     });
   });
 

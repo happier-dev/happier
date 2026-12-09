@@ -612,6 +612,13 @@ turn-id observation alone is not recovery. This is visibility, not a retry budge
 or a new turn-settlement authority. Agents without a concrete retry signal do not
 manufacture one. The existing activity/phase presenter owns visible copy.
 
+ACP Agents can supply retry evidence through a Session update or the current
+turn's extension context. The shared ACP host matches extension evidence to
+the active native Session and buffers it until the turn is admitted. Oh My Pi
+19.4.10 supplies the attempt through `_omp/retry/start` and clears it with
+`_omp/retry/end`. Its extension adapter reads the native notification fields and
+passes only the normalized retry fact.
+
 Startup model-intent reconciliation preserves a recognized closed refusal code
 through runner diagnostics and the Session issue. Other failed transition results
 use `agent_startup_model_reconciliation_failed`; their phase is recorded as failed.

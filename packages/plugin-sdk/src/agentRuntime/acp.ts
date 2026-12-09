@@ -89,6 +89,11 @@ export type AgentAcpExtensionContext = Readonly<{
       promptId: string;
       outcome: AgentAcpCompletionEvidenceOutcome;
     }>): boolean;
+    /** Report a native retry or clear it for this Session's current turn. */
+    submitRetryEvidence?(evidence: Readonly<{
+      providerSessionId: string;
+      retry: NonNullable<Extract<AgentSessionRuntimeEvent, { kind: 'turn-progress' }>['retry']> | null;
+    }>): boolean;
   }>;
 }>;
 

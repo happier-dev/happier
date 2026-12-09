@@ -1,8 +1,21 @@
 import { isRecord } from '@happier-dev/plugin-sdk';
-import { readNonBlankOpaqueIdentifier, type AgentAcpRuntimeDefinition } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readNonBlankOpaqueIdentifier, type AgentAcpRuntimeDefinition, type AgentAcpRuntimeExtensions } from '@happier-dev/plugin-sdk/agents/runtime';
 
 type ProjectTaskChildren = NonNullable<NonNullable<AgentAcpRuntimeDefinition['sessionUpdates']>['projectToolChildObservations']>;
 type TaskChild = NonNullable<ReturnType<ProjectTaskChildren>>[number];
+
+export const ohMyPiRetryNotifications = {
+  '_omp/retry/start'(params, context) {
+    if (!isRecord(params) || typeof params.sessionId !== 'string' || typeof params.attempt !== 'number') return;
+    context.currentTurn?.submitRetryEvidence?.({
+      providerSessionId: params.sessionId, retry: { attempt: params.attempt, reason: 'unknown' },
+    });
+  },
+  '_omp/retry/end'(params, context) {
+    if (!isRecord(params) || typeof params.sessionId !== 'string' || typeof params.success !== 'boolean') return;
+    context.currentTurn?.submitRetryEvidence?.({ providerSessionId: params.sessionId, retry: null });
+  },
+} satisfies NonNullable<AgentAcpRuntimeExtensions['notifications']>;
 
 function readProgressStatus(status: unknown): TaskChild['status'] | null {
   switch (status) {

@@ -15,7 +15,7 @@ import { OH_MY_PI_SYSTEM_TOOL_ID } from '../systemTool.js';
 import { OH_MY_PI_ACP_COMMAND } from '../preflight/models.js';
 import { ohMyPiProviderLaunch, ohMyPiProviderModelControls } from '../providerBinding.js';
 import { createOhMyPiOutputDiagnosticProjector } from './providerFailures.js';
-import { projectOhMyPiTaskChildren } from './sessionUpdates.js';
+import { ohMyPiRetryNotifications, projectOhMyPiTaskChildren } from './sessionUpdates.js';
 
 export {
   ohMyPiExternalSessionsContribution,
@@ -90,6 +90,7 @@ async function openOhMyPiSession(
     }
     const providerLaunch = ohMyPiProviderLaunch(prepared.request.providerBinding);
     const session = await context.protocols.acp.open(prepared.request, {
+      extensions: { notifications: ohMyPiRetryNotifications },
       requiredFiles: providerLaunch.requiredFiles,
       transport: {
         kind: 'stdio',

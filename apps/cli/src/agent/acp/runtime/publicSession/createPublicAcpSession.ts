@@ -71,6 +71,7 @@ import type { SessionModel, SessionModelState } from '@/agent/acp/sessionSetting
 import {
   defineAcpExtensionNotification,
   defineAcpExtensionRequest,
+  type AcpExtensionHandlerContext,
   type AcpExtensionRegistration,
 } from '@/agent/acp/connection/types';
 import type { AgentMessage } from '@/agent/core/AgentMessage';
@@ -130,7 +131,7 @@ import {
 import { createPublicAcpPreAcknowledgementBuffer } from './publicAcpPreAcknowledgementBuffer';
 import { deliverAcpSteer, observeAcpSteerReceipt, prepareAcpSteer } from './deliverAcpSteer';
 import { createAcpToolUpdatePolicy } from './acpToolUpdatePolicy';
-import { projectAcpCompletedChildReplay, projectAcpOutputDiagnostic, projectAcpSessionUpdate, projectAcpTerminalEvidence, projectAcpToolChildObservations, publishAcpSessionUpdateDiagnostic, type AcpSessionDiagnosticPublisher } from './sessionUpdateProjection';
+import { projectAcpCompletedChildReplay, projectAcpOutputDiagnostic, projectAcpSessionUpdate, projectAcpTerminalEvidence, projectAcpToolChildObservations, publishAcpSessionUpdateDiagnostic, readAcpSessionRetryEvidence, type AcpSessionDiagnosticPublisher } from './sessionUpdateProjection';
 import { createAcpNativeChildActivity } from './nativeChildActivity';
 import { readAcpRequestErrorCode } from '@/agent/acp/withRetry';
 import { buildUsageObservedMeasurementFromTokenCountMessage } from '../tokenCountForwarding';
@@ -1313,12 +1314,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         }
         return;
       case 'event': {
-        if (message.name === 'session_info_update') {
-          const retry = message.sessionUpdateProjection?.retry;
-          if (retry !== undefined && activeTurn === turn && !disposed && !runtimeEnded
-            && !dependencies.signal.aborted && dependencies.isCurrent()) {
-            publish({ kind: 'turn-progress', turnId, ...(retry === null ? {} : { retry }) });
-          }
+        const retry = message.sessionUpdateProjection?.retry;
+        if (retry !== undefined && activeTurn === turn && !disposed && !runtimeEnded
+          && !dependencies.signal.aborted && dependencies.isCurrent()) {
+          publish({ kind: 'turn-progress', turnId, ...(retry === null ? {} : { retry }) });
         }
         if (message.name === 'thinking') {
           const payload = isRecord(message.payload) ? message.payload : null;
@@ -2125,39 +2124,37 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         ?? (request.kind === 'resume' && 'providerSessionId' in request
           ? request.providerSessionId
           : null);
-      return Object.freeze({
-      method,
-      ...(requestId === undefined ? {} : { requestId: String(requestId) }),
-      signal: AbortSignal.any([dependencies.signal, sdkSignal]),
-      ...(extensionProviderSessionId ? { providerSessionId: extensionProviderSessionId } : {}),
-      ...(providerSessionId && activeTurn
+      const turn = activeTurn;
+      const isCurrentTurn = (nativeSessionId: string): boolean =>
+        !disposed && !runtimeEnded && !dependencies.signal.aborted && dependencies.isCurrent()
+        && turn !== null && activeTurn === turn && turn.cancelCause === null && nativeSessionId === providerSessionId;
+      const currentTurn: AcpExtensionHandlerContext['currentTurn'] = providerSessionId && turn
         ? {
-            currentTurn: Object.freeze({
-              turnId: activeTurn.turnId,
-              submitCompletionEvidence(evidence: Readonly<{
-                providerSessionId: string;
-                promptId: string;
-                outcome: AgentAcpCompletionEvidenceOutcome;
-              }>): boolean {
-                const turn = activeTurn;
-                if (
-                  disposed
-                  || runtimeEnded
-                  || dependencies.signal.aborted
-                  || !dependencies.isCurrent()
-                  || !turn
-                  || turn.cancelCause !== null
-                  || evidence.providerSessionId !== providerSessionId
-                  || evidence.promptId !== turn.turnId
-                ) {
-                  return false;
-                }
-                const outcome = validateCompletionEvidenceOutcome(evidence.outcome);
-                return outcome ? backend.submitCompletionEvidence(outcome) : false;
-              },
-            }),
+            turnId: turn.turnId,
+            submitCompletionEvidence(evidence: Readonly<{
+              providerSessionId: string;
+              promptId: string;
+              outcome: AgentAcpCompletionEvidenceOutcome;
+            }>): boolean {
+              if (!isCurrentTurn(evidence.providerSessionId) || evidence.promptId !== turn.turnId) return false;
+              const outcome = validateCompletionEvidenceOutcome(evidence.outcome);
+              return outcome ? backend.submitCompletionEvidence(outcome) : false;
+            },
+            submitRetryEvidence(evidence): boolean {
+              if (!isCurrentTurn(evidence.providerSessionId)) return false;
+              const retry = readAcpSessionRetryEvidence(evidence.retry);
+              if (retry === undefined) return false;
+              dispatchBackendMessage({ type: 'event', name: method, payload: null, sessionUpdateProjection: { retry } });
+              return true;
+            },
           }
-        : {}),
+        : undefined;
+      return Object.freeze({
+        method,
+        ...(requestId === undefined ? {} : { requestId: String(requestId) }),
+        signal: AbortSignal.any([dependencies.signal, sdkSignal]),
+        ...(extensionProviderSessionId ? { providerSessionId: extensionProviderSessionId } : {}),
+        ...(currentTurn ? { currentTurn: Object.freeze(currentTurn) } : {}),
       });
     },
     onProcessExit: observeProcessExit,

@@ -1,5 +1,5 @@
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
-import type { AgentAcpTerminalEvidence } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpExtensionContext, AgentAcpTerminalEvidence } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   RequestError,
   type AgentApp,
@@ -55,22 +55,7 @@ export type AcpClientConnectionHandlers = Readonly<{
   ) => CreateElicitationResponse | Promise<CreateElicitationResponse>;
 }>;
 
-export type AcpExtensionHandlerContext = Readonly<{
-  method: string;
-  signal: AbortSignal;
-  providerSessionId?: string;
-  currentTurn?: Readonly<{
-    turnId: string;
-    submitCompletionEvidence(evidence: Readonly<{
-      providerSessionId: string;
-      promptId: string;
-      outcome: Readonly<{
-        kind: 'completed' | 'cancelled' | 'failed';
-        message?: string;
-      }>;
-    }>): boolean;
-  }>;
-}>;
+export type AcpExtensionHandlerContext = AgentAcpExtensionContext;
 
 export type AcpExtensionContextFactory = (
   method: string,

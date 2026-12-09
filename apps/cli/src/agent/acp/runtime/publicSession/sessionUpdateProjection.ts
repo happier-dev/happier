@@ -6,6 +6,14 @@ import { logger } from '@/ui/logger';
 type UpdateCodec = NonNullable<AgentAcpRuntimeDefinition['sessionUpdates']>;
 export type AcpSessionDiagnosticPublisher = Pick<AgentSessionHostServices['transcripts'], 'publishSessionEvent'>;
 
+export function readAcpSessionRetryEvidence(value: unknown) {
+  if (value === null) return null;
+  const parsed = AgentSessionRuntimeRetryV1Schema.safeParse(value);
+  if (parsed.success) return parsed.data;
+  logger.debug('[ACP] Native session update projection returned invalid retry evidence');
+  return undefined;
+}
+
 export function projectAcpSessionUpdate(
   codec: UpdateCodec | undefined,
   update: unknown,
@@ -15,14 +23,10 @@ export function projectAcpSessionUpdate(
   if (!parsed.success) return null;
   try {
     const projection = codec.project(parsed.data);
-    if (projection?.retry === undefined || projection.retry === null) return projection;
-    const retry = AgentSessionRuntimeRetryV1Schema.safeParse(projection.retry);
-    if (retry.success) return { ...projection, retry: retry.data };
-    logger.debug('[ACP] Native session update projection returned invalid retry evidence');
-    return {
-      ...(projection.toolMetadata ? { toolMetadata: projection.toolMetadata } : {}),
-      ...(projection.diagnostic ? { diagnostic: projection.diagnostic } : {}),
-    };
+    if (projection?.retry === undefined) return projection;
+    const { retry: nativeRetry, ...rest } = projection;
+    const retry = readAcpSessionRetryEvidence(nativeRetry);
+    return retry === undefined ? rest : { ...rest, retry };
   } catch (error) {
     logger.debug('[ACP] Native session update projection failed', error);
     return null;
