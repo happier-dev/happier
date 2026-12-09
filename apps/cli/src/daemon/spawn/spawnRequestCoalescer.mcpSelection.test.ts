@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { computeDaemonSpawnRequestKey } from './spawnRequestCoalescer';
 
 describe('spawn MCP tool delivery identity', () => {
+  it('distinguishes existing POSIX workspace spellings in the automatic spawn identity', () => {
+    const first = computeDaemonSpawnRequestKey({ directory: '/tmp/project' });
+    const other = computeDaemonSpawnRequestKey({ directory: '/tmp/project ' });
+    expect(first.key).not.toBe(other.key);
+  });
+
   it('keeps distinct Team model resources distinct in the admitted request identity', () => {
     const modelSelection = { v: 2 as const, updatedAt: 1, ref: { source: 'team_resource' as const,
       teamId: 'team', resourceId: 'first', expectedResourceRevision: 1, deliveryMode: 'direct' as const,

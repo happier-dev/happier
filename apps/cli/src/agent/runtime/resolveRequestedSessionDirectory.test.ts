@@ -34,6 +34,12 @@ describe('resolveRequestedSessionDirectory', () => {
         },
     );
 
+    it('preserves the literal selected POSIX folder in launch metadata', () => {
+        const path = '/tmp/selected ';
+        expect(resolveRequestedSessionDirectory({ requestedDirectory: path, env: {} })).toBe(path);
+        expect(resolveRequestedSessionDirectory({ env: { [SESSION_REQUESTED_DIRECTORY_ENV]: path } })).toBe(path);
+    });
+
     it('prefers the explicit requested directory', () => {
         expect(resolveRequestedSessionDirectory({
             requestedDirectory: '/tmp/explicit-session-directory',

@@ -6,6 +6,7 @@ import { createMcpServerActionExecuteV1, projectMcpServerActionFailureV1, MCP_SE
 import { applyMcpServerCatalogMutationV1, commitMcpServerCatalogMutationV1, loadMcpServerCatalogV1 } from './serverCatalogV1.js';
 import type { McpServerCatalogV1 } from './serverRowsV1.js';
 import { reachRulesToDraftsV1 } from '../../reach/reachRulesChangeV1.js';
+import { resolveReachV1 } from '../../reach/resolveReachV1.js';
 import { mcpPluginItemIdV1 } from './settingsV1.js';
 import { projectMcpToolLaunchPolicyV1 } from './tools/resolveMcpToolDecisionV1.js';
 import { AgentSessionConfigurationUpdateV1Schema } from '../../runtime/agentSessionV1.js';
@@ -241,6 +242,50 @@ describe('canonical MCP Action owner', () => {
     expect(catalog.servers[0]).toMatchObject({ env: { API_KEY: { t: 'literal', v: '${API_KEY}' } },
       origin: { kind: 'machine', machineId: 'machine-1', agentId: 'claude' } });
     expect(catalog.bindings).toMatchObject([{ enabled: true, target: { t: 'allMachines' } }]);
+  });
+  it('keeps each Found entry in its admitted scope and leaves duplicates alone', async () => {
+    let catalog: McpServerCatalogV1 = { v: 1, servers: [], bindings: [] }; let revision = 0; let ids = 0;
+    const execute = createMcpServerActionExecuteV1({
+      ruleWriteContext: () => ({ nowMs: 10, newId: () => `id-${++ids}` }),
+      readCatalog: () => loadMcpServerCatalogV1({ mode: 'plain', material: null,
+        readRow: async () => ({ status: 'present', revision, content: { t: 'plain', v: catalog } }) }),
+      mutate: (change, expectedRevision) => commitMcpServerCatalogMutationV1({ catalog, revision, change, scope: null,
+        writeCatalog: async candidate => {
+          if (candidate.expectedRevision !== revision || expectedRevision !== revision) return { status: 'conflict', revision };
+          catalog = candidate.catalog; return { status: 'updated', revision: ++revision, cursor: revision };
+        } }),
+      machine: async () => { throw new Error('Found adoption must use the records already discovered'); },
+    });
+    const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    const user = { provider: 'claude', name: 'user', transport: 'stdio', stdio: { command: 'user-tool', args: [] },
+      envKeys: [], enabled: true, source: { kind: 'user', path: '/home/user/.claude.json' } };
+    const project = { ...user, name: 'project', stdio: { command: 'project-tool', args: [] },
+      source: { kind: 'project', path: '/home/user/.claude.json', workspaceRoot: '/work/repo' } };
+    const older = { ...user, name: 'older', stdio: { command: 'older-tool', args: [] },
+      source: { kind: 'project', path: '/home/user/.claude.json' } };
+    const adopt = (items: unknown[], where?: unknown) => execute({ actionId: 'mcp.found.adopt', context,
+      input: { expectedRevision: revision, machineId: 'source', items, ...(where ? { where } : {}) } });
+    expect(await adopt([user, project, older])).toMatchObject({ ok: true, result: { revision: 1 } });
+    const bindings = (name: string) => catalog.bindings.filter(rule =>
+      rule.serverId === catalog.servers.find(server => server.name === name)?.id);
+    expect(bindings('user')).toMatchObject([{ enabled: true, target: { t: 'allMachines' } }]);
+    expect(bindings('project')).toMatchObject([{ enabled: true, target: { t: 'workspace', machineId: 'source', workspaceRoot: '/work/repo' } }]);
+    expect(bindings('older')).toEqual([]);
+    const enabled = (machineId: string, directory: string) => resolveReachV1(bindings('project'),
+      { machineId, directory, machinePlatform: 'posix', projectKey: null, agentId: 'claude' }).enabled;
+    expect(enabled('source', '/work/repo/child')).toBe(true);
+    expect(enabled('source', '/work/repository')).toBe(false);
+    expect(enabled('other', '/work/repo')).toBe(false);
+
+    const projectId = catalog.servers.find(server => server.name === 'project')?.id;
+    expect(await adopt([{ ...project, source: { ...project.source, workspaceRoot: '/work/sibling' } }])).toMatchObject({
+      ok: true, result: { revision: 1, serverIds: [], duplicates: [{ name: 'project', serverId: projectId }] },
+    });
+    expect(await adopt([{ ...project, name: 'explicit', stdio: { command: 'explicit-tool', args: [] } }],
+      { kind: 'write', write: { place: { t: 'machine', machineId: 'chosen' }, state: 'on' } })).toMatchObject({
+      ok: true, result: { revision: 2 },
+    });
+    expect(bindings('explicit')).toMatchObject([{ target: { t: 'machine', machineId: 'chosen' } }]);
   });
   it('creates a pinned registry server only after required value choices through the real catalog owner', async () => {
     let catalog: McpServerCatalogV1 = { v: 1, servers: [], bindings: [] }; let revision = 0;

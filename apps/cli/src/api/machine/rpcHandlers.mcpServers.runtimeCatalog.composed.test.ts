@@ -313,24 +313,27 @@ describe('Machine MCP catalog admission', () => {
       .toMatchObject({ errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
   });
 
-  it('previews only the selected Agent without waiting for or reporting another Agent discovery failure', async () => {
+  it('previews only the selected Agent in the target home with exact path spelling', async () => {
     // Plugin-native discovery callbacks are the external integration boundary;
     // keep the host filter, registration, resolver and strict consumer real.
     // The fake carries only the declared sources and the host discovery entry
     // point that detection reads from the production `runtimeRegistry` input.
+    const home = process.platform === 'win32' ? 'C:\\daemon-home' : '/daemon-home';
+    const expectedDirectory = join(home, process.platform === 'win32' ? 'workspace' : 'workspace ');
     const discoveryRegistry = {
       contributes: { mcpDiscoverySources: [
         { pluginId: 'codex', definition: { id: 'native-config', title: 'Codex MCP', loadedInHappierSessions: true, metadata: { agentId: 'codex' } } },
         { pluginId: 'claude', definition: { id: 'other-config', title: 'Claude MCP', loadedInHappierSessions: true, metadata: { agentId: 'claude' } } },
       ] },
-      discoverMcpServersForDetection: async ({ localId }: Readonly<{ localId: string }>) => {
+      discoverMcpServersForDetection: async ({ localId, input }: Readonly<{ localId: string; input: { directory?: string } }>) => {
         if (localId !== 'native-config') throw new Error('Unrelated Agent discovery unavailable');
-        return { endpoints: [{ id: 'native', name: 'native-tools', kind: 'http' as const, url: 'https://native.example.test/mcp' }] };
+        return { endpoints: input.directory === expectedDirectory
+          ? [{ id: 'native', name: 'native-tools', kind: 'http' as const, url: 'https://native.example.test/mcp' }] : [] };
       },
     } as unknown as ResolvedExecutablePluginRuntimeRegistry;
-    const { rpcHandlerManager } = register({ discoveryRegistry });
+    const { rpcHandlerManager } = register({ discoveryRegistry, env: { HOME: home, USERPROFILE: home } });
     const result = DaemonMcpServersPreviewResponseSchema.parse(await rpcHandlerManager.invokeLocal(
-      RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, { machineId: 'm1', agentId: 'codex' },
+      RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, { machineId: 'm1', agentId: 'codex', directory: '~/workspace ' },
     ));
     expect(result).toMatchObject({ ok: true, detected: [{ name: 'native-tools', provider: 'codex' }] });
     expect(result).not.toHaveProperty('warnings');

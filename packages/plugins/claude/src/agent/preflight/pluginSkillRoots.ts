@@ -1,9 +1,10 @@
-import { lstat, readFile, realpath, stat } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { readFile, realpath, stat } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import type { AgentPreflightSessionControlsContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { canonicalAbsolutePathsEqual, canonicalizePath, isCanonicalAbsolutePathInsideRoot,
   resolveConfiguredNativeHomePath, resolveConfiguredPath } from '@happier-dev/plugin-sdk/fs';
 import { resolveClaudeConfigDirEnvOverlay, resolveClaudeManagedConfigDir } from '../environment.js';
+import { resolveClaudeProjectScope } from '../projectScope.js';
 
 type ResolveRoots = NonNullable<AgentPreflightSessionControlsContributionV1['resolveNativePluginSkillRoots']>;
 type PluginRoot = Awaited<ReturnType<ResolveRoots>>[number];
@@ -23,35 +24,9 @@ async function readObject(path: string): Promise<Record<string, unknown> | null>
   catch (error) { if (missing(error)) return null; throw error; }
 }
 
-/** The native registry stores project installs against the main checkout identity. */
 async function projectDirectories(directory: string): Promise<readonly string[]> {
-  const start = await canonicalizePath(directory);
-  let current = start;
-  while (true) {
-    const git = join(current, '.git');
-    try {
-      const metadata = await lstat(git);
-      if (metadata.isFile()) {
-        const declaration = (await readFile(git, 'utf8')).match(/^gitdir:\s*(.+)\s*$/u);
-        if (!declaration) throw new TypeError('Invalid Claude project worktree identity');
-        const gitdir = resolve(current, declaration[1]!.trim());
-        let common: string;
-        try { common = resolve(gitdir, (await readFile(join(gitdir, 'commondir'), 'utf8')).trim()); }
-        catch (error) { if (!missing(error)) throw error; return [current]; }
-        let backlink: string;
-        try { backlink = await realpath(resolve(gitdir, (await readFile(join(gitdir, 'gitdir'), 'utf8')).trim())); }
-        catch (error) { if (!missing(error)) throw error; return [current]; }
-        if (!canonicalAbsolutePathsEqual(dirname(gitdir), join(common, 'worktrees'))
-          || !canonicalAbsolutePathsEqual(backlink, await realpath(git))) return [current];
-        const main = await canonicalizePath(dirname(common));
-        return canonicalAbsolutePathsEqual(main, current) ? [current] : [main, current];
-      }
-      return [current];
-    } catch (error) { if (!missing(error)) throw error; }
-    const parent = dirname(current);
-    if (parent === current) return [start];
-    current = parent;
-  }
+  const { workspaceRoot, settingsRoot } = await resolveClaudeProjectScope(directory);
+  return canonicalAbsolutePathsEqual(settingsRoot, workspaceRoot) ? [workspaceRoot] : [settingsRoot, workspaceRoot];
 }
 
 /** Read-only Found projection of installed_plugins v2 and effective enabledPlugins.

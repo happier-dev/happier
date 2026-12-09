@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
+import { isAbsoluteWorkspaceRootPathV1 } from '../../workspaces/workspaceRefResolutionV1.js';
 import { AgentIdV1Schema } from '../../agents/agentIdV1.js';
 import { McpServerRuleV1Schema, McpServerConfigOverrideFieldsV1Schema, ReachPlaceV1Schema,
   McpServerCatalogEntryTransportV1Schema, McpServerCatalogEntryV1Schema, McpServerToolsSnapshotV1Schema } from './settingsV1.js';
@@ -35,6 +36,7 @@ export const DetectedMcpServerV1Schema = lazyZodSchema(() => z.looseObject({
     source: z.looseObject({
       kind: z.enum(['user', 'project']),
       path: z.string().check(z.minLength(1)),
+      workspaceRoot: z.optional(z.string().check(z.refine(isAbsoluteWorkspaceRootPathV1, 'workspaceRoot must be an absolute path'))),
     }),
   }).check(z.superRefine((value, ctx) => {
     if (value.transport === 'stdio') {

@@ -82,8 +82,10 @@ function projectMcpApprovalInput(id: McpServerActionIdV1, raw: unknown) {
   }
   if (id === 'mcp.found.adopt') {
     const value = inputs[id].parse(input);
-    return mcpReviewSchema(id).parse({ servers: prepareDetectedMcpServerImportV1(value.items, value.machineId).servers.map(reviewServer),
-      machineId: value.machineId, where: value.where ?? defaultMcpWhere });
+    const { servers } = prepareDetectedMcpServerImportV1(value.items, value.machineId);
+    const sharedWhere = value.where ?? (servers.every(server => !server.defaultReach) ? defaultMcpWhere : undefined);
+    return mcpReviewSchema(id).parse({ machineId: value.machineId, where: sharedWhere,
+      servers: servers.map(server => ({ ...reviewServer(server), ...(sharedWhere ? {} : { where: server.defaultReach ?? defaultMcpWhere }) })) });
   }
   if (id === 'mcp.servers.signIn.start') {
     const value = inputs[id].parse(input);

@@ -227,7 +227,7 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
     ],
   });
   const path = resolveRequestedSessionDirectory({
-    requestedDirectory: readFlagValue(argv, '--path') ?? null,
+    requestedDirectory: readRawFlagValue(argv, '--path'),
   });
   const title = (readFlagValue(argv, '--title') ?? '').trim();
   const flagInitialPrompt = (readFlagValue(argv, '--message') ?? readFlagValue(argv, '--prompt') ?? '').trim();

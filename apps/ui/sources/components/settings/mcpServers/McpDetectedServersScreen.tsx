@@ -14,6 +14,7 @@ import { CapabilityRow } from '@/components/capabilities/row/CapabilityRow';
 import { useSavedSecretCatalog, useSavedSecretNames } from '@/components/secrets/useSavedSecretCatalog';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -74,6 +75,28 @@ export const McpDetectedServersScreen = React.memo(function McpDetectedServersSc
         for (const machineId of machineIds) fireAndForget(scan(machineId), { tag: 'McpFound.checkAgain' });
     }, [machineIds, scan]);
 
+    const folderPicker = React.useRef<AbortController | null>(null);
+    React.useEffect(() => () => { folderPicker.current?.abort(); }, [execution.binding]);
+    const pickFolder = React.useCallback(async () => {
+        const machineId = reachableIds[0];
+        if (!machineId || !execution.isCurrent() || (folderPicker.current && !folderPicker.current.signal.aborted)) return;
+        const controller = new AbortController();
+        folderPicker.current = controller;
+        let picked: Readonly<{ machineId: string; path: string }> | null;
+        try {
+            picked = await openMachinePathBrowserModal({ machineId, serverId, allowMachineChange: true, signal: controller.signal,
+                title: t('capabilities.mcpFound.scanFolder') });
+        } finally {
+            if (folderPicker.current === controller) folderPicker.current = null;
+        }
+        if (picked && !controller.signal.aborted && execution.isCurrent()) await found.scanFolder(picked);
+    }, [execution.isCurrent, found.scanFolder, reachableIds, serverId]);
+    const pickedFolder = found.folder;
+    const folderMachine = pickedFolder && ordered.find(machine => machine.machineId === pickedFolder.target.machineId);
+    const retryFolder = React.useCallback(async () => {
+        if (pickedFolder) await found.scanFolder(pickedFolder.target);
+    }, [found.scanFolder, pickedFolder]);
+
     const snapshot = useMcpServerCatalogForServer(serverId ?? undefined);
     const catalogRevision = snapshot.status === 'ready' && snapshot.authority === 'active' && !snapshot.stale
         ? snapshot.revision : null;
@@ -127,15 +150,25 @@ export const McpDetectedServersScreen = React.memo(function McpDetectedServersSc
                 alwaysShowTitle
                 description={t('capabilities.mcpFound.purpose')}
                 actions={machineIds.length > 0 ? (
-                    <SectionActionButton
-                        testID="mcp.found.checkAgain"
-                        title={t('capabilities.mcpFound.checkAgain')}
-                        icon="arrow-clockwise"
-                        // Busy keeps the label and takes no presses; disabled would dim the whole control to a stray mark.
-                        loading={checking}
-                        disabled={!execution.ready}
-                        onPress={checkAgain}
-                    />
+                    <>
+                        {reachableIds.length ? (
+                            <SectionActionButton
+                                testID="mcp.found.scanFolder"
+                                title={t('capabilities.mcpFound.scanFolder')}
+                                icon="folder"
+                                disabled={!execution.ready}
+                                onPress={() => fireAndForget(pickFolder(), { tag: 'McpFound.pickFolder' })}
+                            />
+                        ) : null}
+                        <SectionActionButton
+                            testID="mcp.found.checkAgain"
+                            title={t('capabilities.mcpFound.checkAgain')}
+                            icon="arrow-clockwise"
+                            loading={checking}
+                            disabled={!execution.ready}
+                            onPress={checkAgain}
+                        />
+                    </>
                 ) : undefined}
             />
             {importApproval.approvalId && catalogScope ? (
@@ -155,6 +188,22 @@ export const McpDetectedServersScreen = React.memo(function McpDetectedServersSc
                     kind="empty"
                     title={t('capabilities.mcpFound.noMachinesTitle')}
                     reason={t('capabilities.mcpFound.noMachinesBody')}
+                />
+            ) : null}
+            {pickedFolder && folderMachine ? (
+                <McpFoundMachineSection
+                    machine={folderMachine}
+                    scan={pickedFolder.scan}
+                    folderPath={pickedFolder.target.path}
+                    catalog={catalog}
+                    catalogRevision={catalogRevision}
+                    inHappierByIdentity={inHappierByIdentity}
+                    execution={adoptionExecution}
+                    scopeKey={JSON.stringify([scopeKey, pickedFolder.target.path])}
+                    secrets={secrets}
+                    secretScope={execution.binding?.scope ?? null}
+                    onScan={retryFolder}
+                    onOpen={open}
                 />
             ) : null}
             {sections.map((machine) => (
@@ -201,6 +250,7 @@ function serverCommand(server: DetectedMcpServerV1): string {
 const McpFoundMachineSection = React.memo(function McpFoundMachineSection(props: Readonly<{
     machine: ReachMachine;
     scan: McpFoundScan;
+    folderPath?: string;
     catalog: McpServerCatalogV1 | null;
     catalogRevision: number | 'absent' | null;
     inHappierByIdentity: ReadonlyMap<string, string>;
@@ -211,7 +261,8 @@ const McpFoundMachineSection = React.memo(function McpFoundMachineSection(props:
     onScan: (machineId: string) => Promise<void>;
     onOpen: (serverId: string, replace: boolean) => void;
 }>) {
-    const { machine, scan, onOpen } = props;
+    const { machine, scan, onOpen, folderPath } = props;
+    const testIDPrefix = folderPath ? 'mcp.found.folder' : 'mcp.found';
     const name = machine.name ?? machine.machineId;
     // Each machine owns its own Add continuation, so a value prompt opens under that machine's row.
     const adoption = useMcpFoundAdoption({ machineId: machine.machineId, machineOnline: machine.online, scopeKey: props.scopeKey,
@@ -245,12 +296,13 @@ const McpFoundMachineSection = React.memo(function McpFoundMachineSection(props:
             count={servers.length}
             copy={copy}
             onTryAgain={() => void props.onScan(machine.machineId)}
-            testIDPrefix="mcp.found"
+            description={folderPath}
+            testIDPrefix={testIDPrefix}
         >
             {(result?.warnings ?? []).map((warning, index) => (
                 <SurfaceStateCard
                     key={`${warning.provider}:${warning.code}:${index}`}
-                    testID={`mcp.found.warning.${machine.machineId}`}
+                    testID={`${testIDPrefix}.warning.${machine.machineId}`}
                     size="line"
                     kind="error"
                     title={formatDetectedWarning(warning)}
@@ -263,7 +315,7 @@ const McpFoundMachineSection = React.memo(function McpFoundMachineSection(props:
                 return (
                     <React.Fragment key={`${server.provider}:${server.name}`}>
                         <CapabilityRow
-                            testID={`mcp.found.row.${rowId}`}
+                            testID={`${testIDPrefix}.row.${rowId}`}
                             mark={<HappierBrandMark brand={{ displayName: server.name }} pixelSize={20} externallyLabelled />}
                             title={server.name}
                             description={server.enabled === false
@@ -274,12 +326,12 @@ const McpFoundMachineSection = React.memo(function McpFoundMachineSection(props:
                                 { text: serverCommand(server), mono: true },
                             ] }}
                             action={inHappier ? (
-                                <Text variant="meta" style={styles.held} testID={`mcp.found.action.${rowId}`}>
+                                <Text variant="meta" style={styles.held} testID={`${testIDPrefix}.action.${rowId}`}>
                                     {t('capabilities.mcpFound.inHappier')}
                                 </Text>
                             ) : adopting ? undefined : (
                                 <RoundButton
-                                    testID={`mcp.found.action.${rowId}`}
+                                    testID={`${testIDPrefix}.action.${rowId}`}
                                     accessibilityLabel={`${t('capabilities.mcpFound.add')} ${server.name}`}
                                     size="small"
                                     display="secondary"

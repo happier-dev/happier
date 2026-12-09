@@ -1952,6 +1952,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
     });
 
     it('hydrates permission, agent, and path from the persisted draft', async () => {
+        persistedDraft.selectedPath = '/repo/custom ';
         let model: any = null;
         await renderNewSessionScreenModel((nextModel) => {
             model = nextModel;
@@ -1970,7 +1971,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         });
         expect(model?.simpleProps?.machineName).toBe('Machine Two');
         expect(typeof model?.simpleProps?.machinePopover?.renderContent).toBe('function');
-        expect(model?.simpleProps?.selectedPath).toBe('/repo/custom');
+        expect(model?.simpleProps?.selectedPath).toBe('/repo/custom ');
         expect(useCreateNewSessionArgsRef.current?.launchIntentSignature).toEqual(expect.any(String));
         expect(model?.simpleProps?.checkoutCreationDraft).toEqual({
             kind: 'git_worktree',
@@ -2691,6 +2692,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
     });
 
     it('persists canonical inferred workspace selection in autosaved drafts', async () => {
+        persistedDraft.selectedPath = '/repo/custom ';
         const { useNewSessionScreenModel } = await useNewSessionScreenModelModulePromise;
 
         function Probe() {
@@ -2711,6 +2713,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         }));
         const latestDraft = saveNewSessionDraftMock.mock.calls.at(-1)?.[0];
         expect(latestDraft).toBeTruthy();
+        expect(latestDraft).toHaveProperty('selectedPath', '/repo/custom ');
         expect('sessionType' in (latestDraft as Record<string, unknown>)).toBe(false);
     });
 

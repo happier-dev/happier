@@ -1,4 +1,4 @@
-import { normalizeFileSystemPath } from '@/sync/domains/fileSystem/normalizeFileSystemPath';
+import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
 function readSnapshotRootPath(snapshot: unknown): string | null {
     if (!snapshot || typeof snapshot !== 'object') {
@@ -10,7 +10,7 @@ function readSnapshotRootPath(snapshot: unknown): string | null {
         return null;
     }
 
-    return normalizeFileSystemPath((repo as { rootPath?: unknown }).rootPath) ?? null;
+    return normalizeWorkspaceRootPathV1((repo as { rootPath?: unknown }).rootPath);
 }
 
 export function resolveCanonicalScmProjectKey(params: Readonly<{

@@ -7660,6 +7660,10 @@ create Action as the UI. The 0.2 `add --name --transport --command --arg`,
 `detect --provider --dir`, and `list --dir` spellings remain terminal adapters:
 flag-looking argument values stay literal, Detect invokes `mcp.found.list`, and
 List still reads the Account catalog independently of the accepted directory.
+Project-scoped detection rows can report the absolute root that provided the
+configuration. Found adoption uses it with the source Machine for each new
+server's default Reach in the catalog mutation. Older rows with project scope
+and no root start with empty Reach. Explicit destination rules take precedence.
 The adapters do not write Settings or probe servers themselves; `mcp serve`
 remains the handwritten runtime entry point. The retired `mcp.servers.probe`
 Action and `mcp.servers` feature gate are absent from current development source.

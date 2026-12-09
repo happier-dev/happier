@@ -44,6 +44,7 @@ export function normalizeDetectedMcpServerV1(value: unknown): DetectedMcpServerV
         envKeys: [...server.envKeys],
         enabled: server.enabled,
         ...(server.loadedInHappierSessions === undefined ? {} : { loadedInHappierSessions: server.loadedInHappierSessions }),
-        source: { kind: server.source.kind, path: server.source.path },
+        source: { kind: server.source.kind, path: server.source.path,
+            ...(server.source.kind === 'project' && server.source.workspaceRoot !== undefined ? { workspaceRoot: server.source.workspaceRoot } : {}) },
     };
 }

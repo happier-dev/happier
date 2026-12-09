@@ -1,3 +1,4 @@
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import * as React from 'react';
 import { useFocusEffect } from 'expo-router/build/react-navigation/native/index';
 
@@ -44,7 +45,7 @@ export function useNewSessionRepoScmSnapshot(input: Readonly<{
     const fetchEnabled = input.enabled !== false;
     const target = React.useMemo(() => {
         const machineId = input.machineId?.trim() ?? '';
-        const path = input.path.trim();
+        const path = readWorkspacePathSpellingV1(input.path);
         return machineId && path ? {
             ...(input.serverId !== undefined ? { serverId: input.serverId } : {}),
             machineId,

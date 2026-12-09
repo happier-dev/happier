@@ -303,11 +303,12 @@ export function useNewSessionAuthoringState(params: Readonly<{
                 teamCredentialBindings: teamBinding ? [...(otherBindings ?? []), teamBinding] : otherBindings,
             };
         }
-        if (params.placementForPersistence) {
+        const placement = params.placementForPersistence;
+        if (placement || !params.automationRequestedByRoute) {
             draft = {
                 ...draft,
-                executionTarget: params.placementForPersistence.executionTarget ?? null,
-                directory: params.placementForPersistence.selectedPath,
+                ...(placement ? { executionTarget: placement.executionTarget ?? null } : {}),
+                directory: placement?.selectedPath ?? params.selectedPath,
             };
         }
         const persistedDraft = buildPersistedNewSessionDraftFromAuthoringDraft({
@@ -370,6 +371,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         params.authoringOrigin,
         params.spaceMembership,
         params.selectedMachineId,
+        params.selectedPath,
         params.selectedSecretId,
         params.selectedSecretIdByProfileIdByEnvVarName,
         params.targetServerId,

@@ -1,3 +1,5 @@
+import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+
 function normalizeNonEmptyString(value: unknown, preserveWhitespace: boolean): string | null {
     if (typeof value !== 'string') {
         return null;
@@ -47,7 +49,9 @@ export function normalizeMachineFileSystemPath(
     value: unknown,
     options?: Readonly<{ platform?: string | null }>,
 ): string | null {
-    const normalized = normalizeFileSystemPath(value);
+    const machinePlatform = options?.platform === 'win32' ? 'win32'
+        : options?.platform === 'darwin' || options?.platform === 'linux' ? 'posix' : null;
+    const normalized = normalizeWorkspaceRootPathV1(value, machinePlatform);
     if (normalized === null) {
         return null;
     }

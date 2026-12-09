@@ -22,6 +22,11 @@ describe('workspace path comparisons', () => {
     expect(isWorkspacePathWithinRootV1('/Repo/x', '/Repo/', 'posix')).toBe(true);
     expect(isWorkspacePathWithinRootV1('/Repo', '/Repo', 'posix')).toBe(true);
     expect(isWorkspacePathWithinRootV1('/repo/x', '/Repo', 'posix')).toBe(false);
+    expect(isWorkspacePathWithinRootV1('/Repo /child', '/Repo ', 'posix')).toBe(true);
+    expect(isWorkspacePathWithinRootV1('/Repo/child', '/Repo ', 'posix')).toBe(false);
+    expect(isWorkspacePathWithinRootV1('/Repo\\/child', '/Repo\\', 'posix')).toBe(true);
+    expect(isWorkspacePathWithinRootV1('/Repo/child', '/Repo\\', 'posix')).toBe(false);
+    expect(isWorkspacePathWithinRootV1('/Repo/child', '/Repo\\')).toBe(false);
     expect(isWorkspacePathWithinRootV1('/Repo2', '/Repo', 'posix')).toBe(false);
     expect(isWorkspacePathWithinRootV1('/Repo', '/', 'posix')).toBe(true);
     expect(isWorkspacePathWithinRootV1('/Repo', '', 'posix')).toBe(false);

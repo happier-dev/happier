@@ -1943,12 +1943,12 @@ describe('createActionExecutor (inventory/discovery)', () => {
     await expect(executor.execute('sessions.spawn.mcp_servers.preview' as any, {
       agentId: 'codex',
       machineId: 'm1',
-      directory: '/repo',
+      path: '/repo ',
     })).resolves.toMatchObject({ ok: true });
     expect(deps.spawnMcpServersPreview).toHaveBeenCalledWith({
       agentId: 'codex',
       machineId: 'm1',
-      directory: '/repo',
+      directory: '/repo ',
     }, expect.objectContaining({ authority: 'present_user', surface: 'ui' }));
   });
 
@@ -2904,7 +2904,8 @@ describe('createActionExecutor (inventory/discovery)', () => {
     const executor = createActionExecutor({
       ...createDeps(),
       pathsListRecent: async () => ({ items: [
-        { path: ' /repo ', label: 'Repo' },
+        { path: '/repo ', label: 'Selected Repo' },
+        { path: '/repo', label: 'Sibling Repo' },
         { label: 'Private workspace' },
         { path: ' ', label: 'Invalid path' },
       ] }),
@@ -2921,7 +2922,8 @@ describe('createActionExecutor (inventory/discovery)', () => {
       optionsSourceId: 'sessions.spawn.paths.recent',
       options: [
         { value: '{"kind":"managed"}', label: 'No folder' },
-        { value: '{"kind":"path","path":"/repo"}', label: 'Repo' },
+        { value: '{"kind":"path","path":"/repo "}', label: 'Selected Repo' },
+        { value: '{"kind":"path","path":"/repo"}', label: 'Sibling Repo' },
       ],
     } });
     if (!result.ok) throw new Error('Expected directory options');
@@ -2933,7 +2935,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
   });
 
   it.each([
-    [{ kind: 'path', path: ' /repo ' }, '/repo'],
+    [{ kind: 'path', path: '/repo ' }, '/repo '],
     [{ kind: 'managed' }, undefined],
     ['/retired-flat-directory', undefined],
   ] as const)('reads Session spawn directory %j for dependent options', async (directory, expectedPath) => {
@@ -2964,9 +2966,9 @@ describe('createActionExecutor (inventory/discovery)', () => {
     const executor = createActionExecutor({ ...createDeps(), spawnMcpServersPreview });
     await expect(executor.execute('action.options.resolve', {
       optionsSourceId: 'sessions.spawn.mcp_servers.preview',
-      draftInput: { agentId: 'claude', directory: '/repo' },
+      draftInput: { agentId: 'claude', directory: '/repo ' },
     })).resolves.toMatchObject({ ok: true });
-    expect(spawnMcpServersPreview).toHaveBeenCalledWith({ agentId: 'claude', directory: '/repo' }, expect.objectContaining({ authority: 'present_user', surface: 'ui' }));
+    expect(spawnMcpServersPreview).toHaveBeenCalledWith({ agentId: 'claude', directory: '/repo ' }, expect.objectContaining({ authority: 'present_user', surface: 'ui' }));
   });
 
   it('resolves dependent ergonomic-run options from the canonical draftInput target', async () => {

@@ -1,3 +1,4 @@
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveMachineRetentionNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
@@ -1341,9 +1342,9 @@ export function useCreateNewSession(params: Readonly<{
         const requestedPath = typeof current.getRequestedPath === 'function' && !launchesWithoutFolder
             ? current.getRequestedPath()
             : current.selectedPath;
-        const effectiveSelectedPath = (typeof requestedPath === 'string'
-            ? requestedPath
-            : current.selectedPath).trim();
+        const effectiveSelectedPath = readWorkspacePathSpellingV1(
+            typeof requestedPath === 'string' ? requestedPath : current.selectedPath,
+        ) ?? '';
         const usesHostBoundMachine = Boolean(hostSpawnExecutorRef.current) && isHostBoundNewSessionMachine({
             selectedMachineId,
             directoryKind: current.directoryKind,
@@ -1510,9 +1511,9 @@ export function useCreateNewSession(params: Readonly<{
                 const latestRequestedPath = typeof latest.getRequestedPath === 'function'
                     ? latest.getRequestedPath()
                     : latest.selectedPath;
-                const latestEffectiveSelectedPath = (typeof latestRequestedPath === 'string'
-                    ? latestRequestedPath
-                    : latest.selectedPath).trim();
+                const latestEffectiveSelectedPath = readWorkspacePathSpellingV1(
+                    typeof latestRequestedPath === 'string' ? latestRequestedPath : latest.selectedPath,
+                ) ?? '';
                 const latestResolvedTargetServerId = resolveNewSessionLaunchTargetServerId(latest);
                 if (!latestResolvedTargetServerId) return 'no-target';
                 return buildNewSessionLaunchScopeKey({
@@ -2037,6 +2038,7 @@ export function useCreateNewSession(params: Readonly<{
                 if (!poolSuppliesLaunchRoute) current.requireConnectedAccountDefaultsReady?.();
                 const authoredSpawnInput = buildSessionSpawnNewInputV2FromAuthoringDraft({
                         draft: authoringDraft,
+                        selectedDirectoryPath: effectiveSelectedPath,
                         creationKey: buildManualSessionCreationKey(launchAttempt.attemptId),
                         ...(embeddedHost?.resolveRecordAssociationKey ? {
                             recordAssociationKey: await embeddedHost.resolveRecordAssociationKey(executionAccountScope, sourceDraftCancellation.signal),

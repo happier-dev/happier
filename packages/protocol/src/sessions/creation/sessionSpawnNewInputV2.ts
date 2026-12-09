@@ -323,7 +323,12 @@ export const SessionServerStartSpawnDraftV1Schema: z.ZodMiniObject<(ReturnType<t
   attestedContext: true,
   authoringOrigin: true,
   sideChatUiRouteV1: true,
-})).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudResume)));
+})).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudResume),
+  // Server Start authors a directory string instead of transporting a native selected folder.
+  z.overwrite(input => input.directory.kind === 'path'
+    ? { ...input, directory: { ...input.directory, path: input.directory.path.trim() } }
+    : input),
+));
 
 export type SessionServerStartSpawnDraftV1 = Omit<
   SessionSpawnNewInputV2,

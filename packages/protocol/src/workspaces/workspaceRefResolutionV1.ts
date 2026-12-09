@@ -145,10 +145,27 @@ export function resolveQualifiedProjectTitlesV1(
   return { titles, qualifiedMachineIds };
 }
 
+function isPosixAbsoluteWorkspacePath(value: string, platform?: 'win32' | 'posix' | null): boolean {
+  return value.startsWith('/') && (platform === 'posix' || (platform == null && !value.startsWith('//')));
+}
+
+/** Retains the spelling of a POSIX absolute or home-relative path until target resolution. */
+export function readWorkspacePathSpellingV1(value: unknown, platform?: 'win32' | 'posix' | null): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const nativeHomeRelative = platform !== 'win32' && (value.startsWith('~/') || value.startsWith('~\\'));
+  return isPosixAbsoluteWorkspacePath(value, platform) || nativeHomeRelative ? value : trimmed;
+}
+
 /** Comparable target-platform spelling only; never expands a remote home on this machine. */
 export function normalizeWorkspaceRootPathV1(value: unknown, platform?: 'win32' | 'posix' | null): string | null {
-  if (typeof value !== 'string' || !value.trim()) return null;
-  const path = value.trim().replace(/\\/g, '/');
+  const spelling = readWorkspacePathSpellingV1(value, platform);
+  if (!spelling) return null;
+  if (isPosixAbsoluteWorkspacePath(spelling, platform)) {
+    return spelling.replace(/\/{2,}/g, '/').replace(/\/+$/, '') || '/';
+  }
+  const path = spelling.replace(/\\/g, '/');
   const device = /^\/\/\?\/unc\//i.test(path) ? `//${path.slice(8)}` : path.replace(/^\/\/\?\//, '');
   const unc = device.startsWith('//');
   const collapsed = unc ? `//${device.slice(2).replace(/\/{2,}/g, '/')}` : device.replace(/\/{2,}/g, '/');

@@ -11,20 +11,20 @@ describe('readOpenCodeMcpConfigServers', () => {
             const config = join(home, '.config', 'opencode');
             const project = join(home, 'project');
             await mkdir(config, { recursive: true });
-            await mkdir(project);
+            await mkdir(join(project, '.opencode'), { recursive: true });
             await writeFile(join(config, 'opencode.jsonc'), [
                 '{ // Native OpenCode local server: command includes arguments.',
                 '"mcp": { "local": { "type": "local", "command": ["bridge", "--stdio"], "environment": { "API_KEY": "private-native-value" }, "enabled": true },',
                 '"remote": { "type": "remote", "url": "https://example.test/mcp", "headers": { "Authorization": "private-native-value" }, "enabled": false }, },',
                 '}',
             ].join('\n'));
-            await writeFile(join(project, 'opencode.json'), JSON.stringify({ mcp: { project: { type: 'local', command: ['project-bridge'] } } }));
+            await writeFile(join(project, '.opencode', 'opencode.json'), JSON.stringify({ mcp: { project: { type: 'local', command: ['project-bridge'] } } }));
             const result = await readOpenCodeMcpConfigServers({ env: { HOME: home, USERPROFILE: home }, directory: project });
             expect(result.warnings).toEqual([]);
             expect(result.servers).toMatchObject([
                 { name: 'local', transport: 'stdio', stdio: { command: 'bridge', args: ['--stdio'] }, envKeys: ['API_KEY'], source: { kind: 'user', path: join(config, 'opencode.jsonc') } },
                 { name: 'remote', transport: 'http', enabled: false, remote: { url: 'https://example.test/mcp', headers: ['Authorization'] } },
-                { name: 'project', source: { kind: 'project', path: join(project, 'opencode.json') } },
+                { name: 'project', source: { kind: 'project', path: join(project, '.opencode', 'opencode.json'), workspaceRoot: project } },
             ]);
             expect(result.servers).toHaveLength(3);
             expect(JSON.stringify(result)).not.toContain('private-native-value');

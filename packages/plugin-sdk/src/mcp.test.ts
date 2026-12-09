@@ -56,6 +56,7 @@ describe('normalizeDetectedMcpServerV1', () => {
       source: {
         kind: 'project',
         path: '/repo/.opencode/opencode.json',
+        workspaceRoot: '/repo',
       },
     });
 
@@ -73,6 +74,7 @@ describe('normalizeDetectedMcpServerV1', () => {
       source: {
         kind: 'project',
         path: '/repo/.opencode/opencode.json',
+        workspaceRoot: '/repo',
       },
     });
   });

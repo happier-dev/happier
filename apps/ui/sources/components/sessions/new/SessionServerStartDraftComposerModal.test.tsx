@@ -569,7 +569,7 @@ describe('mounted Session server-start recipe composer', () => {
         expect(await mounted.submit()).toEqual(draft);
         await mounted.screen.unmount();
         const changed = await mount(draft);
-        await chooseRecipeFolder(changed.screen, '/elsewhere');
+        await chooseRecipeFolder(changed.screen, '/elsewhere ');
         expect(await changed.submit()).toEqual({ ...draft, directory: { kind: 'path', path: '/elsewhere' } });
         await changed.screen.unmount();
         for (const existing of [false, true]) {

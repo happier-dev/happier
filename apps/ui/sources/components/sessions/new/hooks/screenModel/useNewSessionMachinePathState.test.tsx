@@ -172,6 +172,16 @@ describe('useNewSessionMachinePathState', () => {
             expect(hook.getCurrent().directoryPreflight.ready).toBe(false);
         } finally { await hook.unmount(); }
     });
+    it('keeps the exact authored directory from the route through preflight', async () => {
+        const directory = '/tmp/selected ';
+        const hook = await renderMachinePathState({ machines: toMachines({ id: 'machine-1' }), recentMachinePaths: [],
+            machineIdParam: 'machine-1', pathParam: directory });
+        try {
+            expect(hook.getCurrent().getRequestedPath()).toBe(directory);
+            expect(hook.getCurrent().directoryIntent).toEqual({ kind: 'path', path: directory });
+        } finally { await hook.unmount(); }
+    });
+
     it('persists authored placement rather than copying a managed default across reopen', async () => {
         const props: HookParams = { machines: toMachines({ id: 'automatic' }, { id: 'team-a' }, { id: 'team-b' }, { id: 'chosen' }),
             recentMachinePaths: [{ machineId: 'team-a', path: '/team-a-project' }, { machineId: 'team-b', path: '/team-b-project' }],

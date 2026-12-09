@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { SessionCapabilitySelectionAuthoringV1Schema, areSessionCapabilitySelectionsEquivalentV1,
     type SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import type { DaemonMcpServersPreviewResponse } from '@happier-dev/protocol/mcp/servers/previewV1';
@@ -62,7 +63,7 @@ export function useNewSessionCapabilities(draft: CapabilityPreviewContext & Read
         return contexts.map(context => {
             const serverId = normalizeCredentialScopeServerId(context.targetServerId ?? targetServerId);
             const machineId = draft.portableOnly ? EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1 : context.machineId;
-            const directory = draft.portableOnly ? '' : context.directory.trim();
+            const directory = draft.portableOnly ? '' : readWorkspacePathSpellingV1(context.directory) ?? '';
             const projectKey = draft.portableOnly ? undefined : context.projectKey;
             return { serverId, machineId, directory, projectKey, agentId: context.agentId, profileId: context.profileId,
                 key: JSON.stringify([serverId, machineId, directory, projectKey, context.agentId, context.profileId]) };

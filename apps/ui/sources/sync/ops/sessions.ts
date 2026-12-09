@@ -1,3 +1,4 @@
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { sessionUnarchiveWithServerScope } from './sessionArchive';
 import { t } from '@/text';
 /**
@@ -395,7 +396,8 @@ async function runResumeSession(
         const machineTarget = exactAccountLifetime ? null : readMachineControlTargetForSession(sessionId);
         const useRequestedMachineTarget = Boolean(exactAccountLifetime) || preferRequestedMachineTarget;
         const machineId = useRequestedMachineTarget ? rawMachineId.trim() : machineTarget?.machineId ?? rawMachineId.trim();
-        const directory = useRequestedMachineTarget ? rawDirectory.trim() : machineTarget?.basePath ?? rawDirectory.trim();
+        const requestedDirectory = readWorkspacePathSpellingV1(rawDirectory);
+        const directory = useRequestedMachineTarget ? requestedDirectory : machineTarget?.basePath ?? requestedDirectory;
         if (!machineId || !directory) {
             if (shouldPresentAsResuming && canProjectResumePresentation()) {
                 storage.getState().clearSessionResuming(sessionId);

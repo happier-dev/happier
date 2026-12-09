@@ -6,6 +6,7 @@ import {
     getAgentVendorResumeId,
     resolveConfiguredAcpBackendId,
 } from '@/agents/runtime/resumeCapabilities';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import type { PermissionModeOverrideForSpawn } from '@/sync/domains/permissions/permissionModeOverride';
 import type { ModelOverrideForSpawn } from '@/sync/domains/models/modelOverride';
@@ -41,8 +42,8 @@ export function buildResumeSessionBaseOptionsFromSession(opts: {
     const reachableTarget = readMachineControlTargetForSession(sessionId);
     const machineId = normalizeNonEmptyString(resumeTargetOverride?.machineId)
         ?? normalizeNonEmptyString(reachableTarget?.machineId);
-    const directory = normalizeNonEmptyString(resumeTargetOverride?.directory)
-        ?? normalizeNonEmptyString(reachableTarget?.basePath);
+    const directory = readWorkspacePathSpellingV1(resumeTargetOverride?.directory)
+        ?? readWorkspacePathSpellingV1(reachableTarget?.basePath);
     if (!machineId || !directory) return null;
 
     // One owner decides which configured ACP backend a Session names, so this

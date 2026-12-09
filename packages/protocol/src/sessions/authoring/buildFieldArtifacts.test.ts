@@ -93,6 +93,7 @@ describe('sessionAuthoring field artifacts', () => {
     }).success).toBe(false);
   });
   it('syncs the no-folder choice beside the remembered folder, for new sessions only', () => {
+    expect(SyncedSessionAuthoringValueV2Schema.shape.directory.parse('/repo/project ')).toBe('/repo/project ');
     expect(SYNCED_SESSION_AUTHORING_FIELD_IDS_V2).toContain('directoryKind');
     expect(SESSION_AUTHORING_FIELD_DESCRIPTORS.directoryKind.contexts).toEqual(['newSession']);
     const directoryKind = SyncedSessionAuthoringValueV2Schema.shape.directoryKind;

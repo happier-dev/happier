@@ -15,6 +15,7 @@ describe('resolveSessionCapabilitiesV1 predecessor place precedence', () => {
       ['/', '/workspace/child', 'C:\\workspace\\child'],
       ['\\\\server\\share', '\\\\server\\share\\workspace', '\\\\server\\share-other\\workspace'],
       ['C:\\work', 'C:\\work\\child', 'C:\\workspace\\child'],
+      ['/posix/work\\', '/posix/work\\/child', '/posix/work/child'],
     ] as const) {
       const settings = McpServersSettingsV1Schema.parse({ v: 1, strictMode: false,
         servers: [{ id: 's1', name: 'alpha', transport: 'stdio', stdio: { command: 'server', args: [] },

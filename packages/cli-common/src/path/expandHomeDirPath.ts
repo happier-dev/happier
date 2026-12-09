@@ -1,5 +1,6 @@
 import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
 function pathApi(platform: NodeJS.Platform) {
   return platform === 'win32' ? win32 : posix;
@@ -64,15 +65,15 @@ export function resolveCanonicalAbsolutePath(
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   const api = pathApi(platform);
-  const expanded = expandHomeDirPath(value.trim(), env, platform);
-  const nativeSeparators = platform === 'win32'
-    ? expanded.replaceAll('/', '\\')
-    : expanded.replaceAll('\\', '/');
+  const spelling = readWorkspacePathSpellingV1(value, platform === 'win32' ? 'win32' : 'posix');
+  if (spelling === null) return null;
+  const expanded = expandHomeDirPath(spelling, env, platform);
+  const nativeSeparators = platform === 'win32' ? expanded.replaceAll('/', '\\') : expanded;
   const normalizedPath = api.normalize(nativeSeparators);
   if (!api.isAbsolute(normalizedPath)) return null;
   const root = api.parse(normalizedPath).root;
-  const path = normalizedPath.length > root.length
-    ? normalizedPath.replace(/[\\/]+$/u, '')
+  const path = normalizedPath.length > root.length && normalizedPath.endsWith(api.sep)
+    ? normalizedPath.slice(0, -1)
     : normalizedPath;
   return {
     path,

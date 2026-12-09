@@ -12,6 +12,7 @@ import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime
 import { resolveSessionModelSelectionInputRefV1 } from '@happier-dev/protocol/providers/model-selection';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol';
 import { SessionCapabilitySelectionAuthoringV1Schema, type SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
 import { configuration } from '@/configuration';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
@@ -276,7 +277,7 @@ export async function normalizeSessionCreateSpawnRequest(
 ): Promise<NormalizedSessionCreateSpawnRequest> {
   const deps = suppliedDeps ?? defaultNormalizerDeps();
 
-  const directory = nonEmptyString(request.directory);
+  const directory = readWorkspacePathSpellingV1(request.directory);
   if (!directory) {
     invalidSessionCreateArgument('--path is required.');
   }

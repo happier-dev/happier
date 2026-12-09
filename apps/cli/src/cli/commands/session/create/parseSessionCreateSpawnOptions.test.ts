@@ -5,6 +5,13 @@ import { readProviderConnectionFlag } from '../shared/readProviderConnectionFlag
 import { parseSessionCreateSpawnOptions } from './parseSessionCreateSpawnOptions';
 
 describe('parseSessionCreateSpawnOptions', () => {
+    it.each([['--path', '/repo/project '], ['--path=/repo/project ']])(
+        'preserves the directory spelling passed via argv %j',
+        (...args) => {
+            expect(parseSessionCreateSpawnOptions(['create', ...args]).spawnRequest.directory).toBe('/repo/project ');
+        },
+    );
+
   it.each(['native', 'pc_work'])('normalizes provider connection %s through the shared flag contract', value => {
     const argv = ['create', '--model', 'model-a', '--provider-connection', value];
     expect(parseSessionCreateSpawnOptions(argv).spawnRequest.providerConnectionId)

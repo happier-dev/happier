@@ -5175,6 +5175,14 @@ export type ActionDtoShape_15ceaa4b31d3b8fc = [
 export type ActionDtoShape_15d12822bb080c1e = [
     ActionDtoShape_75478d568d6bf3b1 | ActionDtoShape_4a89729035c3d8f4
 ][0];
+export type ActionDtoShape_15e92b5d9f10dde6 = [
+    {
+        [x: string]: unknown;
+        kind: 'project' | 'user';
+        path: string;
+        workspaceRoot?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_15ed383c6f06b429 = [
     undefined | ActionDtoShape_4f0c04479aa8412c[]
 ][0];
@@ -5841,13 +5849,6 @@ export type ActionDtoShape_18d82ea2481c929f = [
 ][0];
 export type ActionDtoShape_18db9b121b0bdc4e = [
     undefined | ActionDtoShape_96873f191fe42ea6
-][0];
-export type ActionDtoShape_18e288b3dc9503fb = [
-    {
-        [x: string]: unknown;
-        kind: 'project' | 'user';
-        path: string;
-    }
 ][0];
 export type ActionDtoShape_18ed497b2b91be00 = [
     null | ActionDtoShape_1bfa264d0b7f9e83
@@ -19626,6 +19627,20 @@ export type ActionDtoShape_555d49c462fe6e38 = [
         remedy: 'retry_after_operation';
     }
 ][0];
+export type ActionDtoShape_5565bc632a6cc7ef = [
+    {
+        [x: string]: unknown;
+        provider: string;
+        name: string;
+        transport: 'http' | 'sse' | 'stdio';
+        envKeys: string[];
+        enabled: boolean | null;
+        source: ActionDtoShape_15e92b5d9f10dde6;
+        stdio?: ActionDtoShape_21698a02bfb172a4;
+        remote?: ActionDtoShape_c4856f5c7be9eb21;
+        loadedInHappierSessions?: boolean | undefined;
+    }
+][0];
 export type ActionDtoShape_556813b6cb7322bf = [
     {
         label: ActionDtoShape_008fc4aa50175919;
@@ -25273,20 +25288,6 @@ export type ActionDtoShape_6ea82da61300c058 = [
         instance: ActionDtoShape_9e89605937d6950b;
         size?: 'full' | 'large' | 'medium' | 'small' | 'tall' | 'wide' | undefined;
         frameStyle?: 'card' | 'plain' | undefined;
-    }
-][0];
-export type ActionDtoShape_6ea93e51c9b84dd8 = [
-    {
-        [x: string]: unknown;
-        provider: string;
-        name: string;
-        transport: 'http' | 'sse' | 'stdio';
-        envKeys: string[];
-        enabled: boolean | null;
-        source: ActionDtoShape_18e288b3dc9503fb;
-        stdio?: ActionDtoShape_21698a02bfb172a4;
-        remote?: ActionDtoShape_c4856f5c7be9eb21;
-        loadedInHappierSessions?: boolean | undefined;
     }
 ][0];
 export type ActionDtoShape_6eb9de35d1d31af9 = [

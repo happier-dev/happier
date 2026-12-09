@@ -211,12 +211,13 @@ describe('createCliActionInventoryDeps', () => {
       rawSession: {
         host: 'local-machine',
         machineId: 'machine-1',
-        path: '/repo',
+        path: '/repo ',
         metadata: {},
       },
       // Machine transport is the boundary; its payload comes from the actual producer.
       callMachineAction: async request => {
         expect(request.machineId).toBe('machine-1');
+        expect(request.request).toMatchObject({ directory: '/repo ' });
         return resolveSessionMcpPreview({ settings: { ...catalog, strictMode: true }, machineId: request.machineId,
           directory: '/repo', agentId: 'codex', detectedServers: detected.servers });
       },
@@ -224,11 +225,12 @@ describe('createCliActionInventoryDeps', () => {
     const spawnPreview = deps.spawnMcpServersPreview;
     if (!spawnPreview) throw new Error('MCP preview is not installed');
 
-      const result = await spawnPreview({
-        agentId: 'codex',
-        machineId: 'machine-1',
-        directory: '/repo',
-      }, { surface: 'cli' });
+      for (const directory of ['/repo ', undefined]) {
+        await expect(spawnPreview({ agentId: 'codex', machineId: 'machine-1', directory }, { surface: 'cli' }))
+          .resolves.toMatchObject({ ok: true });
+      }
+      await expect(deps.pathsListRecent?.({ machineId: 'machine-1' })).resolves.toMatchObject({ items: [{ path: '/repo ' }] });
+      const result = await spawnPreview({ agentId: 'codex', machineId: 'machine-1' }, { surface: 'cli' });
 
       expect(result).toMatchObject({
         ok: true,

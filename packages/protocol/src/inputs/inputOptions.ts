@@ -38,7 +38,7 @@ import { SessionAwarenessProjectionV1Schema, type SessionAwarenessProjectionV1 }
 import { projectNativeJsonValueForTransport, type JsonValue } from '../json/strictJsonValue.js';
 import { MachineTargetV1Schema } from '../machines/machineAccessV1.js';
 import { WorkspaceRefV1Schema } from '../workspaces/workspaceRefV1.js';
-import { createProjectAnchorOfKeyV1 } from '../workspaces/workspaceRefResolutionV1.js';
+import { createProjectAnchorOfKeyV1, readWorkspacePathSpellingV1 } from '../workspaces/workspaceRefResolutionV1.js';
 import { MachineVitalsSnapshotV1Schema } from '../machines/vitals/machineVitalsRpcV1.js';
 import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID, SessionConnectedServiceAuthSwitchOptionsResultSchema } from '../connect/sessionConnectedServiceAuthSwitch.js';
 import { SESSION_CONFIG_OPTION_IDS_SOURCE_ID, SESSION_CONFIG_OPTION_VALUES_SOURCE_ID, SessionConfigOptionChoicesSchema } from '../sessions/control/sessionConfigOptionV1.js';
@@ -224,13 +224,21 @@ function readDynamicOptionModelId(
   return readNonEmptyString(readRecord(readRecord(input.configuration).model).value);
 }
 
+export function readSpawnPreviewDirectory(input: Readonly<{ directory?: unknown; path?: unknown }>): string | undefined {
+  return readWorkspacePathSpellingV1(input.directory) ?? readWorkspacePathSpellingV1(input.path) ?? undefined;
+}
+
 function readDynamicOptionDirectory(
   input: Record<string, unknown>,
   actionId: ActionId | null,
+  optionsSourceId: string,
 ): string | undefined {
   if (actionId === 'session.spawn_new') {
     const intent = SessionDirectoryIntentV1Schema.safeParse(input.directory);
     return intent.success && intent.data.kind === 'path' ? intent.data.path : undefined;
+  }
+  if (optionsSourceId === 'sessions.spawn.capabilities.preview' || optionsSourceId === 'sessions.spawn.mcp_servers.preview') {
+    return readSpawnPreviewDirectory(input);
   }
   return readNonEmptyString(input.directory) ?? readNonEmptyString(input.path);
 }
@@ -361,7 +369,7 @@ export async function resolveInputOptions(params: Readonly<{
     ? readNonEmptyString(readRecord(input.executionTarget).serverId)
     : readNonEmptyString(ctx.serverId);
   const modelId = readDynamicOptionModelId(input, actionId);
-  const directory = readDynamicOptionDirectory(input, actionId);
+  const directory = readDynamicOptionDirectory(input, actionId, optionsSourceId);
 
   if (optionsSourceId === 'browser.profiles.available') {
     if (!machineId) return { ok: false, errorCode: 'missing_option_dependency', error: 'missing_option_dependency',

@@ -11,6 +11,7 @@ import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 import type { ScmBackendContext } from './types.js';
 import { createGitBackend } from './backend.js';
 import { detectGitRepo, getGitSnapshot } from './repository.js';
+import { createGitWorkspaceCheckout } from './workspaceIntegration.js';
 import { createRealGitScmBackendRuntimeServices, runWithGitScmCommandRunner, runWithRealGitScmRuntime } from './testkit/scmRuntime.test-support.js';
 
 import { gitDiffFile } from './operations/readOperations.js';
@@ -65,6 +66,27 @@ describe('Git repository worktree status enrichment', () => {
 
     afterEach(async () => {
         await Promise.all(cleanups.map((cleanup) => cleanup().catch(() => undefined)));
+    });
+
+    it.runIf(process.platform !== 'win32')('creates a checkout from a repository root ending in literal whitespace', async () => {
+        const parent = await makeTempDir('git-detection-native-root-');
+        cleanups.push(() => rm(parent, { recursive: true, force: true }));
+        const repoRoot = join(parent, 'repo \r');
+        const child = join(repoRoot, 'child');
+        await mkdir(child, { recursive: true });
+        await runGit(repoRoot, ['init']);
+        await runGit(repoRoot, ['-c', 'user.email=test@example.com', '-c', 'user.name=Happier Test',
+            'commit', '--allow-empty', '-m', 'initial']);
+        await runWithRealGitScmRuntime(async () => {
+            const detection = await detectGitRepo({ cwd: child });
+            expect(detection).toMatchObject({ isRepo: true, rootPath: await realpath(repoRoot) });
+            const checkout = await createGitWorkspaceCheckout({
+                context: { cwd: child, detection, projectKey: `test:${repoRoot}` },
+                workspaceCheckoutCreation: { kind: 'git_worktree', sourcePath: child, displayName: 'mcp-review' },
+            });
+            expect(checkout).toMatchObject({ created: true, branchName: 'mcp-review' });
+            expect(await runGit(checkout.targetPath, ['branch', '--show-current'])).toBe('mcp-review');
+        });
     });
 
     it.each([false, true])('reads one-file snapshot metadata without repeated Git processes (linked worktree: %s)', async (linked) => {

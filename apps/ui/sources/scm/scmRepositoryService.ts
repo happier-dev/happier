@@ -16,7 +16,6 @@ import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { ScmCapabilities, ScmStatus, ScmWorkingSnapshot as UiScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { sessionScmStatusSnapshot } from '@/sync/ops/sessionScm';
 import { machineScmStatusSnapshot, runMachineScmRpc } from '@/sync/ops/scm/machineScm';
-import { normalizeFileSystemPath } from '@/sync/domains/fileSystem/normalizeFileSystemPath';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { resolveRepoScmMachinePathRequest } from '@/scm/repository/resolveRepoScmMachinePathRequest';
 import { resolveRepoScmSessionRequest } from '@/scm/repository/resolveRepoScmSessionRequest';
@@ -40,7 +39,7 @@ import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 import { sync } from '@/sync/sync';
 import { log } from '@/log';
 import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
-import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { isWorkspacePathWithinRootV1, normalizeWorkspaceRootPathV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { resolveWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
 import { readCurrentProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
@@ -129,7 +128,7 @@ async function publishObservedSessionBranch(input: Readonly<{
 }
 
 function splitNormalizedPathSegments(path: string): readonly string[] {
-    const normalized = normalizeFileSystemPath(path);
+    const normalized = normalizeWorkspaceRootPathV1(path);
     if (!normalized) return [];
     return normalized.split('/').filter(Boolean);
 }
@@ -411,7 +410,7 @@ export class ScmRepositoryService {
         detail?: ScmSnapshotDetail | null;
     }>): string | null {
         const detail = input.detail ?? null;
-        const normalizedResolvedPath = normalizeFileSystemPath(input.resolvedPath);
+        const normalizedResolvedPath = normalizeWorkspaceRootPathV1(input.resolvedPath);
         if (!normalizedResolvedPath) {
             return null;
         }
@@ -444,7 +443,7 @@ export class ScmRepositoryService {
                 continue;
             }
 
-            const normalizedRootPath = normalizeFileSystemPath(candidateSnapshot.repo.rootPath);
+            const normalizedRootPath = normalizeWorkspaceRootPathV1(candidateSnapshot.repo.rootPath);
             if (!normalizedRootPath) {
                 continue;
             }
@@ -472,15 +471,6 @@ export class ScmRepositoryService {
         return bestMatchKey;
     }
 
-    private isSameOrNestedPath(path: string, candidateAncestor: string): boolean {
-        const normalizedPath = normalizeFileSystemPath(path);
-        const normalizedAncestor = normalizeFileSystemPath(candidateAncestor);
-        if (!normalizedPath || !normalizedAncestor) return false;
-        if (normalizedPath === normalizedAncestor) return true;
-        if (normalizedAncestor === '/') return normalizedPath.startsWith('/');
-        return normalizedPath.startsWith(`${normalizedAncestor}/`);
-    }
-
     private isPotentialSameRepoRequest(a: RepoSnapshotRequestContext, b: RepoSnapshotRequestContext): boolean {
         if (
             a.repoIdentityPrefix !== b.repoIdentityPrefix
@@ -491,8 +481,8 @@ export class ScmRepositoryService {
             return false;
         }
         if (
-            this.isSameOrNestedPath(a.resolvedPath, b.resolvedPath)
-            || this.isSameOrNestedPath(b.resolvedPath, a.resolvedPath)
+            isWorkspacePathWithinRootV1(a.resolvedPath, b.resolvedPath)
+            || isWorkspacePathWithinRootV1(b.resolvedPath, a.resolvedPath)
         ) {
             return true;
         }
@@ -519,14 +509,10 @@ export class ScmRepositoryService {
         snapshot: UiScmWorkingSnapshot | null,
         context: RepoSnapshotRequestContext,
     ): boolean {
-        if (!snapshot?.repo.isRepo) {
+        if (!snapshot?.repo.isRepo || !snapshot.repo.rootPath) {
             return false;
         }
-        const repoRoot = normalizeFileSystemPath(snapshot.repo.rootPath);
-        if (!repoRoot) {
-            return false;
-        }
-        return this.isSameOrNestedPath(context.resolvedPath, repoRoot);
+        return isWorkspacePathWithinRootV1(context.resolvedPath, snapshot.repo.rootPath);
     }
 
     private cacheAliasedSnapshot(
@@ -720,7 +706,7 @@ export class ScmRepositoryService {
         }, {
             entriesPage: input.entriesPage,
             canonicalIdentityKeyOverride: (snapshot) => {
-                const snapshotRootPath = normalizeFileSystemPath(snapshot?.repo.rootPath);
+                const snapshotRootPath = normalizeWorkspaceRootPathV1(snapshot?.repo.rootPath);
                 const scopedIdentityKey = snapshotRootPath
                     ? `${request.repoIdentityPrefix}:${snapshotRootPath}`
                     : request.repoIdentityKey;
@@ -876,7 +862,7 @@ export class ScmRepositoryService {
             return directKey;
         }
 
-        const normalizedResolvedPath = normalizeFileSystemPath(input.resolvedPath);
+        const normalizedResolvedPath = normalizeWorkspaceRootPathV1(input.resolvedPath);
         if (!normalizedResolvedPath) {
             return null;
         }
@@ -893,7 +879,7 @@ export class ScmRepositoryService {
             if (!bareIdentityKey.startsWith(machinePrefix)) {
                 continue;
             }
-            const normalizedRootPath = normalizeFileSystemPath(bareIdentityKey.slice(machinePrefix.length));
+            const normalizedRootPath = normalizeWorkspaceRootPathV1(bareIdentityKey.slice(machinePrefix.length));
             if (!normalizedRootPath) {
                 continue;
             }

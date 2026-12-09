@@ -1,18 +1,17 @@
-import { normalizeFileSystemPath } from '@/sync/domains/fileSystem/normalizeFileSystemPath';
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SessionSpawnNewInputV2Schema, type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { normalizeWorkspaceRootPathV1, readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
 export function resolveSpawnAttemptDirectoryIdentity(
     directory: string,
     machineHomeDir?: string | null,
 ): string {
-    const identity = normalizeFileSystemPath(
-        resolveAbsolutePath(directory.trim(), machineHomeDir?.trim() || undefined),
-    );
+    const path = readWorkspacePathSpellingV1(directory) ?? '';
+    const identity = normalizeWorkspaceRootPathV1(resolveAbsolutePath(path, machineHomeDir?.trim() || undefined));
     if (!identity) {
         throw new Error('Spawn attempt directory identity is unavailable');
     }

@@ -25,6 +25,7 @@ import type { SessionSpawnSourceContextV1 } from '@happier-dev/protocol/sessions
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import type { MachinePoolSelectionOriginV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { SessionSpawnNewInitialInputV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { PluginUiSessionPlacementCandidateV1, PluginUiSessionPlacementProjectQueryV1 } from '@happier-dev/protocol/plugins/ui';
 import {
@@ -570,7 +571,8 @@ function buildNewSessionAuthoringDraftFromSource(source: NewSessionAuthoringDraf
     );
     const backendNewSessionOptionStateByTargetKey = readBackendNewSessionOptionStateByTargetKey(source.source);
 
-    return buildNewSessionAuthoringDraft({
+    const directory = readWorkspacePathSpellingV1(resolveNewSessionSourceDirectory(source)) ?? '';
+    const draft = buildNewSessionAuthoringDraft({
         sessionName: source.source.sessionName,
         initialSessionFacts: source.source.initialSessionFacts,
         memoryEnabled: source.source.memoryEnabled,
@@ -586,9 +588,7 @@ function buildNewSessionAuthoringDraftFromSource(source: NewSessionAuthoringDraf
                 : null
         ),
         temporaryComputerActivationRef: source.source.temporaryComputerActivationRef,
-        // An unchosen folder stays unresolved so Machine placement can select
-        // that Machine's recent folder or home; a seed must not invent a root.
-        directory: resolveNewSessionSourceDirectory(source) ?? '',
+        directory,
         ...(source.source.directoryKind === 'managed' ? { directoryKind: 'managed' as const } : {}),
         checkoutCreationDraft: source.source.checkoutCreationDraft ?? null,
         organizationPlacement: source.source.organizationPlacement ?? { folderId: null, tagIds: [] },
@@ -634,6 +634,7 @@ function buildNewSessionAuthoringDraftFromSource(source: NewSessionAuthoringDraf
         sessionConfigOptionOverrides: source.source.sessionConfigOptionOverrides ?? null,
         automation: source.source.automationDraft ?? null,
     });
+    return { ...draft, directory };
 }
 
 export function buildNewSessionAuthoringDraftFromTempData(data: NewSessionData): SessionAuthoringDraft {
@@ -1387,12 +1388,18 @@ function resolveSessionAuthoringCreationInput(params: SessionSpawnNewInputFromAu
 
 /** Ordinary creation binds the real enrolled execution target. */
 export function buildSessionSpawnNewInputV2FromAuthoringDraft(
-    params: SessionSpawnNewInputFromAuthoringParams & Pick<SessionSpawnNewInputV2, 'managedCreation'>,
+    params: SessionSpawnNewInputFromAuthoringParams & Pick<SessionSpawnNewInputV2, 'managedCreation'>
+        & Readonly<{ selectedDirectoryPath?: string }>,
 ): StrictSessionSpawnNewInputV2 {
     if (!params.draft.executionTarget) throw new Error('New Session authoring draft requires executionTarget');
     const executionTarget = requireMachineAuthoringTarget(params.draft.executionTarget);
+    const spawnFields = resolveSessionAuthoringSpawnInput(params);
+    const directory = spawnFields.directory.kind === 'path' && params.selectedDirectoryPath !== undefined
+        ? { kind: 'path' as const, path: params.selectedDirectoryPath }
+        : spawnFields.directory;
     const authored = {
-        ...resolveSessionAuthoringSpawnInput(params),
+        ...spawnFields,
+        directory,
         executionTarget: executionTarget.target,
         ...(executionTarget.selectionOrigin ? { placementOrigin: executionTarget.selectionOrigin } : {}),
         ...resolveSessionAuthoringCreationInput(params),

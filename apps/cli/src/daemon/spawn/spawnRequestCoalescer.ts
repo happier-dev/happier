@@ -4,6 +4,7 @@ import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { readRuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { SessionModelSelectionSchema } from '@happier-dev/protocol/providers/selection/v2';
 
 import { readCanonicalSpawnRuntimeSelection } from '@/rpc/handlers/spawnRuntimeSelection';
@@ -101,7 +102,7 @@ function buildSpawnSemanticFingerprint(options: SpawnSessionOptions): StableJson
 
   return {
     machineId: normalizeNonEmptyString(options.machineId),
-    directory: normalizeNonEmptyString(options.directory) ?? '',
+    directory: readWorkspacePathSpellingV1(options.directory) ?? '',
     directoryKind: options.directoryKind ?? 'path',
     agentTarget: options.agentTarget === undefined
       ? null

@@ -5,7 +5,7 @@ import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '../../a
 
 import { SessionAuthoringCheckoutCreationDraftV1Schema } from '../authoring/creationFieldsV1.js';
 import { SessionExecutionTargetV1Schema } from './sessionExecutionTargetV1.js';
-import { SessionDirectoryIntentV1Schema, refineSessionDirectoryIntentCheckoutV1 } from './sessionDirectoryIntentV1.js';
+import { SessionDirectoryIntentV1Schema, SessionDirectoryPathIntentV1Schema, refineSessionDirectoryIntentCheckoutV1 } from './sessionDirectoryIntentV1.js';
 import { SessionCreationTagV1Schema } from './sessionCreationIdentityV1.js';
 import { SessionSpawnLaunchErrorV1Schema } from './sessionSpawnLaunchErrorV1.js';
 import type { SessionSpawnNewInputV2 } from './sessionSpawnNewInputV2.js';
@@ -21,7 +21,7 @@ import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
 export const SessionCreationDirectoryApprovalV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   executionTarget: SessionExecutionTargetV1Schema,
-  directory: z.string().check(z.trim(), z.minLength(1)),
+  directory: SessionDirectoryPathIntentV1Schema,
 }));
 export type SessionCreationDirectoryApprovalV1 = z.infer<
   typeof SessionCreationDirectoryApprovalV1Schema
@@ -45,7 +45,7 @@ export type SessionCreationTargetPreparationRequestV1 = z.infer<
 
 export const SessionCreationPreparedCheckoutV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('git_worktree'),
-  finalDirectory: z.string().check(z.trim(), z.minLength(1)),
+  finalDirectory: SessionDirectoryPathIntentV1Schema,
   baseRef: z.nullable(z.string().check(z.trim(), z.minLength(1))),
   branchMode: z.enum(['new', 'existing']),
   /** Last observed actual branch; null proves detached, omission is unavailable. */
@@ -64,7 +64,7 @@ export type SessionCreationPreparedCheckoutV1 = z.infer<
 export const SessionCreationTargetPreparationResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({
     ok: z.literal(true),
-    directory: z.string().check(z.trim(), z.minLength(1)),
+    directory: SessionDirectoryPathIntentV1Schema,
     directoryKind: z.enum(['path', 'managed']),
     /** Whether this direct target requires user authorization before mkdir. */
     directoryCreationRequired: z.boolean(),

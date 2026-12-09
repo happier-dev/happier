@@ -1,3 +1,4 @@
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { readDemoActionDispatch } from '@/sync/runtime/demoDispatchSlots';
 import { DEMO_UNAVAILABLE, demoUnavailableError, demoUnavailableResult } from '@/sync/runtime/demoUnavailable';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
@@ -5309,7 +5310,7 @@ function deferActionPort<T>(create: () => T): () => T {
       const metadata = current && accountContext && areServerProfileIdentifiersEquivalent(current.serverId, accountContext.serverId)
         ? current.metadata : null;
       const machineId = input.machineId?.trim() || metadata?.machineId;
-      const directory = input.directory?.trim() || metadata?.path;
+      const directory = readWorkspacePathSpellingV1(input.directory) ?? readWorkspacePathSpellingV1(metadata?.path);
       if (!machineId || !input.agentId) return { ok: false, items: [], preview: null };
       const { projectSpawnMcpServersPreviewInventory } = await import('@happier-dev/session-core/state');
       const result = await actionMachineRpc({

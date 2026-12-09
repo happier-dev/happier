@@ -195,6 +195,7 @@ import { useNewSessionSecretSelectionState } from '@/components/sessions/new/hoo
 import { buildSecretRequirementRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
 import { PromptLinkComposerBanner, usePromptLinkComposerBanner, type PromptLinkTargetRow } from '@/components/sessions/composerBanners/PromptLinkComposerBanner';
 import { usePromptLinkProjectCheckouts } from './screenModel/usePromptLinkProjectCheckouts';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolvePromptLinkCheckoutHint } from '@/components/sessions/new/modules/newSessionCheckoutChipModel';
 import type { NewSessionPullRequestReview } from './screenModel/useNewSessionCheckoutActionChip';
@@ -1260,16 +1261,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
         // A no-folder seed (new session here / fork from a no-folder session) carries no folder.
         if (requestedDirectoryKind === 'managed' || (requestedDirectoryKind !== 'path' && hydratedTempAuthoringDraft?.directoryKind === 'managed')) return null;
         const normalizedDirectoryParam = normalizeOptionalParam(directoryParam);
-        const directory = typeof normalizedDirectoryParam === 'string' ? normalizedDirectoryParam.trim() : '';
+        const directory = readWorkspacePathSpellingV1(normalizedDirectoryParam);
         if (directory) return directory;
 
         const normalizedPathParam = normalizeOptionalParam(pathParam);
-        const raw = typeof normalizedPathParam === 'string' ? normalizedPathParam.trim() : '';
+        const raw = readWorkspacePathSpellingV1(normalizedPathParam);
         if (raw) return raw;
-        const temp = typeof hydratedTempAuthoringDraft?.directory === 'string' ? hydratedTempAuthoringDraft.directory.trim() : '';
-        if (temp) return temp;
-
-        return null;
+        return readWorkspacePathSpellingV1(hydratedTempAuthoringDraft?.directory);
     }, [directoryParam, hydratedTempAuthoringDraft?.directory, hydratedTempAuthoringDraft?.directoryKind, pathParam, requestedDirectoryKind]);
 
     const effectiveWorktreeRouteMode = React.useMemo(() => {

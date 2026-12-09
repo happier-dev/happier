@@ -1,5 +1,6 @@
 import { storage } from '@/sync/domains/state/storage';
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
 import { tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 
@@ -26,7 +27,7 @@ export function resolveRepoScmMachinePathRequest(input: Readonly<{
         && input.serverId !== undefined;
     const serverId = typeof input.serverId === 'string' ? input.serverId.trim() : '';
     const machineId = input.machineId.trim();
-    const rawPath = input.path.trim();
+    const rawPath = readWorkspacePathSpellingV1(input.path);
     if (!machineId || !rawPath || (hasSelectedServer && !serverId)) {
         return null;
     }

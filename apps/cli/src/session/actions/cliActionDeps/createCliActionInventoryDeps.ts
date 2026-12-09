@@ -1,5 +1,6 @@
 import type { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1, parseBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { isLegacyConfiguredAcpFlavorCarrier } from '@happier-dev/protocol/backends/targets/compat/customAcp';
@@ -462,16 +463,13 @@ export function createCliActionInventoryDeps(params: Readonly<{
   };
 
   const readCurrentSessionValue = async (key: 'path' | 'host' | 'machineId'): Promise<string | null> => {
+    const readValue = key === 'path' ? readWorkspacePathSpellingV1 : normalizeStringValue;
     const rawValue = params.rawSession?.metadataLayoutVersion === undefined || params.rawSession?.metadataLayoutVersion === 0
       ? params.rawSession?.[key] : undefined;
-    if (typeof rawValue === 'string' && rawValue.trim().length > 0) {
-      return rawValue.trim();
-    }
+    const currentValue = readValue(rawValue);
+    if (currentValue) return currentValue;
     const metadata = await readSessionMetadataForId(params.sessionId);
-    const metadataValue = metadata?.[key];
-    return typeof metadataValue === 'string' && metadataValue.trim().length > 0
-      ? metadataValue.trim()
-      : null;
+    return readValue(metadata?.[key]) || null;
   };
 
   const readCurrentSessionWorkspace = async () => ({
@@ -1135,7 +1133,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
       const machineId = normalizeStringValue((args as { machineId?: unknown }).machineId)
         || await readCurrentSessionValue('machineId')
         || '';
-      const directory = normalizeStringValue((args as { directory?: unknown }).directory)
+      const directory = readWorkspacePathSpellingV1(args.directory)
         || await readCurrentSessionValue('path')
         || sessionWorkingDirectory();
       if (!params.callMachineAction || !machineId || !agentId) return { ok: false, items: [], preview: null };

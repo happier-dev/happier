@@ -4,7 +4,7 @@ import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 /**
  * Canonicalize a path for new-session worktree comparison. Handles:
  *  - tilde expansion against an optional machine home directory (`~/foo` -> `/Users/leeroy/foo`)
- *  - separator normalization (`\\` -> `/`)
+ *  - target-platform separator handling with literal POSIX backslashes preserved
  *  - Windows drive-letter + UNC case-insensitivity
  *  - trailing-separator stripping
  *
@@ -32,8 +32,8 @@ export function pathsAreSameWorktree(
     return left === right;
 }
 
-function pathIsAtOrInsideRoot(candidate: string, root: string): boolean {
-    return candidate === root || candidate.startsWith(`${root}/`);
+export function isCanonicalWorktreePathWithinRoot(candidate: string, root: string): boolean {
+    return candidate === root || candidate.startsWith(root.endsWith('/') ? root : `${root}/`);
 }
 
 /**
@@ -61,12 +61,12 @@ export function pathBelongsToRepo(params: Readonly<{
     if (candidate === null) return false;
 
     const root = canonicalizeWorktreePath(params.repoRootPath, homeDir, platform);
-    if (root !== null && pathIsAtOrInsideRoot(candidate, root)) {
+    if (root !== null && isCanonicalWorktreePathWithinRoot(candidate, root)) {
         return true;
     }
 
     return params.worktreePaths.some((worktreePath) => {
         const worktreeRoot = canonicalizeWorktreePath(worktreePath, homeDir, platform);
-        return worktreeRoot !== null && pathIsAtOrInsideRoot(candidate, worktreeRoot);
+        return worktreeRoot !== null && isCanonicalWorktreePathWithinRoot(candidate, worktreeRoot);
     });
 }

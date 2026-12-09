@@ -22,6 +22,7 @@ import { basename, dirname, join } from 'node:path';
 import { canonicalAbsolutePathsEqual, isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { inspectGitCheckoutIdentity, resolveGitMainWorktreePath } from '../checkoutIdentity.js';
 import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
+import { readGitPathOutput } from '../readGitPathOutput.js';
 import { withGitWorktreeMutation } from './worktreeMutationQueue.js';
 import { readGitRetentionKind } from './worktreeRetentionFacts.js';
 import { readCurrentBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
@@ -37,10 +38,6 @@ function normalizeBranchMode(value: string | null | undefined): 'new' | 'existin
     return value === 'existing' ? 'existing' : 'new';
 }
 
-function trimCommandOutput(value: string | null | undefined): string {
-    return String(value ?? '').trim();
-}
-
 async function resolveCreateWorktreePaths(context: ScmBackendContext): Promise<{
     sourceRootPath: string;
     repositoryRootPath: string;
@@ -53,7 +50,7 @@ async function resolveCreateWorktreePaths(context: ScmBackendContext): Promise<{
         env: buildScmNonInteractiveEnv(),
     });
     const sourceRootPath = sourceRootResult.success
-        ? trimCommandOutput(sourceRootResult.stdout) || context.cwd
+        ? readGitPathOutput(sourceRootResult.stdout) || context.cwd
         : context.cwd;
 
     const worktreesResult = await runScmCommand({

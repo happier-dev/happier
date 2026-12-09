@@ -136,7 +136,7 @@ describe('sessionAuthoringDraftAdapters', () => {
         expect(hydrate(claude).modelSelection).toEqual(selection);
         expect(hydrate(opencode).modelSelection).toBeNull();
     });
-    it.each([undefined, '', '/', '/Users/coder/project', 'C:\\Users\\coder\\project'])('preserves directory intent %s without inventing a root during hydration', directory => {
+    it.each([undefined, '', '/', '/Users/coder/project', '/Users/coder/project ', 'C:\\Users\\coder\\project'])('preserves directory intent %s without inventing a root during hydration', directory => {
         const temporary = buildNewSessionAuthoringDraftFromTempData({ directory });
         const persisted = buildNewSessionAuthoringDraftFromPersistedDraft({
             input: '', selectedMachineId: 'guest', selectedPath: directory ?? null,

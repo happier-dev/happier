@@ -8,7 +8,7 @@ import { LlmTaskIdV1Schema } from '../../../llm/tasks/llmTaskRunnerSelection.js'
 import { resolveActionBackendTargetSelection } from '../../resolveActionBackendTargetSelection.js';
 import { readOptionalString } from '../inputReading.js';
 import { AgentInventoryProbeInputSchema, type AdmittedActionInputById } from '../../actionSpecs.js';
-import { buildAgentInventorySelectionArgs } from '../../../inputs/inputOptions.js';
+import { buildAgentInventorySelectionArgs, readSpawnPreviewDirectory } from '../../../inputs/inputOptions.js';
 import { resolveProfileSkillSeedsAtAdmissionV1 } from '../agentStartAdmission.js';
 import { SessionCapabilitiesGetOutputV1Schema, SessionCapabilitiesSetOutputV1Schema, SpawnCapabilitiesPreviewInputV1Schema, SpawnCapabilitiesPreviewOutputV1Schema, type SessionCapabilitiesSetInputV1 } from '../../specs/sessionCapabilities.js';
 import { setSessionCapabilityV1 } from '../sessionCapabilities.js';
@@ -231,11 +231,7 @@ export async function dispatchAgentsCatalog(inv: Pick<CoreInvocation, 'actionId'
           }
           const selectionArgs = await buildAgentInventorySelectionArgs({ deps, actionId: null, input: data });
           if ('ok' in selectionArgs) return selectionArgs;
-          const directory = typeof data.directory === 'string' && data.directory.trim().length > 0
-            ? data.directory.trim()
-            : typeof data.path === 'string' && data.path.trim().length > 0
-              ? data.path.trim()
-              : undefined;
+          const directory = readSpawnPreviewDirectory(data);
           const res = await deps.spawnMcpServersPreview({
             ...selectionArgs,
             ...((data.machineId) ? { machineId: String(data.machineId) } : {}),

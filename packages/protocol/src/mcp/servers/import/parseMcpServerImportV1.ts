@@ -1,3 +1,4 @@
+import type { ReachRulesChangeV1 } from '../../../reach/reachRulesChangeV1.js';
 import { decodeBase64, encodeBase64 } from '../../../crypto/base64.js';
 import { McpServerCatalogEntryV1Schema, type McpServerCatalogEntryTransportV1, type McpServerCatalogEntryV1 } from '../settingsV1.js';
 import { readMcpRegistryServerV1 } from '../../../registries/formats/mcpRegistry.js';
@@ -19,6 +20,7 @@ export type ImportedMcpServerDraftV1 = Readonly<{
         auth?: NonNullable<McpServerCatalogEntryV1['remote']>['auth'] };
     env: Record<string, ImportedMcpDraftValueV1>; enabled: boolean; warnings: string[];
     origin?: McpServerCatalogEntryV1['origin'];
+    defaultReach?: ReachRulesChangeV1;
 }>;
 export type ParseMcpServerImportV1Result = Readonly<{
     servers: ImportedMcpServerDraftV1[]; inputs: ImportedMcpInputDefinitionV1[]; warnings: string[]; errors: string[];

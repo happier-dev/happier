@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isHomeDirPath, resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DaemonMcpServersDetectRequestSchema, DaemonMcpServersTestRequestSchema } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
@@ -665,6 +666,9 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           let metadata: Record<string, unknown> = {};
           let sessionRunning = false;
           let directory = parsed.data.directory ?? null;
+          if (directory && isHomeDirPath(directory)) {
+            directory = resolveCanonicalAbsolutePath(directory, { env: depsEnv })?.path ?? null;
+          }
           let agentId = parsed.data.agentId;
           let capabilitySelection = parsed.data.capabilitySelection ?? (parsed.data.selection ? { mcp: parsed.data.selection } : null);
           if (parsed.data.sessionId) {

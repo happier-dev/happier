@@ -1,5 +1,6 @@
 import { isDeferredManagedMachineAuthorPresetDraft, readManagedMachineSelectionReceipt } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import * as React from 'react';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { readMachineAgentIsolationPolicyV1, resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import type {
     MachinePoolSelectionOriginV1} from '@happier-dev/protocol/machines/pools/v1';
@@ -46,7 +47,7 @@ function normalizePathParam(raw: unknown): string {
     const normalized = normalizeOptionalParam(
         typeof raw === 'string' || Array.isArray(raw) ? raw : undefined,
     );
-    return typeof normalized === 'string' ? normalized.trim() : '';
+    return readWorkspacePathSpellingV1(normalized) ?? '';
 }
 
 export type NewSessionInitialPlacement = Readonly<{
@@ -923,7 +924,7 @@ export function useNewSessionMachinePathState(params: Readonly<{
         if (!selectedTargetInCurrentHome) return null;
         if (fixedDirectoryIntent) return fixedDirectoryIntent;
         if (directoryKind === 'managed') return { kind: 'managed' };
-        const path = selectedPath.trim();
+        const path = readWorkspacePathSpellingV1(selectedPath);
         return path ? { kind: 'path', path } : null;
     }, [directoryKind, fixedDirectoryIntent, selectedPath, selectedTargetInCurrentHome]);
     const scopedDirectoryPreflight = useNewSessionDirectoryPreflight({ machineId: scopedSelectedMachineId, binding,

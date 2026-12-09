@@ -1,3 +1,4 @@
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { normalizeMachineFileSystemPath } from '@/sync/domains/fileSystem/normalizeFileSystemPath';
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 
@@ -22,11 +23,11 @@ function normalizeNewSessionLaunchPath(
     selectedPath: string,
     machineMetadata: NewSessionLaunchScopeMachineMetadata,
 ): string {
-    const trimmedPath = normalizeLaunchScopePart(selectedPath);
+    const path = readWorkspacePathSpellingV1(selectedPath) ?? '';
     const homeDir = readMachineMetadataString(machineMetadata, 'homeDir');
     const platform = readMachineMetadataString(machineMetadata, 'platform');
-    const expandedPath = homeDir ? resolveAbsolutePath(trimmedPath, homeDir) : trimmedPath;
-    return normalizeMachineFileSystemPath(expandedPath, { platform }) ?? trimmedPath;
+    const expandedPath = homeDir ? resolveAbsolutePath(path, homeDir) : path;
+    return normalizeMachineFileSystemPath(expandedPath, { platform }) ?? path;
 }
 
 export function buildNewSessionLaunchScopeKey(params: Readonly<{

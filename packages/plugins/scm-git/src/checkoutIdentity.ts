@@ -6,6 +6,7 @@ import { repositoryDirname as dirname, repositoryIsAbsolute as isAbsolute,
 import { getScmCommandIndeterminateErrorCode, runScmCommand } from './runtime.js';
 import { buildScmNonInteractiveEnv } from './providers/shared/nonInteractiveEnv.js';
 import { parseGitWorktreeListRecords } from './worktreeListParser.js';
+import { readGitPathOutput } from './readGitPathOutput.js';
 
 /** Git lists the main checkout (or bare repository) first, independently of path sorting. */
 export async function resolveGitMainWorktreePath(input: Readonly<{
@@ -21,7 +22,7 @@ export async function resolveGitMainWorktreePath(input: Readonly<{
     const proof = await runScmCommand({ bin: 'git', cwd: addressedPath,
         args: ['rev-parse', '--show-toplevel'], signal: input.signal,
         env: buildScmNonInteractiveEnv({ LC_ALL: 'C' }) });
-    if (proof.success) return proof.stdout.replace(/\n$/, '') === main.path ? addressedPath : null;
+    if (proof.success) return readGitPathOutput(proof.stdout) === main.path ? addressedPath : null;
     // Separate-git-dir administration is not proof of a main checkout.
     if (/not a git repository|must be run in a work tree/i.test(proof.stderr)) return null;
     throw new Error(`Git main checkout inspection unavailable: ${proof.stderr}`);
@@ -65,13 +66,13 @@ function readGitCommand(cwd: string, args: string[]) {
     });
 }
 
-async function readGitValue(cwd: string, args: string[]): Promise<string | null> {
+async function readGitPath(cwd: string, args: string[]): Promise<string | null> {
     const result = await readGitCommand(cwd, args);
     if (!result.success) {
         return null;
     }
 
-    const value = result.stdout.trim();
+    const value = readGitPathOutput(result.stdout);
     return value.length > 0 ? value : null;
 }
 
@@ -89,12 +90,12 @@ async function readGitAbsolutePathValue(input: Readonly<{
     cwd: string;
     pathArgs: string[];
 }>): Promise<string | null> {
-    const absoluteValue = await readGitValue(input.cwd, ['rev-parse', '--path-format=absolute', ...input.pathArgs]);
+    const absoluteValue = await readGitPath(input.cwd, ['rev-parse', '--path-format=absolute', ...input.pathArgs]);
     if (absoluteValue) {
         return absoluteValue;
     }
 
-    const fallbackValue = await readGitValue(input.cwd, ['rev-parse', ...input.pathArgs]);
+    const fallbackValue = await readGitPath(input.cwd, ['rev-parse', ...input.pathArgs]);
     if (!fallbackValue) {
         return null;
     }

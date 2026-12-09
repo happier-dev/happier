@@ -4,6 +4,7 @@
 export type McpFoundTranslation = Readonly<{
   purpose: string;
   checkAgain: string;
+  scanFolder: string;
   add: string;
   inHappier: string;
   setUpIn: (params: Readonly<{ agent: string }>) => string;
@@ -29,8 +30,9 @@ export type McpFoundTranslation = Readonly<{
 }>;
 
 const en: McpFoundTranslation = {
-  purpose: 'MCP servers your agents already have set up on each machine. Add one to Happier and every session gets it, on every machine.',
+  purpose: 'See the MCP servers your agents have set up. Scan a folder to find project configuration.',
   checkAgain: 'Check again',
+  scanFolder: 'Scan folder',
   add: 'Add',
   inHappier: 'In Happier',
   setUpIn: ({ agent }) => `Set up in ${agent}`,

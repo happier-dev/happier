@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path';
 import { setTimeout, clearTimeout } from 'node:timers';
 import { DaemonMcpServersDetectWarningV1Schema, McpDetectedProviderV1Schema } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
@@ -7,6 +8,7 @@ import type {
   McpDiscoveredEndpoint as PluginMcpDiscoveredEndpoint,
   McpDiscoveryRequest as PluginMcpDiscoveryRequest,
 } from '@happier-dev/plugin-sdk/mcp';
+import { canonicalizePathSync } from '@happier-dev/plugin-sdk/fs';
 import { normalizeDetectedMcpServerV1 } from '@happier-dev/plugin-sdk/mcp';
 
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
@@ -83,7 +85,8 @@ function readProviderFromDiscoveryDefinition(
 }
 
 function readDirectory(input: string | null): string | null {
-  return typeof input === 'string' && input.trim().length > 0 ? input.trim() : null;
+  if (typeof input !== 'string' || input.trim().length === 0) return null;
+  return isAbsolute(input) ? input : input.trim();
 }
 
 function toDetectionInput(directory: string | null, sessionId?: string): PluginMcpDiscoveryRequest {
@@ -255,6 +258,7 @@ function normalizeDiscoveredEndpoint(params: Readonly<{
   const source = Object.freeze({
     kind: params.directory ? 'project' as const : 'user' as const,
     path: `plugin:${params.registrationId}`,
+    ...(params.directory && isAbsolute(params.directory) ? { workspaceRoot: canonicalizePathSync(params.directory) } : {}),
   });
 
   return {

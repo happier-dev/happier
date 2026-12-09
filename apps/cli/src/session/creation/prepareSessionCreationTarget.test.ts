@@ -1,4 +1,4 @@
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -46,6 +46,15 @@ describe('prepareSessionCreationTarget', () => {
     } finally {
       await rm(activeServerDir, { recursive: true, force: true });
     }
+  });
+  it.runIf(process.platform !== 'win32').each([' ', '\\'])('prepares the existing native folder ending with %j', async (suffix) => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-session-creation-target-'));
+    const directory = join(root, `folder${suffix}`);
+    try {
+      await mkdir(directory);
+      await expect(prepareSessionCreationTarget({ request: { directory: { kind: 'path', path: directory } } })).resolves
+        .toEqual({ ok: true, directory, directoryKind: 'path', directoryCreationRequired: false, checkout: null });
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
   it('reports a missing direct target directory without creating it', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-session-creation-target-'));
@@ -136,7 +145,7 @@ describe('prepareSessionCreationTarget', () => {
     });
   });
 
-  it('rebases a nested source directory into the worktree and retains the known-created receipt', async () => {
+  it('rebases an exact nested source directory into the worktree and retains the known-created receipt', async () => {
     const createCheckout = vi.fn(async () => ({
       success: true as const,
       reused: false,
@@ -148,7 +157,7 @@ describe('prepareSessionCreationTarget', () => {
 
     await expect(prepareSessionCreationTarget({
       request: {
-        directory: { kind: 'path', path: '/repo/packages/app' },
+        directory: { kind: 'path', path: '/repo/packages/app ' },
         checkoutCreationDraft: {
           kind: 'git_worktree',
           displayName: 'feature-session',
@@ -160,7 +169,7 @@ describe('prepareSessionCreationTarget', () => {
       createCheckout,
     })).resolves.toEqual({
       ok: true,
-      directory: '/repo/.dev/worktree/feature-session/packages/app',
+      directory: '/repo/.dev/worktree/feature-session/packages/app ',
       directoryKind: 'path',
       directoryCreationRequired: false,
       checkout: {

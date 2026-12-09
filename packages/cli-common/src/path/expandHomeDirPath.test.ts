@@ -131,6 +131,9 @@ describe('expandHomeDirPath', () => {
   });
 
   it('normalizes Windows identity without weakening POSIX case-sensitive identity', () => {
+    expect(resolveCanonicalAbsolutePath('~/workspace ', {
+      env: { HOME: '/daemon-home' }, platform: 'linux',
+    })).toEqual({ path: '/daemon-home/workspace ', comparisonKey: '/daemon-home/workspace ' });
     expect(resolveCanonicalAbsolutePath(
       '~\\projects/mixed/../acme',
       { env: { USERPROFILE: 'C:\\Users\\Alice' }, platform: 'win32' },

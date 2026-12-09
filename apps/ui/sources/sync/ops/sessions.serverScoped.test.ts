@@ -563,13 +563,13 @@ describe('session resume and fork routing through the Home and Account boundary'
     });
 
     it.each([false, true])('selects the reachable Session target unless explicitly overridden (requested: %s)', async (preferRequestedMachineTarget) => {
-        setSession('session-1', { metadata: metadata.MetadataSchema.parse({ path: '/base', host: 'host.local', machineId: 'reachable-machine' }) });
+        setSession('session-1', { metadata: metadata.MetadataSchema.parse({ path: '/base ', host: 'host.local', machineId: 'reachable-machine' }) });
         setMachine('reachable-machine');
         setMachine('requested-machine');
-        await expect(ops.resumeSession(resumeOptions({ machineId: 'requested-machine', directory: '/requested-path', preferRequestedMachineTarget })))
+        await expect(ops.resumeSession(resumeOptions({ machineId: 'requested-machine', directory: '/requested-path ', preferRequestedMachineTarget })))
             .resolves.toMatchObject({ type: 'success' });
         expect(resumeRequests()).toEqual([expect.objectContaining({ targetId: preferRequestedMachineTarget ? 'requested-machine' : 'reachable-machine',
-            serverUrl: home.serverUrl, payload: expect.objectContaining({ directory: preferRequestedMachineTarget ? '/requested-path' : '/base' }) })]);
+            serverUrl: home.serverUrl, payload: expect.objectContaining({ directory: preferRequestedMachineTarget ? '/requested-path ' : '/base ' }) })]);
     });
 
     it('preserves issued Resume uncertainty at the Session owner without another spawn', async () => {

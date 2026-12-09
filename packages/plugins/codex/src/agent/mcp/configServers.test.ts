@@ -31,7 +31,7 @@ describe('readCodexMcpConfigServers', () => {
             expect(result.servers).toMatchObject([
                 { name: 'local', transport: 'stdio', envKeys: ['API_KEY', 'PASSTHROUGH'], source: { kind: 'user', path: join(home, '.codex', 'config.toml') } },
                 { name: 'remote', transport: 'http', enabled: false, remote: { url: 'https://example.test/mcp', headers: ['X-Api-Key', 'X-Tenant', 'Authorization'] } },
-                { name: 'project', transport: 'stdio', source: { kind: 'project', path: join(project, '.codex', 'config.toml') } },
+                { name: 'project', transport: 'stdio', source: { kind: 'project', path: join(project, '.codex', 'config.toml'), workspaceRoot: project } },
             ]);
             expect(JSON.stringify(result)).not.toContain('private-native-value');
         } finally { await rm(home, { recursive: true, force: true }); }

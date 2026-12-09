@@ -994,6 +994,23 @@ describe('ScmRepositoryService.fetchSnapshotForMachinePath', () => {
         })?.branch.head).toBe('from-b');
     });
 
+    it('keeps facts cached separately for sibling directories with literal whitespace', async () => {
+        statusRpcMock.mockImplementation(async ({ payload }) => ({
+            success: true,
+            snapshot: makeScmSnapshot({
+                repo: { rootPath: payload.cwd },
+                branch: { head: payload.cwd === '/repo ' ? 'selected' : 'sibling' },
+            }),
+        }));
+        const service = new ScmRepositoryService();
+        const sibling = { machineId: 'machine-a', path: '/repo', detail: 'facts' } as const;
+        const selected = { ...sibling, path: '/repo ' };
+        await expect(service.fetchSnapshotForMachinePath(sibling)).resolves.toMatchObject({ branch: { head: 'sibling' } });
+        await expect(service.fetchSnapshotForMachinePath(selected)).resolves.toMatchObject({ branch: { head: 'selected' } });
+        expect(service.readCachedSnapshotForMachinePath(sibling)?.branch.head).toBe('sibling');
+        expect(service.readCachedSnapshotForMachinePath(selected)?.branch.head).toBe('selected');
+    });
+
     it('normalizes projectKey to the repo root when the request path is a subdirectory and the backend omits projectKey', async () => {
         setScmState({
             machines: {

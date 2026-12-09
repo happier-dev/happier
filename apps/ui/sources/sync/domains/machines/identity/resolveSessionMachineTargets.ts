@@ -1,3 +1,4 @@
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePresence';
@@ -17,11 +18,11 @@ export function resolveSessionBasePathForMachine(input: Readonly<{
     targetMachineId?: string | null;
 }>): string | null {
 
-    const projectPath = normalizeMachineIdentityString(input.projectPath);
+    const projectPath = readWorkspacePathSpellingV1(input.projectPath);
     const projectMachineId = normalizeMachineIdentityString(input.projectMachineId);
     const originMachineId = normalizeMachineIdentityString(input.originMachineId);
     const targetMachineId = normalizeMachineIdentityString(input.targetMachineId);
-    const sessionPath = normalizeMachineIdentityString(input.sessionPath)
+    const sessionPath = readWorkspacePathSpellingV1(input.sessionPath)
         ?? (targetMachineId ? resolveSessionWorkspaceRootForMachine({
             metadata: input.sessionWorkspaceMetadata,
             machineId: targetMachineId,

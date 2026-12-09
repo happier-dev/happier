@@ -1,3 +1,4 @@
+import { SessionDirectoryPathIntentV1Schema } from '../creation/sessionDirectoryIntentV1.js';
 import { SessionInitialAccessDraftV1Schema } from '../access/sessionInitialAccessDraftV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -237,6 +238,7 @@ export const SESSION_AUTHORING_FIELD_CATALOG = defineSessionAuthoringFields({
   },
   directory: {
     schema: z.string().check(z.trim(), z.minLength(1)),
+    draftSchema: SessionDirectoryPathIntentV1Schema,
     description: 'Primary working directory for the authored session.',
     storageClass: 'template',
     draftStorage: 'sync',

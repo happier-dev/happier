@@ -390,7 +390,7 @@ describe('useNewSessionCapabilities', () => {
             const [selection, setSelection] = React.useState<SessionCapabilitySelectionV1>({
                 mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: ['server-a'], forceExcludeServerIds: [] },
             });
-            return useNewSessionCapabilities({ machineId: 'machine-1', directory: '/repo', agentId: 'codex', enabled: true, selection, setSelection });
+            return useNewSessionCapabilities({ machineId: 'machine-1', directory: '/repo ', agentId: 'codex', enabled: true, selection, setSelection });
         });
         expect(transport).not.toHaveBeenCalled();
         await act(async () => hook.getCurrent().setItem('skill', 'skill-a', 'on'));
@@ -402,6 +402,7 @@ describe('useNewSessionCapabilities', () => {
         await act(async () => { hook.getCurrent().demandPreview(); await flushHookEffects(); });
         expect(hook.getCurrent().previewStatus, JSON.stringify({ error: hook.getCurrent().error, calls: transport.mock.calls })).toBe('ready');
         expect(transport).toHaveBeenCalledWith(expect.objectContaining({ payload: expect.objectContaining({
+            directory: '/repo ',
             capabilitySelection: expect.objectContaining({ mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: ['server-a'], forceExcludeServerIds: [] },
                 skills: expect.objectContaining({ forceIncludeSkillIds: ['skill-a'] }) }),
         }) }));

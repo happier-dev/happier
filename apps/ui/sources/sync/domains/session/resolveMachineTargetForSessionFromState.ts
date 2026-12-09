@@ -6,6 +6,7 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { machineCollectionValues, findMachineInCollection, type MachineCollection } from '@/sync/domains/machines/identity/machineCollection';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import {
     resolveSessionBasePathForMachine,
@@ -176,10 +177,10 @@ function readSessionTargetInputForMetadata(
         metadata,
         sessionActive: options?.sessionActive ?? session?.active === true,
         sessionMachineId: resolveSessionMachineId(metadata),
-        sessionPath: normalizeNonEmptyString(metadata?.path),
+        sessionPath: readWorkspacePathSpellingV1(metadata?.path),
         sessionWorkspaceMetadata: metadata,
         projectMachineId: normalizeKnownProjectMachineId(project?.key?.machineId),
-        projectPath: normalizeNonEmptyString(project?.key?.rootPath),
+        projectPath: readWorkspacePathSpellingV1(project?.key?.rootPath),
         machines: options?.machines ?? readSessionMachines(state, options?.serverId),
     };
 }
@@ -479,7 +480,7 @@ export function resolveDisplayIdentityForSessionFromState(input: Readonly<{
     return {
         machineId,
         basePath: target?.basePath || resolveSessionBasePathForMachine({
-            sessionPath: normalizeNonEmptyString(input.metadata?.path),
+            sessionPath: readWorkspacePathSpellingV1(input.metadata?.path),
             sessionWorkspaceMetadata: input.metadata,
             targetMachineId: machineId,
         }) || '',
@@ -530,7 +531,7 @@ export function resolveDisplayMachineTargetForSessionFromState(input: Readonly<{
 
     const machineId = resolveSessionMachineId(input.metadata);
     const basePath = resolveSessionBasePathForMachine({
-        sessionPath: normalizeNonEmptyString(input.metadata?.path),
+        sessionPath: readWorkspacePathSpellingV1(input.metadata?.path),
         sessionWorkspaceMetadata: input.metadata,
         targetMachineId: machineId,
     });

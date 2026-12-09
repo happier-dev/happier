@@ -62,6 +62,16 @@ function makeRepoSnapshot(partial?: Partial<ScmWorkingSnapshot>): ScmWorkingSnap
 }
 
 describe('resolveNewSessionCheckoutChipModel', () => {
+    it('does not highlight a sibling as the linked worktree of a literal native folder', () => {
+        const model = resolveNewSessionCheckoutChipModel({
+            selectedPath: '/repo/payments-release\\',
+            machinePlatform: 'linux',
+            checkoutCreationDraft: null,
+            repoSnapshot: makeRepoSnapshot(),
+        });
+        expect(model.selectedOptionId).toBe('current_path');
+    });
+
     it('reviews the exact pull request against another saved project on the selected Home', () => {
         const payments = {
             id: 'payments', serverId: 'home', machineId: 'machine-2', rootPath: '/repo/payments', createdAtMs: 1,

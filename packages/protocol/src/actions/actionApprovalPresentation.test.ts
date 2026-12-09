@@ -664,6 +664,20 @@ describe('approval field presentation', () => {
     expect(JSON.stringify(projected)).not.toContain('contentBase64');
     expect(spec.approvalPresentation!.inputSchema!.safeParse(projected).success).toBe(true);
   });
+  it('shows the Reach of each Found server in a mixed-scope approval', () => {
+    const spec = getActionSpec('mcp.found.adopt');
+    const item = { provider: 'claude', name: 'user', transport: 'stdio', stdio: { command: 'tool', args: [] }, envKeys: [], enabled: true,
+      source: { kind: 'user', path: '/home/user/.claude.json' } };
+    const projected = spec.approvalPresentation!.projectInput!({ machineId: 'machine-a', items: [item,
+      { ...item, name: 'project', source: { ...item.source, kind: 'project', workspaceRoot: '/work/repo' } },
+      { ...item, name: 'older', source: { ...item.source, kind: 'project' } },
+    ] });
+    expect(projected).toMatchObject({ servers: [
+      { name: 'user', where: { kind: 'write', write: { place: { t: 'allMachines' }, state: 'on' } } },
+      { name: 'project', where: { kind: 'write', write: { place: { t: 'workspace', machineId: 'machine-a', workspaceRoot: '/work/repo' }, state: 'on' } } },
+      { name: 'older', where: { kind: 'replace', rules: [] } },
+    ] });
+  });
   it('admits the neighboring capabilities families without disclosing live-only secret values', () => {
     const entry = { id: 'mcp-a', name: 'mcp-a', transport: 'stdio', stdio: { command: 'mcp-tool', args: [] }, env: {}, createdAt: 1, updatedAt: 1 };
     const file = skillFileFromBytesV1('SKILL.md', new TextEncoder().encode('---\nname: review\n---\nReview.'), 0o644);

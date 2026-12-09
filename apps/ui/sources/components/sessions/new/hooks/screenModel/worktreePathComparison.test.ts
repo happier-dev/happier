@@ -16,6 +16,14 @@ describe('pathsAreSameWorktree', () => {
     it('does not match unrelated paths', () => {
         expect(pathsAreSameWorktree('/repo/feature', '/repo/other', null)).toBe(false);
     });
+
+    it.each([' ', '\\'])('distinguishes native worktree folders ending with %j', (suffix) => {
+        const path = `/repo/feature${suffix}`;
+        expect(pathsAreSameWorktree(path, `/repo/feature`, null, 'linux')).toBe(false);
+        expect(pathsAreSameWorktree(path, `${path}/`, null, 'linux')).toBe(true);
+        expect(pathBelongsToRepo({ candidatePath: `${path}/src`, repoRootPath: '/primary', worktreePaths: [path] })).toBe(true);
+        expect(pathBelongsToRepo({ candidatePath: '/repo/feature/src', repoRootPath: '/primary', worktreePaths: [path] })).toBe(false);
+    });
 });
 
 describe('pathBelongsToRepo', () => {

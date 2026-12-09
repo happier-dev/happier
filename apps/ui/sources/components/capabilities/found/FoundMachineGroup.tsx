@@ -45,12 +45,14 @@ export const FoundMachineGroup = React.memo(function FoundMachineGroup(props: Re
   copy: FoundMachineGroupCopy;
   onTryAgain: () => void;
   action?: React.ReactNode;
+  description?: string;
   testIDPrefix: string;
   children?: React.ReactNode;
 }>) {
   const { machine, body, copy, testIDPrefix } = props;
   const { theme } = useUnistyles();
   const id = machine.machineId;
+  const description = [props.description, machine.offline && props.hasLastKnown ? copy.offlineBring : undefined].filter(Boolean).join('\n');
   const titleAccessory = (
     <View style={styles.titleAccessory}>
       {body.kind === 'rows' && props.count !== null ? (
@@ -76,7 +78,7 @@ export const FoundMachineGroup = React.memo(function FoundMachineGroup(props: Re
       titleLeading={<Icon name="desktop" size={18} color={theme.colors.text.secondary} />}
       titleAccessory={titleAccessory}
       {...(props.action ? { action: props.action } : {})}
-      {...(machine.offline && props.hasLastKnown ? { description: copy.offlineBring } : {})}
+      description={description || undefined}
     >
       {body.kind === 'looking' ? (
         <SurfaceStateCard testID={`${testIDPrefix}.looking.${id}`} size="line" kind="loading" title={copy.looking} />

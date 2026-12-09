@@ -111,6 +111,10 @@ describe('Session creation custody identity', () => {
         }, '/Users/alice')).toBe(fingerprint);
         expect(createSpawnAttemptKeyForSessionSpawnNewInput({ ...base, directory: { kind: 'path', path: '/other' } }, '/Users/alice'))
             .not.toBe(fingerprint);
+        expect(createSpawnAttemptKeyForSessionSpawnNewInput({ ...base, directory: { kind: 'path', path: '/Users/alice/repo ' } }, '/Users/alice'))
+            .not.toBe(fingerprint);
+        expect(createSpawnAttemptKeyForSessionSpawnNewInput({ ...base, directory: { kind: 'path', path: '/Users/alice/repo\\' } }, '/Users/alice'))
+            .not.toBe(fingerprint);
     });
 
     it.each([

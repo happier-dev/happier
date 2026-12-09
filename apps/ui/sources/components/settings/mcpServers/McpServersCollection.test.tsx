@@ -130,6 +130,7 @@ function installMcpServersScreenMocks() {
 
 installMcpServersScreenMocks();
 vi.doUnmock('@/sync/domains/state/storage');
+vi.doUnmock('@/components/ui/pathBrowser/openMachinePathBrowserModal');
 
 // Load the real owners during collection rather than spending a test's deadline
 // transforming the cold Home/action graph.
@@ -159,6 +160,7 @@ const { CapabilityBlockingBanner } = await import('@/components/capabilities/det
 const { resolveSavedSecretReference } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
 const { useMcpServerMachineTests } = await import('./status/useMcpServerMachineTests');
 const { useMcpHome } = await import('./home/useMcpHome');
+const { prepareWarmCacheEncryptionKey } = await import('@/sync/domains/state/warmCacheEncryptionKey');
 const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
 const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
 const initialState = storage.getState();
@@ -167,6 +169,7 @@ let disposeActionExecutorModuleLoader: (() => void) | undefined;
 let machineHome: Awaited<ReturnType<typeof upsertServerProfileOnly>>;
 let detectedResponse = createEmptyDetectedServersResponse();
 let detectedByMachine: Record<string, unknown> = {};
+let detectedByDirectory: Record<string, unknown> = {};
 /** More Machines the collection Home publishes for this Account, beside `machine`. */
 let accountMachines: ReturnType<typeof createMachineFixture>[] = [];
 let catalogRevision = 1;
@@ -245,6 +248,7 @@ describe('MCP servers collection and tools', () => {
         routerSetParamsSpy.mockReset();
         detectedResponse = createEmptyDetectedServersResponse();
         detectedByMachine = {};
+        detectedByDirectory = {};
         accountMachines = [];
         catalogRevision = 1;
         catalogReadFails = false;
@@ -315,9 +319,12 @@ describe('MCP servers collection and tools', () => {
                 if (pluginProjection && method.includes(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)) {
                     return { ok: true, result: await socketRpcCodec.encodeResponse(content, pluginProjection, request.callId) };
                 }
+                const directory = typeof request.params === 'object' && request.params !== null
+                    ? Reflect.get(request.params, 'directory') : undefined;
                 return { ok: true, result: await socketRpcCodec.encodeResponse(content,
                     method.includes(RPC_METHODS.DAEMON_MCP_SERVERS_DETECT)
-                        ? detectedByMachine[method.split(':')[0]!] ?? detectedResponse : createEmptyPreviewResponse(), request.callId) };
+                        ? await ((typeof directory === 'string' ? detectedByDirectory[directory] : undefined) ?? detectedByMachine[method.split(':')[0]!] ?? detectedResponse)
+                        : createEmptyPreviewResponse(), request.callId) };
             });
         });
         const request: Parameters<typeof setRuntimeFetch>[0] = async (url, init) => {
@@ -1261,6 +1268,7 @@ describe('MCP servers collection and tools', () => {
     });
 
     it('scans every discovery source and enables adoption only after the Account catalog is writable', async () => {
+        await prepareWarmCacheEncryptionKey();
         detectedResponse = {
             ok: true,
             servers: [{
@@ -1374,7 +1382,55 @@ describe('MCP servers collection and tools', () => {
         expect(catalogWrites).toEqual([]);
     });
 
+    it('scans the exact picked folder and adopts the project result with its observed workspace Reach', async () => {
+        await prepareWarmCacheEncryptionKey();
+        const scope = storage.getState().settingsScope!;
+        const first = createDeferred<unknown>();
+        const result = (name: string, root: string) => ({ ok: true, servers: [{
+            provider: 'claude', name, transport: 'stdio', stdio: { command: `${name}-tool`, args: [] }, envKeys: [], enabled: true,
+            source: { kind: 'project', path: `${root}/.mcp.json`, workspaceRoot: root },
+        }] });
+        detectedByDirectory = { '/work/old/child': first.promise, '/work/repo/packages/child ': result('scoped', '/work/repo') };
+        const { Modal } = await vi.importActual<typeof import('@/modal')>('@/modal');
+        const showFolderPicker = vi.spyOn(Modal, 'show').mockImplementation(() => 'folder-picker');
+        const { loadFoundWarmCacheEntry } = await import('@/sync/domains/state/warmCachePersistence');
+        const screen = await renderSettingsView(React.createElement(McpDetectedServersScreen));
+        const openedDetections = () => rpcRequests.filter(item => item.method.includes(RPC_METHODS.DAEMON_MCP_SERVERS_DETECT));
+        await vi.waitFor(() => expect(openedDetections()).toHaveLength(1));
+        const choose = async (directory: string) => {
+            showFolderPicker.mockClear();
+            const button = () => screen.find(node => node.props.testID === 'mcp.found.scanFolder'
+                && typeof node.props.disabled === 'boolean' && typeof node.props.onPress === 'function');
+            await vi.waitFor(() => expect(button().props.disabled).toBe(false));
+            await act(async () => { button().props.onPress(); });
+            await vi.waitFor(() => expect(showFolderPicker).toHaveBeenCalled());
+            const modal = showFolderPicker.mock.lastCall?.[0];
+            expect(modal).toMatchObject({ props: { machineId: 'machine-1', allowMachineChange: true } });
+            const resolve = modal && 'props' in modal ? Reflect.get(modal.props ?? {}, 'onResolve') : undefined;
+            if (typeof resolve !== 'function') throw new Error('Expected the folder picker');
+            await act(async () => { resolve(directory, 'machine-1'); });
+        };
+        await choose('/work/old/child');
+        await vi.waitFor(() => expect(openedDetections().at(-1)?.input).toEqual({ machineId: 'machine-1', directory: '/work/old/child' }));
+        await choose('/work/repo/packages/child ');
+        await vi.waitFor(() => expect(openedDetections().at(-1)?.input).toEqual({ machineId: 'machine-1', directory: '/work/repo/packages/child ' }));
+        await vi.waitFor(() => expect(screen.findByTestId('mcp.found.folder.row.machine-1.claude.scoped')).not.toBeNull());
+        await act(async () => { first.resolve(result('retired', '/work/old')); });
+        expect(screen.findByTestId('mcp.found.folder.row.machine-1.claude.retired')).toBeNull();
+        expect(loadFoundWarmCacheEntry(scope.serverId, scope.accountId, 'mcp_server', 'machine-1')?.result).toEqual({ ok: true, servers: [] });
+
+        await act(async () => {
+            await screen.find(node => node.props.testID === 'mcp.found.folder.action.machine-1.claude.scoped'
+                && typeof node.props.onPress === 'function').props.onPress();
+        });
+        await vi.waitFor(() => expect(catalogWrites).toHaveLength(1));
+        const { servers, bindings } = settingsState.value;
+        const saved = servers.find(server => server.name === 'scoped');
+        expect(bindings.find(rule => rule.serverId === saved?.id)?.target).toEqual({ t: 'workspace', machineId: 'machine-1', workspaceRoot: '/work/repo' });
+    });
+
     it('reads every reachable Account machine once, groups each by Agent, keeps an offline machine and a failed read in their own sections, and Check again asks every machine', async () => {
+        await prepareWarmCacheEncryptionKey();
         const scope = storage.getState().settingsScope!;
         const server = (provider: DetectedMcpServerV1['provider'], name: string, args: string[]): DetectedMcpServerV1 => ({
             provider, name, transport: 'stdio', stdio: { command: 'npx', args }, envKeys: [], enabled: true,

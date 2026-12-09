@@ -1,4 +1,4 @@
-import { normalizeWorkspaceRootPathV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { normalizeWorkspaceRootPathV1, readWorkspacePathSpellingV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -32,7 +32,8 @@ function normalizeId(raw: unknown): string {
 }
 
 export function normalizeWorkspaceRootPath(value: unknown, homeDir?: string): string | null {
-    return normalizeWorkspaceRootPathV1(typeof value === 'string' ? resolveAbsolutePath(value.trim(), homeDir) : value);
+    const spelling = readWorkspacePathSpellingV1(value);
+    return spelling === null ? null : normalizeWorkspaceRootPathV1(resolveAbsolutePath(spelling, homeDir));
 }
 
 export function normalizeWorkspaceScopeBase(input: WorkspaceScopeBase): WorkspaceScopeBase | null {

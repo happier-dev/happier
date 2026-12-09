@@ -78,6 +78,14 @@ describe('rpcHandlers.mcpServers (detect)', () => {
     const client = io(`http://127.0.0.1:${address.port}`, { transports: ['websocket'], auth: { fixture: 'native-discovery' }, reconnection: false });
     try {
       environment.patch({ CODEX_HOME: join(home, 'codex'), CLAUDE_CONFIG_DIR: join(home, 'claude'), XDG_CONFIG_HOME: join(home, 'xdg') });
+      const project = join(home, 'repo');
+      const directory = join(project, 'child ');
+      await mkdir(join(project, '.git'), { recursive: true });
+      await mkdir(join(directory, '.codex'), { recursive: true });
+      await mkdir(join(directory, '.opencode'), { recursive: true });
+      await writeFile(join(project, '.mcp.json'), JSON.stringify({ mcpServers: { shared: { command: 'claude-shared' } } }));
+      await writeFile(join(directory, '.codex', 'config.toml'), '[mcp_servers.project]\ncommand = "codex-scoped"\n');
+      await writeFile(join(directory, '.opencode', 'opencode.json'), JSON.stringify({ mcp: { project: { type: 'local', command: ['opencode-scoped'] } } }));
       await mkdir(join(home, 'codex'));
       await mkdir(join(home, 'claude'));
       await mkdir(join(home, 'xdg', 'opencode'), { recursive: true });
@@ -88,18 +96,21 @@ describe('rpcHandlers.mcpServers (detect)', () => {
       const content: SocketRpcContent = { mode: 'plain' };
       const method = `m1:${RPC_METHODS.DAEMON_MCP_SERVERS_DETECT}`;
       const callId = '1'.repeat(32);
-      const params = await socketRpcCodec.encodeParams(content, { machineId: 'm1', providers: ['codex', 'claude', 'opencode'] }, { method, callId });
+      const params = await socketRpcCodec.encodeParams(content, { machineId: 'm1', directory, providers: ['codex', 'claude', 'opencode'] }, { method, callId });
       const response: unknown = await client.emitWithAck('rpc-request', { method, params });
       const result = DaemonMcpServersDetectResponseSchema.parse(await socketRpcCodec.decodeResult(content, { ok: true, result: response }, callId));
       expect(result).toMatchObject({ ok: true });
       if (!result.ok) throw new Error(result.error);
       expect(result.warnings ?? []).toEqual([]);
-      expect(result.servers).toHaveLength(4);
+      expect(result.servers).toHaveLength(7);
       expect(result.servers).toEqual(expect.arrayContaining([
         expect.objectContaining({ provider: 'codex', name: 'native', transport: 'stdio', envKeys: ['API_KEY'], loadedInHappierSessions: false, source: { kind: 'user', path: join(home, 'codex', 'config.toml') } }),
         expect.objectContaining({ provider: 'codex', name: 'disabled', enabled: false, remote: { url: 'https://example.test/mcp', headers: ['Authorization'] } }),
         expect.objectContaining({ provider: 'claude', transport: 'sse', remote: { url: 'https://example.test/sse', headers: ['Authorization'] }, loadedInHappierSessions: true }),
         expect.objectContaining({ provider: 'opencode', transport: 'stdio', stdio: { command: 'bridge', args: ['--stdio'] }, envKeys: ['TOKEN'], loadedInHappierSessions: true }),
+        expect.objectContaining({ provider: 'claude', name: 'shared', source: { kind: 'project', path: join(project, '.mcp.json'), workspaceRoot: project } }),
+        expect.objectContaining({ provider: 'codex', name: 'project', source: { kind: 'project', path: join(directory, '.codex', 'config.toml'), workspaceRoot: directory } }),
+        expect.objectContaining({ provider: 'opencode', name: 'project', source: { kind: 'project', path: join(directory, '.opencode', 'opencode.json'), workspaceRoot: directory } }),
       ]));
       expect(JSON.stringify(result)).not.toContain('private-native-value');
       manager.unregisterHandler(RPC_METHODS.DAEMON_MCP_SERVERS_DETECT);

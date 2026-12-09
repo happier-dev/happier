@@ -36,6 +36,20 @@ function fixture(options: { vendorResume?: 'supported' | 'unsupported'; liveRelo
   return { executor: createActionExecutor(deps), metadata: () => metadata, writes: () => writes, approvals };
 }
 describe('session capability Actions at the metadata CAS owner', () => {
+  it('passes the exact selected workspace to the remote capability preview', async () => {
+    const directories: (string | undefined)[] = [];
+    const deps = {
+      spawnCapabilitiesPreview: async ({ directory }: { directory?: string }) => {
+        directories.push(directory);
+        return { ok: false, reason: 'machine_unreachable' };
+      },
+    } as unknown as ActionExecutorDeps;
+    await createActionExecutor(deps).execute('sessions.spawn.capabilities.preview', {
+      machineId: 'machine', agentId: 'codex', directory: '/repo/project ',
+    }, presentUser);
+    expect(directories).toEqual(['/repo/project ']);
+  });
+
   it('previews admitted Profile seeds through the real Profile reader and keeps explicit Session exclusions', async () => {
     const record = ProfileRecordV1Schema.parse({ v: 1, id: 'profile', definition: { kind: 'inline', profile: {
       v: 2, id: 'profile', name: 'Project work', createdAt: 1, updatedAt: 1,

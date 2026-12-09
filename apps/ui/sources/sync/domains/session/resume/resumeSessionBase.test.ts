@@ -269,12 +269,12 @@ describe('buildResumeSessionBaseOptionsFromSession', () => {
             resumeCapabilityOptions: { accountSettings: { codexBackendMode: 'acp' } },
             resumeTargetOverride: {
                 machineId: 'm-target',
-                directory: '/tmp/target',
+                directory: '/tmp/target ',
             },
         })).toEqual({
             sessionId: 's1',
             machineId: 'm-target',
-            directory: '/tmp/target',
+            directory: '/tmp/target ',
             agentTarget: CODEX_AGENT_TARGET,
             resume: 'x1',
         });

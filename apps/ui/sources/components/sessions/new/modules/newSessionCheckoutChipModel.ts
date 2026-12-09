@@ -16,7 +16,7 @@ import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { isFirstPartyGitScmBackendId } from '@/scm/registry/firstPartyScmBackendIdentity';
 
 import { buildWorktreeCheckoutOptionId } from './worktreeCheckoutOptionId';
-import { canonicalizeWorktreePath } from './worktreePathComparison';
+import { canonicalizeWorktreePath, isCanonicalWorktreePathWithinRoot } from './worktreePathComparison';
 
 export type NewSessionCheckoutChipOption =
     | Readonly<{
@@ -53,18 +53,8 @@ function normalizePath(raw: unknown, context: WorktreePathComparisonContext): st
         : '';
 }
 
-function isPathAtOrWithinRoot(path: string, rootPath: string): boolean {
-    if (path === rootPath) {
-        return true;
-    }
-
-    const nextCharacter = path.charAt(rootPath.length);
-    return path.startsWith(rootPath) && (nextCharacter === '/' || nextCharacter === '\\');
-}
-
 function resolvePathDisplayName(path: string): string {
-    const normalized = path.replace(/\\/g, '/');
-    const segments = normalized.split('/').filter((segment) => segment.length > 0);
+    const segments = path.split('/').filter((segment) => segment.length > 0);
     return segments.at(-1) ?? path;
 }
 
@@ -220,9 +210,8 @@ export function resolveNewSessionCheckoutChipModel(params: Readonly<{
     }
 
     const selectedExistingCheckout = checkoutOptions
-        .filter((option) => isPathAtOrWithinRoot(selectedPath, normalizePath(option.path, comparisonContext)))
-        .sort((left, right) =>
-            normalizePath(right.path, comparisonContext).length - normalizePath(left.path, comparisonContext).length)
+        .filter((option) => isCanonicalWorktreePathWithinRoot(selectedPath, option.path))
+        .sort((left, right) => right.path.length - left.path.length)
         .at(0);
     if (selectedExistingCheckout) {
         return {

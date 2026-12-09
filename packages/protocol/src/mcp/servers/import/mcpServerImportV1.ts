@@ -1,5 +1,6 @@
 import { z } from '../../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
+import type { ReachRulesChangeV1 } from '../../../reach/reachRulesChangeV1.js';
 import { ValueRefV1Schema, type ValueRefV1 } from '../../../valueRefs/valueRefV1.js';
 import { PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1, PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1,
     PersonalSavedSecretCreateInputObjectV1Schema } from '../../../account/settings/personalSavedSecretActionsV1.js';
@@ -100,6 +101,13 @@ export function prepareMcpServerImportV1(params: Readonly<{ parsed: ParseMcpServ
     return prepareMcpServerImportWithDraftsV1(params).preview;
 }
 
+function detectedDefaultReach(source: DetectedMcpServerV1['source'], machineId: string): ReachRulesChangeV1 | undefined {
+    if (source.kind === 'user') return undefined;
+    return source.workspaceRoot
+        ? { kind: 'write', write: { place: { t: 'workspace', machineId, workspaceRoot: source.workspaceRoot }, state: 'on' } }
+        : { kind: 'replace', rules: [] };
+}
+
 export function prepareDetectedMcpServerImportV1(items: readonly DetectedMcpServerV1[], machineId: string): ParseMcpServerImportV1Result {
     const inputs: ImportedMcpInputDefinitionV1[] = [];
     const values = (name: string, target: 'env' | 'header', keys: readonly string[]) => Object.fromEntries([...new Set(keys)].map(key => {
@@ -111,11 +119,12 @@ export function prepareDetectedMcpServerImportV1(items: readonly DetectedMcpServ
         ...(item.stdio ? { stdio: item.stdio } : {}),
         ...(item.remote ? { remote: { url: item.remote.url, headers: values(item.name, 'header', item.remote.headers) } } : {}),
         env: values(item.name, 'env', item.envKeys), enabled: item.enabled !== false, warnings: [],
-        origin: { kind: 'machine' as const, machineId, agentId: item.provider } })), inputs, errors: [], warnings: [] };
+        origin: { kind: 'machine' as const, machineId, agentId: item.provider },
+        defaultReach: detectedDefaultReach(item.source, machineId) })), inputs, errors: [], warnings: [] };
 }
 
 export type McpServerImportPreparationV1 = Readonly<{ ok: true; entries: readonly McpServerCatalogEntryV1[]; duplicates: readonly McpImportDuplicateV1[];
-    movedSecrets: readonly McpImportMovedSecretV1[] }>
+    movedSecrets: readonly McpImportMovedSecretV1[]; defaultReachByEntryId: ReadonlyMap<string, ReachRulesChangeV1> }>
     | (Omit<McpImportPreviewV1, 'movedSecrets'> & Readonly<{ ok: false; code: 'invalid_import' | 'missing_values' | 'secret_creation_failed';
         movedSecrets: readonly McpImportMovedSecretV1[]; cause?: unknown }>);
 
@@ -177,7 +186,12 @@ export async function materializeMcpServerImportV1(params: Readonly<{
             resolved.set(input.inputId, { t: 'savedSecret', secretId: secretRef });
         } catch (cause) { return { ok: false, code: 'secret_creation_failed', ...preview, movedSecrets, cause }; }
     }
-    if (movedSecrets.length === 0) return { ok: true, entries: validatedEntries, duplicates, movedSecrets };
+    const defaultReachByEntryId = new Map<string, ReachRulesChangeV1>();
+    for (const [index, entry] of entries.entries()) {
+        const defaultReach = drafts[index]!.defaultReach;
+        if (defaultReach) defaultReachByEntryId.set(entry.id, defaultReach);
+    }
+    if (movedSecrets.length === 0) return { ok: true, entries: validatedEntries, duplicates, movedSecrets, defaultReachByEntryId };
     return { ok: true, entries: entries.map((entry, index) => {
         const draft = drafts[index]!;
         return McpServerCatalogEntryV1Schema.parse({ ...entry,
@@ -185,5 +199,5 @@ export async function materializeMcpServerImportV1(params: Readonly<{
             ...(entry.remote ? { remote: { ...entry.remote,
                 headers: Object.fromEntries(Object.entries(draft.remote?.headers ?? {}).map(([key, value]) => [key, resolve(value)])),
                 ...(draft.remote?.urlTemplate ? { urlTemplate: resolve(draft.remote.urlTemplate) } : {}) } } : {}) });
-    }), duplicates, movedSecrets };
+    }), duplicates, movedSecrets, defaultReachByEntryId };
 }

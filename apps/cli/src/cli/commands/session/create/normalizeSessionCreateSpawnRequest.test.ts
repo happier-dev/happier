@@ -47,6 +47,11 @@ function createDeps(
 }
 
 describe('normalizeSessionCreateSpawnRequest', () => {
+  it('preserves the selected work directory in the typed spawn request', async () => {
+    await expect(normalizeSessionCreateSpawnRequest({ directory: '/repo/project ', backendTargetKey: null }, createDeps()))
+      .resolves.toMatchObject({ input: { directory: { kind: 'path', path: '/repo/project ' } } });
+  });
+
   it('authors an exact Agent and model without opening the local Agent catalog', async () => {
     const { spawnRequest } = parseSessionCreateSpawnOptions(['create', '--path', '/repo/project',
       '--agent', 'agent:happier.agent.muse/muse', '--model', 'meta/muse-spark-1.3-contributor']);

@@ -1,9 +1,9 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
-import { expandHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
+import { canonicalizePathSync, expandHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 
 import type { DetectedMcpServerV1, DiscoveryWarning as McpDiscoveryWarningV1 } from '@happier-dev/plugin-sdk/mcp';
 
@@ -60,7 +60,10 @@ export async function readCodexMcpConfigServers(
         throw new PluginError({ code: 'plugin_service_unavailable', message: 'Inherited invocation environment is unavailable.' });
     }
     const env = params.env ?? params.exec?.readEnvironment?.(CODEX_MCP_CONFIG_ENV_KEYS) ?? process.env;
-    const directory = params.directory?.trim() ? expandHomePath(params.directory, resolveHomeDirFromEnvironment(env)) : null;
+    const selected = params.directory;
+    const directory = selected?.trim()
+        ? canonicalizePathSync(isAbsolute(selected) ? selected : expandHomePath(selected, resolveHomeDirFromEnvironment(env)))
+        : null;
     const candidates = [{ kind: 'user' as const, parsed: readCodexMcpConfig(env) },
         ...(directory ? [{ kind: 'project' as const, parsed: readCodexMcpConfig(env, join(directory, '.codex', 'config.toml')) }] : [])];
     const servers = new Map<string, DetectedMcpServerV1>();
@@ -68,7 +71,7 @@ export async function readCodexMcpConfigServers(
         for (const [name, value] of Object.entries(parsed.entries)) {
             const entry = readRecord(value);
             if (!entry) continue;
-            const source = { kind, path: parsed.path };
+            const source = { kind, path: parsed.path, ...(kind === 'project' && directory ? { workspaceRoot: directory } : {}) };
             const enabled = typeof entry.enabled === 'boolean' ? entry.enabled : null;
             if (typeof entry.url === 'string' && entry.url.trim()) {
                 servers.set(name, {

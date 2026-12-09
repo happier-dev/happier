@@ -15,7 +15,7 @@ import { McpServerRuleV1Schema, McpServerCatalogEntryV1Schema, McpServerConfigOv
   type McpPluginItemMetadataV1, type McpServerCatalogEntryV1 } from './settingsV1.js';
 import { isMcpPluginItemIdV1, resolveMcpToolLoadingV1 } from './settingsV1.js';
 import { McpServerPluginSettingsV1Schema } from './settingsV1.js';
-import { ReachRulesChangeV1Schema, resolveCreateReachV1, type ReachRulesWriteContextV1 } from '../../reach/reachRulesChangeV1.js';
+import { resolveCreateReachV1, type ReachRulesChangeV1, type ReachRulesWriteContextV1 } from '../../reach/reachRulesChangeV1.js';
 import { McpRulesSetInputV1Schema, McpRulesSetOutputV1Schema } from '../../actions/specs/capabilityRules.js';
 import { McpServerCatalogSnapshotV1Schema,
   type McpServerCatalogSnapshotV1, type McpServerCatalogMutationV1 } from './catalogSchemasV1.js';
@@ -178,7 +178,7 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
         : { ok: false, code: receipt.status === 'conflict' || receipt.status === 'settings-conflict' ? 'conflict' : 'catalog_unavailable' };
       return { ok: true, result: McpRulesSetOutputV1Schema.parse(result) };
     }
-    const createRules = (entryId: string, where?: z.infer<typeof ReachRulesChangeV1Schema>) => {
+    const createRules = (entryId: string, where?: ReachRulesChangeV1) => {
       const ctx = ports.ruleWriteContext?.() ?? { nowMs: Date.now(), newId: () => globalThis.crypto.randomUUID() };
       const reach = resolveCreateReachV1({ kind: 'mcp_server', caller: { surface: context.surface ?? null, sessionId: context.defaultSessionId ?? undefined }, requested: where, ctx });
       if (!reach.ok) throw new Error(reach.code);
@@ -431,7 +431,7 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
         let receipt: McpServerCatalogMutationResponseV1;
         try {
           receipt = await ports.mutate({ kind: 'server-create-batch', entries: prepared.entries.map(entry => ({ entry,
-            rules: createRules(entry.id, request.where) })) }, request.expectedRevision ?? snapshot.revision, context);
+            rules: createRules(entry.id, request.where ?? prepared.defaultReachByEntryId.get(entry.id)) })) }, request.expectedRevision ?? snapshot.revision, context);
         } catch (cause) {
           return { ...projectMcpServerActionFailureV1(cause), details: { movedSecrets: prepared.movedSecrets } };
         }

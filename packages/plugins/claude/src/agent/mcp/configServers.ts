@@ -1,10 +1,11 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { canonicalizePathSync, expandHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import type { DetectedMcpServerV1, DiscoveryWarning as McpDiscoveryWarningV1 } from '@happier-dev/plugin-sdk/mcp';
 import { CLAUDE_CONFIG_DIR_ENV_KEYS, resolveClaudeConfigDirOverride } from '../environment.js';
+import { resolveClaudeProjectScope } from '../projectScope.js';
 
 const CLAUDE_MCP_CONFIG_ENV_KEYS = ['HOME', 'USERPROFILE', ...CLAUDE_CONFIG_DIR_ENV_KEYS] as const;
 
@@ -45,27 +46,53 @@ export async function readClaudeMcpConfigServers(params: Readonly<{
         catch { warnings.push({ provider: 'claude', code: 'parse_failed', path }); return {}; }
     }
     const user = read(userPath);
-    const directory = params.directory ? canonicalizePathSync(expandHomePath(params.directory, home)) : null;
-    const local = directory ? Object.entries(record(user.projects)).find(([path]) => canonicalizePathSync(path) === directory)?.[1] : null;
-    const disabled = new Set(stringArray(record(local).disabledMcpServers));
-    const candidates = [
-        { kind: 'user' as const, path: userPath, servers: record(user.mcpServers) },
-        ...(directory ? [{ kind: 'project' as const, path: join(directory, '.mcp.json'), servers: record(read(join(directory, '.mcp.json')).mcpServers) },
-            { kind: 'project' as const, path: userPath, servers: record(record(local).mcpServers) }] : []),
+    const absoluteDirectory = params.directory && (isAbsolute(params.directory) ? params.directory : expandHomePath(params.directory, home));
+    const directory = absoluteDirectory ? canonicalizePathSync(absoluteDirectory) : null;
+    const candidates: Array<{ source: DetectedMcpServerV1['source']; servers: Readonly<Record<string, unknown>>; shared?: true }> = [
+        { source: { kind: 'user', path: userPath }, servers: record(user.mcpServers) },
     ];
+    let disabled = new Set<string>();
+    const disabledShared = new Set<string>();
+    if (directory) {
+        const { workspaceRoot, settingsRoot } = await resolveClaudeProjectScope(directory);
+        const local = record(Object.entries(record(user.projects)).find(([path]) =>
+            canonicalizePathSync(path) === settingsRoot)?.[1]);
+        disabled = new Set(stringArray(local.disabledMcpServers));
+        for (const name of stringArray(local.disabledMcpjsonServers)) disabledShared.add(name);
+        for (const root of new Set([workspaceRoot, directory])) {
+            for (const filename of ['settings.json', 'settings.local.json']) {
+                const settings = read(join(root, '.claude', filename));
+                for (const name of stringArray(settings.disabledMcpjsonServers)) disabledShared.add(name);
+            }
+        }
+        const shared: typeof candidates = [];
+        let current = directory;
+        while (true) {
+            const path = join(current, '.mcp.json');
+            shared.push({ shared: true, source: { kind: 'project', path, workspaceRoot: current }, servers: record(read(path).mcpServers) });
+            const parent = dirname(current);
+            if (parent === current) break;
+            current = parent;
+        }
+        // Each shared ancestor can contribute names. The closest shared definition wins a collision.
+        candidates.push(...shared.reverse(), { source: { kind: 'project', path: userPath, workspaceRoot }, servers: record(local.mcpServers) });
+    }
     const servers = new Map<string, DetectedMcpServerV1>();
-    for (const candidate of candidates) {
-        for (const [name, config] of Object.entries(candidate.servers)) {
+    for (const { source, servers: configured, shared } of candidates) {
+        for (const [name, config] of Object.entries(configured)) {
             const entry = record(config);
-            const source = { kind: candidate.kind, path: candidate.path };
-            const enabled = disabled.has(name) ? false : null;
+            const rejected = shared && disabledShared.has(name);
+            const enabled = disabled.has(name) || rejected ? false : null;
             const envKeys = Object.keys(record(entry.env));
+            // Claude falls back to the user definition when a project rejects a shared definition.
+            // Keep a disabled shared row visible when there is no user definition to fall back to.
+            const preferUser = rejected && servers.get(name)?.source.kind === 'user';
             if ((entry.type === undefined || entry.type === 'stdio') && typeof entry.command === 'string' && entry.command.trim()) {
-                servers.set(name, { provider: 'claude', name, transport: 'stdio', stdio: { command: entry.command.trim(), args: stringArray(entry.args) }, envKeys, enabled, source });
+                if (!preferUser) servers.set(name, { provider: 'claude', name, transport: 'stdio', stdio: { command: entry.command.trim(), args: stringArray(entry.args) }, envKeys, enabled, source });
             } else if ((entry.type === 'http' || entry.type === 'streamable-http' || entry.type === 'sse') && typeof entry.url === 'string' && entry.url.trim()) {
-                servers.set(name, { provider: 'claude', name, transport: entry.type === 'sse' ? 'sse' : 'http', remote: { url: entry.url.trim(), headers: Object.keys(record(entry.headers)) }, envKeys, enabled, source });
+                if (!preferUser) servers.set(name, { provider: 'claude', name, transport: entry.type === 'sse' ? 'sse' : 'http', remote: { url: entry.url.trim(), headers: Object.keys(record(entry.headers)) }, envKeys, enabled, source });
             } else {
-                warnings.push({ provider: 'claude', code: 'unsupported', path: candidate.path });
+                warnings.push({ provider: 'claude', code: 'unsupported', path: source.path });
             }
         }
     }

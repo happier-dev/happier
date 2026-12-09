@@ -19,6 +19,7 @@ import {
 } from './operations/branchOperationState.js';
 import { parseGitStatusPorcelainV2Z } from './statusParser.js';
 import { parseGitWorktreeListPorcelain } from './worktreeListParser.js';
+import { readGitPathOutput } from './readGitPathOutput.js';
 import { inspectGitOrphanWorktree, readGitRetentionFacts, resolveGitRetainedWorktreeRepository } from './operations/worktreeRetentionFacts.js';
 import { projectPullRequestStatus, resolveDefaultPullRequestStatusProjectionRegistry, type PullRequestStatusProjectionRegistry } from './operations/pullRequestStatusProjection.js';
 
@@ -111,7 +112,7 @@ export async function detectGitRepo(input: { cwd: string; includeRetainedWorktre
 
     // Bare repositories answer false before --show-toplevel fails.
     const discoveredRoot = gitRepoCheck.success && discoveryAnswer
-        ? gitRepoCheck.stdout.slice(discoveryAnswer[0].length).trim()
+        ? readGitPathOutput(gitRepoCheck.stdout.slice(discoveryAnswer[0].length))
         : '';
     return {
         isRepo: true,

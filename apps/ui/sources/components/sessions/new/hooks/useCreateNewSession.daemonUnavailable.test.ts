@@ -3282,7 +3282,10 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     await hook.unmount();
   });
 
-  it('does not navigate when launch scope changes before completion', async () => {
+  it.each([
+    { change: 'server', targetServerId: 'server-b', path: '/tmp/project ' },
+    { change: 'literal folder', targetServerId: 'server-a', path: '/tmp/project' },
+  ])('does not navigate when the $change changes before completion', async ({ targetServerId, path }) => {
     const { useCreateNewSession, sessionSpawnNewActionBoundarySpy, storageState } = await setupHarness();
 
     harness.storageState.applySessions([createSessionFixture({ id: 'session-created', serverId: 'server-a', encryptionMode: 'plain' })]);
@@ -3306,12 +3309,12 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const setIsCreating = vi.fn();
 
     const hook = await renderHook(
-      ({ targetServerId }: { targetServerId: string | null }) =>
+      (props: { targetServerId: string | null; path: string }) =>
         useCreateNewSession({
         launchIntentSignature: 'test-launch-intent',
           router,
           selectedMachineId: 'm1',
-          selectedPath: '/tmp',
+          selectedPath: props.path,
           selectedMachine: { id: 'm1', active: true, activeAt: Date.now(), metadata: { host: 'devbox' } },
           setIsCreating,
           setIsResumeSupportChecking: vi.fn(),
@@ -3332,10 +3335,10 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
           resolveSavedSecretReference,
           sessionOnlySecretValueByProfileIdByEnvVarName: {},
           selectedMachineCapabilities: {},
-          targetServerId,
+          targetServerId: props.targetServerId,
           allowedTargetServerIds: ['server-a', 'server-b'],
         }),
-      { initialProps: { targetServerId: 'server-a' as string | null } },
+      { initialProps: { targetServerId: 'server-a' as string | null, path: '/tmp/project ' } },
     );
 
     let createPromise: Promise<void> | void | null = null;
@@ -3344,12 +3347,13 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       await flushHookEffects({ cycles: 1, turns: 1 });
     });
     await vi.waitFor(() => expect(afterCreated).toHaveBeenCalledTimes(1));
-    await hook.rerender({ targetServerId: 'server-b' });
+    await hook.rerender({ targetServerId, path });
 
     resolveAfterCreated();
     await createPromise;
     await flushHookEffects({ cycles: 8, turns: 4 });
 
+    expect(sessionSpawnNewActionBoundarySpy.mock.calls[0]?.[0]).toMatchObject({ directory: { kind: 'path', path: '/tmp/project ' } });
     expect(router.replace).not.toHaveBeenCalled();
     expect(setIsCreating).toHaveBeenLastCalledWith(false);
 
