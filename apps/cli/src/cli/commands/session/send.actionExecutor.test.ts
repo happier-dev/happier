@@ -555,6 +555,21 @@ describe('happier session send truthfulness over the canonical admission status'
     } finally { output.restore(); }
   });
 
+  it('retains the Machine reach refusal cause and rule in public error details', async () => {
+    // #1060 QA9 8a: the envelope said only session_input_unauthorized.
+    const failureCause = { phase: 'session.input.machine_drive_reach', errorClass: 'HttpStatusError',
+      errorCode: 'machine_reach_denied', httpStatus: 403 };
+    execute.mockResolvedValueOnce({ ok: true, result: { status: 'rejected', code: 'session_input_unauthorized',
+      failureCause, details: { rule: { kind: 'own_machine' } } } });
+    const { handleSessionCommand } = await import('./handleSessionCommand');
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['send', 'sess-1', 'Hello', '--json'], credentials);
+      expect(output.json()).toMatchObject({ ok: false, error: { code: 'session_input_unauthorized',
+        details: { status: 'rejected', failureCause, rule: { kind: 'own_machine' } } } });
+    } finally { output.restore(); }
+  });
+
   it('retains the typed withdrawal when an accepted input fails its turn', async () => {
     const runtimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', source: 'team_credential',
       code: 'session_team_credential_binding_rejected', occurredAt: 2, failureCause: {

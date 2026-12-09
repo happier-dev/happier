@@ -353,6 +353,8 @@ describe('Session input & Pending queue Machine drive reach (SQLite integration)
                 errorCode: 'machine_reach_denied',
                 httpStatus: 403,
             },
+            // The reach owner's typed rule reaches the sender unchanged (#1060 QA9 4b).
+            details: { rule: { kind: 'own_machine' } },
         });
         expect(await db.sessionPendingMessage.count({ where: { sessionId: sessionOnM2.id } })).toBe(0);
     });

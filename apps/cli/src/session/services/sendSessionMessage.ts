@@ -30,7 +30,8 @@ import { normalizeParticipantRecipientRoutingIdentityV1, withParticipantRecipien
 import { ExecutionRunGetResponseSchema, ExecutionRunInputTurnV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, sanitizeSessionInputForgeEvidenceMetaV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
-import { rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { MachineReachDenialDetailsV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionMessageRefV1Schema, type SessionMessageRefV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
 import { EXECUTION_RUN_REPLY_REFUSALS_META_KEY, readExecutionRunReplyRefusal } from '@/agent/runtime/bridges/executionRun/messages/sessionMessageReply';
@@ -387,6 +388,15 @@ function readHttpAdmissionRejectionCode(error: unknown): SessionInputAdmissionRe
     (data as Record<string, unknown>).code,
   );
   return parsed.success ? parsed.data : null;
+}
+
+/** Home's typed Machine reach refusal (`{ error: 'machine_reach_denied', details }`), else null. */
+function readHttpMachineReachDenial(error: unknown) {
+  const response = error && typeof error === 'object' && 'response' in error ? error.response : undefined;
+  const data = response && typeof response === 'object' && 'data' in response ? response.data : undefined;
+  if (!data || typeof data !== 'object' || !('error' in data) || data.error !== 'machine_reach_denied') return null;
+  const details = MachineReachDenialDetailsV1Schema.safeParse('details' in data ? data.details : undefined);
+  return details.success ? details.data : null;
 }
 
 function readHttpAdmissionFailureCause(error: unknown) {
@@ -1990,6 +2000,13 @@ export async function sendSessionMessage(
     const admissionRejectionCode = status !== null && !machineAdmissionInvoked
       ? readProvenPreWriteHttpAdmissionRejectionCode(error, status)
       : null;
+    const reachDenial = status === 403 && !machineAdmissionInvoked ? readHttpMachineReachDenial(error) : null;
+    if (reachDenial) return {
+      ok: false,
+      code: 'admission_rejected',
+      message: 'Pending enqueue was refused by Machine reach before admission (HTTP 403)',
+      admissionResult: rejectMachineReachDeniedSessionInputV1(reachDenial),
+    };
     if (admissionRejectionCode !== null) {
       if (followOriginal && admissionRejectionCode === 'session_input_muted') return {
         ok: true, sessionId, localId, waited: false, suppressed: true,

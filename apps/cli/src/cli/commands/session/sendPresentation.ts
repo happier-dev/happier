@@ -93,6 +93,9 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
         : `${UNDELIVERED_SEND_MESSAGES[status]} (${code}).`,
       details: { status, ...(localId ? { localId } : {}),
         ...(result.admissionResult !== undefined ? { admissionResult: result.admissionResult } : {}),
+        // The refusing owner's typed cause and its details (a Machine reach rule) pass through.
+        ...(result.failureCause !== undefined ? { failureCause: result.failureCause } : {}),
+        ...readRecord(result.details),
         ...(result.errorDetail !== undefined ? { errorDetail: result.errorDetail } : {}),
         ...(result.runtimeIssueV1 !== undefined ? { runtimeIssueV1: result.runtimeIssueV1 } : {}) },
     };

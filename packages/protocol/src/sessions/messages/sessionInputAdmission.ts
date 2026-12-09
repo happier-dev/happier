@@ -30,6 +30,7 @@ import { SessionInputCausalPermissionAuthorityV1Schema, type SessionInputCausalP
 export { SessionInputCausalPermissionAuthorityV1Schema, SessionPermissionSourceAuthorityV1Schema, type SessionInputCausalPermissionAuthorityV1, type SessionPermissionSourceAuthorityV1 } from './sessionInputCausalPermissionAuthorityV1.js';
 import { SessionIdSchema, TurnIdSchema } from '../idsV1.js';
 import { SESSION_OPEN_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import { MachineReachDenialDetailsV1Schema, type MachineReachDenialDetailsV1 } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
 import { SessionMessageRefV1Schema } from './sessionMessageRefV1.js';
 import { SessionMessageReplyResolvedOutcomeV1Schema } from './sessionMessageReplyV1.js';
 import { SpawnSessionErrorDetailSchema } from '../spawnSession.js';
@@ -1161,6 +1162,8 @@ export const SessionInputEnqueueResultV1Schema = lazyZodSchema(() => z.discrimin
     status: z.literal('rejected'),
     code: SessionInputAdmissionRejectionCodeV1Schema,
     failureCause: z.optional(ActionFailureCauseV1Schema),
+    /** The Machine reach owner's rule when reach refused this input (failureCause machine_reach_denied). */
+    details: z.optional(MachineReachDenialDetailsV1Schema),
     effectAttempted: z.optional(z.literal(false)),
   }),
   SessionInputOutcomeUnknownV1Schema,
@@ -1178,6 +1181,21 @@ export function rejectUnavailableSessionInputV1(phase: string, error?: unknown) 
     status: 'rejected',
     code: 'session_input_target_unavailable',
     failureCause: projectActionFailureCauseV1(error, phase),
+  } as const satisfies SessionInputEnqueueResultV1;
+}
+
+/** Machine reach refused this input; the reach owner's rule passes through unchanged. */
+export function rejectMachineReachDeniedSessionInputV1(details: MachineReachDenialDetailsV1) {
+  return {
+    status: 'rejected',
+    code: 'session_input_unauthorized',
+    failureCause: {
+      phase: 'session.input.machine_drive_reach',
+      errorClass: 'HttpStatusError',
+      errorCode: 'machine_reach_denied',
+      httpStatus: 403,
+    },
+    details,
   } as const satisfies SessionInputEnqueueResultV1;
 }
 

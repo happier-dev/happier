@@ -1040,6 +1040,22 @@ describe('sendSessionMessage machine admission', () => {
     },
   );
 
+  it('carries the Machine reach owner rule from an HTTP reach refusal unchanged', async () => {
+    // #1060 QA9 8a: the reach refusal kept only session_input_unauthorized.
+    mocks.enqueuePendingQueueV2MessageViaHttp.mockRejectedValue({
+      response: { status: 403, data: { error: 'machine_reach_denied', details: { rule: { kind: 'own_machine' } } } },
+    });
+
+    await expect(sendSessionMessage(
+      protectedHostSendParams('ui-input-http-reach'),
+    )).resolves.toMatchObject({
+      ok: false,
+      code: 'admission_rejected',
+      admissionResult: { status: 'rejected', code: 'session_input_unauthorized',
+        failureCause: { errorCode: 'machine_reach_denied' }, details: { rule: { kind: 'own_machine' } } },
+    });
+  });
+
   it('preserves the supported predecessor exact requested-action conflict as a definite rejection', async () => {
     mocks.enqueuePendingQueueV2MessageViaHttp.mockRejectedValue({
       response: { status: 409, data: { error: 'requested-action-conflict' } },
