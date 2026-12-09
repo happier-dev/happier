@@ -114,6 +114,9 @@ describe('Action failure presentation', () => {
         expect(say({ errorCode: 'held_by_person' })).toBe(t('errors.sessionHeldByPerson'));
         expect(say({ errorCode: 'session_input_target_unavailable', failureCause: { phase: 'session.message.send',
             errorClass: 'Error', errorCode: 'held_by_person', httpStatus: null } })).toBe(t('errors.sessionHeldByPerson'));
+        // A Send held by its managing Session's Stop names that Session's Resume, not a person (Workflow cause lines read this too).
+        expect(say({ errorCode: 'session_input_target_unavailable', failureCause: { phase: 'session.message.send',
+            errorClass: 'Error', errorCode: 'held_by_manager', httpStatus: null } })).toBe(t('errors.sessionHeldByManager'));
         // A Machine guest refused by a Service Action: the refusal names its typed reason under the runtime wrapper.
         expect(say({ errorCode: 'runtime_action_disabled', error: 'runtime_action_disabled:localServices:local_services_launcher_request_failed',
             failureCause: { phase: 'localServices', errorClass: 'RpcError', errorCode: 'custodian_only', httpStatus: null } }))

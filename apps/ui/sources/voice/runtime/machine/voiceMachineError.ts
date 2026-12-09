@@ -2,6 +2,7 @@ import { isMicrophoneUnavailableError, isPermissionDeniedMicrophoneError } from 
 import type { MicSessionFailure } from '@/voice/runtime/mic/MicSession';
 import { readVoiceProviderCredentialRemediationCode } from '@happier-dev/protocol/voice/providerOperations';
 import { isHostedVoiceConversationStopCause } from '@happier-dev/protocol/voice/hostedVoice';
+import { readSessionInputHeldCauseV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS, readConnectedServiceUxDiagnosticFromError, type ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { readSafeVoiceRuntimeFailureCode, readSafeVoiceRuntimeFailureFacts } from '@/voice/runtime/voiceRuntimeFailureCode';
 import { readSafeVoiceProviderFailureMessage } from './voiceMachineErrorCopy';
@@ -84,7 +85,7 @@ export function isVoiceMachineErrorKind(value: unknown): value is VoiceMachineEr
 export function resolveVoiceMachineErrorKind(reason: string, preferredKind?: VoiceMachineErrorKind): VoiceMachineErrorKind {
     if (reason === 'audio_user_gesture_required') return 'service_temporarily_unavailable';
     if (reason === 'agent_signed_out') return 'authentication_required';
-    if (reason === 'held_by_person' || reason === 'VOICE_AGENT_TARGET_SESSION_INACTIVE'
+    if (readSessionInputHeldCauseV1(reason) !== null || reason === 'VOICE_AGENT_TARGET_SESSION_INACTIVE'
         || reason === 'VOICE_AGENT_TARGET_SESSION_OFFLINE'
         || reason === 'scoped_session_encryption_unavailable'
         || reason === 'session_encryption_not_found') return 'session_unavailable';

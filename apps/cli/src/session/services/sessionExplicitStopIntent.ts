@@ -71,7 +71,14 @@ export async function recordSessionStopIntent(input: Readonly<{
     ...(input.currentness || input.signal ? { currentness: { ...input.currentness,
       ...(input.signal ? { signal: input.signal } : {}),
     } } : {}),
-    updater: metadata => writeSessionExplicitStopV1ToMetadata(metadata, hold.stop),
+    updater: (metadata) => {
+      // A managing Session's Stop never replaces a person's hold, which only a person resumes.
+      // A person's Stop still replaces a manager's hold.
+      const existing = readSessionExplicitStopV1FromMetadata(metadata);
+      if (hold.stop.managerSessionId !== undefined && existing && !('status' in existing)
+        && existing.managerSessionId === undefined) return metadata;
+      return writeSessionExplicitStopV1ToMetadata(metadata, hold.stop);
+    },
   });
 }
 

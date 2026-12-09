@@ -11,6 +11,7 @@ import { encodeV2SessionListCursorV1 } from '../sessions/listing/cursor.js';
 import { bindHomeDomainActionHttpRequestV1, readHomeDomainActionErrorV1 } from './homeDomainActionFamily.js';
 import { ActionIdSchema, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1 } from './actionIds.js';
 import { getActionSpec } from './actionSpecs.js';
+import { isHeadlessSessionResumeInputV1 } from './executor/sessionListAccess.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { isApprovalRequiredByActionsSettings } from './actionApprovalPolicy.js';
 import { AgentStartSessionCallerV1Schema, type AgentStartContextV1 } from '../account/settings/admitAgentStartV1.js';
@@ -1853,6 +1854,17 @@ describe('createActionExecutor (session control)', () => {
     await expect(executor.execute('session.turn.cancel', { sessionId: 'child' }, { ...context, sessionListAccess: 'current_session' }))
       .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action', details: { cause: 'current_session_only' } });
     expect(cancelled).toEqual(['parent', 'child']);
+  });
+
+  it.each([
+    [{ sessionId: 'child', intent: 'resume' }, true],
+    [{ sessionId: 'child', intent: 'resume', presentation: 'main' }, false],
+    [{ sessionId: 'child', intent: 'resume', tabId: 'tab-1' }, false],
+    [{ sessionId: 'child', intent: 'resume', destination: { kind: 'files' } }, false],
+    [{ sessionId: 'child' }, false],
+  ] as const)('places, admits and routes a Resume by one headless definition (%o)', (input, headless) => {
+    expect(getActionSpec('session.open').executionPlacementForInput?.(input, undefined, 'ui')).toBe(headless ? 'session' : 'client');
+    expect(isHeadlessSessionResumeInputV1('session.open', input)).toBe(headless);
   });
 
   it('gives a headless Resume the admitted caller facts of its direct manager, and resumes no other Session', async () => {

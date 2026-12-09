@@ -32,6 +32,7 @@ import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage 
 import { resolveMachineAvailabilityReasonCopy, resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
 import { getUiFeatureDefinition } from '@/sync/domains/features/featureRegistry';
+import { readSessionInputHeldCauseV1, type SessionInputHeldCauseV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
     return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : null;
@@ -78,6 +79,19 @@ function readWidgetRefusalMessage(code: unknown, details?: unknown): string | nu
             // not have landed: say the Home did not confirm it, never that it simply failed.
             return typeof code === 'string' && /^widget_[a-z_]+_unknown$/.test(code) ? t('widgetAdd.refusals.writeUnconfirmed') : null;
     }
+}
+
+const SESSION_INPUT_HELD_CAUSE_COPY = {
+    // A person's Stop holds a Send; it waits in Pending until a person resumes the Session (docs/pending-delivery.md).
+    held_by_person: () => t('errors.sessionHeldByPerson'),
+    // A managing Session's Stop holds it until that Session runs its own Resume.
+    held_by_manager: () => t('errors.sessionHeldByManager'),
+} satisfies Record<SessionInputHeldCauseV1, () => string>;
+
+/** Why a Send waits under a Stop hold, in words; null for any code that is not a hold cause. */
+export function describeSessionInputHeldCause(code: unknown): string | null {
+    const cause = readSessionInputHeldCauseV1(code);
+    return cause ? SESSION_INPUT_HELD_CAUSE_COPY[cause]() : null;
 }
 
 /**
@@ -305,8 +319,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'agent_isolation_unavailable') return t('errors.agentIsolationUnavailable');
     // Sync and Service moves to another person's Machine wait for an owner-decided consent step; none exists yet.
     if (code === 'requester_credential_disclosure_required') return t('errors.requesterCredentialDisclosureRequired');
-    // A person's Stop holds a Send; it waits in Pending until a person resumes the Session (docs/pending-delivery.md).
-    if (code === 'held_by_person') return t('errors.sessionHeldByPerson');
+    const heldCause = describeSessionInputHeldCause(code);
+    if (heldCause) return heldCause;
     if (code === 'sandbox_unavailable') return resolveReasonCopy({ kind: 'browserFrame', reasonCode: code }).body;
     if (code === 'profile_exists') return t('browserShell.profile.management.profileExists');
     if (code === 'profile_not_found') return t('browserShell.profile.management.profileNotFound');

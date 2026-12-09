@@ -2246,6 +2246,9 @@ held. Its result is `held` with the cause `held_by_person`, or `held_by_manager`
 when a managing Session authored the Stop. When the sender is that manager, the
 result also names its recovery: a headless `session.open` with `intent: 'resume'`,
 which `resolveSessionResumeControlIntent` admits for the current direct manager.
+The one hold writer, `recordSessionStopIntent`, never lets a manager's Stop replace a
+person's hold; a person's Stop still replaces a manager's. Readers present the held
+cause through `readSessionInputHeldCauseV1` (`SESSION_INPUT_HELD_CAUSES_V1`).
 Everything that is not a new send stays held:
 daemon restart and respawn, machine reconnect, unattended pending activation,
 connected-service continuations, Session Follow occurrences, returned answers and

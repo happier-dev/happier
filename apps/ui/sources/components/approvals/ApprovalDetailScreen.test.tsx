@@ -2162,6 +2162,9 @@ describe('ApprovalDetailScreen', () => {
     ['held for a person-stopped Session', { status: 'held', localId: 'approval-result:original', code: 'session_input_target_unavailable',
       failureCause: { phase: 'session.input.admission', errorClass: 'Error', errorCode: 'held_by_person', httpStatus: null } },
     'session.askRecord.waitsForResume', 'errors.sessionHeldByPerson'],
+    ['held for a manager-stopped Session', { status: 'held', localId: 'approval-result:original', code: 'session_input_target_unavailable',
+      failureCause: { phase: 'session.input.admission', errorClass: 'Error', errorCode: 'held_by_manager', httpStatus: null } },
+    'session.askRecord.waitsForResume', 'errors.sessionHeldByManager'],
     ['of unknown outcome', { status: 'outcomeUnknown', localId: 'approval-result:original', code: 'session_input_outcome_unknown' },
       'session.askRecord.unsure', 'session.askRecord.unsureHint'],
   ] as const)('says a result delivery %s beside the executed Action, from its receipt', async (_name, delivery, detail, subtitle) => {

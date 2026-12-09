@@ -29,7 +29,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
-import { resolveSessionResumeControlIntent } from './sessionExplicitStopIntent';
+import { recordSessionStopIntent, resolveSessionResumeControlIntent } from './sessionExplicitStopIntent';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { SessionStopResultSchema } from '@happier-dev/protocol/sessions/control/contract';
@@ -893,6 +893,36 @@ describe('requestSessionStop machine transport', () => {
         }
       }
     });
+
+  it("keeps a person's Stop hold when the Session's lead Stops it again, so only a person resumes it", async () => {
+    sessionMetadata.manager = { sessionId: 'lead-session' };
+    const agentStartContext = resolveCliAgentStartContextV1({
+      sessionId: 'lead-session', machineId: 'owning-machine', directory: '/repo',
+      backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+      metadata: {}, starterDepth: 0, turnDepth: 1, callerPermissionMode: 'default', settings: accountSettingsParse({}), roles: {},
+    });
+    if (!agentStartContext || 'ok' in agentStartContext) throw new Error('Expected admitted caller context');
+    const leadContext = { surface: 'agent' as const, authority: 'account_automation' as const, agentStartContext,
+      actionCaller: { kind: 'session' as const, sessionId: 'lead-session', starterDepth: 0, turnDepth: 1 } };
+    const readSession = async () => {
+      const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token: credentials.token, sessionId });
+      if (!rawSession) throw new Error('Expected the exact Session');
+      return rawSession;
+    };
+    // Metadata HTTP is the boundary: each Stop reads and writes the hold Home holds.
+    await recordSessionStopIntent({ credentials, rawSession: await readSession(), sessionId, stopIntent: 'explicit_stop' });
+    const personHold = readPersistedStop();
+    expect(personHold).toMatchObject({ cause: 'explicit_stop' });
+    expect(personHold).not.toHaveProperty('managerSessionId');
+    await recordSessionStopIntent({ credentials, rawSession: await readSession(), sessionId, stopIntent: 'explicit_stop',
+      actionContext: leadContext });
+    expect(readPersistedStop()).toEqual(personHold);
+    // The Session's Machine admits Resume from that hold: the lead stays refused; a person's Resume or send resumes.
+    const metadata = { sessionExplicitStopV1: readPersistedStop() };
+    const rawSession = await readSession();
+    expect(resolveSessionResumeControlIntent({ rawSession, actionContext: leadContext, metadata })).toBe('held_by_person');
+    expect(resolveSessionResumeControlIntent({ rawSession, executionAuthority: 'present_user', metadata })).toBe('person');
+  });
 
   it.each([
     { mode: 'stopped', failureCode: 'metadata_tuple_conflict', expectedCode: 'metadata_tuple_conflict' },

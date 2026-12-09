@@ -8948,6 +8948,7 @@ const enErrors = {
   machineSuspendedNamed: ({ machine }: { machine: string }) => `${machine} is suspended. Try again once it’s running.`,
   requesterCredentialDisclosureRequired: "Setting up a Sync to, or moving a Service to, a machine that belongs to another person isn’t available yet. Nothing was sent.",
   sessionHeldByPerson: "A person stopped this Session. The message waits until someone resumes it.",
+  sessionHeldByManager: "The Session that manages this one stopped it. The message waits until that Session resumes it.",
   custodianOnly: "Only this machine’s owner can do this here.",
   workspaceUnavailableOnMachine: 'The project’s folder isn’t available on that Machine. Check that the folder is still there, then try again.',
   serverError: 'Home error occurred',

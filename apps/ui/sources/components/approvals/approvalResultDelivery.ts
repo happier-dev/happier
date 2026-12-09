@@ -4,6 +4,7 @@ import type { SessionInputAdmissionResultV1 } from '@happier-dev/protocol/sessio
 
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { t } from '@/text';
+import { describeSessionInputHeldCause } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 /** The stored receipt of where an approved Action's result went, as the approval record carries it. */
 export function readApprovalResultDelivery(
@@ -90,10 +91,7 @@ export function presentApprovalResultDelivery(
     return {
       kind: 'held',
       detail: t('session.askRecord.waitsForResume'),
-      subtitle:
-        heldCause === 'held_by_person'
-          ? t('errors.sessionHeldByPerson')
-          : undefined,
+      subtitle: describeSessionInputHeldCause(heldCause) ?? undefined,
       failure,
     };
   }

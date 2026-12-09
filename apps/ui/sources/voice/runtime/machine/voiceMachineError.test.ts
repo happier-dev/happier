@@ -56,6 +56,9 @@ describe('createVoiceMachineError', () => {
             providerMessage: 'Codex cannot enforce the requested native tool policy for this configuration.',
             recoveryAction: 'open_settings', presentation: 'error', recoverable: false });
     });
+    it.each(['held_by_person', 'held_by_manager'])('classifies a Send held by any Stop (%s) as a Session refusal', reason => {
+        expect(resolveVoiceMachineErrorKind(reason)).toBe('session_unavailable');
+    });
     it.each(['VOICE_AGENT_TARGET_SESSION_INACTIVE', 'VOICE_AGENT_TARGET_SESSION_OFFLINE'])(
         'retains %s as a Session refusal with no futile provider retry', code => {
             const failure = classifyVoiceMachineError(createVoiceTextTurnRejectedBeforeEffectError(

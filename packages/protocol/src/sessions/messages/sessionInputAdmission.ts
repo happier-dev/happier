@@ -1181,6 +1181,16 @@ export function rejectUnavailableSessionInputV1(phase: string, error?: unknown) 
   } as const satisfies SessionInputEnqueueResultV1;
 }
 
+/**
+ * Why a send waits under a Stop hold (its held `failureCause.errorCode`): a person's Stop, or a
+ * managing Session's Stop. Readers switch over every cause through `readSessionInputHeldCauseV1`.
+ */
+export const SESSION_INPUT_HELD_CAUSES_V1 = ['held_by_person', 'held_by_manager'] as const;
+export type SessionInputHeldCauseV1 = (typeof SESSION_INPUT_HELD_CAUSES_V1)[number];
+export function readSessionInputHeldCauseV1(code: unknown): SessionInputHeldCauseV1 | null {
+  return SESSION_INPUT_HELD_CAUSES_V1.find((cause) => cause === code) ?? null;
+}
+
 /** A managing Session resumes a Session its own Stop holds; a send never crosses that hold. */
 export const SessionManagerHoldRecoveryV1Schema = lazyZodSchema(() => z.strictObject({
   actionId: z.literal(SESSION_OPEN_ACTION_ID_V1),

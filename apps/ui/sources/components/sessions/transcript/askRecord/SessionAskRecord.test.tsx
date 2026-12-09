@@ -96,18 +96,21 @@ describe('Ask record row', () => {
         await vi.waitFor(() => expect(label(screen, `session-ask-record-state:${message.id}`)).toBe(t('session.askRecord.cancelled')));
         expect(screen.findHostByTestId(`session-ask-record-cancel:${message.id}`)).toBeNull();
     });
-    it('explains a person-held receipt through the invocation projection and clears the explanation for an accepted send', async () => {
+    it.each([
+        ['held_by_person', 'errors.sessionHeldByPerson'],
+        ['held_by_manager', 'errors.sessionHeldByManager'],
+    ] as const)('explains a %s receipt through the invocation projection and clears the explanation for an accepted send', async (errorCode, copyKey) => {
         const serverId = await homes.addHome({ name: 'Held record', serverUrl: 'https://ask-record.test', accountId: 'alice', currentAccount: true });
         await activateHome(serverId);
         const held = { ok: true, result: { status: 'held', localId: 'attempt', code: 'session_input_target_unavailable',
-            failureCause: { phase: 'session.message.send', errorClass: 'UnknownThrownValue', errorCode: 'held_by_person', httpStatus: null } } } as const satisfies ActionExecuteResult;
+            failureCause: { phase: 'session.message.send', errorClass: 'UnknownThrownValue', errorCode, httpStatus: null } } } as const satisfies ActionExecuteResult;
         const view = (result: ActionExecuteResult) => <AppSessionTranscriptSourceProvider sessionId="source" serverId={serverId}>
             <SessionAskRecord message={composerEntry(serverId, 'a', [['a', result]], 'none')} sessionId="source" serverId={serverId} />
         </AppSessionTranscriptSourceProvider>;
         const screen = await renderScreen(view(held));
-        expect(screen.getTextContent()).toContain(t('errors.sessionHeldByPerson'));
+        expect(screen.getTextContent()).toContain(t(copyKey));
         await screen.update(view(accepted));
-        expect(screen.getTextContent()).not.toContain(t('errors.sessionHeldByPerson'));
+        expect(screen.getTextContent()).not.toContain(t(copyKey));
         await screen.unmount();
     });
     it('clears the failed-target hint after the same-original retry receipt and then shows its returned answer', async () => {

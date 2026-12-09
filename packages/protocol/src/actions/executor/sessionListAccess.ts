@@ -15,6 +15,7 @@ import { areServerProfileIdentifiersEquivalent } from '../../features/payload/ca
 import { SessionInputSourceSessionV1Schema } from '../../sessions/messages/sessionInputAdmission.js';
 import { DiscussionDetailsResultV1Schema, DiscussionReadResultV1Schema } from '../../discussions/actions.js';
 import { isSessionBoardActionIdV1 } from '../../sessions/board/actionIds.js';
+import { isHeadlessSessionOpenResumeInputV1 } from '../sessionOpenDestination.js';
 
 /** An addressed source read consumes current Discussion disclosure admission, never its anchor alone. */
 async function admitsAddressedDiscussionSourceRead(
@@ -72,13 +73,11 @@ export function isLedSubtreeSessionLifecycleActionId(actionId: string): actionId
 }
 
 /**
- * A headless Resume of an exact Session: no destination or tab to present. It drives
- * the Session's own Machine and follows the direct-manager policy, not the led subtree.
+ * A headless `session.open` Resume (the spec's one definition). It drives the Session's own
+ * Machine and follows the direct-manager policy, not the led subtree.
  */
 export function isHeadlessSessionResumeInputV1(actionId: string, input: unknown): boolean {
-  if (actionId !== SESSION_OPEN_ACTION_ID_V1 || !input || typeof input !== 'object' || Array.isArray(input)) return false;
-  const record = input as Readonly<Record<string, unknown>>;
-  return record.intent === 'resume' && !Object.hasOwn(record, 'destination') && !Object.hasOwn(record, 'tabId');
+  return actionId === SESSION_OPEN_ACTION_ID_V1 && isHeadlessSessionOpenResumeInputV1(input);
 }
 
 /**

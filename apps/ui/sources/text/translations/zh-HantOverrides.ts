@@ -7101,6 +7101,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         machineSuspendedNamed: ({ machine }: { machine: string }) => `${machine} 已暫停。請等它運作後再試。`,
         requesterCredentialDisclosureRequired: "尚不支援設定同步到他人的機器，或將服務移到他人的機器。未傳送任何內容。",
         sessionHeldByPerson: "有人停止了此工作階段。訊息會等待，直到有人繼續它。",
+        sessionHeldByManager: "管理此工作階段的工作階段停止了它。訊息會等待，直到該工作階段繼續它。",
         custodianOnly: "只有這台機器的擁有者才能在這裡執行此操作。",
         workspaceUnavailableOnMachine: '那台機器上沒有可用的專案資料夾。請確認資料夾仍然存在，然後再試。',
         serverError: '發生Home錯誤',

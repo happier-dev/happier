@@ -204,6 +204,18 @@ describe('entry existing Session handoff', () => {
         expect(notice).not.toHaveProperty('failureCode');
     });
 
+    it.each([
+        ['held_by_person', 'plugins.triage.surface.session.stoppedByPerson'],
+        ['held_by_manager', 'plugins.triage.surface.session.heldIn'],
+    ] as const)('names a person only for a Send a person held (%s)', (errorCode, labelKey) => {
+        // A managing Session's hold reads as an ordinary wait: the person here cannot run that Session's Resume.
+        expect(describeTriageEntrySessionPhaseV1({
+            kind: 'handoffSettled',
+            result: { v: 1, handoff: { kind: 'sendResult', session: { serverId: 'home-b', sessionId: 'same-session' },
+                result: { status: 'held', failureCause: { errorCode } } } },
+        })).toMatchObject({ labelKey });
+    });
+
     it('leaves the picked Session quiet while the host awaits confirmation (N13)', async () => {
         const f = fixture();
         const session = { serverId: 'home-b', sessionId: 'same-session' };

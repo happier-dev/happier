@@ -38,6 +38,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Modal } from '@/modal';
 import { SessionPendingWithdrawResultV1Schema } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import { t } from '@/text';
+import { describeSessionInputHeldCause } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { HappierListRowRule, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 const EVENT_ICON_CONTAINER_SIZE = 20;
@@ -651,11 +652,12 @@ export function SessionAskRecordContent(
           ))}
         </View>
       ) : null}
-      {targets.some((target) => target.status === 'held' && target.code === 'held_by_person') ? (
-        <Text variant="meta" style={[styles.hint, { color: theme.colors.text.tertiary }]}>
-          {t('errors.sessionHeldByPerson')}
-        </Text>
-      ) : null}
+      {[...new Set(targets.flatMap((target) => target.status === 'held' ? [describeSessionInputHeldCause(target.code)] : []))]
+        .map((heldCopy) => heldCopy === null ? null : (
+          <Text key={heldCopy} variant="meta" style={[styles.hint, { color: theme.colors.text.tertiary }]}>
+            {heldCopy}
+          </Text>
+        ))}
       {record.origin === 'composer' && targets.some((target) => target.status === 'failed') ? (
         <Text
           variant="meta"

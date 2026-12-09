@@ -12,7 +12,7 @@ import { SessionTargetV1Schema } from '../../sessionTargetV1.js';
 import { SessionForkRpcParamsSchema, SessionForkRpcSuccessSchema } from '../../../sessions/fork.js';
 import { SessionResumeRequestV1Schema } from '../../../sessions/control/sessionResumeRequestV1.js';
 import { z } from '../../../zodRuntimePolicy.js';
-import { SessionOpenDestinationSchema } from '../../sessionOpenDestination.js';
+import { isHeadlessSessionOpenResumeInputV1, SessionOpenDestinationSchema } from '../../sessionOpenDestination.js';
 import { type ActionInputHints } from '../../metadata.js';
 import type { ExternalActionTargetV1 } from '../../externalActionApi.js';
 import { type ActionInputOption } from '../../actionInputHints.js';
@@ -59,7 +59,7 @@ export const SessionOpenInputSchema = lazyZodSchema(() => z.strictObject({
   resumeRequest: z.optional(SessionResumeRequestV1Schema),
   destination: z.optional(SessionOpenDestinationSchema),
 }).check(z.superRefine((value, ctx) => {
-  if (value.resumeRequest && (value.intent !== 'resume' || value.tabId || value.destination || value.presentation
+  if (value.resumeRequest && (!isHeadlessSessionOpenResumeInputV1(value)
     || value.resumeRequest.sessionId !== value.sessionId)) ctx.addIssue({
       code: 'custom', path: ['resumeRequest'], message: 'Resume request requires its exact headless Session address',
     });
@@ -282,10 +282,8 @@ function createSessionLifecycleActionSpecs() {
     executionPlacements: ['session', 'client'],
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     // Navigation belongs to the answering client, including CLI requests.
-    // Only explicit resume without a Workspace destination is headless.
-    executionPlacementForInput: (input: unknown) =>
-      typeof input === 'object' && input !== null && 'intent' in input && input.intent === 'resume'
-        && !('destination' in input) && !('tabId' in input) && !('presentation' in input) ? 'session' : 'client',
+    // Only a headless Resume runs on the Session; any other open is a client presentation.
+    executionPlacementForInput: (input: unknown) => isHeadlessSessionOpenResumeInputV1(input) ? 'session' : 'client',
     title: 'Open session',
     description: 'Open or resume a session, including Files, Walkthrough or pending-only Commits for an SCM comparison. Explicit fresh-folder consent lets the daemon recover a missing managed folder.',
     sideEffectClass: 'external',

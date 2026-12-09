@@ -8661,6 +8661,7 @@ localTailscale: {
     machineSuspendedNamed: ({ machine }: { machine: string }) => `${machine} は一時停止中です。稼働したらもう一度お試しください。`,
     requesterCredentialDisclosureRequired: "別の人のマシンへの同期の設定や、そこへのサービスの移動はまだ利用できません。何も送信されていません。",
     sessionHeldByPerson: "このセッションは人によって停止されました。誰かが再開するまでメッセージは待機します。",
+    sessionHeldByManager: "このセッションは管理元のセッションによって停止されました。そのセッションが再開するまでメッセージは待機します。",
     custodianOnly: "ここでこれを行えるのはこのマシンの所有者だけです。",
     workspaceUnavailableOnMachine: 'そのマシンではプロジェクトのフォルダを利用できません。フォルダがまだあるか確認してから、もう一度お試しください。',
     serverError: "Homeエラーが発生しました",
