@@ -164,20 +164,61 @@ export function resolveModalCardDimensions(
     };
 }
 
-export function useModalCardDimensions(options: ModalCardDimensionOptions = {}): ModalCardDimensions {
+const EMPTY_MODAL_CARD_DIMENSION_OPTIONS: ModalCardDimensionOptions = Object.freeze({});
+
+export function useModalCardDimensions(options: ModalCardDimensionOptions = EMPTY_MODAL_CARD_DIMENSION_OPTIONS): ModalCardDimensions {
     const windowDimensions = useWindowDimensions();
     const modalViewport = useModalContentViewport();
     const viewport = modalViewport ?? windowDimensions;
+    const fullscreen = options.fullscreen;
+    const sheet = options.sheet;
+    const size = options.size;
+    const width = options.width;
+    const maxHeightRatio = options.maxHeightRatio;
+    const topPlacementDepth = options.topPlacementDepth;
+    const viewportMarginNumber = typeof options.viewportMargin === 'number' ? options.viewportMargin : undefined;
+    const viewportMarginHorizontal = typeof options.viewportMargin === 'object' ? options.viewportMargin.horizontal : undefined;
+    const viewportMarginVertical = typeof options.viewportMargin === 'object' ? options.viewportMargin.vertical : undefined;
     return React.useMemo(
         () => {
-            const dimensions = resolveModalCardDimensions(viewport, options);
+            const normalizedOptions: ModalCardDimensionOptions = {
+                ...(fullscreen === undefined ? null : { fullscreen }),
+                ...(sheet === undefined ? null : { sheet }),
+                ...(size === undefined ? null : { size }),
+                ...(width === undefined ? null : { width }),
+                ...(maxHeightRatio === undefined ? null : { maxHeightRatio }),
+                ...(topPlacementDepth === undefined ? null : { topPlacementDepth }),
+                ...(viewportMarginNumber !== undefined
+                    ? { viewportMargin: viewportMarginNumber }
+                    : viewportMarginHorizontal !== undefined || viewportMarginVertical !== undefined
+                        ? { viewportMargin: { horizontal: viewportMarginHorizontal, vertical: viewportMarginVertical } }
+                        : null),
+            };
+            const dimensions = resolveModalCardDimensions({ width: viewport.width, height: viewport.height }, normalizedOptions);
             // Native's measured host already consumes its safe area (and keyboard). Keep the sheet's
             // top bound in window coordinates without subtracting that area a second time.
-            return options.sheet ? {
+            return sheet ? {
                 ...dimensions,
-                maxHeight: Math.min(viewport.height, resolveModalCardDimensions(windowDimensions, options).maxHeight),
+                maxHeight: Math.min(
+                    viewport.height,
+                    resolveModalCardDimensions({ width: windowDimensions.width, height: windowDimensions.height }, normalizedOptions).maxHeight,
+                ),
             } : dimensions;
         },
-        [options, viewport.height, viewport.width, windowDimensions.height, windowDimensions.width],
+        [
+            fullscreen,
+            maxHeightRatio,
+            sheet,
+            size,
+            topPlacementDepth,
+            viewport.height,
+            viewport.width,
+            viewportMarginHorizontal,
+            viewportMarginNumber,
+            viewportMarginVertical,
+            width,
+            windowDimensions.height,
+            windowDimensions.width,
+        ],
     );
 }

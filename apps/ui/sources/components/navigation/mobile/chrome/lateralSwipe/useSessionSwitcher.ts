@@ -4,18 +4,20 @@
  * flicks, the docked panel and the VoiceOver/TalkBack band actions — so there is exactly one
  * answer to what lies each way and what the person is told about the landing.
  *
- * Ordering is not decided here (`sessionSwitcherOrder` owns both sources); rows are read once per
- * touch (`sessionSwitcherRows`), never subscribed, because this lives in chrome on every session.
+ * Ordering is not decided here (`sessionSwitcherOrder` owns both sources); rows, cursor,
+ * workspace tabs, and source settings are read once per touch (`prepare()`), never subscribed,
+ * because this lives in chrome on every session.
  */
 
 import * as React from 'react';
 
-import { usePhoneWorkspaceTabs } from '@/components/appShell/workspace/usePhoneWorkspaceTabs';
+import { readPhoneWorkspaceTabsSnapshot } from '@/components/appShell/workspace/usePhoneWorkspaceTabs';
+import { useWorkspaceRouterOperations } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
-import { useSessionNavigationCursor } from '@/sync/domains/session/navigation/sessionNavigationCursorStore';
+import { readSessionNavigationCursor } from '@/sync/domains/session/navigation/sessionNavigationCursorStore';
 import { readSessionMruOrder } from '@/sync/domains/session/navigation/recentSessions';
 import {
     buildServerScopedSessionKey,
@@ -31,7 +33,7 @@ import {
     type SessionSwitcherSource,
 } from '@/sync/domains/session/navigation/sessionSwitcherOrder';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { storage, useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
+import { storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -61,8 +63,6 @@ const FLICK_BURST_MS = 1500;
 
 type Burst = { rows: readonly SessionSwitcherRow[]; index: number; cycle: boolean; timer: ReturnType<typeof setTimeout> | null };
 
-const NO_DEMANDED_TABS: ReadonlySet<string> = new Set();
-
 export type SessionSwitcher = Readonly<{
     /** Reads every row the gestures can show, once per touch. */
     prepare: () => SessionSwitcherPrepared;
@@ -75,22 +75,25 @@ export type SessionSwitcher = Readonly<{
 }>;
 
 export function useSessionSwitcher(params: Readonly<{ sessionId: string | null; serverId: string | null }>): SessionSwitcher {
-    const cursor = useSessionNavigationCursor();
-    // The switcher reads its rows once per touch; it names tabs from content already held, demanding none.
-    const phoneTabs = usePhoneWorkspaceTabs(NO_DEMANDED_TABS);
-    const upSource: SessionSwitcherSource = useSetting('sessionSwitcherDragUpSource') === 'list' ? 'list' : 'recent';
-    const sideSource: SessionSwitcherSource = useSetting('sessionCockpitSwipeSource') === 'recent' ? 'recent' : 'list';
+    // Stable router operations let prepare()/open() read live phone tabs on demand without
+    // subscribing always-mounted session chrome to workspace state, tab titles, or store slices.
+    const routerOps = useWorkspaceRouterOperations();
     const draftScope = useActiveServerAccountScope();
     const navigateToSession = useNavigateToSession();
     const visibility = useSessionRecordingVisibility();
 
-    const latest = React.useRef({ ...params, cursor, phoneTabs, upSource, sideSource, draftScope, navigateToSession });
-    latest.current = { ...params, cursor, phoneTabs, upSource, sideSource, draftScope, navigateToSession };
+    const latest = React.useRef({ ...params, routerOps, draftScope, navigateToSession });
+    latest.current = { ...params, routerOps, draftScope, navigateToSession };
     const burst = React.useRef<Burst | null>(null);
 
     const prepare = React.useCallback((): SessionSwitcherPrepared => {
-        const { sessionId, serverId, cursor: order, phoneTabs: tabs, draftScope: scope } = latest.current;
-        const state = storage.getState() as unknown as Parameters<typeof readSessionSwitcherRows>[0]['state'];
+        const { sessionId, serverId, routerOps: workspaceOps, draftScope: scope } = latest.current;
+        const storeState = storage.getState();
+        const state = storeState as unknown as Parameters<typeof readSessionSwitcherRows>[0]['state'];
+        const order = readSessionNavigationCursor();
+        const phoneTabs = readPhoneWorkspaceTabsSnapshot(workspaceOps?.read() ?? null);
+        const up: SessionSwitcherSource = storeState.settings.sessionSwitcherDragUpSource === 'list' ? 'list' : 'recent';
+        const side: SessionSwitcherSource = storeState.settings.sessionCockpitSwipeSource === 'recent' ? 'recent' : 'list';
         const isSessionVisible = readSessionRecordingVisibility();
         const cursorEntries = order?.entries ?? [];
         // The current session's key in the shape every other key has: the captured list's entry when
@@ -104,7 +107,7 @@ export function useSessionSwitcher(params: Readonly<{ sessionId: string | null; 
         const openTabs: SessionSwitcherOpenTab[] = [];
         const tabsById = new Map<string, SessionSwitcherTabPresentation>();
         const tabAddresses: SessionAddress[] = [];
-        for (const tab of tabs.tabs) {
+        for (const tab of phoneTabs) {
             if (tab.preview) continue; // The preview is history, not a kept tab: it lives in Recent.
             const session = tab.session && (tab.session.serverId ?? scope?.serverId)
                 ? { serverId: (tab.session.serverId ?? scope?.serverId) as string, sessionId: tab.session.sessionId }
@@ -128,7 +131,6 @@ export function useSessionSwitcher(params: Readonly<{ sessionId: string | null; 
         const read = (entries: Parameters<typeof readSessionSwitcherRows>[0]['entries']) => readSessionSwitcherRows({
             entries, state, addressByKey, tabsById, draftScope: scope, nowMs: Date.now(), isSessionVisible,
         });
-        const { upSource: up, sideSource: side } = latest.current;
         const directional = (direction: SessionNavigationDirection, source = side) => read(resolveSessionSwitcherDirectionalEntries({
             source, direction, currentKey, listSessionKeys, pool,
         }));
@@ -154,9 +156,10 @@ export function useSessionSwitcher(params: Readonly<{ sessionId: string | null; 
     }, [visibility]);
 
     const open = React.useCallback((row: SessionSwitcherRow) => {
-        const { navigateToSession: navigate, phoneTabs: tabs } = latest.current;
-        if (row.target.kind === 'tab') tabs.activate(row.target.tabId);
-        else if (row.target.tabId) tabs.activate(row.target.tabId);
+        const { navigateToSession: navigate, routerOps: workspaceOps } = latest.current;
+        const phone = workspaceOps?.read().phone ?? null;
+        if (row.target.kind === 'tab') phone?.activateTab(row.target.tabId);
+        else if (row.target.tabId) phone?.activateTab(row.target.tabId);
         else fireAndForget(navigate(row.target.sessionId, row.target.serverId ? { serverId: row.target.serverId } : undefined));
         announceAccessibilityMessage(t('phoneNav.switcher.switchedTo', { name: row.title }));
     }, []);

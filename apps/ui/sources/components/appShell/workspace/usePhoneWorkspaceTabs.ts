@@ -3,11 +3,13 @@ import * as React from 'react';
 import type { IconName } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import {
-    readDestinationSessionAddress, resolveWorkspaceDestinationInstanceRoute, useDestinationInstanceTitles, type CompactAppDestination, type DestinationInstanceTitleEntry,
+    readDestinationInstanceTitle, readDestinationSessionAddress, resolveWorkspaceDestinationInstanceRoute, useDestinationInstanceTitles, type CompactAppDestination, type DestinationInstanceTitleEntry,
 } from '../destinations/compactAppDestinationCatalog';
-import { useOptionalWorkspaceNavigation } from './WorkspaceNavigationContext';
+import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
 import { projectWorkspacePhoneTabs, type WorkspacePhoneTab } from './workspacePhoneProjection';
+import type { WorkspaceState } from './workspaceState';
 
 /** One open tab as a phone shows it: the owner's instances plus what a row needs to name it. */
 export type PhoneWorkspaceTab = WorkspacePhoneTab & Readonly<{
@@ -42,48 +44,39 @@ export type PhoneWorkspaceTabs = Readonly<{
     close: (tabId: string) => void;
 }>;
 
-const NONE: readonly WorkspacePhoneTab[] = [];
-const NO_ENTRIES: readonly DestinationInstanceTitleEntry[] = [];
-const NO_CATALOG: readonly CompactAppDestination[] = [];
+const NONE: readonly WorkspacePhoneTab[] = Object.freeze([]);
+const NO_PHONE_TABS: readonly PhoneWorkspaceTab[] = Object.freeze([]);
+const NO_ENTRIES: readonly DestinationInstanceTitleEntry[] = Object.freeze([]);
+const NO_CATALOG: readonly CompactAppDestination[] = Object.freeze([]);
 const noop = () => {};
 
-/**
- * The phone's view of the canonical workspace owner: the same tab instances the desktop strip shows,
- * recomposed for one screen (a desktop split is one tab holding its panes). Not a store — every read
- * and write goes through `WorkspaceProvider`.
- *
- * `contentDemandKeys`: the tabs whose Session content this reader demands so they can be named (the
- * rail's mounted window); null for every tab (a page that lists them all). Titles of other tabs come
- * from content already held or the title saved with the layout.
- */
-export function usePhoneWorkspaceTabs(contentDemandKeys: ReadonlySet<string> | null): PhoneWorkspaceTabs {
-    const phone = useOptionalWorkspaceNavigation(value => value?.phone ?? null);
-    const state = useOptionalWorkspaceNavigation(value => value?.state ?? null);
-    const isSessionVisible = useSessionRecordingVisibility(phone !== null);
-    const projected = React.useMemo(() => {
-        if (!phone || !state) return NONE;
-        const rows = projectWorkspacePhoneTabs(state)
-            // A blank "new tab" is the owner's empty-group filler, never something to show.
-            .map((tab) => ({ ...tab, panes: tab.panes.filter((pane) => {
-                const session = readDestinationSessionAddress(pane.target);
-                return pane.target.kind !== 'newTab' && (!session || isSessionVisible(session));
-            }) }))
-            .filter((tab) => tab.panes.length > 0)
-            .map((tab) => (tab.panes.some((pane) => pane.id === tab.activeTabId) ? tab : { ...tab, activeTabId: tab.panes[0].id }));
-        return [...rows.filter((tab) => !tab.panes.some((pane) => pane.preview)), ...rows.filter((tab) => tab.panes.some((pane) => pane.preview))];
-    }, [phone, state, isSessionVisible]);
-    const titleEntries = React.useMemo(() => (projected.length === 0 ? NO_ENTRIES : projected.flatMap((tab) => {
+function projectVisiblePhoneWorkspaceTabs(
+    state: WorkspaceState,
+    isSessionVisible: ReturnType<typeof readSessionRecordingVisibility>,
+): readonly WorkspacePhoneTab[] {
+    const rows = projectWorkspacePhoneTabs(state)
+        // A blank "new tab" is the owner's empty-group filler, never something to show.
+        .map((tab) => ({ ...tab, panes: tab.panes.filter((pane) => {
+            const session = readDestinationSessionAddress(pane.target);
+            return pane.target.kind !== 'newTab' && (!session || isSessionVisible(session));
+        }) }))
+        .filter((tab) => tab.panes.length > 0)
+        .map((tab) => (tab.panes.some((pane) => pane.id === tab.activeTabId) ? tab : { ...tab, activeTabId: tab.panes[0].id }));
+    return [...rows.filter((tab) => !tab.panes.some((pane) => pane.preview)), ...rows.filter((tab) => tab.panes.some((pane) => pane.preview))];
+}
+
+function buildPhoneWorkspaceTabs(
+    projected: readonly WorkspacePhoneTab[],
+    catalog: readonly CompactAppDestination[],
+    readTitle: (tab: WorkspacePhoneTab, pane: WorkspacePhoneTab['panes'][number]) => string | null | undefined,
+): readonly PhoneWorkspaceTab[] {
+    if (projected.length === 0) return NO_PHONE_TABS;
+    return projected.map((tab) => {
         const pane = tab.panes.find((item) => item.id === tab.activeTabId) ?? tab.panes[0];
-        return [{ key: tab.id, instanceKey: pane.id, ref: pane.target, fallbackTitle: state?.fallbackTitlesByTabId[pane.id] }];
-    })), [projected, state?.fallbackTitlesByTabId]);
-    const catalog = phone?.catalog ?? null;
-    const titles = useDestinationInstanceTitles(catalog ?? NO_CATALOG, titleEntries, contentDemandKeys);
-    const tabs = React.useMemo((): readonly PhoneWorkspaceTab[] => projected.map((tab) => {
-        const pane = tab.panes.find((item) => item.id === tab.activeTabId) ?? tab.panes[0];
-        const route = resolveWorkspaceDestinationInstanceRoute(catalog ?? NO_CATALOG, pane.target);
+        const route = resolveWorkspaceDestinationInstanceRoute(catalog, pane.target);
         const { destination, presentation } = route;
         const isSession = pane.target.kind === 'session' && typeof pane.target.params.id === 'string';
-        const title = titles.get(tab.id) ?? t(route.href ? 'common.loading' : 'common.unavailable');
+        const title = readTitle(tab, pane) ?? t(route.href ? 'common.loading' : 'common.unavailable');
         const unavailable = route.href === null || (destination?.kind === 'plugin' && destination.availability === 'unavailable');
         const position = tab.panes.findIndex((item) => item.id === pane.id) + 1;
         const context = unavailable
@@ -101,7 +94,58 @@ export function usePhoneWorkspaceTabs(contentDemandKeys: ReadonlySet<string> | n
             pinned: tab.panes.some((item) => item.pinned),
             preview: tab.panes.some((item) => item.preview),
         };
-    }), [catalog, projected, state?.fallbackTitlesByTabId, titles]);
+    });
+}
+
+/**
+ * On-demand snapshot of the phone's open workspace tabs using the exact same projection and
+ * non-subscribing title owner (`readDestinationInstanceTitle`). Used by closed chrome surfaces
+ * like the session switcher so they hold zero store/workspace/title subscriptions while idle.
+ */
+export function readPhoneWorkspaceTabsSnapshot(workspace: WorkspaceNavigationContextValue | null): readonly PhoneWorkspaceTab[] {
+    const phone = workspace?.phone ?? null;
+    const state = workspace?.state ?? null;
+    if (!phone || !state) return NO_PHONE_TABS;
+    const isSessionVisible = readSessionRecordingVisibility();
+    const projected = projectVisiblePhoneWorkspaceTabs(state, isSessionVisible);
+    if (projected.length === 0) return NO_PHONE_TABS;
+    const catalog = phone.catalog ?? NO_CATALOG;
+    const publishedTitles = workspace?.readDestinationTitles?.();
+    return buildPhoneWorkspaceTabs(projected, catalog, (_tab, pane) =>
+        readDestinationInstanceTitle(catalog, pane.target, {
+            publishedTitle: publishedTitles?.[pane.id],
+            fallbackTitle: state.fallbackTitlesByTabId[pane.id],
+        }),
+    );
+}
+
+/**
+ * The phone's view of the canonical workspace owner: the same tab instances the desktop strip shows,
+ * recomposed for one screen (a desktop split is one tab holding its panes). Not a store — every read
+ * and write goes through `WorkspaceProvider`.
+ *
+ * `contentDemandKeys`: the tabs whose Session content this reader demands so they can be named (the
+ * rail's mounted window); null for every tab (a page that lists them all). Titles of other tabs come
+ * from content already held or the title saved with the layout.
+ */
+export function usePhoneWorkspaceTabs(contentDemandKeys: ReadonlySet<string> | null): PhoneWorkspaceTabs {
+    const phone = useOptionalWorkspaceNavigation(value => value?.phone ?? null);
+    const state = useOptionalWorkspaceNavigation(value => value?.state ?? null);
+    const isSessionVisible = useSessionRecordingVisibility(phone !== null);
+    const projected = React.useMemo(() => {
+        if (!phone || !state) return NONE;
+        return projectVisiblePhoneWorkspaceTabs(state, isSessionVisible);
+    }, [phone, state, isSessionVisible]);
+    const titleEntries = React.useMemo(() => (projected.length === 0 ? NO_ENTRIES : projected.flatMap((tab) => {
+        const pane = tab.panes.find((item) => item.id === tab.activeTabId) ?? tab.panes[0];
+        return [{ key: tab.id, instanceKey: pane.id, ref: pane.target, fallbackTitle: state?.fallbackTitlesByTabId[pane.id] }];
+    })), [projected, state?.fallbackTitlesByTabId]);
+    const catalog = phone?.catalog ?? null;
+    const titles = useDestinationInstanceTitles(catalog ?? NO_CATALOG, titleEntries, contentDemandKeys);
+    const tabs = React.useMemo(
+        (): readonly PhoneWorkspaceTab[] => buildPhoneWorkspaceTabs(projected, catalog ?? NO_CATALOG, (tab) => titles.get(tab.id)),
+        [catalog, projected, state?.fallbackTitlesByTabId, titles],
+    );
     const activeTabId = React.useMemo(() => {
         if (!phone?.onTab || !state) return null;
         const focused = state.groups[state.focusedGroupId]?.activeTabId ?? null;

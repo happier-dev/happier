@@ -179,10 +179,7 @@ export function BaseModal({
         onExited,
     );
     useEffect(() => { onPresenceChange?.(modalPresence.present); }, [modalPresence.present, onPresenceChange]);
-    const scrimOpacity = modalMotion.progress.interpolate({
-        inputRange: [0, 1],
-        outputRange: [0, 1],
-    });
+    const scrimOpacity = modalMotion.progress;
     const modalAccessibilityLabel = accessibilityLabel ?? t('common.dialog');
     const modalPointerEvents = resolveOverlayPointerEvents(presented ? 'auto' : 'none');
     const interactivePointerEvents = resolveOverlayPointerEvents('auto');

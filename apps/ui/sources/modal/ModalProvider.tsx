@@ -88,6 +88,63 @@ function ModalEntryPresentation({ id, suspended, willNavigate, children }: React
     return <ModalRoutePresentationContext.Provider value={value}>{children}</ModalRoutePresentationContext.Provider>;
 }
 
+const ModalProviderStack = React.memo(function ModalProviderStack(props: Readonly<{
+    modals: readonly ModalHostEntry[];
+    active: boolean;
+    routeHref: string;
+    topVisibleIndex: number;
+    zIndexBase: number;
+    zIndexStep: number;
+    willNavigate: (id: string, href: string) => void;
+    hideModal: (id: string) => void;
+    removeModalNow: (id: string) => void;
+}>) {
+    // A card hung from a control (an anchored popover) draws no scrim of its own, so the scrim stays with the
+    // topmost visible modal that draws one: a dialog keeps dimming the page while its Add key card is open.
+    // Subscribed only while at least one modal is mounted so idle app roots hold zero window-dimension subscriptions.
+    const deviceType = useDeviceType();
+    const { modals, active, routeHref, topVisibleIndex, zIndexBase, zIndexStep, willNavigate, hideModal, removeModalNow } = props;
+    const topScrimIndex = modals.reduce((scrimIndex, modal, index) => (
+        modal.visible && !isSuspended(modal, routeHref) && !(modal.type === 'custom' && resolveCustomModalPresentation(modal.chrome, deviceType).anchor) ? index : scrimIndex
+    ), -1);
+
+    return (
+        <>
+            {modals.map((modal, index) => {
+                // A topmost modal that is leaving keeps its scrim, which fades with it, instead of dropping it at once.
+                const suspended = isSuspended(modal, routeHref);
+                const showBackdrop = !suspended && (index === topScrimIndex || (!modal.visible && index === modals.length - 1));
+                const modalZIndexBase = zIndexBase + index * zIndexStep;
+                // A top-placed card opened over others (Compare plans over Deploy an app) sits a step lower, so each
+                // card beneath keeps its title band in view (lab deploy-target-step-1129 dt13).
+                const topPlacementDepth = modal.type !== 'custom' || modal.webPlacement !== 'top' ? 0
+                    : modals.slice(0, index).filter((under) => under.type === 'custom' && under.webPlacement === 'top'
+                        && under.visible && !isSuspended(under, routeHref)).length;
+
+                // A dialog with another one in front of it is covered: its shell goes inert until the front one closes.
+                return <ModalContentIdProvider key={modal.id} id={modal.id}>
+                    <ModalCoveredProvider covered={modal.visible && index < topVisibleIndex}>
+                        <ModalEntryPresentation id={modal.id} suspended={suspended} willNavigate={willNavigate}>
+                            <ModalDialogHost
+                                modal={modal}
+                                active={active}
+                                index={index}
+                                topVisibleIndex={topVisibleIndex}
+                                suspended={suspended}
+                                showBackdrop={showBackdrop}
+                                modalZIndexBase={modalZIndexBase}
+                                topPlacementDepth={topPlacementDepth}
+                                hideModal={hideModal}
+                                removeModalNow={removeModalNow}
+                            />
+                        </ModalEntryPresentation>
+                    </ModalCoveredProvider>
+                </ModalContentIdProvider>;
+            })}
+        </>
+    );
+});
+
 const ModalRouteHrefBridge = React.memo(function ModalRouteHrefBridge(props: Readonly<{
     routeHrefRef: React.MutableRefObject<string>;
     trackChanges: boolean;
@@ -315,12 +372,7 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
         hideAllModals,
         updateCustomModalProps,
     }), [presentingModal, state, showModal, hideModal, hideAllModals, updateCustomModalProps]);
-    // A card hung from a control (an anchored popover) draws no scrim of its own, so the scrim stays with the
-    // topmost visible modal that draws one: a dialog keeps dimming the page while its Add key card is open.
-    const deviceType = useDeviceType();
-    const topScrimIndex = state.modals.reduce((scrimIndex, modal, index) => (
-        modal.visible && !isSuspended(modal, routeHref) && !(modal.type === 'custom' && resolveCustomModalPresentation(modal.chrome, deviceType).anchor) ? index : scrimIndex
-    ), -1);
+
     const ownVisible = topVisibleIndex >= 0 ? state.modals[topVisibleIndex]! : null;
     const nestedVisible = nestedReports.size > 0 ? [...nestedReports.values()].at(-1)! : null;
     const visibleModalKind = ownVisible?.type ?? nestedVisible?.kind ?? null;
@@ -348,37 +400,19 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
                     />
                     {children}
                     <OverlayPortalHost zIndex={screenOverlayPortalZIndex} />
-                    {state.modals.map((modal, index) => {
-                    // A topmost modal that is leaving keeps its scrim, which fades with it, instead of dropping it at once.
-                    const suspended = isSuspended(modal, routeHref);
-                    const showBackdrop = !suspended && (index === topScrimIndex || (!modal.visible && index === state.modals.length - 1));
-                    const modalZIndexBase = zIndexBase + index * zIndexStep;
-                    // A top-placed card opened over others (Compare plans over Deploy an app) sits a step lower, so each
-                    // card beneath keeps its title band in view (lab deploy-target-step-1129 dt13).
-                    const topPlacementDepth = modal.type !== 'custom' || modal.webPlacement !== 'top' ? 0
-                        : state.modals.slice(0, index).filter((under) => under.type === 'custom' && under.webPlacement === 'top'
-                            && under.visible && !isSuspended(under, routeHref)).length;
-
-                    // A dialog with another one in front of it is covered: its shell goes inert until the front one closes.
-                    return <ModalContentIdProvider key={modal.id} id={modal.id}>
-                        <ModalCoveredProvider covered={modal.visible && index < topVisibleIndex}>
-                            <ModalEntryPresentation id={modal.id} suspended={suspended} willNavigate={willNavigate}>
-                                <ModalDialogHost
-                                    modal={modal}
-                                    active={active}
-                                    index={index}
-                                    topVisibleIndex={topVisibleIndex}
-                                    suspended={suspended}
-                                    showBackdrop={showBackdrop}
-                                    modalZIndexBase={modalZIndexBase}
-                                    topPlacementDepth={topPlacementDepth}
-                                    hideModal={hideModal}
-                                    removeModalNow={removeModalNow}
-                                />
-                            </ModalEntryPresentation>
-                        </ModalCoveredProvider>
-                    </ModalContentIdProvider>;
-                    })}
+                    {state.modals.length > 0 ? (
+                        <ModalProviderStack
+                            modals={state.modals}
+                            active={active}
+                            routeHref={routeHref}
+                            topVisibleIndex={topVisibleIndex}
+                            zIndexBase={zIndexBase}
+                            zIndexStep={zIndexStep}
+                            willNavigate={willNavigate}
+                            hideModal={hideModal}
+                            removeModalNow={removeModalNow}
+                        />
+                    ) : null}
                 </ModalContext.Provider>
             </NestedVisibleModalReportContext.Provider>
             </VisibleModalIdContext.Provider>

@@ -117,6 +117,9 @@ type OverflowTriggerKeyEvent = Readonly<{
 }>;
 
 const DEFAULT_ACTION_CONTROL_SIZE = 28;
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+const EMPTY_ITEM_ACTIONS: ItemAction[] = [];
+const EMPTY_ACTION_LIST_ITEMS: ActionListItem[] = [];
 
 export function ItemRowActions(props: ItemRowActionsProps) {
     const overflow = useHappierItemOverflowState({ open: props.overflowOpen, onOpenChange: props.onOverflowOpenChange });
@@ -170,28 +173,42 @@ function ItemRowActionsContent(props: ItemRowActionsContentProps & Readonly<{ co
         return props.onOverflowTriggerKeyDown?.(key) === true;
     }, [props.onOverflowTriggerKeyDown, setShowOverflow]);
 
-    const compactIds = React.useMemo(() => new Set(props.compactActionIds ?? []), [props.compactActionIds]);
-    const pinnedIds = React.useMemo(() => new Set(props.pinnedActionIds ?? []), [props.pinnedActionIds]);
+    const compactIds = React.useMemo(
+        () => (compact && props.compactActionIds && props.compactActionIds.length > 0 ? new Set(props.compactActionIds) : EMPTY_STRING_SET),
+        [compact, props.compactActionIds],
+    );
+    const pinnedIds = React.useMemo(
+        () => (props.pinnedActionIds && props.pinnedActionIds.length > 0 ? new Set(props.pinnedActionIds) : EMPTY_STRING_SET),
+        [props.pinnedActionIds],
+    );
     const overflowPosition = props.overflowPosition ?? 'end';
 
     const inlineActions = React.useMemo(() => {
         if (!compact) return props.actions;
+        if (compactIds.size === 0 || props.actions.length === 0) return EMPTY_ITEM_ACTIONS;
         return props.actions.filter((a) => compactIds.has(a.id));
     }, [compact, compactIds, props.actions]);
 
     const pinnedActions = React.useMemo(() => {
-        if (!compact) return [] as ItemAction[];
+        if (!compact || pinnedIds.size === 0 || inlineActions.length === 0) return EMPTY_ITEM_ACTIONS;
         return inlineActions.filter((a) => pinnedIds.has(a.id));
     }, [compact, inlineActions, pinnedIds]);
 
     const nonPinnedInlineActions = React.useMemo(() => {
-        if (!compact) return inlineActions;
+        if (!compact || pinnedIds.size === 0 || inlineActions.length === 0) return inlineActions;
         return inlineActions.filter((a) => !pinnedIds.has(a.id));
     }, [compact, inlineActions, pinnedIds]);
     const openActions = props.openActions;
+    const hasOverflowActions = React.useMemo(() => {
+        if (!compact || props.actions.length === 0) return false;
+        if (compactIds.size === 0) return true;
+        return props.actions.some((a) => !compactIds.has(a.id));
+    }, [compact, compactIds, props.actions]);
     const overflowActions = React.useMemo(() => {
-        if (!compact) return [];
-        return (showOverflow && openActions ? openActions() : props.actions).filter((a) => !compactIds.has(a.id));
+        if (!compact || !showOverflow) return EMPTY_ITEM_ACTIONS;
+        const source = openActions ? openActions() : props.actions;
+        if (compactIds.size === 0) return source;
+        return source.filter((a) => !compactIds.has(a.id));
     }, [compact, compactIds, openActions, props.actions, showOverflow]);
 
     const closeThen = React.useCallback((fn: () => void) => {
@@ -204,7 +221,7 @@ function ItemRowActionsContent(props: ItemRowActionsContentProps & Readonly<{ co
 
     // The rows exist only while the overflow is open; closed, the trigger needs only whether it has entries.
     const overflowActionItems = React.useMemo((): ActionListItem[] => {
-        if (!showOverflow) return [];
+        if (!showOverflow) return EMPTY_ACTION_LIST_ITEMS;
         return overflowActions.map((action) => {
             const color = action.color ?? (action.destructive ? theme.colors.state.danger.foreground : theme.colors.button.secondary.tint);
             const iconNode =
@@ -428,7 +445,7 @@ function ItemRowActionsContent(props: ItemRowActionsContentProps & Readonly<{ co
                 ))
             )}
 
-            {compact && overflowActions.length > 0 && overflowPosition === 'beforePinned' ? (
+            {compact && hasOverflowActions && overflowPosition === 'beforePinned' ? (
                 <>
                     {renderOverflow()}
                     {props.leadingPinnedContent != null ? <View>{props.leadingPinnedContent}</View> : null}
@@ -436,7 +453,7 @@ function ItemRowActionsContent(props: ItemRowActionsContentProps & Readonly<{ co
                 </>
             ) : null}
 
-            {compact && overflowActions.length > 0 && overflowPosition === 'end' ? (
+            {compact && hasOverflowActions && overflowPosition === 'end' ? (
                 <>
                     {props.leadingPinnedContent != null ? <View>{props.leadingPinnedContent}</View> : null}
                     {pinnedActions.map(renderInlineAction)}
@@ -444,7 +461,7 @@ function ItemRowActionsContent(props: ItemRowActionsContentProps & Readonly<{ co
                 </>
             ) : null}
 
-            {compact && overflowActions.length === 0 && pinnedActions.length > 0 ? (
+            {compact && !hasOverflowActions && pinnedActions.length > 0 ? (
                 <>
                     {props.leadingPinnedContent != null ? <View>{props.leadingPinnedContent}</View> : null}
                     {pinnedActions.map(renderInlineAction)}

@@ -7,6 +7,7 @@ import Animated, {
     useFrameCallback,
     useSharedValue,
     withSpring,
+    type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { StyleSheet } from 'react-native-unistyles';
@@ -120,14 +121,16 @@ function finishSettle(value: { value: number }, to: number, reducedMotion: boole
 
 const SessionSwitcherScrim = React.memo(function SessionSwitcherScrim(props: Readonly<{
     docked: boolean;
-    scrimStyle: React.ComponentProps<typeof Animated.View>['style'];
+    open: SharedValue<number>;
     onClose: () => void;
 }>): React.ReactElement {
+    const { open } = props;
     const { height: windowHeight } = useWindowDimensions();
+    const scrimStyle = useAnimatedStyle(() => ({ opacity: open.value }), [open]);
     return (
         <Animated.View
             pointerEvents={props.docked ? 'auto' : 'none'}
-            style={[styles.scrim, { height: windowHeight }, props.scrimStyle]}
+            style={[styles.scrim, { height: windowHeight }, scrimStyle]}
             testID={SESSION_SWITCHER_SCRIM_TEST_ID}
         >
             {props.docked ? (
@@ -139,6 +142,140 @@ const SessionSwitcherScrim = React.memo(function SessionSwitcherScrim(props: Rea
                 />
             ) : null}
         </Animated.View>
+    );
+});
+
+/**
+ * Mounted ONLY while `panel !== null`, keeping the closed session bar free of docked-scroll
+ * gestures, stay-pill animated styles, scrub reactions, and auto-scroll frame callbacks.
+ */
+const SessionSwitcherOpenOverlay = React.memo(function SessionSwitcherOpenOverlay(props: Readonly<{
+    panel: PanelState;
+    locked: boolean;
+    bottomPadding: number;
+    reducedMotion: boolean;
+    phase: SharedValue<SessionSwitcherPhase>;
+    anchorIndex: SharedValue<number>;
+    count: SharedValue<number>;
+    scrubbed: SharedValue<boolean>;
+    lastY: SharedValue<number>;
+    autoAccumulator: SharedValue<number>;
+    bandTop: SharedValue<number>;
+    viewportHeight: SharedValue<number>;
+    contentHeight: SharedValue<number>;
+    ghost: SharedValue<number>;
+    lift: SharedValue<number>;
+    index: SharedValue<number>;
+    scroll: SharedValue<number>;
+    reveal: () => void;
+    onOpenRow: (row: SessionSwitcherRow) => void;
+    onAllSessions: () => void;
+}>): React.ReactElement {
+    const {
+        panel, locked, bottomPadding, reducedMotion,
+        phase, anchorIndex, count, scrubbed, lastY, autoAccumulator, bandTop,
+        viewportHeight, contentHeight, ghost, lift, index, scroll, reveal,
+    } = props;
+    const [selected, setSelected] = React.useState<SessionSwitcherRow | null>(null);
+    const panelRef = React.useRef(panel);
+    panelRef.current = panel;
+
+    React.useLayoutEffect(() => {
+        setSelected(null);
+    }, [panel.prepared, panel.mode, panel.docked]);
+
+    const frame = useFrameCallback((info) => {
+        'worklet';
+        const p = phase.value;
+        if (p !== 'scrub' && p !== 'side') { autoAccumulator.value = 0; return; }
+        const listBottom = bandTop.value - PANEL_GAP - lift.value;
+        const rate = resolveSessionSwitcherAutoScrollRate({
+            y: lastY.value,
+            listTop: listBottom - viewportHeight.value,
+            listBottom,
+            index: index.value,
+            minIndex: -1,
+            scrolled: scroll.value > 2,
+        });
+        if (rate === 0) { autoAccumulator.value = 0; return; }
+        const dt = (info.timeSincePreviousFrame ?? 16) / 1000;
+        autoAccumulator.value += dt * (rate < 0 ? -rate : rate);
+        const direction = rate > 0 ? 1 : -1;
+        while (autoAccumulator.value >= 1) {
+            autoAccumulator.value -= 1;
+            const next = index.value + direction;
+            if (next < -1 || next > count.value - 1) { autoAccumulator.value = 0; break; }
+            anchorIndex.value += direction;
+            index.value = next;
+            reveal();
+            scrubbed.value = true;
+            scheduleOnRN(hapticsSelection);
+        }
+    }, false);
+
+    React.useEffect(() => {
+        frame.setActive(!panel.docked);
+        return () => { frame.setActive(false); };
+    }, [frame, panel.docked]);
+
+    // The JS mirror of the selection: once per row crossed, for the peek.
+    const selectIndex = React.useCallback((at: number) => {
+        const current = panelRef.current;
+        setSelected(at >= 0 ? current.prepared.rows[current.mode][at] ?? null : null);
+    }, []);
+    useAnimatedReaction(() => index.value, (at, previous) => {
+        if (previous != null && at !== previous) scheduleOnRN(selectIndex, at);
+    }, [selectIndex]);
+
+    // Docked, the list scrolls by dragging; a drag that moves cancels the row press under it.
+    const dockedScrollStart = useSharedValue(0);
+    const dockedScroll = React.useMemo(() => Gesture.Pan()
+        .enabled(panel.docked)
+        .activeOffsetY([-SESSION_SWITCHER_HOLD_SLOP_PX, SESSION_SWITCHER_HOLD_SLOP_PX])
+        .onBegin(() => {
+            'worklet';
+            dockedScrollStart.value = scroll.value;
+        })
+        .onUpdate((event) => {
+            'worklet';
+            const max = contentHeight.value - viewportHeight.value > 0 ? contentHeight.value - viewportHeight.value : 0;
+            const next = dockedScrollStart.value + event.translationY;
+            scroll.value = next < 0 ? 0 : next > max ? max : next;
+        }), [contentHeight, dockedScrollStart, panel.docked, scroll, viewportHeight]);
+
+    const stayStyle = useAnimatedStyle(() => ({
+        // From the lock on, the bar says what letting go on it does.
+        opacity: phase.value === 'scrub' ? 1 : 0,
+        transform: [{ translateY: -lift.value }],
+    }), [lift, phase]);
+
+    const current = panel.prepared.current;
+    return (
+        <>
+            {panel.mode === 'up' && !panel.docked && current ? (
+                <Animated.View pointerEvents="none" style={[styles.stay, { bottom: bottomPadding }, stayStyle]}>
+                    <SessionSwitcherStayPill title={current.title} />
+                </Animated.View>
+            ) : null}
+            <GestureDetector gesture={dockedScroll}>
+                <View pointerEvents="box-none" style={styles.panelSlot}>
+                    <SessionSwitcherPanel
+                        mode={panel.mode}
+                        docked={panel.docked}
+                        layout={panel.layout}
+                        viewportHeight={panel.viewportHeight}
+                        selected={locked ? selected : null}
+                        ghost={ghost}
+                        lift={lift}
+                        index={index}
+                        scroll={scroll}
+                        reducedMotion={reducedMotion}
+                        onOpenRow={props.onOpenRow}
+                        onAllSessions={props.onAllSessions}
+                    />
+                </View>
+            </GestureDetector>
+        </>
     );
 });
 
@@ -165,7 +302,6 @@ export function SessionSwitcherBand(props: Readonly<{
     const gestureEnabled = inputEnabled && (sidewaysEnabled || dragUpEnabled || flickEnabled || holdEnabled);
 
     const [panel, setPanel] = React.useState<PanelState | null>(null);
-    const [selected, setSelected] = React.useState<SessionSwitcherRow | null>(null);
     const [locked, setLocked] = React.useState(false);
     const preparedRef = React.useRef<SessionSwitcherPrepared | null>(null);
     const panelRef = React.useRef<PanelState | null>(null);
@@ -224,35 +360,6 @@ export function SessionSwitcherBand(props: Readonly<{
         if (to !== scroll.value) scroll.value = reducedMotion ? to : withSpring(to, reanimatedMotionTokens.spring.travel);
     }, [contentHeight, index, reducedMotion, rowBottoms, scroll, viewportHeight]);
 
-    const frame = useFrameCallback((info) => {
-        'worklet';
-        const p = phase.value;
-        if (p !== 'scrub' && p !== 'side') { autoAccumulator.value = 0; return; }
-        const listBottom = bandTop.value - PANEL_GAP - lift.value;
-        const rate = resolveSessionSwitcherAutoScrollRate({
-            y: lastY.value,
-            listTop: listBottom - viewportHeight.value,
-            listBottom,
-            index: index.value,
-            minIndex: -1,
-            scrolled: scroll.value > 2,
-        });
-        if (rate === 0) { autoAccumulator.value = 0; return; }
-        const dt = (info.timeSincePreviousFrame ?? 16) / 1000;
-        autoAccumulator.value += dt * (rate < 0 ? -rate : rate);
-        const direction = rate > 0 ? 1 : -1;
-        while (autoAccumulator.value >= 1) {
-            autoAccumulator.value -= 1;
-            const next = index.value + direction;
-            if (next < -1 || next > count.value - 1) { autoAccumulator.value = 0; break; }
-            anchorIndex.value += direction;
-            index.value = next;
-            reveal();
-            scrubbed.value = true;
-            scheduleOnRN(hapticsSelection);
-        }
-    }, false);
-
     const showPanel = React.useCallback((mode: SessionSwitcherMode, docked: boolean) => {
         const prepared = preparedRef.current ?? prepare();
         const rows = prepared.rows[mode];
@@ -267,8 +374,7 @@ export function SessionSwitcherBand(props: Readonly<{
         reveal();
         setLocked(mode !== 'up' || docked);
         setPanel({ mode, docked, prepared, layout, viewportHeight: height });
-        if (!docked) frame.setActive(true);
-    }, [contentHeight, count, frame, measureViewport, prepare, reveal, rowBottoms, syncOn, viewportHeight]);
+    }, [contentHeight, count, measureViewport, prepare, reveal, rowBottoms, syncOn, viewportHeight]);
 
     const startPanel = React.useCallback((mode: SessionSwitcherMode, sideHaptics: boolean) => {
         const prepared = prepare();
@@ -288,22 +394,19 @@ export function SessionSwitcherBand(props: Readonly<{
         if (!current) return;
         prepare();
         index.value = -1;
-        setSelected(null);
         showPanel(current.mode, current.docked);
     }, [index, prepare, showPanel]);
 
     const hidePanel = React.useCallback(() => {
-        frame.setActive(false);
         if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
         // The panel fades on the UI thread; it leaves React once it is gone.
         closeTimerRef.current = setTimeout(() => {
             closeTimerRef.current = null;
             setPanel(null);
-            setSelected(null);
             setLocked(false);
             preparedRef.current = null;
         }, reducedMotion ? 0 : 320);
-    }, [frame, reducedMotion]);
+    }, [reducedMotion]);
 
     const closeNow = React.useCallback(() => {
         finishSettle(open, 0, reducedMotion);
@@ -350,15 +453,6 @@ export function SessionSwitcherBand(props: Readonly<{
         setLocked(true);
         void hapticsMedium();
     }, []);
-
-    // The JS mirror of the selection: once per row crossed, for the peek.
-    const selectIndex = React.useCallback((at: number) => {
-        const current = panelRef.current;
-        setSelected(current && at >= 0 ? current.prepared.rows[current.mode][at] ?? null : null);
-    }, []);
-    useAnimatedReaction(() => index.value, (at, previous) => {
-        if (previous != null && at !== previous) scheduleOnRN(selectIndex, at);
-    }, [selectIndex]);
 
     const startPanelRef = React.useRef(startPanel);
     startPanelRef.current = startPanel;
@@ -529,29 +623,7 @@ export function SessionSwitcherBand(props: Readonly<{
         reveal, scroll, scrubbed, settings, invokeStartPanel, viewportHeight,
     ]);
 
-    // Docked, the list scrolls by dragging; a drag that moves cancels the row press under it.
-    const dockedScrollStart = useSharedValue(0);
-    const dockedScroll = React.useMemo(() => Gesture.Pan()
-        .enabled(panel?.docked === true)
-        .activeOffsetY([-SESSION_SWITCHER_HOLD_SLOP_PX, SESSION_SWITCHER_HOLD_SLOP_PX])
-        .onBegin(() => {
-            'worklet';
-            dockedScrollStart.value = scroll.value;
-        })
-        .onUpdate((event) => {
-            'worklet';
-            const max = contentHeight.value - viewportHeight.value > 0 ? contentHeight.value - viewportHeight.value : 0;
-            const next = dockedScrollStart.value + event.translationY;
-            scroll.value = next < 0 ? 0 : next > max ? max : next;
-        }), [contentHeight, dockedScrollStart, panel?.docked, scroll, viewportHeight]);
-
-    const scrimStyle = useAnimatedStyle(() => ({ opacity: open.value }), [open]);
     const barStyle = useAnimatedStyle(() => ({ transform: [{ translateY: -lift.value }] }), [lift]);
-    const stayStyle = useAnimatedStyle(() => ({
-        // From the lock on, the bar says what letting go on it does.
-        opacity: phase.value === 'scrub' ? 1 : 0,
-        transform: [{ translateY: -lift.value }],
-    }), [lift, phase]);
 
     const handleAllSessions = React.useCallback(() => {
         closeNow();
@@ -559,7 +631,6 @@ export function SessionSwitcherBand(props: Readonly<{
     }, [closeNow, router]);
 
     const controls = React.useMemo<SessionSwitcherBandControls>(() => ({ dock, step: switcher.step }), [dock, switcher.step]);
-    const current = panel?.prepared.current ?? null;
     const bottomPadding = resolveFloatingTabBarBottomPadding(insets.bottom, Platform.OS === 'ios');
 
     return (
@@ -568,7 +639,7 @@ export function SessionSwitcherBand(props: Readonly<{
                 {panel ? (
                     <SessionSwitcherScrim
                         docked={panel.docked}
-                        scrimStyle={scrimStyle}
+                        open={open}
                         onClose={closeNow}
                     />
                 ) : null}
@@ -579,30 +650,29 @@ export function SessionSwitcherBand(props: Readonly<{
                         {props.children}
                     </Animated.View>
                 </GestureDetector>
-                {panel && panel.mode === 'up' && !panel.docked && current ? (
-                    <Animated.View pointerEvents="none" style={[styles.stay, { bottom: bottomPadding }, stayStyle]}>
-                        <SessionSwitcherStayPill title={current.title} />
-                    </Animated.View>
-                ) : null}
                 {panel ? (
-                    <GestureDetector gesture={dockedScroll}>
-                    <View pointerEvents="box-none" style={styles.panelSlot}>
-                        <SessionSwitcherPanel
-                            mode={panel.mode}
-                            docked={panel.docked}
-                            layout={panel.layout}
-                            viewportHeight={panel.viewportHeight}
-                            selected={locked ? selected : null}
-                            ghost={ghost}
-                            lift={lift}
-                            index={index}
-                            scroll={scroll}
-                            reducedMotion={reducedMotion}
-                            onOpenRow={openRow}
-                            onAllSessions={handleAllSessions}
-                        />
-                    </View>
-                    </GestureDetector>
+                    <SessionSwitcherOpenOverlay
+                        panel={panel}
+                        locked={locked}
+                        bottomPadding={bottomPadding}
+                        reducedMotion={reducedMotion}
+                        phase={phase}
+                        anchorIndex={anchorIndex}
+                        count={count}
+                        scrubbed={scrubbed}
+                        lastY={lastY}
+                        autoAccumulator={autoAccumulator}
+                        bandTop={bandTop}
+                        viewportHeight={viewportHeight}
+                        contentHeight={contentHeight}
+                        ghost={ghost}
+                        lift={lift}
+                        index={index}
+                        scroll={scroll}
+                        reveal={reveal}
+                        onOpenRow={openRow}
+                        onAllSessions={handleAllSessions}
+                    />
                 ) : null}
             </View>
         </SessionSwitcherBandContext.Provider>

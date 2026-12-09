@@ -214,41 +214,45 @@ export function useOverlayMotionAnimation(params: Readonly<{
         }).start();
     }, [params.disabled, params.preset.enterMs, params.preset.exitMs, params.visible, progress, reducedMotion, reducedMs, webElementMotion]);
 
-    const opacity = progress.interpolate({
-        inputRange: [0, 1],
-        outputRange: [params.preset.fromOpacity, 1],
-    });
-    const scale = progress.interpolate({
-        inputRange: [0, 1],
-        outputRange: [params.preset.fromScale, 1],
-    });
-    const translateX = progress.interpolate({
-        inputRange: [0, 1],
-        outputRange: [params.preset.fromTranslateX, 0],
-    });
-    const translateY = progress.interpolate({
-        inputRange: [0, 1],
-        outputRange: [params.preset.fromTranslateY, 0],
-    });
-
     const fadeOnly = reducedMotion && reducedMs > 0;
     const nativeMaterial = params.material === true && Platform.OS !== 'web';
+    const { fromOpacity, fromScale, fromTranslateX, fromTranslateY } = params.preset;
+    const style = React.useMemo<StyleProp<ViewStyle>>(() => {
+        if (webElementMotion) return EMPTY_OVERLAY_MOTION_STYLE;
+        if (fadeOnly) return nativeMaterial ? EMPTY_OVERLAY_MOTION_STYLE : ({ opacity: progress } as unknown as ViewStyle);
+        const scale = progress.interpolate({
+            inputRange: [0, 1],
+            outputRange: [fromScale, 1],
+        });
+        const translateX = progress.interpolate({
+            inputRange: [0, 1],
+            outputRange: [fromTranslateX, 0],
+        });
+        const translateY = progress.interpolate({
+            inputRange: [0, 1],
+            outputRange: [fromTranslateY, 0],
+        });
+        if (nativeMaterial) {
+            return { transform: [{ translateX }, { translateY }, { scale }] } as unknown as ViewStyle;
+        }
+        const opacity = progress.interpolate({
+            inputRange: [0, 1],
+            outputRange: [fromOpacity, 1],
+        });
+        return {
+            opacity,
+            transform: [{ translateX }, { translateY }, { scale }],
+        } as unknown as ViewStyle;
+    }, [fadeOnly, fromOpacity, fromScale, fromTranslateX, fromTranslateY, nativeMaterial, progress, webElementMotion]);
+
     return {
         exitMs: params.disabled ? 0 : reducedMotion ? reducedMs : params.preset.exitMs,
         progress,
-        style: webElementMotion
-            ? {}
-            : nativeMaterial
-            ? (fadeOnly ? {} : { transform: [{ translateX }, { translateY }, { scale }] })
-            : fadeOnly
-            ? { opacity: progress }
-            : {
-                opacity,
-                transform: [{ translateX }, { translateY }, { scale }],
-            },
+        style,
     };
 }
 
+const EMPTY_OVERLAY_MOTION_STYLE: ViewStyle = Object.freeze({});
 const GLASS_BACKDROP_SELECTOR = '[data-happy-glass-backdrop]';
 
 type WebMotionTarget = Readonly<{ element: HTMLElement; paint: boolean }>;

@@ -41,10 +41,16 @@ public final class HappierSystemTabBarModule: Module {
 final class HappierSystemTabBarView: ExpoView, UITabBarControllerDelegate {
   let onTabPress = EventDispatcher()
   let onSessionNavigate = EventDispatcher()
-  var items: [SystemTabItem] = []
+  var items: [SystemTabItem] = [] {
+    didSet { itemsDirty = true }
+  }
   var selectedId = ""
   var barHidden = false
-  var showLabels = true
+  var showLabels = true {
+    didSet {
+      if oldValue != showLabels { itemsDirty = true }
+    }
+  }
   var accent: UIColor?
   var sessionSwipeEnabled = false
   var sessionNavigationLabels: [String: String]?
@@ -57,6 +63,7 @@ final class HappierSystemTabBarView: ExpoView, UITabBarControllerDelegate {
   private weak var content: UIViewController?
   private weak var hostWindow: UIWindow?
   private var changingHierarchy = false
+  private var itemsDirty = true
   private var tabSymbolById: [String: String] = [:]
 
   required init(appContext: AppContext? = nil) {
@@ -113,7 +120,7 @@ final class HappierSystemTabBarView: ExpoView, UITabBarControllerDelegate {
     } else if let controller {
       // Scene reconnection can move the retained controller into a new window.
       hostWindow = window
-      updateItems(controller)
+      if itemsDirty { updateItems(controller) }
       attachContent(controller, in: window)
     }
     if let controller, controller.view.tintColor != accent {
@@ -123,14 +130,20 @@ final class HappierSystemTabBarView: ExpoView, UITabBarControllerDelegate {
 
   @available(iOS 18.0, *)
   private func updateItems(_ tabs: UITabBarController) {
-    let previous = Dictionary(uniqueKeysWithValues: tabs.tabs.map { ($0.identifier, $0) })
-    var nextSymbols: [String: String] = Dictionary(minimumCapacity: items.count)
-    let next = items.map { item in
+    itemsDirty = false
+    let existing = tabs.tabs
+    var previous: [String: UITab] = Dictionary(minimumCapacity: existing.count)
+    for tab in existing { previous[tab.identifier] = tab }
+    var next: [UITab] = []
+    next.reserveCapacity(items.count)
+    var tabsChanged = existing.count != items.count
+    for (index, item) in items.enumerated() {
       let tab = previous[item.id] ?? UITab(title: item.title, image: nil, identifier: item.id) { _ in RailContentHost() }
+      if !tabsChanged && existing[index].identifier != item.id { tabsChanged = true }
       let nextTitle = showLabels ? item.title : ""
       if tab.title != nextTitle { tab.title = nextTitle }
-      nextSymbols[item.id] = item.sfSymbol
       if tabSymbolById[item.id] != item.sfSymbol || tab.image == nil {
+        tabSymbolById[item.id] = item.sfSymbol
         tab.image = UIImage(systemName: item.sfSymbol)
       }
       if tab.badgeValue != item.badge { tab.badgeValue = item.badge }
@@ -143,10 +156,14 @@ final class HappierSystemTabBarView: ExpoView, UITabBarControllerDelegate {
         let nextEnabled = !item.disabled
         if tab.isEnabled != nextEnabled { tab.isEnabled = nextEnabled }
       }
-      return tab
+      next.append(tab)
     }
-    tabSymbolById = nextSymbols
-    if tabs.tabs.map(\.identifier) != next.map(\.identifier) { tabs.setTabs(next, animated: false) }
+    if tabSymbolById.count > items.count {
+      var activeIds = Set<String>(minimumCapacity: items.count)
+      for item in items { activeIds.insert(item.id) }
+      tabSymbolById = tabSymbolById.filter { activeIds.contains($0.key) }
+    }
+    if tabsChanged { tabs.setTabs(next, animated: false) }
   }
 
   @available(iOS 18.0, *)
@@ -186,6 +203,7 @@ final class HappierSystemTabBarView: ExpoView, UITabBarControllerDelegate {
     self.controller = nil
     content = nil
     hostWindow = nil
+    itemsDirty = true
     tabSymbolById.removeAll(keepingCapacity: false)
   }
 
@@ -235,6 +253,7 @@ private final class SystemTabBarSessionNavigation: NSObject, UIGestureRecognizer
   private var maxAbsTranslationX: CGFloat = 0
   private var lastLabels: [String: String]?
   private var accessibilityActions: [UIAccessibilityCustomAction]?
+  private var lastBarFrame: CGRect = .null
   private lazy var pan: UIPanGestureRecognizer = {
     let recognizer = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
     recognizer.delegate = self
@@ -276,22 +295,43 @@ private final class SystemTabBarSessionNavigation: NSObject, UIGestureRecognizer
           }
         }
       }
-      refreshAccessibilityActions()
+      refreshAccessibilityActions(force: true)
     }
   }
 
-  func refreshAccessibilityActions() {
-    for view in actionViews.allObjects { view.accessibilityCustomActions = nil }
-    actionViews.removeAllObjects()
-    guard let bar, let container, let accessibilityActions else { return }
+  func refreshAccessibilityActions(force: Bool = false) {
+    guard let bar, let container, let accessibilityActions else {
+      if actionViews.count > 0 {
+        for view in actionViews.allObjects { view.accessibilityCustomActions = nil }
+        actionViews.removeAllObjects()
+      }
+      lastBarFrame = .null
+      return
+    }
     let barFrame = bar.convert(bar.bounds, to: container)
+    if !force && barFrame == lastBarFrame && actionViews.count > 0 {
+      var allAttached = true
+      for view in actionViews.allObjects {
+        if view.window == nil || view.accessibilityCustomActions == nil {
+          allAttached = false
+          break
+        }
+      }
+      if allAttached { return }
+    }
+    if actionViews.count > 0 {
+      for view in actionViews.allObjects { view.accessibilityCustomActions = nil }
+      actionViews.removeAllObjects()
+    }
+    lastBarFrame = barFrame
     var pending = [container]
     while let view = pending.popLast() {
       // Only UIKit chrome participates; never walk or decorate the retained React tree.
       if view === content { continue }
       pending.append(contentsOf: view.subviews)
+      if !view.isAccessibilityElement { continue }
       let frame = view.convert(view.bounds, to: container)
-      if view.isAccessibilityElement && barFrame.contains(CGPoint(x: frame.midX, y: frame.midY)) {
+      if barFrame.contains(CGPoint(x: frame.midX, y: frame.midY)) {
         view.accessibilityCustomActions = accessibilityActions
         actionViews.add(view)
       }
@@ -299,11 +339,14 @@ private final class SystemTabBarSessionNavigation: NSObject, UIGestureRecognizer
   }
 
   func detach() {
-    for view in actionViews.allObjects { view.accessibilityCustomActions = nil }
-    actionViews.removeAllObjects()
+    if actionViews.count > 0 {
+      for view in actionViews.allObjects { view.accessibilityCustomActions = nil }
+      actionViews.removeAllObjects()
+    }
     container?.removeGestureRecognizer(pan)
     lastLabels = nil
     accessibilityActions = nil
+    lastBarFrame = .null
     bar = nil
     container = nil
     content = nil
