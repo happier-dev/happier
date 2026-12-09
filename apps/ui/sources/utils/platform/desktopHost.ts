@@ -99,13 +99,32 @@ export function isDesktopHost(): boolean {
     return desktopHostKind() !== null;
 }
 
+let tauriCoreModulePromise: Promise<typeof import('@tauri-apps/api/core')> | null = null;
+let tauriEventModulePromise: Promise<typeof import('@tauri-apps/api/event')> | null = null;
+
+function loadTauriCoreModule(): Promise<typeof import('@tauri-apps/api/core')> {
+    tauriCoreModulePromise ??= import('@tauri-apps/api/core').catch((error) => {
+        tauriCoreModulePromise = null;
+        throw error;
+    });
+    return tauriCoreModulePromise;
+}
+
+function loadTauriEventModule(): Promise<typeof import('@tauri-apps/api/event')> {
+    tauriEventModulePromise ??= import('@tauri-apps/api/event').catch((error) => {
+        tauriEventModulePromise = null;
+        throw error;
+    });
+    return tauriEventModulePromise;
+}
+
 export async function invokeDesktopHost<T>(command: string, args?: DesktopHostInvokeArgs): Promise<T> {
     const invoke = readHostInvoke();
     if (invoke !== undefined) {
         return invoke(command, args) as T;
     }
 
-    const mod = await import('@tauri-apps/api/core');
+    const mod = await loadTauriCoreModule();
     return mod.invoke<T>(command, args);
 }
 
@@ -120,7 +139,7 @@ export async function listenDesktopHostEvent<T>(
     handler: (payload: T) => void,
 ): Promise<() => void> {
     const windowLabel = getDesktopHostWindowLabel();
-    const mod = await import('@tauri-apps/api/event');
+    const mod = await loadTauriEventModule();
     return mod.listen<T>(event, (hostEvent) => {
         handler(hostEvent.payload);
     }, windowLabel === null ? undefined : { target: windowLabel });
@@ -180,11 +199,13 @@ export function getDesktopHostAvailability(): Promise<DesktopHostAvailability> {
         availabilityAcquisition = (async () => {
             try {
                 // Listen before reading: the native read includes any already-settled panel failure.
-                for (const event of ['activityOverlay://state', 'desktop_pet_overlay_window_state_changed']) {
-                    await listenDesktopHostEvent<{ availability?: Partial<DesktopHostAvailability> }>(event, payload => {
-                        if (payload.availability) publishHostAvailability(payload.availability);
-                    });
-                }
+                await Promise.all(
+                    (['activityOverlay://state', 'desktop_pet_overlay_window_state_changed'] as const).map((event) =>
+                        listenDesktopHostEvent<{ availability?: Partial<DesktopHostAvailability> }>(event, payload => {
+                            if (payload.availability) publishHostAvailability(payload.availability);
+                        }),
+                    ),
+                );
                 const result = await invokeDesktopHost<DesktopHostAvailability>('desktop_host_get_availability');
                 publishHostAvailability(result, result);
                 return result;

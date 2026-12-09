@@ -67,10 +67,24 @@ function normalizeDesktopWindowChromePolicy(value: unknown): DesktopWindowChrome
 }
 
 const chromePolicyListeners = new Set<(policy: DesktopWindowChromePolicy) => void>();
+let retainedChromePolicy: DesktopWindowChromePolicy | null = null;
+let chromePolicyInFlight: Promise<DesktopWindowChromePolicy> | null = null;
+
+export function getCachedDesktopWindowChromePolicy(): DesktopWindowChromePolicy | null {
+    if (!isDesktopHost()) {
+        return DISABLED_DESKTOP_WINDOW_CHROME_POLICY;
+    }
+    return chromePolicyListeners.size > 0 ? retainedChromePolicy : null;
+}
 
 export function subscribeDesktopWindowChromePolicy(listener: (policy: DesktopWindowChromePolicy) => void): () => void {
     chromePolicyListeners.add(listener);
-    return () => { chromePolicyListeners.delete(listener); };
+    return () => {
+        chromePolicyListeners.delete(listener);
+        if (chromePolicyListeners.size === 0) {
+            retainedChromePolicy = null;
+        }
+    };
 }
 
 export function desktopWindowChromeUsesAppDragRegions(policy: DesktopWindowChromePolicy): boolean {
@@ -83,6 +97,9 @@ export async function setDesktopNativeTitleBar(useNativeTitleBar: boolean): Prom
     ));
     if (policy.canSetNativeTitleBar !== true) {
         throw new Error('Native title bar preference is unavailable');
+    }
+    if (chromePolicyListeners.size > 0) {
+        retainedChromePolicy = policy;
     }
     // The main webview is the only writer. Publish the native owner's effective policy,
     // including a failed save, so settings, controls and drag regions agree immediately.
@@ -99,16 +116,38 @@ function normalizeDesktopWindowState(value: unknown): DesktopWindowState {
 
 async function resolveDesktopWindowChromePolicy(): Promise<DesktopWindowChromePolicy> {
     if (!isDesktopHost()) {
+        retainedChromePolicy = null;
         return DISABLED_DESKTOP_WINDOW_CHROME_POLICY;
     }
 
-    try {
-        return normalizeDesktopWindowChromePolicy(
-            await invokeDesktopHost<DesktopWindowChromePolicy>(DESKTOP_WINDOW_CHROME_POLICY_COMMAND),
-        );
-    } catch {
-        return DISABLED_DESKTOP_WINDOW_CHROME_POLICY;
+    if (chromePolicyListeners.size > 0 && retainedChromePolicy !== null) {
+        return retainedChromePolicy;
     }
+
+    if (chromePolicyInFlight !== null) {
+        return chromePolicyInFlight;
+    }
+
+    const request = (async () => {
+        try {
+            const resolved = normalizeDesktopWindowChromePolicy(
+                await invokeDesktopHost<DesktopWindowChromePolicy>(DESKTOP_WINDOW_CHROME_POLICY_COMMAND),
+            );
+            if (chromePolicyListeners.size > 0) {
+                retainedChromePolicy = resolved;
+            }
+            return resolved;
+        } catch {
+            return DISABLED_DESKTOP_WINDOW_CHROME_POLICY;
+        } finally {
+            if (chromePolicyInFlight === request) {
+                chromePolicyInFlight = null;
+            }
+        }
+    })();
+
+    chromePolicyInFlight = request;
+    return request;
 }
 
 function desktopWindowChromePolicySupportsControls(
@@ -178,33 +217,98 @@ export async function getDesktopWindowState(): Promise<DesktopWindowState> {
     return getDesktopWindowStateForPolicy(await resolveDesktopWindowChromePolicy());
 }
 
+const windowStateListeners = new Set<(state: DesktopWindowState) => void>();
+let sharedWindowState: DesktopWindowState | null = null;
+let sharedWindowStateInit: Promise<void> | null = null;
+let sharedWindowStateUnlisten: (() => void) | null = null;
+let sharedWindowStateEpoch = 0;
+
+function publishSharedWindowState(next: DesktopWindowState): void {
+    sharedWindowState = next;
+    for (const listener of windowStateListeners) {
+        listener(next);
+    }
+}
+
 export async function listenDesktopWindowState(
     handler: (state: DesktopWindowState) => void,
 ): Promise<() => Promise<void>> {
     const policy = await resolveDesktopWindowChromePolicy();
-    const initialState = await getDesktopWindowStateForPolicy(policy);
-    handler(initialState);
-
     if (!desktopWindowChromePolicySupportsControls(policy)) {
+        handler(DEFAULT_DESKTOP_WINDOW_STATE);
         return async () => {};
     }
 
-    try {
-        const unlisten = await listenDesktopHostEvent<DesktopWindowState>(
-            DESKTOP_WINDOW_EVENTS.state,
-            (payload) => {
-                handler(normalizeDesktopWindowState(payload));
-            },
-        );
+    let disposed = false;
+    let delivered = false;
+    const listener = (state: DesktopWindowState) => {
+        if (disposed) return;
+        delivered = true;
+        handler(state);
+    };
+    windowStateListeners.add(listener);
 
-        return async () => {
-            try {
-                await unlisten();
-            } catch {
-                // Keep teardown resilient during window shutdown and test fakes.
+    if (sharedWindowState !== null) {
+        listener(sharedWindowState);
+    } else if (sharedWindowStateInit === null) {
+        const epoch = sharedWindowStateEpoch;
+        let receivedLiveEvent = false;
+        const init = (async () => {
+            const [initialState, unlisten] = await Promise.all([
+                getDesktopWindowStateForPolicy(policy),
+                listenDesktopHostEvent<DesktopWindowState>(
+                    DESKTOP_WINDOW_EVENTS.state,
+                    (payload) => {
+                        if (sharedWindowStateEpoch !== epoch) return;
+                        receivedLiveEvent = true;
+                        publishSharedWindowState(normalizeDesktopWindowState(payload));
+                    },
+                ).catch(() => null),
+            ]);
+
+            if (sharedWindowStateEpoch !== epoch) {
+                if (unlisten) {
+                    try {
+                        await unlisten();
+                    } catch {
+                        // Keep teardown resilient during window shutdown and test fakes.
+                    }
+                }
+                return;
             }
-        };
-    } catch {
-        return async () => {};
+
+            sharedWindowStateUnlisten = unlisten;
+            if (!receivedLiveEvent) {
+                publishSharedWindowState(initialState);
+            }
+        })();
+        sharedWindowStateInit = init;
     }
+
+    if (sharedWindowStateInit !== null) {
+        await sharedWindowStateInit;
+    }
+    if (!disposed && !delivered) {
+        listener(sharedWindowState ?? DEFAULT_DESKTOP_WINDOW_STATE);
+    }
+
+    return async () => {
+        if (disposed) return;
+        disposed = true;
+        windowStateListeners.delete(listener);
+        if (windowStateListeners.size === 0) {
+            sharedWindowStateEpoch += 1;
+            sharedWindowState = null;
+            sharedWindowStateInit = null;
+            const unlisten = sharedWindowStateUnlisten;
+            sharedWindowStateUnlisten = null;
+            if (unlisten) {
+                try {
+                    await unlisten();
+                } catch {
+                    // Keep teardown resilient during window shutdown and test fakes.
+                }
+            }
+        }
+    };
 }

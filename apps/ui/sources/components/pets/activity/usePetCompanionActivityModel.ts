@@ -6,6 +6,7 @@ import { useExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAcc
 import { buildSharedActivityProjection } from '@/activity/delivery/sharedActivityProjection';
 import { resolveActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
 import { useLocalSetting } from '@/sync/domains/state/storage';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useDesktopHostRoleAvailability } from '@/utils/platform/desktopHost';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { buildPetCompanionActivityModel } from './buildPetCompanionActivityModel';
@@ -34,8 +35,14 @@ export function usePetCompanionActivityModel(input?: Readonly<{
     }, [source, resolveAccountSettings, settings, isSessionVisible]);
     // The character remains independent; one supported island owns the attention tray.
     const suppressTray = desktopOverlayEnabled && availability?.kind === 'available';
-    return React.useMemo(() => buildPetCompanionActivityModel({
-        projection: suppressTray ? { ...projection, tray: [] } : projection,
-        dismissedTrayItemKeys: input?.dismissedTrayItemKeys,
-    }), [projection, suppressTray, input?.dismissedTrayItemKeys]);
+    const previousModelRef = React.useRef<PetCompanionActivityModel | undefined>(undefined);
+    return React.useMemo(() => {
+        const next = buildPetCompanionActivityModel({
+            projection: suppressTray ? { ...projection, tray: [] } : projection,
+            dismissedTrayItemKeys: input?.dismissedTrayItemKeys,
+        });
+        const retained = retainDeep(previousModelRef.current, next);
+        previousModelRef.current = retained;
+        return retained;
+    }, [projection, suppressTray, input?.dismissedTrayItemKeys]);
 }

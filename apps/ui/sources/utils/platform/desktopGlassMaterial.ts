@@ -80,7 +80,11 @@ export async function applyDesktopGlassMaterial(request: DesktopGlassMaterialReq
 }
 
 /** A panel listens on its own event, so the main window's broadcast never reaches it. */
-export async function subscribeDesktopGlassState(listener: (state: DesktopGlassState) => void, panel?: DesktopGlassPanelLabel): Promise<() => void> {
+export async function subscribeDesktopGlassState(
+    listener: (state: DesktopGlassState) => void,
+    panel?: DesktopGlassPanelLabel,
+    options?: Readonly<{ skipInitialRead?: boolean }>,
+): Promise<() => void> {
     if (!isDesktopHost()) {
         listener(unavailable);
         return () => {};
@@ -92,7 +96,9 @@ export async function subscribeDesktopGlassState(listener: (state: DesktopGlassS
     } catch {
         // Older or unavailable desktop hosts remain solid.
     }
-    listener(await readDesktopGlassState());
+    if (options?.skipInitialRead !== true) {
+        listener(await readDesktopGlassState());
+    }
     return dispose;
 }
 

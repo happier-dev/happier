@@ -5,6 +5,7 @@ import { useReduceTransparency } from '@/hooks/ui/useReduceTransparency';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { resolveDesktopWindowContext, resolveDesktopGlassPanelLabel } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { applyDesktopGlassMaterial, subscribeDesktopGlassState, type DesktopGlassState } from '@/utils/platform/desktopGlassMaterial';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useWebRootCanvasPresentation } from '@/theme/useWebRootCanvasPresentation';
 import { useLocalSetting } from '@/sync/store/hooks';
 import type { ThemePreference } from '@/components/ui/layout/statusBarStyle';
@@ -28,6 +29,25 @@ export function resolveDesktopGlassMaterialRequest(settings: GlassMaterialSettin
     return { enabled, blur: materials.chrome.blur, theme: themePreference === 'adaptive' ? null : themePreference };
 }
 
+function reconcileNativeGlassState(
+    previous: DesktopGlassState | null,
+    next: DesktopGlassState,
+    panelWindow: boolean,
+): DesktopGlassState {
+    if (!previous) return next;
+    const settings = panelWindow
+        ? retainDeep(previous.settings ?? null, next.settings ?? null)
+        : previous.settings;
+    if (
+        previous.materialLive === next.materialLive
+        && previous.reduceTransparency === next.reduceTransparency
+        && (!panelWindow || settings === (previous.settings ?? null))
+    ) {
+        return previous;
+    }
+    return panelWindow && settings !== next.settings ? { ...next, settings } : next;
+}
+
 /**
  * One narrow settings subscriber owns desktop application and web presentation variables. A glass
  * panel (the Capture window, the notch) cannot read the Account: it follows the main window's projected settings
@@ -42,6 +62,20 @@ export function GlassMaterialRuntime(props: Readonly<{ children: React.ReactNode
     const mainWindow = Platform.OS === 'web' && isDesktopHost() && resolveDesktopWindowContext().role !== 'presenter';
     const desktopWindow = mainWindow || panelWindow;
     const [nativeState, setNativeState] = React.useState<DesktopGlassState | null>(null);
+    const nativeStateRef = React.useRef<DesktopGlassState | null>(null);
+    nativeStateRef.current = nativeState;
+    const applyNativeState = React.useCallback((state: DesktopGlassState | null) => {
+        if (state === null) {
+            if (nativeStateRef.current === null) return;
+            nativeStateRef.current = null;
+            setNativeState(null);
+            return;
+        }
+        const reconciled = reconcileNativeGlassState(nativeStateRef.current, state, panelWindow);
+        if (reconciled === nativeStateRef.current) return;
+        nativeStateRef.current = reconciled;
+        setNativeState(reconciled);
+    }, [panelWindow]);
     const projected = panelWindow ? nativeState?.settings ?? null : null;
     const settings = projected ?? storedSettings;
     const [atmosphereBehind, setAtmosphereBehind] = React.useState<NonNullable<GlassMaterialEnvironment['atmosphereBehind']>>('none');
@@ -62,21 +96,27 @@ export function GlassMaterialRuntime(props: Readonly<{ children: React.ReactNode
         if (!desktopWindow) return;
         let current = true;
         let unsubscribe: (() => void) | undefined;
-        void subscribeDesktopGlassState(state => { if (current) setNativeState(state); }, panelLabel ?? undefined).then(stop => {
+        // Main immediately applies its material and receives the live native state from that IPC;
+        // skipping the redundant read avoids a duplicate native AppKit/DWM round-trip at cold open.
+        void subscribeDesktopGlassState(
+            state => { if (current) applyNativeState(state); },
+            panelLabel ?? undefined,
+            mainWindow ? { skipInitialRead: true } : undefined,
+        ).then(stop => {
             if (current) unsubscribe = stop; else stop();
-        }).catch(() => { if (current) setNativeState(null); });
+        }).catch(() => { if (current) applyNativeState(null); });
         return () => { current = false; unsubscribe?.(); };
-    }, [desktopWindow, panelLabel]);
+    }, [applyNativeState, desktopWindow, mainWindow, panelLabel]);
 
     React.useEffect(() => {
         if (!mainWindow) return;
         let current = true;
         // Native relays the settings to the panels that follow this window.
         void applyDesktopGlassMaterial({ ...resolveDesktopGlassMaterialRequest(storedSettings, themePreference), settings: storedSettings }).then(state => {
-            if (current) setNativeState(state);
-        }).catch(() => { if (current) setNativeState(null); });
+            if (current) applyNativeState(state);
+        }).catch(() => { if (current) applyNativeState(null); });
         return () => { current = false; };
-    }, [mainWindow, storedSettings, themePreference]);
+    }, [applyNativeState, mainWindow, storedSettings, themePreference]);
 
     React.useLayoutEffect(() => {
         if (Platform.OS !== 'web' || typeof document === 'undefined') return;

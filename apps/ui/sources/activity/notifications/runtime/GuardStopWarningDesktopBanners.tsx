@@ -24,23 +24,38 @@ type Warning = Readonly<{ key: string; sessionId: string; serverId: string; acco
 /** Each warning is announced once on this computer (a Session's stop at one time). */
 const announced = new Set<string>();
 
+/** Guard stop state depends only on the immutable owner metadata object reference. */
+const guardStateByMetadata = new WeakMap<object, ReturnType<typeof readSessionListGuardState>>();
+
+function readCachedSessionGuardState(metadata: NonNullable<ReturnType<typeof readSessionOwnerMetadataView>>): ReturnType<typeof readSessionListGuardState> {
+    if (guardStateByMetadata.has(metadata)) {
+        return guardStateByMetadata.get(metadata) ?? null;
+    }
+    const parsed = readSessionListGuardState(metadata.sessionGuardStateV1);
+    guardStateByMetadata.set(metadata, parsed);
+    return parsed;
+}
+
 function selectWarnings(state: ReturnType<typeof storage.getState>, isSessionVisible: SessionRecordingVisibility): string {
-    const warnings: Warning[] = [];
+    let warnings: Warning[] | null = null;
     for (const session of Object.values(state.sessions)) {
         if (!session || session.active !== true) continue;
-        const guard = readSessionListGuardState(readSessionOwnerMetadataView(session)?.sessionGuardStateV1);
+        const metadata = readSessionOwnerMetadataView(session);
+        if (!metadata) continue;
+        const guard = readCachedSessionGuardState(metadata);
         if (guard?.kind !== 'stopping') continue;
         const serverId = typeof session.serverId === 'string' ? session.serverId : '';
         if (!isSessionVisible({ serverId, sessionId: session.id })) continue;
-        const machineId = readSessionOwnerMetadataView(session)?.machineId;
+        const machineId = metadata.machineId;
         const scope = selectActiveServerAccountScopeForServer(state.profileScope, serverId);
         if (!scope || !machineId) continue;
+        warnings ??= [];
         warnings.push({ key: JSON.stringify([serverId, scope.accountId, session.id, guard.stopAt]), sessionId: session.id, serverId,
             accountId: scope.accountId,
             machineId, rule: guard.rule, stopAt: guard.stopAt,
             title: readSessionNameIfNamed(session) ?? t('machineGuard.activity.kinds.something') });
     }
-    return JSON.stringify(warnings);
+    return warnings === null ? '[]' : JSON.stringify(warnings);
 }
 
 /**

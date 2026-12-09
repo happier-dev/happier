@@ -11,6 +11,7 @@ import { getFocusedSessionAddress } from '@/sync/domains/session/sessionSurfaceV
 import type { WorkspaceTabsListOutput, WorkspaceTabAddress, PaneTabAddress } from '@happier-dev/protocol/actions/workspaceActionFamily';
 import type { AdmittedClientActionContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { randomUUID } from '@/platform/randomUUID';
 import { getDesktopHostAvailability, getDesktopHostWindowLabel, invokeDesktopHost, listenDesktopHostEvent } from '@/utils/platform/desktopHost';
 import { prepareMountedTabPresentationTransfer } from '@/utils/navigation/runGuardedNavigation';
@@ -147,14 +148,27 @@ function samePlacedTabs(left: readonly PlacedTab[], right: readonly PlacedTab[])
 }
 
 function adoptRecords(snapshot: readonly AppWindowRecord[]): void {
+    if (records.size === 0 && snapshot.length === 0 && placedTabs.length === 0) {
+        return;
+    }
     const nextIds = new Set(snapshot.map(record => record.windowId));
     const retired = new Set<string>();
     for (const id of records.keys()) if (!nextIds.has(id)) retired.add(id);
     if (focusedDestinationWindowId && retired.has(focusedDestinationWindowId)) focusedDestinationWindowId = null;
     if (retired.size > 0) clearPlacements(retired);
+    let recordsChanged = retired.size > 0 || records.size !== snapshot.length;
+    const nextMap = new Map<string, AppWindowRecord>();
+    for (const record of snapshot) {
+        const previous = records.get(record.windowId);
+        const retained = previous ? retainDeep(previous, record) : record;
+        if (retained !== previous) recordsChanged = true;
+        nextMap.set(record.windowId, retained);
+    }
     records.clear();
-    for (const record of snapshot) records.set(record.windowId, record);
-    publishRecords();
+    for (const [windowId, record] of nextMap) records.set(windowId, record);
+    if (recordsChanged) {
+        publishRecords();
+    }
 }
 
 function publishRecords(): void {
@@ -597,17 +611,28 @@ export function registerDesktopAppWindowWorkspace(owner: WorkspaceOwner): () => 
     workspace = owner;
     initialization = (async () => {
         if ((await getDesktopHostAvailability()).windows.kind !== 'available' || workspace !== owner) return;
-        await ensureLifecycle();
+        const isMain = getDesktopHostWindowLabel() === 'main';
+        const [, contexts] = await Promise.all([
+            ensureLifecycle(),
+            isMain ? TokenStorage.listHomeCredentialContexts() : Promise.resolve([owner.scope]),
+        ]);
         if (workspace !== owner) return;
-        const contexts = getDesktopHostWindowLabel() === 'main'
-            ? await TokenStorage.listHomeCredentialContexts() : [owner.scope];
-        const snapshot = await invokeDesktopHost<readonly AppWindowRecord[]>('desktop_app_window_restore', {
-            contexts, activeOnly: true,
-        });
+        if (!isMain) {
+            const snapshot = await invokeDesktopHost<readonly AppWindowRecord[]>('desktop_app_window_restore', {
+                contexts, activeOnly: true,
+            });
+            if (workspace !== owner) return;
+            adoptRecords(snapshot);
+            return;
+        }
+        const [snapshot, retained] = await Promise.all([
+            invokeDesktopHost<readonly AppWindowRecord[]>('desktop_app_window_restore', {
+                contexts, activeOnly: true,
+            }),
+            invokeDesktopHost<readonly AppWindowRecord[]>('desktop_app_window_restore', { contexts }),
+        ]);
         if (workspace !== owner) return;
         adoptRecords(snapshot);
-        if (getDesktopHostWindowLabel() !== 'main') return;
-        const retained = await invokeDesktopHost<readonly AppWindowRecord[]>('desktop_app_window_restore', { contexts });
         for (const record of retained) {
             if (workspace !== owner) return;
             if (records.has(record.windowId)) continue;

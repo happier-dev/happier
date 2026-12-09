@@ -102,14 +102,20 @@ function TauriDesktopTrayRuntime(): React.ReactElement | null {
     const readStatus = React.useCallback(() => readLocalDaemonSharedState<LocalDaemonStatusData>(runner).status, [runner]);
     const status = React.useSyncExternalStore(subscribe, readStatus, readStatus);
     // A13-07: running sessions for the app's Home, only when the app can see them (one owner with Quit).
-    const appHomeSessionCount = useStorage((state) => readAppHomeSessionCount({
-        status,
-        isDataReady: state.isDataReady,
-        appAccountId: accountId,
-        activeRelayUrl: activeServer.serverUrl,
-        activeLocalRelayUrl: activeServer.activeLocalRelayUrl ?? null,
-        sessions: state.sessions,
-    }));
+    // Defer reading `state.sessions` until `isDataReady` and the daemon are visible so scoped storage
+    // does not wake the tray on session writes while the daemon is absent or offline.
+    const canSeeLocalDaemon = Boolean(status?.daemonRunning && status.machineId && accountId && status.daemonAccountId === accountId);
+    const appHomeSessionCount = useStorage((state) => {
+        if (!canSeeLocalDaemon || !state.isDataReady) return null;
+        return readAppHomeSessionCount({
+            status,
+            isDataReady: state.isDataReady,
+            appAccountId: accountId,
+            activeRelayUrl: activeServer.serverUrl,
+            activeLocalRelayUrl: activeServer.activeLocalRelayUrl ?? null,
+            sessions: state.sessions,
+        });
+    });
     // The status task's params from the one spec builder (scoped to the app's Home); the native
     // side replays them in menu-bar mode.
     const taskParams = React.useMemo(
@@ -192,15 +198,15 @@ function TauriDesktopTrayRuntime(): React.ReactElement | null {
     // The menu is about to open: its rows should be current (N-12).
     useDesktopHostEvent(DESKTOP_TRAY_REFRESH_REQUESTED_EVENT, refreshThisComputer);
     useDesktopHostEvent(DESKTOP_OPEN_SETTINGS_REQUESTED_EVENT, React.useCallback(() => {
-        openDestination('settings');
-    }, [openDestination]));
+        openDestinationRef.current('settings');
+    }, []));
     useDesktopHostEvent(DESKTOP_OPEN_UPDATES_REQUESTED_EVENT, React.useCallback(() => {
-        openDestination('updates');
-    }, [openDestination]));
+        openDestinationRef.current('updates');
+    }, []));
     useDesktopHostEvent(DESKTOP_OPEN_HOME_REQUESTED_EVENT, React.useCallback((payload: unknown) => {
         const destination = readDesktopTrayDestination(payload);
-        if (destination && typeof destination !== 'string') openDestination(destination);
-    }, [openDestination]));
+        if (destination && typeof destination !== 'string') openDestinationRef.current(destination);
+    }, []));
 
     return null;
 }

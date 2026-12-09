@@ -9,6 +9,7 @@ import { t } from '@/text';
 import { resolveDesktopWindowContext } from './isDesktopAuxiliaryWindowContext';
 
 export const DESKTOP_NEW_WINDOW_REQUESTED_EVENT = 'desktop_new_window_requested';
+const EMPTY_LOCAL_COMMANDS: readonly [] = Object.freeze([]);
 
 /** Menu, Search and opaque current-UI commands consume the same mounted controls. */
 export function useDesktopAppWindowCommands(openWindow: (input: DesktopWindowsOpenInput) => Promise<boolean>) {
@@ -20,19 +21,22 @@ export function useDesktopAppWindowCommands(openWindow: (input: DesktopWindowsOp
         return openWindow({ chrome: 'full', target: { kind: 'home',
             serverId: authority.scope.serverId, accountId: authority.scope.accountId } });
     }, [authority, openWindow]);
-    const commands = useCurrentUiContextLocalCommands(available ? [
+    const openNewWindowRef = React.useRef(openNewWindow);
+    openNewWindowRef.current = openNewWindow;
+    const localCommands = React.useMemo(() => (available ? [
         { key: 'new-window', title: t('common.newWindow'), invoke: openNewWindow },
         { key: 'close-window', title: t('common.closeWindow'), invoke: closeDesktopWindow },
-    ] : []);
+    ] : EMPTY_LOCAL_COMMANDS), [available, openNewWindow]);
+    const commands = useCurrentUiContextLocalCommands(localCommands);
     React.useEffect(() => {
         if (!available) return;
         let disposed = false;
         let stop: (() => void) | undefined;
         fireAndForget(listenDesktopHostEvent(DESKTOP_NEW_WINDOW_REQUESTED_EVENT, () => {
-            fireAndForget(openNewWindow(), { tag: 'DesktopAppWindowCommands.newWindow' });
+            fireAndForget(openNewWindowRef.current(), { tag: 'DesktopAppWindowCommands.newWindow' });
         }).then(unlisten => { if (disposed) unlisten(); else stop = unlisten; }), { tag: 'DesktopAppWindowCommands.listen' });
         return () => { disposed = true; stop?.(); };
-    }, [available, openNewWindow]);
+    }, [available]);
     const open = React.useCallback(async (): Promise<void> => { await commands.invoke('new-window'); }, [commands]);
     return React.useMemo(() => ({ available, open }), [available, open]);
 }

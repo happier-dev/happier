@@ -128,7 +128,7 @@ export function handleDesktopWindowTitlebarMouseAction(
 
 /** Tauri exposes an explicit drag command; Electron delegates non-client hit testing to Chromium. */
 export function useDesktopWindowDragMode(enabled = true): 'none' | 'command' | 'css' {
-    const policy = useDesktopWindowChromePolicy();
+    const policy = useDesktopWindowChromePolicy(enabled && Platform.OS === 'web');
     const active = enabled && Platform.OS === 'web' && desktopWindowChromeUsesAppDragRegions(policy);
     const mode = !active ? 'none' : desktopHostKind() === 'electron' ? 'css' : 'command';
     React.useEffect(() => {

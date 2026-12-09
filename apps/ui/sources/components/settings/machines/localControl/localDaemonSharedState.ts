@@ -7,6 +7,7 @@ import {
     buildLocalDaemonServiceSystemTaskSpec,
     type LocalDaemonServiceScope,
 } from '@/components/systemTasks/specs/localControl/buildLocalDaemonServiceSystemTaskSpec';
+import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { t } from '@/text';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -145,7 +146,10 @@ export function readLocalDaemonSharedState<TStatus>(runner: SystemTaskRunner): L
 }
 
 export function publishLocalDaemonStatus<TStatus>(runner: SystemTaskRunner, status: TStatus): void {
-    update<TStatus>(runner, (state) => (state.status === status ? state : { ...state, status }));
+    update<TStatus>(runner, (state) => {
+        const retained = retainIfEqual(state.status, status);
+        return state.status === retained ? state : { ...state, status: retained };
+    });
 }
 
 /** The admitted native Action publishes its task for progress/cancel observers. */
