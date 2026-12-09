@@ -266,7 +266,7 @@ export function registerWorkflowRunStorageRoutes(
                 case "invocations.current": return await getCurrentWorkflowRunInvocation({ accountId: request.userId, runId: body.runId, parentRecordId: body.parentRecordId, memberOrdinal: BigInt(body.memberOrdinal) });
                 case "invocations.fact": {
                     const { machineDaemonPresence: io, forwardRpcForUser } = app;
-                    const prepareLifecyclePools = io && forwardRpcForUser
+                    const prepareLifecyclePools = io
                         ? () => prepareWorkflowRunLifecyclePoolSelections({ runId: body.runId, io, forwardRpcForUser })
                         : undefined;
                     const fact = { accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId,
