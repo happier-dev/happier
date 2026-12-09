@@ -1,10 +1,24 @@
 import { describe, expect, it } from 'vitest';
 
+import { MachinePresenceTransitionsV1Schema } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { createMachineFixture } from '@/dev/testkit';
 
 import { areStoredMachinesEqual, retainMachineRecord } from './areStoredMachinesEqual';
 
 describe('areStoredMachinesEqual', () => {
+    it('retains a changed record without inventing presence history it never had', () => {
+        // Read currentness compares record shapes; an invented key retires an in-flight list read.
+        const previous = createMachineFixture({ keyBasis: { dataEncryptionKey: 'owner', metadataVersion: 1, daemonStateVersion: 0 } });
+        const hinted = { ...previous, keyBasis: { ...previous.keyBasis!, metadataVersion: 2 } };
+        const retained = retainMachineRecord(previous, hinted);
+        expect(retained).not.toBe(previous);
+        expect(Object.keys(retained).sort()).toEqual(Object.keys({ ...hinted, activity: undefined }).sort());
+
+        const history = MachinePresenceTransitionsV1Schema.parse({ v: 1, revision: 1, offline: null, online: { revision: 1, occurredAt: 1 } });
+        const withHistory = retainMachineRecord({ ...previous, presenceTransitions: history },
+            { ...hinted, presenceTransitions: { ...history } });
+        expect(withHistory.presenceTransitions).toBe(history);
+    });
     it('publishes managed enrollment changes without changing private Machine content', () => {
         const unknown = { ...createMachineFixture(), managedMachineRef: undefined };
         const ordinary = { ...unknown, managedMachineRef: null };

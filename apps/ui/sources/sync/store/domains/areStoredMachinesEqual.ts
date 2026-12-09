@@ -92,7 +92,8 @@ export function retainMachineRecord(previous: Machine | null | undefined, next: 
     for (const key of ['metadata', 'daemonState', 'availability', 'access', 'keyBasis', 'operationProtocolCapabilities', 'managedMachineRef', 'deploymentApp'] as const) {
         retainField(key);
     }
-    if (sameHistory) retained.presenceTransitions = previousHistory;
+    // Share the admitted history; a record that never had one stays without the key.
+    if (sameHistory && previousHistory !== undefined) retained.presenceTransitions = previousHistory;
     return retained;
 }
 
