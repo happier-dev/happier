@@ -188,7 +188,7 @@ describe('fetchAgentCliLatestVersion', () => {
   it('reads npm latest for the vendor package over HTTP with a scoped-name URL', async () => {
     const fetchImpl = vi.fn(async () => json({ version: '2.2.0' }));
     await expect(fetchAgentCliLatestVersion({ runtimeSpec: runtimeSpec(), installSource: 'native', deps: { fetchImpl } }))
-      .resolves.toEqual({ latestVersion: '2.2.0', heldVersion: null });
+      .resolves.toEqual({ latestVersion: '2.2.0' });
     expect(fetchImpl).toHaveBeenCalledWith('https://registry.npmjs.org/@anthropic-ai%2Fclaude-code/latest', expect.anything());
   });
 
@@ -197,10 +197,10 @@ describe('fetchAgentCliLatestVersion', () => {
       managedInstall: { kind: 'managed_package', packageName: '@opencode/cli', binaryName: 'opencode' } });
     const fetchImpl: typeof fetch = async (url) => json({ version: String(url).includes('opencode-ai') ? '1.19.5' : '2.2.5' });
     await expect(fetchAgentCliLatestVersion({ runtimeSpec: spec, installSource: 'npm', npmPackageName: 'opencode-ai', deps: { fetchImpl } }))
-      .resolves.toEqual({ latestVersion: '1.19.5', heldVersion: null });
+      .resolves.toEqual({ latestVersion: '1.19.5' });
     await expect(fetchAgentCliLatestVersion({ runtimeSpec: spec, installSource: 'managed', npmPackageName: 'opencode-ai',
-      deps: { fetchImpl, readMinimumReleaseAgeMs: async () => null } }))
-      .resolves.toEqual({ latestVersion: '2.2.5', heldVersion: null });
+      deps: { fetchImpl } }))
+      .resolves.toEqual({ latestVersion: '2.2.5' });
   });
 
   it('reads the managed GitHub release tag for a release-binary agent', async () => {
@@ -209,7 +209,7 @@ describe('fetchAgentCliLatestVersion', () => {
       runtimeSpec: runtimeSpec({ managedInstall: { kind: 'github_release_binary', githubRepo: 'openai/codex', binaryName: 'codex' } }),
       installSource: 'managed',
       deps: { fetchGitHubLatestRelease },
-    })).resolves.toEqual({ latestVersion: '0.157.0', heldVersion: null });
+    })).resolves.toEqual({ latestVersion: '0.157.0' });
   });
 
   it.each(['native', 'npm'] as const)('preserves vendor latest for a %s install when the managed installer is pinned', async (installSource) => {
@@ -225,45 +225,30 @@ describe('fetchAgentCliLatestVersion', () => {
       deps: {
         fetchGitHubLatestRelease: (params) => fetchGitHubLatestRelease({ ...params, fetchImpl }),
       },
-    })).resolves.toEqual({ latestVersion: '1.2.4', heldVersion: null });
+    })).resolves.toEqual({ latestVersion: '1.2.4' });
   });
 
-  it('offers a managed package only once the managed installer will take it', async () => {
+  it('reports the current npm stable tag for a managed Agent without a release-age hold', async () => {
     const managed = runtimeSpec({
       npmPackageName: null,
       managedInstall: { kind: 'managed_package', packageName: '@qwen-code/qwen-code', binaryName: 'qwen' },
     });
-    const packument = {
-      'dist-tags': { latest: '0.24.6' },
-      time: {
-        '0.24.4': new Date(now - 9 * DAY_MS).toISOString(),
-        '0.24.5': new Date(now - 3 * DAY_MS).toISOString(),
-        '0.25.0-preview.1': new Date(now - 2 * DAY_MS).toISOString(),
-        '0.24.6': new Date(now - 7 * 60 * 60_000).toISOString(),
-      },
+    const fetchImpl: typeof fetch = async (url) => {
+      if (String(url).endsWith('/latest')) return json({ version: '0.29.7' });
+      return json({ 'dist-tags': { latest: '0.29.7' },
+        time: { '0.29.7': new Date(now).toISOString(), '0.29.6': new Date(now - 2 * DAY_MS).toISOString() } });
     };
-    const fetchImpl = vi.fn(async () => json(packument));
-    const readMinimumReleaseAgeMs = vi.fn(async () => DAY_MS);
 
     await expect(fetchAgentCliLatestVersion({
       runtimeSpec: managed,
       installSource: 'managed',
-      now: () => now,
-      deps: { fetchImpl, readMinimumReleaseAgeMs },
-    })).resolves.toEqual({ latestVersion: '0.24.5', heldVersion: { version: '0.24.6', minimumReleaseAgeMs: DAY_MS } });
-    expect(fetchImpl).toHaveBeenCalledWith('https://registry.npmjs.org/@qwen-code%2Fqwen-code', expect.anything());
-
-    const npmFetch = vi.fn(async () => json({ version: '0.24.6' }));
-    await expect(fetchAgentCliLatestVersion({
-      runtimeSpec: managed,
-      installSource: 'npm',
-      deps: { fetchImpl: npmFetch, readMinimumReleaseAgeMs },
-    })).resolves.toEqual({ latestVersion: '0.24.6', heldVersion: null });
+      deps: { fetchImpl },
+    })).resolves.toMatchObject({ latestVersion: '0.29.7' });
   });
 
   it('is empty without a declared source and rejects a registry failure so callers do not cache it', async () => {
     await expect(fetchAgentCliLatestVersion({ runtimeSpec: runtimeSpec({ npmPackageName: null }), installSource: 'other' }))
-      .resolves.toEqual({ latestVersion: null, heldVersion: null });
+      .resolves.toEqual({ latestVersion: null });
     const fetchImpl = vi.fn(async () => new Response('nope', { status: 503 }));
     await expect(fetchAgentCliLatestVersion({ runtimeSpec: runtimeSpec(), installSource: 'npm', deps: { fetchImpl } })).rejects.toThrow(/503/);
   });

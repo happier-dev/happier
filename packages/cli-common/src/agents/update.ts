@@ -14,25 +14,8 @@ function loadReleaseRuntimeGithub(): Promise<ReleaseRuntimeGithubModule> {
   }));
 }
 
-type UpdateIndexModule = typeof import('../update/index.js');
-let updateIndexPromise: Promise<UpdateIndexModule> | undefined;
-function loadUpdateIndex(): Promise<UpdateIndexModule> {
-  return (updateIndexPromise ??= import('../update/index.js').catch((error) => {
-    updateIndexPromise = undefined;
-    throw error;
-  }));
-}
-
-type ManagedPnpmModule = typeof import('./managedPnpm.js');
-let managedPnpmPromise: Promise<ManagedPnpmModule> | undefined;
-function loadManagedPnpm(): Promise<ManagedPnpmModule> {
-  return (managedPnpmPromise ??= import('./managedPnpm.js').catch((error) => {
-    managedPnpmPromise = undefined;
-    throw error;
-  }));
-}
-
 import type { AgentCliResolutionSource, AgentCliRuntimeDescriptor } from './resolution.js';
+import { AGENT_RUNTIME_NPM_STABLE_TAG, readRuntimeGitHubReleaseTag } from './releaseChannel.js';
 
 /**
  * Who owns an installed agent CLI, derived from the executable the detect owner resolved and the
@@ -233,50 +216,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export type AgentCliLatestVersionFacts = Readonly<{
   /** The newest version this install's owner would install now; `null` = unknown. */
   latestVersion: string | null;
-  /** A newer published version the owner's release-age rule still holds back. */
-  heldVersion: Readonly<{ version: string; minimumReleaseAgeMs: number }> | null;
 }>;
 
 /**
- * The managed installer (`pnpm add <pkg>`) resolves the `latest` tag but, under pnpm's
- * release-age rule, installs the newest stable version up to it that is at least that old.
- */
-function selectManagedPackageVersion(params: Readonly<{
-  packument: unknown;
-  minimumReleaseAgeMs: number;
-  nowMs: number;
-  compareVersions: (left: string, right: string) => number;
-}>): AgentCliLatestVersionFacts {
-  const packument = isRecord(params.packument) ? params.packument : {};
-  const distTags = isRecord(packument['dist-tags']) ? packument['dist-tags'] : {};
-  const latest = extractVersion(distTags.latest);
-  const times = isRecord(packument.time) ? packument.time : {};
-  if (!latest) return { latestVersion: null, heldVersion: null };
-  const cutoff = params.nowMs - params.minimumReleaseAgeMs;
-  const publishedAt = (version: string): number => {
-    const raw = times[version];
-    return typeof raw === 'string' ? Date.parse(raw) : Number.NaN;
-  };
-  const latestPublishedAt = publishedAt(latest);
-  if (!Number.isFinite(latestPublishedAt) || latestPublishedAt <= cutoff) {
-    return { latestVersion: latest, heldVersion: null };
-  }
-  const installable = Object.keys(times)
-    .filter((version) => /^\d+\.\d+\.\d+$/.test(version))
-    .filter((version) => params.compareVersions(version, latest) < 0 && publishedAt(version) <= cutoff)
-    .sort(params.compareVersions)
-    .at(-1) ?? null;
-  return {
-    latestVersion: installable,
-    heldVersion: { version: latest, minimumReleaseAgeMs: params.minimumReleaseAgeMs },
-  };
-}
-
-/**
- * The newest version the owner of this install would install. Happier-managed installs follow
- * their declared release tag or package release-age rule. Independently owned installs retain
- * the vendor's GitHub latest release or npm `latest` tag. Rejects on
- * transport/registry failure so callers can decide what to cache.
+ * The newest version the install owner would install. Managed vendor runtimes
+ * follow the GitHub latest release or npm stable dist-tag. An explicit legacy
+ * release tag remains part of its declaration. Transport failures reject so
+ * callers can decide what to cache.
  */
 export async function fetchAgentCliLatestVersion(params: Readonly<{
   runtimeSpec: AgentCliRuntimeDescriptor;
@@ -284,23 +230,21 @@ export async function fetchAgentCliLatestVersion(params: Readonly<{
   npmPackageName?: string;
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
-  now?: () => number;
   deps?: Readonly<{
     fetchImpl?: typeof fetch;
     fetchGitHubLatestRelease?: typeof FetchGitHubLatestRelease;
-    readMinimumReleaseAgeMs?: (env: NodeJS.ProcessEnv) => Promise<number | null>;
   }>;
 }>): Promise<AgentCliLatestVersionFacts> {
   params.signal?.throwIfAborted();
   const source = resolveAgentCliLatestVersionSource(params.runtimeSpec, params);
-  if (!source) return { latestVersion: null, heldVersion: null };
+  if (!source) return { latestVersion: null };
   const env = params.env ?? process.env;
 
   if (source.kind === 'github_release') {
     // The managed installer follows this declaration, not GitHub's latest.
     // Inventory refreshes need no network observation to rediscover that pin.
     if (params.installSource === 'managed' && source.releaseTag !== undefined) {
-      return { latestVersion: extractVersion(source.releaseTag), heldVersion: null };
+      return { latestVersion: extractVersion(source.releaseTag) };
     }
     const releaseRequest = {
       githubRepo: source.githubRepo,
@@ -311,8 +255,8 @@ export async function fetchAgentCliLatestVersion(params: Readonly<{
     const fetchRelease = params.deps?.fetchGitHubLatestRelease
       ?? (await loadReleaseRuntimeGithub()).fetchGitHubLatestRelease;
     const release = await fetchRelease(releaseRequest);
-    const tag = isRecord(release) ? release.tag_name : null;
-    return { latestVersion: extractVersion(tag), heldVersion: null };
+    const tag = readRuntimeGitHubReleaseTag(release);
+    return { latestVersion: extractVersion(tag) };
   }
 
   const fetchImpl = params.deps?.fetchImpl ?? globalThis.fetch;
@@ -324,24 +268,6 @@ export async function fetchAgentCliLatestVersion(params: Readonly<{
     return await response.json();
   };
 
-  if (params.installSource === 'managed' && params.runtimeSpec.managedInstall?.kind === 'managed_package') {
-    const readMinAge = params.deps?.readMinimumReleaseAgeMs
-      ?? (await loadManagedPnpm()).readManagedPnpmMinimumReleaseAgeMs;
-    const minimumReleaseAgeMs = await readMinAge(env);
-    if (minimumReleaseAgeMs) {
-      const [{ compareVersions }, packument] = await Promise.all([
-        loadUpdateIndex(),
-        fetchJson(buildNpmPackageUrl(source.packageName)),
-      ]);
-      return selectManagedPackageVersion({
-        packument,
-        minimumReleaseAgeMs,
-        nowMs: (params.now ?? Date.now)(),
-        compareVersions,
-      });
-    }
-  }
-
-  const payload = await fetchJson(`${buildNpmPackageUrl(source.packageName)}/latest`);
-  return { latestVersion: extractVersion(isRecord(payload) ? payload.version : null), heldVersion: null };
+  const payload = await fetchJson(`${buildNpmPackageUrl(source.packageName)}/${AGENT_RUNTIME_NPM_STABLE_TAG}`);
+  return { latestVersion: extractVersion(isRecord(payload) ? payload.version : null) };
 }

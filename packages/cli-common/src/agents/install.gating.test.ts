@@ -387,7 +387,7 @@ describe('installAgentCli vendor_recipe execution gating', () => {
     try {
       // Only the package-manager OS process is synthetic; installation and promotion stay real.
       const runCommand = vi.fn<typeof execFileWithDeadline>(async (_command, args, options) => {
-        if (!args.includes('@opencode/cli') || !args.includes('--allow-build=@opencode/cli') || !args.includes('--ignore-scripts=false')) {
+        if (!args.includes('@opencode/cli@latest') || !args.includes('--allow-build=@opencode/cli') || !args.includes('--ignore-scripts=false')) {
           throw Object.assign(new Error('OpenCode 2 postinstall was not approved'), { code: 1, stderr: 'OpenCode 2 postinstall was not approved' });
         }
         if (typeof options.cwd !== 'string') throw new Error('Expected managed workspace');
@@ -481,6 +481,9 @@ describe('installAgentCli vendor_recipe execution gating', () => {
       const args = firstCall?.[1] ?? [];
       const workspaceDir = args[args.indexOf('--dir') + 1];
       expect(typeof workspaceDir).toBe('string');
+      expect(args).toContain('@google/gemini-cli@latest');
+      expect(args).toContain('--save-exact');
+      expect(args).toContain('--config.minimum-release-age-exclude=@google/gemini-cli');
       expect(args).toContain('--ignore-scripts');
       expect(firstCall?.[2]?.cwd).toBe(workspaceDir);
       expect(firstCall?.[2]?.env?.INIT_CWD).toBeUndefined();

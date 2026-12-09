@@ -20,6 +20,7 @@ import {
 import { buildManagedPnpmEnvironment, ensureManagedPnpmCommand, readRawPnpmOverride } from '../managedPnpm.js';
 import { promoteManagedCurrentInstall } from '../promoteManagedCurrentInstall.js';
 import { resolveManagedPackageBin } from '../managedPackageBin.js';
+import { AGENT_RUNTIME_NPM_STABLE_TAG } from '../releaseChannel.js';
 import { safeBashSingleQuote } from '../../ssh/shellQuote.js';
 import type { AgentInstallProgressCallback } from '../installProgress.js';
 import {
@@ -202,13 +203,20 @@ export async function installManagedPackageAgentCli(params: Readonly<{
         .filter((value) => value.length > 0)
         .join(delimiter);
     }
+    const { packageName, allowBuild } = params.managedInstall;
+    // Named vendor runtimes follow stable. Configured ACP definitions and
+    // dependency recipes already carry an explicit package identity/version.
+    const followsStable = !packageSetup && /^(?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]*$/i.test(packageName);
     const addArgs = [
-      '--dir', workspaceDir, 'add', params.managedInstall.packageName,
-      ...(params.managedInstall.allowBuild === true
-        ? [`--allow-build=${params.managedInstall.packageName}`, '--ignore-scripts=false']
+      '--dir', workspaceDir, 'add', followsStable ? `${packageName}@${AGENT_RUNTIME_NPM_STABLE_TAG}` : packageName,
+      // Save pnpm's resolved version in the promoted workspace. Exempt only
+      // the vendor package from the release-age hold, keeping it for dependencies.
+      ...(followsStable ? ['--save-exact', `--config.minimum-release-age-exclude=${packageName}`] : []),
+      ...(allowBuild === true
+        ? [`--allow-build=${packageName}`, '--ignore-scripts=false']
         : ['--ignore-scripts']),
     ];
-    params.onProgress?.({ t: 'log', line: `Installing ${params.managedInstall.packageName}` });
+    params.onProgress?.({ t: 'log', line: `Installing ${packageName}` });
     params.signal?.throwIfAborted();
     const invocation = resolveWindowsCommandInvocation({ command: pnpmCommand, args: addArgs, env: childEnv });
     try {

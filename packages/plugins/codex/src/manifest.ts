@@ -9,7 +9,6 @@ import type { HookHandler } from '@happier-dev/plugin-sdk/hooks';
 import { AGENT_DEFINITION, AGENT_STATE_SHARING_DESCRIPTOR } from './agent/definition.js';
 import { sanitizeCodexRetainedMaterializedHome } from './agent/auth/services/state/sharing/sanitizeRetainedMaterializedHome.js';
 import { CODEX_ACP_MANAGED_DEPENDENCY } from './agent/installables/definition.js';
-import { CODEX_SUPPORTED_RUNTIME_RELEASE_TAG } from './agent/cli/supportedRuntime.js';
 import {
   codexCliSessionCommandConfig,
   resolveCodexCliSessionExtraOptions,
@@ -193,7 +192,6 @@ export const CODEX_PLUGIN = definePlugin({
             managed: {
               kind: 'github_release_binary',
               githubRepo: 'openai/codex',
-              releaseTag: CODEX_SUPPORTED_RUNTIME_RELEASE_TAG,
               binaryName: 'codex',
               assetNameByPlatform: {
                 darwin: {

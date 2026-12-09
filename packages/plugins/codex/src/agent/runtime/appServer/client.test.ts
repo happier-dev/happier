@@ -278,9 +278,9 @@ describe('createCodexAppServerClient', () => {
             mcpServers: { context7: { command: '/fixture/context7', enabledTools: ['resolve-library-id'] } },
         }, context).then(async runtime => { await runtime.dispose(); return null; }, error => error);
         expect(failure).toMatchObject({ code: 'codex_tool_restriction_unsupported_runtime',
-            message: expect.stringContaining('machines.agents.install'), diagnostic: {
+            message: expect.stringContaining('qualified for tool confinement'), diagnostic: {
                 code: 'codex_tool_restriction_unsupported_runtime', severity: 'error',
-                message: expect.stringContaining('machines.agents.install'),
+                message: expect.stringContaining('qualified for tool confinement'),
             } });
         expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error',
             error: sanitizeNativeAgentSessionBoundaryError(failure, true) }).code)
@@ -642,11 +642,11 @@ describe('createCodexAppServerClient', () => {
             expect(results.every(result => result.status === 'fulfilled')).toBe(true);
         }
     });
-    it('accepts confinement on the exact runtime selected by the managed install recipe', async () => {
+    it('accepts the qualified runtime for confinement while managed acquisition follows stable', async () => {
         const recipe = PLUGIN_MANIFEST.contributes.agents[0]?.cli.install.managed;
-        expect(recipe).toMatchObject({ kind: 'github_release_binary', releaseTag: 'rust-v0.162.1' });
-        const version = recipe && 'releaseTag' in recipe && typeof recipe.releaseTag === 'string'
-            ? recipe.releaseTag.replace(/^rust-v/u, '') : '';
+        expect(recipe).toMatchObject({ kind: 'github_release_binary', githubRepo: 'openai/codex' });
+        expect(recipe).not.toHaveProperty('releaseTag');
+        const version = '0.162.1';
         const capture = createCapturingExec({
             async request(method): Promise<JsonValue> {
                 if (method === 'initialize') return { userAgent: `happier_cli/${version} (fixture)` };
@@ -698,7 +698,7 @@ describe('createCodexAppServerClient', () => {
             toolRestrictionAllowedMcpServerKeys: [],
         })).rejects.toMatchObject({ code: 'codex_tool_restriction_unsupported_runtime' });
     });
-    it.each(['0.159.2', '0.167.0'])('refuses empty-deny confinement before launching unverified runtime %s', async (version) => {
+    it.each(['0.159.2', '0.175.0'])('refuses empty-deny confinement before launching unverified runtime %s', async (version) => {
         const capture = createCapturingExec({
             async request(method): Promise<JsonValue> {
                 if (method === 'initialize') return { userAgent: `happier_cli/${version} (fixture)` };
@@ -713,7 +713,7 @@ describe('createCodexAppServerClient', () => {
             configOverrides: buildCodexAppServerConfigOverrides({}, { unlistedTools: 'deny', allowedTools: [] }).processOverrides,
         })).rejects.toMatchObject({
             code: 'codex_tool_restriction_unsupported_runtime',
-            message: expect.stringContaining('machines.agents.install'),
+            message: expect.stringContaining('qualified for tool confinement'),
         });
         expect(capture.specs).toEqual([]);
         expect(capture.connections).toEqual([]);

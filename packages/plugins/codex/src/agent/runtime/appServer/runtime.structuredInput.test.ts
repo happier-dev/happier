@@ -192,7 +192,7 @@ describe('Codex app-server structured input dispatch', () => {
     clientState.reset();
   });
 
-  it('captures scoped MCP discovery counts after opening the Codex thread', async () => {
+  it.each([CODEX_SUPPORTED_RUNTIME_VERSION, '0.175.0'])('captures scoped MCP discovery counts on Codex %s', async (nativeVersion) => {
     const debug = vi.fn();
     const request = clientState.request;
     let finishDiscovery!: (response: unknown) => void;
@@ -205,7 +205,7 @@ describe('Codex app-server structured input dispatch', () => {
       return request(method, params);
     });
     const runtime = createRuntime(undefined, {
-      debug, nativeVersion: CODEX_SUPPORTED_RUNTIME_VERSION,
+      debug, nativeVersion,
       mcpServers: { member_tools: { command: 'echo', args: ['private-launch-argument'] } },
     });
     try {

@@ -2,7 +2,7 @@ import { accessSync, constants as fsConstants, statSync } from 'node:fs';
 import { chmod, lstat, mkdir, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
-import { execFileWithDeadline, resolveExecutableCommand } from '../process/index.js';
+import { resolveExecutableCommand } from '../process/index.js';
 import type { downloadGitHubReleaseAsset as DownloadGitHubReleaseAsset } from './downloadGitHubReleaseAsset.js';
 import { resolveHappyHomeDirFromEnvironment } from './resolveHappyHomeDir.js';
 import { resolveManagedToolsRoot } from './managedToolsRoot.js';
@@ -243,50 +243,4 @@ export function buildManagedPnpmEnvironment(processEnv: NodeJS.ProcessEnv = proc
     npm_config_store_dir: join(installDir, 'store'),
     XDG_CACHE_HOME: processEnv.XDG_CACHE_HOME || join(homeDir, 'cache'),
   };
-}
-
-/** pnpm's built-in `minimumReleaseAge` default (minutes) from pnpm 11 on; earlier majors default to 0. */
-const PNPM_11_DEFAULT_MINIMUM_RELEASE_AGE_MINUTES = 24 * 60;
-
-/**
- * The release-age rule the managed installer applies to `pnpm add`, in ms: the value the
- * managed pnpm is configured with (`pnpm config get minimumReleaseAge`, which reports rc/env
- * settings), else that pnpm version's built-in default. `null` when there is no existing pnpm
- * to ask (a latest-version check never bootstraps one).
- */
-export async function readManagedPnpmMinimumReleaseAgeMs(
-  processEnv: NodeJS.ProcessEnv = process.env,
-  deps: Readonly<{ execFile?: typeof execFileWithDeadline }> = {},
-): Promise<number | null> {
-  const selected = selectManagedPnpmCommand(processEnv);
-  const pnpm = selected.kind === 'command' ? selected.command : null;
-  if (!pnpm) return null;
-  const execFile = deps.execFile ?? execFileWithDeadline;
-  const env = buildManagedPnpmEnvironment(processEnv);
-  const { resolveVendorInstallTimeoutMs } = await import('./install/vendorRecipeInstall.js');
-  const timeout = resolveVendorInstallTimeoutMs(processEnv);
-  const ask = async (args: ReadonlyArray<string>): Promise<string | null> => {
-    try {
-      const { stdout } = await execFile(pnpm, args, {
-        env,
-        cwd: managedPnpmInstallDir(processEnv),
-        encoding: 'utf8',
-        windowsHide: true,
-        ...(timeout > 0 ? { timeout } : {}),
-      });
-      return String(stdout).trim();
-    } catch {
-      return null;
-    }
-  };
-
-  const configuredValue = await ask(['config', 'get', 'minimumReleaseAge']);
-  if (configuredValue !== null && configuredValue !== '') {
-    const configured = Number(configuredValue);
-    if (Number.isFinite(configured) && configured >= 0) return configured * 60_000;
-  }
-
-  const major = Number.parseInt(String(await ask(['--version']) ?? ''), 10);
-  if (!Number.isFinite(major)) return null;
-  return major >= 11 ? PNPM_11_DEFAULT_MINIMUM_RELEASE_AGE_MINUTES * 60_000 : 0;
 }

@@ -1636,8 +1636,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
         },
         "binaryName": "codex",
         "githubRepo": "openai/codex",
-        "kind": "github_release_binary",
-        "releaseTag": "rust-v0.162.1"
+        "kind": "github_release_binary"
       },
       "manual": {
         "kind": "command"

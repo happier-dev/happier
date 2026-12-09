@@ -566,6 +566,12 @@ Before adding or changing an agent runtime, managed dependency, install, or upda
 
 Agent detection, install status, daemon validation, runtime spawning, and UI/managedDependencies must reuse the same source of truth. Agent CLIs should prefer user/system installs by default over Happier-managed installs unless an explicit setting says otherwise.
 
+Built-in Agent plugins declare the vendor's stable source. The managed installer
+resolves npm `latest` through managed pnpm and records the exact installed version
+in the promoted workspace. The release-age exclusion applies to the named vendor
+package. GitHub-backed installs resolve the latest stable release and verify the
+asset digest for the target OS and architecture.
+
 In 0.3 development, a GitHub-release Agent CLI (`github_release_binary`) can also be staged for another platform than this Machine's, for a Session target (container, VM) of another CPU architecture: `installAgentCliForTarget` (`packages/cli-common/src/agents/install.ts`) plans with the target platform, selects the asset for the target architecture from the same catalog declaration (`assetNameByPlatform`, else the conventional names), downloads and digest-verifies it through the same managed installer and promotion, and keeps it under `tools/targets/<platform>-<arch>/providers/<id>` (resolved by `resolveAgentCliManagedInstallRootForRuntime(..., { target })`; the host's own platform resolves to the ordinary root). A staged release is never this Machine's CLI; detection is the same managed command path. The Session target launch step places its declared files in the target (`docs/cli-architecture.md`).
 
 In 0.3 development, managed Agent installation publishes the providers directory, install

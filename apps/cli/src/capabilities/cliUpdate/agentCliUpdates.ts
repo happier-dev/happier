@@ -65,13 +65,6 @@ function readInstalledCli(data: unknown): InstalledCli | null {
   };
 }
 
-function describeAge(ms: number): string {
-  const minutes = Math.round(ms / 60_000);
-  if (minutes % (24 * 60) === 0) return minutes === 24 * 60 ? 'a day' : `${minutes / (24 * 60)} days`;
-  if (minutes % 60 === 0) return minutes === 60 ? 'an hour' : `${minutes / 60} hours`;
-  return minutes === 1 ? 'a minute' : `${minutes} minutes`;
-}
-
 /** Public capability probes expose update facts, never the daemon job's mutation path. */
 export function withAgentCliUpdateFacts(cap: Capability, agentId: string, deps: AgentCliUpdatesDeps = {}): Capability {
   return { ...cap, detect: withAgentCliUpdates(cap, agentId, deps).detect };
@@ -128,7 +121,7 @@ export function withAgentCliUpdates(cap: Capability, agentId: string, deps: Agen
       }
     };
     // GitHub reads (including refreshes) use the same owner as dependencies and
-    // installers. This cache is only for npm's source-specific release-age facts.
+    // installers. This cache is only for npm dist-tag lookups.
     if (resolveAgentCliLatestVersionSource(runtimeSpec, install)?.kind === 'github_release') return load();
     const key = JSON.stringify([install.installSource === 'managed' ? 'managed' : 'registry', install.npmPackageName ?? null]);
     const cached = latestVersionCache.get(key);
@@ -215,18 +208,6 @@ export function withAgentCliUpdates(cap: Capability, agentId: string, deps: Agen
     const afterInstallSource = afterInstall?.installSource ?? null;
     const latest = afterInstall ? await readLatestVersion(runtimeSpec, afterInstall, true) : null;
     if (after?.version && after.version === before.version) {
-      const held = latest?.heldVersion ?? null;
-      if (held && held.version !== after.version) {
-        const age = describeAge(held.minimumReleaseAgeMs);
-        return {
-          ok: false,
-          error: {
-            message: `${held.version} is less than ${age} old; Happier installs it once it's ${age} old.`,
-            code: 'update-held-by-release-age',
-          },
-          ...(result.logPath ? { logPath: result.logPath } : {}),
-        };
-      }
       // A clean run that left an installed version at or past the owner's latest is "already
       // up to date" (e.g. `claude update` → "Claude Code is up to date (2.1.283)").
       if (latest?.latestVersion && compareVersions(after.version, latest.latestVersion) >= 0) {

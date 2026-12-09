@@ -9,6 +9,7 @@ import { createCapabilitiesService, type Capability } from '@/capabilities/servi
 import { buildMachineAgentsDetectRequest } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { createTempDirSync, removeTempDirSync } from '@/testkit/fs/tempDir';
 
+
 import { withAgentCliUpdates } from './agentCliUpdates';
 import { fetchAgentCliLatestVersion } from '@happier-dev/cli-common/agents';
 import { fetchGitHubLatestRelease } from './githubReleaseLookup';
@@ -78,13 +79,13 @@ describe.skipIf(process.platform === 'win32')('withAgentCliUpdates (K6)', () => 
       resolveRuntimeSpec: () => claudeRuntimeSpec,
       buildContext: async () => ({ cliSnapshot: null }),
       // The registry is a network boundary; tests that need a latest version supply one.
-      fetchLatestVersion: async () => ({ latestVersion: null, heldVersion: null }),
+      fetchLatestVersion: async () => ({ latestVersion: null }),
       ...overrides,
     };
   }
 
   it('reports the install owner, its update command and a cached latest version', async () => {
-    const fetchLatestVersion = vi.fn(async () => ({ latestVersion: '2.2.0', heldVersion: null }));
+    const fetchLatestVersion = vi.fn(async () => ({ latestVersion: '2.2.0' }));
     const cap = withAgentCliUpdates(
       createInstalledCliCapability({ resolvedPath: launcher, version: () => '2.1.0' }),
       'claude',
@@ -145,7 +146,7 @@ describe.skipIf(process.platform === 'win32')('withAgentCliUpdates (K6)', () => 
       'claude',
       deps({ fetchLatestVersion: async () => {
         await vendorReply;
-        return { latestVersion: '2.2.0', heldVersion: null };
+        return { latestVersion: '2.2.0' };
       } }),
     );
     const service = createCapabilitiesService({
@@ -296,33 +297,13 @@ describe.skipIf(process.platform === 'win32')('withAgentCliUpdates (K6)', () => 
     const cap = withAgentCliUpdates(
       createInstalledCliCapability({ resolvedPath: launcher, version: () => readFileSync(versionFile, 'utf8') }),
       'claude',
-      deps({ fetchLatestVersion: async () => ({ latestVersion: '2.1.0', heldVersion: null }) }),
+      deps({ fetchLatestVersion: async () => ({ latestVersion: '2.1.0' }) }),
     );
 
     await expect(cap.invoke!({ method: 'install', params: { intent: 'update', allowVendorRecipeExecution: true } }))
       .resolves.toMatchObject({
         ok: true,
         result: { previousVersion: '2.1.0', version: '2.1.0', latestVersion: '2.1.0', alreadyCurrent: true },
-      });
-  });
-
-  it('names a release-age hold instead of reporting the unchanged version as unverified', async () => {
-    writeFileSync(versioned, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-    const cap = withAgentCliUpdates(
-      createInstalledCliCapability({ resolvedPath: launcher, version: () => readFileSync(versionFile, 'utf8') }),
-      'claude',
-      deps({
-        fetchLatestVersion: async () => ({
-          latestVersion: '2.1.0',
-          heldVersion: { version: '2.1.1', minimumReleaseAgeMs: 24 * 60 * 60_000 },
-        }),
-      }),
-    );
-
-    await expect(cap.invoke!({ method: 'install', params: { intent: 'update', allowVendorRecipeExecution: true } }))
-      .resolves.toMatchObject({
-        ok: false,
-        error: { code: 'update-held-by-release-age', message: "2.1.1 is less than a day old; Happier installs it once it's a day old." },
       });
   });
 });

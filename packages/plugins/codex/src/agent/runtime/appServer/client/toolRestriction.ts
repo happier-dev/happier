@@ -3,12 +3,12 @@ import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
 import type { AgentSessionNativeHomeService } from '@happier-dev/plugin-sdk/agents/runtime';
 import { readCodexAuthTokensFromNativeHome } from '../../../cli/auth/environment.js';
-import { CODEX_SUPPORTED_RUNTIME_VERSION, CODEX_TOOL_RESTRICTION_RUNTIME_REMEDY } from '../../../cli/supportedRuntime.js';
+import { CODEX_TOOL_RESTRICTION_RUNTIME_REMEDY, isCodexToolRestrictionRuntimeQualified } from '../../../cli/supportedRuntime.js';
 import type { DisposableCodexAppServerClient } from '../client.js';
 import { codexProcessExitedSuccessfully } from '../connection.js';
 
 export function assertCodexToolRestrictionRuntimeSupported(version: string | undefined): void {
-    if (version !== CODEX_SUPPORTED_RUNTIME_VERSION) {
+    if (!isCodexToolRestrictionRuntimeQualified(version)) {
         throw new PluginError({ code: 'codex_tool_restriction_unsupported_runtime',
             message: CODEX_TOOL_RESTRICTION_RUNTIME_REMEDY, retryable: false });
     }

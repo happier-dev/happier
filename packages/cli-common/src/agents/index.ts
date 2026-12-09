@@ -240,12 +240,6 @@ export async function ensureManagedPnpmCommand(
   return await (await import('./managedPnpm.js')).ensureManagedPnpmCommand(...args);
 }
 
-export async function readManagedPnpmMinimumReleaseAgeMs(
-  ...args: Parameters<typeof import('./managedPnpm.js').readManagedPnpmMinimumReleaseAgeMs>
-): ReturnType<typeof import('./managedPnpm.js').readManagedPnpmMinimumReleaseAgeMs> {
-  return await (await import('./managedPnpm.js')).readManagedPnpmMinimumReleaseAgeMs(...args);
-}
-
 export async function resolveInstalledJavaScriptTool(
   ...args: Parameters<typeof import('./installedJavaScriptTool.js').resolveInstalledJavaScriptTool>
 ): ReturnType<typeof import('./installedJavaScriptTool.js').resolveInstalledJavaScriptTool> {

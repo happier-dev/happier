@@ -99,7 +99,7 @@ import {
 import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, buildCodexPromptProfileConfig, buildCodexUserMcpServerDisableConfig, resolveCodexHostFunctionNamespace, listCodexAppServerMcpServerNames } from './config/overrides.js';
 import type { CodexCodeModePreference } from './config/overrides.js';
 import { isFirstPartyHappierMcpBridgeServerName } from '../../mcp/serverKeys.js';
-import { CODEX_SUPPORTED_RUNTIME_VERSION } from '../../cli/supportedRuntime.js';
+import { parseCodexCliStableVersion } from '../../cli/detect.js';
 import {
   CODEX_APP_SERVER_REASONING_EFFORT_CONFIG_OPTION_ID,
   CODEX_APP_SERVER_SERVICE_TIER_CONFIG_OPTION_ID,
@@ -928,10 +928,13 @@ export function createCodexAppServerRuntime(
     if (params.happierSessionId === undefined) return;
     const managedServers = [...mcpServerKeys].filter(([wireName]) => !isFirstPartyHappierMcpBridgeServerName(wireName));
     if (managedServers.length === 0) return;
-    // A thread ID plus the injected server key reuses Codex's current MCP connection.
-    // Earlier servers can ignore those fields and enumerate ambient MCP inventory.
-    const canReadScopedStatus = params.appServerTransport !== 'daemonProxy'
-      && appServerClient.launchFeatures.nativeVersion === CODEX_SUPPORTED_RUNTIME_VERSION;
+    // The 0.162.1 App Server contract documents threadId, serverName and toolsAndAuthOnly.
+    // https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/app-server/README.md#mcp-server-capabilities
+    // Older servers can ignore those fields and enumerate ambient inventory.
+    const version = parseCodexCliStableVersion(appServerClient.launchFeatures.nativeVersion ?? '');
+    const scopedStatusSupported = version
+      && (version.major > 0 || version.minor > 162 || (version.minor === 162 && version.patch >= 1));
+    const canReadScopedStatus = params.appServerTransport !== 'daemonProxy' && scopedStatusSupported;
     // Discovery may await optional startup, so keep it off the Session open path.
     void Promise.all(managedServers.map(async ([wireName, injectedKey]) => {
       const identity = { wireName, injectedKey };

@@ -2385,16 +2385,13 @@ Inventory and admitted jobs carry their install execution scope so UI surfaces
 consume the owner's eligibility. Agent uninstall, Machine capabilities,
 Computer use provider installation, Docker removal and setup remain Manage-only.
 
-An Agent's `cli.install.managed` GitHub recipe may declare `releaseTag` to pin
-its supported native release. In current 0.3 development source, managed acquisition
-reads that tag's public GitHub release assets and SHA-256 digests through the shared
-release reader, then downloads the exact asset without a REST API lookup. Missing
-or ambiguous integrity metadata fails closed; an unavailable declared tag never
-falls back to latest. Managed update-version checks derive the version from the
-declared pin without network access. Omission retains
-latest-release behavior. Independently owned native and package-manager installs
-retain their own latest-version source. Bundled and installed Agent plugins
-share this contract.
+Built-in Agent plugins declare their vendor package or GitHub release source.
+The managed installer resolves npm `latest` or the stable GitHub asset for the
+target platform at install and update. Update inventory uses the same channel.
+An installed third-party Agent plugin with an explicit `releaseTag` continues to
+use that tag and its SHA-256 metadata through the shared release reader. Native
+and package-manager installs retain their own update source. Bundled and installed
+Agent plugins share the same acquisition owner.
 
 REST responses reporting an exhausted GitHub rate limit retain a typed
 `rate_limited` install-job failure and the reported reset time in its diagnostic
