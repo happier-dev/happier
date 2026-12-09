@@ -143,7 +143,14 @@ async function readAuggieJournal(
   if (!tree.header || tree.header.sessionId !== id || tree.header.createdAtMs === null) {
     throw new AuggieSourceError('unsupported');
   }
-  const title = tree.activeBranch.findLast(entry => entry.type === 'session_info')?.record.name;
+  let title: unknown;
+  for (let index = tree.activeBranch.length - 1; index >= 0; index -= 1) {
+    const entry = tree.activeBranch[index];
+    if (entry?.type === 'session_info') {
+      title = entry.record.name;
+      break;
+    }
+  }
   return {
     id, history: [], createdAtMs: tree.header.createdAtMs, updatedAtMs: Number(BigInt(stamp.mtimeNs) / 1_000_000n),
     ...(typeof title === 'string' && title ? { title } : {}),
