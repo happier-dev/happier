@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { parse } from 'yaml';
 import { evaluate } from './releaseConditionsTestkit.mjs';
+import { inheritedCallerAdmission } from './guardAdmissionTestkit.mjs';
 
 const directory = new URL('../../.github/workflows/', import.meta.url);
 const workflows = Object.fromEntries(readdirSync(directory).filter(file => /\.yml$/.test(file))
@@ -89,9 +90,10 @@ function descendants(root, seen = new Set()) {
   return seen;
 }
 test('scheduled caller chains and direct desktop dispatch retain child admission and publishing', () => {
-  const roots = ['nightly-dev.yml', 'nightly-alpha.yml', 'release-build-dry-run.yml'].filter(file => workflows[file]);
-  assert.ok(roots.includes('nightly-dev.yml'));
-  assert.ok(descendants('nightly-dev.yml').has('publish-github-release.yml'), 'nightly desktop chain reaches GitHub publisher');
+  const roots = ['release.yml', 'nightly-alpha.yml', 'release-build-dry-run.yml'].filter(file => workflows[file]);
+  assert.ok(roots.includes('release.yml'));
+  assert.ok(workflows['release.yml'].on.schedule);
+  assert.ok(descendants('release.yml').has('publish-github-release.yml'), 'scheduled desktop chain reaches GitHub publisher');
   roots.push('build-tauri.yml');
   let evaluated = 0;
   for (const root of roots) {
@@ -117,14 +119,15 @@ test('scheduled caller chains and direct desktop dispatch retain child admission
         evaluated++;
         continue;
       }
+      const inherited = root === 'release.yml' && Boolean(evaluate(inheritedCallerAdmission(file, workflows), inputs, needs, context));
       const refGuard = workflow.jobs.trusted_ref_guard;
       assert.ok(refGuard, `${root} -> ${file} retains control-ref admission`);
-      assert.equal(Boolean(evaluate(refGuard.if ?? '${{ true }}', inputs, needs, context)), true, `${root} -> ${file} must run control-ref guard`);
+      const refGuardRuns = Boolean(evaluate(refGuard.if ?? '${{ true }}', inputs, needs, context));
+      if (!inherited) assert.equal(refGuardRuns, true, `${root} -> ${file} checks its own control ingress`);
       assert.ok(guard, `${root} -> ${file} requires actor admission`);
       const actor = guard.steps.find(step => step.uses === './.github/actions/release-actor-guard');
       assert.ok(actor, file);
-      assert.equal(Boolean(evaluate(guard.if ?? '${{ true }}', inputs, needs, context)), true, `${root} -> ${file} runs actor job`);
-      assert.equal(Boolean(evaluate(actor.if ?? '${{ true }}', inputs, needs, context)), true, `${root} -> ${file} runs actor check`);
+      assert.equal(Boolean(evaluate(guard.if ?? '${{ true }}', inputs, needs, context)) && Boolean(evaluate(actor.if ?? '${{ true }}', inputs, needs, context)), !inherited, `${root} -> ${file} consumes entry actor admission or checks its own ingress`);
       for (const [id, job] of Object.entries(workflow.jobs)) {
         if (!job.if?.includes("needs.release_actor_guard.result == 'skipped'")) continue;
         // Each job mutates guard results; keep its positive fixtures independent.
@@ -132,7 +135,8 @@ test('scheduled caller chains and direct desktop dispatch retain child admission
         assert.ok(fixture, `${root} -> ${file}/${id} admits successful actor and ref guards`);
         for (const result of ['skipped', 'success', 'failure']) {
           fixture.needs.release_actor_guard.result = result;
-          assert.equal(Boolean(evaluate(job.if, fixture.inputs, fixture.needs, context)), result === 'success', `${root} -> ${file}/${id}: actor ${result}`);
+          if (inherited) fixture.needs.trusted_ref_guard.result = refGuardRuns ? 'success' : result;
+          assert.equal(Boolean(evaluate(job.if, fixture.inputs, fixture.needs, context)), result === 'success' || (inherited && result === 'skipped'), `${root} -> ${file}/${id}: actor ${result}`);
         }
         evaluated++;
       }

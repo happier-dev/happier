@@ -1,3 +1,4 @@
+import { evaluate } from './releaseConditionsTestkit.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -8,12 +9,13 @@ test('nightlies consume stable production proof through the shared exact-source 
   const { readFileSync } = await import('node:fs');
   const { join } = await import('node:path');
   const { parse } = await import('yaml');
-  const nightly = parse(readFileSync(join(root, '.github/workflows/nightly-dev.yml'), 'utf8'));
+  const nightly = parse(readFileSync(join(root, '.github/workflows/release.yml'), 'utf8'));
   assert.equal(nightly.jobs.verify_source_ci.uses, './.github/workflows/release-source-validation.yml');
   assert.equal(nightly.jobs.verify_source_ci.with.validation_profile, 'stable');
   assert.equal(nightly.jobs.verify_source_ci.with.nightly, true);
   assert.equal(nightly.jobs.verify_source_ci.with.base_refs, 'main');
-  assert.equal(nightly.jobs.release_verify.with.source_binary_smoke_validated, "${{ needs.verify_source_ci.outputs.binary_smoke_production == 'success' }}");
+  assert.equal(nightly.jobs.release_dev.with.shared_binary_smoke_dev, '${{ needs.verify_source_ci.outputs.binary_smoke_production }}');
+  assert.equal(nightly.jobs.release_dev.with.shared_source_contracts_dev, '${{ needs.verify_source_ci.outputs.source_contracts_production }}');
   const source = parse(readFileSync(join(root, '.github/workflows/release-source-validation.yml'), 'utf8'));
   assert.equal(source.on.workflow_call.inputs.nightly.default, false);
   const selection = source.jobs.source_plan.steps.find((step) => step.id === 'selection');
@@ -31,7 +33,7 @@ test('nightly production policy consumes proof or runs one fallback and never pr
   const { tmpdir } = await import('node:os');
   const { spawnSync } = await import('node:child_process');
   const { parse } = await import('yaml');
-  const nightly = parse(readFileSync(join(root, '.github/workflows/nightly-dev.yml'), 'utf8'));
+  const nightly = parse(readFileSync(join(root, '.github/workflows/release.yml'), 'utf8'));
   const source = parse(readFileSync(join(root, nightly.jobs.verify_source_ci.uses), 'utf8'));
   const step = source.jobs.source_contracts.steps.find((step) => step.id === 'contracts');
   const scratch = mkdtempSync(join(tmpdir(), 'happier-nightly-production-proof-'));
@@ -119,7 +121,12 @@ test('publisher proof is available only to reusable calls and is projected by ch
   const channel = parse(readFileSync(join(workflows, 'release-channel.yml'), 'utf8'));
   for (const job of Object.values(channel.jobs)) {
     if (/workflows\/(publish-(cli-binaries|hstack-binaries|server-runtime|runner-binaries|ui-web)|release-npm)\.yml$/.test(job.uses ?? '')) {
-      assert.equal(job.with.source_contracts_result, "${{ inputs[format('shared_source_contracts_{0}', inputs.environment == 'production' && 'production' || 'preview')] }}");
+      for (const environment of ['dev', 'preview', 'production']) {
+        const inputs = { environment, shared_source_contracts_dev: 'dev-proof', shared_source_contracts_preview: 'preview-proof', shared_source_contracts_production: 'production-proof' };
+        assert.equal(evaluate(job.with.source_contracts_result, inputs, {}), `${environment}-proof`);
+        inputs[`shared_source_contracts_${environment}`] = '';
+        assert.equal(evaluate(job.with.source_contracts_result, inputs, {}), '', 'a missing policy proof cannot fall back to another channel');
+      }
     }
   }
   for (const name of readdirSync(workflows).filter((name) => /^publish-(cli-binaries|hstack-binaries|server-runtime|runner-binaries|ui-web)\.yml$/.test(name))) {

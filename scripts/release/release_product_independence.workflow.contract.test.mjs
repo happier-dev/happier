@@ -77,3 +77,36 @@ test('web deployment requires its signed candidate while unrelated products may 
   needs.finalize_ui.result = 'failure';
   assert.equal(evaluate(workflow.jobs.deploy_ui.if, needs), false, 'failed desktop finalization prevents publication');
 });
+
+
+test('dev publishes each verified sibling with dev references and no standard side effects', () => {
+  const needs = Object.fromEntries(Object.keys(workflow.jobs).map((id) => [id, { result: 'failure', outputs: {} }]));
+  needs.plan.result = 'success';
+  needs.plan.outputs.value = JSON.stringify({ publish_cli_binaries_needed: 'true', publish_stack: 'true', publish_server_runtime_needed: 'true', publish_ui_web_needed: 'true', ui_mobile_requested: 'true', ui_desktop_requested: 'true', deploy_ui_requested: 'true', deploy_server_requested: 'true', deploy_website_requested: 'true', deploy_docs_requested: 'true', deploy_ui_expo_action: 'full', deploy_ui_desktop_mode: 'build_and_publish' });
+  const inputs = { dry_run: false, environment: 'dev', shared_desktop_prepared: false, shared_dev_mobile_prepared: false };
+  for (const [product, publisher] of [['cli', 'cli_binaries'], ['stack', 'hstack_binaries'], ['server', 'server_runtime'], ['ui_web', 'ui_web']]) {
+    needs[`publish_${publisher}`] = { result: 'success', outputs: { version: '1.2.3-dev.4' } };
+    needs.verify_candidates.outputs[`${product}_verified`] = 'true';
+    const promotion = workflow.jobs[`promote_${publisher}`];
+    assert.equal(evaluateCondition(promotion.if, inputs, needs), true, `${product} survives failed siblings on dev`);
+    assert.equal(evaluateCondition(promotion.with.channel, inputs, needs), 'dev');
+    assert.equal(evaluateCondition(promotion.with.allow_stable, inputs, needs), false);
+    needs.verify_candidates.outputs[`${product}_verified`] = 'false';
+    assert.equal(evaluateCondition(promotion.if, inputs, needs), false);
+    needs[`publish_${publisher}`].result = 'failure';
+  }
+  needs.verify_candidates.result = 'success';
+  needs.finalize_ui.result = 'success';
+  needs.prepare_ui.result = 'success';
+  for (const id of ['promote_main', 'promote_preview', 'sync_dev', 'promote_github_latest', 'prepare_ui', 'publish_ui_native', 'publish_ui_apk', 'deploy_ui', 'deploy_server', 'deploy_website', 'deploy_docs', 'publish_homebrew_tap']) {
+    assert.equal(evaluateCondition(workflow.jobs[id].if, inputs, needs), false, `${id} must be standard-only`);
+  }
+  assert.equal(evaluateCondition(workflow.jobs.publish_npm.with.npm_tag, inputs, needs), 'dev');
+  assert.equal(evaluateCondition(workflow.jobs.publish_docker.with.channel, inputs, needs), 'dev');
+  assert.equal(evaluateCondition(workflow.jobs.publish_docker.with.push_latest, inputs, needs), false);
+  assert.equal(workflow.jobs.publish_ui_mobile.uses, './.github/workflows/publish-ui-mobile-dev.yml');
+  assert.equal(workflow.jobs.publish_ui_desktop.uses, './.github/workflows/build-tauri.yml');
+  assert.equal(workflow.jobs.publish_ui_desktop.with.environment, 'dev');
+  assert.ok(workflow.jobs.release_verify.needs.includes('publish_ui_mobile'));
+  assert.ok(workflow.jobs.release_verify.needs.includes('publish_ui_desktop'));
+});

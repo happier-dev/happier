@@ -30,6 +30,8 @@ on:
         value: ${{ jobs.resolve.outputs.verification_risks_json }}
       desktop_run_number:
         value: ${{ jobs.resolve.outputs.desktop_run_number }}
+      desktop_origin_run_id:
+        value: ${{ jobs.resolve.outputs.desktop_origin_run_id }}
       desktop_artifacts:
         value: ${{ jobs.resolve.outputs.desktop_artifacts }}
       desktop_finalized_artifacts:
@@ -120,6 +122,7 @@ jobs:
     outputs:
       verification_risks_json: ${{ steps.resolve.outputs.verification_risks_json }}
       desktop_run_number: ${{ steps.resolve.outputs.desktop_run_number }}
+      desktop_origin_run_id: ${{ steps.resolve.outputs.desktop_origin_run_id }}
       desktop_artifacts: ${{ steps.resolve.outputs.desktop_artifacts }}
       desktop_finalized_artifacts: ${{ steps.resolve.outputs.desktop_finalized_artifacts }}
       source_sha: ${{ steps.resolve.outputs.source_sha }}

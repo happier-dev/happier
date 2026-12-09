@@ -1,7 +1,9 @@
-name: RELEASE — Publish (stable)
-run-name: ${{ inputs.hmaint_operation_id != '' && format('RELEASE — Publish ({0}, {1})', inputs.hmaint_operation_id, inputs.hmaint_attempt_id) || 'RELEASE — Publish (manual)' }}
+name: RELEASE — Publish
+run-name: ${{ inputs.hmaint_operation_id != '' && format('RELEASE — Publish ({0}, {1})', inputs.hmaint_operation_id, inputs.hmaint_attempt_id) || (github.event_name == 'schedule' && 'RELEASE — Publish (dev)' || 'RELEASE — Publish (manual)') }}
 
 on:
+  schedule:
+    - cron: "17 2 * * *"
   workflow_dispatch:
     inputs:
       validation_profile:
@@ -137,11 +139,12 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: release-unified-${{ inputs.environment }}
+  group: release-unified-${{ github.event_name == 'schedule' && 'dev' || inputs.environment }}
   cancel-in-progress: false
 
 jobs:
   release_preflight:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     name: Admit release inputs, exact source and actor
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -679,3 +682,393 @@ jobs:
               --from-stage "stage:preview" \
               --to-stage "$TO_STAGE"
           fi
+
+  release_priority:
+    if: ${{ github.event_name == 'schedule' }}
+    name: Yield nightly work to active releases
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    outputs:
+      admitted: ${{ steps.release.outputs.admitted }}
+    steps:
+      - name: Check release activity once before nightly admission
+        id: release
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea
+        with:
+          script: |
+            const { data } = await github.rest.actions.listWorkflowRuns({
+              ...context.repo, workflow_id: 'release.yml', status: 'in_progress', event: 'workflow_dispatch', per_page: 1,
+            });
+            const admitted = data.total_count === 0;
+            core.setOutput('admitted', String(admitted));
+            if (!admitted) core.notice('Nightly skipped: a release is in progress. The next nightly can retry.');
+
+  schedule_admission:
+    needs: [release_priority]
+    if: ${{ needs.release_priority.outputs.admitted == 'true' }}
+    name: Admit nightly and resolve resumable candidates
+    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      source_sha: ${{ steps.resolve.outputs.source_sha }}
+      cli_version: ${{ steps.resolve.outputs.cli_version }}
+      stack_version: ${{ steps.resolve.outputs.stack_version }}
+      server_version: ${{ steps.resolve.outputs.server_version }}
+      ui_web_version: ${{ steps.resolve.outputs.ui_web_version }}
+      verification_risks_json: ${{ steps.resolve.outputs.verification_risks_json }}
+    steps:
+      - name: Reject cross-repository or untrusted nightly control
+        env:
+          CALLER_REPOSITORY: ${{ github.repository }}
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+        run: |
+          set -euo pipefail
+          test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
+          case "$WORKFLOW_REF" in
+            "$WORKFLOW_REPOSITORY/.github/workflows/release.yml@refs/heads/dev") ;;
+            *) echo "Untrusted nightly workflow ref: $WORKFLOW_REF" >&2; exit 1 ;;
+          esac
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - name: Authorize nightly actor
+        uses: ./.github/actions/release-actor-guard
+        with:
+          team_slug: release-admins
+          app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+      - name: Resolve resumable nightly candidates
+        id: resolve
+        uses: ./.github/actions/resolve-release-resume
+        with:
+          origin_run_id: ${{ inputs.resume_run_id }}
+          expected_workflow: .github/workflows/release.yml
+          expected_channel: dev
+
+  prepare_release_candidate:
+    name: Prepare exact nightly candidate
+    needs: [schedule_admission]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      source_sha: ${{ steps.ci_evidence.outputs.source_sha }}
+      head_sha: ${{ steps.identity.outputs.head_sha }}
+      release_message: ${{ steps.identity.outputs.release_message }}
+      release_needed: ${{ steps.release_need.outputs.release_needed }}
+      ci_run_id: ${{ steps.ci_evidence.outputs.ci_run_id }}
+      waiting_for_ci: ${{ steps.release_need.outputs.waiting_for_ci }}
+      decision: ${{ steps.release_need.outputs.decision }}
+    steps:
+      - name: Checkout requested nightly source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.schedule_admission.outputs.source_sha || (github.event_name == 'workflow_dispatch' && github.event.inputs.source_ref || 'dev') }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Bind exact nightly source SHA
+        id: identity
+        run: |
+          set -euo pipefail
+          head_sha="$(git rev-parse HEAD)"
+          test "$(printf '%s' "$head_sha" | wc -c | tr -d ' ')" = "40"
+          echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
+          echo "release_message=Automated nightly dev release." >> "$GITHUB_OUTPUT"
+      - name: Bind completed exact-source CI evidence
+        id: ci_evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ steps.identity.outputs.head_sha }}
+          REQUESTED_CI_RUN_ID: ${{ inputs.ci_run_id }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "schedule" ]; then
+            if [ -z "$REQUESTED_CI_RUN_ID" ]; then
+              echo "ci_run_id is required for a manually dispatched nightly." >&2
+              exit 1
+            fi
+            echo "ci_run_id=$REQUESTED_CI_RUN_ID" >> "$GITHUB_OUTPUT"
+            echo "source_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+            echo "ci_available=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          endpoint="repos/${GITHUB_REPOSITORY}/actions/workflows/tests.yml/runs?branch=dev&event=push&status=success&per_page=100"
+          read -r ci_run_id candidate_sha <<EOF
+          $(gh api "$endpoint" --jq '.workflow_runs | map(select(.head_branch == "dev" and .event == "push" and .status == "completed" and .conclusion == "success")) | sort_by(.id) | last | if . == null then "" else "\(.id) \(.head_sha)" end')
+          EOF
+          if [ -z "${ci_run_id:-}" ] || [ -z "${candidate_sha:-}" ]; then
+            echo "ci_run_id=" >> "$GITHUB_OUTPUT"
+            echo "source_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+            echo "ci_available=false" >> "$GITHUB_OUTPUT"
+            echo "No completed canonical dev CI attestation exists; this schedule is not releasable." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          head_status="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${candidate_sha}...${HEAD_SHA}" --jq .status)"
+          if [ "$head_status" != "ahead" ] && [ "$head_status" != "identical" ]; then
+            echo "Newest successful dev CI SHA ${candidate_sha} is not an ancestor of current dev HEAD ${HEAD_SHA}." >&2
+            exit 1
+          fi
+          echo "ci_run_id=$ci_run_id" >> "$GITHUB_OUTPUT"
+          echo "source_sha=$candidate_sha" >> "$GITHUB_OUTPUT"
+          echo "ci_available=true" >> "$GITHUB_OUTPUT"
+      - name: Determine whether scheduled publication is needed
+        id: release_need
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ steps.identity.outputs.head_sha }}
+          SOURCE_SHA: ${{ steps.ci_evidence.outputs.source_sha }}
+          CI_AVAILABLE: ${{ steps.ci_evidence.outputs.ci_available }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "schedule" ]; then
+            echo "release_needed=true" >> "$GITHUB_OUTPUT"
+            echo "waiting_for_ci=false" >> "$GITHUB_OUTPUT"
+            echo "decision=publish" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$CI_AVAILABLE" != "true" ]; then
+            echo "release_needed=false" >> "$GITHUB_OUTPUT"
+            echo "waiting_for_ci=true" >> "$GITHUB_OUTPUT"
+            echo "decision=blocked_ci" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          resolve_tag_commit() {
+            tag="$1"
+            read -r object_type object_sha <<EOF
+          $(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" --jq '.object.type + " " + .object.sha')
+          EOF
+            while [ "$object_type" = "tag" ]; do
+              read -r object_type object_sha <<EOF
+          $(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${object_sha}" --jq '.object.type + " " + .object.sha')
+          EOF
+            done
+            test "$object_type" = "commit"
+            printf '%s\n' "$object_sha"
+          }
+
+          all_current=true
+          for tag in server-dev stack-dev cli-dev ui-web-dev; do
+            if ! actual="$(resolve_tag_commit "$tag")"; then
+              echo "::warning::Could not resolve ${tag}; the certified candidate will repair it."
+              all_current=false
+              continue
+            fi
+            if [ "$actual" = "$SOURCE_SHA" ]; then
+              continue
+            fi
+            all_current=false
+            promotion_status="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${actual}...${SOURCE_SHA}" --jq .status)"
+            if [ "$promotion_status" != "ahead" ]; then
+              echo "Refusing to move ${tag} from ${actual} to non-forward candidate ${SOURCE_SHA} (${promotion_status})." >&2
+              exit 1
+            fi
+          done
+
+          if [ "$all_current" = "true" ]; then
+            echo "release_needed=false" >> "$GITHUB_OUTPUT"
+            if [ "$HEAD_SHA" != "$SOURCE_SHA" ]; then
+              echo "waiting_for_ci=true" >> "$GITHUB_OUTPUT"
+              echo "decision=blocked_ci" >> "$GITHUB_OUTPUT"
+              echo "Newest certified SHA ${SOURCE_SHA} is already promoted, but dev HEAD ${HEAD_SHA} is not CI-certified." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "waiting_for_ci=false" >> "$GITHUB_OUTPUT"
+              echo "decision=already_current" >> "$GITHUB_OUTPUT"
+              echo "Exact certified SHA ${SOURCE_SHA} is already promoted."
+            fi
+            exit 0
+          fi
+
+          echo "release_needed=true" >> "$GITHUB_OUTPUT"
+          echo "waiting_for_ci=false" >> "$GITHUB_OUTPUT"
+          echo "decision=publish" >> "$GITHUB_OUTPUT"
+
+  verify_source_ci:
+    name: Validate exact nightly source once
+    needs: [prepare_release_candidate]
+    if: ${{ needs.prepare_release_candidate.outputs.release_needed == 'true' }}
+    uses: ./.github/workflows/release-source-validation.yml
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    with:
+      nightly: true
+      validation_profile: stable
+      source_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
+      source_branch: dev
+      ci_run_id: ${{ needs.prepare_release_candidate.outputs.ci_run_id }}
+      base_refs: main
+      dry_run: false
+      waive_ci: false
+      deploy_targets: ""
+      force_deploy: false
+
+  nightly_waiting_for_ci:
+    name: Nightly waiting for exact-source CI
+    needs: [prepare_release_candidate]
+    if: ${{ needs.prepare_release_candidate.outputs.waiting_for_ci == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Record non-releasable scheduled source
+        env:
+          SOURCE_SHA: ${{ needs.prepare_release_candidate.outputs.source_sha }}
+        run: |
+          echo "Nightly ${SOURCE_SHA} cannot advance because current dev has no newer CI-certified source; no build or publication was started." >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+  nightly_noop:
+    name: Skip already completed nightly
+    needs: [prepare_release_candidate]
+    if: ${{ needs.prepare_release_candidate.outputs.release_needed == 'false' && needs.prepare_release_candidate.outputs.waiting_for_ci != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Record no-op
+        env:
+          SOURCE_SHA: ${{ needs.prepare_release_candidate.outputs.source_sha }}
+        run: echo "Nightly ${SOURCE_SHA} was already completed and promoted; no publication work is needed." >> "$GITHUB_STEP_SUMMARY"
+
+  plan_dev:
+    name: Plan certified dev channel
+    needs: [prepare_release_candidate]
+    if: ${{ needs.prepare_release_candidate.outputs.release_needed == 'true' }}
+    uses: ./.github/workflows/release-channel-plan.yml
+    secrets: inherit
+    with:
+      request_json: '{}'
+      admission_json: ${{ toJSON(needs.prepare_release_candidate.outputs) }}
+      environment: dev
+
+  release_dev:
+    name: Publish certified dev channel
+    needs: [plan_dev, verify_source_ci, prepare_ui_mobile, prepare_ui_desktop]
+    if: ${{ !cancelled() && needs.plan_dev.result == 'success' && needs.verify_source_ci.result == 'success' }}
+    permissions:
+      actions: write
+      contents: write
+      id-token: write
+      issues: write
+      packages: write
+      pull-requests: read
+    uses: ./.github/workflows/release-channel.yml
+    secrets: inherit
+    with:
+      environment: dev
+      dry_run: false
+      deploy_targets: ""
+      force_deploy: false
+      ui_expo_action: none
+      desktop_mode: none
+      waive_ci: false
+      release_notes_id: ""
+      confirm: ""
+      shared_plan_json: ${{ needs.plan_dev.outputs.plan_json }}
+      shared_preparation_success: ${{ needs.plan_dev.result == 'success' }}
+      shared_dev_mobile_prepared: ${{ needs.prepare_ui_mobile.result == 'success' }}
+      shared_desktop_prepared: ${{ needs.prepare_ui_desktop.result == 'success' }}
+      validation_profile: integrated
+      shared_source_validation_sha: ${{ needs.verify_source_ci.outputs.source_sha }}
+      shared_ci_result: ${{ needs.verify_source_ci.outputs.ci_result }}
+      shared_mysql_result: ${{ needs.verify_source_ci.outputs.mysql_result }}
+      shared_platform_result: ${{ needs.verify_source_ci.outputs.platform_result }}
+      shared_trust_roots_result: ${{ needs.verify_source_ci.outputs.trust_roots_result }}
+      shared_source_contracts_dev: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
+      shared_binary_smoke_dev: ${{ needs.verify_source_ci.outputs.binary_smoke_production }}
+
+  prepare_ui_mobile:
+    name: Prepare UI mobile OTA (dev)
+    if: ${{ needs.prepare_release_candidate.outputs.release_needed == 'true' }}
+    needs: [prepare_release_candidate, verify_source_ci]
+    permissions:
+      contents: write
+      actions: write
+    uses: ./.github/workflows/publish-ui-mobile-dev.yml
+    secrets: inherit
+    with:
+      source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
+      preparation_only: true
+      publish_ota: true
+      publish_android_apk: false
+      submit_ios_testflight: false
+      release_message: ${{ needs.prepare_release_candidate.outputs.release_message }}
+
+  prepare_ui_desktop:
+    name: Prepare unsigned UI desktop (dev)
+    if: ${{ needs.prepare_release_candidate.outputs.release_needed == 'true' }}
+    needs: [prepare_release_candidate, verify_source_ci]
+    uses: ./.github/workflows/build-tauri.yml
+    secrets: inherit
+    with:
+      environment: dev
+      resume_run_id: ${{ inputs.resume_run_id }}
+      source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
+      preparation_only: true
+      publish_release: false
+      release_message: ${{ needs.prepare_release_candidate.outputs.release_message }}
+
+  scheduled_idle_status:
+    name: Project terminal nightly release status
+    if: ${{ always() && github.event_name == 'schedule' && needs.prepare_release_candidate.outputs.decision != 'publish' }}
+    needs: [prepare_release_candidate, nightly_waiting_for_ci, nightly_noop]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-control
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .release-control/.node-version
+
+      - name: Project nightly release status facts
+        env:
+          RELEASE_RUN: ${{ github.run_id }}
+          RELEASE_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RELEASE_RUN_NAME: RELEASE — Dev
+          SOURCE_SHA: ${{ needs.prepare_release_candidate.outputs.source_sha || 'unavailable' }}
+          NIGHTLY_DECISION: ${{ needs.prepare_release_candidate.outputs.decision || 'blocked_ci' }}
+          CANDIDATE_RESULT: ${{ needs.prepare_release_candidate.result }}
+        run: |
+          set -euo pipefail
+          node "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/project-release-status.mjs" \
+            --mode nightly \
+            --out "$RUNNER_TEMP/release-status.json" \
+            --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload nightly release status artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: happier-release-status-dev
+          path: ${{ runner.temp }}/release-status.json
+          if-no-files-found: error
+          overwrite: true

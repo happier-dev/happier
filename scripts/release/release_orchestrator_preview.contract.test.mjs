@@ -76,11 +76,7 @@ test('release workflow publishes server runner only when explicitly requested', 
     /publish_server_runtime:[\s\S]*?uses:\s*\.\/\.github\/workflows\/publish-server-runtime\.yml/,
     'server runtime publishing should be handled by a dedicated workflow (decoupled from SaaS deploy)',
   );
-  assert.match(
-    raw,
-    /publish_server_runtime:[\s\S]*?channel:\s*\$\{\{\s*inputs\.environment == 'production' && 'stable' \|\| 'preview'\s*\}\}/,
-    'server runtime publishing should select stable vs preview through the shared channel mapping',
-  );
+  for (const [environment, channel] of [['production', 'stable'], ['preview', 'preview'], ['dev', 'dev']]) assert.equal(evaluate(parse(raw).jobs.publish_server_runtime.with.channel, { environment }, {}), channel);
   assert.match(
     raw,
     /publish_server_runtime:[\s\S]*?source_ref:\s*\$\{\{\s*fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha\s*\}\}/,
@@ -175,11 +171,7 @@ test('release workflow can publish self-host UI web bundle via a dedicated workf
     /publish_ui_web:[\s\S]*?uses:\s*\.\/\.github\/workflows\/publish-ui-web\.yml/,
     'self-host UI web bundle publishing should be handled by a dedicated workflow',
   );
-  assert.match(
-    raw,
-    /publish_ui_web:[\s\S]*?channel:\s*\$\{\{\s*inputs\.environment == 'production' && 'stable' \|\| 'preview'\s*\}\}/,
-    'ui web bundle publishing should select stable vs preview through the shared channel mapping',
-  );
+  for (const [environment, channel] of [['production', 'stable'], ['preview', 'preview'], ['dev', 'dev']]) assert.equal(evaluate(parse(raw).jobs.publish_ui_web.with.channel, { environment }, {}), channel);
   assert.match(
     raw,
     /publish_ui_web:[\s\S]*?source_ref:\s*\$\{\{\s*fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha\s*\}\}/,
@@ -194,11 +186,7 @@ test('release workflow can publish self-host UI web bundle via a dedicated workf
 
 test('release workflow routes docker publishing through stable for production and preview for preview', async () => {
   const raw = await loadWorkflow('release-channel.yml');
-  assert.match(
-    raw,
-    /publish_docker:[\s\S]*?channel:\s*\$\{\{\s*inputs\.environment == 'production' && 'stable' \|\| 'preview'\s*\}\}/,
-    'docker publishing should select stable vs preview through the shared channel mapping',
-  );
+  for (const [environment, channel] of [['production', 'stable'], ['preview', 'preview'], ['dev', 'dev']]) assert.equal(evaluate(parse(raw).jobs.publish_docker.with.channel, { environment }, {}), channel);
   assert.match(
     raw,
     /publish_docker:[\s\S]*?source_ref:\s*\$\{\{\s*fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha\s*\}\}/,

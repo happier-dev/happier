@@ -21,7 +21,6 @@ function prerequisites(jobs, name, seen = new Set()) {
 
 test('native preparation overlaps immutable component verification while credential-bearing consumers retain admission', () => {
   for (const [name, preparationJobs, publicationJobs, gate, sourceGate] of [
-    ['nightly-dev', ['prepare_ui_mobile', 'prepare_ui_desktop'], ['ui_mobile', 'ui_desktop'], 'release_verify', 'verify_source_ci'],
     ['release-channel', ['prepare_ui'], ['deploy_ui'], 'verify_release_candidates', 'plan'],
   ]) {
     const { jobs } = workflow(name);
@@ -49,6 +48,26 @@ test('native preparation overlaps immutable component verification while credent
       assert.equal(jobs[job].with.use_prepared, name === 'release-channel' ? "${{ needs.prepare_ui.result == 'success' }}" : true);
       if (name === 'release-channel') assert.match(jobs[job].if, /needs.prepare_ui.result == 'success'/);
     }
+  }
+});
+
+test('scheduled dev native preparation and publication consume the same certified source', () => {
+  const entry = workflow('release').jobs;
+  const channel = workflow('release-channel').jobs;
+  for (const [prepare, publish, flag] of [
+    ['prepare_ui_mobile', 'publish_ui_mobile', 'shared_dev_mobile_prepared'],
+    ['prepare_ui_desktop', 'publish_ui_desktop', 'shared_desktop_prepared'],
+  ]) {
+    assert.equal(entry[prepare].with.preparation_only, true);
+    assert.match(entry[prepare].with.source_ref, /prepare_release_candidate.outputs.source_sha/);
+    assert.ok(prerequisites(entry, prepare).has('verify_source_ci'));
+    assert.ok(prerequisites(entry, 'release_dev').has(prepare));
+    assert.match(entry.release_dev.with[flag], new RegExp(`needs\\.${prepare}\\.result == 'success'`));
+    assert.match(channel[publish].if, new RegExp(`inputs\\.${flag}`));
+    assert.ok(prerequisites(entry, 'release_dev').has('verify_source_ci'));
+    if (publish === 'publish_ui_desktop') assert.ok(prerequisites(channel, publish).has('verify_candidates'));
+    else assert.ok(!prerequisites(channel, publish).has('verify_candidates'), 'mobile signs its own candidate and does not embed a component binary');
+    assert.equal(channel[publish].with.use_prepared, true);
   }
 });
 
