@@ -26,6 +26,7 @@ export type NativeAgentSessionPublications = Readonly<{
   modelsSource: AgentSessionModelsSource;
   modesSource: AgentSessionModesSource;
   readActiveInputBinding(): AgentSessionActiveInputBinding | null;
+  publishRuntimeSteerStatus(supported: boolean, available: boolean, observedAt: number): void;
   observeCatalogChange(event: Extract<AgentSessionRuntimeEvent, { kind: 'catalog-changed' }>, runtimeIncarnationId: string): void;
   dispose(): void;
 }>;
@@ -135,11 +136,7 @@ export function createNativeAgentSessionPublications(params: Readonly<{
     ...(snapshot.observedAt === undefined ? {} : { observedAt: snapshot.observedAt }),
     ...(snapshot.currentModeId === undefined ? {} : { currentModeId: snapshot.currentModeId }),
   }));
-  const publishActiveInputStatus = (status: AgentSessionActiveInputStatus): void => {
-    assertAvailable();
-    if (!activeInputBinding) {
-      throw new Error('Native Agent active-input status requires an active session binding');
-    }
+  const projectActiveInputStatus = (supported: boolean, status: AgentSessionActiveInputStatus): void => {
     if (!params.session) return;
     updateAgentStateBestEffort(
       params.session,
@@ -147,10 +144,10 @@ export function createNativeAgentSessionPublications(params: Readonly<{
         ...state,
         capabilities: {
           ...(state.capabilities ?? {}),
-          inFlightSteer: params.supportsInFlightSteer,
-          inFlightSteerSupported: params.supportsInFlightSteer,
-          inFlightSteerAvailable: params.supportsInFlightSteer && status.steerAvailable,
-          inFlightSteerUnavailableReason: params.supportsInFlightSteer
+          inFlightSteer: supported,
+          inFlightSteerSupported: supported,
+          inFlightSteerAvailable: supported && status.steerAvailable,
+          inFlightSteerUnavailableReason: supported
             ? status.steerUnavailableReason
             : 'backend_unsupported',
           inFlightSteerStateAt: status.stateUpdatedAtMs,
@@ -183,7 +180,13 @@ export function createNativeAgentSessionPublications(params: Readonly<{
         },
       });
     },
-    publishStatus: publishActiveInputStatus,
+    publishStatus(status) {
+      assertAvailable();
+      if (!activeInputBinding) {
+        throw new Error('Native Agent active-input status requires an active session binding');
+      }
+      projectActiveInputStatus(params.supportsInFlightSteer, status);
+    },
   });
 
   const dispose = (): void => {
@@ -235,6 +238,19 @@ export function createNativeAgentSessionPublications(params: Readonly<{
     modelsSource: modelPublication.source,
     modesSource: modePublication.source,
     readActiveInputBinding: () => isAvailable() ? activeInputBinding : null,
+    publishRuntimeSteerStatus(supported, available, observedAt) {
+      if (!isAvailable() || activeInputBinding) return;
+      projectActiveInputStatus(supported, {
+        steerAvailable: available,
+        steerUnavailableReason: null,
+        stateUpdatedAtMs: observedAt,
+        terminalComposerDraftPresent: false,
+        terminalComposerClearSupported: false,
+        inFlightConfigurationApplySupported: false,
+        pendingInputInterruptAndRunLocalId: null,
+        pendingInputInterruptAndRunStateAt: null,
+      });
+    },
     dispose,
   });
 }

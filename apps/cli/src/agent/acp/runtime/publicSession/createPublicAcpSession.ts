@@ -847,6 +847,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   };
   let pendingTransportTermination: AcpTransportTermination | null = null;
   let providerSessionId: string | null = null;
+  const providerSteer = options.definition?.delivery?.steer;
+  let inFlightSteerSupported = false;
   let publishTail: Promise<void> = Promise.resolve();
   let disposePromise: Promise<void> | null = null;
   let publicationFailureDiagnostic: PluginDiagnosticData | null = null;
@@ -2319,6 +2321,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     return { status: 'applied', changed: Object.freeze(changed) };
   };
   const session: PublicAcpSessionRuntime = Object.freeze({
+    get inFlightSteerSupported() {
+      return inFlightSteerSupported;
+    },
     ...(!executionRunRequest && request.skills ? {
       skillsDelivered,
       async refreshSkills(
@@ -2430,8 +2435,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           };
         }
         const steerProviderSessionId = providerSessionId;
-        const providerSteer = options.definition?.delivery?.steer;
-        if (providerSteer?.isSupported && !providerSteer.isSupported(backend.getAgentCapabilities())) {
+        if (providerSteer && !inFlightSteerSupported) {
           return { status: 'unsupported' as const, diagnostic: diagnostic('acp_steer_unsupported'), retryable: false };
         }
         let promptContent: readonly ContentBlock[];
@@ -2938,6 +2942,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         : await openFork();
     assertComposerCurrent(dependencies);
     providerSessionId = opened.sessionId;
+    inFlightSteerSupported = providerSteer !== undefined
+      && (providerSteer.isSupported?.(backend.getAgentCapabilities()) ?? true);
     await commitPendingExtensionNotifications();
     assertComposerCurrent(dependencies);
     if (request.kind === 'resume' && dependencies.resumeHistorySession && replay) {

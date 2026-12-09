@@ -4,7 +4,7 @@ import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createPublicAcpSession, type PublicAcpComposerDependencies } from './createPublicAcpSession';
 
-it.each(['transport', 'projection'] as const)('retains the native cause when steer %s fails after primary input acceptance', async failurePhase => {
+it.each(['transport', 'projection', 'unsupported'] as const)('retains the native cause when steer %s fails after primary input acceptance', async failurePhase => {
   const failureCause = { code: 'provider_endpoint_unavailable', phase: 'turn_start', failureReason: 'permission_denied', httpStatus: 503 } as const;
   await withTempDir('acp-steer-cause-', async directory => {
     const script = writeAcpTestAgentScript({ dir: directory, fileName: 'agent.mjs', source: `
@@ -18,7 +18,7 @@ it.each(['transport', 'projection'] as const)('retains the native cause when ste
           } }) + '\\n');
           continue;
         }
-        const result = request.method === 'initialize' ? { protocolVersion: 1, agentCapabilities: {} }
+        const result = request.method === 'initialize' ? { protocolVersion: 1, agentCapabilities: { _meta: { steer: ${failurePhase !== 'unsupported'} } } }
           : request.method === 'session/new' ? { sessionId: 'native-steer' } : {};
         process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id,
           ...(request.method === 'acme/steer' ? { error: { code: -32042, message: 'Native steer refused' } } : { result }),
@@ -37,6 +37,7 @@ it.each(['transport', 'projection'] as const)('retains the native cause when ste
     const session = await createPublicAcpSession({ kind: 'create', sessionId: 'steer-cause', cwd: directory }, {
       transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'fixture' } },
       definition: { mcp: { policy: 'drop' }, delivery: { steer: {
+        isSupported: (capabilities) => Reflect.get(Reflect.get(Object(capabilities), '_meta') ?? {}, 'steer') === true,
         method: 'acme/steer', buildParams: ({ providerSessionId }) => {
           if (failurePhase === 'projection') throw Object.assign(new Error('Native steer projection refused'), { failureCause });
           return { sessionId: providerSessionId };
@@ -47,9 +48,14 @@ it.each(['transport', 'projection'] as const)('retains the native cause when ste
     const events: AgentSessionRuntimeEvent[] = [];
     const subscription = session.watch(event => events.push(event));
     try {
+      expect(session.inFlightSteerSupported).toBe(failurePhase !== 'unsupported');
       await session.send({ inputIds: ['primary'], input: { text: 'hello' }, delivery: { kind: 'newTurn', turnId: 'turn' } });
       await expect.poll(() => events.some(event => event.kind === 'message-delta')).toBe(true);
       const result = await session.send({ inputIds: ['steer'], input: { text: 'continue' }, delivery: { kind: 'steer', turnId: 'turn' } });
+      if (failurePhase === 'unsupported') {
+        expect(result).toMatchObject({ status: 'unsupported', diagnostic: { code: 'acp_steer_unsupported' } });
+        return;
+      }
       if (failurePhase === 'projection') {
         expect(result).toMatchObject({ status: 'rejected', diagnostic: { details: { failureCause } } });
         return;

@@ -2404,6 +2404,14 @@ export function createNativeAgentSessionOperations(
             },
         } : {}),
     });
+    const declaredSteer = directFacets.capabilities.delivery.includes('steer');
+    const runtimeSteerSupport = declaredSteer ? session.inFlightSteerSupported : undefined;
+    const readRuntimeSteerSupport = () => runtimeSteerSupport === true && !activeControlUnavailable();
+    const isRuntimeSteerAvailable = () => readRuntimeSteerSupport() && invariant.read().activeTurnId !== null;
+    const publishRuntimeSteerStatus = (observedAt: number) => {
+        if (runtimeSteerSupport === undefined) return;
+        publications?.publishRuntimeSteerStatus(readRuntimeSteerSupport(), isRuntimeSteerAvailable(), observedAt);
+    };
     let lastProviderSessionEvent: Extract<AgentSessionRuntimeEvent, { kind: 'provider-session-id' }> | null = null;
     let deliveryOutcomeHandler: ((outcome: PluginRuntimePromptDeliveryOutcome) => void) | null = null;
     let providerNativeCommandNames = new Set<string>();
@@ -3041,6 +3049,12 @@ export function createNativeAgentSessionOperations(
         ) {
             activeTurnAuthority = null;
         }
+        if (
+            event.kind === 'turn-start' || event.kind === 'turn-complete' || event.kind === 'turn-failed'
+            || event.kind === 'turn-cancelled' || event.kind === 'runtime-ended'
+        ) {
+            publishRuntimeSteerStatus(event.emittedAtMs);
+        }
         if (pendingEventPublication || terminalLifecycleSettlement) {
             // Native admission stays synchronous, but no later accepted event may
             // overtake a terminal whose interaction cleanup is still settling.
@@ -3174,6 +3188,7 @@ export function createNativeAgentSessionOperations(
     const activeControlUnavailable = (): boolean => disposeStarted
         || invariant.read().runtimeEnded
         || directFacets?.context.signal.aborted === true;
+    publishRuntimeSteerStatus(Date.now());
     const runGoalMutation = (effect: (context: AgentSessionGoalControlContext) => Promise<AgentSessionGoalMutationResult>): Promise<AgentSessionGoalMutationResult> => inputDispatch.inLock(async (): Promise<AgentSessionGoalMutationResult> => {
         // Join the incumbent host turn's completion, including its ordered
         // publications. A failed turn can still leave a usable native Session.
@@ -3660,20 +3675,19 @@ export function createNativeAgentSessionOperations(
                         publications.modelsSource.subscribe(snapshot => listener(projectModelSnapshot(snapshot))),
                 }),
                 modes: publications.modesSource,
-                supportsInFlightSteer: () => (
-                    directFacets?.capabilities.delivery.includes('steer') === true
-                    && publications.readActiveInputBinding() !== null
+                supportsInFlightSteer: () => declaredSteer && (
+                    publications.readActiveInputBinding() !== null || readRuntimeSteerSupport()
                 ),
                 isTurnInFlight: () => {
                     try {
-                        return publications.readActiveInputBinding()?.isTurnInFlight() === true;
+                        return publications.readActiveInputBinding()?.isTurnInFlight() ?? isRuntimeSteerAvailable();
                     } catch {
                         return false;
                     }
                 },
                 canSteerPrompt: () => {
                     try {
-                        return publications.readActiveInputBinding()?.canSteer() === true;
+                        return publications.readActiveInputBinding()?.canSteer() ?? isRuntimeSteerAvailable();
                     } catch {
                         return false;
                     }

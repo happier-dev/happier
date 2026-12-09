@@ -6676,17 +6676,25 @@ describe('native Agent session host adapter', () => {
 
     it('publishes the exact host-correlated start input only when native work actually begins', async () => {
         let publish!: (event: AgentSessionRuntimeEvent) => void;
-        const session: AgentSessionRuntime = {
-            send: vi.fn(async () => ({ status: 'admitted' as const })),
+        const send = vi.fn(async () => ({ status: 'admitted' as const }));
+        const session = {
+            inFlightSteerSupported: true,
+            send,
             watch(listener) { publish = listener; return { dispose() {} }; },
             dispose: vi.fn(),
-        };
+        } satisfies AgentSessionRuntime;
+        const sessionClient = createNativeSessionClientTestPort('session-start-input');
+        const publications = createNativeAgentSessionPublications({
+            agentId: 'native-steer-test', session: sessionClient, supportsInFlightSteer: true,
+            isCurrent: () => true, signal: new AbortController().signal,
+        });
         const runtime = createNativeAgentSessionOperations(session, 'session-start-input',
             undefined, undefined, undefined, undefined, undefined, {
                 // Native transport is the boundary; no Agent controls are invoked.
-                context: {} as AgentSessionRuntimeContext, cwd: '/repo', connectedAccounts: [],
+                context: { signal: new AbortController().signal } as AgentSessionRuntimeContext,
+                cwd: '/repo', connectedAccounts: [],
                 capabilities: { open: ['create'], delivery: ['newTurn', 'steer'], cancel: false },
-            });
+            }, publications);
         const broker = createStablePluginEventsBroker();
         const starts: unknown[] = [];
         const subscription = broker.subscribeHost({
@@ -6698,6 +6706,7 @@ describe('native Agent session host adapter', () => {
             broker.publishHostEvent(event);
         });
         await runtime.sendTurnPrompt('start', { localId: 'origin-input', turnId: 'turn-1' });
+        expect(runtime.canSteerPrompt?.()).toBe(false);
         expect(starts).toHaveLength(0);
         publish(AgentSessionRuntimeEventSchema.parse({ sequence: 0, sessionId: 'session-start-input',
             emittedAtMs: 0, kind: 'turn-start', turnId: 'turn-1', startedBy: 'host' }));
@@ -6713,12 +6722,26 @@ describe('native Agent session host adapter', () => {
         await vi.waitFor(() => expect(starts).toEqual([expect.objectContaining({ sessionId: 'session-start-input',
             turnId: 'turn-1', startingInputId: 'origin-input' })]));
         expect(runtime.readTurnStartingInputId?.('turn-1')).toBe('origin-input');
+        expect(runtime.supportsInFlightSteer?.()).toBe(true);
+        expect(runtime.canSteerPrompt?.()).toBe(true);
+        expect(sessionClient.getAgentStateSnapshot()).toMatchObject({
+            capabilities: { inFlightSteerSupported: true, inFlightSteerAvailable: true },
+        });
         publish(AgentSessionRuntimeEventSchema.parse({ sequence: 2, sessionId: 'session-start-input',
             emittedAtMs: 2, kind: 'turn-start', turnId: 'turn-1', startedBy: 'host' }));
         await runtime.steerInFlightTurn('same turn', { localId: 'steer-input', turnId: 'turn-1' });
+        expect(send).toHaveBeenLastCalledWith(expect.objectContaining({
+            inputIds: ['steer-input'], input: { text: 'same turn' }, delivery: { kind: 'steer', turnId: 'turn-1' },
+        }));
         expect(starts).toHaveLength(1);
         expect(runtime.readTurnStartingInputId?.('turn-1')).toBe('origin-input');
         expect(runtime.readTurnStartingInputId?.('other-turn')).toBeNull();
+        publish({ sequence: 3, sessionId: 'session-start-input', emittedAtMs: 3,
+            kind: 'turn-complete', turnId: 'turn-1' });
+        expect(runtime.canSteerPrompt?.()).toBe(false);
+        expect(sessionClient.getAgentStateSnapshot()).toMatchObject({
+            capabilities: { inFlightSteerSupported: true, inFlightSteerAvailable: false },
+        });
         subscription.dispose();
         await runtime.resetOrDisposeRuntime('runtime_recovery');
     });
