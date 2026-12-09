@@ -10,6 +10,8 @@ const markdown = (value: string | undefined): Monaco.IMarkdownString | undefined
 // LSP's standard token vocabulary, translated by name instead of assuming a server's legend order.
 const tokenTypes = ['namespace', 'type', 'class', 'enum', 'interface', 'struct', 'typeParameter', 'parameter', 'variable', 'property', 'enumMember', 'event', 'function', 'method', 'macro', 'keyword', 'modifier', 'comment', 'string', 'number', 'regexp', 'operator', 'decorator'];
 const tokenModifiers = ['declaration', 'definition', 'readonly', 'static', 'deprecated', 'abstract', 'async', 'modification', 'documentation', 'defaultLibrary'];
+const tokenTypeIndexByName = new Map<string, number>(tokenTypes.map((name, index) => [name, index]));
+const tokenModifierBitByName = new Map<string, number>(tokenModifiers.map((name, index) => [name, 1 << index]));
 
 /** Public engine providers only translate shapes. Requests, sync, capabilities and server state belong to the controller. */
 export function bindMonacoLanguageIntelligence(monaco: typeof Monaco, editor: Monaco.editor.IStandaloneCodeEditor,
@@ -193,22 +195,99 @@ export function bindMonacoLanguageIntelligence(monaco: typeof Monaco, editor: Mo
                 const clipped = visible(requested); if (!clipped) return null;
                 const result = await request(candidate, token, 'semanticTokens', { range: clipped });
                 if (result?.status !== 'ok' || result.kind !== 'semanticTokens') return null;
+                const buildLegendMaps = (legend: { tokenTypes: readonly string[]; tokenModifiers: readonly string[] }) => {
+                    const srcTypes = legend.tokenTypes;
+                    const typeMap = new Int32Array(srcTypes.length);
+                    for (let i = 0; i < srcTypes.length; i += 1) {
+                        typeMap[i] = tokenTypeIndexByName.get(srcTypes[i]!) ?? -1;
+                    }
+                    const srcMods = legend.tokenModifiers;
+                    const modBitMap = new Uint32Array(srcMods.length);
+                    for (let i = 0; i < srcMods.length; i += 1) {
+                        modBitMap[i] = tokenModifierBitByName.get(srcMods[i]!) ?? 0;
+                    }
+                    return { typeMap, modBitMap };
+                };
+                // Fast zero-object-allocation path for the common single-source LSP response (already delta-sorted).
+                if (result.tokens.length === 1) {
+                    const source = result.tokens[0]!;
+                    const data = source.data ?? [];
+                    const tokenSlots = Math.floor(data.length / 5);
+                    if (tokenSlots === 0) return { data: new Uint32Array(0) };
+                    const { typeMap, modBitMap } = buildLegendMaps(source.legend);
+                    const typeLen = typeMap.length;
+                    const modCount = modBitMap.length;
+                    const encoded = new Uint32Array(tokenSlots * 5);
+                    let srcLine = 0, srcChar = 0, outLine = 0, outChar = 0, out = 0;
+                    for (let offset = 0; offset + 4 < data.length; offset += 5) {
+                        const deltaLine = data[offset]!;
+                        const deltaStart = data[offset + 1]!;
+                        srcLine += deltaLine;
+                        srcChar = deltaLine === 0 ? srcChar + deltaStart : deltaStart;
+                        const rawType = data[offset + 3]!;
+                        const type = rawType >= 0 && rawType < typeLen ? typeMap[rawType]! : -1;
+                        if (type < 0) continue;
+                        const rawModifiers = data[offset + 4]!;
+                        let modifiers = 0;
+                        if (rawModifiers !== 0) {
+                            for (let bit = 0; bit < modCount; bit += 1) {
+                                if ((rawModifiers & (1 << bit)) !== 0) {
+                                    modifiers |= modBitMap[bit]!;
+                                }
+                            }
+                        }
+                        encoded[out] = srcLine - outLine;
+                        encoded[out + 1] = srcLine === outLine ? srcChar - outChar : srcChar;
+                        encoded[out + 2] = data[offset + 2]!;
+                        encoded[out + 3] = type;
+                        encoded[out + 4] = modifiers;
+                        out += 5;
+                        outLine = srcLine;
+                        outChar = srcChar;
+                    }
+                    return { data: out === encoded.length ? encoded : encoded.subarray(0, out) };
+                }
                 const decoded: { line: number; character: number; length: number; type: number; modifiers: number }[] = [];
                 for (const source of result.tokens) {
                     let line = 0, character = 0;
                     const data = source.data ?? [];
+                    const { typeMap, modBitMap } = buildLegendMaps(source.legend);
+                    const typeLen = typeMap.length;
+                    const modCount = modBitMap.length;
                     for (let offset = 0; offset + 4 < data.length; offset += 5) {
-                        line += data[offset]; character = data[offset] === 0 ? character + data[offset + 1] : data[offset + 1];
-                        const type = tokenTypes.indexOf(source.legend.tokenTypes[data[offset + 3]]); if (type < 0) continue;
+                        const deltaLine = data[offset]!;
+                        const deltaStart = data[offset + 1]!;
+                        line += deltaLine;
+                        character = deltaLine === 0 ? character + deltaStart : deltaStart;
+                        const rawType = data[offset + 3]!;
+                        const type = rawType >= 0 && rawType < typeLen ? typeMap[rawType]! : -1;
+                        if (type < 0) continue;
+                        const rawModifiers = data[offset + 4]!;
                         let modifiers = 0;
-                        source.legend.tokenModifiers.forEach((name, index) => { const target = tokenModifiers.indexOf(name); if (target >= 0 && (data[offset + 4] & (1 << index))) modifiers |= 1 << target; });
-                        decoded.push({ line, character, length: data[offset + 2], type, modifiers });
+                        if (rawModifiers !== 0) {
+                            for (let bit = 0; bit < modCount; bit += 1) {
+                                if ((rawModifiers & (1 << bit)) !== 0) {
+                                    modifiers |= modBitMap[bit]!;
+                                }
+                            }
+                        }
+                        decoded.push({ line, character, length: data[offset + 2]!, type, modifiers });
                     }
                 }
                 decoded.sort((left, right) => left.line - right.line || left.character - right.character);
-                const data: number[] = []; let line = 0, character = 0;
-                for (const item of decoded) { data.push(item.line - line, item.line === line ? item.character - character : item.character, item.length, item.type, item.modifiers); line = item.line; character = item.character; }
-                return { data: new Uint32Array(data) };
+                const encoded = new Uint32Array(decoded.length * 5);
+                let line = 0, character = 0;
+                for (let i = 0, out = 0; i < decoded.length; i += 1, out += 5) {
+                    const item = decoded[i]!;
+                    encoded[out] = item.line - line;
+                    encoded[out + 1] = item.line === line ? item.character - character : item.character;
+                    encoded[out + 2] = item.length;
+                    encoded[out + 3] = item.type;
+                    encoded[out + 4] = item.modifiers;
+                    line = item.line;
+                    character = item.character;
+                }
+                return { data: encoded };
             },
         }));
         if (caps?.documentHighlight) providers.push(monaco.languages.registerDocumentHighlightProvider(selector, {

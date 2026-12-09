@@ -295,15 +295,29 @@ export function readWorkflowOriginRunMembership(params: Readonly<{
     return { byMessageId, turnCountByRunId, zeroTurnRunIdsAfterMessageId };
 }
 
+const EMPTY_ZERO_TURN_RUN_IDS: readonly string[] = Object.freeze([]);
+
 type FoldableItem = Readonly<{ kind: string; id: string }>;
-type RunFoldDraft = { item: WorkflowTranscriptTurnItem; content: TranscriptTurnContent[]; linear: ChatListItem[] };
+type RunFoldDraft = { item: WorkflowTranscriptTurnItem; outputIndex: number; content: TranscriptTurnContent[]; linear: ChatListItem[] };
 
 function memberOfContent(content: TranscriptTurnContent, membership: WorkflowOriginRunMembership) {
     return membership.byMessageId.get(content.kind === 'message' ? content.messageId : content.toolMessageIds[0] ?? '');
 }
 
 function zeroTurnRunIdsAfter(ids: readonly string[], membership: WorkflowOriginRunMembership): readonly string[] {
-    return ids.flatMap((id) => membership.zeroTurnRunIdsAfterMessageId.get(id) ?? []);
+    if (membership.zeroTurnRunIdsAfterMessageId.size === 0 || ids.length === 0) return EMPTY_ZERO_TURN_RUN_IDS;
+    let out: string[] | null = null;
+    for (let i = 0; i < ids.length; i += 1) {
+        const matched = membership.zeroTurnRunIdsAfterMessageId.get(ids[i]!);
+        if (!matched || matched.length === 0) continue;
+        if (out === null) {
+            if (ids.length === 1) return matched;
+            out = matched.slice();
+        } else {
+            for (let j = 0; j < matched.length; j += 1) out.push(matched[j]!);
+        }
+    }
+    return out ?? EMPTY_ZERO_TURN_RUN_IDS;
 }
 
 function contentMessageIds(content: TranscriptTurnContent): readonly string[] {
@@ -341,7 +355,7 @@ export function foldWorkflowOriginRuns<T extends FoldableItem>(
         const id = `workflow-run:${runId}`;
         const item: WorkflowTranscriptTurnItem = { kind: 'turn', id, turn: { id, userMessageId: null, content: [] },
             workflowRun: { runId, turnCount: membership.turnCountByRunId.get(runId) ?? 1 } };
-        const draft: RunFoldDraft = { item, content: [], linear: [] };
+        const draft: RunFoldDraft = { item, outputIndex: output.length, content: [], linear: [] };
         drafts.set(runId, draft);
         output.push(item);
         return draft;
@@ -396,7 +410,7 @@ export function foldWorkflowOriginRuns<T extends FoldableItem>(
         if (member.role === 'turn') draft.linear.push(item as unknown as ChatListItem);
     }
     for (const draft of drafts.values()) {
-        const index = output.indexOf(draft.item);
+        const index = draft.outputIndex;
         const id = draft.item.id;
         const content = draft.linear.length > 0 ? draft.linear.map(linearToContent) : draft.content;
         output[index] = { ...draft.item, turn: { id, userMessageId: null, content },

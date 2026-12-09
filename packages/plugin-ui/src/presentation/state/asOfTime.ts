@@ -17,16 +17,70 @@ export const HAPPIER_CLOCK_TIME_FORMAT: Readonly<Pick<Intl.DateTimeFormatOptions
  * The one "as of" formatter: Happier core's freshness line and the public plugin `FreshnessLine`
  * both say it through here, so a stale pane reads the same whoever drew it.
  */
+const AS_OF_DAY_MONTH_FORMAT: Readonly<Pick<Intl.DateTimeFormatOptions, 'day' | 'month'>> = Object.freeze({
+  day: 'numeric',
+  month: 'short',
+});
+const AS_OF_FORMATTER_CACHE_MAX = 32;
+let cachedAsOfDateTimeFormatCtor: typeof Intl.DateTimeFormat | null = null;
+const asOfTimeFormatters = new Map<string, Intl.DateTimeFormat | null>();
+const asOfDateFormatters = new Map<string, Intl.DateTimeFormat | null>();
+
+function getAsOfDateTimeFormatter(
+  cache: Map<string, Intl.DateTimeFormat | null>,
+  locale: string | undefined,
+  options: Readonly<Intl.DateTimeFormatOptions>,
+): Intl.DateTimeFormat | null {
+  const DateTimeFormatCtor = typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function'
+    ? Intl.DateTimeFormat
+    : null;
+  if (DateTimeFormatCtor === null) {
+    if (cachedAsOfDateTimeFormatCtor !== null) {
+      cachedAsOfDateTimeFormatCtor = null;
+      asOfTimeFormatters.clear();
+      asOfDateFormatters.clear();
+    }
+    return null;
+  }
+  if (cachedAsOfDateTimeFormatCtor !== DateTimeFormatCtor) {
+    cachedAsOfDateTimeFormatCtor = DateTimeFormatCtor;
+    asOfTimeFormatters.clear();
+    asOfDateFormatters.clear();
+  }
+  const key = locale ?? '';
+  if (cache.has(key)) {
+    return cache.get(key) ?? null;
+  }
+  let formatter: Intl.DateTimeFormat | null;
+  try {
+    formatter = new DateTimeFormatCtor(locale === undefined ? [] : [locale], options);
+  } catch {
+    formatter = null;
+  }
+  if (cache.size >= AS_OF_FORMATTER_CACHE_MAX) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, formatter);
+  return formatter;
+}
+
 export function formatHappierAsOfTime(at: number, now: number = Date.now(), locale?: string): string {
-  const locales = locale === undefined ? [] : [locale];
   const read = new Date(at);
   const today = new Date(now);
-  const time = read.toLocaleTimeString(locales, HAPPIER_CLOCK_TIME_FORMAT);
+  const timeFormatter = getAsOfDateTimeFormatter(asOfTimeFormatters, locale, HAPPIER_CLOCK_TIME_FORMAT);
+  const time = timeFormatter
+    ? timeFormatter.format(read)
+    : read.toLocaleTimeString(locale === undefined ? [] : [locale], HAPPIER_CLOCK_TIME_FORMAT);
   const sameDay = read.getFullYear() === today.getFullYear()
     && read.getMonth() === today.getMonth()
     && read.getDate() === today.getDate();
   if (sameDay) return time;
-  return `${read.toLocaleDateString(locales, { day: 'numeric', month: 'short' })}, ${time}`;
+  const dateFormatter = getAsOfDateTimeFormatter(asOfDateFormatters, locale, AS_OF_DAY_MONTH_FORMAT);
+  const date = dateFormatter
+    ? dateFormatter.format(read)
+    : read.toLocaleDateString(locale === undefined ? [] : [locale], AS_OF_DAY_MONTH_FORMAT);
+  return `${date}, ${time}`;
 }
 
 /**

@@ -34,11 +34,20 @@ export function useSessionRouteQualification(input: Readonly<{
     const profilesGeneration = useServerProfilesGeneration();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the profile publication is the list's identity.
     const homeServerIds = React.useMemo(listSessionRouteHomeServerIds, [profilesGeneration]);
+    const explicitServerId = readSessionRouteServerId(input.params);
+    const routeStorageScope = React.useMemo(
+        () => (explicitServerId !== null
+            ? {}
+            : {
+                sessions: sessionId ? [sessionId] as const : [] as const,
+                ordinarySessionListMembershipByServerId: true as const,
+            }),
+        [explicitServerId, sessionId],
+    );
     const [resolvedServerId, ...candidateServerIds] = useStorage(useShallow((state) => {
         const scope = createSessionRouteServerScope(input.params, state, { queryStates, homeServerIds });
         return [scope.serverId, ...scope.candidateAddresses.map((address) => address.serverId)] as const;
-    }));
-    const explicitServerId = readSessionRouteServerId(input.params);
+    }), routeStorageScope);
     const promotedServerId = explicitServerId === null ? resolvedServerId : null;
     // A retained Session's params outlive its route. Only qualify the route that is current.
     const qualifiedHref = input.enabled && promotedServerId && isSessionRoutePathActive(input.pathname, sessionId)

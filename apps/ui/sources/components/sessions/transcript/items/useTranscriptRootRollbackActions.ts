@@ -14,18 +14,21 @@ import { buildRollbackActionsInputSignature } from '@/components/sessions/transc
 
 type TurnChangeToolMessage = Extract<Message, { kind: 'tool-call' }>;
 
+const EMPTY_TURN_CHANGE_TOOL_MESSAGES: readonly TurnChangeToolMessage[] = Object.freeze([]);
+
 function listTurnChangeToolMessages(params: Readonly<{
     messageIdsOldestFirst: readonly string[];
     messagesById: Readonly<Record<string, Message>>;
 }>): readonly TurnChangeToolMessage[] {
-    const messages: TurnChangeToolMessage[] = [];
-    for (const messageId of params.messageIdsOldestFirst) {
-        const message = params.messagesById[messageId];
+    let messages: TurnChangeToolMessage[] | null = null;
+    for (let index = 0; index < params.messageIdsOldestFirst.length; index += 1) {
+        const message = params.messagesById[params.messageIdsOldestFirst[index]!];
         if (message?.kind !== 'tool-call') continue;
         if (message.tool?.name !== 'Diff' && message.tool?.name !== 'Patch') continue;
-        messages.push(message);
+        if (messages === null) messages = [message];
+        else messages.push(message);
     }
-    return messages;
+    return messages ?? EMPTY_TURN_CHANGE_TOOL_MESSAGES;
 }
 
 function areSameMessages(

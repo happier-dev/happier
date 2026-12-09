@@ -12,6 +12,22 @@ export type TranscriptHostWakeCountByMessageId = Readonly<Record<string, number>
 
 const EMPTY_TRANSCRIPT_HOST_WAKE_COUNT_BY_MESSAGE_ID: TranscriptHostWakeCountByMessageId = Object.freeze({});
 
+type CachedHostWakeScan = {
+    messages: (Message | undefined)[];
+    relevant: Uint8Array;
+    result: TranscriptHostWakeCountByMessageId;
+};
+
+const hostWakeCacheByIds = new WeakMap<readonly string[], CachedHostWakeScan>();
+
+function isHostWakeRelevantMessage(message: Message | undefined): boolean {
+    if (!message) return false;
+    if (message.kind === 'agent-event') return true;
+    return message.kind === 'user-text'
+        && message.followDeliveryProjection?.status === 'woke'
+        && Boolean(readHostFollowInputMeta(message.meta));
+}
+
 /**
  * Adjacency never proves acceptance. Count only original inputs or legacy
  * batches whose canonical server projection proves a wake, with one presenter
@@ -21,6 +37,27 @@ export function resolveTranscriptHostWakeCountByMessageId(input: Readonly<{
     messageIdsOldestFirst: readonly string[];
     messagesById: Readonly<Record<string, Message>>;
 }>): TranscriptHostWakeCountByMessageId {
+    const len = input.messageIdsOldestFirst.length;
+    if (len === 0) return EMPTY_TRANSCRIPT_HOST_WAKE_COUNT_BY_MESSAGE_ID;
+
+    const cached = hostWakeCacheByIds.get(input.messageIdsOldestFirst);
+    if (cached && cached.messages.length === len) {
+        let relevantChanged = false;
+        for (let i = 0; i < len; i += 1) {
+            const message = input.messagesById[input.messageIdsOldestFirst[i]!];
+            if (message === cached.messages[i]) continue;
+            const prevRelevant = cached.relevant[i] === 1;
+            const nextRelevant = isHostWakeRelevantMessage(message);
+            cached.messages[i] = message;
+            cached.relevant[i] = nextRelevant ? 1 : 0;
+            if (prevRelevant || nextRelevant) {
+                relevantChanged = true;
+            }
+        }
+        if (!relevantChanged) {
+            return cached.result;
+        }
+    }
     let acceptedBatches: Set<string> | null = null;
     let cardByInputId: Map<string, string> | null = null;
     let workerUpdatesWithBatch: Array<Readonly<{ messageId: string; batchId: string }>> | null = null;
@@ -86,6 +123,18 @@ export function resolveTranscriptHostWakeCountByMessageId(input: Readonly<{
     }
 
     if (!acceptedBatches && !originalRuns) {
+        const messages = new Array<Message | undefined>(len);
+        const relevant = new Uint8Array(len);
+        for (let i = 0; i < len; i += 1) {
+            const msg = input.messagesById[input.messageIdsOldestFirst[i]!];
+            messages[i] = msg;
+            if (msg?.kind === 'agent-event') relevant[i] = 1;
+        }
+        hostWakeCacheByIds.set(input.messageIdsOldestFirst, {
+            messages,
+            relevant,
+            result: EMPTY_TRANSCRIPT_HOST_WAKE_COUNT_BY_MESSAGE_ID,
+        });
         return EMPTY_TRANSCRIPT_HOST_WAKE_COUNT_BY_MESSAGE_ID;
     }
 
@@ -125,5 +174,18 @@ export function resolveTranscriptHostWakeCountByMessageId(input: Readonly<{
         }
     }
 
-    return counts ?? EMPTY_TRANSCRIPT_HOST_WAKE_COUNT_BY_MESSAGE_ID;
+    const finalResult = counts ?? EMPTY_TRANSCRIPT_HOST_WAKE_COUNT_BY_MESSAGE_ID;
+    const messages = new Array<Message | undefined>(len);
+    const relevant = new Uint8Array(len);
+    for (let i = 0; i < len; i += 1) {
+        const msg = input.messagesById[input.messageIdsOldestFirst[i]!];
+        messages[i] = msg;
+        if (isHostWakeRelevantMessage(msg)) relevant[i] = 1;
+    }
+    hostWakeCacheByIds.set(input.messageIdsOldestFirst, {
+        messages,
+        relevant,
+        result: finalResult,
+    });
+    return finalResult;
 }

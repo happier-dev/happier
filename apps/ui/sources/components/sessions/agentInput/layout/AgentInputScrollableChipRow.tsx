@@ -17,6 +17,8 @@ import { attachChipRailReveal } from './attachChipRailReveal';
 import { resolveChipRailCutEdges, resolveChipRailSnapOffsets, type ChipRailCutEdges } from './resolveChipRailCutEdges';
 
 const ACTION_BAR_SCROLL_END_GUTTER_WIDTH = 24;
+const ACTION_BAR_SCROLL_OVERFLOW_THRESHOLD = 8;
+const ACTION_BAR_SCROLL_EDGE_THRESHOLD = 2;
 /**
  * The rail scrolls, so it clips: it reaches out by the focus ring's extent and pads its chips back
  * in place, so a focused chip's ring is drawn whole (web, where keyboard focus paints the ring).
@@ -45,21 +47,38 @@ function readKeyboardKey(event: unknown): string | null {
  * scroll node's content; native hands its content view, whose element tree (React Native's DOM node
  * API) has the same shape.
  */
-function railItemElements(host: any): any[] {
+const EMPTY_CHIP_RAIL_CUT_EDGES: ChipRailCutEdges = Object.freeze({});
+
+type MeasuredRailRect = Readonly<{ left: number; right: number; width: number }>;
+
+function measureRailItemRects(host: any): MeasuredRailRect[] {
     while (host && host.children?.length === 1) host = host.firstElementChild;
-    if (!host?.children) return [];
-    return Array.from(host.children as ArrayLike<any>).filter((item) => item.getBoundingClientRect().width > 0);
+    const children = host?.children as ArrayLike<any> | undefined;
+    if (!children || children.length === 0) return [];
+    const rects: MeasuredRailRect[] = [];
+    for (let i = 0; i < children.length; i += 1) {
+        const rect = children[i]?.getBoundingClientRect?.();
+        if (rect && rect.width > 0) {
+            rects.push(rect);
+        }
+    }
+    return rects;
 }
 
 /** Item edges relative to the visible rail: `originLeft` is the rail's left edge in the same space. */
-function measureChipRailCutEdges(input: Readonly<{ itemsHost: any; originLeft: number; viewportWidth: number; scrollLeft: number }>): ChipRailCutEdges {
+function measureChipRailCutEdgesFromRects(input: Readonly<{
+    itemRects: readonly MeasuredRailRect[];
+    originLeft: number;
+    viewportWidth: number;
+    scrollLeft: number;
+}>): ChipRailCutEdges {
     return resolveChipRailCutEdges({
         viewportWidth: input.viewportWidth,
         scrollLeft: input.scrollLeft,
-        items: railItemElements(input.itemsHost).map((item) => {
-            const rect = item.getBoundingClientRect();
-            return { left: Math.round(rect.left - input.originLeft), right: Math.round(rect.right - input.originLeft) };
-        }),
+        items: input.itemRects.map((rect) => ({
+            left: Math.round(rect.left - input.originLeft),
+            right: Math.round(rect.right - input.originLeft),
+        })),
     });
 }
 
@@ -85,8 +104,8 @@ export type AgentInputScrollableChipRowProps = Readonly<{
 export function AgentInputScrollableChipRow(props: AgentInputScrollableChipRowProps) {
     const fades = useScrollEdgeFades({
         enabledEdges: { left: true, right: true },
-        overflowThreshold: 8,
-        edgeThreshold: 2,
+        overflowThreshold: ACTION_BAR_SCROLL_OVERFLOW_THRESHOLD,
+        edgeThreshold: ACTION_BAR_SCROLL_EDGE_THRESHOLD,
         contentEndInset: ACTION_BAR_SCROLL_END_GUTTER_WIDTH,
     });
     const scrollRef = React.useRef<any>(null);
@@ -104,23 +123,25 @@ export function AgentInputScrollableChipRow(props: AgentInputScrollableChipRowPr
         if (Platform.OS === 'web') return;
         const content = contentRef.current;
         if (!content || typeof content.getBoundingClientRect !== 'function') return;
-        // Item rects and the content's own rect move together with the scroll, so their difference is
-        // the content position; the offset turns it into a position in the visible rail.
-        const next = measureChipRailCutEdges({
-            itemsHost: content,
-            originLeft: content.getBoundingClientRect().left + nativeScrollXRef.current,
-            viewportWidth: nativeViewportWidthRef.current,
-            scrollLeft: nativeScrollXRef.current,
+        // Read the content rect and each chip rect once and share them across both cut-edge and snap calculations.
+        const contentRect = content.getBoundingClientRect();
+        const itemRects = measureRailItemRects(content);
+        const scrollX = nativeScrollXRef.current;
+        const viewportWidth = nativeViewportWidthRef.current;
+        const next = measureChipRailCutEdgesFromRects({
+            itemRects,
+            originLeft: contentRect.left + scrollX,
+            viewportWidth,
+            scrollLeft: scrollX,
         });
         setCutEdges((previous) => (sameChipRailCutEdges(previous, next) ? previous : next));
-        const contentRect = content.getBoundingClientRect();
         const offsets = resolveChipRailSnapOffsets({
-            viewportWidth: nativeViewportWidthRef.current,
+            viewportWidth,
             contentWidth: contentRect.width,
-            items: railItemElements(content).map((item) => {
-                const itemRect = item.getBoundingClientRect();
-                return { left: itemRect.left - contentRect.left, right: itemRect.right - contentRect.left };
-            }),
+            items: itemRects.map((itemRect) => ({
+                left: itemRect.left - contentRect.left,
+                right: itemRect.right - contentRect.left,
+            })),
         });
         setSnapOffsets((previous) => {
             const resolved = offsets.length > 0 ? offsets : undefined;
@@ -135,22 +156,6 @@ export function AgentInputScrollableChipRow(props: AgentInputScrollableChipRowPr
         if (!raw) return null;
         return raw.getScrollableNode?.() ?? raw;
     }, []);
-
-    const seedScrollMeasurements = React.useCallback(() => {
-        if (Platform.OS !== 'web') return;
-        const node = getScrollNode() as any;
-        if (!node) return;
-        const clientWidth = typeof node.clientWidth === 'number' ? node.clientWidth : null;
-        const clientHeight = typeof node.clientHeight === 'number' ? node.clientHeight : null;
-        const scrollWidth = typeof node.scrollWidth === 'number' ? node.scrollWidth : null;
-        if (clientWidth === null || scrollWidth === null) return;
-
-        const layoutEvent = {
-            nativeEvent: { layout: { x: 0, y: 0, width: clientWidth, height: clientHeight ?? 0 } },
-        } as unknown as LayoutChangeEvent;
-        fades.onViewportLayout(layoutEvent);
-        fades.onContentSizeChange(scrollWidth, clientHeight ?? 0);
-    }, [fades, getScrollNode]);
 
     const reportWebScroll = React.useCallback((nodeOverride?: any) => {
         if (Platform.OS !== 'web') return;
@@ -173,12 +178,22 @@ export function AgentInputScrollableChipRow(props: AgentInputScrollableChipRowPr
             },
         } as unknown as NativeSyntheticEvent<NativeScrollEvent>;
         fades.onScroll(scrollEvent);
-        const next = measureChipRailCutEdges({
-            itemsHost: node.firstElementChild,
-            originLeft: node.getBoundingClientRect().left,
-            viewportWidth: node.clientWidth,
-            scrollLeft: node.scrollLeft ?? 0,
-        });
+        // Only measure per-chip bounding rects when at least one edge fade can be visible.
+        // On wide/non-overflowing rails, resolveHorizontalScrollEdgeMaskStyle returns null regardless of cutEdges,
+        // so skipping getBoundingClientRect() eliminates synchronous layout thrash completely.
+        const itemsWidth = Math.max(0, scrollWidth - ACTION_BAR_SCROLL_END_GUTTER_WIDTH);
+        const hasStartEdge = scrollWidth > clientWidth + ACTION_BAR_SCROLL_OVERFLOW_THRESHOLD
+            && scrollLeft > ACTION_BAR_SCROLL_EDGE_THRESHOLD;
+        const hasEndEdge = itemsWidth > clientWidth + ACTION_BAR_SCROLL_OVERFLOW_THRESHOLD
+            && (scrollLeft + clientWidth) < (itemsWidth - ACTION_BAR_SCROLL_EDGE_THRESHOLD);
+        const next = !hasStartEdge && !hasEndEdge
+            ? EMPTY_CHIP_RAIL_CUT_EDGES
+            : measureChipRailCutEdgesFromRects({
+                itemRects: measureRailItemRects(node.firstElementChild),
+                originLeft: node.getBoundingClientRect().left,
+                viewportWidth: clientWidth,
+                scrollLeft,
+            });
         setCutEdges((previous) => (sameChipRailCutEdges(previous, next) ? previous : next));
     }, [fades, getScrollNode]);
 
@@ -193,7 +208,6 @@ export function AgentInputScrollableChipRow(props: AgentInputScrollableChipRowPr
             ((id: any) => clearTimeout(id));
 
         const animationFrameId = requestAnimationFrameSafe(() => {
-            seedScrollMeasurements();
             reportWebScroll();
         });
 
@@ -203,7 +217,6 @@ export function AgentInputScrollableChipRow(props: AgentInputScrollableChipRowPr
         const ResizeObserverAny = (globalThis as any).ResizeObserver as (new (cb: () => void) => { observe: (value: any) => void; disconnect: () => void }) | undefined;
         if (typeof ResizeObserverAny === 'function') {
             const observer = new ResizeObserverAny(() => {
-                seedScrollMeasurements();
                 reportWebScroll();
             });
             observer.observe(node as any);
@@ -214,7 +227,6 @@ export function AgentInputScrollableChipRow(props: AgentInputScrollableChipRowPr
         }
 
         const onResize = () => {
-            seedScrollMeasurements();
             reportWebScroll();
         };
         const windowObject = (globalThis as any).window as Window | undefined;
@@ -223,7 +235,7 @@ export function AgentInputScrollableChipRow(props: AgentInputScrollableChipRowPr
             cancelAnimationFrameSafe(animationFrameId);
             windowObject?.removeEventListener?.('resize', onResize);
         };
-    }, [getScrollNode, reportWebScroll, seedScrollMeasurements]);
+    }, [getScrollNode, reportWebScroll]);
 
     React.useEffect(() => {
         if (Platform.OS !== 'web') return;

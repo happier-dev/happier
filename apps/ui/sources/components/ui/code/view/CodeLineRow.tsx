@@ -125,25 +125,13 @@ function renderFindText(
   colorOf?: (role: CodeSemanticRole) => string | undefined,
 ): React.ReactNode {
   if (semantic?.length && colorOf) {
-    const edges = [
-      ...new Set([
-        0,
-        text.length,
-        ...semantic.flatMap((token) => [token.start, token.end]),
-      ]),
-    ]
-      .filter((edge) => edge >= 0 && edge <= text.length)
-      .sort((a, b) => a - b);
-    return edges.slice(0, -1).map((start, index) => {
-      const end = edges[index + 1];
-      const role = semantic.find(
-        (token) => token.start <= start && token.end >= end,
-      )?.role;
+    const textLen = text.length;
+    const renderSpan = (start: number, end: number, role: CodeSemanticRole | undefined) => {
       const content = renderFindText(
         text.slice(start, end),
-        sliceFindRanges(ranges, start, end - start),
+        ranges?.length ? sliceFindRanges(ranges, start, end - start) : undefined,
         selectable,
-        sliceDiagnostics(diagnostics, start, end - start),
+        diagnostics?.length ? sliceDiagnostics(diagnostics, start, end - start) : undefined,
         squiggles,
       );
       return role ? (
@@ -153,7 +141,62 @@ function renderFindText(
       ) : (
         <React.Fragment key={start}>{content}</React.Fragment>
       );
-    });
+    };
+
+    // Fast linear O(T) path when semantic tokens are already sorted, non-overlapping, and in-bounds (LSP/Shiki common case).
+    let isSortedDisjoint = true;
+    let prevEnd = 0;
+    for (let i = 0; i < semantic.length; i += 1) {
+      const tok = semantic[i]!;
+      if (tok.start < prevEnd || tok.end < tok.start || tok.end > textLen) {
+        isSortedDisjoint = false;
+        break;
+      }
+      prevEnd = tok.end;
+    }
+
+    if (isSortedDisjoint) {
+      const pieces: React.ReactNode[] = [];
+      let cursor = 0;
+      for (let i = 0; i < semantic.length; i += 1) {
+        const tok = semantic[i]!;
+        if (tok.end <= tok.start) continue;
+        if (tok.start > cursor) {
+          pieces.push(renderSpan(cursor, tok.start, undefined));
+        }
+        pieces.push(renderSpan(tok.start, tok.end, tok.role));
+        cursor = tok.end;
+      }
+      if (cursor < textLen) {
+        pieces.push(renderSpan(cursor, textLen, undefined));
+      }
+      return pieces;
+    }
+
+    // General fallback for overlapping or unsorted semantic tokens (preserves first-matching-token precedence).
+    const rawEdges: number[] = [0, textLen];
+    for (let i = 0; i < semantic.length; i += 1) {
+      const tok = semantic[i]!;
+      if (tok.start >= 0 && tok.start <= textLen) rawEdges.push(tok.start);
+      if (tok.end >= 0 && tok.end <= textLen) rawEdges.push(tok.end);
+    }
+    rawEdges.sort((a, b) => a - b);
+    const pieces: React.ReactNode[] = [];
+    for (let i = 0; i < rawEdges.length - 1; i += 1) {
+      const start = rawEdges[i]!;
+      const end = rawEdges[i + 1]!;
+      if (end <= start) continue;
+      let role: CodeSemanticRole | undefined;
+      for (let j = 0; j < semantic.length; j += 1) {
+        const tok = semantic[j]!;
+        if (tok.start <= start && tok.end >= end) {
+          role = tok.role;
+          break;
+        }
+      }
+      pieces.push(renderSpan(start, end, role));
+    }
+    return pieces;
   }
   if (!diagnostics?.length || !squiggles) {
     return ranges?.length ? (
@@ -167,29 +210,33 @@ function renderFindText(
     );
   }
   // Split at the problems' edges; each underlined piece keeps its own find highlights.
-  const edges = [
-    ...new Set([
-      0,
-      text.length,
-      ...diagnostics.flatMap((range) => [range.start, range.end]),
-    ]),
-  ]
-    .filter((edge) => edge >= 0 && edge <= text.length)
-    .sort((a, b) => a - b);
+  const textLen = text.length;
+  const rawEdges: number[] = [0, textLen];
+  for (let i = 0; i < diagnostics.length; i += 1) {
+    const diag = diagnostics[i]!;
+    if (diag.start >= 0 && diag.start <= textLen) rawEdges.push(diag.start);
+    if (diag.end >= 0 && diag.end <= textLen) rawEdges.push(diag.end);
+  }
+  rawEdges.sort((a, b) => a - b);
   const pieces: React.ReactNode[] = [];
-  for (let index = 0; index < edges.length - 1; index++) {
-    const start = edges[index]!;
-    const end = edges[index + 1]!;
+  for (let index = 0; index < rawEdges.length - 1; index += 1) {
+    const start = rawEdges[index]!;
+    const end = rawEdges[index + 1]!;
     if (end <= start) continue;
     const piece = text.slice(start, end);
     const inner = renderFindText(
       piece,
-      sliceFindRanges(ranges ? [...ranges] : undefined, start, end - start),
+      ranges?.length ? sliceFindRanges(ranges, start, end - start) : undefined,
       selectable,
     );
-    const problem = diagnostics.find(
-      (range) => range.start <= start && range.end >= end,
-    );
+    let problem: CodeLineDiagnosticRange | undefined;
+    for (let j = 0; j < diagnostics.length; j += 1) {
+      const diag = diagnostics[j]!;
+      if (diag.start <= start && diag.end >= end) {
+        problem = diag;
+        break;
+      }
+    }
     const style = problem ? squiggles[problem.severity] : null;
     pieces.push(
       style ? (

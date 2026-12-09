@@ -36,16 +36,20 @@ function stringifyShort(value: unknown): string {
     }
 }
 
-function formatSubtitle(input: unknown): string {
-    const inputObj = asRecord(maybeParseJson(input)) ?? {};
-    const keys = Object.keys(inputObj).filter((k) => !k.startsWith('_')).slice(0, 3);
-    if (keys.length === 0) return '';
-    const parts = keys.map((k) => `${k}=${truncate(stringifyShort(inputObj[k]), 60)}`);
+function formatSubtitleFromParsed(parsedInput: unknown): string {
+    const inputObj = asRecord(parsedInput);
+    if (!inputObj) return '';
+    const parts: string[] = [];
+    for (const k in inputObj) {
+        if (!Object.prototype.hasOwnProperty.call(inputObj, k) || k.startsWith('_')) continue;
+        parts.push(`${k}=${truncate(stringifyShort(inputObj[k]), 60)}`);
+        if (parts.length === 3) break;
+    }
+    if (parts.length === 0) return '';
     return truncate(parts.join(' '), 140);
 }
 
-function getResultText(result: unknown): string | null {
-    const parsed = maybeParseJson(result);
+function getResultTextFromParsed(parsed: unknown): string | null {
     const obj = asRecord(parsed);
     if (!obj) return typeof parsed === 'string' ? parsed : null;
     const streams = extractStdStreams(parsed);
@@ -60,18 +64,21 @@ function getResultText(result: unknown): string | null {
     return null;
 }
 
-function getUnknownToolDisplay(tool: ToolViewProps['tool']) {
-    const resultText = getResultText(tool.result);
+function getUnknownToolFullDisplay(tool: ToolViewProps['tool']) {
+    const parsedInput = maybeParseJson(tool.input);
+    const hasCompletedResult = tool.state === 'completed' && tool.result != null;
+    const parsedResult = hasCompletedResult ? maybeParseJson(tool.result) : null;
+    const resultText = hasCompletedResult ? getResultTextFromParsed(parsedResult) : null;
     return {
-        subtitle: formatSubtitle(tool.input),
-        input: JSON.stringify(maybeParseJson(tool.input), null, 2) ?? '',
-        output: resultText ?? JSON.stringify(maybeParseJson(tool.result), null, 2) ?? '',
+        subtitle: formatSubtitleFromParsed(parsedInput),
+        input: JSON.stringify(parsedInput, null, 2) ?? '',
+        output: hasCompletedResult ? (resultText ?? JSON.stringify(parsedResult, null, 2) ?? '') : '',
         resultText,
     };
 }
 
 export const projectUnknownDisplayText: ToolDisplayTextProjector = (tool) => {
-    const display = getUnknownToolDisplay(tool);
+    const display = getUnknownToolFullDisplay(tool);
     return [
         ...toolTextBlock('tool-body-title', tool.name),
         ...toolTextBlock('tool-body-subtitle', display.subtitle),
@@ -86,9 +93,11 @@ export const UnknownToolView = React.memo<ToolViewProps>(({ tool, detailLevel, m
     const find = useToolFindState(messageId);
     if (detailLevel === 'title') return null;
 
-    const { subtitle, resultText, input, output: resultCode } = getUnknownToolDisplay(tool);
-
     if (detailLevel === 'summary' && !find.active) {
+        const subtitle = formatSubtitleFromParsed(maybeParseJson(tool.input));
+        const resultText = tool.state === 'completed' && tool.result != null
+            ? getResultTextFromParsed(maybeParseJson(tool.result))
+            : null;
         return (
             <ToolSectionView>
                 <View style={styles.container}>
@@ -97,11 +106,13 @@ export const UnknownToolView = React.memo<ToolViewProps>(({ tool, detailLevel, m
                             {subtitle}
                         </Text>
                     ) : null}
-                    {tool.state === 'completed' && resultText ? <CodeView code={truncate(resultText, 800)} /> : null}
+                    {resultText ? <CodeView code={truncate(resultText, 800)} /> : null}
                 </View>
             </ToolSectionView>
         );
     }
+
+    const { subtitle, input, output: resultCode } = getUnknownToolFullDisplay(tool);
 
     return (
         <ToolSectionView fullWidth>

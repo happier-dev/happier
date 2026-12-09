@@ -8,18 +8,42 @@ import { createCustomSessionAppearanceColorsSelector, selectSessionAppearanceCol
 
 type SessionAppearanceHookOptions = Readonly<{ enabled?: boolean }>;
 const NO_CUSTOM_COLORS: readonly `#${string}`[] = Object.freeze([]);
-function useEnabledStorageSelection<T>(enabled: boolean, select: (state: SessionAppearanceSelectorState) => T, inert: T): T {
-    return useStorage(React.useCallback(state => enabled ? select(state) : inert, [enabled, inert, select]));
+const EMPTY_STORAGE_SCOPE: StorageSubscriptionScope = Object.freeze({});
+function useEnabledStorageSelection<T>(
+    enabled: boolean,
+    select: (state: SessionAppearanceSelectorState) => T,
+    inert: T,
+    scope?: StorageSubscriptionScope,
+): T {
+    return useStorage(
+        React.useCallback(state => enabled ? select(state) : inert, [enabled, inert, select]),
+        enabled ? scope : EMPTY_STORAGE_SCOPE,
+    );
 }
 
 export function useSessionAppearancesSupported(serverId: string | null | undefined, options?: SessionAppearanceHookOptions): boolean {
+    const enabled = options?.enabled !== false;
+    const trimmedServerId = serverId?.trim() ?? '';
+    const scope = React.useMemo<StorageSubscriptionScope>(
+        () => (enabled && trimmedServerId
+            ? { sessionOrganizationSessionAppearancesSupportedByServerId: [trimmedServerId] }
+            : EMPTY_STORAGE_SCOPE),
+        [enabled, trimmedServerId],
+    );
     const select = React.useCallback((state: SessionAppearanceSelectorState) => selectSessionAppearancesSupported(state, serverId), [serverId]);
-    return useEnabledStorageSelection(options?.enabled !== false, select, false);
+    return useEnabledStorageSelection(enabled, select, false, scope);
 }
 
 export function useSessionOwnAppearanceColor(serverId: string | null | undefined, sessionId: string, options?: SessionAppearanceHookOptions): SessionAppearanceColor | null {
+    const enabled = options?.enabled !== false;
+    const scope = React.useMemo<StorageSubscriptionScope>(
+        () => (enabled && serverId
+            ? { sessionOrganizationAppearancesBySessionKey: [buildSessionOrganizationSessionKey(serverId, sessionId)] }
+            : EMPTY_STORAGE_SCOPE),
+        [enabled, serverId, sessionId],
+    );
     const select = React.useCallback((state: SessionAppearanceSelectorState) => serverId ? selectSessionAppearanceColor(state, { serverId, sessionId }) : null, [serverId, sessionId]);
-    return useEnabledStorageSelection(options?.enabled !== false, select, null);
+    return useEnabledStorageSelection(enabled, select, null, scope);
 }
 
 /** A list row's colour: while its surface's data demand is off it keeps the colour it last showed. */

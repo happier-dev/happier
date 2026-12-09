@@ -77,12 +77,22 @@ export function useSessionAudienceContext(addresses: readonly SessionAddress[]) 
     ), [addresses]);
     const stableAddresses = React.useMemo(() => JSON.parse(addressesKey) as [string, SessionAddress][], [addressesKey]);
     const profileGeneration = useServerProfilesGeneration(stableAddresses.length > 0);
+    const serverIds = React.useMemo(() => [...new Set(stableAddresses.map(([, address]) => address.serverId))], [stableAddresses]);
+    const audienceStorageScope = React.useMemo(() => {
+        if (stableAddresses.length === 0) return {};
+        const sessionIds = [...new Set(stableAddresses.map(([, address]) => address.sessionId))];
+        return {
+            sessions: sessionIds,
+            sessionListRowsByServerId: true as const,
+            // Delta is only read as an incremental hint when sessions or sessionListRowsByServerId change.
+            sessionListRenderableDelta: [] as const,
+        };
+    }, [stableAddresses]);
     const selectTargets = React.useMemo(() => createAudienceSelector(stableAddresses),
         // A profile publication can change which canonical row bucket an address reads.
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [stableAddresses, profileGeneration]);
-    const targets = useStorage(selectTargets);
-    const serverIds = React.useMemo(() => [...new Set(stableAddresses.map(([, address]) => address.serverId))], [stableAddresses]);
+    const targets = useStorage(selectTargets, audienceStorageScope);
     const credentialBindingsByServerId = useServerCredentialAccountScopeBindings(serverIds);
     const scopes = React.useMemo(() => new Map<string, ServerAccountScope>(
         [...credentialBindingsByServerId].map(([serverId, binding]) => [serverId, binding.scope]),

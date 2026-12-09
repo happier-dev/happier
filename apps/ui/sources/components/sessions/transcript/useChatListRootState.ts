@@ -321,6 +321,10 @@ export function useChatListRootState(props: ChatListProps) {
         sessionThinking,
     });
     const transcriptSource = useSessionTranscriptSource();
+    const hasWorkflowPrompt = transcriptSource.useHasWorkflowPrompt?.();
+    const workflowRunCardsAvailable = useTranscriptWorkflowRunCardsAvailable(transcriptSource.serverId);
+    const workflowRunStarts = useTranscriptWorkflowRunStarts(transcriptSource.sessionId, transcriptSource.serverId,
+        transcriptSource.kind === 'app' && workflowRunCardsAvailable);
     const indexedEventEmphasis = transcriptSource.useEventEmphasis?.(
         forkedTranscriptEnabled ? null : messageIdsOldestFirst, props.session.active === true,
     );
@@ -344,8 +348,12 @@ export function useChatListRootState(props: ChatListProps) {
         hostWakeCountsSignature,
     );
     const runtimeIssueRepeatCounts = React.useMemo(() => (
-        resolveTranscriptRuntimeIssueRepeatCountByMessageId({ messageIdsOldestFirst, messagesById })
-    ), [messageIdsOldestFirst, messagesById]);
+        resolveTranscriptRuntimeIssueRepeatCountByMessageId({
+            messageIdsOldestFirst,
+            messagesById,
+            workflowRunStarts,
+        })
+    ), [messageIdsOldestFirst, messagesById, workflowRunStarts]);
     const runtimeIssueRepeatCountsSignature = React.useMemo(
         () => buildNumericRecordSignature(runtimeIssueRepeatCounts),
         [runtimeIssueRepeatCounts],
@@ -355,11 +363,6 @@ export function useChatListRootState(props: ChatListProps) {
         runtimeIssueRepeatCounts,
         runtimeIssueRepeatCountsSignature,
     );
-
-    const hasWorkflowPrompt = transcriptSource.useHasWorkflowPrompt?.();
-    const workflowRunCardsAvailable = useTranscriptWorkflowRunCardsAvailable(transcriptSource.serverId);
-    const workflowRunStarts = useTranscriptWorkflowRunStarts(transcriptSource.sessionId, transcriptSource.serverId,
-        transcriptSource.kind === 'app' && workflowRunCardsAvailable);
     const interaction = transcriptSource.useInteraction();
     // Trigger Runs that fired from this Session's turn ends, read through the one Account Run owner, so a
     // Run that wrote no turn (Keep going checked done) still gets its fold (07 U9).

@@ -102,7 +102,11 @@ function useApprovalHeldRunIds(window: WorkflowAttentionSource): ReadonlySet<str
             return previousKey;
         };
     }, [runIds, serverId]);
-    const key = useStorage(select);
+    const approvalGroupsScope = React.useMemo(
+        () => ({ artifactWorkflowPublicationArtifactsByRunId: serverId && runIds.length > 0 ? runIds : EMPTY_RUN_IDS }),
+        [runIds, serverId],
+    );
+    const key = useStorage(select, approvalGroupsScope);
     return React.useMemo(() => key ? new Set(key.split('\n')) : EMPTY_OCCURRENCES, [key]);
 }
 

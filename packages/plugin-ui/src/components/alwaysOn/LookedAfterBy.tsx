@@ -1,4 +1,4 @@
-import { useState, type ReactElement, type ReactNode } from 'react';
+import { useMemo, useState, type ReactElement, type ReactNode } from 'react';
 
 import { HappierMetadata } from '../../presentation/content/Foundation.js';
 import { HappierDecisionBlock } from '../../presentation/form/DecisionBlock.js';
@@ -182,72 +182,82 @@ export function LookedAfterByField(
   const t = usePluginTranslation();
   const unit = useAlwaysOnPriceUnit();
   const [open, setOpen] = useState(false);
-  const options = resolveLookedAfterByOptions({
-    offer: props.offer,
-    machines: props.machines,
-    canControlPower: props.canControlPower,
-    unit,
-    t,
-    ...(props.alreadyLookedAfterByHome === undefined
-      ? {}
-      : { alreadyLookedAfterByHome: props.alreadyLookedAfterByHome }),
-    ...(props.purpose === undefined ? {} : { purpose: props.purpose }),
-  });
-  const selectedId = lookedAfterByChoiceId(props.value);
-  const chosen = options.find((option) => option.id === selectedId) ?? null;
-  const label = props.label ?? t(`${K}.label`, 'Looked after by');
-  const item = (option: LookedAfterByOption, radioGroupId: string) => ({
-    id: option.id,
-    label: option.label,
-    subtitle: option.description,
-    icon: option.glyph,
-    kind: 'radio' as const,
-    radioGroupId,
-    ...(option.price ? { price: option.price } : option.fieldFact ? { meta: option.fieldFact } : {}),
-  });
-  const machineOptions = options.filter(
-    (option) => option.choice.kind === 'machine',
+  const options = useMemo(
+    () => resolveLookedAfterByOptions({
+      offer: props.offer,
+      machines: props.machines,
+      canControlPower: props.canControlPower,
+      unit,
+      t,
+      ...(props.alreadyLookedAfterByHome === undefined
+        ? {}
+        : { alreadyLookedAfterByHome: props.alreadyLookedAfterByHome }),
+      ...(props.purpose === undefined ? {} : { purpose: props.purpose }),
+    }),
+    [props.offer, props.machines, props.canControlPower, unit, t, props.alreadyLookedAfterByHome, props.purpose],
   );
-  const homeOptions = options.filter((option) => option.choice.kind === 'home');
-  const groups: MenuGroup[] = [
-    ...(machineOptions.length
-      ? [
-          {
-            id: 'machines',
-            accessibilityLabel: t(
-              `${K}.group.machines`,
-              'One of your machines',
-            ),
-            // The person's machines are a kind of choice and say so; the Home names itself in its one row.
-            showLabel: true,
-            items: machineOptions.map((option) => item(option, 'machines')),
-          },
-        ]
-      : []),
-    ...(homeOptions.length
-      ? [
-          {
-            id: 'home',
-            accessibilityLabel: homeOptions[0]!.label,
-            items: homeOptions.map((option) => item(option, 'home')),
-          },
-        ]
-      : []),
-  ];
+  const selectedId = lookedAfterByChoiceId(props.value);
+  const chosen = useMemo(() => options.find((option) => option.id === selectedId) ?? null, [options, selectedId]);
+  const label = props.label ?? t(`${K}.label`, 'Looked after by');
+  const groups = useMemo<MenuGroup[]>(() => {
+    const item = (option: LookedAfterByOption, radioGroupId: string) => ({
+      id: option.id,
+      label: option.label,
+      subtitle: option.description,
+      icon: option.glyph,
+      kind: 'radio' as const,
+      radioGroupId,
+      ...(option.price ? { price: option.price } : option.fieldFact ? { meta: option.fieldFact } : {}),
+    });
+    const machineOptions = options.filter(
+      (option) => option.choice.kind === 'machine',
+    );
+    const homeOptions = options.filter((option) => option.choice.kind === 'home');
+    return [
+      ...(machineOptions.length
+        ? [
+            {
+              id: 'machines',
+              accessibilityLabel: t(
+                `${K}.group.machines`,
+                'One of your machines',
+              ),
+              // The person's machines are a kind of choice and say so; the Home names itself in its one row.
+              showLabel: true,
+              items: machineOptions.map((option) => item(option, 'machines')),
+            },
+          ]
+        : []),
+      ...(homeOptions.length
+        ? [
+            {
+              id: 'home',
+              accessibilityLabel: homeOptions[0]!.label,
+              items: homeOptions.map((option) => item(option, 'home')),
+            },
+          ]
+        : []),
+    ];
+  }, [options, t]);
   // The closed field names the caretaker with its mark, and keeps its one fact quietly before the chevron.
   const reading = chosen ? chosen.label : null;
+  const placeholder = t('happier.plugin-ui.select.choose', 'Choose…');
+  const chosenGlyph = chosen?.glyph ?? null;
+  const chosenFieldFact = chosen?.fieldFact ?? null;
+  const triggerContextValue = useMemo(
+    () => ({
+      value: reading,
+      placeholder,
+      ...(chosenGlyph ? { leading: <PluginUiIconGlyph name={chosenGlyph} size={HAPPIER_FIELD_BOX_GEOMETRY.leadingGlyphPx} tone="neutral" /> } : {}),
+      fact: chosenFieldFact ? { text: chosenFieldFact } : null,
+      // Every caretaker row says what it does below its name, so the menu opens at the width that reads it.
+      menuWidth: 'content' as const,
+    }),
+    [reading, placeholder, chosenGlyph, chosenFieldFact],
+  );
   return (
     <Field label={label}>
-      <OverlayFieldTriggerContext.Provider
-        value={{
-          value: reading,
-          placeholder: t('happier.plugin-ui.select.choose', 'Choose…'),
-          ...(chosen ? { leading: <PluginUiIconGlyph name={chosen.glyph} size={HAPPIER_FIELD_BOX_GEOMETRY.leadingGlyphPx} tone="neutral" /> } : {}),
-          fact: chosen?.fieldFact ? { text: chosen.fieldFact } : null,
-          // Every caretaker row says what it does below its name, so the menu opens at the width that reads it.
-          menuWidth: 'content',
-        }}
-      >
+      <OverlayFieldTriggerContext.Provider value={triggerContextValue}>
         <Dropdown
           open={open}
           onOpenChange={setOpen}

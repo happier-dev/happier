@@ -104,6 +104,52 @@ function monthlyPrice(
   };
 }
 
+const MINOR_AMOUNT_FORMATTER_CACHE_MAX = 64;
+let cachedMinorAmountNumberFormatCtor: typeof Intl.NumberFormat | null = null;
+const minorAmountFormatters = new Map<string, Intl.NumberFormat | null>();
+
+function getMinorAmountFormatter(
+  currency: string,
+  whole: boolean,
+  locale: string | undefined,
+): Intl.NumberFormat | null {
+  const NumberFormatCtor = typeof Intl !== 'undefined' && typeof Intl.NumberFormat === 'function'
+    ? Intl.NumberFormat
+    : null;
+  if (NumberFormatCtor === null) {
+    if (cachedMinorAmountNumberFormatCtor !== null) {
+      cachedMinorAmountNumberFormatCtor = null;
+      minorAmountFormatters.clear();
+    }
+    return null;
+  }
+  if (cachedMinorAmountNumberFormatCtor !== NumberFormatCtor) {
+    cachedMinorAmountNumberFormatCtor = NumberFormatCtor;
+    minorAmountFormatters.clear();
+  }
+  const key = `${locale ?? ''}\u001f${currency}\u001f${whole ? '0' : '2'}`;
+  if (minorAmountFormatters.has(key)) {
+    return minorAmountFormatters.get(key) ?? null;
+  }
+  let formatter: Intl.NumberFormat | null;
+  try {
+    formatter = new NumberFormatCtor(locale, {
+      style: 'currency',
+      currency,
+      minimumFractionDigits: whole ? 0 : 2,
+      maximumFractionDigits: whole ? 0 : 2,
+    });
+  } catch {
+    formatter = null;
+  }
+  if (minorAmountFormatters.size >= MINOR_AMOUNT_FORMATTER_CACHE_MAX) {
+    const oldest = minorAmountFormatters.keys().next().value;
+    if (oldest !== undefined) minorAmountFormatters.delete(oldest);
+  }
+  minorAmountFormatters.set(key, formatter);
+  return formatter;
+}
+
 /** Whole amounts drop their cents. */
 export function formatMinorAmount(
   amountMinor: number,
@@ -111,16 +157,15 @@ export function formatMinorAmount(
   locale?: string,
 ): string {
   const whole = amountMinor % 100 === 0;
-  try {
-    return new Intl.NumberFormat(locale, {
-      style: 'currency',
-      currency,
-      minimumFractionDigits: whole ? 0 : 2,
-      maximumFractionDigits: whole ? 0 : 2,
-    }).format(amountMinor / 100);
-  } catch {
-    return `${(amountMinor / 100).toFixed(whole ? 0 : 2)} ${currency}`;
+  const formatter = getMinorAmountFormatter(currency, whole, locale);
+  if (formatter) {
+    try {
+      return formatter.format(amountMinor / 100);
+    } catch {
+      // Fall back to deterministic numeric formatting below.
+    }
   }
+  return `${(amountMinor / 100).toFixed(whole ? 0 : 2)} ${currency}`;
 }
 
 export function resolveAlwaysOnOffer(

@@ -180,15 +180,21 @@ export function resolveTranscriptRuntimeIssueRepeatCountByMessageId(
   input: Readonly<{
     messageIdsOldestFirst: readonly string[];
     messagesById: Readonly<Record<string, Message>>;
+    workflowRunStarts?: TranscriptWorkflowRunStarts;
   }>,
 ): TranscriptRuntimeIssueRepeatCountByMessageId {
   const cached = visibilityProjectionCacheByMessages.get(input.messagesById);
-  if (cached && cached.messageIdsOldestFirst === input.messageIdsOldestFirst) {
+  if (
+    cached
+    && cached.messageIdsOldestFirst === input.messageIdsOldestFirst
+    && cached.workflowRunStarts === input.workflowRunStarts
+  ) {
     return cached.counts;
   }
   return resolveTranscriptVisibilityProjection(
     input.messageIdsOldestFirst,
     input.messagesById,
+    input.workflowRunStarts,
   ).counts;
 }
 

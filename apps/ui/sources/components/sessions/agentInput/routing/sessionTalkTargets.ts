@@ -42,6 +42,24 @@ function mapSelectorPreviews<T>(read: (selector: SessionTalkSelector) => T): Rea
         followers: read('followers'), following: read('following'), matching: read('matching'), discussion: read('discussion') };
 }
 
+function buildSelectorTargetKey(target: SessionTargetSelectorV1 | null): string {
+    if (target === null) return 'null';
+    switch (target.selector) {
+        case 'manager':
+        case 'workers':
+        case 'siblings':
+        case 'followers':
+        case 'following':
+            return `${target.selector}\u001f${target.of}`;
+        case 'discussion':
+            return `discussion\u001f${target.of}\u001f${target.discussionId}`;
+        case 'matching':
+            return `matching\u001f${target.of}\u001f${JSON.stringify(target.filter)}`;
+        default:
+            return JSON.stringify(target);
+    }
+}
+
 function useSelectorPreview(target: SessionTargetSelectorV1 | null, context: Readonly<{
     enabled: boolean;
     binding: ServerCredentialAccountScopeBinding | null;
@@ -54,9 +72,13 @@ function useSelectorPreview(target: SessionTargetSelectorV1 | null, context: Rea
     const { enabled, binding, scopeKey, sessionId, resolving, revision, rules } = context;
     // Each selector owns only its own inputs. Editing Matching must neither retire
     // another selector's in-flight read nor discard its last-good preview.
-    const targetKey = JSON.stringify(target);
-    const stableTarget = React.useMemo(() => JSON.parse(targetKey) as SessionTargetSelectorV1 | null, [targetKey]);
-    const key = JSON.stringify([scopeKey, targetKey]);
+    const targetKey = enabled ? buildSelectorTargetKey(target) : '';
+    const stableTargetRef = React.useRef<{ key: string; target: SessionTargetSelectorV1 | null }>({ key: '', target: null });
+    if (enabled && stableTargetRef.current.key !== targetKey) {
+        stableTargetRef.current = { key: targetKey, target };
+    }
+    const stableTarget = enabled ? stableTargetRef.current.target : target;
+    const key = enabled ? `${scopeKey}\u001f${targetKey}` : '';
     const [state, setState] = React.useState<{ key: string; preview: PreviewState }>({ key: '', preview: UNAVAILABLE });
     const refreshRef = React.useRef<() => void>(() => {});
     const previousRevision = React.useRef(revision);
@@ -129,15 +151,27 @@ export function useSessionTalkTargets(sessionId: string, serverId: string | null
     const enabled = options.enabled !== false;
     const { binding, resolution } = useServerCredentialAccountScopeBinding(enabled ? serverId : null);
     const ruleInputs = useSessionFollowRules(serverId, enabled);
-    const targetKey = JSON.stringify([sessionId, options.matchingFilter ?? null, options.discussionId ?? null]);
-    const targets = React.useMemo((): Readonly<Record<SessionTalkSelector, SessionTargetSelectorV1 | null>> => {
-        const [of, matchingFilter, discussionId] = JSON.parse(targetKey) as [string, SessionListFilterV1 | null, string | null];
-        return { manager: { selector: 'manager', of }, workers: { selector: 'workers', of }, siblings: { selector: 'siblings', of },
-            followers: { selector: 'followers', of }, following: { selector: 'following', of },
-            matching: matchingFilter ? { selector: 'matching', of, filter: matchingFilter } : null,
-            discussion: discussionId ? { selector: 'discussion', of, discussionId } : null };
-    }, [targetKey]);
-    const scopeKey = JSON.stringify([serverId, binding?.accountId, binding?.revision]);
+    const matchingFilterKey = enabled && options.matchingFilter ? JSON.stringify(options.matchingFilter) : '';
+    const stableMatchingFilterRef = React.useRef<{ key: string; value: SessionListFilterV1 | null }>({ key: '', value: null });
+    if (enabled) {
+        if (!options.matchingFilter) {
+            stableMatchingFilterRef.current = { key: '', value: null };
+        } else if (stableMatchingFilterRef.current.key !== matchingFilterKey) {
+            stableMatchingFilterRef.current = { key: matchingFilterKey, value: options.matchingFilter };
+        }
+    }
+    const stableMatchingFilter = enabled ? stableMatchingFilterRef.current.value : (options.matchingFilter ?? null);
+    const discussionId = options.discussionId ?? null;
+    const targets = React.useMemo((): Readonly<Record<SessionTalkSelector, SessionTargetSelectorV1 | null>> => ({
+        manager: { selector: 'manager', of: sessionId },
+        workers: { selector: 'workers', of: sessionId },
+        siblings: { selector: 'siblings', of: sessionId },
+        followers: { selector: 'followers', of: sessionId },
+        following: { selector: 'following', of: sessionId },
+        matching: stableMatchingFilter ? { selector: 'matching', of: sessionId, filter: stableMatchingFilter } : null,
+        discussion: discussionId ? { selector: 'discussion', of: sessionId, discussionId } : null,
+    }), [sessionId, stableMatchingFilter, discussionId]);
+    const scopeKey = `${serverId ?? ''}\u001f${binding?.accountId ?? ''}\u001f${binding?.revision ?? ''}`;
     const [revision, invalidate] = React.useReducer((value: Readonly<{ all: number; corpus: number }>, configuration: boolean) => ({
         all: value.all + 1, corpus: value.corpus + (configuration ? 0 : 1),
     }), { all: 0, corpus: 0 });
