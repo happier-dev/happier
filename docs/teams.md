@@ -383,6 +383,9 @@ active people in total, including guests. Self-hosted Teams keep their configure
 membership limit without Hosted seat billing.
 On a supported browser or desktop client, a Team owner can open paid-seat checkout from
 Seats or from the invitation sheet after the Home refuses an invitation for lack of seats.
+The daily billing worker discovers missed first payments through the configured
+Polar Team product and reconciles each matching Team. An archived Team goes
+through the existing durable cancellation path.
 
 A request to add or promote a paid member creates `TeamSeatRequest`. With
 `autoApproveSeats` off by default, the billing owner approves it; approval keeps

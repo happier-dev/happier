@@ -89,6 +89,9 @@ it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat dr
             return Response.json({ units: teamUnits, pending_update: { units: pendingUnits } });
         }
         const ref = url.searchParams.get("metadata[reference_id]") ?? url.searchParams.get("metadata[team_id]");
+        if (url.pathname === "/v1/subscriptions/" && url.searchParams.get("product_id") === teamProductId) {
+            return Response.json({ items: [{ metadata: { team_id: team.id } }], pagination: { max_page: 1, total_count: 1 } });
+        }
         if (!ref) return new Response(null, { status: 404 });
         if (url.pathname === "/v1/subscriptions/") reads.push(ref);
         if (ref === failing.id && fail) return new Response(null, { status: 503 });

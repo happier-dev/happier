@@ -95,11 +95,10 @@ live Team with other active members requires an ownership transfer before the
 last owner can erase their account.
 
 When you upgrade, the server queues cancellation for Teams already archived with
-a retained paid seat count. A checkout can settle after its Team was archived.
-If its webhook never arrived and the Team has no recorded paid seats, review
-active Team subscriptions in Polar. Match subscriptions with
-`happier_kind=team` product metadata and `team_id` subscription metadata against
-your archived Teams before revoking them.
+a retained paid seat count. The daily billing worker checks the configured Team
+product in Polar for purchases whose webhooks never arrived. It verifies the
+purchase before applying paid seats to an active Team. If payment settled after
+the Team was archived, the worker queues and attempts immediate cancellation.
 
 The server uses verified Polar subscription facts to confirm a new paid seat before
 admitting the member. Seat requests await billing-owner approval by default; a

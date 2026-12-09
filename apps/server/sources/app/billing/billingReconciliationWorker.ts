@@ -1,8 +1,11 @@
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
+import { readHostedTeamOffer } from "@/app/teams/memberships/teamGrowth";
 import { db } from "@/storage/db";
 import { acquireGlobalLock, MIN_GLOBAL_LOCK_TTL_MS, readGlobalLockExpiryMs, startGlobalLockLeaseMaintenance } from "@/storage/globalLock";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { log } from "@/utils/logging/log";
 
+import { LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
 import { createPolarClient } from "./polarClient";
 import { BILLING_RECONCILE_PAGE_SIZE, readDueAccountBillingIds } from "./providerPlanCandidates";
 import { readBillingConfig } from "./readBillingConfig";
@@ -77,6 +80,33 @@ export function startBillingReconciliationWorker(input: Readonly<{
             }
             teamAfterId = teams.length === BILLING_RECONCILE_PAGE_SIZE ? teams.at(-1)?.id : undefined;
         } while (teamAfterId && !shouldStop());
+        if (shouldStop()) return false;
+        const offer = readHostedTeamOffer(env);
+        if (!offer) return cancellationDrainComplete;
+        try {
+            // Recover a paid first checkout when its webhook never established a local paid plan.
+            const discovered = await polar.listSubscriptionTeamIdsForProduct(
+                offer.polarProductId, LIVE_SUBSCRIPTION_STATUSES, shouldStop,
+            );
+            for (const teamIds of portableQueryChunks({ values: discovered, bindingsPerValue: 1, fixedBindings: 1 })) {
+                if (shouldStop()) return false;
+                const teams = await db.team.findMany({
+                    where: {
+                        id: { in: [...teamIds] },
+                        OR: [{ paidSeats: 0 }, { archivedAt: { not: null } }],
+                    },
+                    select: { id: true },
+                });
+                for (const { id } of teams) {
+                    if (shouldStop()) return false;
+                    await apply("team", id, () => reconcileTeamBilling(id, { env, polar }));
+                }
+            }
+        } catch (error) {
+            log({ module: "billing", level: "warn" }, "Daily first Team payment discovery deferred",
+                error instanceof Error ? error.name : "Error");
+            return false;
+        }
         return cancellationDrainComplete && !shouldStop();
     };
 

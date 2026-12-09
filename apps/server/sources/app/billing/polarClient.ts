@@ -195,7 +195,12 @@ type PolarAccountSessionClient = Readonly<{
     cancelSubscriptionAtPeriodEnd(subscriptionId: string): Promise<void>;
 }>;
 
-export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch = fetch): PolarClient & PolarTeamClient & PolarAccountSessionClient & PolarRefundClient {
+export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch = fetch):
+    PolarClient & PolarTeamClient & PolarAccountSessionClient & PolarRefundClient & Readonly<{
+        listSubscriptionTeamIdsForProduct(
+            productId: string, statuses: ReadonlySet<string>, shouldStop: () => boolean,
+        ): Promise<string[]>;
+    }> {
     async function request(path: string, options: Readonly<{
         version?: string;
         method?: "POST" | "PATCH" | "DELETE";
@@ -236,6 +241,7 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
 
     async function listAll<T extends z.ZodMiniType>(
         path: string, filters: readonly (readonly [string, string])[], item: T, version?: string,
+        shouldStop?: () => boolean,
     ): Promise<z.infer<T>[]> {
         const pageSchema = listPageSchema(item);
         const items: z.infer<T>[] = [];
@@ -248,7 +254,7 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
             const parsed = pageSchema.safeParse(await request(`${path}?${query.toString()}`, { version }));
             if (!parsed.success) throw new PolarRequestError(`Polar ${path} response did not match the expected shape`, null);
             items.push(...parsed.data.items);
-            if (page >= parsed.data.pagination.max_page) return items;
+            if (page >= parsed.data.pagination.max_page || shouldStop?.()) return items;
         }
     }
 
@@ -311,6 +317,18 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
         listSubscriptionsForTeam: async (teamId) => await listAll(
             "/v1/subscriptions/", [["metadata[team_id]", teamId]], PolarUnitSubscriptionSchema, POLAR_API_VERSION,
         ),
+        async listSubscriptionTeamIdsForProduct(productId, statuses, shouldStop) {
+            const subscriptions = await listAll("/v1/subscriptions/", [
+                ["product_id", productId],
+                ...Array.from(statuses, status => ["status", status] as const),
+            ], z.object({ metadata: MetadataSchema }), POLAR_API_VERSION, shouldStop);
+            const teamIds = new Set<string>();
+            for (const subscription of subscriptions) {
+                const teamId = subscription.metadata?.team_id;
+                if (typeof teamId === "string" && teamId) teamIds.add(teamId);
+            }
+            return [...teamIds];
+        },
         async createCheckout({ accountId, productId, successUrl, amountCents, units, affonsoReferral }) {
             const parsed = PolarCheckoutSchema.safeParse(await request("/v1/checkouts/", {
                 method: "POST",
