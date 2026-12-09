@@ -84,7 +84,9 @@ export const StoreDirectory = React.memo(function StoreDirectory(props: Readonly
     const presented = focused && visible;
     const held = (kind: StoreDiscoverKind) => sections.some(section => section.items.some(item => item.kind === kind));
     const mcpAdded = useMcpAdded(presented && held('mcpServer'));
-    const skillAdded = useSkillAdded(presented && held('skill'));
+    const skillReferences = React.useMemo(() => sections.flatMap(section => section.items.flatMap(({ reference }) =>
+        reference.type === 'registryItem' && reference.kind === 'skill' ? [reference] : [])), [sections]);
+    const skillAdded = useSkillAdded(presented, skillReferences);
     const agentAdded = useAgentAdded(presented && sections.some(section => section.items.some(item => item.reference.type === 'registryItem' && item.kind === 'agent')));
     const providerAdded = useProviderAdded(presented && held('provider'));
     const isAdded = React.useCallback((item: StoreDiscoverItem) => {

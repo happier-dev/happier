@@ -109,7 +109,7 @@ export function useRegistryItems(request: { kind: RegistryKindV1; sourceIds?: re
                 const result = await read.execution.execute('registries.items.list', { ...input, sourceIds: [page.sourceId], cursor: page.nextCursor },
                     { externalActionTarget: read.externalActionTarget });
                 if (!result.ok) throw new RegistryActionFailure(result);
-                return project(result.result as ListResult, pages).pages;
+                return project(result.result as ListResult, [page]).pages;
             }));
             if (!read.execution.isCurrent()) return;
             const bySource = new Map(following.flat().map(page => [page.sourceId, page]));

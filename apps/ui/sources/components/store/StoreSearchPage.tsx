@@ -227,7 +227,7 @@ function useStoreSearchSections(props: SearchSectionsInput) {
   );
   // Only a displayed registry item consumes Account membership for its Added state.
   const mcpAdded = useMcpAdded(props.presented && mcpItems.length > 0);
-  const skillAdded = useSkillAdded(props.presented && skillItems.length > 0);
+  const skillAdded = useSkillAdded(props.presented, skillItems);
   const agentAdded = useAgentAdded(props.presented && registryAgents.length > 0);
   const mcp = useRegistryRows(
     { items: mcpItems, curation: NO_CURATION },

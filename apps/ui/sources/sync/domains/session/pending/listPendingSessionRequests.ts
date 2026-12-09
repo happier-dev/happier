@@ -180,6 +180,18 @@ export function deriveLatestPendingRequestObservedAtFromSession(
     return deriveLatestPendingRequestObservedAt(readPendingRequestFactsFromSession(session), messages, session.active ? readTranscriptRequestStates(session, messages, statesCache) : statesCache);
 }
 
+export function readPendingRequestSummaryFromSession(session: Session, statesCache?: TranscriptRequestStatesCache) {
+    const facts = readPendingRequestFactsFromSession(session);
+    const requests = session.active ? readTranscriptRequestStates(session, undefined, statesCache) : statesCache;
+    const flags = derivePendingRequestFlags(facts, undefined, requests);
+    return {
+        ...flags,
+        pendingRequestObservedAt: flags.hasPendingPermissionRequests || flags.hasPendingUserActionRequests
+            ? deriveLatestPendingRequestObservedAt(facts, undefined, requests)
+            : null,
+    };
+}
+
 function readProjectedPendingRequestObservedAt(session: Session): number | null {
     const value = session.pendingRequestObservedAt;
     return typeof value === 'number' && Number.isFinite(value) && value >= 0

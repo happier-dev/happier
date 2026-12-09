@@ -26,6 +26,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { SchemaFieldControl, resolveSchemaFieldKind } from '@/components/settings/schemaFields/SchemaFieldControl';
 import { SchemaFieldRow, SchemaFieldStatusLine } from '@/components/settings/schemaFields/SchemaFieldRow';
+import { RowArrivalReveal } from '@/components/settings/shell/SettingRow';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -990,6 +991,8 @@ export type PluginSettingsAccountContentProjection = Readonly<
     & { revision: string | null; error: boolean }
 >;
 
+export type PluginSettingReveal = Readonly<{ fieldId: string; requestId: string }>;
+
 type PluginDetailGenericSettingsSectionProps = Readonly<{
     pluginId: string;
     projection: PluginProjectionEntry | null;
@@ -1021,6 +1024,7 @@ type PluginDetailGenericSettingsSectionProps = Readonly<{
     renderAccountContent?: (projection: PluginSettingsAccountContentProjection) => React.ReactNode;
     /** Publish field presence from this mounted Settings owner without adding reads. Supply a stable callback. */
     onSetupObservation?: PublishPluginSettingSetup;
+    settingReveal?: PluginSettingReveal | null;
 }>;
 
 function isSameSettingValue(value: unknown, fallback: unknown): boolean {
@@ -1490,138 +1494,151 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
                             />
                         ) : null,
                         ...fields.map((field) => {
-                            if (observeOnly && (!requiresPluginSettingSetup(field)
-                                || (!isAccountSavedSecretField(field) && !isDaemonCustodiedSecretField(field)))) return null;
-                            const policy = policies.get(field)!;
-                            const secretLifetimeIdentity = `${props.sourceLifetimeIdentity}:${scopedPluginSettingsFieldDeclarationIdentity(field)}`;
-                            if (isAccountSavedSecretField(field)) {
-                                return (
-                                    <PluginSettingAccountSecretField
-                                        key={`${field.key}:${secretLifetimeIdentity}`}
-                                        pluginId={props.pluginId}
-                                        group={group}
-                                        field={field}
-                                        target={props.accountSecretTarget}
-                                        accountLifetime={props.accountLifetime}
-                                        enabled={policy.enabled}
-                                        lifetimeIdentity={secretLifetimeIdentity}
-                                        onSetupObservation={props.onSetupObservation}
-                                        observeOnly={observeOnly}
-                                    />
-                                );
-                            }
-                            if (isDaemonCustodiedSecretField(field)) {
-                                if (field.managedServiceOrigin) {
-                                    return (
-                                        <PluginSettingDaemonSecretField
-                                            key={`${field.key}:${secretLifetimeIdentity}`}
-                                            pluginId={props.pluginId}
-                                            group={group}
-                                            field={field}
-                                            values={values}
-                                            perActiveServerIdentityId={props.perActiveServerIdentityId ?? null}
-                                            target={props.daemonSecretTarget}
-                                            enabled={policy.enabled && props.daemonOperationsAvailable}
-                                            endpointSettingsLoading={loading}
-                                            accountLifetime={props.accountLifetime}
-                                            isDaemonTargetCurrent={props.isDaemonTargetCurrent}
-                                            lifetimeIdentity={secretLifetimeIdentity}
-                                            onSetupObservation={props.onSetupObservation}
-                                            observeOnly={observeOnly}
-                                        />
-                                    );
-                                }
-                                return (
-                                    <PluginSettingDaemonSecretField
-                                        key={`${field.key}:${secretLifetimeIdentity}`}
-                                        pluginId={props.pluginId}
-                                        group={group}
-                                        field={field}
-                                        target={props.daemonSecretTarget}
-                                        accountLifetime={props.accountLifetime}
-                                        enabled={policy.enabled && props.daemonOperationsAvailable}
-                                        isDaemonTargetCurrent={props.isDaemonTargetCurrent}
-                                        lifetimeIdentity={secretLifetimeIdentity}
-                                        onSetupObservation={props.onSetupObservation}
-                                        observeOnly={observeOnly}
-                                    />
-                                );
-                            }
-                            const model = fieldModelByKey.get(field.key);
-                            // A malformed/unsupported declaration never falls
-                            // back to a renderer-local storage path.
-                            if (!model) return null;
-                            const disabled = !policy.enabled
-                                || !scopedOperationsAvailable
-                                || loading
-                                || model.pending;
-                            // The plugin projection already owns schema inference; its retained
-                            // auto presentation uses the text editor, as before extraction.
-                            const control = resolveSchemaFieldKind({ control: field.control === 'auto' ? 'text' : field.control });
-                            if (control === 'switch') {
-                                return (
-                                    <PluginSettingSwitchField
-                                        key={field.key}
-                                        pluginId={props.pluginId}
-                                        group={group}
-                                        field={field}
-                                        value={model.draft === true}
-                                        disabled={disabled}
-                                        disabledReason={declaredDisabledReason(field, policy)}
-                                        onChangeValue={(_changedField, value) => {
-                                            commitOrdinaryField({ field, model, hasDraft: true, draft: value });
-                                        }}
-                                    />
-                                );
-                            }
-                            if (control === 'select' || control === 'multiSelect') {
-                                return control === 'select' ? (
-                                    <PluginSettingSelectField
-                                        key={field.key}
-                                        pluginId={props.pluginId}
-                                        group={group}
-                                        field={field}
-                                        value={model.draft}
-                                        disabled={disabled}
-                                        disabledReason={declaredDisabledReason(field, policy)}
-                                        onChangeValue={(nextValue) => {
-                                            commitOrdinaryField({ field, model, hasDraft: true, draft: nextValue });
-                                        }}
-                                    />
-                                ) : (
-                                    <PluginSettingMultiSelectField
-                                        key={field.key}
-                                        pluginId={props.pluginId}
-                                        group={group}
-                                        field={field}
-                                        value={model.draft}
-                                        disabled={disabled}
-                                        disabledReason={declaredDisabledReason(field, policy)}
-                                        onChangeValue={(nextValue) => {
-                                            commitOrdinaryField({ field, model, hasDraft: true, draft: nextValue });
-                                        }}
-                                    />
-                                );
-                            }
+                            const row = renderField(field);
+                            if (!row || props.settingReveal === undefined) return row;
                             return (
-                                <PluginSettingTextField
-                                    key={field.key}
-                                    pluginId={props.pluginId}
-                                    group={group}
-                                    field={field}
-                                    value={typeof model.draft === 'string' ? model.draft : ''}
-                                    dirty={model.dirty}
-                                    saving={model.pending}
-                                    saveFailed={model.error !== null}
-                                    persistenceDisabled={!policy.enabled || !scopedOperationsAvailable || loading}
-                                    commitDisabled={model.pending}
-                                    disabledReason={declaredDisabledReason(field, policy)}
-                                    onChangeText={model.setDraft}
-                                    onCommit={() => commitOrdinaryField({ field, model, hasDraft: false })}
-                                />
+                                <RowArrivalReveal
+                                    key={row.key ?? field.key}
+                                    active={props.settingReveal?.fieldId === field.key ? props.settingReveal.requestId : null}
+                                    testID={`settings.plugins.detail.${props.pluginId}.settings.${group.id}.${field.key}.reveal`}
+                                >
+                                    {row}
+                                </RowArrivalReveal>
                             );
                         }),
                 ];
+                function renderField(field: typeof fields[number]) {
+                    if (observeOnly && (!requiresPluginSettingSetup(field)
+                        || (!isAccountSavedSecretField(field) && !isDaemonCustodiedSecretField(field)))) return null;
+                    const policy = policies.get(field)!;
+                    const secretLifetimeIdentity = `${props.sourceLifetimeIdentity}:${scopedPluginSettingsFieldDeclarationIdentity(field)}`;
+                    if (isAccountSavedSecretField(field)) {
+                        return (
+                            <PluginSettingAccountSecretField
+                                key={`${field.key}:${secretLifetimeIdentity}`}
+                                pluginId={props.pluginId}
+                                group={group}
+                                field={field}
+                                target={props.accountSecretTarget}
+                                accountLifetime={props.accountLifetime}
+                                enabled={policy.enabled}
+                                lifetimeIdentity={secretLifetimeIdentity}
+                                onSetupObservation={props.onSetupObservation}
+                                observeOnly={observeOnly}
+                            />
+                        );
+                    }
+                    if (isDaemonCustodiedSecretField(field)) {
+                        if (field.managedServiceOrigin) {
+                            return (
+                                <PluginSettingDaemonSecretField
+                                    key={`${field.key}:${secretLifetimeIdentity}`}
+                                    pluginId={props.pluginId}
+                                    group={group}
+                                    field={field}
+                                    values={values}
+                                    perActiveServerIdentityId={props.perActiveServerIdentityId ?? null}
+                                    target={props.daemonSecretTarget}
+                                    enabled={policy.enabled && props.daemonOperationsAvailable}
+                                    endpointSettingsLoading={loading}
+                                    accountLifetime={props.accountLifetime}
+                                    isDaemonTargetCurrent={props.isDaemonTargetCurrent}
+                                    lifetimeIdentity={secretLifetimeIdentity}
+                                    onSetupObservation={props.onSetupObservation}
+                                    observeOnly={observeOnly}
+                                />
+                            );
+                        }
+                        return (
+                            <PluginSettingDaemonSecretField
+                                key={`${field.key}:${secretLifetimeIdentity}`}
+                                pluginId={props.pluginId}
+                                group={group}
+                                field={field}
+                                target={props.daemonSecretTarget}
+                                accountLifetime={props.accountLifetime}
+                                enabled={policy.enabled && props.daemonOperationsAvailable}
+                                isDaemonTargetCurrent={props.isDaemonTargetCurrent}
+                                lifetimeIdentity={secretLifetimeIdentity}
+                                onSetupObservation={props.onSetupObservation}
+                                observeOnly={observeOnly}
+                            />
+                        );
+                    }
+                    const model = fieldModelByKey.get(field.key);
+                    // A malformed/unsupported declaration never falls
+                    // back to a renderer-local storage path.
+                    if (!model) return null;
+                    const disabled = !policy.enabled
+                        || !scopedOperationsAvailable
+                        || loading
+                        || model.pending;
+                    // The plugin projection already owns schema inference; its retained
+                    // auto presentation uses the text editor, as before extraction.
+                    const control = resolveSchemaFieldKind({ control: field.control === 'auto' ? 'text' : field.control });
+                    if (control === 'switch') {
+                        return (
+                            <PluginSettingSwitchField
+                                key={field.key}
+                                pluginId={props.pluginId}
+                                group={group}
+                                field={field}
+                                value={model.draft === true}
+                                disabled={disabled}
+                                disabledReason={declaredDisabledReason(field, policy)}
+                                onChangeValue={(_changedField, value) => {
+                                    commitOrdinaryField({ field, model, hasDraft: true, draft: value });
+                                }}
+                            />
+                        );
+                    }
+                    if (control === 'select' || control === 'multiSelect') {
+                        return control === 'select' ? (
+                            <PluginSettingSelectField
+                                key={field.key}
+                                pluginId={props.pluginId}
+                                group={group}
+                                field={field}
+                                value={model.draft}
+                                disabled={disabled}
+                                disabledReason={declaredDisabledReason(field, policy)}
+                                onChangeValue={(nextValue) => {
+                                    commitOrdinaryField({ field, model, hasDraft: true, draft: nextValue });
+                                }}
+                            />
+                        ) : (
+                            <PluginSettingMultiSelectField
+                                key={field.key}
+                                pluginId={props.pluginId}
+                                group={group}
+                                field={field}
+                                value={model.draft}
+                                disabled={disabled}
+                                disabledReason={declaredDisabledReason(field, policy)}
+                                onChangeValue={(nextValue) => {
+                                    commitOrdinaryField({ field, model, hasDraft: true, draft: nextValue });
+                                }}
+                            />
+                        );
+                    }
+                    return (
+                        <PluginSettingTextField
+                            key={field.key}
+                            pluginId={props.pluginId}
+                            group={group}
+                            field={field}
+                            value={typeof model.draft === 'string' ? model.draft : ''}
+                            dirty={model.dirty}
+                            saving={model.pending}
+                            saveFailed={model.error !== null}
+                            persistenceDisabled={!policy.enabled || !scopedOperationsAvailable || loading}
+                            commitDisabled={model.pending}
+                            disabledReason={declaredDisabledReason(field, policy)}
+                            onChangeText={model.setDraft}
+                            onCommit={() => commitOrdinaryField({ field, model, hasDraft: false })}
+                        />
+                    );
+                }
                 if (observeOnly) return <React.Fragment key={group.id}>{renderRows()}</React.Fragment>;
                 if (asDisclosures) {
                     const changed = changedByGroup.get(group.id) ?? 0;

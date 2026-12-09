@@ -1,11 +1,11 @@
 import * as React from 'react';
-import { findHeldSkillV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
+import { registrySkillReferenceKeyV1, type RegistrySkillReferenceV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import { canonicalizeProviderContributionKeyV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import type { ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 
 import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
 import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
-import { useSkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
+import { useSkillRegistryMembership } from '@/sync/domains/skills/useSkillsLibrary';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useAcpCatalogData } from '@/sync/store/useAcpCatalog';
 import { useProviderCatalogSelection } from '@/sync/store/useProviderCatalog';
@@ -36,10 +36,10 @@ export function useMcpAdded(presented: boolean): (item: RegistryCatalogItemSumma
     return React.useCallback(item => keys.size > 0 && keys.has(registryItemKey(item.sourceId, item.itemId)), [keys]);
 }
 
-export function useSkillAdded(presented: boolean): (item: RegistryCatalogItemSummary) => boolean {
-    const scope = useActiveServerAccountScopeLifetime()?.scope ?? null;
-    const library = useSkillsLibrary(scope, { enabled: presented });
-    return React.useCallback(item => findHeldSkillV1(library.items, { registry: item }) !== null, [library.items]);
+export function useSkillAdded(presented: boolean, references: readonly RegistrySkillReferenceV1[]): (item: RegistryCatalogItemSummary) => boolean {
+    const lifetime = useActiveServerAccountScopeLifetime() ?? null;
+    const keys = useSkillRegistryMembership(lifetime, references, presented);
+    return React.useCallback(item => keys.has(registrySkillReferenceKeyV1(item)), [keys]);
 }
 
 export function useAgentAdded(presented: boolean): (item: RegistryCatalogItemSummary) => boolean {

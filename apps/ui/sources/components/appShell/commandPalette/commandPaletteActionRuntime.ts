@@ -62,11 +62,13 @@ export async function executeCommandPaletteAction(request: CommandPaletteActionR
             if (request.context.signal?.aborted) {
                 return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
             }
-            const rawCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && error.code.trim()
-                ? error.code.trim()
-                : null;
-            const code = rawCode ?? 'settings_presentation_unavailable';
-            return { ok: false, errorCode: code, error: code };
+            if (commandId !== null && catalog === mountedCatalog) {
+                const rawCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && error.code.trim()
+                    ? error.code.trim()
+                    : null;
+                const code = rawCode ?? 'settings_presentation_unavailable';
+                return { ok: false, errorCode: code, error: code };
+            }
         }
     }
     if (catalog !== mountedCatalog || request.context.signal?.aborted) {

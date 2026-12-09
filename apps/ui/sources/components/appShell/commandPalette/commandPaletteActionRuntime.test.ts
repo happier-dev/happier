@@ -112,6 +112,19 @@ describe('mounted command palette Actions', () => {
         } finally { release(); }
     });
 
+    it('lists available entries after optional settings preparation fails and preserves the refusal on settings invocation', async () => {
+        const release = registerCommandPaletteActionCatalog(() => [
+            { id: 'account', title: 'Account', action: () => {} },
+        ], async () => { throw Object.assign(new Error('settings module unavailable'), { code: 'voice_module_unavailable' }); });
+        try {
+            await expect(executeCommandPaletteAction({ actionId: 'ui.command_palette.list', input: {}, context: {} }))
+                .resolves.toEqual({ ok: true, result: { commands: [{ id: 'account', title: 'Account' }] } });
+            await expect(executeCommandPaletteAction({
+                actionId: 'ui.command_palette.invoke', input: { commandId: 'setting-operation:voice-test' }, context: {},
+            })).resolves.toMatchObject({ ok: false, errorCode: 'voice_module_unavailable' });
+        } finally { release(); }
+    });
+
     it('retires mounts without clearing a newer owner and refuses cancelled or unmounted invocation', async () => {
         let invoked = false;
         const oldRelease = registerCommandPaletteActionCatalog(() => []);

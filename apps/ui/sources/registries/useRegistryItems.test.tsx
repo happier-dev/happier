@@ -422,6 +422,43 @@ describe('registry item last-known reads through the Account and HTTP owners', (
         expect(hook.getCurrent().items.map(item => item.itemId)).toEqual(['search/first', 'search/second']);
         expect(searches).toEqual([{ query: null, cursor: null }, { query: 'WordPress', cursor: null }, { query: 'WordPress', cursor: 'second' }]);
     });
+    it('pages only continuing sources without indexing the exhausted catalog', async () => {
+        const serverUrl = 'https://store-more-budget.test';
+        const names = ['next', 'unavailable', 'exhausted'] as const;
+        const sourceIds = names.map(name => deriveMarketplaceSourceId(`${serverUrl}/${name}`));
+        const continued: string[] = [];
+        const fixture = await createPlainPromptLibraryCatalogHomeFixture(serverUrl, {
+            key: 'registry-sources', value: { v: 2, disabledSourceIds: ['builtin:mcp-registry'],
+                sources: names.map((name, index) => ({ id: sourceIds[index]!, title: name,
+                    format: 'mcp-registry', kinds: ['mcpServer'], url: `${serverUrl}/${name}`, enabled: true, addedAt: 1 })) },
+        }, 'updated', { handleRequest: async path => {
+            const url = new URL(path, serverUrl);
+            const name = names.find(candidate => url.pathname === `/${candidate}/v0.1/servers`);
+            if (!name) return null;
+            const cursor = url.searchParams.get('cursor');
+            if (cursor) continued.push(name);
+            if (cursor && name === 'unavailable') return new Response(null, { status: 503 });
+            const count = name === 'exhausted' ? 100 : 1;
+            return Response.json({ servers: Array.from({ length: count }, (_, index) => ({
+                server: { name: `${name}/${cursor ?? index}`, description: 'Remote server', version: '1.0.0' },
+            })), metadata: { count, ...(!cursor && name !== 'exhausted' ? { nextCursor: 'second' } : {}) } });
+        } });
+        onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
+        const hook = await renderHook(() => useRegistryItems({ kind: 'mcpServer', sourceIds }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().items).toHaveLength(102));
+        const exhausted = hook.getCurrent().pages.find(page => page.sourceId === sourceIds[2])!;
+        const indexing = vi.spyOn(exhausted.items, 'map');
+        try {
+            await act(async () => { await hook.getCurrent().nextPage(); });
+            expect(continued.sort()).toEqual(['next', 'unavailable']);
+            expect(hook.getCurrent().pages.find(page => page.sourceId === sourceIds[2])).toBe(exhausted);
+            expect(hook.getCurrent().items.map(item => item.itemId)).toEqual(expect.arrayContaining([
+                'next/0', 'next/second', 'unavailable/0',
+            ]));
+            expect(hook.getCurrent().sourceFailures).toEqual([expect.objectContaining({ sourceId: sourceIds[1] })]);
+            expect(indexing).not.toHaveBeenCalled();
+        } finally { indexing.mockRestore(); }
+    });
     it.each([
         ['mcpServer', false], ['mcpServer', true], ['plugin', false], ['plugin', true],
     ] as const)('retains loaded %s pages and their cursor on reopen (curated unavailable: %s)', async (kind, unavailable) => {

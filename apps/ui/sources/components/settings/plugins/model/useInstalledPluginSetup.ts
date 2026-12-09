@@ -3,6 +3,7 @@ import { shallow } from 'zustand/shallow';
 import { findConnectedAccountRefForService } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
+import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
@@ -59,8 +60,10 @@ export function useInstalledPluginSetup(input: Readonly<{
     machineId: string | null;
     serverId: string | null;
     settings: readonly PluginSettingSetupObservation[] | null;
+    project?: QualifiedProjectKeyV1 | null;
+    onRevealSetting?: (fieldId: string) => void;
 }>) {
-    const { pluginId, projection, machineId, serverId, host, settings } = input;
+    const { pluginId, projection, machineId, serverId, host, settings, project, onRevealSetting } = input;
     const router = useRouter();
     const presented = useLayoutPresentationActive();
     const declarations = React.useMemo(() => readInstalledPluginSetupDeclarations(pluginId, projection), [pluginId, projection]);
@@ -125,7 +128,8 @@ export function useInstalledPluginSetup(input: Readonly<{
                 return;
             case 'setting':
             case 'secret':
-                router.push(buildPluginDetailRoute(host, pluginId));
+                if (onRevealSetting) onRevealSetting(row.fieldId);
+                else router.push(buildPluginDetailRoute(host, pluginId, project, row.fieldId));
                 return;
             case 'machineRecipe':
                 if (canUseAccountFacts) {
@@ -135,7 +139,7 @@ export function useInstalledPluginSetup(input: Readonly<{
                     });
                 }
         }
-    }, [canUseAccountFacts, connections, lifetime, router, host, pluginId]);
+    }, [canUseAccountFacts, connections, lifetime, router, host, pluginId, project, onRevealSetting]);
     return { ...setup, open, skip: dismissalKey === null ? null : skip,
         recipeScope: canUseAccountFacts ? lifetime.scope : null } as const;
 }

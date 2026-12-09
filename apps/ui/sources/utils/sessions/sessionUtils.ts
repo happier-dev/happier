@@ -1,5 +1,6 @@
 import { readUiSessionAwarenessWorkStatus, type UiSessionManagedWakeFacts } from '@/sync/domains/session/attention/runtimePresentation';
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { projectUiSessionAwareness, type UiSessionAwarenessProjection } from '@/sync/domains/session/awareness/sessionAwareness';
 import { readSessionRuntimeObservation } from '@/sync/domains/session/sessionRuntimeObservation';
@@ -15,8 +16,7 @@ import { isVoiceConversationCustodySessionMetadata } from '@/voice/persistence/v
 import * as React from 'react';
 import { readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
 import { Message } from "@happier-dev/session-core/messages";
-import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
-import { storage, useSession, useSessionMessagesVersion, useSessionPendingMessages } from '@/sync/domains/state/storage';
+import { storage, useSession, useSessionStatusPendingFacts } from '@/sync/domains/state/storage';
 import { getSettledMachineDisplayName } from './machineDisplayNames';
 import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
@@ -32,11 +32,10 @@ import {
     SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS,
 } from '@/sync/domains/session/attention/runtimePresentation';
 import {
-    deriveLatestPendingRequestObservedAtFromSession,
-    derivePendingRequestFlagsFromSession,
     listPendingPermissionRequestsFromSession,
     listPendingTranscriptRequests as listPendingTranscriptRequestsFromSession,
     listPendingUserActionRequestsFromSession,
+    readPendingRequestSummaryFromSession,
     shouldReadTranscriptForPendingSessionRequests,
     type SessionPendingRequest,
 } from '@/sync/domains/session/pending/listPendingSessionRequests';
@@ -150,6 +149,7 @@ type GetSessionStatusOptions = UiSessionManagedWakeFacts & Readonly<{
     statusTextColors?: SessionStatusTextColors;
     hasPendingUserMessages?: boolean;
     optimisticPendingUserMessageAt?: number | null;
+    pendingRequests?: PendingRequestSummary;
 }>;
 type GetSessionStatusOptionsInput = number | GetSessionStatusOptions;
 type UseSessionStatusOptions = Readonly<{
@@ -239,19 +239,26 @@ export function shouldReadTranscriptForPendingRequests(session: Session): boolea
     return shouldReadTranscriptForPendingSessionRequests(session);
 }
 
-function hasPendingPermissionRequests(session: SessionStatusSource): boolean {
-    return 'agentState' in session ? derivePendingRequestFlagsFromSession(session).hasPendingPermissionRequests
-        : readSessionListPresentationPendingFlags(createSessionListPresentationSource(session)).hasPendingPermissionRequests;
-}
+type PendingRequestSummary = Readonly<{
+    hasPendingPermissionRequests: boolean;
+    hasPendingUserActionRequests: boolean;
+    pendingRequestObservedAt: number | null;
+}>;
 
-function hasPendingUserActionRequests(session: SessionStatusSource): boolean {
-    return 'agentState' in session ? derivePendingRequestFlagsFromSession(session).hasPendingUserActionRequests
-        : readSessionListPresentationPendingFlags(createSessionListPresentationSource(session)).hasPendingUserActionRequests;
-}
-
-function latestPendingRequestObservedAt(session: SessionStatusSource): number | null {
-    return 'agentState' in session ? deriveLatestPendingRequestObservedAtFromSession(session)
-        : readSessionListPresentationPendingObservedAt(createSessionListPresentationSource(session));
+function readPendingRequestSummary(
+    session: SessionStatusSource,
+    source?: GetSessionStatusOptions['presentationSource'],
+): PendingRequestSummary {
+    if (!source && 'agentState' in session) return readPendingRequestSummaryFromSession(session);
+    source ??= createSessionListPresentationSource(session);
+    const flags = readSessionListPresentationPendingFlags(source);
+    return {
+        hasPendingPermissionRequests: flags.hasPendingPermissionRequests,
+        hasPendingUserActionRequests: flags.hasPendingUserActionRequests,
+        pendingRequestObservedAt: flags.hasPendingPermissionRequests || flags.hasPendingUserActionRequests
+            ? readSessionListPresentationPendingObservedAt(source)
+            : null,
+    };
 }
 
 function hasPendingUserMessagesFromSource(session: SessionStatusSource): boolean {
@@ -268,14 +275,14 @@ type RuntimeStatusFreshnessRefreshInput = Readonly<{
     optimisticPendingUserMessageAt: number | null;
 }>;
 
-function resolveRuntimeStatusFreshnessRefreshDelayMs(
+function readRuntimeStatusDeadline(
     input: RuntimeStatusFreshnessRefreshInput,
     nowMs: number,
 ): number | null {
     const session = readSessionRuntimeObservation(input.session);
     if (session.presence !== 'online') return null;
 
-    const expirations = [...readSessionRuntimePresentationFreshnessExpirations({
+    const expirations = readSessionRuntimePresentationFreshnessExpirations({
         id: session.id,
         serverId: session.serverId,
         active: session.active,
@@ -296,61 +303,22 @@ function resolveRuntimeStatusFreshnessRefreshDelayMs(
         hasPendingPermissionRequests: input.hasPendingPermissionRequests,
         hasPendingUserActionRequests: input.hasPendingUserActionRequests,
         pendingRequestObservedAt: input.pendingRequestObservedAt,
-    }, nowMs)];
-
-    // Only a deadline still ahead of this observation can change what is already rendered, and a
-    // past deadline clamped to zero would re-arm the refresh immediately, forever.
-    const delays = expirations
-        .map((expiresAtMs) => expiresAtMs - nowMs)
-        .filter((delayMs) => delayMs > 0);
-    if (delays.length === 0) return null;
-    return Math.min(...delays);
+    }, nowMs);
+    const next = Math.min(...expirations.filter(expiresAtMs => expiresAtMs > nowMs));
+    return Number.isFinite(next) ? next : null;
 }
 
 /** Next presentation change from these Session facts, for consumers of the shared runtime clock. */
 export function readSessionStatusNextRefreshAtMs(session: SessionStatusSource, nowMs: number): number | null {
-    const delayMs = resolveRuntimeStatusFreshnessRefreshDelayMs({
+    const pending = readPendingRequestSummary(session);
+    return readRuntimeStatusDeadline({
         session,
-        hasPendingPermissionRequests: hasPendingPermissionRequests(session),
-        hasPendingUserActionRequests: hasPendingUserActionRequests(session),
-        pendingRequestObservedAt: latestPendingRequestObservedAt(session),
+        hasPendingPermissionRequests: pending.hasPendingPermissionRequests,
+        hasPendingUserActionRequests: pending.hasPendingUserActionRequests,
+        pendingRequestObservedAt: pending.pendingRequestObservedAt,
         hasPendingUserMessages: hasPendingUserMessagesFromSource(session),
         optimisticPendingUserMessageAt: null,
     }, nowMs);
-    return delayMs === null ? null : nowMs + delayMs;
-}
-
-function useRuntimeStatusFreshnessRefresh(input: RuntimeStatusFreshnessRefreshInput): void {
-    // The revision is a dependency on purpose: one expiration can be followed by a later one from
-    // the same unchanged facts, so the effect must re-evaluate its own next deadline after it
-    // fires. Without it only the first deadline is ever armed and a later staleness transition
-    // stays visually fresh until an unrelated state change.
-    const [freshnessRevision, refresh] = React.useReducer((value: number) => value + 1, 0);
-    React.useEffect(() => {
-        const delayMs = resolveRuntimeStatusFreshnessRefreshDelayMs(input, Date.now());
-        if (delayMs === null) return undefined;
-        const timeoutId = setTimeout(refresh, delayMs);
-        return () => clearTimeout(timeoutId);
-    }, [
-        freshnessRevision,
-        input.session.active,
-        input.session.activeAt,
-        input.session.presence,
-        input.session.thinking,
-        input.session.thinkingAt,
-        input.session.latestTurnStatus,
-        input.session.latestTurnStatusObservedAt,
-        input.session.runtimeActivityActiveCount,
-        input.session.runtimeActivityScheduledWake?.pendingUntil,
-        input.session.runtimeActivityObservedAt,
-        input.session.runtimeActivityRevision,
-        input.session.optimisticThinkingAt,
-        input.hasPendingUserMessages,
-        input.optimisticPendingUserMessageAt,
-        input.hasPendingPermissionRequests,
-        input.hasPendingUserActionRequests,
-        input.pendingRequestObservedAt,
-    ]);
 }
 
 export function shouldShowAbortButtonForSessionState(
@@ -481,13 +449,13 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
     const resolvedOptions = resolveGetSessionStatusOptions(options);
     const source = resolvedOptions.presentationSource;
     if (!source) session = readSessionRuntimeObservation(session);
-    const pending = source ? readSessionListPresentationPendingFlags(source) : null;
+    const pending = resolvedOptions.pendingRequests ?? readPendingRequestSummary(session, source);
     const { statusColors = DEFAULT_SESSION_STATUS_COLORS } = resolvedOptions;
     const awareness = projectUiSessionAwareness(session, nowMs, {
         ...resolvedOptions,
-        hasPendingPermissionRequests: pending?.hasPendingPermissionRequests ?? hasPendingPermissionRequests(session),
-        hasPendingUserActionRequests: pending?.hasPendingUserActionRequests ?? hasPendingUserActionRequests(session),
-        pendingRequestObservedAt: source ? readSessionListPresentationPendingObservedAt(source) : latestPendingRequestObservedAt(session),
+        hasPendingPermissionRequests: pending.hasPendingPermissionRequests,
+        hasPendingUserActionRequests: pending.hasPendingUserActionRequests,
+        pendingRequestObservedAt: pending.pendingRequestObservedAt,
     });
     const connected = awareness.runtime !== 'offline' && awareness.runtime !== 'unknown';
     const archiving = resolvedOptions.archiving ?? (('archiving' in session && session.archiving === true)
@@ -544,27 +512,19 @@ export function useSessionStatus(session: SessionStatusSource | null, options: U
     const shouldSubscribeToSession = options.subscribeToSession !== false && sessionId.length > 0;
     const rawSession = useSession(shouldSubscribeToSession ? sessionId : '');
     const shouldSubscribeToTranscript = options.subscribeToTranscript !== false && sessionId.length > 0;
-    // Pending-request status changes with request rows (structure), never with streamed text.
-    const transcriptVersion = useSessionMessagesVersion(sessionId, shouldSubscribeToTranscript, { textUpdates: false });
-    const pendingMessagesState = useSessionPendingMessages(shouldSubscribeToTranscript ? sessionId : '');
-    void transcriptVersion;
-
     const resolvedSession = readSessionRuntimeObservation(rawSession ?? session ?? UNBOUND_SESSION_STATUS_SOURCE);
-    const hasPermissions = hasPendingPermissionRequests(resolvedSession);
-    const hasUserActions = hasPendingUserActionRequests(resolvedSession);
-    const hasPendingUserMessages = hasPendingUserMessagesFromSource(resolvedSession) || pendingMessagesState.messages.length > 0;
-    const optimisticPendingUserMessageAt = readLatestLocalOutboundPendingUserMessageAt(pendingMessagesState.messages);
-    const pendingRequestObservedAt = latestPendingRequestObservedAt(resolvedSession);
-    useRuntimeStatusFreshnessRefresh({
-        session: resolvedSession,
-        hasPendingPermissionRequests: hasPermissions,
-        hasPendingUserActionRequests: hasUserActions,
-        hasPendingUserMessages,
-        optimisticPendingUserMessageAt,
-        pendingRequestObservedAt,
-    });
+    const pending = useSessionStatusPendingFacts(sessionId, 'agentState' in resolvedSession ? resolvedSession : null, shouldSubscribeToTranscript);
+    const { hasPendingPermissionRequests = false, hasPendingUserActionRequests = false, pendingRequestObservedAt = null } =
+        pending?.hasPendingPermissionRequests === undefined ? readPendingRequestSummary(resolvedSession) : pending;
+    const hasPendingUserMessages = hasPendingUserMessagesFromSource(resolvedSession) || pending?.hasPendingUserMessages === true;
+    const optimisticPendingUserMessageAt = pending?.optimisticPendingUserMessageAt ?? null;
+    const readNextRefresh = React.useCallback((nowMs: number) =>
+        readRuntimeStatusDeadline({ session: resolvedSession,
+            hasPendingPermissionRequests, hasPendingUserActionRequests,
+            hasPendingUserMessages, optimisticPendingUserMessageAt, pendingRequestObservedAt }, nowMs),
+    [resolvedSession, hasPendingPermissionRequests, hasPendingUserActionRequests, hasPendingUserMessages, optimisticPendingUserMessageAt, pendingRequestObservedAt]);
+    const now = useSessionListRuntimeDeadlineNowMs(readNextRefresh, session !== null);
 
-    const now = Date.now();
     if (!session && !rawSession) return null;
     return getSessionStatus(resolvedSession, now, {
         archiving: archivePending || Boolean(session && 'archiving' in session && session.archiving === true),
@@ -576,6 +536,7 @@ export function useSessionStatus(session: SessionStatusSource | null, options: U
         },
         hasPendingUserMessages,
         optimisticPendingUserMessageAt,
+        pendingRequests: { hasPendingPermissionRequests, hasPendingUserActionRequests, pendingRequestObservedAt },
     });
 }
 

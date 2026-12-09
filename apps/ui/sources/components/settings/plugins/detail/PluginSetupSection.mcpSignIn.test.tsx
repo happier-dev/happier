@@ -13,6 +13,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { mcpServerRoute } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
+import { storeProjectRouteParams } from '../model/pluginsSurfaceRoutes';
 
 const boundary = vi.hoisted(() => ({ rpc: vi.fn(), push: vi.fn() }));
 vi.mock('expo-router', async () =>
@@ -53,6 +54,33 @@ function projection(url: string) {
 }
 
 afterEach(async () => { await standardCleanup(); await home.reset(); });
+
+it('opens installed listing setup at the chosen Settings field in its Project', async () => {
+    boundary.push.mockClear();
+    const { getStorage } = await import('@/sync/domains/state/storageStore');
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    const serverId = await home.addHome({ name: 'Plugin Home', serverUrl: 'https://plugin-setup-target.test',
+        serverIdentityId: 'srv_plugin_setup_target', accountId: 'owner', currentAccount: true, accountEncryptionMode: 'plain' });
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } =
+        await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    getStorage().setState({ profileScope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' } });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    onTestFinished(() => { publishAppliedActiveServerRuntimeAvailability(false); });
+    const project = { serverId, projectKey: 'captured-project' };
+    const setting = { key: 'endpoint', required: true, secretCustody: null, title: 'Endpoint' } as const;
+    const secret = { key: 'apiKey', required: true, secretCustody: 'account', title: 'API key' } as const;
+    const screen = await renderScreen(<PluginSetupSection pluginId={item.pluginId} title="Example setup" host="app"
+        projection={null} machineId={null} serverId={serverId} project={project}
+        settings={[{ field: setting, status: 'missing' }, { field: secret, status: 'missing' }]} testID="installed-setup" />);
+    await screen.pressByTestIdAsync(`installed-setup.${JSON.stringify(['setting', setting.key, null, null])}.action`);
+    await screen.pressByTestIdAsync(`installed-setup.${JSON.stringify(['secret', secret.key, 'account', null])}.action`);
+    for (const setting of ['endpoint', 'apiKey']) {
+        expect.soft(boundary.push).toHaveBeenCalledWith(expect.objectContaining({
+            params: { pluginId: item.pluginId, ...storeProjectRouteParams(project), setting },
+        }));
+    }
+});
 
 it('reopens the installed Setup step when the plugin changes its MCP address', async () => {
     onTestFinished(await installRealActionExecutorModuleLoader());

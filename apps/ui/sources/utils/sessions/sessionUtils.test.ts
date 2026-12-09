@@ -1992,6 +1992,43 @@ describe('useSessionStatus', () => {
         }
     });
 
+    it('keeps status readers quiet on unrelated transcript structure and shares their pending expiry timer', async () => {
+        const { useSessionStatus, OPTIMISTIC_SESSION_THINKING_TIMEOUT_MS } = await import('./sessionUtils');
+        vi.useFakeTimers();
+        vi.setSystemTime(1_000_000);
+        const session = createBaseSession({ id: 'shared-status-deadline', optimisticThinkingAt: null });
+        const createdAt = Date.now() - OPTIMISTIC_SESSION_THINKING_TIMEOUT_MS + 100;
+        const timersBefore = vi.getTimerCount();
+        let renders = 0;
+        const hook = await renderHook(() => {
+            renders += 1;
+            return [useSessionStatus(session), useSessionStatus(session)];
+        });
+        try {
+            const beforeAppend = renders;
+            await act(async () => {
+                seedTranscriptFixtures({ [session.id]: { transcriptStructureVersion: 1, messages: [{
+                    id: 'ordinary-tool', kind: 'tool-call', localId: null, createdAt, tool: { id: 'ordinary-tool' }, children: [],
+                }] } });
+            });
+            expect.soft(renders).toBe(beforeAppend);
+            await act(async () => {
+                storage.setState({ sessionPending: { [session.id]: {
+                    messages: [createPendingUserMessage({ id: 'optimistic', createdAt, source: 'local_outbound' })],
+                    discarded: [], isLoaded: true,
+                } } });
+            });
+            expect(hook.getCurrent().map(status => status.state)).toEqual(['thinking', 'thinking']);
+            expect.soft(vi.getTimerCount() - timersBefore).toBe(1);
+            await flushHookEffects({ cycles: 1, turns: 0, advanceTimersMs: 100 });
+            expect(hook.getCurrent().every(status => status.state !== 'thinking')).toBe(true);
+        } finally {
+            await hook.unmount();
+            expect(vi.getTimerCount()).toBe(timersBefore);
+            vi.useRealTimers();
+        }
+    });
+
     it('reschedules optimistic pending expiry when a newer local pending message replaces the previous one', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(1_000_000);

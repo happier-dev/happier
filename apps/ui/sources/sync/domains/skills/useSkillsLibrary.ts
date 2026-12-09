@@ -2,6 +2,8 @@ import * as React from 'react';
 import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import {
   isReadOnlySkillProvenanceV1,
+  registrySkillReferenceKeyV1,
+  type RegistrySkillReferenceV1,
   type SkillListItemV1,
   type SkillUnavailableItemV1,
 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
@@ -31,6 +33,8 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { isArtifactInventoryLoaded } from '@/sync/domains/artifacts/artifactInventory';
 import { resolveSkillReachV1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
 import { useSkillFeatureEnabled } from './useSkillFeatureEnabled';
+import { readSkillRegistryMembershipV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionOperations';
+import { withUiPromptLibraryArtifactStore } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
 
 const SKILL_ARTIFACT_KINDS: readonly string[] = Object.freeze(['prompt_bundle.v2']);
 
@@ -157,6 +161,40 @@ const readFolders = (snapshot: PromptLibraryCatalogValueSnapshot<'folders'>) => 
 const EMPTY_SKILL_REVISIONS: Readonly<Record<string, string>> = Object.freeze({});
 const EMPTY_SKILL_RULES: readonly (SkillListItemV1['rules'][number])[] = Object.freeze([]);
 const emptyStrings: readonly string[] = Object.freeze([]);
+const emptyMembership: ReadonlySet<string> = new Set();
+
+/** Store only needs provenance from the account Skill catalog and its install/removal publications. */
+export function useSkillRegistryMembership(
+  lifetime: ServerAccountScopeLifetime | null,
+  references: readonly RegistrySkillReferenceV1[],
+  presented: boolean,
+): ReadonlySet<string> {
+  const scope = lifetime?.scope;
+  const enabled = useSkillFeatureEnabled(scope?.serverId);
+  const requestedKey = contentKey([...new Set(references.map(registrySkillReferenceKeyV1))]);
+  const requested = React.useMemo((): ReadonlySet<string> => new Set(JSON.parse(requestedKey) as string[]), [requestedKey]);
+  const revisions = useStorage(state => state.settingsScope && areServerAccountScopesEqual(state.settingsScope, scope)
+    ? state.artifactSkillRevisions : EMPTY_SKILL_REVISIONS, { settingsScope: true, artifactSkillRevisions: true });
+  const unavailable = useStorage(state => areServerAccountScopesEqual(state.settingsScope, scope)
+    ? state.artifactInventoryUnreadyCount : 0, { settingsScope: true, artifactInventoryUnreadyCount: true });
+  const [snapshot, setSnapshot] = React.useState<Readonly<{ lifetime: ServerAccountScopeLifetime; keys: ReadonlySet<string> }> | null>(null);
+  React.useEffect(() => {
+    if (!scope || !lifetime?.isCurrent() || !presented || !enabled || requested.size === 0) return;
+    const controller = new AbortController();
+    const signal = controller.signal;
+    void withUiPromptLibraryArtifactStore(async (store, account) => {
+      const keys = await readSkillRegistryMembershipV1(store, requested, signal);
+      account.assertCurrent();
+      if (signal.aborted || !lifetime.isCurrent()) return;
+      setSnapshot(previous => previous?.lifetime === lifetime && keys.size === previous.keys.size
+        && [...keys].every(key => previous.keys.has(key)) ? previous : { lifetime, keys });
+    }, { serverId: scope.serverId, expectedAccountId: scope.accountId, signal }).catch(() => {
+      // An unavailable read leaves the same Account's observed membership in place.
+    });
+    return () => controller.abort();
+  }, [scope, lifetime, presented, enabled, requested, revisions, unavailable]);
+  return snapshot && snapshot.lifetime === lifetime ? snapshot.keys : emptyMembership;
+}
 
 function contentKey(skills: readonly string[]): string {
   return JSON.stringify([...skills].sort());

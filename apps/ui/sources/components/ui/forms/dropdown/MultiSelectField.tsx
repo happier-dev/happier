@@ -71,15 +71,16 @@ export const MultiSelectField = React.memo(function MultiSelectField(
         [props.candidates, selected],
     );
 
+    const { onCommit } = props;
     const commitDraft = React.useCallback((next: ReadonlySet<string>) => {
-        // Choices can arrive after the field opens. Dismissing an untouched draft must never drop stored IDs.
         if (next.size === committed.size && [...next].every((id) => committed.has(id))) return;
-        const ids = props.candidates
-            .map((candidate) => candidate.id)
-            .filter((id) => next.has(id));
-        if (ids.length === committed.size && ids.every((id) => committed.has(id))) return;
-        void props.onCommit(ids);
-    }, [committed, props]);
+        const remaining = new Set(next);
+        const ids: string[] = [];
+        for (const candidate of props.candidates) {
+            if (remaining.delete(candidate.id)) ids.push(candidate.id);
+        }
+        void onCommit([...ids, ...remaining]);
+    }, [committed, onCommit, props.candidates]);
 
     const handleOpenChange = React.useCallback((nextOpen: boolean) => {
         setOpen(nextOpen);

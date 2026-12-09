@@ -24,7 +24,8 @@ import { t } from '@/text';
 import { PluginDetailContributionsSection } from './PluginDetailContributionsSection';
 import { PluginDetailConnectedServiceDiagnosticsSection } from './PluginDetailConnectedServiceDiagnosticsSection';
 import { PluginDetailDiagnosticsSection } from './PluginDetailDiagnosticsSection';
-import { PluginDetailGenericSettingsSection } from './PluginDetailGenericSettingsSection';
+import { PluginDetailGenericSettingsSection, type PluginSettingReveal } from './PluginDetailGenericSettingsSection';
+import { useRequestedSettingAnchor } from '@/components/settings/shell/SettingRow';
 import { PluginDetailHeader, PluginDetailRecoveryHeader } from './PluginDetailHeader';
 import {
     PluginDetailInvocationLogsSection,
@@ -78,6 +79,7 @@ function PluginDetailCurrentContent(props: Readonly<{
     projection: PluginProjectionEntry | null;
     accountSettingsDeclaration: PluginPortableReleaseManifestV1 | null;
     accountAvailability: PluginAccountAvailabilityReader | null;
+    requestedSetting: PluginSettingReveal | null;
 }>) {
     const pluginUiProjection = useAppShellPluginUiProjection(value => value.pluginUiProjection);
     const { selection } = usePluginSurfaceExecutionOrigin({
@@ -86,6 +88,11 @@ function PluginDetailCurrentContent(props: Readonly<{
     const { installed, state } = props;
     const host = usePluginsSurfaceHost();
     const setupSettings = usePluginSettingSetupObservations();
+    const settingRevealSequence = React.useRef(0);
+    const [settingReveal, setSettingReveal] = React.useState<PluginSettingReveal | null>(null);
+    const revealSetting = React.useCallback((fieldId: string) => {
+        setSettingReveal({ fieldId, requestId: `setup-${++settingRevealSequence.current}` });
+    }, []);
     // A recipe added to a preset's Setup opens the one preset editor here, where it was chosen; its Save writes.
     const [presetHandoff, setPresetHandoff] = React.useState<Readonly<{ choice: StorePresetChoice; item: StorePresetDoorItem }> | null>(null);
     const closePresetHandoff = React.useCallback(() => setPresetHandoff(null), []);
@@ -178,6 +185,7 @@ function PluginDetailCurrentContent(props: Readonly<{
                     machineId={state.executionMachineId}
                     serverId={state.executionServerId}
                     settings={props.projection || props.accountSettingsDeclaration ? setupSettings.settings : null}
+                    onRevealSetting={revealSetting}
                     onAddToPreset={(choice, item) => setPresetHandoff({ choice, item })}
                 />
             ) : null}
@@ -206,6 +214,7 @@ function PluginDetailCurrentContent(props: Readonly<{
                 daemonOperationsAvailable={state.daemonOperationsAvailable}
                 isDaemonTargetCurrent={state.isDaemonSettingsTargetCurrent}
                 onSetupObservation={installed ? setupSettings.publish : undefined}
+                settingReveal={settingReveal ?? props.requestedSetting}
             />
             <PluginMachineExecutionOriginSelectorView
                 selection={selection}
@@ -315,6 +324,8 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
     approvalReview?: InPlaceApprovalReview;
 }>) {
     const host = usePluginsSurfaceHost();
+    const fieldId = useRequestedSettingAnchor();
+    const requestedSetting = fieldId ? { fieldId, requestId: fieldId } : null;
     const { state } = props;
     const pageNoticeActive = usePageNoticeActive();
     const accountAvailability = useActivePluginAccountAvailabilityReader(props.pluginId);
@@ -409,6 +420,8 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
     if (installed || projection) {
         return (
             <PluginDetailCurrentContent
+                key={props.pluginId}
+                requestedSetting={requestedSetting}
                 approvalReview={props.approvalReview}
                 pluginId={props.pluginId}
                 presentation={props.presentation}
@@ -455,6 +468,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                     daemonServerIdentityId={null}
                     perActiveServerIdentityId={state.selectedServerIdentityId}
                     daemonOperationsAvailable={false}
+                    settingReveal={requestedSetting}
                 />
             ) : null}
             {/*

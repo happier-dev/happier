@@ -28,7 +28,7 @@ it('uses native membership for Discover Added controls and labels Design System 
         title: 'Studio tokens', description: 'Shared design tokens' };
     let nativeAdded = false;
     function NativeMembership() {
-        const added = useSkillAdded(true);
+        const added = useSkillAdded(true, [reference]);
         nativeAdded = added({ ...reference, title: 'Review' });
         return null;
     }

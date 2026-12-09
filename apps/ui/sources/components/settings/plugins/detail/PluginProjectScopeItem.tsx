@@ -70,7 +70,7 @@ export function PluginProjectScopeItem(
           loading: status === 'loading',
         } : undefined}
         subtitle={(_count, _total, ids) => {
-          if (ids.has(ALL_PROJECTS_ID) || ids.size === 0) return allProjectsLabel;
+          if (ids.has(ALL_PROJECTS_ID)) return allProjectsLabel;
           return t('settingsPlugins.surfaces.projectScopeOnly', {
             projects: [...ids].map(labelOf).join(', '),
           });
@@ -104,10 +104,9 @@ export function PluginProjectScopeItem(
         onCommit={async (ids) => {
           const edit = draftControl.current;
           if (edit.kind !== 'available' || status !== 'ready') return;
-          const projectKeys = ids.filter((id) => id !== ALL_PROJECTS_ID);
           setRefusal(null);
           const result = await edit.setProjectScope(
-            projectKeys.length === 0 ? null : { kind: 'only', projectKeys },
+            ids.includes(ALL_PROJECTS_ID) ? null : { kind: 'only', projectKeys: [...ids] },
           );
           if (result && result.kind !== 'updated') setRefusal(result.kind);
         }}

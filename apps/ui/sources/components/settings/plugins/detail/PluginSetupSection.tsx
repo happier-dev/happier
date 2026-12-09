@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -96,6 +97,8 @@ export function PluginSetupSection(
     machineId: string | null;
     serverId: string | null;
     settings: readonly PluginSettingSetupObservation[] | null;
+    project?: QualifiedProjectKeyV1 | null;
+    onRevealSetting?: (fieldId: string) => void;
     /**
      * A recipe's second outcome (lab ideas-1118-platform round 4, "Use on a machine"): add it to a preset's Setup.
      * The host swaps in the one preset editor (`StorePresetEditorHandoff`), whose Save owns the write.
@@ -113,6 +116,8 @@ export function PluginSetupSection(
     machineId: props.machineId,
     serverId: props.serverId,
     settings: props.settings,
+    project: props.project,
+    onRevealSetting: props.onRevealSetting,
   });
   const localize = React.useCallback(
     (value: unknown) =>

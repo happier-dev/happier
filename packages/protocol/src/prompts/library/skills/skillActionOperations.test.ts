@@ -3,9 +3,9 @@ import { decodeBase64, encodeBase64 } from '../../../crypto/base64.js';
 import type { PromptLibraryArtifactStore, PromptLibraryStoredArtifact } from '../promptLibraryActionOperations.js';
 import type { SkillRulesActionPortV1 } from '../skillRulesActionsV1.js';
 import type { SkillRuleV1 } from '../../../reach/reachRuleV1.js';
-import { createSkillActionExecuteV1 } from './skillActionOperations.js';
+import { createSkillActionExecuteV1, readSkillRegistryMembershipV1 } from './skillActionOperations.js';
 import { SKILL_ACTION_INPUT_SCHEMAS_V1, SKILL_ACTION_OUTPUT_SCHEMAS_V1, SkillInstallAcknowledgedEffectsV1Schema } from './skillActionSchemasV1.js';
-import { readSkillFrontmatterV1, readSkillLockV1 } from './skillLibraryItemV1.js';
+import { readSkillFrontmatterV1, readSkillLockV1, registrySkillReferenceKeyV1, type SkillLockV1 } from './skillLibraryItemV1.js';
 import { readSkillZipFilesV1 } from './skillZipV1.js';
 import { createRegistryHostV1 } from '../../../registries/registryHostV1.js';
 import { computeGitBlobShaV1, computeGitTreeShaV1 } from '../../../registries/registryGitTreeV1.js';
@@ -347,6 +347,32 @@ describe('skill library Actions', () => {
     expect(selected.items.map(item => item.skillId).sort()).toEqual(selection);
     expect(selected.items.every(item => item.creator?.kind === 'agent')).toBe(true);
     expect({ pages, bodyReads, selectedHeaders }).toEqual({ pages: 0, bodyReads: [['skill-0']], selectedHeaders: [selection] });
+  });
+  it('reads legacy bodies only for requested registry Skills and leaves locked matches out', async () => {
+    const body = JSON.stringify({ v: 1, entries: files, createdAtMs: 1, updatedAtMs: 1 });
+    const sourceId = 'repo';
+    const rows = ['modern', 'legacy', 'unrelated', 'locked'].map((itemId): PromptLibraryStoredArtifact => {
+      const skillLock: SkillLockV1 = { provenance: { kind: 'registry', registry: { sourceId, itemId, format: 'git',
+        sourceUrl: 'https://example.com/skills', importedAt: 1,
+        ref: { kind: 'gitTree', repo: 'https://example.com/skills', commit: 'commit', treeSha: 'tree', path: itemId } } },
+        updatePolicy: 'manual' };
+      const header = { v: 1, kind: 'prompt_bundle.v2', bundleSchemaId: 'skills.skill_md_v1', title: itemId, skillLock };
+      return { id: itemId, header: itemId === 'modern' ? prepareArtifactHeaderForBodyV1(header, body) : header,
+        body, revision: { headerVersion: 1, bodyVersion: 1 }, owned: true };
+    });
+    const bodies: string[] = [];
+    const key = (itemId: string) => registrySkillReferenceKeyV1({ sourceId, itemId });
+    const result = await readSkillRegistryMembershipV1({
+      ...harness().store,
+      list: async () => ({ coverage: 'complete', items: rows.map(({ body: _body, ...row }) => ({ ...row, updatedAtMs: 1 })) }),
+      read: async id => {
+        bodies.push(id);
+        if (id === 'locked') throw Object.assign(new Error('Locked body'), { code: 'skill_content_unavailable' });
+        return rows.find(row => row.id === id) ?? null;
+      },
+    }, new Set([key('modern'), key('legacy'), key('locked')]));
+    expect(result).toEqual(new Set([key('modern'), key('legacy')]));
+    expect(bodies).toEqual(['legacy', 'locked']);
   });
   it('rebuilds the skill summary on generic writes and restores without carrying private creator into content', () => {
     const header = { v: 1, kind: 'prompt_bundle.v2', title: 'sample', bundleSchemaId: 'skills.skill_md_v1', skillListSummary: { stale: true } };

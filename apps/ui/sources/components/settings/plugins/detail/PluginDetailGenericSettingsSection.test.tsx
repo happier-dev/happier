@@ -935,6 +935,39 @@ describe('PluginDetailGenericSettingsSection', () => {
         expect(screen.findByTestId('settings.plugins.listing.setup.complete')).toBeNull();
     });
 
+    it('reveals the requested Settings control from installed detail Setup', async () => {
+        const { PluginDetailView } = await import('./PluginDetailScreen');
+        const projection = createProjection(1, [{ ...SETTINGS_FIELDS[0]!, required: true }]);
+        await publishSettingsDeclaration(projection, true);
+        machinePluginSettingsGetMock.mockResolvedValue(settingsResult({}, []));
+        const installed = {
+            pluginId: PLUGIN_ID, title: 'Acme hooks', description: null, version: '1.0.0', enabled: true,
+            source: { kind: 'localPath', locator: '/fixture/plugin' },
+            install: { mode: 'managed', manifestVersion: '2' }, compatibility: { status: 'ready', diagnostics: [] }, diagnostics: [],
+        } satisfies import('../model/pluginMarketplaceModel').InstalledPluginEntry;
+        function Detail() {
+            const state = usePluginSettingsScreenState({ focused: false });
+            return <PluginDetailView pluginId={PLUGIN_ID} presentation="pane" state={{
+                ...state,
+                accountServerIdentityId: 'srv_settings', selectedServerIdentityId: 'srv_settings',
+                executionServerIdentityId: 'srv_settings', executionServerId: account.serverId, executionMachineId: 'machine-1',
+                daemonOperationsAvailable: true, isDaemonSettingsTargetCurrent: () => true,
+                installedPlugins: [installed],
+                installedPluginById: new Map([[PLUGIN_ID, installed]]),
+                pluginProjectionV2: daemonProjection, pluginProjectionById: { [PLUGIN_ID]: projection },
+            }} />;
+        }
+        const screen = await renderScreen(<Detail />);
+        const choose = `settings.plugins.detail.${PLUGIN_ID}.setup.${JSON.stringify(['setting', 'endpoint', null, null])}.action`;
+        const reveal = `settings.plugins.detail.${PLUGIN_ID}.settings.${GROUP_ID}.endpoint.reveal`;
+        const revealOverlay = () => screen.findAll(node => typeof node.type === 'string' && node.props.testID === reveal);
+        await vi.waitFor(() => expect(screen.findByTestId(choose)).not.toBeNull());
+        expect(revealOverlay()).toHaveLength(0);
+        await screen.pressByTestIdAsync(choose);
+        expect.soft(routerPushSpy).not.toHaveBeenCalled();
+        expect(revealOverlay()).toHaveLength(1);
+    });
+
     it('renders independent settings while a required Home feature is loading, then reveals the enabled setting', async () => {
         const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
         const features = createRootLayoutFeaturesResponse({ features: {

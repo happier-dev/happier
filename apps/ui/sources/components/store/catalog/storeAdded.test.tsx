@@ -38,10 +38,12 @@ it('publishes a Skill Added fact only for library changes, with zero renders or 
     await act(async () => { storage.getState().applyMachines(machines, true,
         { sourceServerId: scope.serverId, sourceAccountId: scope.accountId }); });
     const count = createRenderCommitCounter();
-    const hook = await renderHook(() => { const added = useSkillAdded(true); useRenderCommitCounter(count); return added; });
+    const hook = await renderHook(() => { const added = useSkillAdded(true, [item]); useRenderCommitCounter(count); return added; });
     try {
         await vi.waitFor(() => expect(hook.getCurrent()(item)).toBe(true));
         await flushHookEffects();
+        const { PROMPT_LIBRARY_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+        expect.soft(home.requests.filter(request => request.path.startsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1))).toEqual([]);
         count.reset();
         const reads = home.requests.length;
         for (let arrival = 0; arrival < 3; arrival++) {
@@ -53,6 +55,13 @@ it('publishes a Skill Added fact only for library changes, with zero renders or 
         expect(home.requests.length - reads).toBe(0);
         expect(rpc.state.requests).toHaveLength(0);
         expect(hook.getCurrent()(item)).toBe(true);
+        const { applyPromptLibraryCatalogAcknowledgedRecord } = await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
+        await act(async () => {
+            applyPromptLibraryCatalogAcknowledgedRecord(scope, {
+                key: 'skill-usage', value: { v: 1, lastUsedAt: { 'held-review': Date.now() } },
+            }, 1, true);
+        });
+        expect.soft(count.read()).toEqual({ renders: 0, commits: 0 });
         // A remote deletion followed by its ordinary local arrival, with real library revalidation.
         home.boundary.clear();
         await act(async () => { storage.getState().deleteArtifact('held-review'); });

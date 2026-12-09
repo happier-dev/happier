@@ -280,7 +280,7 @@ function SettingAnchorHost(props: Readonly<{
  * section): it scrolls into view and pulses once when `active` turns on. The host is always rendered so
  * the row keeps its mount when the pulse starts.
  */
-export function RowArrivalReveal(props: Readonly<{ active: boolean; testID: string; children: React.ReactElement; showDivider?: boolean }>) {
+export function RowArrivalReveal(props: Readonly<{ active: boolean | string | null; testID: string; children: React.ReactElement; showDivider?: boolean }>) {
     const { hostRef, highlight } = useSettingReveal(props.active, 0);
     // Like SettingAnchor: the row draws the divider its section gives this wrapper.
     const child = props.showDivider === undefined

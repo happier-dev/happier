@@ -60,6 +60,9 @@ type HeldSkillIndex = {
 };
 const heldSkillIndexCache = new WeakMap<readonly unknown[], HeldSkillIndex>();
 
+export type RegistrySkillReferenceV1 = Readonly<{ sourceId: string; itemId: string }>;
+export const registrySkillReferenceKeyV1 = ({ sourceId, itemId }: RegistrySkillReferenceV1): string => `${sourceId}\0${itemId}`;
+
 function indexHeldSkills<T extends Readonly<{ skillId: string; provenance: SkillProvenanceV1; name?: string; digest?: string }>>(
   items: readonly T[],
 ): HeldSkillIndex {
@@ -72,7 +75,7 @@ function indexHeldSkills<T extends Readonly<{ skillId: string; provenance: Skill
     const item = items[i]!;
     const entry: HeldSkillEntry = { item, index: i };
     if (item.provenance.kind === 'registry') {
-      const regKey = `${item.provenance.registry.sourceId}\0${item.provenance.registry.itemId}`;
+      const regKey = registrySkillReferenceKeyV1(item.provenance.registry);
       if (!index.byRegistry.has(regKey)) index.byRegistry.set(regKey, entry);
     }
     const sourceId = skillSourceIdentityV1(item.provenance);
@@ -89,7 +92,7 @@ function indexHeldSkills<T extends Readonly<{ skillId: string; provenance: Skill
 /** Shared Add identity: registry listings know their key; resolved imports also know their source/content. */
 export function findHeldSkillV1<T extends Readonly<{ skillId: string; provenance: SkillProvenanceV1; name?: string; digest?: string }>>(
   items: readonly T[],
-  candidate: Readonly<{ registry: Readonly<{ sourceId: string; itemId: string }> }>
+  candidate: Readonly<{ registry: RegistrySkillReferenceV1 }>
     | Readonly<{ provenance: SkillProvenanceV1; name: string; digest: string }>,
 ): T | null {
   if (items.length === 0) return null;
@@ -102,7 +105,7 @@ export function findHeldSkillV1<T extends Readonly<{ skillId: string; provenance
   const consider = (hit: HeldSkillEntry | undefined) => {
     if (hit && (!best || hit.index < best.index)) best = hit;
   };
-  if (registry) consider(index.byRegistry.get(`${registry.sourceId}\0${registry.itemId}`));
+  if (registry) consider(index.byRegistry.get(registrySkillReferenceKeyV1(registry)));
   if (sourceIdentity !== null) consider(index.bySourceId.get(sourceIdentity));
   // Uploads have no stable source key. Compare current content, never the historical imported digest.
   if (isUpload) consider(index.byUpload.get(`${candidate.name}\0${candidate.digest}`));

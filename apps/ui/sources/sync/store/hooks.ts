@@ -31,6 +31,11 @@ import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/sa
 import { readSavedSecretCatalog } from '@/sync/api/account/apiSavedSecretCatalog';
 import type { SessionMessagesTailBoundary } from '@/sync/runtime/sessionMessagesTailDiscontinuity';
 import { isPendingMessageForRecipient } from '@/sync/domains/pending/pendingMessageRecipient';
+import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
+import {
+  readPendingRequestSummaryFromSession,
+  readStoredTranscriptRequestStatesCache,
+} from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { useShallow } from 'zustand/react/shallow';
 import { selectReviewFollowUps, type ReviewFollowUpEntry } from './reviewFollowUps';
 import { ALWAYS_ACTIVE, useActiveGatedExternalStore, type ActiveSignal } from '@/utils/react/activeGatedExternalStore';
@@ -2348,6 +2353,22 @@ export function useSessionPendingMessages(
   const isLoaded = useStorage((state) => state.sessionPending[normalizedSessionId]?.isLoaded ?? false);
   const readState = useStorage((state) => state.sessionPending[normalizedSessionId]?.readState);
   return React.useMemo(() => ({ messages, discarded, isLoaded, readState }), [messages, discarded, isLoaded, readState]);
+}
+
+export function useSessionStatusPendingFacts(sessionId: string, session: Session | null, enabled: boolean) {
+  const id = normalizeSessionId(sessionId);
+  return useStorage(useShallow((state: StorageState) => {
+    if (!enabled) return null;
+    const messages = (state.sessionPending[id]?.messages ?? emptyArray)
+      .filter(message => isPendingMessageForRecipient(message, undefined));
+    const requests = session?.active ? readStoredTranscriptRequestStatesCache(state.sessionMessages[id], session) : undefined;
+    const pending = session ? readPendingRequestSummaryFromSession(session, requests) : null;
+    return {
+      hasPendingUserMessages: messages.length > 0,
+      optimisticPendingUserMessageAt: readLatestLocalOutboundPendingUserMessageAt(messages),
+      ...pending,
+    };
+  }), enabled ? { sessionMessages: [id], sessionPending: [id] } : {});
 }
 
 export function useSessionListMeaningfulActivityAt(sessionId: string): number | null {

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { QualifiedMachineV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { SETTING_ANCHOR_QUERY_PARAM } from '@/components/settings/catalog/settingDeclarations';
 import type { IconName } from '@/components/ui/icons/Icon';
 import { readStoreListingReference, type StoreListingReference } from './storeListingSelection';
 export type { StoreListingReference, StoreSoftwareListingReference } from './storeListingSelection';
@@ -259,10 +260,16 @@ export function buildPluginListingRoute(host: PluginsSurfaceHost, params: Plugin
 }
 
 /** One installed plugin's page (settings, updates, machines, leave actions) in `host`. */
-export function buildPluginDetailRoute(host: PluginsSurfaceHost, pluginId: string, project?: QualifiedProjectKeyV1 | null) {
+export function buildPluginDetailRoute(
+    host: PluginsSurfaceHost, pluginId: string, project?: QualifiedProjectKeyV1 | null, setting?: string,
+) {
     return {
         pathname: DETAIL_PATHNAMES[host],
-        params: { pluginId, ...(host === 'app' && project ? storeProjectRouteParams(project) : {}) },
+        params: {
+            pluginId,
+            ...(host === 'app' && project ? storeProjectRouteParams(project) : {}),
+            ...(setting ? { [SETTING_ANCHOR_QUERY_PARAM]: setting } : {}),
+        },
     } as const;
 }
 

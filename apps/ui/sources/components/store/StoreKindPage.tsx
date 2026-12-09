@@ -65,6 +65,7 @@ import { projectStoreThemeCard, storeThemeSummary, themeSummaryMatchesMode, type
 import { STORE_THEME_CARD_MIN_WIDTH, useStoreThemeCardAnatomy } from './storeThemeCardAnatomy';
 import { getThemeRegistryLifecycle } from '@/theme/profiles/themeTryOnRuntime';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { REGISTRY_SOURCE_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { StoreThemeCardView } from './storeThemeViewTypes';
@@ -782,8 +783,8 @@ export function useRegistryRows(
 }
 
 /** Catalog facts and names share the Account's existing source subscription. */
-export function useSourceCatalog() {
-  const registry = useRegistrySources();
+export function useSourceCatalog(scope?: ServerAccountScope) {
+  const registry = useRegistrySources(undefined, true, scope);
   const sourceTitle = React.useCallback(
     (sourceId: string) =>
       registry.sources.find((source) => source.id === sourceId)?.title ?? t('capabilities.store.unnamedCatalog'),
@@ -937,7 +938,7 @@ function McpDirectory(props: Readonly<{ list: RegistryList; query: string; prese
 }
 
 function SkillDirectory(props: Readonly<{ list: RegistryList; query: string; presented: boolean; browsing: boolean; onSeeSource: (sourceId: string) => void }>): React.ReactNode {
-  const isAdded = useSkillAdded(props.presented);
+  const isAdded = useSkillAdded(props.presented, props.list.items);
   return <RegistryDirectory kind="skill" list={props.list} query={props.query} browsing={props.browsing} isAdded={isAdded} onSeeSource={props.onSeeSource} />;
 }
 

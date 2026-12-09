@@ -3,7 +3,8 @@ import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { View } from 'react-native';
 import { HappierBreadcrumb } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { preparePluginWorkflowTemplateDraft } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
@@ -29,7 +30,7 @@ import { useActivePluginAccountAvailabilityReader } from '@/sync/domains/plugins
 
 import { catalogReviewStatusLabel, formatCatalogEntryVersion, indexInstalledPluginIdsByCatalogEntry } from '../model/pluginMarketplaceModel';
 import { usePluginSettingsScreenState, type PluginListingPaneState, type PluginSettingsScreenState } from '../model/usePluginSettingsScreenState';
-import { buildPluginDetailRoute, buildPluginsHomeRoute } from '../model/pluginsSurfaceRoutes';
+import { buildPluginDetailRoute, buildPluginsHomeRoute, readStoreProjectRoute } from '../model/pluginsSurfaceRoutes';
 import { usePluginsSurfaceHost } from '../model/usePluginsSurfaceHost';
 import type { PluginListingRouteParams, PluginsSurfaceHost } from '../model/pluginsSurfaceRoutes';
 import { PluginMark } from '../PluginMark';
@@ -95,6 +96,8 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
     listingRequested?: boolean;
 }>) {
     const router = useRouter();
+    const { project: projectParam } = useLocalSearchParams();
+    const project = React.useMemo(() => readStoreProjectRoute({ project: projectParam }), [projectParam]);
     const { theme } = useUnistyles();
     // The crumbs lead back within the host this listing is shown in (Settings or the app page).
     const host = usePluginsSurfaceHost();
@@ -182,14 +185,14 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
     // way into its full management.
     const installedSetup = installedPluginId ? (
         <>
-            <InstalledPluginListingSetup key={installedPluginId} pluginId={installedPluginId} title={title} host={host} state={state}
+            <InstalledPluginListingSetup key={installedPluginId} pluginId={installedPluginId} title={title} host={host} project={project} state={state}
                 onAddToPreset={(choice, item) => setPresetHandoff({ choice, item })} />
             <ItemGroup>
                 <PluginProjectScopeItem pluginId={installedPluginId} testID="settings.plugins.listing.projectScope" />
                 <Item
                     testID="settings.plugins.listing.manage"
                     title={t('settingsPlugins.managePlugin')}
-                    onPress={() => router.push(buildPluginDetailRoute(host, installedPluginId))}
+                    onPress={() => router.push(buildPluginDetailRoute(host, installedPluginId, project))}
                 />
             </ItemGroup>
         </>
@@ -312,10 +315,11 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
     );
 });
 
-function InstalledPluginListingSetup({ pluginId, title, host, state, onAddToPreset }: Readonly<{
+function InstalledPluginListingSetup({ pluginId, title, host, project, state, onAddToPreset }: Readonly<{
     pluginId: string;
     title: string;
     host: PluginsSurfaceHost;
+    project: QualifiedProjectKeyV1 | null;
     state: PluginSettingsScreenState;
     onAddToPreset: (choice: StorePresetChoice, item: StorePresetDoorItem) => void;
 }>) {
@@ -343,6 +347,7 @@ function InstalledPluginListingSetup({ pluginId, title, host, state, onAddToPres
                 pluginId={pluginId}
                 title={title}
                 host={host}
+                project={project}
                 projection={state.pluginProjectionV2}
                 machineId={state.executionMachineId}
                 serverId={state.executionServerId}

@@ -22,6 +22,7 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { confirm } }).module);
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
@@ -199,4 +200,28 @@ it('lists both Account Projects from one census when the Store scope opens cold'
         portal.restore();
         browser.restore();
     }
+});
+
+it('keeps held Projects on edited dismissal and widens scope only on explicit All', async () => {
+    vi.stubGlobal('window', { addEventListener() {}, removeEventListener() {},
+        setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout });
+    vi.stubGlobal('document', { addEventListener() {}, removeEventListener() {} });
+    const { pluginId, scope, reader, attempts } = await restorePluginIntent({
+        kind: 'only', projectKeys: ['previous-project', 'alpha'],
+    });
+    applyProjectAccountRowsFixture(storage, { workspaceRefs: [{ id: 'workspace-alpha', serverId: scope.serverId,
+        machineId: 'machine-alpha', rootPath: '/alpha', label: 'Alpha', projectKey: 'alpha', createdAtMs: 1 }] });
+    const screen = await renderScreen(<PluginProjectScopeItem pluginId={pluginId} testID="projectScope" />);
+    const menu = () => screen.findAllByType(DropdownMenu)[0]!.props;
+    const choose = async (id: string) => {
+        await act(async () => { menu().onOpenChange(true); });
+        await act(async () => { menu().onSelect(id); });
+        await act(async () => { menu().onOpenChange(false); });
+    };
+    await choose('alpha');
+    await waitForHomeGovernance(() => expect(reader.readCurrentAccountIntent(pluginId)?.revision).toBe('intent-2'));
+    expect(attempts[0]?.projectScope).toEqual({ kind: 'only', projectKeys: ['previous-project'] });
+    await choose('__allProjects__');
+    await waitForHomeGovernance(() => expect(attempts).toHaveLength(2));
+    expect(attempts[1]?.projectScope).toBeNull();
 });

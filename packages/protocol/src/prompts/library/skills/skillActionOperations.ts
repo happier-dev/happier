@@ -17,7 +17,7 @@ import type { RegistryFormatV1, RegistrySourceDescriptorV1 } from '../../../regi
 import { RegistryUpstreamV1Schema, registryUpstreamEqualV1, type RegistryUpstreamV1 } from '../../../registries/registryUpstreamV1.js';
 import type { RegistryProvenanceV1 } from '../../../registries/registryItemsV1.js';
 import { encodeSkillRevisionV1, findHeldSkillV1, skillSourceIdentityV1, readSkillLockV1, readSkillUploadRootsV1, isSkillModifiedV1, readSkillFrontmatterV1, writeSkillFrontmatterV1, isPluginSkillIdV1, SkillSourceFolderNameV1Schema,
-  type SkillListItemV1, type SkillUnavailableItemV1, type SkillLockV1, type SkillProvenanceV1 } from './skillLibraryItemV1.js';
+  registrySkillReferenceKeyV1, type SkillListItemV1, type SkillUnavailableItemV1, type SkillLockV1, type SkillProvenanceV1 } from './skillLibraryItemV1.js';
 import { deriveSkillTrustV1 } from './skillTrustV1.js';
 import { estimateSkillCostV1 } from './skillCostV1.js';
 import { readSiblingSkillPathsV1, readSkillOutsideReferencesV1 } from './skillReferencesV1.js';
@@ -128,6 +128,102 @@ function renameMarkdown(files: readonly SkillFileInputV1[], name?: string, descr
   });
 }
 
+async function readOwnedSkill(store: PromptLibraryArtifactStore, skillId: string, signal?: AbortSignal,
+  observation?: PromiseSettledResult<PromptLibraryStoredArtifact | null>) {
+  if (observation?.status === 'rejected') throw observation.reason;
+  const artifact = observation ? observation.value : await store.read(skillId, signal ? { signal } : undefined);
+  if (!artifact) return fail('not_found');
+  const content = readSkillBundleContentV1(artifact);
+  if (!content) return fail('skill_content_unavailable');
+  const lock = readSkillLockV1(artifact.header);
+  return { artifact, skillId, revision: encodeSkillRevisionV1(artifact.revision), content, lock };
+}
+
+async function* skillHeaderPages(store: PromptLibraryArtifactStore, signal?: AbortSignal, skillIds?: readonly string[]) {
+  if (skillIds) {
+    const ids = [...new Set(skillIds)].filter(id => !isPluginSkillIdV1(id) && !FIRST_PARTY_SKILLS_V1.some(skill => skill.skillId === id));
+    if (!ids.length) return;
+    if (!store.readHeadersByIds) return fail('library_unavailable');
+    const results = await store.readHeadersByIds(ids, { signal });
+    if (results.length !== ids.length) return fail('library_unavailable');
+    signal?.throwIfAborted();
+    const headers = results.flatMap((result, index) => {
+      if (result.status === 'rejected') throw result.reason;
+      const item = result.value;
+      if (!item) return [];
+      if (item.id !== ids[index]) return fail('library_unavailable');
+      return item.header?.kind === 'prompt_bundle.v2' && item.header.bundleSchemaId === 'skills.skill_md_v1'
+        ? [{ ...item, header: item.header, updatedAtMs: 0 }] : [];
+    });
+    yield headers;
+    return;
+  }
+  if (!store.list) return fail('library_unavailable');
+  let cursor: string | undefined;
+  do {
+    signal?.throwIfAborted();
+    const page = await store.list({ limit: 500, coarseKind: 'skill', ...(cursor ? { cursor } : {}), ...(signal ? { signal } : {}) });
+    signal?.throwIfAborted();
+    if (page.coverage === 'unavailable' || page.coverage === 'partial' && !page.nextCursor) return fail('library_unavailable');
+    yield page.items.flatMap(item => item.header?.kind === 'prompt_bundle.v2'
+      && item.header.bundleSchemaId === 'skills.skill_md_v1' ? [{ ...item, header: item.header }] : []);
+    cursor = page.nextCursor;
+  } while (cursor);
+}
+
+/** Legacy bodies are opened only for headers without the write-owned summary. */
+async function readSkillCatalogContentV1(store: PromptLibraryArtifactStore, signal?: AbortSignal,
+  skillIds?: readonly string[], include?: (header: Readonly<Record<string, unknown>>) => boolean) {
+  const pages = [];
+  for await (const headers of skillHeaderPages(store, signal, skillIds)) pages.push((async () => {
+    const classified = headers.filter(header => !include || include(header.header)).map(header => ({ header, summary: header.revision ? readSkillListSummaryV1(header.header) : null }));
+    const legacy = classified.filter(item => !item.summary);
+    const batch = legacy.length && store.readMany ? await store.readMany(legacy.map(item => item.header.id), { signal }) : null;
+    if (batch && batch.length !== legacy.length) return fail('library_unavailable');
+    const legacyObservations = new Map(legacy.map((item, index) => [item.header.id, batch?.[index]]));
+    return Promise.allSettled(classified.map(async ({ header, summary }) => {
+      try {
+        if (summary && header.revision) return { kind: 'opened' as const, header, summary,
+          revision: encodeSkillRevisionV1(header.revision), lock: readSkillLockV1(header.header), creator: header.provenance?.skillCreator };
+        const opened = await readOwnedSkill(store, header.id, signal, legacyObservations.get(header.id));
+        return { kind: 'opened' as const, header, summary: buildSkillListSummaryV1(opened.content),
+          revision: opened.revision, lock: opened.lock, creator: opened.artifact?.provenance?.skillCreator };
+      } catch (error) {
+        const reason = unavailableSkillReason(error);
+        if (!reason) throw error;
+        return { kind: 'unavailable' as const, item: {
+          skillId: header.id, title: typeof header.header.title === 'string' && header.header.title.trim() ? header.header.title : null, reason,
+        } };
+      }
+    }));
+  })());
+  return (await Promise.all(pages)).flat().map(result => {
+    if (result.status === 'rejected') throw result.reason;
+    return result.value;
+  });
+}
+
+/** Use the library's readable installed Skills to answer only the requested registry membership. */
+export async function readSkillRegistryMembershipV1(store: PromptLibraryArtifactStore, requested: ReadonlySet<string>,
+  signal?: AbortSignal): Promise<ReadonlySet<string>> {
+  const requestedKey = (provenance: SkillProvenanceV1) => {
+    if (provenance.kind !== 'registry') return null;
+    const key = registrySkillReferenceKeyV1(provenance.registry);
+    return requested.has(key) ? key : null;
+  };
+  const opened = await readSkillCatalogContentV1(store, signal, undefined, header => {
+    try { return requestedKey(readSkillLockV1(header).provenance) !== null; }
+    catch (error) {
+      if (unavailableSkillReason(error)) return false;
+      throw error;
+    }
+  });
+  return new Set(opened.flatMap(item => {
+    const key = item.kind === 'opened' ? requestedKey(item.lock.provenance) : null;
+    return key === null ? [] : [key];
+  }));
+}
+
 export function createSkillActionExecuteV1(port: SkillActionPortV1) {
   const nowMs = port.nowMs ?? Date.now;
   async function rulesRead(signal?: AbortSignal) {
@@ -147,51 +243,14 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
       return { artifact: null, skillId, revision: bundled.digest, content: bundled, lock };
     }
     if (isPluginSkillIdV1(skillId)) return fail('not_found');
-    if (observation?.status === 'rejected') throw observation.reason;
-    const artifact = observation ? observation.value : await port.store.read(skillId, signal ? { signal } : undefined);
-    if (!artifact) return fail('not_found');
-    const content = readSkillBundleContentV1(artifact);
-    if (!content) return fail('skill_content_unavailable');
-    const lock = readSkillLockV1(artifact.header);
-    return { artifact, skillId, revision: encodeSkillRevisionV1(artifact.revision), content, lock };
-  }
-  async function* skillHeaderPages(signal?: AbortSignal, skillIds?: readonly string[]) {
-    if (skillIds) {
-      const ids = [...new Set(skillIds)].filter(id => !isPluginSkillIdV1(id) && !FIRST_PARTY_SKILLS_V1.some(skill => skill.skillId === id));
-      if (!ids.length) return;
-      if (!port.store.readHeadersByIds) return fail('library_unavailable');
-      const results = await port.store.readHeadersByIds(ids, { signal });
-      if (results.length !== ids.length) return fail('library_unavailable');
-      signal?.throwIfAborted();
-      const headers = results.flatMap((result, index) => {
-        if (result.status === 'rejected') throw result.reason;
-        const item = result.value;
-        if (!item) return [];
-        if (item.id !== ids[index]) return fail('library_unavailable');
-        return item.header?.kind === 'prompt_bundle.v2' && item.header.bundleSchemaId === 'skills.skill_md_v1'
-          ? [{ ...item, header: item.header, updatedAtMs: 0 }] : [];
-      });
-      yield headers;
-      return;
-    }
-    if (!port.store.list) return fail('library_unavailable');
-    let cursor: string | undefined;
-    do {
-      signal?.throwIfAborted();
-      const page = await port.store.list({ limit: 500, coarseKind: 'skill', ...(cursor ? { cursor } : {}), ...(signal ? { signal } : {}) });
-      signal?.throwIfAborted();
-      if (page.coverage === 'unavailable' || page.coverage === 'partial' && !page.nextCursor) return fail('library_unavailable');
-      yield page.items.flatMap(item => item.header?.kind === 'prompt_bundle.v2'
-        && item.header.bundleSchemaId === 'skills.skill_md_v1' ? [{ ...item, header: item.header }] : []);
-      cursor = page.nextCursor;
-    } while (cursor);
+    return readOwnedSkill(port.store, skillId, signal, observation);
   }
   /** Upstream checks need provenance, not the library's reach/usage/folder display projection. */
   async function listRegistryTrackedSkills(signal?: AbortSignal, skillIds?: readonly string[]): Promise<readonly Pick<SkillListItemV1,
     'skillId' | 'name' | 'createdAt' | 'provenance' | 'upstream'>[]> {
     signal?.throwIfAborted(); port.skillRules.assertCurrent();
     const items: Pick<SkillListItemV1, 'skillId' | 'name' | 'createdAt' | 'provenance' | 'upstream'>[] = [];
-    for await (const headers of skillHeaderPages(signal, skillIds)) {
+    for await (const headers of skillHeaderPages(port.store, signal, skillIds)) {
       const opened = await Promise.all(headers.map(async header => {
         try {
           const { provenance } = readSkillLockV1(header.header);
@@ -382,7 +441,7 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
   /** Source identity comes from headers. Only uploads need current content to decide name + digest equality. */
   async function heldSkills(withContent: boolean, signal?: AbortSignal) {
     const held: { skillId: string; provenance: SkillProvenanceV1; name?: string; digest?: string }[] = [];
-    for await (const headers of skillHeaderPages(signal)) {
+    for await (const headers of skillHeaderPages(port.store, signal)) {
       const batch = withContent && headers.length && port.store.readMany
         ? await port.store.readMany(headers.map(header => header.id), { signal }) : null;
       if (batch && batch.length !== headers.length) return fail('library_unavailable');
@@ -498,36 +557,7 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
       switch (actionId) {
         case 'skills.list': {
           const input = inputs[actionId].parse(raw);
-          // Legacy bodies are opened only for headers without the write-owned summary.
-          const content = (async () => {
-            const pages = [];
-            for await (const headers of skillHeaderPages(signal, input.skillIds)) pages.push((async () => {
-              const classified = headers.map(header => ({ header, summary: header.revision ? readSkillListSummaryV1(header.header) : null }));
-              const legacy = classified.filter(item => !item.summary);
-              const batch = legacy.length && port.store.readMany ? await port.store.readMany(legacy.map(item => item.header.id), { signal }) : null;
-              if (batch && batch.length !== legacy.length) return fail('library_unavailable');
-              const legacyObservations = new Map(legacy.map((item, index) => [item.header.id, batch?.[index]]));
-              return Promise.allSettled(classified.map(async ({ header, summary }) => {
-                try {
-                  if (summary && header.revision) return { kind: 'opened' as const, header, summary,
-                    revision: encodeSkillRevisionV1(header.revision), lock: readSkillLockV1(header.header), creator: header.provenance?.skillCreator };
-                  const opened = await read(header.id, signal, [], legacyObservations.get(header.id));
-                  return { kind: 'opened' as const, header, summary: buildSkillListSummaryV1(opened.content),
-                    revision: opened.revision, lock: opened.lock, creator: opened.artifact?.provenance?.skillCreator };
-                } catch (error) {
-                  const reason = unavailableSkillReason(error);
-                  if (!reason) throw error;
-                  return { kind: 'unavailable' as const, item: {
-                    skillId: header.id, title: typeof header.header.title === 'string' && header.header.title.trim() ? header.header.title : null, reason,
-                  } };
-                }
-              }));
-            })());
-            return (await Promise.all(pages)).flat().map(result => {
-              if (result.status === 'rejected') throw result.reason;
-              return result.value;
-            });
-          })();
+          const content = readSkillCatalogContentV1(port.store, signal, input.skillIds);
           const [[rules, usage, folderCatalog, pluginSkills], opened] = await Promise.all([
             Promise.all([rulesRead(signal), readSkillUsageCatalogV1(port.skillRules, signal),
               port.store.organization ? readArtifactFolderCatalogV1({ port: port.store.organization, signal }).catch(() => null) : null,
