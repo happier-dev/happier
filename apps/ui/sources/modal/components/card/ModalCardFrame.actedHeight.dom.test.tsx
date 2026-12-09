@@ -150,7 +150,7 @@ async function renderCard(element: (extra: Readonly<{ loading: boolean }>) => Re
 }
 
 it('keeps the height a loading placeholder stood at when its answer is shorter, and still grows for a taller one', async () => {
-  const { useKeepModalCardHeightOnLeave } = await import('./ModalCardFrame');
+  const { useKeepModalCardHeightOnLeave } = await import('./modalCardShownHeight');
   function Placeholder() {
     useKeepModalCardHeightOnLeave();
     return <View testID="placeholder" />;
@@ -195,29 +195,6 @@ it('fits a top-placed flow sheet to its content again after a press, so closing 
     await sheet.render(false);
     await sheet.deliverLayout();
     expect(sheet.card().style.minHeight).not.toBe('620px');
-  } finally {
-    await sheet.close();
-  }
-});
-
-it('fits a phone flow sheet to its content again after a press, as the top-placed one does (REREVIEW-E-1208 owner item 5)', async () => {
-  const sheet = await renderCard(({ loading }) => (
-    <ModalCardFrame scrollHost="bounded" screenKey="step-2" presentation="sheet" header="question" dimensions={{ maxHeightRatio: 0.9 }}
-      title="Start a Vercel sandbox">
-      <View testID={loading ? 'more-open' : 'more-closed'} />
-    </ModalCardFrame>
-  ));
-  try {
-    layout.cardHeight = 790;
-    await sheet.render(true);
-    await sheet.deliverLayout();
-    await act(async () => {
-      document.querySelector('[data-testid="more-open"]')!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
-    });
-    layout.cardHeight = 658;
-    await sheet.render(false);
-    await sheet.deliverLayout();
-    expect(sheet.card().style.minHeight).not.toBe('790px');
   } finally {
     await sheet.close();
   }

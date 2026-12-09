@@ -19,6 +19,7 @@ import { ModalCardHeader } from './ModalCardHeader';
 import { ModalCardFlowBackContext, type ModalCardFlowBack } from './ModalCardFooterActions';
 import { SheetDragHandlersProvider, SheetDragZone, SheetGrabber, useIsBottomSheet, useSheetDismiss, useSheetDrag } from './sheetDragDismiss';
 import { HAPPIER_MODAL_HEADER_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { ModalCardShownHeightContext, type ModalCardShownHeight } from './modalCardShownHeight';
 import { useModalCardDimensions, type ModalCardDimensionOptions, type ModalCardSizePreset } from './useModalCardDimensions';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -208,18 +209,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
-const ModalCardShownHeightContext = React.createContext<(() => void) | null>(null);
-
-/**
- * For a placeholder that stands in for content still being read (a step's skeleton): when it leaves, a fitted card
- * keeps the height it stood at, so a shorter answer never shrinks the step under the eye. The card still grows for a
- * taller answer, and a new step fits its own content.
- */
-export function useKeepModalCardHeightOnLeave(): void {
-    const keep = React.useContext(ModalCardShownHeightContext);
-    React.useLayoutEffect(() => (keep ? () => keep() : undefined), [keep]);
-}
-
 export function ModalCardFrame(props: ModalCardFrameProps) {
     const { theme } = useUnistyles();
     const overLivePicture = React.useContext(GlassLivePictureBackdropContext);
@@ -274,9 +263,11 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     // layouts before they act (tiles measuring their width) are not kept: a screen first fits its settled content. A
     // placeholder the person watched (`useKeepModalCardHeightOnLeave`) is kept too, when its answer replaces it.
     // A top-placed flow sheet never re-centres, so a press keeps nothing there: it fits its content per step, and a
-    // closed disclosure gives its room back (owner ruling 2026-12-06). A phone's flow sheet stands on the bottom edge
-    // and fits the same way, so every flow sheet behaves alike (REREVIEW-E-1208, owner item 5).
-    const fitsPerStep = props.topPlacementDepth !== undefined && !sheet || sheet && props.header === 'question';
+    // closed disclosure gives its room back (owner ruling 2026-12-06). A phone's flow sheet keeps the height a press
+    // acted on, so a search narrowing its list never shrinks it under the finger, and a disclosure the person closes
+    // (`useGiveBackModalCardHeightOnClose`) gives its room back (REREVIEW-E-1208, owner item 5).
+    const fitsPerStep = props.topPlacementDepth !== undefined && !sheet;
+    const givesBackOnClose = sheet && props.header === 'question';
     const [shownHeight, setShownHeight] = React.useState(0);
     const latestHeight = React.useRef(0);
     const keepActedHeight = React.useCallback(() => {
@@ -328,9 +319,12 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     const presentedScreen = React.useRef(props.screenKey);
     presentedScreen.current = props.screenKey;
     const screenKey = props.screenKey;
-    const keepPlaceholderHeight = React.useMemo(() => () => {
-        if (presentedScreen.current === screenKey) keepActedHeight();
-    }, [keepActedHeight, screenKey]);
+    const shownHeightIntents = React.useMemo<ModalCardShownHeight>(() => ({
+        keep: () => {
+            if (presentedScreen.current === screenKey) keepActedHeight();
+        },
+        giveBack: givesBackOnClose ? () => setShownHeight(0) : null,
+    }), [givesBackOnClose, keepActedHeight, screenKey]);
     // A new screen opens at the top of its body: the previous step's scroll would hide the new step's summary, which
     // sits first (PAGE-ACCEPT-176 R7-D2: Vercel's details opened past its Source / Runs on rows).
     // Only a change of screen resets it: a body that has just mounted is already at its top, so nothing scrolls then.
@@ -384,7 +378,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                     props.bodyStyle]}>
                 <PopoverBoundaryProvider boundaryRef={ownsPopoverBoundary ? frameRef : inheritedPopoverBoundary?.ref ?? NO_POPOVER_BOUNDARY}
                     axis={ownsPopoverBoundary ? 'horizontal' : inheritedPopoverBoundary?.axis ?? 'horizontal'}>
-                    <ModalCardShownHeightContext.Provider value={bounded ? keepPlaceholderHeight : null}>
+                    <ModalCardShownHeightContext.Provider value={bounded ? shownHeightIntents : null}>
                         <SurfaceFreshnessOnSheetProvider onSheet={framed && !fullscreen}>{props.children}</SurfaceFreshnessOnSheetProvider>
                     </ModalCardShownHeightContext.Provider>
                 </PopoverBoundaryProvider>

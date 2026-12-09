@@ -22,6 +22,7 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { useGiveBackModalCardHeightOnClose } from '@/modal/components/card/modalCardShownHeight';
 import { ItemRevealContext } from './ItemRevealContext';
 import { usePageRowLeadingSpanPx } from './listPresentation';
 import { useSectionLeadingColumn } from './sectionLeadingColumn';
@@ -109,6 +110,7 @@ export type ExpandableItemProps = Omit<HappierDisclosureProps, 'motion' | 'reduc
 export const ExpandableItem = React.memo(function ExpandableItem(props: ExpandableItemProps) {
     const detectedReducedMotion = useReducedMotionPreference();
     const revealRequest = React.useContext(ItemRevealContext);
+    useGiveBackModalCardHeightOnClose(props.expanded);
     const stateRef = React.useRef(props);
     stateRef.current = props;
     React.useEffect(() => {

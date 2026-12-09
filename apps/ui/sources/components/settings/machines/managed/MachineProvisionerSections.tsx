@@ -27,7 +27,7 @@ import { joinList } from '@/utils/text/joinList';
 import { HappierField } from '@happier-dev/plugin-ui/presentation';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { useKeepModalCardHeightOnLeave } from '@/modal/components/card/ModalCardFrame';
+import { useKeepModalCardHeightOnLeave } from '@/modal/components/card/modalCardShownHeight';
 
 /** Where the "Managed from" chip sits: a page section's header, or its own row where headers carry no actions. */
 export type ManagedProvisionerScope = Readonly<{ chip: React.ReactNode; placement: 'header' | 'row' }>;

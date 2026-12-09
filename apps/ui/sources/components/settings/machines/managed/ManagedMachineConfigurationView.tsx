@@ -51,6 +51,7 @@ import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDispla
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { useTeamBinding } from '@/hooks/teams/useTeamBinding';
 import { Modal } from '@/modal';
+import { useGiveBackModalCardHeightOnClose } from '@/modal/components/card/modalCardShownHeight';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
@@ -2078,6 +2079,7 @@ function ManagedFlowFactLine(props: Readonly<{ text: string; testID: string; gly
 function ManagedFlowMoreSettings(props: Readonly<{ hint?: string; open: boolean; onToggle: (open: boolean) => void; testID: string; children: React.ReactNode }>) {
     const { theme } = useUnistyles();
     const compact = useViewportClass() === 'compact';
+    useGiveBackModalCardHeightOnClose(props.open);
     return <View>
         <HappierPressable testID={props.testID} accessibilityRole="button" expanded={props.open}
             accessibilityLabel={t('managedOneOff.moreSettings')} onPress={() => props.onToggle(!props.open)} style={flowStyles.more}>
