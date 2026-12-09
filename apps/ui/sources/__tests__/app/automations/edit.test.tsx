@@ -395,7 +395,7 @@ describe('retired Automation routes', () => {
         const destination = href(alias);
         await alias.unmount();
         expect(destination).toEqual({ pathname: '/session/[id]/info', params: {
-            id: 'session-1', serverId: serverA, trigger: 'automation-42',
+            id: 'session-1', serverId: serverA, section: 'automations', trigger: 'automation-42',
         } });
         route.params = destination.params;
         const workflowId = '11111111-1111-4111-8111-111111111111';

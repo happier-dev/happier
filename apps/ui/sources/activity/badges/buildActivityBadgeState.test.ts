@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { buildActivityBadgeState } from './buildActivityBadgeState';
-import { createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import type { StorageState } from '@/sync/store/types';
 
 const storageState = vi.hoisted(() => ({
@@ -71,7 +72,7 @@ describe('buildActivityBadgeState', () => {
         vi.setSystemTime(new Date(1_000));
         const state = buildActivityBadgeState({
             sessions: [
-                {
+                createSessionFixture({
                     id: 's1',
                     seq: 5,
                     latestReadyEventSeq: 5,
@@ -83,7 +84,15 @@ describe('buildActivityBadgeState', () => {
                     pendingUserActionRequestCount: 1,
                     pendingCount: 4,
                     metadata: { path: '', host: '' },
-                } as any,
+                    agentState: {
+                        requests: {
+                            permission1: { tool: 'Bash', kind: 'permission', arguments: { command: 'ls' }, createdAt: 1_000 },
+                            permission2: { tool: 'Bash', kind: 'permission', arguments: { command: 'pwd' }, createdAt: 1_000 },
+                            question: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: 1_000 },
+                        },
+                        completedRequests: {},
+                    },
+                }),
             ],
             numericInboxCount: 2,
             hasNonNumericInboxAttention: false,
@@ -230,38 +239,31 @@ describe('buildActivityBadgeState', () => {
         });
     });
 
-    it('counts hydrated pending transcript requests for active sessions before a fresh pending fetch completes', () => {
+    it('counts hydrated pending permission transcript requests for active sessions before a fresh pending fetch completes', () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date(150));
-        storageState.sessionMessages = {
-            s1: {
-                messages: [
-                    {
-                        kind: 'tool-call',
-                        id: 'm-tool-pending-1',
-                        localId: null,
-                        createdAt: 100,
-                        children: [],
-                        tool: {
-                            id: 'req1',
-                            name: 'Bash',
-                            state: 'running',
-                            input: { command: 'ls' },
-                            createdAt: 100,
-                            permission: {
-                                id: 'req1',
-                                status: 'pending',
-                                kind: 'user_action',
-                            },
-                        },
-                    },
-                ],
+        const message = createToolCallMessageFixture({
+            id: 'm-tool-pending-1',
+            createdAt: 100,
+            tool: {
+                ...createToolCallMessageFixture({ createdAt: 100 }).tool,
+                id: 'req1',
+                name: 'Bash',
+                input: { command: 'ls' },
+                permission: { id: 'req1', status: 'pending', kind: 'permission' },
             },
+        });
+        storageState.sessionMessages = {
+            s1: createSessionMessagesFixture({
+                messageIdsOldestFirst: [message.id],
+                messagesById: { [message.id]: message },
+                isLoaded: true,
+            }),
         };
 
         const state = buildActivityBadgeState({
             sessions: [
-                {
+                createSessionFixture({
                     id: 's1',
                     seq: 5,
                     active: true,
@@ -274,7 +276,7 @@ describe('buildActivityBadgeState', () => {
                         requests: {},
                         completedRequests: null,
                     },
-                } as any,
+                }),
             ],
             numericInboxCount: 0,
             hasNonNumericInboxAttention: false,

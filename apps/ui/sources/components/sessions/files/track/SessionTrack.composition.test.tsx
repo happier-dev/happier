@@ -171,7 +171,9 @@ describe('Session Track composition', () => {
         expect(hook.getCurrent().track.paused).toBe(true);
         expect(readTrackPresence(hook.getCurrent().track)).toMatchObject({ path: 'a.ts', region: { startLine: 14, endLine: 15 } });
         await act(async () => { hook.getCurrent().track.setEnabled(false); });
-        expect(readTrackPresence(hook.getCurrent().track)).toBeNull();
+        await act(async () => { await waitForHomeGovernance(() => {
+            expect(readTrackPresence(hook.getCurrent().track)).toBeNull();
+        }); });
         await hook.unmount();
     });
 

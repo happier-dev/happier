@@ -576,7 +576,7 @@ describe('opened habit History result', () => {
             .toMatchObject({ result: detail.result, finalOutputInvocationId: 'chosen-output' });
         expect(http.requestsFor(route).filter(request => request.input && typeof request.input === 'object'
             && 'operation' in request.input && request.input.operation === 'get').map(request => request.input))
-            .toEqual([{ operation: 'get', runId: 'habit-run' }]);
+            .toEqual([{ operation: 'get', runId: 'habit-run', includeUsage: true }]);
     });
 
     it('keeps the Run status line when the Run has no final output, never the editor\'s "no final output selected"', async () => {
@@ -619,7 +619,7 @@ describe('opened habit History result', () => {
         const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id}
             {...{ includeResult: true }} />);
         await waitForHomeGovernance(() => {
-            expect(http.requestsFor(route).map(request => request.input)).toEqual([{ operation: 'get', runId: 'habit-run' }]);
+            expect(http.requestsFor(route).map(request => request.input)).toEqual([{ operation: 'get', runId: 'habit-run', includeUsage: true }]);
         });
         await act(async () => {
             storage.setState({ profileScope: { serverId: home.id, accountId: 'other-account' }, workflowRunsById: {} });

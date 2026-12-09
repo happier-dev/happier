@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { MessageActionReferenceV1 } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 
@@ -7,14 +7,21 @@ import type {
     PluginProjectionAction,
     PluginProjectionEntry,
 } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createPlainMachineRowFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { Icon } from '@/components/ui/icons/Icon';
 
-import {
+const network = await installSessionOpsNetworkBoundary();
+const { storage } = await import('@/sync/domains/state/storageStore');
+const { fetchAndApplyMachines } = await import('@/sync/engine/machines/syncMachines');
+const { runtimeFetch } = await import('@/utils/system/runtimeFetch');
+const {
     createPluginMessageActionHost,
     PluginMessageActionHostProvider,
     PluginMessageActions,
-} from './PluginMessageActions';
+} = await import('./PluginMessageActions');
+
+let serverId = '';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -88,9 +95,25 @@ function entry(
     };
 }
 
-afterEach(() => {
-    standardCleanup();
+beforeEach(async () => {
+    network.resetRequests();
+    const home = await network.addHome('https://message-action-order.test', 'message-account');
+    serverId = home.id;
+    const machine = createPlainMachineRowFixture({ id: 'machine-1', accountId: home.accountId });
+    network.setHttpResponder(async input => new URL(String(input)).pathname === '/v1/machines'
+        ? Response.json([machine]) : null);
+    storage.setState({ profileScope: { serverId, accountId: home.accountId }, machines: {},
+        machineListByServerId: {}, machineListStatusByServerId: {} });
+    await fetchAndApplyMachines({
+        credentials: { token: home.token }, expectedAccountMode: 'plain', encryption: null,
+        machineDataKeys: new Map(), sourceServerId: serverId, throwOnError: true, replace: true,
+        request: (path, init) => runtimeFetch(new URL(path, home.serverUrl), init),
+        applyMachines: (rows, replace) => storage.getState().applyMachines(rows, replace, { sourceServerId: serverId }),
+    });
 });
+
+afterEach(standardCleanup);
+afterAll(() => network.dispose());
 
 describe('PluginMessageActions row adapter', () => {
     it('uses qualified identity order even when the projection is rebuilt in a different insertion order', async () => {
@@ -104,7 +127,7 @@ describe('PluginMessageActions row adapter', () => {
                 },
                 host: {
                     machineId: 'machine-1',
-                    serverId: 'server-1',
+                    serverId,
                     expectedContributorOccurrenceId: 7,
                     sessionId: 'session-1',
                     isCurrent: () => true,
@@ -150,7 +173,7 @@ describe('PluginMessageActions row adapter', () => {
                 },
                 host: {
                     machineId: 'machine-1',
-                    serverId: 'server-1',
+                    serverId,
                     expectedContributorOccurrenceId: 7,
                     sessionId: 'session-1',
                     isCurrent: () => true,

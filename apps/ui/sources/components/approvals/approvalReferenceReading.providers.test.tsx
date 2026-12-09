@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderHook, flushHookEffects } from '@/dev/testkit';
@@ -9,7 +9,7 @@ import { describeApprovalActionFields } from '@happier-dev/protocol/actions/acti
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { DEFAULT_PROVIDER_SETTINGS_V1 } from '@happier-dev/protocol/providers/settings/v1';
 import { ProviderConnectionsCatalogV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { applyProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
+import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 
 installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/text')>('@/text') });
 const harness = createHomeGovernanceHarness();
@@ -112,8 +112,19 @@ describe('Provider approval reference reading', () => {
     });
 
     it('uses the declared model as the subject and names the Agent in the generic approval reader', async () => {
-        const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://provider-model-reference.test',
-            accountId: 'recipient', serverIdentityId: 'srv_approval' });
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog,
+            connections: [{ v: 1, id: input.connectionId, source: { kind: 'contribution', contributionKey: 'acme.gateway/gateway' },
+                role: 'named', displayName: 'Personal gateway', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+            manualModelsByConnectionId: { [input.connectionId]: [{ id: input.modelId, name: 'GPT-5.6 Luna', addedAt: 1 }] },
+        });
+        const accountFixture = createProviderSettingsAccountHarness();
+        onTestFinished(async () => {
+            standardCleanup();
+            await accountFixture.reset();
+            installHomeGovernanceBoundaries(harness);
+        });
+        const { serverId: home } = await accountFixture.restore({ accountId: 'recipient',
+            serverIdentityId: 'srv_approval', currentAccount: true, catalog });
         const fields = describeApprovalActionFields({ actionId, actionArgs: input });
         const agent = fields.rows.find(row => row.path === 'agentTargetKey');
         expect(agent?.kind).toBe('value');
@@ -123,22 +134,15 @@ describe('Provider approval reference reading', () => {
         const hook = await renderHook(() => useApprovalReferenceReading(agent.reference, agent.value, home));
         await flushHookEffects();
         expect(hook.getCurrent()).toMatchObject({ text: 'Codex', named: true });
-        const title = await renderHook(() => useApprovalRequestTitle({ storedTitle: null, actionId, actionArgs: input }, home));
-        expect(title.getCurrent().title).toContain(input.modelId);
         // Both presenters read the same personal catalog, without Team discovery.
-        const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog,
-            connections: [{ v: 1, id: input.connectionId, source: { kind: 'contribution', contributionKey: 'acme.gateway/gateway' },
-                role: 'named', displayName: 'Personal gateway', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
-            manualModelsByConnectionId: { [input.connectionId]: [{ id: input.modelId, name: 'GPT-5.6 Luna', addedAt: 1 }] },
-        });
-        applyProviderCatalogSnapshot({ serverId: 'srv_approval', accountId: 'recipient' },
-            { status: 'ready', revision: 1, catalog }, true);
+        const title = await renderHook(() => useApprovalRequestTitle({ storedTitle: null, actionId, actionArgs: input }, home));
+        await vi.waitFor(() => expect(title.getCurrent().title).toContain('GPT-5.6 Luna'));
         const account = await captureLazyActionAccountContext(home);
         try {
             const reading = await readApprovalReferenceForConfirmation(subject, account);
             expect(reading.text).toBe('GPT-5.6 Luna');
             expect(resolveApprovalRequestTitle({ storedTitle: null, actionId, actionArgs: input, subject: reading.text }).title).toContain(reading.text);
         } finally { account.dispose(); }
-        expect(harness.requestsFor(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)).toHaveLength(0);
+        expect(accountFixture.home.requestsFor(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)).toHaveLength(0);
     });
 });

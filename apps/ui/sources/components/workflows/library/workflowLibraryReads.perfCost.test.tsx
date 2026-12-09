@@ -86,7 +86,7 @@ describe('W10-A UI workflow library & reference options perf contracts', () => {
             renders += 1;
             return useWorkflowRunWindow('active', { enabled: true });
         });
-        await flushHookEffects({ cycles: 6 });
+        await act(async () => { await refreshRunWindow('active'); });
         expect(hook.getCurrent().status).toBe('loaded');
         const settledKnownAt = hook.getCurrent().knownAt;
         expect(settledKnownAt).not.toBeNull();

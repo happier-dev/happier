@@ -110,7 +110,7 @@ describe('ChatList composed Legend affordances', () => {
         await idle.unmount();
     });
 
-    it('invalidates unchanged virtualized row data when an approval arrives for an existing row', async () => {
+    it('refreshes a mounted cell when an approval arrives without invalidating unchanged virtualized row data', async () => {
         chatListHarnessState.sessionMessagesState = {
             isLoaded: true,
             messages: [
@@ -136,6 +136,16 @@ describe('ChatList composed Legend affordances', () => {
         };
         const screen = await renderComposedChatList();
         const before = requireCapturedLegendListProps();
+        const { MessageViewWithSessionCommon } = await import('./MessageView');
+        const mountedToolRow = () => {
+            const rows = screen.findAll((node) => (
+                node.type === MessageViewWithSessionCommon && node.props.message?.id === 'tool-message'
+            ));
+            expect(rows).toHaveLength(1);
+            return rows[0]!;
+        };
+        const rowBefore = mountedToolRow();
+        expect(rowBefore.props.approvalRequests ?? []).toEqual([]);
         const approvalRequests = [{
             artifact: {
                 id: 'approval-1',
@@ -179,7 +189,11 @@ describe('ChatList composed Legend affordances', () => {
             expect.objectContaining({ messageId: 'tool-message' }),
         ]));
         expect(after.data).toBe(before.data);
-        expect(after.renderItem).not.toBe(before.renderItem);
+        expect(after.renderItem).toBe(before.renderItem);
+        // Read the mounted message consumer, rather than calling the captured renderItem again:
+        // the cell subscription must deliver the approval through the unchanged recycler callback.
+        expect(mountedToolRow()).toBe(rowBefore);
+        expect(mountedToolRow().props.approvalRequests).toEqual(approvalRequests);
         // The new row renderer reaches mounted cells through the renderer's per-cell subscription, not by
         // invalidating the list-wide extraData (which would redraw every mounted cell).
         expect(after.extraData).toBe(before.extraData);

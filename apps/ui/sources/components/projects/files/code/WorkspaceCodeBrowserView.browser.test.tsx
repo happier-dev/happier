@@ -169,7 +169,7 @@ describe('Code consumes the qualified browser and real entry-history batch', () 
                 { id: fixture!.scope.machineId, active: false, activeAt: Date.now() },
             ], { sourceServerId: fixture!.scope.serverId });
         });
-        await vi.waitFor(() => expect(screen.findHostByTestId('workspace-code-offline')).toBeTruthy());
+        await vi.waitFor(() => expect(screen.findHostByTestId('workspace-code-unreachable')).toBeTruthy());
         expect(screen.findHostByTestId('repository-tree-drop-zone')).toBeNull();
         expect(screen.findHostByTestId('workspace-code-table')).toBeNull();
     });

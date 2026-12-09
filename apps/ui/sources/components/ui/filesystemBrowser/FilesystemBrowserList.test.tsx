@@ -118,6 +118,7 @@ describe('FilesystemBrowserList', () => {
 
     it.each([false, true])('keeps the isolation refusal and hides root retry (retained rows: %s)', async (retainedRows) => {
         const { FilesystemBrowser } = await import('./FilesystemBrowser');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
         const screen = await renderScreen(<FilesystemBrowser
             nodes={retainedRows ? nodes : []}
             rootLoading={false}
@@ -132,8 +133,14 @@ describe('FilesystemBrowserList', () => {
         />);
 
         expect(screen.getTextContent()).toContain(t('errors.agentIsolationUnavailable'));
-        expect(screen.findByTestId('isolation-root-error-diagnostic-agent_isolation_unavailable')).toBeTruthy();
-        if (retainedRows) expect(screen.findByTestId('row-src/index.ts')).toBeTruthy();
+        expect(screen.findByType(SurfaceStateCard).props.diagnosticCode).toBe('agent_isolation_unavailable');
+        if (retainedRows) {
+            expect(screen.findByTestId('row-src/index.ts')).toBeTruthy();
+            await screen.pressByTestIdAsync('isolation-root-error-details-toggle');
+            expect(screen.getTextContent()).toContain('agent_isolation_unavailable');
+        } else {
+            expect(screen.findByTestId('isolation-root-error-diagnostic-agent_isolation_unavailable')).toBeTruthy();
+        }
         expect(screen.findAllByTestId('isolation-root-error-action')).toHaveLength(0);
     });
 

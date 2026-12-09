@@ -2,6 +2,10 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 
 import { DEFAULT_PENDING_REQUESTED_ACTION_V1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { ScmDiffSummaryResultSchema } from '@happier-dev/protocol/scm';
+import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { installNewSessionPreflightHarness } from '@/dev/testkit/harness/newSessionPreflightHarness';
 import { createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
 import type { SessionParticipantTarget } from '@/sync/domains/session/participants/participantTargets';
@@ -74,6 +78,26 @@ describe('useSessionAgentInputRoutingControls', () => {
             ...(scenario.configured ? { configuredBackendId: scenario.firstBackendId } : {}) });
         const second = readBackendTargetRefV2({ kind: 'backend', backendId: scenario.secondBackendId,
             ...(scenario.configured ? { configuredBackendId: scenario.secondBackendId } : {}) });
+        if (scenario.configured) {
+            // Inventory Actions resolve configured targets through their saved definition and declared Agent.
+            const catalog = AcpCatalogRecordV1Schema.parse({ v: 1,
+                definitions: [scenario.firstBackendId, scenario.secondBackendId].map(id => ({
+                    id, name: id, title: id, launch: { kind: 'command', command: id, args: [] }, createdAt: 1, updatedAt: 1,
+                })),
+            });
+            const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 7,
+                installedPackagesById: { [CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1.pluginId]: {
+                    id: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1.pluginId, displayName: 'Configured ACP', version: '1.0.0',
+                    enabled: true, source: { kind: 'path', locator: '/plugins/custom-acp' },
+                } },
+                agentsById: { 'custom-acp': { id: 'custom-acp', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1,
+                    title: 'Configured ACP' } },
+            });
+            preflight.network.setHttpResponder(async input => new URL(String(input)).pathname === '/v1/account/entity-rows/acp'
+                ? Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: catalog } }) : preflight.respondHttp(input));
+            preflight.network.setRpcResponder(async request => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
+                ? { protocolVersion: 1, projection } : preflight.respondRpc(request));
+        }
         const probes: string[] = [];
         preflight.setCapabilityResponder(async (_machineId, request) => {
             probes.push(request.id);
