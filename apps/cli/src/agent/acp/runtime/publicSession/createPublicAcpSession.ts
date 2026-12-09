@@ -96,6 +96,7 @@ import { buildAcpToolNameResolverInput, createAcpToolIdentity } from '@/agent/ac
 import { canonicalizeToolNameV2 } from '@/agent/tools/normalization';
 import { importAcpReplayHistoryV1 } from '@/agent/acp/history/importAcpReplayHistory';
 import { createAcpRewindControl } from '@/agent/acp/history/createAcpRewindControl';
+import { resolveAgentSessionRollbackControl } from '@/agent/runtime/registry/engineRegistry/agentSessionRollbackControl';
 import {
   isNamespacedAcpExtensionMethod,
   requestAcpHistoryExtension,
@@ -2108,20 +2109,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const providerRollback = history?.rewind
     ? createAcpRewindControl(history.rewind, historySession)
     : history?.createConversationRollback?.(historySession);
-  const conversationRollback = providerRollback ? (() => {
-    const supportedModes: NonNullable<typeof providerRollback.supportedModes> = providerRollback.supportedModes ?? ['conversation_only'];
-    const rollback: typeof providerRollback.rollback = async (request, requestOptions) => {
-      if (!supportedModes.includes(request.mode ?? 'conversation_only')) {
-        return {
-          status: 'rejected',
-          retryable: false,
-          diagnostic: diagnostic('acp_rollback_mode_unsupported', 'This ACP Agent does not support the requested rewind mode.'),
-        };
-      }
-      return await providerRollback.rollback(request, requestOptions);
-    };
-    return Object.freeze({ supportedModes, rollback, reconcile: providerRollback.reconcile.bind(providerRollback) });
-  })() : undefined;
+  const conversationRollback = resolveAgentSessionRollbackControl(providerRollback, true);
   const synchronizeDelegatedMode = async (
     sessionId: string,
     configuration: AgentSessionConfigurationSnapshot,
@@ -2369,6 +2357,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       const historyForkSupported = isHistoryForkSupported();
       return {
         localControl: null,
+        rollbackModes: conversationRollback?.supportedModes ?? [],
         backend: { session: { media: { acceptsImageInput: { supported: backend.supportsImagePrompts() } } } },
         ...(options.providerTurnSource ? { providerContinuations: { supported: true as const } } : {}),
         sessionCapabilities: {
@@ -2381,7 +2370,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             protocol: 'acp',
           },
           sessionRollback: {
-            conversation: conversationRollback ? 'supported' : 'unsupported',
+            conversation: conversationRollback?.supportedModes.some(mode => mode !== 'workspace_only')
+              ? 'supported' : 'unsupported',
           },
         },
       } as const;

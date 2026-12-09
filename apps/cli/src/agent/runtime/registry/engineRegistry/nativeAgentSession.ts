@@ -198,6 +198,7 @@ import {
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveNativeAgentSessionStateSharingPolicy } from './stateSharingPolicy';
 import { createNativeAgentSessionOpenPhaseRecorder } from './nativeAgentSessionOpenPhases';
+import { resolveAgentSessionRollbackControl } from './agentSessionRollbackControl';
 import {
     bindNativeAgentSessionServices,
     createNativeAgentCurrentSessionUiServices,
@@ -1616,6 +1617,7 @@ type NativeAgentSessionDirectFacets = Readonly<{
     connectedAccounts: NonNullable<AgentSessionOpenRequest['connectedAccounts']>;
     launchEnvironment?: AgentSessionOpenRequest['launchEnvironment'];
     capabilities: AgentSessionCapabilities;
+    rollback?: ReturnType<typeof resolveAgentSessionRollbackControl>;
     cancellation: NativeAgentSessionCancellation;
     configuration: NativeAgentSessionConfiguration;
     compaction: NativeAgentSessionCompaction;
@@ -2405,6 +2407,9 @@ export function createNativeAgentSessionOperations(
         } : {}),
     });
     const declaredSteer = directFacets.capabilities.delivery.includes('steer');
+    const rollbackControl = directFacets.rollback ?? resolveAgentSessionRollbackControl(
+        session.conversationRollback, directFacets.capabilities.conversationRollback,
+    );
     const runtimeSteerSupport = declaredSteer ? session.inFlightSteerSupported : undefined;
     const readRuntimeSteerSupport = () => runtimeSteerSupport === true && !activeControlUnavailable();
     const isRuntimeSteerAvailable = () => readRuntimeSteerSupport() && invariant.read().activeTurnId !== null;
@@ -3240,7 +3245,7 @@ export function createNativeAgentSessionOperations(
             ...(directFacets.prepareRunTeamCredentialProviderBinding
                 ? { prepareRunTeamCredentialProviderBinding: directFacets.prepareRunTeamCredentialProviderBinding }
                 : {}),
-            ...(directFacets.capabilities.conversationRollback === true && session.conversationRollback
+            ...(rollbackControl
                 ? {
                     async rollbackConversation(request: SessionRollbackRpcParams): Promise<SessionRollbackRpcResult> {
                         const snapshot = invariant.read();
@@ -3257,15 +3262,6 @@ export function createNativeAgentSessionOperations(
                                 ok: false,
                                 errorCode: 'native_conversation_rollback_provider_session_unavailable',
                                 errorMessage: 'Native Agent conversation rollback requires a provider session identity.',
-                            };
-                        }
-                        const control = session.conversationRollback!;
-                        const mode = request.mode ?? 'conversation_only';
-                        if (!(control.supportedModes ?? ['conversation_only']).includes(mode)) {
-                            return {
-                                ok: false,
-                                errorCode: 'native_conversation_rollback_mode_unsupported',
-                                errorMessage: 'This Agent does not support the requested rewind mode.',
                             };
                         }
                         const targetUserMessageSeq = request.target.type === 'before_user_message'
@@ -3332,13 +3328,13 @@ export function createNativeAgentSessionOperations(
                         });
                         const context = createControlContext('active');
                         const options = Object.freeze({ signal: context.signal });
-                        const result = await control.rollback(
+                        const result = await rollbackControl.rollback(
                             nativeRequest,
                             options,
                         );
                         let effects = result.status === 'applied' ? result.effects : undefined;
                         if (result.status === 'outcomeUnknown') {
-                            const reconciled = await control.reconcile(
+                            const reconciled = await rollbackControl.reconcile(
                                 nativeRequest,
                                 options,
                             );
@@ -3379,7 +3375,7 @@ export function createNativeAgentSessionOperations(
                             threadId: providerSessionId,
                             ...(effects ? { effects } : {}),
                         };
-                        const restoredConversation = effects?.restoredScopes.includes('conversation') ?? mode !== 'workspace_only';
+                        const restoredConversation = effects?.restoredScopes.includes('conversation') ?? request.mode !== 'workspace_only';
                         if (!restoredConversation) return receipt;
                         if (rollbackRange && interactionLifecycle?.updateMetadata) {
                             const rolledBackAt = Date.now();
@@ -5976,26 +5972,6 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 workState,
             });
             recordOpenPhase('native_context');
-            const persistedRollbackTurns = resumeId && sessionCapabilities.conversationRollback === true
-                ? await hostRuntimeParams.session.readSessionTurnsProjection()
-                    .then((projection) => projection?.turns.flatMap((turn) => (
-                        turn.rollback?.state !== 'rolled_back'
-                        && turn.status !== 'in_progress'
-                          ? [Object.freeze({
-                              turnId: turn.turnId,
-                              userMessageSeq: turn.transcriptAnchors?.startUserMessageSeq ?? null,
-                              rollbackEligible: turn.rollback?.state === 'eligible'
-                                  && turn.rollback.providerCheckpoint !== undefined
-                                  && typeof turn.transcriptAnchors?.startUserMessageSeq === 'number',
-                              ...(turn.rollback?.providerCheckpoint !== undefined
-                                  ? { providerCheckpoint: turn.rollback.providerCheckpoint }
-                                  : {}),
-                            })]
-                          : []
-                    )) ?? [])
-                    .catch(() => [])
-                : [];
-            recordOpenPhase('resume_projection');
             const mcpServers = await resolveAgentSessionMcpLaunchConfigs(hostRuntimeParams.mcpServers, openInputs.configuration, signal,
                 hostRuntimeParams.resolveMcpToolNaming);
             recordOpenPhase('mcp_launch', {
@@ -6329,6 +6305,29 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 }
                 throw boundaryError;
             }
+            const rollbackControl = resolveAgentSessionRollbackControl(
+                session.conversationRollback, sessionCapabilities.conversationRollback,
+            );
+            const persistedRollbackTurns = resumeId && rollbackControl
+                ? await hostRuntimeParams.session.readSessionTurnsProjection()
+                    .then((projection) => projection?.turns.flatMap((turn) => (
+                        turn.rollback?.state !== 'rolled_back'
+                        && turn.status !== 'in_progress'
+                          ? [Object.freeze({
+                              turnId: turn.turnId,
+                              userMessageSeq: turn.transcriptAnchors?.startUserMessageSeq ?? null,
+                              rollbackEligible: turn.rollback?.state === 'eligible'
+                                  && turn.rollback.providerCheckpoint !== undefined
+                                  && typeof turn.transcriptAnchors?.startUserMessageSeq === 'number',
+                              ...(turn.rollback?.providerCheckpoint !== undefined
+                                  ? { providerCheckpoint: turn.rollback.providerCheckpoint }
+                                  : {}),
+                            })]
+                          : []
+                    )) ?? [])
+                    .catch(() => [])
+                : [];
+            recordOpenPhase('resume_projection');
             let disposeOnScopeAbort: (() => void) | null = null;
             const toolExecutionCapability = runtime.toolExecution?.capability;
             // Project only the custody actually accepted by this open. Missing
@@ -6499,6 +6498,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     get connectedAccounts() { return openRequest.connectedAccounts ?? []; },
                     get launchEnvironment() { return openRequest.launchEnvironment; },
                         capabilities: sessionCapabilities,
+                        rollback: rollbackControl,
                         cancellation,
                         configuration,
                         compaction,
@@ -6639,8 +6639,11 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 ...(session.runtimeDescriptorV1
                     ? { runtimeDescriptorV1: session.runtimeDescriptorV1 }
                     : {}),
-                ...(session.runtimeCapabilities
-                    ? { runtimeCapabilities: session.runtimeCapabilities }
+                ...(session.runtimeCapabilities || rollbackControl || sessionCapabilities.conversationRollback === true
+                    ? { runtimeCapabilities: {
+                        ...session.runtimeCapabilities,
+                        rollbackModes: rollbackControl?.supportedModes ?? [],
+                    } }
                     : {}),
                 ...(resolvedLateProviderBindingHandoff
                     ? {

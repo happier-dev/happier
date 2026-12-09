@@ -5806,7 +5806,6 @@ describe('native Agent session host adapter', () => {
                         ...contributions.agent.richDefinition.definition.capabilities,
                         sessions: {
                             ...contributions.agent.richDefinition.definition.capabilities.sessions,
-                            conversationRollback: true,
                             goals: {
                                 active: { get: true, clear: true, set: { fields: ['objective', 'status', 'tokenBudget'] } },
                                 source: 'goals',
@@ -5876,7 +5875,7 @@ describe('native Agent session host adapter', () => {
         } as never);
         expect(nativeGoalRetirements).toBe(0);
         const controls = created.nativeRuntime as typeof created.nativeRuntime & Readonly<{
-            rollbackConversation(request: Readonly<{ v: 1; target: Readonly<{ type: 'latest_turn' }>; mode?: 'workspace_only' }>): Promise<unknown>;
+            rollbackConversation(request: import('@happier-dev/protocol/sessions/rollback').SessionRollbackRpcParams): Promise<unknown>;
             refreshGoal(): Promise<unknown>;
             setGoal(objective?: string, options?: Readonly<{ status?: string; tokenBudget?: number | null }>): Promise<unknown>;
             clearGoal(): Promise<unknown>;
@@ -5955,6 +5954,10 @@ describe('native Agent session host adapter', () => {
         await expect(controls.rollbackConversation({
             v: 1, target: { type: 'latest_turn' }, mode: 'workspace_only',
         })).resolves.toMatchObject({ ok: true, effects: { restoredScopes: ['workspace'] } });
+        expect(created.runtimeCapabilities?.rollbackModes).toEqual(['workspace_only', 'conversation_only']);
+        await expect(controls.rollbackConversation({
+            v: 1, target: { type: 'latest_turn' }, mode: 'conversation_and_workspace',
+        })).resolves.toMatchObject({ ok: false, errorCode: 'native_conversation_rollback_mode_unsupported' });
         expect(hostSession.getMetadataSnapshot().sessionRollbackRangesV1).toBeUndefined();
 
         await expect(controls.rollbackConversation({ v: 1, target: { type: 'latest_turn' } })).resolves.toEqual({

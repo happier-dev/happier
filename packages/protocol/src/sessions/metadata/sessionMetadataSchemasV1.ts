@@ -84,7 +84,7 @@ import { SessionExplicitStopV1Schema } from './sessionExplicitStopV1.js';
 import { ProviderAccountUsageRefsV1Schema } from './providerAccountUsageRefsV1.js';
 import { projectRuntimeDescriptorV1ForPredecessor } from './compat/runtimeDescriptorMetadata.js';
 import { SessionUsageLimitRecoveryV1Schema } from '../state/valueSchemas/usageLimitRecovery.js';
-import { SessionRollbackTargetSchema } from '../rollback.js';
+import { SessionRollbackModesSchema, SessionRollbackTargetSchema } from '../rollback.js';
 import { parseVoiceAgentRunMetadataV1 } from '../../voice/voiceAgentRunMetadataV1.js';
 import { VoiceConversationScopeV1Schema, VoiceConversationBindingV1Schema } from '../../voice/voiceConversationBirthV1.js';
 import { VoiceProviderIdSchema } from '../../voice/realtime/providerSettings.js';
@@ -1039,6 +1039,7 @@ const SessionOwnerAgentRuntimeCapabilitySupportLevelV1Schema = lazyZodSchema(() 
 ]));
 const SessionOwnerAgentRuntimeCapabilitiesV1Schema = lazyZodSchema(() => z.strictObject({
   capabilitySelection: z.optional(SessionCapabilityAgentFactsV1Schema),
+  rollbackModes: z.optional(SessionRollbackModesSchema),
   localControl: z.optional(z.nullable(z.strictObject({
     supported: z.boolean(),
     topology: z.optional(z.enum(['exclusive', 'shared'])),

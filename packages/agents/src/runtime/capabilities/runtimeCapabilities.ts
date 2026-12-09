@@ -1,4 +1,5 @@
 import type { RuntimeControlSurface } from '../engine/contracts.js';
+import type { SessionRollbackMode } from '@happier-dev/protocol/sessions/rollback';
 
 export type RuntimeExecutionRunCapabilities = Readonly<{
   supported: boolean;
@@ -13,6 +14,7 @@ export type RuntimeCapabilities = Readonly<{
   localControl?: RuntimeControlSurface['localControl'] | null;
   sessionStorage?: RuntimeControlSurface['sessionStorage'] | null;
   sessionCapabilities?: RuntimeControlSurface['sessionCapabilities'] | null;
+  rollbackModes?: readonly SessionRollbackMode[];
   tools?: RuntimeControlSurface['tools'] | null;
   handoff?: RuntimeControlSurface['handoff'] | null;
   executionRun?: RuntimeExecutionRunCapabilities | null;

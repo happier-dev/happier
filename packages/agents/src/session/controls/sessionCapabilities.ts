@@ -1,5 +1,6 @@
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { PluginAgentSessionCompactionCapabilityV2Schema, type AgentSessionCompactionCapability, type AgentSessionCompactionAvailabilityV1 } from '@happier-dev/protocol/plugins/agents';
+import { SessionRollbackModesSchema, type SessionRollbackMode } from '@happier-dev/protocol/sessions/rollback';
 
 import {
   isBundledAgentId,
@@ -113,6 +114,10 @@ export function evaluateAgentSessionCapabilitySupport(params: Readonly<{
   ) {
     return params.declaredSupport;
   }
+  if (params.capability === 'sessionRollback.conversation') {
+    const modes = readPublishedAgentSessionRollbackModes(params.metadata);
+    if (modes) return modes.some(mode => mode !== 'workspace_only') ? 'supported' : 'unsupported';
+  }
   const publishedSupport = readPublishedAgentSessionCapability(
     params.metadata,
     params.capability,
@@ -145,14 +150,25 @@ export function evaluateAgentSessionCapabilitySupport(params: Readonly<{
   return baseSupport;
 }
 
+function readPublishedRuntimeCapabilities(metadata: unknown): Readonly<Record<string, unknown>> | null {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
+  const publication = (metadata as Readonly<Record<string, unknown>>).agentRuntimeCapabilitiesV1;
+  if (!publication || typeof publication !== 'object' || Array.isArray(publication)) return null;
+  return publication as Readonly<Record<string, unknown>>;
+}
+
+export function readPublishedAgentSessionRollbackModes(metadata: unknown): readonly SessionRollbackMode[] | null {
+  const modes = readPublishedRuntimeCapabilities(metadata)?.rollbackModes;
+  if (modes === undefined) return null;
+  const parsed = SessionRollbackModesSchema.safeParse(modes);
+  return parsed.success ? parsed.data : [];
+}
+
 function readPublishedAgentSessionCapability(
   metadata: unknown,
   capability: AgentSessionCapabilityKey,
 ): AgentSessionCapabilitySupportLevel | null {
-  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
-  const publication = (metadata as Readonly<Record<string, unknown>>).agentRuntimeCapabilitiesV1;
-  if (!publication || typeof publication !== 'object' || Array.isArray(publication)) return null;
-  const sessionCapabilities = (publication as Readonly<Record<string, unknown>>).sessionCapabilities;
+  const sessionCapabilities = readPublishedRuntimeCapabilities(metadata)?.sessionCapabilities;
   if (!sessionCapabilities || typeof sessionCapabilities !== 'object' || Array.isArray(sessionCapabilities)) {
     return null;
   }

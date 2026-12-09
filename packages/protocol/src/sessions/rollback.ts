@@ -17,6 +17,7 @@ export const SessionRollbackModeSchema = lazyZodSchema(() => z.enum([
   'workspace_only',
 ]));
 export type SessionRollbackMode = z.infer<typeof SessionRollbackModeSchema>;
+export const SessionRollbackModesSchema = lazyZodSchema(() => z.readonly(z.array(SessionRollbackModeSchema)));
 
 export const SessionRollbackEffectsSchema = lazyZodSchema(() => z.strictObject({
   restoredScopes: CheckpointScopesSchema,
