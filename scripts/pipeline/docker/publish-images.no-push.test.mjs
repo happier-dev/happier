@@ -18,7 +18,10 @@ test('--no-push builds every image for both platforms without registry login, pu
   const builds = out.split('\n').filter((line) => line.includes('docker buildx build'));
   assert.equal(builds.length, 3);
   for (const build of builds) {
-    assert.match(build, /--platform linux\/amd64,linux\/arm64 --output type=cacheonly/);
+    assert.match(build, /--platform linux\/amd64,linux\/arm64\b/);
+    assert.match(build, /--output type=cacheonly/);
+    assert.match(build, /--sbom=true/);
+    assert.match(build, /--provenance=true/);
     assert.doesNotMatch(build, /--push|--metadata-file/);
   }
   assert.doesNotMatch(out, /docker login|imagetools inspect|sentry release tracking/i);

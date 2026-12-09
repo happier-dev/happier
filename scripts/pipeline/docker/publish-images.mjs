@@ -651,6 +651,8 @@ async function main() {
       builder,
       '--platform',
       'linux/amd64,linux/arm64',
+      '--sbom=true',
+      '--provenance=true',
       ...(noPush ? ['--output', 'type=cacheonly'] : ['--push']),
       ...(metadataFile ? ['--metadata-file', metadataFile] : []),
       ...(useGhaCache ? ['--cache-from', `type=gha,scope=${params.cacheScope}`] : []),
@@ -790,7 +792,6 @@ async function main() {
         file: 'deploy/iroh-relay/Dockerfile',
         context: 'deploy/iroh-relay',
         cacheScope: 'iroh-relay',
-        extraArgs: ['--sbom=true', '--provenance=true'],
         verifyPublishedIndex: true,
         publishedBase: tagSet.base,
       });
@@ -804,7 +805,6 @@ async function main() {
         file: 'deploy/sqlite-helper/Dockerfile',
         context: 'deploy/sqlite-helper',
         cacheScope: 'sqlite-helper',
-        extraArgs: ['--sbom=true', '--provenance=true'],
         verifyPublishedIndex: true,
         publishedBase: tagSet.base,
       });
@@ -817,7 +817,6 @@ async function main() {
         target: '',
         file: 'deploy/voice-realtime-bridge/Dockerfile',
         cacheScope: 'voice-realtime-bridge',
-        extraArgs: ['--sbom=true', '--provenance=true'],
         verifyPublishedIndex: true,
         publishedBase: voiceBridgeBase,
       });
