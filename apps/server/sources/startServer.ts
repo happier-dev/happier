@@ -538,7 +538,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
                 import('@/app/monitoring/instanceHeartbeat'),
             ]);
             const billingReconciliationWorker = startBillingReconciliationWorker();
-            if (billingReconciliationWorker) onShutdown('billing-reconciliation-worker', billingReconciliationWorker.stop);
+            onShutdown('billing-reconciliation-worker', billingReconciliationWorker.stop);
             const hostedPresetWorker = startHostedPresetWorker({
                 provisionSandbox: createHostedPresetSandboxProvisioner({ env: process.env }),
                 redisEnabled: shouldEnableRedisAdapter,

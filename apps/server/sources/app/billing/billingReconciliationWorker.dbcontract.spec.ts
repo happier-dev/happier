@@ -41,6 +41,44 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await harness?.close(); });
 
+it("applies a scheduled grant and restores the verified paid floor without provider credentials", async () => {
+    const now = new Date(Math.floor(Date.now() / DAY_MS) * DAY_MS);
+    const endsAt = new Date(now.getTime() + DAY_MS);
+    const paidUntil = new Date(now.getTime() + 30 * DAY_MS);
+    const { POLAR_ACCESS_TOKEN: _token, ...localEnv } = env;
+    const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+    const { writeProviderPlanCandidatesInTx } = await import("./providerPlanCandidates");
+    const { inTx } = await import("@/storage/inTx");
+    const { startBillingReconciliationWorker } = await import("./billingReconciliationWorker");
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(null, { status: 503 }));
+    await inTx(tx => writeProviderPlanCandidatesInTx(tx, account.id, []));
+    await db.planGrant.create({ data: { accountId: account.id, planId: "plus", source: "manual", startsAt: now, endsAt } });
+    const readAccount = () => db.account.findUniqueOrThrow({ where: { id: account.id } });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(now);
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    const worker = startBillingReconciliationWorker({ env: localEnv, fetchImpl });
+    try {
+        await vi.waitFor(async () => {
+            expect(await readAccount()).toMatchObject({ plan: "plus", planSource: "manual", planEndsAt: endsAt });
+            expect(timers.mock.calls.some(([, delayMs]) => (delayMs ?? 0) > DAY_MS / 2)).toBe(true);
+        });
+        await inTx(tx => writeProviderPlanCandidatesInTx(tx, account.id, [{ planId: "plus", source: "polar",
+            endsAt: paidUntil, renews: true, voiceBillingBlocked: false }]));
+        await vi.advanceTimersByTimeAsync(endsAt.getTime() - Date.now());
+        await vi.waitFor(async () => {
+            expect(await readAccount()).toMatchObject({ plan: "plus", planSource: "polar", planEndsAt: paidUntil });
+        });
+        expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+        await worker?.stop();
+        timers.mockRestore();
+        vi.useRealTimers();
+        await db.globalLock.deleteMany({ where: { key: "server.billing.daily-reconciliation" } });
+        await db.account.delete({ where: { id: account.id } });
+    }
+});
+
 it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat drift on the daily provider pass", async () => {
     const now = new Date(Math.floor(Date.now() / DAY_MS) * DAY_MS);
     const expired = new Date(now.getTime() - DAY_MS);

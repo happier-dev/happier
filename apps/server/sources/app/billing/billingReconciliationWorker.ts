@@ -3,15 +3,16 @@ import { listBackupVaultPolarProductIds, readBackupVaultConfig } from "@/app/pla
 import { readHostedTeamOffer } from "@/app/teams/memberships/teamGrowth";
 import { db } from "@/storage/db";
 import { acquireGlobalLock, MIN_GLOBAL_LOCK_TTL_MS, readGlobalLockExpiryMs, startGlobalLockLeaseMaintenance } from "@/storage/globalLock";
+import { inTx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { log } from "@/utils/logging/log";
 
 import { LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
 import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { createPolarClient } from "./polarClient";
-import { BILLING_RECONCILE_PAGE_SIZE, readDueAccountBillingIds } from "./providerPlanCandidates";
+import { BILLING_RECONCILE_PAGE_SIZE, readDueAccountBillingIds, readDueLocalPlanGrantAccountIds } from "./providerPlanCandidates";
 import { readBillingConfig } from "./readBillingConfig";
-import { reconcileBillingForRef } from "./reconcileBilling";
+import { reconcileBillingForRef, reconcileLocalBillingInTx } from "./reconcileBilling";
 import { reconcileTeamBilling } from "./reconcileTeamBilling";
 import { createRevenueCatClient } from "./revenueCatClient";
 import { drainTeamBillingCancellationOutbox } from "./teamBillingCancellation";
@@ -27,9 +28,8 @@ function utcDayStartMs(nowMs: number): number {
 export function startBillingReconciliationWorker(input: Readonly<{
     env?: NodeJS.ProcessEnv;
     fetchImpl?: typeof fetch;
-}> = {}): { stop: () => Promise<void> } | null {
+}> = {}): { stop: () => Promise<void> } {
     const { polar: polarConfig, revenueCat: revenueCatConfig } = readBillingConfig(input.env ?? process.env);
-    if (!polarConfig && !revenueCatConfig) return null;
     const polar = polarConfig ? createPolarClient(polarConfig, input.fetchImpl) : null;
     const revenueCat = revenueCatConfig ? createRevenueCatClient(revenueCatConfig.secret, input.fetchImpl) : null;
 
@@ -49,6 +49,14 @@ export function startBillingReconciliationWorker(input: Readonly<{
                     "Daily billing reconciliation deferred", error instanceof Error ? error.name : "Error");
             }
         };
+
+        // Settle local entitlements before any provider I/O, including other Accounts' reads.
+        for await (const id of readDueLocalPlanGrantAccountIds(now)) {
+            if (shouldStop()) return false;
+            await apply("account", id, () => inTx(tx => reconcileLocalBillingInTx(tx, id, { env, now }),
+                { isolationLevel: "Serializable" }));
+        }
+        if (!polar && !revenueCat) return !shouldStop();
 
         let sweepComplete = true;
         if (polar) {

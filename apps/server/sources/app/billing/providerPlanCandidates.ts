@@ -51,6 +51,28 @@ function parseProviderPlanSnapshot(value: string | undefined) {
 // Each selected Account needs one key binding for the candidate snapshot read.
 export const BILLING_RECONCILE_PAGE_SIZE = portableQueryMaxChunkSize({ bindingsPerValue: 1 });
 
+/** Local grants can change the plan even when the provider snapshot is still current. */
+export async function* readDueLocalPlanGrantAccountIds(now: Date): AsyncGenerator<string> {
+    let afterId: string | undefined;
+    do {
+        const accounts: { id: string }[] = await db.account.findMany({
+            where: {
+                ...(afterId ? { id: { gt: afterId } } : {}),
+                OR: [
+                    { planGrants: { some: { revokedAt: null, startsAt: { lte: now },
+                        OR: [{ endsAt: null }, { endsAt: { gt: now } }] } } },
+                    { planSource: "manual", planEndsAt: { lte: now }, planGrants: { some: {} } },
+                ],
+            },
+            orderBy: { id: "asc" },
+            select: { id: true },
+            take: BILLING_RECONCILE_PAGE_SIZE,
+        });
+        for (const { id } of accounts) yield id;
+        afterId = accounts.length === BILLING_RECONCILE_PAGE_SIZE ? accounts.at(-1)?.id : undefined;
+    } while (afterId);
+}
+
 async function readDueAccountBillingPage(afterId: string | undefined, nowMs: number) {
     const accounts = await db.account.findMany({
         where: {
