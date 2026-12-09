@@ -609,7 +609,8 @@ describe('capture demanded Resource through real public Actions', () => {
                 expect(baseline).toMatchObject({ view: 'queries', result: { ok: true, items: [{ id: 'selected' }] } });
                 if (baseline.view !== 'queries' || !baseline.result.ok) throw new Error('Expected an admitted query page');
                 expect(baseline.result.nextCursor).toEqual(windowMs === undefined ? { at: selected.at, id: selected.id } : undefined);
-                await lease.runtime.store.write([{ ...other('other-arrival'), kind: 'transaction' }]);
+                await lease.runtime.store.write([{ ...other('other-arrival'), kind: 'transaction' },
+                    { ...row('unassigned'), databaseMemberKey: undefined }]);
                 expect(notify).not.toHaveBeenCalled();
                 const next = { ...row('next'), kind: 'transaction' as const, outcome: 'commit',
                     at: windowMs === undefined ? Date.now() + 100 : selected.at + 1 };

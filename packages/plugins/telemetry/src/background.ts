@@ -63,7 +63,7 @@ export function createCaptureBackgroundOwner() {
      if (!changed.kinds.has(kind)) return false;
      const members = changed.databaseActivityMembers;
      return (kind !== 'query' && kind !== 'transaction') || selection.databaseMemberKey === undefined || !members
-      || members.has(undefined) || members.has(selection.databaseMemberKey);
+      || members.has(selection.databaseMemberKey);
     })) {
      const selectedPartitions = affected.get(listener);
      if (selectedPartitions) selectedPartitions.push(partition);
