@@ -2,6 +2,7 @@ import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { configuration } from '@/configuration';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -15,8 +16,8 @@ type ApprovalHome = Readonly<{ home: string; serverId: string; serverIdentityId:
   alice: ReturnType<typeof credentialsFor>; bob: ReturnType<typeof credentialsFor>; artifactId: string;
   features: ReturnType<typeof FeaturesResponseSchema.parse>; writePaths: string[];
   store: ReturnType<typeof createCliApprovalsArtifactStore> }>;
-const credentialsFor = (accountId: string) => ({ token: `header.${Buffer.from(JSON.stringify({ sub: accountId,
-  tokenEpoch: 0, provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`,
+const credentialsFor = (accountId: string, kind: 'account' | 'terminal' = 'account') => ({ token: `header.${Buffer.from(JSON.stringify({ sub: accountId,
+  tokenEpoch: 0, provenance: { v: 1, kind, authority: kind === 'account' ? 'present_user' : 'account_automation' } })).toString('base64url')}.signature`,
   encryption: null, credentialProvenance: 'stored_session' as const });
 
 /** Alice's open plugin approval on a Home whose HTTP persistence is the only substituted boundary. */
@@ -126,6 +127,87 @@ it('reads an Account approval through an external CLI client without a daemon, a
     expect(await executor(bob).execute('approval.request.get', { artifactId }, context))
       .toMatchObject({ ok: false, errorCode: 'approval_not_found' });
   });
+});
+
+it('returns a signed-in terminal its approved Provider refresh while keeping the public receipt projected', async () => {
+  const { createRequesterCurrentnessSocketHarness } = await import('@/testkit/backends/requesterCurrentnessSocketHarness');
+  const { ExternalActionRequestEnvelopeSchema, bindExternalActionExecutionAuthorizationHttpPathV1 }
+    = await import('@happier-dev/protocol/actions/externalActionApi');
+  const { computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+  const { default: nacl } = await import('tweetnacl');
+  const socket = await createRequesterCurrentnessSocketHarness();
+  try {
+    await withApprovalHome('cli-terminal-provider-approval-', async ({ home, serverId, serverIdentityId, features, store }) => {
+      const actionId = 'providers.models.refresh';
+      const machineId = 'provider-machine';
+      const installationId = 'provider-installation';
+      const accountId = 'alice';
+      const requestId = 'provider-refresh-request';
+      const credentials = credentialsFor(accountId, 'terminal');
+      const target = { kind: 'machine', machineId } as const;
+      const input = { machineId, connectionId: 'gateway', forceRefresh: true };
+      const result = { status: 'success', connectionId: 'gateway', connectionRevision: 1,
+        manualModelPolicy: 'allowed', modelLoadAction: 'descriptor_absent', models: [
+          { id: 'refreshed-model', source: 'probe', stale: false, loadState: 'unknown', visibility: 'visible' },
+        ] };
+      // This settles on Home before the owning terminal reads its approval.
+      const receipt = await store.approvalsCreate({ serverId, request: ApprovalRequestV2Schema.parse({
+        v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'cli' }, requestedSurface: 'cli',
+        actionId, actionArgs: input, summary: 'Refresh Provider models', approval: { flow: 'deferred', result: 'required' },
+        decision: { kind: 'approve', decidedAtMs: 2 }, execution: { ok: true, executedAtMs: 2, result },
+        executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
+          accountId, serverId, serverIdentityId, target, machineId, actionId, requestId },
+      }) });
+      const machine = { id: machineId, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+        installationId, installationPublicKey: Buffer.from(nacl.sign.keyPair().publicKey).toString('base64'), storageMode: 'plain',
+        access: { custodian: { accountId, displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
+      const get = vi.mocked(axios.get).getMockImplementation()!;
+      vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+        const path = new URL(url).pathname;
+        if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine } };
+        if (path === '/v1/features' || path === '/v1/features/authenticated') return { status: 200, data: features };
+        return await get(url, config);
+      });
+      const post = vi.mocked(axios.post).getMockImplementation()!;
+      let dispatched = 0;
+      vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+        const path = new URL(url).pathname;
+        if (path === bindExternalActionExecutionAuthorizationHttpPathV1(actionId)) {
+          const envelope = ExternalActionRequestEnvelopeSchema.parse(body.envelope);
+          return { status: 200, data: { v: 1, token: 'provider-refresh-proof', binding: {
+            accountId, custodianAccountId: accountId, authentication: { kind: 'terminal', tokenEpoch: 0 },
+            serverIdentityId, machineId, installationId, accountEncryptionMode: 'plain', actionId,
+            requestId: envelope.requestId, target: envelope.target,
+            ...(envelope.idempotencyKey ? { idempotencyKey: envelope.idempotencyKey } : {}),
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+          } } };
+        }
+        if (path === `/v1/actions/${actionId}`) {
+          dispatched++;
+          return { status: 200, data: { v: 1, actionId, requestId, execution: { ok: true,
+            result: { kind: 'approval_request_created', artifactId: receipt.artifactId, actionId } } } };
+        }
+        return await post(url, body, config);
+      });
+      const executor = createCliActionExecutorFromCredentials({
+        credentials, serverId, serverApiUrl: home, serverIdentityId, externalActionClient: true,
+        readCredentials: async () => credentials,
+        admittedAccountEncryptionMode: 'plain',
+        resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }),
+        onApprovalRequested: (_artifactId, signal) => new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true })),
+      });
+      const context = { surface: 'cli' as const, authority: 'present_user' as const };
+      const observed = await executor.execute('approval.request.get', { artifactId: receipt.artifactId },
+        { ...context, actionRequestId: 'read-provider-refresh' });
+      expect(observed, JSON.stringify(observed)).toMatchObject({ ok: true, result: { request: { status: 'executed' } } });
+      expect(JSON.stringify(observed)).not.toContain('refreshed-model');
+      const refreshed = await executor.execute(actionId, input, { surface: 'cli', actionRequestId: requestId, externalActionTarget: target });
+      expect(dispatched).toBe(1);
+      expect(refreshed, JSON.stringify(refreshed)).toEqual({ ok: true, result });
+    });
+  } finally {
+    await socket.close();
+  }
 });
 
 it('shares descriptive Account mode from preparation to execution and re-reads it for each prepared invocation', async () => {

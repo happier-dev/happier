@@ -2573,7 +2573,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           }
           const providerHomeId = context.serverIdentityId;
           const providerMachineId = target?.kind === 'machine' ? target.machineId : undefined;
-          const providerAccountId = ordinary && providerHomeId && providerMachineId && isProviderActionIdV1(parsedActionId.data)
+          const presentRequester = ordinary || (pairedTerminal && context.authority !== 'account_automation');
+          const providerAccountId = presentRequester && providerHomeId && providerMachineId && isProviderActionIdV1(parsedActionId.data)
             ? readAccountIdFromToken(credentials.token) : undefined;
           const consumeMachineApproval = (result: ActionExecuteResult, requestId: string) => consumeDeferredCliApprovalResult(result, {
             onApprovalRequested: params.onApprovalRequested,
