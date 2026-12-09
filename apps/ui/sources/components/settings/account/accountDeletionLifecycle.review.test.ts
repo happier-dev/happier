@@ -124,14 +124,33 @@ describe('ordinary Account erasure managed-resource review', () => {
         modal.onConfirm = async () => { if (interruption === 'retired') retireActiveServerAccountScopeLifetime(); return interruption !== 'cancel'; };
         let credentialsRemoved = false;
         const replace = vi.fn();
+        const revokeOauthConnectedAccounts = vi.fn(async () => true);
         await expect(completeAccountDeletion({ target,
             deleteCurrentAccount: async options => await deleteCurrentAccount(credentials, options),
+            revokeOauthConnectedAccounts,
+            readManagedResourcePreview: async () => ({ resources: interruption === 'cancel' ? [resource] : [], erasureBlocked: false }),
             logout: async options => { await options?.beforeMutation?.(); credentialsRemoved = true; return { kind: 'completed' }; }, replace,
         })).rejects.toBeInstanceOf(Error);
         expect(modal.reviews).toHaveLength(1);
-        expect(requests).toHaveLength(interruption === 'unknown' ? 2 : 1);
+        expect(requests).toHaveLength(interruption === 'cancel' ? 0 : interruption === 'unknown' ? 2 : 1);
         expect(credentialsRemoved).toBe(false);
         expect(replace).not.toHaveBeenCalled();
+        if (interruption === 'cancel') expect(revokeOauthConnectedAccounts).not.toHaveBeenCalled();
+    });
+
+    it('does not revoke upstream OAuth when Home ownership blocks Account erasure', async () => {
+        setRuntimeFetch(async url => new URL(String(url)).pathname === '/v1/auth/account/delete'
+            ? Response.json({ error: 'home_owner_transfer_required' }, { status: 409 })
+            : new Response('{}', { status: 404 }));
+        const revokeOauthConnectedAccounts = vi.fn(async () => true);
+        await expect(completeAccountDeletion({ target,
+            readManagedResourcePreview: async () => ({ resources: [], erasureBlocked: true }),
+            revokeOauthConnectedAccounts,
+            deleteCurrentAccount: options => deleteCurrentAccount(credentials, options),
+            logout: async options => { await options?.beforeMutation?.(); return { kind: 'completed' }; },
+            replace: () => {},
+        })).rejects.toMatchObject({ code: 'home_owner_transfer_required', status: 409 });
+        expect(revokeOauthConnectedAccounts).not.toHaveBeenCalled();
     });
 
     it('detaches confirmed-absent provider targets and retries Account erasure once (R5/R6 sequence)', async () => {

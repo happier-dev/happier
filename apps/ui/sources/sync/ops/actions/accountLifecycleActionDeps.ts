@@ -158,6 +158,12 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
             });
         };
         let run = () => completeAccountDeletion({ target: account.accountLifetime, confirmManagedResourceRemoval,
+            readManagedResourcePreview: async () => {
+                const response = await account.request(ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, { signal: context.signal });
+                const preview = response.ok && AccountErasurePreviewResponseV1Schema.safeParse(await response.json());
+                return preview && preview.success && preview.data.managedResources && preview.data.erasureBlocked !== undefined
+                    ? { resources: preview.data.managedResources, erasureBlocked: preview.data.erasureBlocked } : null;
+            },
             revokeOauthConnectedAccounts: async () => {
                 const response = await account.request('/v1/account/profile', { signal: context.signal });
                 const profile = response.ok && AccountProfileSchema.safeParse(await response.json());

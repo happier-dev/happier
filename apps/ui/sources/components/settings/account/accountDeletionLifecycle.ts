@@ -1,5 +1,6 @@
 import type { AccountErasureResponseV1 } from '@happier-dev/protocol/auth/accountErasure';
 import type { AccountErasureDeploymentBlockerV1 } from '@happier-dev/protocol/home/governance';
+import type { ManagedResourceDependencyV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { readAccountErasureProviderResourceBlockerV1 } from '@happier-dev/deployments';
 import type { AuthCredentialLifecycleResult } from '@/auth/context/AuthContext';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -33,6 +34,10 @@ export async function completeAccountDeletion(params: Readonly<{
     target: ServerAccountScopeLifetime;
     deleteCurrentAccount(options?: DeleteCurrentAccountOptions): Promise<AccountErasureResponseV1>;
     revokeOauthConnectedAccounts?: () => Promise<boolean>;
+    readManagedResourcePreview?: () => Promise<Readonly<{
+        resources: readonly ManagedResourceDependencyV1[];
+        erasureBlocked: boolean;
+    }> | null>;
     detachAbsentDeploymentTargets?: (blocker: AccountErasureDeploymentBlockerV1) => Promise<Readonly<{ detachedCount: number }>>;
     logout(options?: Readonly<{ beforeMutation?: () => void | Promise<void>; localOnly?: true }>): Promise<AuthCredentialLifecycleResult>;
     replace(path: '/'): void | Promise<void>;
@@ -52,10 +57,23 @@ export async function completeAccountDeletion(params: Readonly<{
                 localOnly: true,
                 beforeMutation: async () => {
                     if (deleteRemotely) {
-                        if (params.revokeOauthConnectedAccounts) {
-                            manualRevokeRequired = !await params.revokeOauthConnectedAccounts().catch(() => false);
-                        }
                         let managedResourceDispositions: DeleteCurrentAccountOptions['managedResourceDispositions'];
+                        if (params.revokeOauthConnectedAccounts) {
+                            const preview = await params.readManagedResourcePreview?.().catch(() => null) ?? null;
+                            if (preview) {
+                                if (!params.target.isCurrent()) throw abortError();
+                                if (preview.resources.length && !preview.erasureBlocked) {
+                                    const reviewed = await reviewManagedResourceRemoval(preview.resources, undefined,
+                                        { confirmationRequired: params.confirmManagedResourceRemoval !== false });
+                                    if (!reviewed || !params.target.isCurrent()) throw abortError();
+                                    managedResourceDispositions = reviewed;
+                                }
+                                manualRevokeRequired = preview.erasureBlocked
+                                    || !await params.revokeOauthConnectedAccounts().catch(() => false);
+                            } else {
+                                manualRevokeRequired = true;
+                            }
+                        }
                         let retriedAbsentDeploymentTargets = false;
                         while (true) {
                             if (!params.target.isCurrent()) throw abortError();
