@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { getDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
-import { readSettings, sameStoredCredentials, type StoredCredentials } from '@/persistence';
+import { readSettingsWithServerProfileObservations, sameStoredCredentials, type StoredCredentials } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
@@ -12,7 +12,7 @@ export function createRegisteredStoredAccountActionExecutor() {
     const build = (credentials: StoredCredentials) => createCliActionExecutorFromCredentials({ credentials });
     const readHome = async (serverId: string) => {
         try {
-            const profile = (await readSettings()).servers?.[serverId];
+            const profile = (await readSettingsWithServerProfileObservations()).servers?.[serverId];
             if (!profile) return null;
             return {
                 serverId,

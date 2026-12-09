@@ -279,7 +279,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
         readAccountChangesCursor.mockImplementation(storage.readAccountChangesCursor);
         writeAccountChangesCursor.mockImplementation(storage.writeAccountChangesCursor);
         try {
-            await storage.updateSettings(settings => ({ ...settings, chromeMode: true }));
+            await storage.updateSettings(settings => ({ ...settings, restartSessionRunnersOnUpdate: true }));
             await storage.writeAccountChangesCursor('coalesce-account', 10);
             checkpointIo.publications.length = 0;
             await run(storage);

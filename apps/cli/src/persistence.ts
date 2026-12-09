@@ -30,6 +30,8 @@ import {
 } from './daemon/ownership/daemonOwnershipMetadata';
 import { deriveServerIdFromUrl, isServerIdFilesystemSafe, sanitizeServerIdForFilesystem } from './server/serverId';
 import { isLocalishServerUrl } from './server/serverUrlClassification';
+import { projectServerProfileObservation, readLegacyProfileObservation, readSavedProfileObservations,
+  resolveServerProfileObservationsPath, type SavedProfileObservations } from './server/serverProfileObservationsFile';
 import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import { isPidPresent, isPidProvablyAbsent, parseDaemonLockSnapshot, probeProcessLiveness, type DaemonLockRecord, type DaemonLockSnapshot } from '@happier-dev/cli-common/process';
 export type { DaemonLockSnapshot } from '@happier-dev/cli-common/process';
@@ -163,7 +165,6 @@ export interface Settings {
   }>
   /** Opt-in startup refresh of stale runners; known active turns are skipped. */
   restartSessionRunnersOnUpdate?: boolean
-  chromeMode?: boolean
   plugins?: {
     devWatch?: boolean
   }
@@ -441,7 +442,7 @@ function copySettingsFromSnapshot(snapshot: SettingsFileSnapshot): Settings {
 }
 
 export function readSettingsSync(): Settings {
-  return copySettingsFromSnapshot(readSettingsFileSnapshotSync(configuration.settingsFile));
+  return projectSettingsObservations(copySettingsFromSnapshot(readSettingsFileSnapshotSync(configuration.settingsFile)));
 }
 
 export async function readSettings(): Promise<Settings> {
@@ -455,11 +456,16 @@ export async function readSettings(): Promise<Settings> {
   }
 }
 
-function serializeSettingsForDisk(settings: Settings): Settings {
-  const { lastChangesCursorByAccountId: _legacyCursor,
+export async function readSettingsWithServerProfileObservations(): Promise<Settings> {
+  return projectSettingsObservations(await readSettings());
+}
+
+function serializeSettingsForDisk(settings: Settings, retireDescriptors = false): Settings {
+  const { chromeMode: _retiredChromeMode, lastChangesCursorByAccountId: _legacyCursor,
     lastChangesCursorByServerIdByAccountId: _legacyScopedCursors,
     machineRolesByServerIdByMachineId: _retiredRoles,
     daemonAutoStartWhenRunningHappy: _retiredAutoStart, ...rest } = omitReleasedMachineRegistrationKeys(settings) as Settings & {
+      chromeMode?: unknown;
       lastChangesCursorByAccountId?: unknown;
       lastChangesCursorByServerIdByAccountId?: unknown;
       machineRolesByServerIdByMachineId?: unknown;
@@ -470,7 +476,9 @@ function serializeSettingsForDisk(settings: Settings): Settings {
     ...(rest.servers ? { servers: Object.fromEntries(Object.entries(rest.servers).map(([id, profile]) => {
       // 0.2 timestamps are imported before publication, never written back.
       const { lastUsedAt: _lastUsedAt, ...preference } = profile as typeof profile & { lastUsedAt?: unknown };
-      return [id, preference];
+      if (!retireDescriptors) return [id, preference];
+      const { homeConnectionDescriptor: _descriptor, homeConnectionDescriptorAuthority: _authority, ...saved } = preference;
+      return [id, saved];
     })) } : {}),
   };
 }
@@ -482,11 +490,13 @@ export async function writeSettings(settings: Settings): Promise<void> {
   await ensureServerProfileObservationsImported();
   await ensureReleasedMachineRegistrationsImported();
 
+  await publishProfileDescriptors(await readSettingsWithServerProfileObservations(), settings);
+
   // Ensure schema version is set before writing
   const settingsWithVersion = serializeSettingsForDisk({
     ...settings,
     schemaVersion: settings.schemaVersion ?? SUPPORTED_SCHEMA_VERSION
-  });
+  }, true);
 
   await writeFile(configuration.settingsFile, JSON.stringify(settingsWithVersion, null, 2), { mode: 0o600 })
   await bestEffortChmod(configuration.settingsFile, 0o600)
@@ -616,14 +626,19 @@ export async function updateSettings(
     if (needsMigration) await ensureReleasedMachineRegistrationsImported();
 
     // Apply update
-    const updated = await updater(current);
-    if (!needsMigration && isDeepStrictEqual(current, updated)) return updated;
+    const observations = readSavedProfileObservations(configuration.settingsFile);
+    const projected = projectSettingsObservations(current, observations);
+    const updated = await updater(projected);
+    await publishProfileDescriptors(projected, updated);
+    const preferences = withoutInferredProfileUrls(current, projected, updated);
+    const saved = serializeSettingsForDisk(preferences, true);
+    if (!needsMigration && isDeepStrictEqual(current, saved)) return updated;
 
     // Ensure directory exists
     await ensureHappyHomeDirExists();
 
     // Write atomically using rename
-    await writeFile(tmpFile, JSON.stringify(serializeSettingsForDisk(updated), null, 2), { mode: 0o600 });
+    await writeFile(tmpFile, JSON.stringify(saved, null, 2), { mode: 0o600 });
     await renameSettingsFileWithRetry(tmpFile, configuration.settingsFile); // Atomic on POSIX, retried for transient Windows file locks
     await bestEffortChmod(configuration.settingsFile, 0o600)
 
@@ -1329,22 +1344,8 @@ async function removeMigratedCloudCredentials(serverId: string, path: string): P
   }
 }
 
-/** Device-local usage observations, independent of deliberate Home preferences. */
-export type ServerProfileObservations = Readonly<Record<string, number>>;
-
-function readServerProfileObservationsFile(): ServerProfileObservations | null {
-  try {
-    const raw: unknown = JSON.parse(readFileSync(join(configuration.happyHomeDir, 'server-profile-observations.json'), 'utf8'));
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid server profile observations');
-    return Object.fromEntries(Object.entries(raw).filter((entry): entry is [string, number] =>
-      typeof entry[1] === 'number' && Number.isFinite(entry[1]) && entry[1] >= 0));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw error;
-  }
-}
-
-function readLegacyServerProfileObservations(): ServerProfileObservations {
+/** Device-local usage, trusted Home descriptors and inferred routes share one record owner. */
+function readLegacyServerProfileObservations(): SavedProfileObservations {
   let raw: unknown;
   try {
     ({ raw } = readSettingsFileSnapshotSync(configuration.settingsFile));
@@ -1354,42 +1355,116 @@ function readLegacyServerProfileObservations(): ServerProfileObservations {
   }
   if (!raw || typeof raw !== 'object' || !('servers' in raw)
     || !raw.servers || typeof raw.servers !== 'object') return {};
-  return Object.fromEntries(Object.entries(raw.servers).flatMap(([id, profile]) => {
-    if (!profile || typeof profile !== 'object' || !('lastUsedAt' in profile)) return [];
-    const value = profile.lastUsedAt;
-    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? [[id, value] as const] : [];
+  return Object.fromEntries(Object.entries(raw.servers).flatMap(([id, profile]: [string, unknown]) => {
+    if (!profile || typeof profile !== 'object') return [];
+    const observation = readLegacyProfileObservation(profile);
+    return Object.keys(observation).length > 0 ? [[id, observation]] : [];
   }));
 }
 
+function projectSettingsObservations(
+  settings: Settings,
+  observations = readSavedProfileObservations(configuration.settingsFile),
+): Settings {
+  if (!settings.servers || !observations) return settings;
+  return { ...settings, servers: Object.fromEntries(Object.entries(settings.servers).map(([id, profile]) =>
+    [id, projectServerProfileObservation(observations[id], profile) as typeof profile])) };
+}
+
+function withoutInferredProfileUrls(persisted: Settings, projected: Settings, updated: Settings): Settings {
+  if (!updated.servers || persisted === projected) return updated;
+  return { ...updated, servers: Object.fromEntries(Object.entries(updated.servers).map(([id, profile]) => {
+    const original = persisted.servers?.[id];
+    const before = projected.servers?.[id];
+    if (original && !('publicServerUrl' in original) && before && 'publicServerUrl' in before
+      && 'publicServerUrl' in profile && profile.publicServerUrl === before.publicServerUrl) {
+      const { publicServerUrl: _inferred, ...preferences } = profile;
+      return [id, preferences];
+    }
+    return [id, profile];
+  })) };
+}
+
 async function updateServerProfileObservations(
-  updater: (current: ServerProfileObservations) => ServerProfileObservations,
-): Promise<ServerProfileObservations> {
+  updater: (current: SavedProfileObservations) => SavedProfileObservations,
+): Promise<SavedProfileObservations> {
   await ensureHappyHomeDirExists();
-  const path = join(configuration.happyHomeDir, 'server-profile-observations.json');
-  // Same persistence owner and multiprocess admission contract as checkpoints.
+  const path = resolveServerProfileObservationsPath(configuration.settingsFile);
   return withJsonOwnerFileLock({ lockPath: `${path}.lock`, timeoutMs: PERSISTENCE_LOCK_TIMEOUT_MS,
     staleAfterMs: PERSISTENCE_STALE_LOCK_TIMEOUT_MS, errorCode: 'server_profile_observations_lock_timeout' }, async () => {
-    const stored = readServerProfileObservationsFile();
+    const stored = readSavedProfileObservations(configuration.settingsFile);
     const current = stored ?? readLegacyServerProfileObservations();
     const next = updater(current);
-    // An empty file also completes the one-way predecessor import.
     if (!stored || !isDeepStrictEqual(current, next)) writeJsonAtomicSync(path, next);
     return next;
   });
 }
 
+async function publishProfileDescriptors(previous: Settings, next: Settings): Promise<void> {
+  const changes = Object.entries(next.servers ?? {}).flatMap(([id, profile]) => {
+    const before = previous.servers?.[id];
+    const descriptor = profile.homeConnectionDescriptor;
+    const authority = profile.homeConnectionDescriptorAuthority;
+    return before && isDeepStrictEqual(descriptor, before.homeConnectionDescriptor)
+      && authority === before.homeConnectionDescriptorAuthority ? [] : [{ id, descriptor, authority, existed: Boolean(before) }];
+  });
+  if (changes.length === 0) return;
+  await updateServerProfileObservations(current => {
+    const observations = { ...current };
+    for (const { id, descriptor, authority, existed } of changes) {
+      const { homeConnectionDescriptor: _descriptor, homeConnectionDescriptorAuthority: _authority, ...previous } =
+        existed ? observations[id] ?? {} : {};
+      const observation = descriptor === undefined ? previous : {
+        ...previous, homeConnectionDescriptor: descriptor,
+        ...(authority === undefined ? {} : { homeConnectionDescriptorAuthority: authority }),
+      };
+      if (Object.keys(observation).length === 0) delete observations[id];
+      else observations[id] = observation;
+    }
+    return observations;
+  });
+}
+
+async function readProfileObservations(): Promise<SavedProfileObservations> {
+  return readSavedProfileObservations(configuration.settingsFile) ?? updateServerProfileObservations(current => current);
+}
+
+export type ServerProfileObservations = Readonly<Record<string, number>>;
+
 export async function readServerProfileObservations(): Promise<ServerProfileObservations> {
-  return readServerProfileObservationsFile() ?? updateServerProfileObservations(current => current);
+  return Object.fromEntries(Object.entries(await readProfileObservations()).flatMap(([id, value]) =>
+    value.lastUsedAt === undefined ? [] : [[id, value.lastUsedAt]]));
 }
 
 async function ensureServerProfileObservationsImported(): Promise<void> {
-  if (!existsSync(join(configuration.happyHomeDir, 'server-profile-observations.json'))) {
-    await readServerProfileObservations();
-  }
+  const existing = readSavedProfileObservations(configuration.settingsFile);
+  // 0.3 previously kept the descriptor in preferences even when the usage file existed.
+  const legacy = readLegacyServerProfileObservations();
+  const pending = Object.entries(legacy).filter(([id, value]) => value.homeConnectionDescriptor !== undefined
+    && existing?.[id]?.homeConnectionDescriptor === undefined);
+  if (existing && pending.length === 0) return;
+  await updateServerProfileObservations(current => {
+    const result = { ...current };
+    for (const [id, { homeConnectionDescriptor, homeConnectionDescriptorAuthority }] of pending) {
+      if (result[id]?.homeConnectionDescriptor !== undefined) continue;
+      result[id] = { ...result[id], homeConnectionDescriptor, homeConnectionDescriptorAuthority };
+    }
+    return result;
+  });
 }
 
 export async function writeServerProfileLastUsedAt(serverId: string, lastUsedAt: number): Promise<void> {
-  await updateServerProfileObservations(current => ({ ...current, [serverId]: lastUsedAt }));
+  await updateServerProfileObservations(current => ({ ...current, [serverId]: { ...current[serverId], lastUsedAt } }));
+}
+
+export async function recordServerProfileTailscaleServe(serverId: string, localUrl: string, publicUrl: string): Promise<void> {
+  const settings = await readSettings();
+  const profile = settings.servers?.[serverId];
+  if (profile?.serverUrl !== localUrl || profile.homeConnectionDescriptor
+    || ('publicServerUrl' in profile && profile.publicServerUrl && profile.publicServerUrl !== localUrl)) return;
+  await updateServerProfileObservations(current => ({
+    ...current, [serverId]: { ...current[serverId], tailscaleServe: { localUrl, publicUrl } },
+  }));
 }
 
 export async function clearServerProfileObservations(serverId: string): Promise<void> {

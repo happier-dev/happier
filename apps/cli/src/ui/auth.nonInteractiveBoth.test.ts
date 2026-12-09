@@ -710,6 +710,15 @@ describe.sequential('doAuth (non-interactive)', () => {
       });
 
       vi.resetModules();
+      const { writeFile, readFile } = await import('node:fs/promises');
+      const { join } = await import('node:path');
+      const settingsPath = join(home, 'settings.json');
+      const serverUrl = 'http://127.0.0.1:53545';
+      const profile = { id: 'my-home', name: 'My Home', serverUrl, webappUrl: 'https://webapp.example.test',
+        createdAt: 1, updatedAt: 1 };
+      const preferences = JSON.stringify({ schemaVersion: 6, onboardingCompleted: true, activeServerId: profile.id,
+        servers: { [profile.id]: profile } });
+      await writeFile(settingsPath, preferences);
       const { doAuth } = await import('./auth');
 
       const creds = await doAuth();
@@ -719,6 +728,12 @@ describe.sequential('doAuth (non-interactive)', () => {
       expect(out).toContain(encodeURIComponent('https://my-machine.tailnet.ts.net'));
       expect(out).not.toContain(encodeURIComponent('http://127.0.0.1:53545'));
       expect(displayQRCodeMock).toHaveBeenCalledTimes(1);
+      expect(await readFile(settingsPath, 'utf8')).toBe(preferences);
+      envScope.patch({ HAPPIER_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined });
+      vi.resetModules();
+      const { configuration } = await import('@/configuration');
+      expect(configuration.publicServerUrl).toBe('https://my-machine.tailnet.ts.net');
+      expect(configuration.apiServerUrl).toBe(serverUrl);
     } finally {
       output.restore();
       restoreTty();

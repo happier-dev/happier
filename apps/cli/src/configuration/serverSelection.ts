@@ -8,6 +8,7 @@ import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organiz
 
 import { deriveServerIdFromUrl, sanitizeServerIdForFilesystem } from '@/server/serverId';
 import { isLocalishServerUrl } from '@/server/serverUrlClassification';
+import { projectServerProfileObservation, readSavedProfileObservations } from '@/server/serverProfileObservationsFile';
 import { readSettingsFileSnapshotSync } from './settingsFileSnapshot';
 
 type PersistedServerProfile = Readonly<{
@@ -32,11 +33,13 @@ export function readActiveServerFromSettingsFile(path: string): PersistedServerS
     const serversRaw = (raw as any).servers;
     if (!activeServerId || !serversRaw || typeof serversRaw !== 'object') return null;
 
+    const observations = readSavedProfileObservations(path);
     const servers: Record<string, PersistedServerProfile> = {};
     const normalizeUrl = (value: unknown): string => String(value ?? '').trim().replace(/\/+$/, '');
     for (const [id, value] of Object.entries(serversRaw as Record<string, any>)) {
-      const server = value as Record<string, unknown> | null | undefined;
-      const sid = sanitizeServerIdForFilesystem(String(server?.id ?? id), '');
+      if (!value || typeof value !== 'object') continue;
+      const sid = sanitizeServerIdForFilesystem(String(value.id ?? id), '');
+      const server = projectServerProfileObservation(observations?.[sid], value);
       const serverUrlRaw = normalizeUrl(server?.serverUrl);
       const legacyPublicServerUrl = normalizeUrl(server?.publicServerUrl);
       const localServerUrlRaw = normalizeUrl(server?.localServerUrl);

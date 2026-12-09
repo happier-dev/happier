@@ -11,7 +11,7 @@ import {
     prepareCredentialsTokenOnlyForServerId,
     readStoredCredentials,
     readStoredCredentialCustodyForServerId,
-    updateSettings,
+    recordServerProfileTailscaleServe,
     type StoredCredentials,
     writeCredentialsDataKey,
     writeCredentialsTokenOnly,
@@ -178,33 +178,9 @@ async function applyAutoPublicServerUrlFromTailscaleServeBestEffort(): Promise<v
     if (!serverId) return;
 
     try {
-        await updateSettings((current: any) => {
-            const servers = current?.servers && typeof current.servers === 'object' ? current.servers : {};
-            const existing = servers[serverId];
-            if (!existing || typeof existing !== 'object') return current;
-
-            const existingServerUrl = String((existing as any).serverUrl ?? '').trim();
-            if (!existingServerUrl || existingServerUrl !== serverUrl) return current;
-
-            const existingPublic = String((existing as any).publicServerUrl ?? '').trim();
-            // Don't override an explicit non-loopback public URL.
-            if (existingPublic && existingPublic !== existingServerUrl) return current;
-
-            const now = Date.now();
-            return {
-                ...current,
-                servers: {
-                    ...servers,
-                    [serverId]: {
-                        ...existing,
-                        publicServerUrl: inferred,
-                        updatedAt: now,
-                    },
-                },
-            };
-        });
+        await recordServerProfileTailscaleServe(serverId, serverUrl, inferred);
     } catch {
-        // best-effort
+        // Best effort: this invocation already has the inferred route.
     }
 }
 

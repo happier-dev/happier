@@ -1,4 +1,4 @@
-import { clearServerProfileObservations, copyServerAccountChangesCursors, readAccountChangesCursors, readServerProfileObservations, readSettings, readSettingsSync, readStoredCredentialsForServerId, updateSettings, writeServerProfileLastUsedAt, type Settings } from '@/persistence';
+import { clearServerProfileObservations, copyServerAccountChangesCursors, readAccountChangesCursors, readServerProfileObservations, readSettingsWithServerProfileObservations as readSettings, readSettingsSync, readStoredCredentialsForServerId, updateSettings, writeServerProfileLastUsedAt, type Settings } from '@/persistence';
 import { adoptMachineRegistrationIfMissing } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { deriveServerIdFromName, deriveServerIdFromUrl, sanitizeServerIdForFilesystem } from '@/server/serverId';
 import { isLocalishServerUrl } from '@/server/serverUrlClassification';
@@ -750,7 +750,7 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
       ...(existing?.localServerUrl ? { localServerUrl: existing.localServerUrl } : {}),
       webappUrl,
       createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
+      updatedAt: existing?.serverUrl === descriptor.canonicalServerUrl ? existing.updatedAt : now,
       homeConnectionDescriptor: descriptor,
       homeConnectionDescriptorAuthority: opts.observation,
     };

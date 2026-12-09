@@ -14,12 +14,24 @@ describe('changes cursor persistence', () => {
         vi.resetModules();
     });
 
+    it('retires the unused chrome mode from older settings without losing preferences', async () => {
+        await withTempDir('happy-cli-retired-chrome-mode-', async homeDir => {
+            envScope.patch({ HAPPIER_HOME_DIR: homeDir });
+            const path = join(homeDir, 'settings.json');
+            writeFileSync(path, JSON.stringify({ schemaVersion: 6, onboardingCompleted: true, chromeMode: true }));
+            const { readSettings, updateSettings } = await import('./persistence');
+            await updateSettings(settings => ({ ...settings, restartSessionRunnersOnUpdate: true }));
+            expect(await readSettings()).toMatchObject({ onboardingCompleted: true, restartSessionRunnersOnUpdate: true });
+            expect(JSON.parse(readFileSync(path, 'utf8'))).not.toHaveProperty('chromeMode');
+        });
+    });
+
     it('performs zero settings or checkpoint publications for 100 unchanged consumed pages', async () => {
         await withTempDir('happy-cli-changes-cursor-cost-', async homeDir => {
             envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined,
                 HAPPIER_WEBAPP_URL: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined });
             const { writeAccountChangesCursor, updateSettings } = await import('./persistence');
-            await updateSettings(settings => ({ ...settings, chromeMode: true }));
+            await updateSettings(settings => ({ ...settings, restartSessionRunnersOnUpdate: true }));
             await writeAccountChangesCursor('acc-1', 12);
             const settingsPath = join(homeDir, 'settings.json');
             let previousInode = statSync(settingsPath).ino;
@@ -61,7 +73,7 @@ describe('changes cursor persistence', () => {
                 import('./persistence'),
             ]);
 
-            await updateSettings(settings => ({ ...settings, chromeMode: true }));
+            await updateSettings(settings => ({ ...settings, restartSessionRunnersOnUpdate: true }));
             const settingsBefore = readFileSync(configuration.settingsFile, 'utf8');
             const settingsInode = statSync(configuration.settingsFile).ino;
             expect(await readAccountChangesCursor('acc-1')).toBe(0);
@@ -142,7 +154,7 @@ describe('changes cursor persistence', () => {
             writeFileSync(settingsPath, JSON.stringify({ schemaVersion: 4, onboardingCompleted: true,
                 lastChangesCursorByAccountId: { 'acc-1': 8 } }));
             const { readAccountChangesCursor, writeAccountChangesCursor, updateSettings, readSettings } = await import('./persistence');
-            await updateSettings(settings => ({ ...settings, chromeMode: true }));
+            await updateSettings(settings => ({ ...settings, restartSessionRunnersOnUpdate: true }));
             expect(await readAccountChangesCursor('acc-1')).toBe(8);
             expect(await readSettings()).not.toHaveProperty('lastChangesCursorByAccountId');
             expect(JSON.parse(readFileSync(settingsPath, 'utf8'))).not.toHaveProperty('lastChangesCursorByServerIdByAccountId');
@@ -162,12 +174,12 @@ describe('changes cursor persistence', () => {
             const { readAccountChangesCursor, writeAccountChangesCursor, updateSettings, readSettings } = await import('./persistence');
             await Promise.all([
                 ...Array.from({ length: 10 }, (_, index) => writeAccountChangesCursor(`account-${index}`, index + 1)),
-                updateSettings(settings => ({ ...settings, chromeMode: true })),
+                updateSettings(settings => ({ ...settings, restartSessionRunnersOnUpdate: true })),
             ]);
             for (let index = 0; index < 10; index += 1) {
                 expect(await readAccountChangesCursor(`account-${index}`)).toBe(index + 1);
             }
-            expect((await readSettings()).chromeMode).toBe(true);
+            expect((await readSettings()).restartSessionRunnersOnUpdate).toBe(true);
         });
     });
 
@@ -193,10 +205,10 @@ describe('changes cursor persistence', () => {
             envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined,
                 HAPPIER_WEBAPP_URL: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined });
             const { updateSettings, readSettings, readAccountChangesCursors } = await import('./persistence');
-            await updateSettings(settings => ({ ...settings, chromeMode: true }));
+            await updateSettings(settings => ({ ...settings, restartSessionRunnersOnUpdate: true }));
             writeFileSync(join(homeDir, 'changes-cursors.json'), '{');
-            await updateSettings(settings => ({ ...settings, chromeMode: false }));
-            expect((await readSettings()).chromeMode).toBe(false);
+            await updateSettings(settings => ({ ...settings, restartSessionRunnersOnUpdate: false }));
+            expect((await readSettings()).restartSessionRunnersOnUpdate).toBe(false);
             await expect(readAccountChangesCursors()).rejects.toBeInstanceOf(SyntaxError);
         });
     });
@@ -208,14 +220,14 @@ describe('changes cursor persistence', () => {
             const settingsPath = join(homeDir, 'settings.json');
             writeFileSync(settingsPath, '{');
             const { updateSettings, readSettings, readAccountChangesCursors } = await import('./persistence');
-            await expect(updateSettings(settings => ({ ...settings, chromeMode: true }))).rejects.toBeInstanceOf(SyntaxError);
+            await expect(updateSettings(settings => ({ ...settings, restartSessionRunnersOnUpdate: true }))).rejects.toBeInstanceOf(SyntaxError);
             expect(readFileSync(settingsPath, 'utf8')).toBe('{');
             expect(existsSync(join(homeDir, 'changes-cursors.json'))).toBe(false);
 
             writeFileSync(settingsPath, JSON.stringify({ schemaVersion: 6,
                 onboardingCompleted: true, lastChangesCursorByServerIdByAccountId: { cloud: { account: 42 } } }));
-            await updateSettings(settings => ({ ...settings, chromeMode: true }));
-            expect(await readSettings()).toMatchObject({ onboardingCompleted: true, chromeMode: true });
+            await updateSettings(settings => ({ ...settings, restartSessionRunnersOnUpdate: true }));
+            expect(await readSettings()).toMatchObject({ onboardingCompleted: true, restartSessionRunnersOnUpdate: true });
             expect(await readAccountChangesCursors()).toEqual({ cloud: { account: 42 } });
             expect(JSON.parse(readFileSync(settingsPath, 'utf8'))).not.toHaveProperty('lastChangesCursorByServerIdByAccountId');
         });

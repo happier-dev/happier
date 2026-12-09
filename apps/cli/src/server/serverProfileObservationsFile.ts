@@ -1,0 +1,67 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+export type SavedProfileObservation = Readonly<{
+  lastUsedAt?: number;
+  homeConnectionDescriptor?: unknown;
+  homeConnectionDescriptorAuthority?: unknown;
+  tailscaleServe?: Readonly<{ localUrl: string; publicUrl: string }>;
+}>;
+
+export type SavedProfileObservations = Readonly<Record<string, SavedProfileObservation>>;
+
+export function resolveServerProfileObservationsPath(settingsFile: string): string {
+  return join(dirname(settingsFile), 'server-profile-observations.json');
+}
+
+function readLastUsedAt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+export function readLegacyProfileObservation(profile: object): SavedProfileObservation {
+  const lastUsedAt = 'lastUsedAt' in profile ? readLastUsedAt(profile.lastUsedAt) : undefined;
+  return {
+    ...(lastUsedAt === undefined ? {} : { lastUsedAt }),
+    ...('homeConnectionDescriptor' in profile ? { homeConnectionDescriptor: profile.homeConnectionDescriptor } : {}),
+    ...('homeConnectionDescriptorAuthority' in profile ? { homeConnectionDescriptorAuthority: profile.homeConnectionDescriptorAuthority } : {}),
+  };
+}
+
+export function readSavedProfileObservations(settingsFile: string): SavedProfileObservations | null {
+  try {
+    const raw: unknown = JSON.parse(readFileSync(resolveServerProfileObservationsPath(settingsFile), 'utf8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid server profile observations');
+    return Object.fromEntries(Object.entries(raw).flatMap(([id, value]: [string, unknown]) => {
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        const route = 'tailscaleServe' in value ? value.tailscaleServe : null;
+        const tailscaleServe = route && typeof route === 'object'
+          && 'localUrl' in route && typeof route.localUrl === 'string'
+          && 'publicUrl' in route && typeof route.publicUrl === 'string'
+          ? { localUrl: route.localUrl, publicUrl: route.publicUrl } : undefined;
+        return [[id, { ...readLegacyProfileObservation(value), ...(tailscaleServe ? { tailscaleServe } : {}) }]];
+      }
+      const lastUsedAt = readLastUsedAt(value);
+      return lastUsedAt === undefined ? [] : [[id, { lastUsedAt }]];
+    }));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+/** Bootstrap and profile reads use the same local observation projection. */
+export function projectServerProfileObservation(
+  observation: SavedProfileObservation | undefined,
+  profile: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  if (!observation) return profile;
+  const { lastUsedAt, tailscaleServe, ...descriptor } = observation;
+  const inferred = tailscaleServe && !profile.publicServerUrl && !descriptor.homeConnectionDescriptor
+    && !profile.homeConnectionDescriptor && tailscaleServe.localUrl === profile.serverUrl
+    ? tailscaleServe.publicUrl : undefined;
+  return {
+    ...profile,
+    ...descriptor,
+    ...(inferred === undefined ? {} : { publicServerUrl: inferred }),
+  };
+}

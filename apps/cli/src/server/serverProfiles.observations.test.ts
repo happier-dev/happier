@@ -24,7 +24,7 @@ describe('server profile observations', () => {
       } };
       await writeFile(path, JSON.stringify(predecessor));
       const { updateSettings } = await import('@/persistence');
-      await updateSettings(settings => ({ ...settings, chromeMode: true }));
+      await updateSettings(settings => ({ ...settings, restartSessionRunnersOnUpdate: true }));
       expect(JSON.parse(await readFile(path, 'utf8')).servers.old).not.toHaveProperty('lastUsedAt');
       vi.resetModules();
       expect((await (await import('./serverProfiles')).getServerProfile('old')).lastUsedAt).toBe(123);
@@ -33,6 +33,31 @@ describe('server profile observations', () => {
       } }));
       vi.resetModules();
       expect((await (await import('./serverProfiles')).getServerProfile('old')).lastUsedAt).toBe(123);
+    });
+  });
+
+  it('reopens an older advisory descriptor offline after publishing preferences', async () => {
+    await withTempDir('happier-profile-legacy-descriptor-', async homeDir => {
+      env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined,
+        HAPPIER_WEBAPP_URL: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined });
+      const url = 'https://old.example.test';
+      const descriptor = { v: 1, homeServerIdentityId: 'srv_observed', canonicalServerUrl: url,
+        endpoints: [{ kind: 'https', url }], revision: 1 };
+      const path = join(homeDir, 'settings.json');
+      await writeFile(path, JSON.stringify({ schemaVersion: 6, onboardingCompleted: true, activeServerId: 'old', servers: {
+        old: { id: 'old', name: 'Old Home', serverUrl: url, webappUrl: url, createdAt: 1, updatedAt: 1,
+          homeConnectionDescriptor: descriptor, homeConnectionDescriptorAuthority: 'advisory' },
+      } }));
+      const { getActiveServerProfile, readKnownServerProfileHomeIdentityIdSync } = await import('./serverProfiles');
+      expect(await getActiveServerProfile()).toMatchObject({ homeConnectionDescriptor: descriptor, homeConnectionDescriptorAuthority: 'advisory' });
+      expect(readKnownServerProfileHomeIdentityIdSync('old')).toBeNull();
+      const { updateSettings } = await import('@/persistence');
+      await updateSettings(settings => ({ ...settings, restartSessionRunnersOnUpdate: true }));
+      expect(JSON.parse(await readFile(path, 'utf8')).servers.old).not.toHaveProperty('homeConnectionDescriptor');
+      vi.resetModules();
+      expect(await (await import('./serverProfiles')).getActiveServerProfile()).toMatchObject({
+        homeConnectionDescriptor: descriptor, homeConnectionDescriptorAuthority: 'advisory',
+      });
     });
   });
 
@@ -82,10 +107,8 @@ describe('server profile observations', () => {
         const raw = JSON.parse(await readFile(settingsPath, 'utf8'));
         expect(raw.activeServerId).toBe(created.id);
         expect(raw.servers[created.id]).not.toHaveProperty('lastUsedAt');
-        if (operation !== 'descriptor') {
-          expect(await readFile(settingsPath, 'utf8')).toBe(before);
-          expect((await stat(settingsPath)).mtimeMs).toBe(beforeStat.mtimeMs);
-        }
+        expect(await readFile(settingsPath, 'utf8')).toBe(before);
+        expect((await stat(settingsPath)).mtimeMs).toBe(beforeStat.mtimeMs);
         vi.restoreAllMocks();
         vi.resetModules();
         expect((await (await import('./serverProfiles')).getServerProfile(created.id)).lastUsedAt).toBe(now);

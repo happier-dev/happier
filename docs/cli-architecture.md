@@ -756,15 +756,16 @@ acknowledging the page. The shared Account cursor can advance while Memory
 waits. Later deletion and revocation pages continue to purge retained rows, and
 an interrupted Memory observation resumes by rechecking exact Session authority.
 
-In 0.3 development, `persistence.ts` also owns device-local Home usage in
-`server-profile-observations.json` beneath the CLI home, keyed by profile id.
-Profile APIs, server/relay commands, Doctor and bug-report diagnostics project
-`lastUsedAt` from this file. Selecting an already-selected Home updates usage
-without publishing settings or changing the profile's `updatedAt`. Deliberate
-profile edits and active selection remain in settings. Before settings can
-retire a predecessor timestamp, the persistence owner imports 0.2 profile
-`lastUsedAt` values once; the observations file's presence completes that import,
-including when empty. Removing a profile removes its usage observation.
+In 0.3 development, `persistence.ts` stores observed Home state in
+`server-profile-observations.json` beneath the CLI home, keyed by profile ID.
+Profile reads and CLI bootstrap project saved descriptors and inferred Tailscale
+Serve routes. Exact and advisory descriptors retain their original authority.
+Profile APIs and diagnostics read `lastUsedAt` from the same observation record.
+Selecting an already-selected Home updates usage without publishing settings or
+changing the profile's `updatedAt`. Deliberate edits and active selection remain
+in settings. The persistence owner imports the 0.2 usage timestamp and any
+older 0.3 descriptor before the next settings write retires those fields.
+Removing a profile removes its observations.
 
 In 0.3 development, the CLI Machine identity owner stores the local registration
 in `servers/<profile-id>/machine-registration.json`, beside that Home's credential
