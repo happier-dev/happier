@@ -121,7 +121,7 @@ function useBoardStore(bodyDemand = 'headers') {
             const transport: WorkBoardArtifactTransportV1 = {
                 read: async (id, options) => { options?.signal?.throwIfAborted(); return (await getContext()).workflowArtifacts.read(id, options); },
                 list: async options => { options.signal?.throwIfAborted(); return (await getContext()).workflowArtifacts.list(options); },
-                create: async input => { input.signal?.throwIfAborted(); return (await getContext()).workflowArtifacts.create(input); },
+                create: async input => { input.signal?.throwIfAborted(); return (await getContext()).homeHubArtifactTransport.create(input); },
                 update: async input => { input.signal?.throwIfAborted(); return (await getContext()).workflowArtifacts.update(input); },
                 delete: async (id, options) => { options?.signal?.throwIfAborted(); return (await getContext()).workflowArtifacts.delete(id, options); },
             };

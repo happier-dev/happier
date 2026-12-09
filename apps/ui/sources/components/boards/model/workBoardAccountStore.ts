@@ -61,6 +61,7 @@ export function createWorkBoardAccountStore(transport: WorkBoardArtifactTranspor
         else if (!board) writableBoards.delete(id);
         if (board && revision && current && revision.bodyVersion === current.bodyVersion && revision.headerVersion === current.headerVersion
             && boards.boards.some(item => item.id === id)) { if (writersChanged) notify(); return; }
+        if (board && revision) readBodies.add(id);
         if (revision) revisions.set(id, revision);
         else if (!board) revisions.delete(id);
         const old = boards.boards.find(item => item.id === id);

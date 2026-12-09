@@ -25,6 +25,37 @@ async function readBoards(store: ReturnType<typeof createWorkBoardAccountStore>)
 }
 
 describe('WorkBoard Account Artifact save queue', () => {
+    it('adopts an acknowledged create without reading its body again, then refreshes a newer revision', async () => {
+        const persistence = createWorkBoardArtifactBoundary({ v: 1, boards: [] });
+        let readsAfterCreate = 0;
+        let created = false;
+        const store = createWorkBoardAccountStore({ ...persistence.transport,
+            create: async input => {
+                await persistence.transport.create(input);
+                created = true;
+                return persistence.rows.get(input.artifactId)!;
+            },
+            read: async (id, options) => {
+                if (created) readsAfterCreate++;
+                return persistence.transport.read(id, options);
+            },
+        }, () => true);
+        const release = store.retainView(() => () => {}, 'all');
+        await store.refresh();
+        await store.queue.dispatch({ kind: 'create', board: { id: 'created', name: 'Created' } });
+        await Promise.all([store.refresh({ inventory: false }), store.refresh({ inventory: false })]);
+        expect(store.getBoard('created')?.name).toBe('Created');
+        expect(readsAfterCreate).toBe(0);
+        const row = persistence.rows.get('created')!;
+        const next = { ...createWorkBoardV1({ id: 'created', name: 'Remote edit' }) };
+        persistence.rows.set('created', { ...row, body: JSON.stringify(next), revision: { headerVersion: 2, bodyVersion: 2 } });
+        store.invalidateBodies(['created'], new Map([['created', { headerVersion: 2, bodyVersion: 2 }]]));
+        await Promise.all([store.refresh({ inventory: false }), store.refresh({ inventory: false })]);
+        expect(store.getBoard('created')?.name).toBe('Remote edit');
+        expect(readsAfterCreate).toBe(1);
+        release();
+    });
+
     it('forgets a removed header revision before a header-only Board id is recreated', async () => {
         const persistence = createWorkBoardArtifactBoundary(base);
         const original = persistence.rows.get('b1')!;

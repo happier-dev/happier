@@ -18,7 +18,7 @@ export function createWorkBoardArtifactBoundary(initial: WorkBoardsV1) {
             artifactId: row.artifactId, header: row.header, headerVersion: row.revision.headerVersion,
         })) }; },
         create: async input => { await available(); if (!rows.has(input.artifactId)) rows.set(input.artifactId,
-            { ...input, revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner', shared: false, othersCanWrite: false }); },
+            { ...input, revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner', shared: false, othersCanWrite: false }); return rows.get(input.artifactId)!; },
         update: async input => {
             await available(); const row = rows.get(input.artifactId);
             if (!row) return { ok: false, errorCode: 'not_found', error: 'not_found' };
