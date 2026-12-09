@@ -9,6 +9,14 @@ export const HostedTermsAcceptanceSchema = z.strictObject({
 
 export type HostedTermsAcceptance = z.infer<typeof HostedTermsAcceptanceSchema>;
 
+/** A versioned assent proof kept in private preview intent until Vault admission. */
+export const BackupVaultPreviewConsentSchema = z.strictObject({
+    version: z.iso.date(),
+    previewProof: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
+});
+export const BackupVaultTermsAcceptanceSchema = z.union([HostedTermsAcceptanceSchema, BackupVaultPreviewConsentSchema]);
+export type BackupVaultTermsAcceptance = z.infer<typeof BackupVaultTermsAcceptanceSchema>;
+
 export const HostedTermsOptInContextSchema = z.enum([
     'hosted_secret_delegation', 'always_on', 'cloud_machine', 'provider_key_attachment', 'backup_vault', 'team_creation',
 ]);

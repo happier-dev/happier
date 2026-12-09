@@ -25,7 +25,7 @@ import { isBackupVaultDestinationRefV1 } from '@happier-dev/protocol/plugins/con
 import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readBackupVaultAccessForHost } from '@/deployments/backups/vaultAccess';
-import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import type { BackupVaultTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { createVaultRepositoryPasswordCustody } from '@/deployments/backups/vaultRepositoryPassword';
 import { configuration as cliConfiguration } from '@/configuration';
 
@@ -85,7 +85,7 @@ export async function openDeploymentBackupDestinationForHost(input: Readonly<{
     vaultHost?: VaultHost;
     vaultOperation?: 'read' | 'backup' | 'prune';
     materializeVaultPassword?: boolean;
-    termsAcceptance?: HostedTermsAcceptance;
+    termsAcceptance?: BackupVaultTermsAcceptance;
 }>): Promise<BackupDestinationOpenV1 & Readonly<{ backupVaultCredentials?: Readonly<{
     repositoryPassword: string; accessKeyId: string; secretAccessKey: string; readOnly?: true;
 }> }>> {
@@ -170,7 +170,7 @@ type BackupDestinationPreparation = Readonly<{
     isCurrent(): boolean;
     vaultHost?: VaultHost;
     vaultOperation?: 'read' | 'backup' | 'prune';
-    termsAcceptance?: HostedTermsAcceptance;
+    termsAcceptance?: BackupVaultTermsAcceptance;
 }>;
 
 async function captureBackupDestination(input: BackupDestinationPreparation) {

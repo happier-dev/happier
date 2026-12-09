@@ -58,7 +58,8 @@ import { formatAutomationScheduleLabel } from '@/components/automations/list/aut
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { WORKFLOWS_NEW_ROUTE } from '@/components/workflows/workflowsRoutes';
 import { SFTP_BACKUP_DESTINATION_REF_V1, isBackupVaultDestinationRefV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
-import { ensureHostedTermsOptIn, prepareHostedTermsOptIn } from '@/components/account/auth/ensureHostedTermsOptIn';
+import { BackupVaultPreviewConsentSchema } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { prepareHostedTermsOptIn } from '@/components/account/auth/ensureHostedTermsOptIn';
 import { tLoose } from '@/text';
 import { BACKUP_RECEIVER_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
 import { MachineSetupV1Schema } from '@happier-dev/protocol/machines/managed/machineSetupV1';
@@ -703,14 +704,30 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
   const saveIntent = React.useCallback(() => {
     if (!intent || !complete || !configuration) return;
     void change.press(async () => {
-      if (isBackupVaultDestinationRefV1(configuration.destinationRef)
-        && !await ensureHostedTermsOptIn(serverId, 'backup_vault', tLoose('settingsAccount.nativePassword.cloudBackupVaultTermsConsent'))) return { ok: true };
+      let termsAcceptance: PreviewDestinationIntent['termsAcceptance'];
+      if (isBackupVaultDestinationRefV1(configuration.destinationRef)) {
+        const terms = await prepareHostedTermsOptIn(serverId, 'backup_vault',
+          tLoose('settingsAccount.nativePassword.cloudBackupVaultTermsConsent'), undefined, async (request, acceptance) => {
+            if (!acceptance) return;
+            const response = await request('/v1/account/backup-vault/preview-consent', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(acceptance),
+            });
+            if (!response.ok) {
+              const body: unknown = await response.json().catch(() => undefined);
+              const code = body && typeof body === 'object' && 'error' in body && typeof body.error === 'string'
+                ? body.error : 'vault_unavailable';
+              throw new HappyError(code, response.status >= 500, { code });
+            }
+            termsAcceptance = BackupVaultPreviewConsentSchema.parse(await response.json());
+          }, props.lifetime?.scope);
+        if (terms === null) return { ok: true };
+      }
       const { ownership: _ownership, ...authored } = configuration;
-      intent.onIntent({ configuration: authored, prefix, bindings });
+      intent.onIntent({ configuration: authored, prefix, bindings, ...(termsAcceptance ? { termsAcceptance } : {}) });
       onClose();
       return { ok: true };
     });
-  }, [intent, complete, configuration, prefix, bindings, onClose, change.press, serverId]);
+  }, [intent, complete, configuration, prefix, bindings, onClose, change.press, serverId, props.lifetime]);
   const chooseSecret = async (role: CredentialRole) => {
     if (!props.lifetime) return;
     const controller = new AbortController();

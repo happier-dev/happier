@@ -7,6 +7,7 @@ import { DeploymentTextV1Schema as text, DeploymentTemplateRefV1Schema,
     EnvironmentVariableBindingInputV1Schema, EnvironmentBackupDestinationBindingInputV1Schema } from './storedAppInputV1.js';
 import { DeploymentBackupRestorePrepareInputV1Schema, DeploymentBackupRestoreRepositorySourceV1Schema } from './deploymentBackupRestoreV1.js';
 import { DeploymentBackupConfigurationV1Schema } from './deploymentBackupActionsV1.js';
+import { BackupVaultPreviewConsentSchema } from '../auth/hostedTermsAcceptance.js';
 
 /** Private selections reuse the exact template and managed-data references. */
 export const DeploymentPreviewDataSelectionV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
@@ -17,6 +18,7 @@ export const DeploymentPreviewDataSelectionV1Schema = lazyZodSchema(() => z.disc
         }), z.pick(DeploymentBackupRestoreRepositorySourceV1Schema, { snapshotId: true, backupOperationId: true }).shape)),
         destinationBackup: z.optional(z.strictObject({
             configuration: z.omit(DeploymentBackupConfigurationV1Schema, { ownership: true }),
+            termsAcceptance: z.optional(BackupVaultPreviewConsentSchema),
             prefix: z.string(), bindings: z.array(EnvironmentBackupDestinationBindingInputV1Schema),
         })),
     }),

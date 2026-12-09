@@ -21,8 +21,13 @@ export function registerTermsAcceptanceRoutes(app: Fastify, env: NodeJS.ProcessE
     });
     app.post(PATH, { preHandler: requiresHappierCloudTerms(env) ? [app.authenticate, requirePresentUser] : app.authenticate, schema: {
         body: HostedTermsOptInInputSchema,
-        response: { 200: HostedTermsOptInStatusSchema, 403: PresentUserRequiredResponseSchema },
+        response: { 200: HostedTermsOptInStatusSchema, 403: z.union([PresentUserRequiredResponseSchema,
+            z.strictObject({ error: z.literal('terms_acceptance_required') }),
+        ]) },
     } }, async (request, reply) => {
+        if (request.body.context === 'backup_vault' && requiresHappierCloudTerms(env)) {
+            return reply.code(403).send({ error: 'terms_acceptance_required' });
+        }
         await inTx(tx => acceptHostedTermsOptInInTx(tx, {
             accountId: request.userId,
             context: request.body.context,

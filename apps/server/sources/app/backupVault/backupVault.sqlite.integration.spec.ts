@@ -212,6 +212,61 @@ describe('Backup Vault B2 admission', () => {
         } finally { await app.close(); }
     });
 
+    it('records a preview draft’s consent only at unattended Vault admission for the consenting Account', async () => {
+        process.env.HAPPIER_CANONICAL_SERVER_URL = 'https://api.happier.dev';
+        const terms = { version: '2026-12-06' };
+        await inTx(async tx => {
+            for (const id of [accountId, otherId]) await writeVerifiedAccountBackupVaultInTx(tx, id, {
+                productId, tierId: 'vault_100gb', storageBytes: 100 * GB,
+            });
+        });
+        const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path.endsWith('/b2_authorize_account')) return Response.json({ accountId: 'operator-account',
+                apiInfo: { storageApi: { apiUrl: 'https://api001.backblazeb2.com' } }, authorizationToken: 'operator-token' });
+            if (path.endsWith('/b2_list_file_versions')) return Response.json({ files: [] });
+            if (path.endsWith('/b2_create_key')) {
+                const key = JSON.parse(String(init?.body));
+                return Response.json({ applicationKeyId: 'key', applicationKey: 'secret', bucketIds: ['bucket-1'],
+                    namePrefix: key.namePrefix, capabilities: key.capabilities, expirationTimestamp: Date.now() + 3_600_000 });
+            }
+            throw new Error(`unexpected B2 operation: ${path}`);
+        });
+        const app = createAuthenticatedTestApp();
+        registerBackupVaultRoutes(app, { env: process.env, fetchImpl });
+        const author = (kind: 'account' | 'terminal' | 'api_token') => app.inject({
+            method: 'POST', url: '/v1/account/backup-vault/preview-consent',
+            headers: { 'x-test-user-id': accountId, 'x-test-auth-token-kind': kind }, payload: terms,
+        });
+        try {
+            expect((await author('api_token')).json()).toEqual({ error: 'present_user_required' });
+            expect((await author('terminal')).json()).toEqual({ error: 'present_user_required' });
+            const authored = await author('account');
+            expect(authored.statusCode, authored.body).toBe(200);
+            expect(await db.accountLegalAcceptance.count()).toBe(0);
+            expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.b2-attached.v1:${accountId}` } })).toBeNull();
+            expect(fetchImpl).not.toHaveBeenCalled();
+            const acceptance = authored.json<{ version: string; previewProof: string }>();
+            const execute = (requester: string, termsAcceptance = acceptance) => app.inject({
+                method: 'POST', url: '/v1/account/backup-vault/credentials',
+                headers: { 'x-test-user-id': requester, 'x-test-auth-token-kind': 'terminal' },
+                payload: { requestedBytes: 1, termsAcceptance },
+            });
+            expect((await execute(otherId)).json()).toEqual({ error: 'terms_acceptance_required' });
+            expect((await execute(accountId, { ...acceptance, version: '2025-01-01' })).json())
+                .toEqual({ error: 'terms_acceptance_required' });
+            expect((await execute(accountId, { ...acceptance, previewProof: 'A'.repeat(43) })).json())
+                .toEqual({ error: 'terms_acceptance_required' });
+            expect(await db.accountLegalAcceptance.count()).toBe(0);
+            expect(fetchImpl).not.toHaveBeenCalled();
+            const executed = await execute(accountId);
+            expect(executed.statusCode, executed.body).toBe(200);
+            expect((await execute(accountId)).statusCode).toBe(200);
+            expect(await db.accountLegalAcceptance.findMany({ select: { accountId: true, context: true, termsVersion: true } }))
+                .toEqual([{ accountId, context: 'backup_vault', termsVersion: terms.version }]);
+        } finally { await app.close(); }
+    });
+
     it('issues an entitled Account without a verified mailbox a short-lived key scoped to its prefix', async () => {
         await db.accountEmail.deleteMany({ where: { accountId } });
         process.env.HAPPIER_CANONICAL_SERVER_URL = 'https://api.happier.dev';

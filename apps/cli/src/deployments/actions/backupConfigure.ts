@@ -56,7 +56,7 @@ export function createDeploymentBackupConfigureActionForHost<TRegistry extends R
         const failure = (code: string) => retainSetupFailure(projectDeploymentFailure(code));
         try {
             if (input.serverId !== host.serverId) return failure('server_scope_mismatch');
-            if ('termsAcceptance' in input && input.termsAcceptance
+            if ('termsAcceptance' in input && input.termsAcceptance && !('previewProof' in input.termsAcceptance)
                 && !hasPresentUserActionConsentV1(DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, input, context)) {
                 return failure('present_user_required');
             }

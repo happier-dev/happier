@@ -73,13 +73,17 @@ function combineSelectionBackups(backups: readonly NonNullable<Selection['destin
     if (!first) return undefined;
     const destination = (backup: NonNullable<Selection['destinationBackup']>) => {
         const { sources: _sources, ...configuration } = backup.configuration;
-        return { ...backup, configuration };
+        const { termsAcceptance: _termsAcceptance, ...destination } = backup;
+        return { ...destination, configuration };
     };
     const selectedDestination = destination(first);
     if (backups.some(backup => !isDeepStrictEqual(destination(backup), selectedDestination)))
         return refuse('invalid_backup_configuration');
     const sources = backups.flatMap(backup => backup.configuration.sources);
-    return { ...first, configuration: { ...first.configuration,
+    const termsAcceptance = backups.reduce<typeof first.termsAcceptance>((latest, backup) =>
+        backup.termsAcceptance && (!latest || backup.termsAcceptance.version >= latest.version)
+            ? backup.termsAcceptance : latest, undefined);
+    return { ...first, ...(termsAcceptance ? { termsAcceptance } : {}), configuration: { ...first.configuration,
         sources: [...new Map(sources.map(source => [JSON.stringify(source), source])).values()] } };
 }
 
@@ -344,6 +348,7 @@ export async function executePreviewTemplateCreationForHost(input: Readonly<{
             const updated = await child.invoke({ action: DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, role: 'preview.backup', input: normalizeStrictJsonValue({
                 serverId: input.prepared.serverId, environmentId: created.environmentId, expectedRevision: revision,
                 intent: 'initializeAndSave', backupBindings: backup.bindings,
+                ...(backup.termsAcceptance ? { termsAcceptance: backup.termsAcceptance } : {}),
                 configuration: { ...backup.configuration, ownership: { environmentId: created.environmentId,
                     prefix: `${backup.prefix}/${created.environmentId}` } },
             }) });

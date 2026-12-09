@@ -1,7 +1,7 @@
 import { z } from 'zod/mini';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isAccountIdForStorageKey } from '@happier-dev/protocol/auth/accountIdForStorageKey';
-import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import type { BackupVaultTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 
 const RefusalSchema = z.object({ error: z.enum([
   'vault_entitlement_required', 'vault_quota_exceeded', 'vault_unavailable',
@@ -20,7 +20,7 @@ const ResponseSchema = z.strictObject({
 export async function readBackupVaultAccessForHost(input: Readonly<{
   accountId: string; token: string; serverHttpBaseUrl: string; requestedBytes: number;
   operation?: 'prune' | 'recover';
-  termsAcceptance?: HostedTermsAcceptance;
+  termsAcceptance?: BackupVaultTermsAcceptance;
   signal?: AbortSignal; fetchImpl?: typeof fetch;
 }>) {
   if (!isAccountIdForStorageKey(input.accountId)) throw new Error('backup_vault_scope_invalid');
