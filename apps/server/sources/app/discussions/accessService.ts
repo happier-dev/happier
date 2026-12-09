@@ -7,6 +7,7 @@ import { createCanonicalJsonSigningInput } from "@happier-dev/protocol/crypto/ca
 import { normalizeSessionCreationSelectionIdentityV1 } from "@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1";
 import * as privacyKit from "privacy-kit";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/storage/artifactStoredContent";
+import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import type { PrincipalRefV1 } from "@happier-dev/protocol/teams/principal";
 import type { ResourceRecipientKeyEnvelopeInputV1 } from "@happier-dev/protocol/teams/resourceGrantAccessV1";
 import type { DiscussionCreateRequestV1 } from "@happier-dev/protocol/discussions/api";
@@ -23,7 +24,10 @@ import type { DiscussionAccessGrantSetRequestV1, DiscussionAccessGrantRemoveRequ
     DiscussionRecipientKeyEnvelopeCommitResponseV1 } from "@happier-dev/protocol/discussions/access";
 import { resolveAccountDisplayLabelV1 } from "@/app/account/profile/accountDisplayProfile";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
-import { classicalRecipientEnvelopeWriteFilter, deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { readExplicitResourceRecipientAccountsInTx,
+    readResourceRecipientEnvelopeRejectionV1 } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
 import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { mayInjectResourceContextInTx } from "@/app/session/access/sessionContextInjection";
 import { RECIPIENT_READINESS_SELECT } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
@@ -102,28 +106,43 @@ export async function validateInitialDiscussionGrantsInTx(tx: Tx, input: Readonl
             participantAccountIds: initialAccountIds, recipientKeyEnvelopes: [] });
     }
     if (!input.request.dataEncryptionKey) return discussionFailure("recipient_key_unavailable");
-    const recipients = await tx.account.findMany({
-        where: { id: { in: [input.actorAccountId, ...initialAccountIds] }, ...classicalRecipientEnvelopeWriteFilter() },
-        select: RECIPIENT_READINESS_SELECT,
-    });
-    const byId = new Map(recipients.map(account => [account.id, account]));
-    const currentOwner = byId.get(input.actorAccountId);
-    if (!currentOwner) return discussionFailure("recipient_key_unavailable");
-    const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(currentOwner);
-    if (readiness.status !== "available"
-        || readiness.binding.contentPublicKeyFingerprint !== input.request.expectedOwnerContentPublicKeyFingerprint) {
-        return discussionFailure("recipient_key_unavailable");
-    }
+    const recipients = await readExplicitResourceRecipientAccountsInTx(tx, [input.actorAccountId, ...initialAccountIds]);
+    const recipientsById = new Map(recipients.map(account => [account.id, account]));
     const ownerKey = privacyKit.decodeBase64(input.request.dataEncryptionKey);
-    if (!projectResourceRecipientEnvelope(currentOwner, { encryptedDataKey: ownerKey,
-        recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint })) {
-        return discussionFailure("discussion_invalid_recipient_envelope");
+    if (!pqcWriterActivationEnabled) {
+        const currentOwner = recipientsById.get(input.actorAccountId);
+        if (!currentOwner) return discussionFailure("recipient_key_unavailable");
+        const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(currentOwner);
+        if (readiness.status !== "available"
+            || readiness.binding.contentPublicKeyFingerprint !== input.request.expectedOwnerContentPublicKeyFingerprint) {
+            return discussionFailure("recipient_key_unavailable");
+        }
+        if (!projectResourceRecipientEnvelope(currentOwner, { encryptedDataKey: ownerKey,
+            recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint }, readiness)) {
+            return discussionFailure("discussion_invalid_recipient_envelope");
+        }
+        for (const envelope of envelopes) {
+            const recipient = recipientsById.get(envelope.recipientAccountId);
+            if (!recipient || !projectResourceRecipientEnvelope(recipient, { ...envelope,
+                encryptedDataKey: privacyKit.decodeBase64(envelope.encryptedDataKey) })) {
+                return discussionFailure("discussion_invalid_recipient_envelope");
+            }
+        }
+        return discussionSuccess({ storageMode: "e2ee", dataEncryptionKey: ownerKey, participantAccountIds: initialAccountIds, recipientKeyEnvelopes: envelopes });
     }
-    for (const envelope of envelopes) {
-        const recipient = byId.get(envelope.recipientAccountId);
-        if (!recipient || !projectResourceRecipientEnvelope(recipient, { ...envelope,
-            encryptedDataKey: privacyKit.decodeBase64(envelope.encryptedDataKey) })) return discussionFailure("discussion_invalid_recipient_envelope");
-    }
+    const ownerRejection = readResourceRecipientEnvelopeRejectionV1({ recipientsById, envelopes: [{
+        accountId: input.actorAccountId,
+        encryptedDataKey: ownerKey,
+        recipientContentPublicKeyFingerprint: input.request.expectedOwnerContentPublicKeyFingerprint ?? "",
+    }] });
+    if (ownerRejection === "malformed_envelope") return discussionFailure("discussion_invalid_recipient_envelope");
+    if (ownerRejection !== null) return discussionFailure("recipient_key_unavailable");
+    const recipientRejection = readResourceRecipientEnvelopeRejectionV1({ recipientsById, envelopes: envelopes.map(envelope => ({
+        accountId: envelope.recipientAccountId,
+        encryptedDataKey: privacyKit.decodeBase64(envelope.encryptedDataKey),
+        recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
+    })) });
+    if (recipientRejection !== null) return discussionFailure("discussion_invalid_recipient_envelope");
     return discussionSuccess({ storageMode: "e2ee", dataEncryptionKey: ownerKey, participantAccountIds: initialAccountIds, recipientKeyEnvelopes: envelopes });
 }
 
@@ -624,14 +643,16 @@ export async function readDiscussionRecipientCensusInTx(tx: Tx, input: Discussio
     if (taskRowIdForDiscussion(input.discussionId) !== null) return discussionFailure('data_key_not_required');
     if (!context.keyReadiness) return discussionFailure("recipient_key_unavailable");
     const audience = await resolveDiscussionAudienceInTx(tx, input.discussionId);
-    const [row, accounts, envelopes] = await Promise.all([
+    const [row, accounts, envelopes, current] = await Promise.all([
         tx.discussion.findUniqueOrThrow({ where: { id: input.discussionId }, select: { dataEncryptionKey: true } }),
         tx.account.findMany({ where: { id: { in: audience } }, select: RECIPIENT_READINESS_SELECT, orderBy: { id: "asc" } }),
         tx.discussionKeyEnvelope.findMany({ where: { discussionId: input.discussionId } }),
+        pqcWriterActivationEnabled && context.storageMode === "e2ee" ? readCurrentAccountResourceRecipientsInTx(tx, audience) : undefined,
     ]);
     const census = projectResourceRecipientCensus({ access: context.access, ownerDataEncryptionKey: row.dataEncryptionKey,
         callerDataEncryptionKey: context.dataEncryptionKey ? privacyKit.decodeBase64(context.dataEncryptionKey) : null,
-        accounts: accounts.map(account => ({ account, readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account) })), envelopes });
+        accounts: accounts.map(account => ({ account, readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account),
+            currentRecipient: current?.get(account.id) })), envelopes });
     return census.ok ? discussionSuccess({ discussionId: input.discussionId, ...census.value }) : discussionFailure('recipient_key_unavailable');
 }
 

@@ -2,6 +2,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
 import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
+import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
+import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { DiscussionAccessGrantMutationResponseV1Schema, DiscussionAccessRecipientCensusResponseV1Schema, DiscussionLeaveResponseV1Schema } from "@happier-dev/protocol/discussions/access";
 import { DiscussionListResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import * as privacyKit from "privacy-kit";
@@ -14,6 +17,8 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { publishTeamChangedInTx } from "@/app/teams/teamChanges";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
+import { readAccountSealRecipientInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { createDiscussion, postDiscussionMessage } from "./mutations";
 import { getDiscussion, listDiscussions, readDiscussionMessages } from "./queries";
@@ -30,6 +35,48 @@ describe("Discussion grant service (SQLite)", () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "happier-discussion-access-", initAuth: false });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it.skipIf(!pqcWriterActivationEnabled)('admits only current owner and initial participant envelopes after rotation', async () => {
+        const owner = await createRotatedE2eeAccount({ seed: 181 });
+        const invitee = await createRotatedE2eeAccount({ seed: 182 });
+        await makeShareEligibleForTest(owner.accountId, [invitee.accountId]);
+        const kem = await loadXWingDraft11();
+        const dataKey = tweetnacl.randomBytes(32);
+        const seal = async (accountId: string) => {
+            const sealRecipient = await inTx(tx => readAccountSealRecipientInTx(tx, accountId));
+            if (sealRecipient.kind !== 'other') throw new Error('Expected the current Account X-Wing recipient');
+            return prepareVerifiedOtherResourceRecipientEnvelopeV1({ recipient: sealRecipient.recipient,
+                purpose: 'discussion', dataKey, kem, randomBytes: tweetnacl.randomBytes });
+        };
+        const ownerEnvelope = await seal(owner.accountId);
+        const inviteeEnvelope = await seal(invitee.accountId);
+        const request = {
+            creationLocalId: crypto.randomUUID(), titleContent: { t: 'encrypted' as const, c: 'opaque-title' },
+            creationEqualityEvidenceV1: { kind: 'e2eeTag' as const, tag: 'A'.repeat(43) },
+            dataEncryptionKey: ownerEnvelope.encryptedDataKey,
+            expectedOwnerContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint,
+            participants: [{ kind: 'account' as const, accountId: invitee.accountId }],
+            recipientKeyEnvelopes: [inviteeEnvelope],
+            firstMessage: { localId: crypto.randomUUID(), content: { t: 'encrypted' as const, c: 'opaque-message' },
+                requestEqualityEvidenceV1: { kind: 'e2eeTag' as const, tag: 'B'.repeat(43) }, mentionedAccountIds: [] },
+        };
+        const create = (body: typeof request) => createDiscussion({ actorAccountId: owner.accountId, authentication, request: body });
+        const oldInviteeFingerprint = computeContentPublicKeyFingerprint(invitee.retiredContent.publicKey);
+        expect(await create({ ...request, recipientKeyEnvelopes: [{ ...inviteeEnvelope,
+            recipientContentPublicKeyFingerprint: oldInviteeFingerprint }] })).toMatchObject({ ok: false });
+        expect(await db.discussion.count({ where: { ownerAccountId: owner.accountId } })).toBe(0);
+        const created = await create(request);
+        if (!created.ok) throw new Error(`Current recipient refused: ${created.error}`);
+        const discussionId = created.value.discussion.id;
+        const stored = await db.discussion.findUniqueOrThrow({ where: { id: discussionId }, select: { dataEncryptionKey: true } });
+        expect(privacyKit.encodeBase64(stored.dataEncryptionKey)).toBe(ownerEnvelope.encryptedDataKey);
+        const recipient = await db.discussionKeyEnvelope.findFirstOrThrow({ where: { discussionId, recipientAccountId: invitee.accountId } });
+        expect(privacyKit.encodeBase64(recipient.encryptedDataKey)).toBe(inviteeEnvelope.encryptedDataKey);
+        expect(await getDiscussion({ actorAccountId: invitee.accountId, discussionId, authentication })).toMatchObject({
+            ok: true,
+            value: { discussion: { keyReadiness: true, dataEncryptionKey: inviteeEnvelope.encryptedDataKey } },
+        });
+    });
 
     async function fixture() {
         const [owner, invitee, outsider] = await Promise.all(Array.from({ length: 3 }, () => db.account.create({

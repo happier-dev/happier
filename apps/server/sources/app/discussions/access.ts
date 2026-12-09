@@ -11,9 +11,11 @@ import { isActiveHomeAccountStatus } from "@happier-dev/protocol/home/governance
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { verifyCurrentMaterializedRunnerPrincipalInTx } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { RECIPIENT_READINESS_SELECT } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
 import { backgroundDeliveryAuthentication, resolveQualifiedSessionTeamIdsInTx, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
-import { projectResourceRecipientEnvelope, resourceGrantRelationsSelect, resolveResourceGrantAccessFromFacts,
+import { projectCurrentResourceRecipientEnvelope, projectResourceRecipientEnvelope, resourceGrantRelationsSelect, resolveResourceGrantAccessFromFacts,
     resolveResourceGrantAudienceFromFacts, readResourceGrantPrincipalAudienceInTx, type ResourceGrantAccess, type ResourceGrantAccessFacts,
     type ResourceGrantStorageAdapter } from "@/app/teams/resourceGrantAccess";
 import type { Tx } from "@/storage/inTx";
@@ -21,7 +23,7 @@ import { inReadSnapshot, TransactionReplayRequiredError } from '@/storage/inTx';
 import { getDbProviderFromEnv, prismaRuntime as sql } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { discussionSqlName as name } from './readSql';
-import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { DISCUSSION_DEFAULT_PAGE_SIZE_V1 } from '@happier-dev/protocol/discussions/api';
 import { beforeAccountChangePublication } from '@/app/changes/markAccountChanged';
 import { fenceSessionAccountCursorAudienceInTx, readSessionAccountCursorAudienceInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
@@ -352,9 +354,10 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
         select: {
             ...(attentionRows || params.includeDiscussionRow ? DISCUSSION_SELECT : {}),
             ...discussionAccessFactsSelect(params.includeActorAudience ? undefined : params.accountId), dataEncryptionKey: true,
-            keyEnvelopes: readiness.status === 'available' ? { where: { recipientAccountId: params.accountId }, select: {
-                encryptedDataKey: true, recipientContentPublicKeyFingerprint: true,
-            } } : false,
+            keyEnvelopes: readiness.status === 'available' || account.encryptionMode === 'e2ee'
+                ? { where: { recipientAccountId: params.accountId }, select: {
+                    encryptedDataKey: true, recipientContentPublicKeyFingerprint: true,
+                } } : false,
             ...(principal ? { participants: { where: { sessionId: principal.sessionId, removedAt: null }, select: { sessionId: true } } } : {}),
         },
     }).then(rows => rows.map(row => ({ ...row, ...projectResourceGrantRows(row.grants) })));
@@ -401,6 +404,11 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
         refs: unresolvedTaskRefs, actorAccountId: params.accountId, authentication: params.authentication,
         includeAudience: params.includeActorAudience, includeKey: true,
     }) : undefined;
+    // Resolve a signed Account binding only when a granted encrypted Discussion has an OTHER envelope.
+    let otherRecipient: Awaited<ReturnType<typeof readOtherRecipient>> | undefined;
+    async function readOtherRecipient() {
+        return (await readCurrentAccountResourceRecipientsInTx(tx, [params.accountId])).get(params.accountId) ?? null;
+    }
     for (const row of rows) {
         if (principal && !row.participants?.length) continue;
         const taskId = taskRowIdForDiscussion(row.id);
@@ -436,10 +444,15 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
                 ...(params.includeDiscussionRow ? { discussionRow: row } : {}) });
             continue;
         }
-        const envelope = params.accountId === row.ownerAccountId && readiness.status === "available"
-            ? { encryptedDataKey: row.dataEncryptionKey, recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint }
-            : row.keyEnvelopes?.[0];
-        const key = envelope ? projectResourceRecipientEnvelope(account, envelope, readiness) : null;
+        const isOwner = params.accountId === row.ownerAccountId;
+        const stored = isOwner ? { encryptedDataKey: row.dataEncryptionKey } : row.keyEnvelopes?.[0];
+        const isOther = stored && readEncryptedDataKeyEnvelopeV1Tag(stored.encryptedDataKey) === ENCRYPTED_DATA_KEY_OTHER_TAG;
+        if (isOther && otherRecipient === undefined) otherRecipient = await readOtherRecipient();
+        const ownerFingerprint = isOther ? otherRecipient?.recipient.bindingFingerprint
+            : readiness.status === 'available' ? readiness.binding.contentPublicKeyFingerprint : undefined;
+        const envelope = isOwner ? ownerFingerprint && { encryptedDataKey: row.dataEncryptionKey,
+            recipientContentPublicKeyFingerprint: ownerFingerprint } : row.keyEnvelopes?.[0];
+        const key = envelope ? projectResourceRecipientEnvelope(account, envelope, readiness, otherRecipient ?? undefined) : null;
         contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: "e2ee", access: admittedAccess,
             keyReadiness: key !== null, dataEncryptionKey: key ? privacyKit.encodeBase64(key) : null,
             ...(audienceAccountIds ? { audienceAccountIds } : {}),
@@ -663,19 +676,21 @@ export async function isDiscussionRecipientKeyPreparationRequiredInTx(tx: Tx, in
     const audience = input.context.audienceAccountIds ?? await resolveDiscussionAudienceInTx(tx, input.discussionId);
     const recipientIds = audience.filter(accountId => accountId !== input.context.ownerAccountId);
     if (recipientIds.length === 0) return false;
-    const [accounts, envelopes] = await Promise.all([
+    const [accounts, envelopes, current] = await Promise.all([
         tx.account.findMany({ where: { id: { in: recipientIds } }, select: RECIPIENT_READINESS_SELECT }),
         tx.discussionKeyEnvelope.findMany({ where: { discussionId: input.discussionId,
             recipientAccountId: { in: recipientIds } }, select: {
                 recipientAccountId: true, encryptedDataKey: true, recipientContentPublicKeyFingerprint: true,
             } }),
+        pqcWriterActivationEnabled ? readCurrentAccountResourceRecipientsInTx(tx, recipientIds) : undefined,
     ]);
     const envelopesByAccountId = new Map(envelopes.map(envelope => [envelope.recipientAccountId, envelope]));
     return accounts.some(account => {
         const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
-        if (readiness.status !== 'available') return false;
+        const recipient = current?.get(account.id);
+        if (pqcWriterActivationEnabled ? !recipient : readiness.status !== 'available') return false;
         const envelope = envelopesByAccountId.get(account.id);
-        return envelope === undefined || projectResourceRecipientEnvelope(account, envelope, readiness) === null;
+        return envelope === undefined || projectCurrentResourceRecipientEnvelope(account, envelope, readiness, recipient) === null;
     });
 }
 
