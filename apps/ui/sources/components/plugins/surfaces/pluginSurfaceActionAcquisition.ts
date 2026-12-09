@@ -48,6 +48,24 @@ export function resolveProjectedContributedAction(input: DispatchPluginSurfaceAc
     } catch { return null; }
 }
 
+/** An Account-selected daemon declaration carries admission policy, never execution placement. */
+function resolveAccountDeclaredAdmissionAction(
+    input: DispatchPluginSurfaceActionInput,
+    identity: PluginContributionIdentityV1,
+    accountExecution: PluginAccountExecutionAdmission,
+): PluginUiActionProjection | null {
+    if (!input.admissionOnly || accountExecution.kind !== 'available') return null;
+    const declaration = accountExecution.manifest.contributes.actions.find(action => action.id === identity.localId);
+    if (!declaration || declaration.execution.target !== 'daemon') return null;
+    return {
+        ...declaration,
+        pluginId: identity.pluginId,
+        occurrenceId: accountExecution.custodyId,
+        available: true,
+        accountActionDeclaration: declaration,
+    } satisfies PluginUiActionProjection;
+}
+
 /** A targeted mount may omit a callee; its realm's owner supplies it. */
 export async function acquirePluginSurfaceContributedAction(input: DispatchPluginSurfaceActionInput,
     identity: PluginContributionIdentityV1, machine?: PluginSurfaceContributedActionBinding,
@@ -58,19 +76,23 @@ export async function acquirePluginSurfaceContributedAction(input: DispatchPlugi
         const availability = readPluginAccountAvailability(accountLifetime.scope);
         // A nested caller can supply the declaration it just read for placement.
         // The projection and its occurrence still come from the current owner.
-        if (accountDeclaration === undefined) await availability.ensureCurrentAccountExecution(identity.pluginId);
+        const accountExecution = accountDeclaration ?? await availability.ensureCurrentAccountExecution(identity.pluginId);
         const account = availability.readAccountUiProjection();
         const resolveAccount = createPluginUiProjectedActionResolver(account?.actionsById);
-        if (resolveAccount(identity)?.hostAccountOrigin) {
+        const accountAction = resolveAccount(identity);
+        const action = accountAction?.hostAccountOrigin
+            ? accountAction
+            : resolveAccountDeclaredAdmissionAction(input, identity, accountExecution);
+        if (action) {
             const acquired = { ...input,
                 pluginUiProjection: mergeInstalledPluginUiProjections(account ? [account] : [], input.pluginUiProjection ?? null),
                 resolveContributedAction: (candidate: PluginContributionIdentityV1) => candidate.pluginId === identity.pluginId
-                    && candidate.localId === identity.localId ? resolveAccount(candidate) : input.resolveContributedAction?.(candidate) ?? null,
+                    && candidate.localId === identity.localId ? action : input.resolveContributedAction?.(candidate) ?? null,
             };
-            const action = resolveProjectedContributedAction(acquired, identity);
-            if (!action) return failure('unavailable', 'plugin_surface_action_projection_unavailable', { retryable: false });
-            if (input.settleAcquiredAccountClientAction && action.execution.target === 'client') {
-                await input.settleAcquiredAccountClientAction(action);
+            const acquiredAction = resolveProjectedContributedAction(acquired, identity);
+            if (!acquiredAction) return failure('unavailable', 'plugin_surface_action_projection_unavailable', { retryable: false });
+            if (input.settleAcquiredAccountClientAction && acquiredAction.execution.target === 'client') {
+                await input.settleAcquiredAccountClientAction(acquiredAction);
             }
             return acquired;
         }

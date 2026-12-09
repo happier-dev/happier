@@ -11250,6 +11250,67 @@ describe('present-user confirmation for daemon-target Actions', () => {
         expect(contributed).not.toHaveBeenCalled();
     });
 
+    it('admits a cold mounted Channels Account connection save from its selected declaration without invoking the stopped Machine', async () => {
+        const [{ PLUGIN_MANIFEST }, { CONVERSATION_MANAGEMENT_ACTION_IDS_V1 }] = await Promise.all([
+            import('../../../../../../packages/plugins/channels/src/manifest'),
+            import('@happier-dev/channels-protocol/v1'),
+        ]);
+        const normalized = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!normalized.ok) throw new Error('Channels manifest must ingest');
+        const identity = { pluginId: normalized.manifest.id,
+            localId: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionUpdate };
+        const declaration = normalized.manifest.contributes.actions.find(action => action.id === identity.localId);
+        if (!declaration || declaration.execution.target !== 'daemon') {
+            throw new Error('Expected the Channels connection save daemon declaration');
+        }
+        const accountLifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(rpcHomes.get('server-client-action')!.id));
+        publishClientActionAvailabilityFixture(accountLifetime.scope, normalized.manifest);
+        onTestFinished(() => clearPluginAccountAvailabilityProjection(accountLifetime.scope));
+        // Daemon Actions are intentionally not executable from the Account UI projection.
+        expect(readPluginAccountAvailability(accountLifetime.scope).readAccountUiProjection()?.actionsById[
+            buildQualifiedPluginContributionKey(identity)
+        ]).toBeUndefined();
+        const storage = getStorage();
+        const previous = storage.getState();
+        storage.setState(state => ({ ...state, settings: { ...state.settings,
+            actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
+                actions: { [formatQualifiedPluginActionId(identity)]: { approvalRequiredSurfaces: ['ui'] } },
+            }),
+        } }));
+        const requestCurrentIntent = vi.fn(async ({ fingerprint }: Readonly<{ fingerprint: string }>) => ({
+            status: 'approved' as const, fingerprint,
+        }));
+        const stoppedMachine = vi.fn<PluginSurfaceContributedActionTransport>(async () => {
+            throw new Error('cold admission must not invoke the stopped Machine');
+        });
+        try {
+            await expect(dispatchPluginSurfaceAction({
+                admissionOnly: true,
+                action: identity,
+                input: { connectionId: 'connection-cold', expectedRevision: 1, enabled: true },
+                actionAccountLifetime: accountLifetime,
+                resolveContributedAction: () => null,
+                requestCurrentIntent,
+                contributedAction: { machineId: 'stopped-machine', serverId: accountLifetime.scope.serverId,
+                    accountLifetime, execute: stoppedMachine },
+            })).resolves.toEqual({ ok: true, result: { admitted: true } });
+            expect(requestCurrentIntent).toHaveBeenCalledOnce();
+            expect(stoppedMachine).not.toHaveBeenCalled();
+            expect(daemonRpc).not.toHaveBeenCalled();
+            await expect(dispatchPluginSurfaceAction({
+                action: identity,
+                input: { connectionId: 'connection-cold', expectedRevision: 1, enabled: true },
+                actionAccountLifetime: accountLifetime,
+                resolveContributedAction: () => null,
+                contributedAction: { machineId: 'stopped-machine', serverId: accountLifetime.scope.serverId,
+                    accountLifetime, execute: stoppedMachine },
+            })).resolves.toMatchObject({ ok: false, reason: 'plugin_surface_action_projection_unavailable' });
+            expect(stoppedMachine).not.toHaveBeenCalled();
+        } finally {
+            storage.setState(previous);
+        }
+    });
+
     it('validates reviewed daemon operands before presenting the exact input and dispatching', async () => {
         clientActionSchemasByQualifiedId.set('acme.releases/publish', { inputSchema: {
             type: 'object', properties: { skippedRequirements: { type: 'array', items: {
