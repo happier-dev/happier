@@ -81,6 +81,13 @@ it('runs Account provisioner options and acquire, then refuses both roles when t
     const controller = { machineId: machine.target.machineId, installationId: installation.installationId };
 
     async function install(version: string, publishAccountArtifact: boolean) {
+      if (!publishAccountArtifact) {
+        // Disable Account hosting before installing and selecting this release so the
+        // installing daemon does not publish its portable Account executable in the background.
+        const hosting = await ui!.executeConfirmed('plugins.account.hosting.set', { pluginId: contribution.pluginId, enabled: false },
+          { surface: 'ui', authority: 'present_user', serverId: ui!.serverId, actionCaller: { kind: 'host' } });
+        expect(hosting, JSON.stringify(hosting)).toMatchObject({ ok: true, result: { kind: 'updated' } });
+      }
       const root = join(testDir, `provider-${version}`);
       const declaration = { ...manifest, version };
       await mkdir(join(root, '.happier-plugin'), { recursive: true });
