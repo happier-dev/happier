@@ -35,12 +35,17 @@ import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAcc
 import { t } from '@/text';
 
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { TreeDropOutline, useEntityDragDropRuntime, useEntityDropDomBinding, useEntityDropTarget, useEntityDropTargetState,
+    type WindowBounds } from '@/components/ui/treeDragDrop';
+import { useDragSessionWindowBounds } from '@/components/ui/treeDragDrop/registry/useDragSessionWindowBounds';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { SideChatContext, type SideChatTarget } from './SideChatProvider';
 import { SideChatDockedContext, SideChatLauncherReserveContext } from './sideChatLauncherReserve';
 import { SideChatFloatingFrame } from './SideChatFloatingFrame';
 import { SideChatSheetGrabber, SideChatWindowSurface, SideChatWindowTitle } from './SideChatWindowChrome';
 import type { SideChatSheetDetentChange } from './sideChatSheetDetent';
 import { registerSideChatActionOwner } from './sideChatActionOwner';
+import { createSideChatLauncherDropTarget } from './sideChatEntityDrop';
 import { readSideChatDeviceState, saveSideChatDeviceState } from './sideChatDeviceState';
 import { createSideChatPresentation, isSideChatBodyVisible, isSideChatOverlayPresented, type SideChat, type SideChatOpenResult, type SideChatPresentation } from './sideChatPresentation';
 import { useSideChatSwitcherShortcut } from './useSideChatSwitcherShortcut';
@@ -379,6 +384,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                     </SideChatDockedContext.Provider>
                     {presentation && lifetime ? <SideChatLauncherButton
                         launcherRef={launcher}
+                        scope={lifetime.scope}
                         onPress={pressLauncher}
                         controlRef={registerLauncherControl}
                         expanded={activeSwitcher !== null}
@@ -426,8 +432,31 @@ const SideChatLauncherReserveBoundary = React.memo(function SideChatLauncherRese
     </SideChatLauncherReserveContext.Provider>;
 });
 
+const LAUNCHER_DROP_KINDS = Object.freeze(['session'] as const);
+const LAUNCHER_DROP_OUTLINE_STYLE = Object.freeze({ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, pointerEvents: 'none' } as const);
+
+/** The launcher's drop place; only this leaf subscribes to admission, so pointer frames never rerender the host. */
+function SideChatLauncherDropTarget(props: Readonly<{
+    targetId: string;
+    scope: ServerAccountScope;
+    bounds: () => WindowBounds | null;
+    measure: () => Promise<void>;
+}>): React.ReactElement | null {
+    const runtime = useEntityDragDropRuntime();
+    const executeAction = React.useMemo(() => createFrontDoorActionExecute(), []);
+    const target = React.useMemo(() => createSideChatLauncherDropTarget({
+        id: props.targetId, scope: props.scope, getBounds: props.bounds, measureBounds: props.measure,
+        isCurrent: () => true, executeAction,
+    }), [executeAction, props.bounds, props.measure, props.scope, props.targetId]);
+    useEntityDropTarget(runtime, target);
+    const snapshot = useEntityDropTargetState(runtime, props.targetId);
+    return snapshot?.admission?.status === 'allowed' && snapshot.phase === 'carrying'
+        ? <TreeDropOutline visual={{ kind: 'outline', targetId: props.targetId }} style={LAUNCHER_DROP_OUTLINE_STYLE} /> : null;
+}
+
 const SideChatLauncherButton = React.memo(function SideChatLauncherButton(props: Readonly<{
     launcherRef: React.RefObject<View | null>;
+    scope: ServerAccountScope;
     onPress: (event: Parameters<typeof readPressFocusReturnTarget>[0]) => void;
     controlRef: (target: FocusReturnTarget) => void;
     expanded: boolean;
@@ -438,11 +467,26 @@ const SideChatLauncherButton = React.memo(function SideChatLauncherButton(props:
         () => [styles.launcher, { top: insets.top + theme.space.s8, right: insets.right + theme.space.s8 }],
         [insets.right, insets.top, theme.space.s8],
     );
-    return <View ref={props.launcherRef} style={launcherStyle}>
+    // A Session dragged onto the launcher opens in Side Chat; the switcher and menu stay the keyboard path.
+    const runtime = useEntityDragDropRuntime();
+    const targetId = React.useId();
+    const host = React.useRef<View | null>(null);
+    const hostBounds = useDragSessionWindowBounds(runtime, host);
+    const dropDomOptions = React.useMemo(() => ({ captureKinds: LAUNCHER_DROP_KINDS, beforeRelease: hostBounds.invalidate }), [hostBounds.invalidate]);
+    const dropRef = useEntityDropDomBinding(runtime, dropDomOptions);
+    const { launcherRef } = props;
+    const attach = React.useCallback((node: View | null) => {
+        launcherRef.current = node;
+        host.current = node;
+        hostBounds.invalidate();
+        dropRef(node);
+    }, [dropRef, hostBounds, launcherRef]);
+    return <View ref={attach} collapsable={false} style={launcherStyle} onLayout={hostBounds.onLayout}>
         <IconButton iconName="sparkle" accessibilityLabel={t('sideChat.openSwitcher')}
             onPress={props.onPress}
             controlRef={props.controlRef} expanded={props.expanded} hasPopup="dialog"
             shortcutCommandId="sideChat.switcher.open" testID="side-chat-launcher" />
+        <SideChatLauncherDropTarget targetId={targetId} scope={props.scope} bounds={hostBounds.getBounds} measure={hostBounds.measure} />
     </View>;
 });
 
