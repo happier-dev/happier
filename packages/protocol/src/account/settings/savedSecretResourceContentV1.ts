@@ -15,6 +15,12 @@ export {
 
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
+import { pqcWriterActivationEnabled } from '../../crypto/pqcWriterActivation.js';
+import {
+  AccountRecipientKeyUnavailableError,
+  resolveVerifiedResourceRecipientV1,
+  sealAccountRecipientDataKey,
+} from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { computeContentPublicKeyFingerprint } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import type {
   SavedSecretResourceEnvelopeCensusRecipientV1,
@@ -102,6 +108,38 @@ export function prepareSavedSecretResourceRecipientEnvelopesV1(params: Readonly<
         randomBytes: params.randomBytes,
       }),
     }]);
+}
+
+/**
+ * Saved Secret-shaped audiences already carry the Home's owed decision. For
+ * a fresh data key all addressed recipients must receive a new envelope.
+ */
+export async function sealSavedSecretResourceRecipientEnvelopesV1(params: Readonly<{
+  recipients: readonly SavedSecretResourceEnvelopeCensusRecipientV1[];
+  resourceDataKey: Uint8Array;
+  randomBytes: (length: number) => Uint8Array;
+  purpose: 'saved-secret' | 'private-label' | 'machine-preset';
+  homeId?: string | null;
+  freshKey?: boolean;
+}>): Promise<readonly Readonly<{ recipientAccountId: string; encryptedDataKey: string; recipientContentPublicKeyFingerprint: string }>[]> {
+  if (!pqcWriterActivationEnabled) return prepareSavedSecretResourceRecipientEnvelopesV1(params);
+  const prepared = [];
+  for (const row of params.recipients) {
+    if (!params.freshKey && row.envelopeStatus === 'prepared') continue;
+    if (!row.signedXWingRecipient && row.readiness.status !== 'available' && !params.freshKey) continue;
+    if (!params.homeId || !row.signedXWingRecipient || !row.recipientEd25519Pk) {
+      throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
+    }
+    const recipient = await resolveVerifiedResourceRecipientV1({
+      ...row, homeId: params.homeId, accountId: row.account.accountId,
+    });
+    if (!recipient) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+    prepared.push(await sealAccountRecipientDataKey({
+      recipient: { kind: 'other', recipient },
+      dataKey: params.resourceDataKey, purpose: params.purpose, randomBytes: params.randomBytes,
+    }));
+  }
+  return prepared;
 }
 
 const EncryptedSavedSecretResourcePayloadV1Schema = lazyZodSchema(() => z.strictObject({

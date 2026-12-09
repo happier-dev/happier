@@ -15,7 +15,8 @@ import {
     PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,
     type PrivateLabelRecipientCensusOwnerV1,
 } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
-import { prepareSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { sealSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { SavedSecretResourceEnvelopeCensusRecipientV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -89,6 +90,7 @@ export type PrivateLabelAccountContextResponseV1 = Readonly<{
 
 export type PrivateLabelAccountContextV1 = Readonly<{
     accountId: string;
+    homeId?: string | null;
     isCurrent: () => boolean;
     /** Captured Account mode is the authority for a new label; a census only names its audience. */
     resolveContentEncryptionMode: (signal?: AbortSignal) => Promise<'plain' | 'e2ee' | null>;
@@ -102,7 +104,7 @@ export type PrivateLabelAccountContextV1 = Readonly<{
  * an ambient Home for every row.
  */
 export type PrivateLabelActionAccountContextV1 = Pick<LazyActionAccountContext,
-    'accountId' | 'assertCurrent' | 'request' | 'resolveAccountEncryption' | 'serverId'>;
+    'accountId' | 'assertCurrent' | 'request' | 'resolveAccountEncryption' | 'serverId'> & Partial<Pick<LazyActionAccountContext, 'serverIdentityId'>>;
 
 /**
  * The only UI owner for label sealing/opening: it asks the Home for the exact current
@@ -149,26 +151,31 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
                     continue;
                 }
                 const dataKey = getRandomBytes(tweetnacl.secretbox.keyLength);
-                const prepared = prepareSavedSecretResourceRecipientEnvelopesV1({
-                    recipients: census.recipients,
-                    resourceDataKey: dataKey,
-                    randomBytes: getRandomBytes,
-                });
-                // A fresh DEK needs every exact census recipient. `prepared` belongs to a
-                // different persisted resource and cannot be borrowed for this label.
-                if (prepared.length !== census.recipients.length) return null;
-                labels.push(sealPrivateLabelV1({
-                    mode: 'e2ee', binding: label.binding, value: label.value, dataKey,
-                    recipients: prepared.map((recipient) => ({
-                        accountId: recipient.recipientAccountId,
-                        envelope: {
-                            encryptedDataKey: recipient.encryptedDataKey,
-                            recipientContentPublicKeyFingerprint: recipient.recipientContentPublicKeyFingerprint,
-                        },
-                    })),
-                    randomBytes: getRandomBytes,
-                }));
+                try {
+                    const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({
+                        recipients: census.recipients, purpose: 'private-label', homeId: context.homeId, freshKey: true,
+                        resourceDataKey: dataKey,
+                        randomBytes: getRandomBytes,
+                    });
+                    // A fresh DEK needs every exact census recipient. `prepared` belongs to a
+                    // different persisted resource and cannot be borrowed for this label.
+                    if (prepared.length !== census.recipients.length) return null;
+                    labels.push(sealPrivateLabelV1({
+                        mode: 'e2ee', binding: label.binding, value: label.value, dataKey,
+                        recipients: prepared.map((recipient) => ({
+                            accountId: recipient.recipientAccountId,
+                            envelope: {
+                                encryptedDataKey: recipient.encryptedDataKey,
+                                recipientContentPublicKeyFingerprint: recipient.recipientContentPublicKeyFingerprint,
+                            },
+                        })),
+                        randomBytes: getRandomBytes,
+                    }));
+                } finally {
+                    dataKey.fill(0);
+                }
             }
+            assertContextCurrent(context, input.signal);
             return labels;
         } catch (error) {
             rethrowLifecycleFailure(error, input.signal);
@@ -214,8 +221,9 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
             assertContextCurrent(context, input.signal);
             if (!dataKey || openPrivateLabelV1({ binding: input.binding, label: input.label,
                 readPolicy: { kind: 'team-resource' }, dataKey }) === null) return null;
-            const prepared = prepareSavedSecretResourceRecipientEnvelopesV1({ recipients: input.recipients,
-                resourceDataKey: dataKey, randomBytes: getRandomBytes });
+            const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({ recipients: input.recipients,
+                resourceDataKey: dataKey, randomBytes: getRandomBytes, purpose: 'private-label', homeId: context.homeId });
+            assertContextCurrent(context, input.signal);
             if (!prepared.length || prepared.length !== input.recipients.length) return null;
             return { content: input.label.content, recipients: prepared.map(recipient => ({
                 accountId: recipient.recipientAccountId,
@@ -238,6 +246,7 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
 export function createPrivateLabelClientForActionAccountContext(account: PrivateLabelActionAccountContextV1) {
     return createPrivateLabelClientForAccountContext({
         accountId: account.accountId,
+        homeId: account.serverIdentityId,
         isCurrent: () => {
             account.assertCurrent();
             return true;
@@ -311,6 +320,7 @@ export async function openPrivateLabelBatch(
 export function createPrivateLabelClient(scope: ServerAccountScope) {
     return createPrivateLabelClientForAccountContext({
         accountId: scope.accountId,
+        homeId: getServerProfileById(scope.serverId)?.serverIdentityId,
         isCurrent: () => true,
         resolveContentEncryptionMode: async (signal) => {
             const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');

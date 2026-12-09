@@ -3,6 +3,12 @@ import tweetnacl from 'tweetnacl';
 import { PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1 } from './personalSavedSecretActionsV1.js';
 
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
+import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '../../crypto/accountPqEnrollment.js';
+import { openEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '../../crypto/keyDerivation.js';
+import { pqcWriterActivationEnabled } from '../../crypto/pqcWriterActivation.js';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '../../crypto/xWingDraft11.js';
+import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from './savedSecretCatalogV1.js';
 import { ACCOUNT_SETTING_MAX_STRING_BYTES } from './catalog/accountSettingBounds.js';
 import {
   SAVED_SECRET_RESOURCE_MAX_CIPHERTEXT_BYTES_V1,
@@ -10,6 +16,7 @@ import {
   SavedSecretResourceStoredContentV1Schema,
   openSavedSecretResourceStoredContentV1,
   sealSavedSecretResourceStoredContentV1,
+  sealSavedSecretResourceRecipientEnvelopesV1,
   prepareSavedSecretResourceUpdateContentV1,
 } from './savedSecretResourceContentV1.js';
 import {
@@ -39,6 +46,45 @@ function sealRawPayload(payload: unknown, resourceDataKey: Uint8Array): string {
 }
 
 describe('savedSecretResourceContentV1', () => {
+  it.runIf(pqcWriterActivationEnabled)('rewraps an owed key only to the independently bound current Account', async () => {
+    const recoverySecret = new Uint8Array(32).fill(17);
+    const homeId = 'srv_12345678901234567890123456789012';
+    const accountId = 'secret-owner';
+    const ed25519Pk = encodeBase64(tweetnacl.sign.keyPair.fromSeed(recoverySecret).publicKey, 'base64url');
+    const facts = { homeId, accountId, ed25519Pk, predecessorInstallations: [] };
+    const proof: { value?: AccountPqEnrollmentV1 } = {};
+    await enrollAccountFromRecoverySecretV1({ ...facts, recoverySecret, randomBytes: deterministicRandomBytes,
+      credentialIsCurrent: async () => true,
+      mutate: async request => {
+        if (request.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
+        const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
+        proof.value = { binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
+        return { status: 'enrolled', enrollment: proof.value };
+      },
+    });
+    const row = SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
+      account: { kind: 'account', accountId, firstName: 'Owner', lastName: null, username: null, avatarUrl: null },
+      readiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+      envelopeStatus: 'stale', signedXWingRecipient: proof.value, recipientEd25519Pk: ed25519Pk,
+    });
+    const dataKey = new Uint8Array(32).fill(18);
+    const params = { recipients: [row], resourceDataKey: dataKey, randomBytes: deterministicRandomBytes, purpose: 'saved-secret' as const };
+    const [prepared] = await sealSavedSecretResourceRecipientEnvelopesV1({ ...params, homeId });
+    const kem = await loadXWingDraft11();
+    const [current, old] = await Promise.all([
+      createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret))),
+      createXWingDraft11Recipient(new Uint8Array(32).fill(19)),
+    ]);
+    const envelope = decodeBase64(prepared!.encryptedDataKey);
+    expect(openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'saved-secret', recipient: current, kem })).toEqual(dataKey);
+    expect(openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'saved-secret', recipient: old, kem })).toBeNull();
+    await expect(sealSavedSecretResourceRecipientEnvelopesV1({ ...params, homeId: 'srv_00000000000000000000000000000000' }))
+      .rejects.toMatchObject({ code: 'recipient_key_unavailable' });
+    await expect(sealSavedSecretResourceRecipientEnvelopesV1({
+      ...params, homeId, recipients: [{ ...row, envelopeStatus: 'prepared' }],
+    })).resolves.toEqual([]);
+  });
+
   it('stores a consented Connected Account reference without a rotating token copy', () => {
     const referenced = {
       v: 3 as const, name: 'Cloud Social', kind: 'token' as const,

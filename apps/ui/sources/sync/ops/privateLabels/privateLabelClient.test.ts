@@ -4,7 +4,9 @@ import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import tweetnacl from 'tweetnacl';
+import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -54,6 +56,52 @@ it('opens a directory Team Group label through the captured Account after rotati
             resolveAccountEncryption: async () => ({ accountMode: 'e2ee', encryption }),
         });
         await expect(client.open({ binding, label, readPolicy: { kind: 'team-resource' } })).resolves.toBe('Rotated label');
+    } finally {
+        encryption.retireAccountMaterial();
+    }
+});
+
+it.runIf(pqcWriterActivationEnabled)('seals an ordinary Home Action label for its signed current Account', async () => {
+    const homeId = 'srv_12345678901234567890123456789012';
+    const accountId = 'owner';
+    const recoverySecret = new Uint8Array(32).fill(17);
+    const ed25519Pk = encodeBase64(tweetnacl.sign.keyPair.fromSeed(recoverySecret).publicKey, 'base64url');
+    const facts = { homeId, accountId, ed25519Pk, predecessorInstallations: [] };
+    const proof: { value?: AccountPqEnrollmentV1 } = {};
+    await enrollAccountFromRecoverySecretV1({ ...facts, recoverySecret, randomBytes: n => new Uint8Array(n).fill(31),
+        credentialIsCurrent: async () => true,
+        mutate: async request => {
+            if (request.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
+            const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
+            proof.value = { binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
+            return { status: 'enrolled', enrollment: proof.value };
+        },
+    });
+    const row = { ...recipient(accountId, tweetnacl.box.keyPair().publicKey),
+        signedXWingRecipient: proof.value, recipientEd25519Pk: ed25519Pk };
+    const encryption = Encryption.createForRotatedAccount({
+        readContentRoot: async () => deriveAccountContentRootV2(recoverySecret),
+        readHistory: { readContent: async () => null },
+    });
+    const context = { accountId, serverId: homeId, serverIdentityId: homeId, assertCurrent: () => undefined,
+        request: async () => new Response(JSON.stringify({ contentEncryptionMode: 'e2ee', recipients: [row] })),
+        resolveAccountEncryption: async () => ({ accountMode: 'e2ee' as const, encryption }),
+    };
+    const input = {
+        owner: { kind: 'account', accountId } as const,
+        binding: { entity: 'account_api_token', field: 'label', id: 'api-token' } as const,
+        value: 'Rotated label',
+    };
+    try {
+        const client = createPrivateLabelClientForActionAccountContext(context);
+        const stored = await client.seal(input);
+        if (!stored) throw new Error('Current Account label preparation was refused');
+        const label = projectPrivateLabelForRecipientV1({ stored, recipientAccountId: accountId });
+        const envelope = stored.recipients[0]?.envelope.encryptedDataKey ?? '';
+        expect(readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(envelope))).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+        await expect(client.open({ binding: input.binding, label, readPolicy: { kind: 'team-resource' } })).resolves.toBe(input.value);
+        const wrongHome = createPrivateLabelClientForActionAccountContext({ ...context, serverIdentityId: 'srv_00000000000000000000000000000000' });
+        await expect(wrongHome.seal(input)).resolves.toBeNull();
     } finally {
         encryption.retireAccountMaterial();
     }
