@@ -9,6 +9,7 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/pro
 import { isDeploymentRepositoryPushEventV1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTimestampV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import type { Tx } from '@/storage/inTx';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
@@ -17,6 +18,7 @@ import { loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx,
     type DeploymentEnvironmentRow } from './deploymentEnvironmentService';
 import { admitDeploymentStoredContentInTx, deploymentContentReference } from './deploymentStoredContent';
 import { publishDeploymentChangesInTx } from './deploymentPublication';
+import type { DeploymentReviewedChildAdmission } from './deploymentAcceptedExecution';
 
 type SkippedReceipt = Readonly<{ id: string; environmentId: string; revision: number; state: string }>;
 type PendingAdmission = Extract<DeploymentReceiptResultV1, { ok: false }>
@@ -142,6 +144,7 @@ export async function cancelDeploymentPendingOperationInTx(tx: Tx, actorAccountI
 export async function admitDeploymentPendingInTx(tx: Tx, row: DeploymentEnvironmentRow,
     input: DeploymentDeployAdmissionInputV1, busy: boolean, actorAccountId: string,
     binding?: ExternalActionExecutionAuthorizationBindingV1,
+    reviewedChild?: DeploymentReviewedChildAdmission,
 ): Promise<PendingAdmission> {
     const retained = readDeploymentPendingContent(row);
     if (!retained.ok) return retained;
@@ -154,8 +157,11 @@ export async function admitDeploymentPendingInTx(tx: Tx, row: DeploymentEnvironm
         if (captured.requesterAccountId !== actorAccountId) return deploymentFailure('deployment_access_denied');
         if (captured.serverId !== input.serverId || captured.requestKey !== input.requestKey
             || captured.actionOperationId !== input.actionOperationId) return deploymentFailure('deployment_conflict');
+        const reviewedPreview = binding?.actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1
+            && reviewedChild?.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && reviewedChild.role === 'preview.deploy'
+            && reviewedChild.environmentId === row.id;
         if (!binding || binding.accountId !== actorAccountId || binding.serverIdentityId !== captured.serverId
-            || binding.actionId !== 'deployments.deploy' || binding.target.kind !== 'machine'
+            || (binding.actionId !== DEPLOYMENT_DEPLOY_ACTION_ID_V1 && !reviewedPreview) || binding.target.kind !== 'machine'
             || binding.target.machineId !== captured.controller.machineId || binding.machineId !== captured.controller.machineId
             || binding.installationId !== captured.controller.installationId) return deploymentFailure('deployment_access_denied');
         if (busy) return { ok: true as const, changed: false as const, result: { ok: true as const,

@@ -10,6 +10,10 @@ import { readReviewedDeploymentDeployInput } from '@/api/externalActionExecution
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { DEFAULT_DEPLOYMENT_ON_FAILURE_V1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { readHostAdmittedReviewedChildRoleV1, readHostAdmittedReviewedChildV1, readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { readDeploymentReviewedChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 type PendingRecoveryRequest = Readonly<{
     input: unknown; context: ActionExecutorContext;
@@ -28,11 +32,19 @@ export async function readPendingDeploymentRecoveryAdmission(request: PendingRec
     if (!input.success || !('whenBusy' in input.data) || input.data.whenBusy !== 'supersede' || !input.data.requestKey) return undefined;
     const refuse = (code: string): never => { throw new RpcError(code, code); };
     const authorization = request.context.externalActionExecutionAuthorization;
+    const original = { envelope: request.context.originalActionEnvelope, signal: request.context.signal };
     const requester = readRequesterAccountActionContext(authorization);
-    if (!authorization || authorization.binding.actionId !== 'deployments.deploy' || !requester
-        || !await requester.isCurrent() || request.context.signal?.aborted) return refuse('action_forbidden');
-    const reviewed = await readReviewedDeploymentDeployInput({ authorization,
-        envelope: request.context.originalActionEnvelope, signal: request.context.signal });
+    if (!authorization || !requester || !await requester.isCurrent() || request.context.signal?.aborted) return refuse('action_forbidden');
+    const binding = authorization.binding;
+    let reviewed;
+    if (binding.actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) {
+        const child = readHostAdmittedReviewedChildV1(request.context);
+        if (child?.role !== 'preview.deploy'
+            || !readDeploymentReviewedChildV1(binding, child, DEPLOYMENT_DEPLOY_ACTION_ID_V1)
+            || !sameStrictJsonValue(child.input, request.input)) return refuse('action_forbidden');
+        // The issuer's admitted operand is the same input already parsed above.
+        reviewed = input.data;
+    } else reviewed = await readReviewedDeploymentDeployInput({ authorization, ...original });
     if (!reviewed || reviewed.environmentId !== input.data.environmentId || reviewed.requestKey !== input.data.requestKey
         || !await isServerProfileHomeIdentity(reviewed.serverId, authorization.binding.serverIdentityId)) return refuse('action_forbidden');
     const raw = await request.read();
@@ -49,7 +61,6 @@ export async function readPendingDeploymentRecoveryAdmission(request: PendingRec
     if ('contentArtifactId' in input.data && (!input.data.pendingDeploy
         || !isDeepStrictEqual(pendingDeploy, input.data.pendingDeploy))) return refuse('deployment_conflict');
     if (!pendingAdmission) return refuse('operation_unavailable');
-    const binding = authorization.binding;
     if (!environment.capabilities.deploy || pendingAdmission.requesterAccountId !== request.scope.accountId
         || binding.accountId !== request.scope.accountId || pendingAdmission.serverId !== binding.serverIdentityId
         || !await isServerProfileHomeIdentity(request.custody.serverId, binding.serverIdentityId)
@@ -67,11 +78,16 @@ export async function readCompactPendingDeploymentRecovery(request: Omit<Pending
     readResource: Parameters<typeof readPendingDeploymentIntentForHost>[1]['readResource'];
     assertCurrent(): Promise<void>;
 }>) {
+    // The local issuer can start a new reviewed child. Without signed requester
+    // custody there is no authority to open or recover a retained pending slot.
+    const { context, input } = request;
+    if (!context.externalActionExecutionAuthorization && !context.externalActionCredential && !context.rpcSessionAuthorization
+        && readHostAdmittedReviewedChildRoleV1(context, DEPLOYMENT_DEPLOY_ACTION_ID_V1, input) === 'preview.deploy'
+        && readHostReviewedChildOperationV1(context, DEPLOYMENT_DEPLOY_ACTION_ID_V1, input)?.parent.actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) return undefined;
     const retained = await readPendingDeploymentRecoveryAdmission(request);
     if (!retained?.current.pendingDeploy) return undefined;
     const pendingDeploy = retained.current.pendingDeploy;
     const captured = await readPendingDeploymentIntentForHost({ environment: retained.current.environment, pendingDeploy }, request);
-    const input = request.input;
     // Recovery consumes the admitted pin, including native intents without a platform method.
     const sourceMethod = input.sourceMethod ?? captured.sourceMethod;
     const refuse = (code: string): never => { throw new RpcError(code, code); };

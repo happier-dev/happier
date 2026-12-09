@@ -147,7 +147,7 @@ export async function prepareForkPreviewCreateForHost(input: Readonly<{
                     domainId: input.domain.domainId, url: input.domain.url } } } : {}),
                 input: normalizeStrictJsonValue({ serverId: prepared.serverId,
                     environmentId: created.environmentId, targetLinkId: created.runtimeTargetLinkId,
-                    requestKey: `${prepared.requestKey}-deploy`, sha }) });
+                    requestKey: `${prepared.requestKey}-deploy`, sha, whenBusy: 'supersede' }) });
             if (!deployed.ok) return deployed;
             if (input.domain) {
                 const settled = DeploymentReceiptAcceptedResultV1Schema.parse(deployed.result);

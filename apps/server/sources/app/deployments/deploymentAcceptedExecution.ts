@@ -14,6 +14,7 @@ import { deploymentInProgressStates } from '@happier-dev/protocol/deployments/de
 import { readDeploymentDatabaseReadAccessBindingChildV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 
 type AcceptedIdentity = Omit<DeploymentAcceptedExecutionV1, 'v'>;
+export type DeploymentReviewedChildAdmission = NonNullable<FastifyRequest['externalActionReviewedChildAdmission']>;
 type AcceptedTarget = Readonly<{ sourceKind: string; targetKind: string }>;
 type ReceiptCapture = Readonly<{
     acceptedControllerMachineId: string | null; acceptedControllerInstallationId: string | null;
@@ -36,7 +37,7 @@ export function isOwnServerDeploymentTarget(target: AcceptedTarget): boolean {
 
 /** Authentication retains the signed root while projecting its admitted effect. */
 export function readDeploymentExecutionEffectFromRequest(request: FastifyRequest): Readonly<{
-    binding: ExternalActionExecutionAuthorizationBindingV1; actionId: string;
+    binding: ExternalActionExecutionAuthorizationBindingV1; actionId: string; reviewedChild?: DeploymentReviewedChildAdmission;
 }> | null {
     const binding = request.externalActionExecutionAuthorizationBinding;
     const actionId = request.externalActionEffectActionId;
@@ -54,7 +55,7 @@ export function readDeploymentExecutionEffectFromRequest(request: FastifyRequest
             && readDeploymentDatabaseReadAccessBindingChildV1(binding, reviewed) !== undefined
         || reviewed !== undefined && isDeploymentDomainAddActionIdV1(reviewed.actionId) && actionId === reviewed.actionId
             && deploymentChildEffectActionIdForRootV1(binding.actionId, binding.deploymentPreparationAdmission, actionId) === actionId
-        ? { binding, actionId } : null;
+        ? { binding, actionId, ...(reviewed?.actionId === actionId ? { reviewedChild: reviewed } : {}) } : null;
 }
 
 /** Only authentication can supply capture facts; the original root is never rewritten. */

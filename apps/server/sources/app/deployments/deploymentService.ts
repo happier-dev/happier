@@ -32,7 +32,8 @@ import { readDeploymentDomainInventoryInTx, prepareDeploymentTeardownDomainsInTx
 import { admitDeploymentPendingInTx } from './deploymentPendingService';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { admitDeploymentAcceptedControllerInTx, createDeploymentAcceptedExecution,
-    deploymentAcceptedExecutionColumns, deploymentInProgressStates, isOwnServerDeploymentTarget, readDeploymentAcceptedExecution } from './deploymentAcceptedExecution';
+    deploymentAcceptedExecutionColumns, deploymentInProgressStates, isOwnServerDeploymentTarget, readDeploymentAcceptedExecution,
+    type DeploymentReviewedChildAdmission } from './deploymentAcceptedExecution';
 import { readDeploymentTeardownSubjectsInTx } from './deploymentTeardownSubjects';
 import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
 import { admitDeploymentTeardownEnvironmentRemovalInTx, removeAdmittedDeploymentEnvironmentInTx } from './deploymentDispositionService';
@@ -249,6 +250,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     authentication: DeploymentAuthentication = {},
     executionBinding?: ExternalActionExecutionAuthorizationBindingV1,
     admitted?: { environment: AdmittedDeploymentEnvironment; repeatedReceipt: Receipt | null },
+    reviewedChild?: DeploymentReviewedChildAdmission,
 ) {
     if (!admitted) await lockDeploymentEnvironmentInTx(tx, input.environmentId);
     const loaded = admitted?.environment ?? await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
@@ -413,7 +415,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     if (pendingModeFailure) return pendingModeFailure;
     let takePending = false;
     if (operation === 'deploy' && prepared) {
-        const pending = await admitDeploymentPendingInTx(tx, loaded.row, prepared, !!busy, actorAccountId, executionBinding);
+        const pending = await admitDeploymentPendingInTx(tx, loaded.row, prepared, !!busy, actorAccountId, executionBinding, reviewedChild);
         if (!pending.ok) return pending;
         if ('skipped' in pending && pending.skipped) {
             await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, pending.skipped.revision, pending.skipped.id);

@@ -70,7 +70,7 @@ import {
 } from '@happier-dev/protocol';
 import { isActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DeploymentEnvironmentCreationReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { type HostReviewedChildrenPlanV1, readHostAdmittedReviewedChildV1, readHostAdmittedReviewedParentV1, readHostAdmittedReviewedRootV1, readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { type HostReviewedChildrenPlanV1, readHostAdmittedReviewedChildV1, readHostAdmittedReviewedParentV1, readHostAdmittedReviewedRootV1, readHostReviewedChildOperationV1, retainHostReviewedChildAdmissionV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { admitForkPreviewDeploymentForHost, prepareForkPreviewCreateForHost } from './forkPreviewCreateForHost';
 import { readPreviewDomainForHost, preparePreviewDomainFactForHost } from './previewDomainForHost';
 import { createDeploymentCandidatePublicationV1, createDeploymentDomainContentArtifactIdV1, createDeploymentEnvironmentContentArtifactIdV1,
@@ -2590,7 +2590,12 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         prepareRecipients: false, includeSharedAudience: false, authorizationHeaders: artifactAuthorization(context) })),
                     open: artifactId => open(artifactId, context), assertCurrent: () => assertCurrent(context),
                 });
-                const result = await storage(actionId, prepared.input, context);
+                const reviewedPreview = readHostAdmittedReviewedChildV1(context)?.role === 'preview.deploy';
+                // Carry the pending owner's sealed operand in the same reviewed proof.
+                const pendingContext = reviewedPreview
+                    ? retainHostReviewedChildAdmissionV1(context, actionId, parsed.data, prepared.input) : context;
+                if (!pendingContext) return failure('action_forbidden');
+                const result = await storage(actionId, prepared.input, pendingContext);
                 if ('errorCode' in result || !('ok' in result) || !result.ok || !('kind' in result) || result.kind !== 'pending') return result;
                 if (result.environmentId !== prepared.input.environmentId
                     || result.actionOperationId !== prepared.intent.actionOperationId) return failure('deployment_conflict');
@@ -2654,8 +2659,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     async resume(): Promise<ReturnType<typeof DeploymentReceiptResultV1Schema.parse> | ActionExecuteFailure> {
                         if (!host.executePreparedPendingDeploy) return failure('unsupported_action');
                         await definitionRole(context);
+                        const sourceIntent = prepared.intent.sourceIntent;
                         const fresh = await prepareAdmittedDeployCandidate({ environmentId: prepared.input.environmentId,
-                            targetLinkId: prepared.input.targetLinkId, sourceIntent: prepared.intent.sourceIntent,
+                            targetLinkId: prepared.input.targetLinkId, sourceIntent,
+                            ...(reviewedPreview && sourceIntent.kind === 'repository' ? { sha: sourceIntent.sha } : {}),
                             ...(prepared.intent.sourceMethod ? { sourceMethod: prepared.intent.sourceMethod } : {}),
                             ...(prepared.intent.onFailure ? { onFailure: prepared.intent.onFailure } : {}),
                             requestKey: prepared.intent.requestKey, whenBusy: 'supersede', context });
@@ -2664,8 +2671,11 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             || fresh.content.sourceMethod !== prepared.intent.sourceMethod
                             || (fresh.content.onFailure ?? DEFAULT_OWN_SERVER_DEPLOYMENT_ON_FAILURE)
                                 !== (prepared.intent.onFailure ?? DEFAULT_OWN_SERVER_DEPLOYMENT_ON_FAILURE)) return failure('target_mismatch');
-                        const resumed = await host.executePreparedPendingDeploy({ ...fresh.input,
-                            pendingDeploy: prepared.input.pendingDeploy }, context);
+                        const resumedInput = { ...fresh.input, pendingDeploy: prepared.input.pendingDeploy };
+                        const resumedContext = reviewedPreview
+                            ? retainHostReviewedChildAdmissionV1(context, actionId, parsed.data, resumedInput) : context;
+                        if (!resumedContext) return failure('action_forbidden');
+                        const resumed = await host.executePreparedPendingDeploy(resumedInput, resumedContext);
                         return resumed.ok ? DeploymentReceiptResultV1Schema.parse(resumed.result) : resumed;
                     },
                 });

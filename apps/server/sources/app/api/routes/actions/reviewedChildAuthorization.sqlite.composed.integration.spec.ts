@@ -1334,6 +1334,47 @@ describe('public roots through real reviewed-child packet producers', () => {
         } finally { await f.close(); }
     });
 
+    it('reuses the pending Deploy slot under the exact reviewed preview Create child', async () => {
+        const fixture = await deploymentFixture();
+        try {
+            const { input, root, environment, link } = await allocateReviewedPreview(fixture);
+            const f = { ...fixture, environment, link };
+            const active = await db.deployment.create({ data: { environmentId: environment.id, targetLinkId: link.id,
+                operation: 'deploy', state: 'running', requestKey: crypto.randomUUID(), requestedByAccountId: f.account.id,
+                actionOperationId: crypto.randomUUID(), ...await f.artifact('deployment-receipt.v1') } });
+            const receipt = createDeploymentReceiptDetailV1();
+            const sourceIntent = receipt.content.sourceIntent;
+            if (!sourceIntent || sourceIntent.kind !== 'repository') throw new Error('Expected a repository Deploy fixture');
+            const requestKey = root.binding.requestId;
+            const actionOperationId = crypto.randomUUID();
+            const reviewed = { ...f.deployInput, serverId: f.serverId, environmentId: environment.id,
+                targetLinkId: link.id, expectedRevision: environment.revision, expectedTargetLinkRevision: link.revision,
+                requestKey, whenBusy: 'supersede' as const,
+                pendingDeploy: { t: 'plain' as const, v: { sourceIntent, requestKey, targetLinkId: link.id, actionOperationId } } };
+            let stage = 'reviewed child admission';
+            const result = await preparedPreviewChild(f, root, input,
+                { action: 'deployments.deploy', role: 'preview.deploy', input: reviewed }, async context => {
+                    const path = `/v1/deployments/environments/${environment.id}/deploy`;
+                    const body = { ...reviewed, actionOperationId };
+                    const submit = async () => f.resourceApp.inject({ method: 'POST', url: path, payload: body,
+                        headers: await f.headers(context.externalActionExecutionAuthorization!, {
+                            effectActionId: 'deployments.deploy', method: 'POST', path, body }) });
+                    const queued = await submit();
+                    stage = `initial queue HTTP ${queued.statusCode} (${queued.json().error ?? queued.json().kind})`;
+                    expect(queued.statusCode).toBe(200);
+                    expect(queued.json()).toMatchObject({ ok: true, kind: 'pending', actionOperationId });
+                    const replayed = await submit();
+                    stage = `replay HTTP ${replayed.statusCode} (${replayed.json().error ?? replayed.json().kind})`;
+                    expect(replayed.statusCode).toBe(200);
+                    expect(replayed.json()).toEqual(queued.json());
+                    expect(await db.deployment.findMany({ where: { environmentId: environment.id }, select: { id: true } }))
+                        .toEqual([{ id: active.id }]);
+                    return { ok: true, result: replayed.json() };
+                });
+            expect(result, stage).toMatchObject({ ok: true });
+        } finally { await fixture.close(); }
+    });
+
     it('retains a prepared preview Create root through the private Deploy and Domain issuers and real HTTP/RPC producers', async () => {
         let f = await deploymentFixture();
         try {

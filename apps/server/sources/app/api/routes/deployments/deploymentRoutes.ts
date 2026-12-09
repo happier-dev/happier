@@ -371,8 +371,9 @@ export function registerDeploymentRoutes(app: Fastify): void {
         schema: { params: environmentParams, body: DeploymentDeployStorageInputV1Schema, response: responses(DeploymentReceiptResultV1Schema) },
     }, async (request, reply) => {
         if (request.validationError || request.body.environmentId !== request.params.environmentId) return reply.code(400).send(invalid);
+        const execution = readDeploymentExecutionEffectFromRequest(request);
         const result = await inTx(tx => createDeploymentInTx(tx, request.userId, request.body, 'deploy',
-            readTeamOperationAuthenticationFromRequest(request), readDeploymentExecutionBindingFromRequest(request) ?? undefined), {
+            readTeamOperationAuthenticationFromRequest(request), execution?.binding, undefined, execution?.reviewedChild), {
                 isolationLevel: deploymentWriteIsolationLevel(request.body.hostedCredential !== undefined),
             });
         return reply.code(status(result)).send(result);

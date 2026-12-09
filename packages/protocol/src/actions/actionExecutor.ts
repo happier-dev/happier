@@ -56,7 +56,7 @@ export { readHostReviewedChildOperationV1, invokeHostReviewedChildV1, createHost
   readHostReviewedChildReceivingAdmissionV1, readHostReviewedParentV1, readHostAdmittedReviewedParentV1, readHostAdmittedReviewedChildPlanV1,
   readHostReviewedChildOriginalAuthorizationV1,
   readHostAdmittedReviewedChildV1, readHostAdmittedBackupReceiverSetupApplyV1, readHostAdmittedReviewedChildRoleV1, readHostAdmittedReviewedRootV1, isHostAdmittedReviewedChildPolicyV1,
-  retainManagedOpaquePresetCustodianAdmissionV1 } from './executor/deploymentRoleChild.js';
+  retainHostReviewedChildAdmissionV1, retainManagedOpaquePresetCustodianAdmissionV1 } from './executor/deploymentRoleChild.js';
 export type { HostReviewedChildV1, HostReviewedParentV1, HostReviewedChildPolicyV1,
   ManagedOpaquePresetCustodianAdmissionV1 } from './executor/deploymentRoleChild.js';
 export { WorkflowApprovedOperationParentV1Schema as HostReviewedParentV1Schema } from './approvedOperationV1.js';

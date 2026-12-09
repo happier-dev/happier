@@ -592,7 +592,7 @@ it('enforces fork PR currentness before review and before admitted Create/Deploy
     });
     const child = { action: 'deployments.deploy' as const, role: 'preview.deploy', input: normalizeStrictJsonValue({
         serverId: root.serverId, environmentId: 'fork-child', targetLinkId: 'runtime-1',
-        requestKey: `${root.requestKey}-deploy`, sha: 'a'.repeat(40),
+        requestKey: `${root.requestKey}-deploy`, sha: 'a'.repeat(40), whenBusy: 'supersede',
     }) };
     const port = createHostReviewedChildPortV1({ actionId: 'deployments.environments.create',
         input: root, context, plan: { children: prepared.children }, policies: [{
