@@ -15,6 +15,7 @@ import { deriveAccountEncryptionCurrentnessFromRow, readCurrentAccountPqBindingI
 import { canWriteClassicalRecipientEnvelopeSetInTx, readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { accountSealRecipientFingerprint, sealDataKeyForAccountRecipient } from '@/app/encryption/sealToAccountRecipient';
 import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { readArmedWorkflowStartForRunInTx } from '@/app/automations/automationArmingGrant';
 import { readAutomationRunPresetPlacement } from '@/app/automations/automationRunPresetPlacement';
 import { isTerminalAutomationRunState } from '@/app/automations/automationTypes';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
@@ -101,6 +102,7 @@ export type HostedPresetControllerJobCapability = Readonly<{
     requesterAccountId: string;
     requestId: string;
     presetId: string;
+    hostedEscrowArmingGrantId?: string;
 }>;
 
 export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input: Readonly<{
@@ -108,24 +110,36 @@ export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input
     requesterAccountId: string;
     requestId: string;
     presetId: string;
+    startQueuedWorkflow?: true;
 }>): Promise<HostedPresetControllerJobCapability> {
     if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) {
         throw new ManagedMachineError('admission_unavailable');
     }
     const account = await tx.account.findUnique({
         where: { id: input.requesterAccountId },
-        select: { id: true, status: true },
+        select: { id: true, status: true, encryptionMode: true, cloudMachineDefaultAccess: true },
     });
     if (!account || account.status !== 'active') {
         throw new ManagedMachineError('permission_denied');
     }
-    return Object.freeze({
-        kind: 'hosted_runtime_controller_job',
-        homeId: input.homeId,
-        requesterAccountId: input.requesterAccountId,
-        requestId: input.requestId,
-        presetId: input.presetId,
+    const { startQueuedWorkflow, ...scope } = input;
+    const job = { kind: 'hosted_runtime_controller_job' as const, ...scope };
+    if (!startQueuedWorkflow) return Object.freeze(job);
+
+    const start = await readArmedWorkflowStartForRunInTx(tx, {
+        accountId: input.requesterAccountId, runId: input.requestId,
+        placedTarget: { homeId: input.homeId, presetId: input.presetId,
+            controllerMachineId: null, controllerInstallationId: null },
     });
+    if (start.status === 'automation_rearm_required') throw new ManagedMachineError('automation_rearm_required');
+
+    const restricted = pqcWriterActivationEnabled && account.encryptionMode === 'e2ee'
+        && account.cloudMachineDefaultAccess === 'restricted';
+    const hostedEscrowArmingGrantId = restricted && start.status === 'available' && start.grant.issuerMode === 'hosted_escrow'
+        ? start.grant.armingGrantId : undefined;
+    if (restricted && start.status === 'unarmed') throw new ManagedMachineError('no_trusted_machine_online');
+
+    return Object.freeze({ ...job, ...(hostedEscrowArmingGrantId ? { hostedEscrowArmingGrantId } : {}) });
 }
 
 const hostedPresetPageSize = 32;
@@ -700,131 +714,18 @@ export type HostedReusableMachineCandidate = Readonly<{
 }>;
 
 /**
- * Pure read lookup for a stopped or archived hosted `ManagedMachine` eligible
- * for reuse on the same `(homeId, requesterAccountId, presetId)` and current
- * preset revision. For `happierCredits` presets, enforces active non-lapsed
- * entitlement before returning a candidate for billed lease re-wake.
+ * Single canonical candidate selector shared by pure read lookup and atomic
+ * claim. Evaluates plan lapse once (when `checkPlanLapse` is true).
  */
-export async function findReusableHostedPresetMachineCandidateInTx(tx: Tx, input: Readonly<{
-    homeId: string;
-    requesterAccountId: string;
-    presetId: string;
-    runId: string;
-    now?: Date;
-}>): Promise<HostedReusableMachineCandidate | null> {
-    if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) return null;
-    const existingForRun = await tx.managedMachine.findUnique({
-        where: { homeId_admittedActionRequestId: { homeId: input.homeId, admittedActionRequestId: input.runId } },
-        select: { id: true },
-    });
-    if (existingForRun) return null;
-    const selected = await resolveMachinePresetForAcquireInTx(tx, {
-        accountId: input.requesterAccountId,
-        homeId: input.homeId,
-        id: input.presetId,
-        checkCapacity: false,
-        hosted: true,
-    });
-    if (selected.kind !== 'ready' || selected.preset.controller !== undefined || selected.custodianAccountId !== input.requesterAccountId) {
-        return null;
-    }
-    const hostedContent = selected.presetContent.content.t === 'plain'
-        ? ManagedMachinePresetStoredContentV1Schema.parse(selected.presetContent.content) : undefined;
-    const hostedPresetFacts = hostedContent?.t === 'plain' ? hostedContent.v : undefined;
-    const fundingSource = assertHostedPoolFundingAdmitted(hostedPresetFacts?.funding, process.env);
-    if (fundingSource === 'happier_compute_pool') {
-        const lapse = await readAccountPlanLapseStateInTx(tx, input.requesterAccountId, process.env, input.now ?? new Date());
-        if (lapse.lapsed) throw new SandboxCreditError('plan_lapsed');
-    }
-    const account = await tx.account.findUnique({ where: { id: input.requesterAccountId }, select: { status: true } });
-    if (account?.status !== 'active') throw new ManagedMachineError('permission_denied');
-
-    const presetRevision = selected.preset.revision;
-    const presetConfigurationRevision = selected.preset.configurationRevision ?? 0;
-    const candidates = await tx.managedMachine.findMany({
-        where: {
-            homeId: input.homeId,
-            custodianAccountId: input.requesterAccountId,
-            presetId: input.presetId,
-            presetRevision,
-            presetConfigurationRevision,
-            controllerMachineId: null,
-            controllerInstallationId: null,
-            creationState: 'active',
-            archivedAt: null,
-            allocation: 'bound',
-            desired: 'stop',
-            enrolledMachineId: { not: null },
-            enrolledMachine: {
-                is: {
-                    accountId: input.requesterAccountId,
-                    revokedAt: null,
-                    replacedByMachineId: null,
-                    installationId: { not: null },
-                },
-            },
-        },
-        orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
-        select: {
-            id: true,
-            admittedActionRequestId: true,
-            admittedInput: true,
-            enrolledMachineId: true,
-            enrolledMachine: { select: { installationId: true } },
-        },
-    });
-    if (candidates.length === 0) return null;
-    const runStateById = new Map<string, string>();
-    for (const ids of portableQueryChunks({
-        values: candidates.map(candidate => candidate.admittedActionRequestId),
-        bindingsPerValue: 1,
-        fixedBindings: 4,
-    })) {
-        const previousRuns = await tx.automationRun.findMany({
-            where: { id: { in: [...ids] } },
-            select: { id: true, state: true },
-        });
-        for (const run of previousRuns) runStateById.set(run.id, run.state);
-    }
-    for (const candidate of candidates) {
-        if (!candidate.enrolledMachineId || !candidate.enrolledMachine?.installationId) continue;
-        const previousState = runStateById.get(candidate.admittedActionRequestId);
-        if (previousState !== undefined && !isTerminalAutomationRunState(previousState)) continue;
-        const hostedLifecycle = readManagedAdmissionState(candidate.admittedInput).hostedLifecycle;
-        return {
-            managedId: candidate.id,
-            enrolledMachineId: candidate.enrolledMachineId,
-            installationId: candidate.enrolledMachine.installationId,
-            fundingSource,
-            ...(hostedPresetFacts?.funding ? { funding: hostedPresetFacts.funding } : {}),
-            ...(hostedPresetFacts?.launch ? { launch: hostedPresetFacts.launch } : {}),
-            lifecycleState: hostedLifecycle?.state === 'archived' ? 'archived' : 'stopped',
-            ...(hostedLifecycle?.recoveryRef ? { recoveryRef: hostedLifecycle.recoveryRef } : {}),
-        };
-    }
-    return null;
-}
-
-/**
- * Atomically claims an existing stopped or archived hosted `ManagedMachine`
- * for a new queued Automation Run on the same `(homeId, requesterAccountId, presetId)`
- * and current preset revision, reusing the enrolled sandbox without provisioning
- * a second machine. Funded `happierCredits` sandboxes require a verified reserved
- * billed lease (`fundedLease`) and active non-lapsed entitlement (never unbilled).
- */
-export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: Readonly<{
+async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<{
     homeId: string;
     requesterAccountId: string;
     presetId: string;
     runId: string;
     managedId?: string;
-    fundedLease?: Readonly<{ leaseId: string; fenceToken: string }>;
+    checkPlanLapse: boolean;
     now?: Date;
-}>): Promise<Readonly<{
-    managedId: string;
-    enrolledMachineId: string;
-    installationId: string;
-}> | null> {
+}>) {
     if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) return null;
     const existingForRun = await tx.managedMachine.findUnique({
         where: { homeId_admittedActionRequestId: { homeId: input.homeId, admittedActionRequestId: input.runId } },
@@ -845,15 +746,12 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
         ? ManagedMachinePresetStoredContentV1Schema.parse(selected.presetContent.content) : undefined;
     const hostedPresetFacts = hostedContent?.t === 'plain' ? hostedContent.v : undefined;
     const fundingSource = assertHostedPoolFundingAdmitted(hostedPresetFacts?.funding, process.env);
-    if (fundingSource === 'happier_compute_pool') {
-        // Pool-billed sandboxes MUST carry a verified reserved billed lease; never reuse unbilled.
-        if (!input.fundedLease) return null;
+    if (fundingSource === 'happier_compute_pool' && input.checkPlanLapse) {
         const lapse = await readAccountPlanLapseStateInTx(tx, input.requesterAccountId, process.env, input.now ?? new Date());
         if (lapse.lapsed) throw new SandboxCreditError('plan_lapsed');
     }
     const account = await tx.account.findUnique({ where: { id: input.requesterAccountId }, select: { status: true } });
     if (account?.status !== 'active') throw new ManagedMachineError('permission_denied');
-    await acceptHostedTermsOptInInTx(tx, { accountId: input.requesterAccountId, context: 'cloud_machine', env: process.env });
 
     const presetRevision = selected.preset.revision;
     const presetConfigurationRevision = selected.preset.configurationRevision ?? 0;
@@ -904,6 +802,82 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
         });
         for (const run of previousRuns) runStateById.set(run.id, run.state);
     }
+    const eligible = candidates.filter(candidate => {
+        if (!candidate.enrolledMachineId || !candidate.enrolledMachine?.installationId) return false;
+        const previousState = runStateById.get(candidate.admittedActionRequestId);
+        return previousState === undefined || isTerminalAutomationRunState(previousState);
+    });
+    return { fundingSource, hostedPresetFacts, presetRevision, eligible };
+}
+
+/**
+ * Pure read lookup for a stopped or archived hosted `ManagedMachine` eligible
+ * for reuse on the same `(homeId, requesterAccountId, presetId)` and current
+ * preset revision. For `happierCredits` presets, enforces active non-lapsed
+ * entitlement once before returning a candidate for billed lease re-wake.
+ */
+export async function findReusableHostedPresetMachineCandidateInTx(tx: Tx, input: Readonly<{
+    homeId: string;
+    requesterAccountId: string;
+    presetId: string;
+    runId: string;
+    now?: Date;
+}>): Promise<HostedReusableMachineCandidate | null> {
+    const selection = await selectReusableHostedPresetCandidatesInTx(tx, {
+        ...input,
+        checkPlanLapse: true,
+    });
+    const candidate = selection?.eligible[0];
+    if (!selection || !candidate || !candidate.enrolledMachineId || !candidate.enrolledMachine?.installationId) {
+        return null;
+    }
+    const hostedLifecycle = readManagedAdmissionState(candidate.admittedInput).hostedLifecycle;
+    return {
+        managedId: candidate.id,
+        enrolledMachineId: candidate.enrolledMachineId,
+        installationId: candidate.enrolledMachine.installationId,
+        fundingSource: selection.fundingSource,
+        ...(selection.hostedPresetFacts?.funding ? { funding: selection.hostedPresetFacts.funding } : {}),
+        ...(selection.hostedPresetFacts?.launch ? { launch: selection.hostedPresetFacts.launch } : {}),
+        lifecycleState: hostedLifecycle?.state === 'archived' ? 'archived' : 'stopped',
+        ...(hostedLifecycle?.recoveryRef ? { recoveryRef: hostedLifecycle.recoveryRef } : {}),
+    };
+}
+
+/**
+ * Atomically claims an existing stopped or archived hosted `ManagedMachine`
+ * for a new queued Automation Run on the same `(homeId, requesterAccountId, presetId)`
+ * and current preset revision, reusing the enrolled sandbox without provisioning
+ * a second machine. Funded `happierCredits` sandboxes require a verified reserved
+ * billed lease (`fundedLease`) and retain `hostedLifecycle` (including `recoveryRef`)
+ * intact until wake/restore actually succeeds.
+ */
+export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: Readonly<{
+    homeId: string;
+    requesterAccountId: string;
+    presetId: string;
+    runId: string;
+    managedId?: string;
+    fundedLease?: Readonly<{ leaseId: string; fenceToken: string }>;
+    now?: Date;
+}>): Promise<Readonly<{
+    managedId: string;
+    enrolledMachineId: string;
+    installationId: string;
+    previousAdmittedActionRequestId: string;
+}> | null> {
+    const selection = await selectReusableHostedPresetCandidatesInTx(tx, {
+        ...input,
+        // When `fundedLease` is supplied, `reserveHostedSandboxLease` already enforced active non-lapsed entitlement.
+        checkPlanLapse: !input.fundedLease,
+    });
+    if (!selection || selection.eligible.length === 0) return null;
+    if (selection.fundingSource === 'happier_compute_pool' && !input.fundedLease) {
+        // Pool-billed sandboxes MUST carry a verified reserved billed lease; never reuse unbilled.
+        return null;
+    }
+    await acceptHostedTermsOptInInTx(tx, { accountId: input.requesterAccountId, context: 'cloud_machine', env: process.env });
+
     const requestEnvelopeDigest = computeHostedPresetAcquireRequestEnvelopeDigest({
         homeId: input.homeId,
         requesterAccountId: input.requesterAccountId,
@@ -915,14 +889,12 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
             kind: 'preset',
             homeId: input.homeId,
             id: input.presetId,
-            revision: presetRevision,
+            revision: selection.presetRevision,
         },
     });
-    for (const candidate of candidates) {
+    for (const candidate of selection.eligible) {
         if (!candidate.enrolledMachineId || !candidate.enrolledMachine?.installationId) continue;
-        const previousState = runStateById.get(candidate.admittedActionRequestId);
-        if (previousState !== undefined && !isTerminalAutomationRunState(previousState)) continue;
-        if (fundingSource === 'happier_compute_pool') {
+        if (selection.fundingSource === 'happier_compute_pool') {
             const lease = await tx.hostedSandboxLease.findUnique({
                 where: { id: input.fundedLease!.leaseId },
                 select: { managedMachineId: true, accountId: true, status: true, fenceToken: true },
@@ -940,18 +912,16 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
         const {
             currentAdmission: _clearedAdmission,
             submittedEffect: _clearedEffect,
-            hostedLifecycle: _clearedLifecycle,
             ...retainedAdmitted
         } = readManagedAdmissionState(candidate.admittedInput);
+        // Preserve `retainedAdmitted.hostedLifecycle` (including `recoveryRef`, `archiveAt`, `deleteAt`)
+        // until wake/restore actually succeeds so a failed restore can never lose the snapshot pointer.
         const nextAdmittedInput = {
             ...retainedAdmitted,
             computeInput,
             continuation: null,
             enrollmentAccountId: input.requesterAccountId,
             requestEnvelopeDigest,
-            ...(fundingSource === 'happier_compute_pool'
-                ? { hostedLifecycle: { state: 'running' as const, archiveAt: null, deleteAt: null } }
-                : {}),
         };
         const claimed = await tx.managedMachine.updateMany({
             where: {
@@ -977,6 +947,7 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
             managedId: candidate.id,
             enrolledMachineId: candidate.enrolledMachineId,
             installationId: candidate.enrolledMachine.installationId,
+            previousAdmittedActionRequestId: candidate.admittedActionRequestId,
         };
     }
     return null;

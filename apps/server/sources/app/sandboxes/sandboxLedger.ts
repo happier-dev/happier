@@ -186,19 +186,55 @@ async function assertGlobalDailySandboxSpendInTx(tx: Tx, input: Readonly<{
     dayStart.setUTCHours(0, 0, 0, 0);
     const dayEnd = new Date(dayStart);
     dayEnd.setUTCDate(dayEnd.getUTCDate() + 1);
-    const leases = await tx.hostedSandboxLease.findMany({ where: { OR: [
-        { status: { in: [...activeStatuses] } },
-        { status: { in: ['settled', 'hibernated'] }, endedAt: { gt: dayStart }, startedAt: { lt: dayEnd } },
-    ] }, select: { provider: true, resourceTier: true, reservedCredits: true, settledCredits: true, startedAt: true, hibernatedAt: true, endedAt: true } });
-    for (const lease of leases) {
-        const endAt = Math.min((lease.endedAt ?? input.now).getTime(), dayEnd.getTime());
+    const [activeLeases, midnightCrossLeases, todayDebits] = await Promise.all([
+        tx.hostedSandboxLease.findMany({
+            where: { status: { in: [...activeStatuses] } },
+            select: { provider: true, resourceTier: true, reservedCredits: true, startedAt: true },
+        }),
+        tx.hostedSandboxLease.findMany({
+            where: { status: { in: ['settled', 'hibernated'] }, startedAt: { lt: dayStart }, endedAt: { gt: dayStart } },
+            select: { provider: true, resourceTier: true, startedAt: true, endedAt: true },
+        }),
+        tx.sandboxCreditEntry.findMany({
+            where: {
+                kind: 'adjustment',
+                credits: { lt: 0 },
+                createdAt: { gte: dayStart, lt: dayEnd },
+                key: { startsWith: 'sandbox:lease:' },
+            },
+            select: { key: true, credits: true },
+        }),
+    ]);
+    for (const lease of activeLeases) {
+        const endAt = Math.min(input.now.getTime(), dayEnd.getTime());
         const seconds = lease.startedAt ? Math.ceil(Math.max(0, endAt
             - Math.max(dayStart.getTime(), lease.startedAt.getTime())) / 1000) : 0;
         const measuredCredits = sandboxCreditsForAwakeSeconds(seconds, lease.resourceTier);
-        const priorTodayCredits = !lease.endedAt && lease.hibernatedAt && lease.hibernatedAt > dayStart
-            ? lease.settledCredits : 0;
-        const credits = (lease.endedAt ? measuredCredits : Math.max(lease.reservedCredits, measuredCredits)) + priorTodayCredits;
+        const credits = Math.max(lease.reservedCredits, measuredCredits);
         if (credits > 0) projected += cost(lease.provider, credits);
+    }
+    for (const lease of midnightCrossLeases) {
+        const endAt = Math.min((lease.endedAt ?? input.now).getTime(), dayEnd.getTime());
+        const seconds = lease.startedAt ? Math.ceil(Math.max(0, endAt - dayStart.getTime()) / 1000) : 0;
+        const credits = sandboxCreditsForAwakeSeconds(seconds, lease.resourceTier);
+        if (credits > 0) projected += cost(lease.provider, credits);
+    }
+    if (todayDebits.length > 0) {
+        const debitLeaseIds = [...new Set(todayDebits.map(entry => entry.key.split(':')[2]).filter((id): id is string => Boolean(id)))];
+        const providerByLeaseId = new Map<string, string>();
+        for (const chunk of portableQueryChunks({ values: debitLeaseIds, bindingsPerValue: 1 })) {
+            const rows = await tx.hostedSandboxLease.findMany({
+                where: { id: { in: [...chunk] } },
+                select: { id: true, provider: true },
+            });
+            for (const row of rows) providerByLeaseId.set(row.id, row.provider);
+        }
+        for (const entry of todayDebits) {
+            const leaseId = entry.key.split(':')[2];
+            const provider = (leaseId ? providerByLeaseId.get(leaseId) : undefined) ?? input.provider;
+            const credits = -entry.credits;
+            if (credits > 0) projected += cost(provider, credits);
+        }
     }
     if (projected > limit) throw new SandboxCreditError('spend_limit_reached');
 }

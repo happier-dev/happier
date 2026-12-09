@@ -19,10 +19,21 @@ import { warn } from '@/utils/logging/log';
 
 import { admitManagedControl, reportManagedIntent, submitManagedIntent } from './managedMutations';
 import { cancelManagedCreation } from './managedRead';
-import { ManagedMachineError, projectManagedMachine, readManagedCurrentRequestId, readStoredOpaquePresetLaunch,
+import { ManagedMachineError, projectManagedMachine, readManagedAdmissionState, readManagedCurrentRequestId, readStoredOpaquePresetLaunch,
     type StoredManagedMachine } from './managedRows';
 
-type CleanupIO = Readonly<{ signal: AbortSignal; fetch: typeof fetch }>;
+export type HostedArchiveDeleter = (input: Readonly<{
+    homeId: string;
+    managedId: string;
+    recoveryRef: string;
+    signal: AbortSignal;
+}>) => Promise<boolean>;
+
+type CleanupIO = Readonly<{
+    signal: AbortSignal;
+    fetch: typeof fetch;
+    deleteHostedArchive?: HostedArchiveDeleter;
+}>;
 
 /** Settles any active HostedSandboxLease for a hosted Machine at stop/delete/orphan-reap boundaries. */
 export async function settleActiveHostedSandboxLeaseForMachineInTx(
@@ -63,6 +74,18 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
     const opened = parsed.v;
     const launch = opened.launch;
     if (!launch || opened.nativeResult?.kind !== 'bound' || opened.nativeResult.resource.origin !== 'created') return false;
+
+    const hostedLifecycle = readManagedAdmissionState(row.admittedInput).hostedLifecycle;
+    if (hostedLifecycle?.recoveryRef) {
+        if (!io.deleteHostedArchive) return false;
+        const snapshotDeleted = await io.deleteHostedArchive({
+            homeId: row.homeId,
+            managedId: row.id,
+            recoveryRef: hostedLifecycle.recoveryRef,
+            signal: io.signal,
+        });
+        if (!snapshotDeleted) return false;
+    }
 
     const alreadyDeleting = row.desired === 'delete' && row.desiredWhen === 'now';
     const cancel = !alreadyDeleting && row.enrolledMachineId === null;

@@ -1,5 +1,7 @@
 import { markAccountChanged, markAccountsChanged } from "@/app/changes/markAccountChanged";
-import { type Tx } from "@/storage/inTx";
+import { afterTx, type Tx } from "@/storage/inTx";
+import { ACCOUNT_PLAN_CHANGE_ENTITY_ID } from "@happier-dev/protocol/plans/accountPlanV1";
+import { emitHostedPresetWake } from "@/app/automations/automationScheduleWake";
 import { publishTeamChangedInTx } from "@/app/teams/teamChanges";
 import { resumeParkedHomeMonitorsInTx } from "@/app/workers/homeMonitorWake";
 import { lockAlwaysOnCapacityInTx } from "./accountPlanAddOns";
@@ -19,9 +21,6 @@ export type AccountPlanColumns = Readonly<{
     planVoiceBillingBlocked: boolean;
     supporterRing: boolean;
 }>;
-
-/** The `AccountChange` entity for plan state; clients invalidate only the plan resource on it. */
-export const ACCOUNT_PLAN_CHANGE_ENTITY_ID = "plan";
 
 function sameDate(left: Date | null, right: Date | null): boolean {
     return (left?.getTime() ?? null) === (right?.getTime() ?? null);
@@ -43,9 +42,11 @@ export async function writeTeamPlanStateInTx(
     });
     const accountIds = accounts.map(({ accountId }) => accountId);
     const changedEntitlement = next.paidSeats !== current.paidSeats || !sameDate(next.planEndsAt, current.planEndsAt);
+    const changedBillingBlocked = next.planVoiceBillingBlocked !== current.planVoiceBillingBlocked;
     if (changedEntitlement) await lockAlwaysOnCapacityInTx(tx, accountIds);
     await tx.team.update({ where: { id: teamId }, data: next });
     if (changedEntitlement) await resumeParkedHomeMonitorsInTx(tx, accountIds);
+    if (changedEntitlement || changedBillingBlocked) afterTx(tx, () => { emitHostedPresetWake({ kind: 'lifecycle' }); });
     await publishTeamChangedInTx(tx, { teamId });
     await markAccountsChanged(tx, {
         accountIds,
@@ -86,9 +87,11 @@ export async function writeAccountPlanStateInTx(
     if (Object.keys(data).length === 0) return { changed: false };
 
     const changedEntitlement = data.plan !== undefined || data.planSource !== undefined || data.planEndsAt !== undefined;
+    const changedBillingBlocked = data.planVoiceBillingBlocked !== undefined;
     if (changedEntitlement) await lockAlwaysOnCapacityInTx(tx, [accountId]);
     await tx.account.update({ where: { id: accountId }, data });
     if (changedEntitlement) await resumeParkedHomeMonitorsInTx(tx, [accountId]);
+    if (changedEntitlement || changedBillingBlocked) afterTx(tx, () => { emitHostedPresetWake({ kind: 'lifecycle' }); });
     await markAccountChangedForPlanInTx(tx, accountId);
     return { changed: true };
 }

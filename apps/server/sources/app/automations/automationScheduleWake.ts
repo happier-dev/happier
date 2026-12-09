@@ -29,7 +29,8 @@ export function subscribeAutomationReplyHandoffWake(listener: AutomationSchedule
 }
 
 export type HostedPresetWakeHint = Readonly<{ kind: 'machine'; machineId: string }>
-    | Readonly<{ kind: 'run-stopped'; runId: string }>;
+    | Readonly<{ kind: 'run-stopped'; runId: string }>
+    | Readonly<{ kind: 'lifecycle' }>;
 type HostedPresetWakeListener = (hint?: HostedPresetWakeHint) => void;
 const hostedPresetListeners = new Set<HostedPresetWakeListener>();
 const hostedPresetRedisListeners = new Map<HostedPresetWakeListener, ((available: boolean) => void) | undefined>();

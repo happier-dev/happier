@@ -136,11 +136,6 @@ export function createRetainedManagedLaunchSnapshotV1Schema<T extends z.core.$Zo
     credentials: z.optional(RetainedManagedCredentialSelectionsV1Schema) });
 }
 export const RetainedManagedLaunchSnapshotV1Schema = lazyDefinition(() => createRetainedManagedLaunchSnapshotV1Schema(PluginJsonValueV2Schema));
-/**
- * Unrefined field owner shared by admission-only structural projections.
- * Consumers may omit private leaves from this shape; cross-field invariants
- * remain owned exclusively by `createManagedMachineV1Schema` below.
- */
 export const HOSTED_SANDBOX_ARCHIVE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 export const HOSTED_SANDBOX_DELETE_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -153,8 +148,15 @@ export const ManagedHostedLifecycleV1Schema = lazyDefinition(() => z.strictObjec
   deleteAt: z.nullable(z.number().check(z.int(), z.nonnegative())),
   recoveryRef: z.optional(id()),
   lapsedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
+  vmReleased: z.optional(z.boolean()),
 }));
 export type ManagedHostedLifecycleV1 = z.infer<typeof ManagedHostedLifecycleV1Schema>;
+
+/**
+ * Unrefined field owner shared by admission-only structural projections.
+ * Consumers may omit private leaves from this shape; cross-field invariants
+ * remain owned exclusively by `createManagedMachineV1Schema` below.
+ */
 
 export function createManagedMachineV1BaseShape<Launch extends z.core.$ZodType, Native extends z.core.$ZodType, Operation extends z.core.$ZodType = typeof PluginJsonValueV2Schema>(launch: Launch, native: Native, nativeOperation?: Operation) {
   return {

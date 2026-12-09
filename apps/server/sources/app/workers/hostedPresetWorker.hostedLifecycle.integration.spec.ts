@@ -11,6 +11,8 @@ import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
 import { projectManagedMachine } from '@/app/machines/managed/managedMachineProjection';
+import { resolveLimitTable } from '@/app/plans/accountLimits';
+import { readAccountPlanEntitlementInTx, readAccountPlanLapseStateInTx } from '@/app/plans/accountPlanEntitlement';
 import { recordSandboxCreditEntryInTx } from '@/app/sandboxes/sandboxLedger';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -274,6 +276,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
                     archiveAt: null,
                     deleteAt: expectedDeleteAt,
                     recoveryRef: `snap-${managed.id}`,
+                    vmReleased: true,
                 });
             expect(await db.sandboxCreditEntry.count({ where: { accountId: account.id, kind: 'adjustment' } })).toBe(1);
 
@@ -521,6 +524,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
                     deleteAt: lapsedAt + HOSTED_SANDBOX_DELETE_AFTER_MS,
                     recoveryRef: `snap-lapse-${managed.id}`,
                     lapsedAt,
+                    vmReleased: true,
                 });
 
             // New compute while lapsed is blocked with plan_lapsed (0 allocations, 0 restores).
@@ -704,6 +708,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
                 archiveAt: null,
                 deleteAt: expiredAt + HOSTED_SANDBOX_DELETE_AFTER_MS,
                 recoveryRef: `snap-exhausted-${managed.id}`,
+                vmReleased: true,
             });
             expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } }))
                 .toMatchObject({ status: 'hibernated', endedAt: new Date(expiredAt) });
@@ -747,6 +752,428 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
                 archiveAt: null,
                 deleteAt: null,
             });
+        } finally {
+            await worker.stop();
+        }
+    });
+
+    it('F1: failed archived restore preserves recoveryRef & dates and never falls back to power-starting a destroyed VM', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant-f1:${account.id}`,
+            accountId: account.id,
+            kind: 'included',
+            credits: 5_000,
+        }));
+
+        const presetId = randomUUID();
+        await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'stop' });
+        const { run: firstRun } = await admitRunForPreset(account.id, presetId);
+
+        let clockMs = Date.parse('2026-12-09T10:00:00Z');
+        let failRestoreOnce = true;
+        const wakeStoppedSpy = vi.fn(async () => undefined);
+        const restoreSpy = vi.fn(async ({ managedId }: { managedId: string }) => {
+            if (failRestoreOnce) {
+                failRestoreOnce = false;
+                throw new Error('transient restore outage');
+            }
+            return { nativeResource: { sandboxId: `sbx-restored-${managedId}` } };
+        });
+        const onError = vi.fn();
+
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            sandboxPool: { globalDailyLimitUsd: 10, providerRates: { e2b: 0.4 }, now: () => new Date(clockMs) },
+            provisionSandbox: async ({ managed }) => ({
+                nativeResource: { sandboxId: `sbx-${managed.id}` },
+                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            }),
+            wakeStoppedMachine: wakeStoppedSpy,
+            stopHostedMachine: async () => undefined,
+            archiveHostedMachine: async ({ managedId }) => ({
+                recoveryRef: `snap-f1-${managedId}`,
+                releaseVm: async () => undefined,
+            }),
+            restoreHostedMachine: restoreSpy,
+            onError,
+        });
+
+        let managedId = '';
+        try {
+            await worker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            managedId = managed.id;
+
+            // Stop & archive at +7d.
+            clockMs += 5 * 60_000;
+            const idleSince = new Date(Date.now() - 120_000);
+            await db.managedMachine.update({ where: { id: managed.id }, data: { createdAt: idleSince } });
+            await db.machine.update({
+                where: { id: managed.enrolledMachineId! },
+                data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: idleSince },
+            });
+            await db.automationRun.update({ where: { id: firstRun.id }, data: { state: 'succeeded', finishedAt: new Date() } });
+            worker.wake();
+            await worker.settled();
+
+            clockMs += HOSTED_SANDBOX_ARCHIVE_AFTER_MS;
+            worker.wake();
+            await worker.settled();
+
+            const archivedBeforeRestore = projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).hostedLifecycle;
+            expect(archivedBeforeRestore).toMatchObject({ state: 'archived', recoveryRef: `snap-f1-${managed.id}`, vmReleased: true });
+
+            // First restore attempt throws -> recoveryRef, deleteAt, desired='stop', and lease='hibernated' MUST stay intact.
+            const { run: retryRun } = await admitRunForPreset(account.id, presetId);
+            worker.wake();
+            await worker.settled();
+
+            expect(restoreSpy).toHaveBeenCalledTimes(1);
+            expect(wakeStoppedSpy).not.toHaveBeenCalled();
+            const afterFailedRestore = await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } });
+            expect(afterFailedRestore.desired).toBe('stop');
+            expect(projectManagedMachine(afterFailedRestore).hostedLifecycle).toEqual(archivedBeforeRestore);
+            expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } }))
+                .toMatchObject({ status: 'hibernated' });
+
+            // Retry succeeds -> restores the same Machine with updated resource & resets archiveAt/deleteAt.
+            worker.wake();
+            await worker.settled();
+            expect(restoreSpy).toHaveBeenCalledTimes(2);
+            const afterSuccess = await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } });
+            expect(afterSuccess.admittedActionRequestId).toBe(retryRun.id);
+            expect(afterSuccess.resource).toEqual({ sandboxId: `sbx-restored-${managed.id}` });
+            expect(projectManagedMachine(afterSuccess).hostedLifecycle).toEqual({
+                state: 'running',
+                archiveAt: null,
+                deleteAt: null,
+            });
+        } finally {
+            await worker.stop();
+        }
+
+        // Part B: Without restoreHostedMachine, restoring an archived Machine MUST fail closed (never call wakeStoppedMachine).
+        const noRestoreWakeSpy = vi.fn(async () => undefined);
+        await db.managedMachine.update({
+            where: { id: managedId },
+            data: {
+                desired: 'stop',
+                admittedInput: {
+                    ...(await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } })).admittedInput as Record<string, unknown>,
+                    hostedLifecycle: {
+                        state: 'archived',
+                        stoppedAt: clockMs,
+                        archivedAt: clockMs,
+                        archiveAt: null,
+                        deleteAt: clockMs + HOSTED_SANDBOX_DELETE_AFTER_MS,
+                        recoveryRef: `snap-f1-${managedId}`,
+                        vmReleased: true,
+                    },
+                },
+            },
+        });
+        await db.hostedSandboxLease.update({
+            where: { managedMachineId: managedId },
+            data: { status: 'hibernated', endedAt: new Date(clockMs), hibernatedAt: new Date(clockMs) },
+        });
+        const workerWithoutRestore = startHostedPresetWorker({
+            redisEnabled: false,
+            sandboxPool: { globalDailyLimitUsd: 10, providerRates: { e2b: 0.4 }, now: () => new Date(clockMs) },
+            wakeStoppedMachine: noRestoreWakeSpy,
+            onError: vi.fn(),
+        });
+        try {
+            await admitRunForPreset(account.id, presetId);
+            workerWithoutRestore.wake();
+            await workerWithoutRestore.settled();
+            expect(noRestoreWakeSpy).not.toHaveBeenCalled();
+            const stillArchived = await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+            expect(stillArchived.desired).toBe('stop');
+            expect(projectManagedMachine(stillArchived).hostedLifecycle).toMatchObject({
+                state: 'archived',
+                recoveryRef: `snap-f1-${managedId}`,
+            });
+        } finally {
+            await workerWithoutRestore.stop();
+        }
+    });
+
+    it('F2: readAccountPlanLapseStateInTx shares canonical Team-winner precedence with readAccountPlanEntitlementInTx', async () => {
+        const now = new Date('2026-12-09T12:00:00Z');
+        const cloudEnv: NodeJS.ProcessEnv = { ...process.env, HAPPIER_PLANS__CONFIG: 'cloud' };
+        const table = resolveLimitTable(cloudEnv, now);
+        const account = await db.account.create({
+            data: {
+                encryptionMode: 'plain',
+                plan: 'pro',
+                planSource: 'polar',
+                planEndsAt: new Date('2026-12-01T00:00:00Z'), // personal plan expired
+                planRenews: false,
+            },
+        });
+        // Without a team, personal expired plan is lapsed (matches readAccountPlanEntitlementInTx).
+        const [lapsedPersonal, personalEnt] = await inTx(tx => Promise.all([
+            readAccountPlanLapseStateInTx(tx, account.id, cloudEnv, now),
+            readAccountPlanEntitlementInTx(tx, account.id, table, now),
+        ]));
+        expect(personalEnt?.team).toBeNull();
+        expect(personalEnt?.resolved.graceEndsAt).not.toBeNull();
+        expect(lapsedPersonal).toMatchObject({ lapsed: true, reason: 'plan_expired' });
+
+        // Active paid Team covers the account -> NOT lapsed (matches readAccountPlanEntitlementInTx).
+        const team = await db.team.create({
+            data: {
+                name: 'Paid Team',
+                paidSeats: 5,
+                planEndsAt: new Date('2027-01-01T00:00:00Z'),
+                planVoiceBillingBlocked: false,
+            },
+        });
+        await db.teamMembership.create({
+            data: { teamId: team.id, accountId: account.id, role: 'member', status: 'active' },
+        });
+        const [coveredByTeam, teamEnt] = await inTx(tx => Promise.all([
+            readAccountPlanLapseStateInTx(tx, account.id, cloudEnv, now),
+            readAccountPlanEntitlementInTx(tx, account.id, table, now),
+        ]));
+        expect(teamEnt?.team?.id).toBe(team.id);
+        expect(teamEnt?.resolved.graceEndsAt).toBeNull();
+        expect(coveredByTeam).toMatchObject({ lapsed: false });
+
+        // When Team billing becomes blocked, account is lapsed with billing_blocked.
+        await db.team.update({ where: { id: team.id }, data: { planVoiceBillingBlocked: true } });
+        const teamBlocked = await inTx(tx => readAccountPlanLapseStateInTx(tx, account.id, cloudEnv, now));
+        expect(teamBlocked).toMatchObject({ lapsed: true, reason: 'billing_blocked' });
+    });
+
+    it('F3 + F6: retries failed VM release after archive and deletes snapshot before terminal delete (retrying on snapshot-delete failure)', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant-f3f6:${account.id}`,
+            accountId: account.id,
+            kind: 'included',
+            credits: 5_000,
+        }));
+
+        const presetId = randomUUID();
+        await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'stop' });
+        const { run } = await admitRunForPreset(account.id, presetId);
+
+        let clockMs = Date.parse('2026-12-09T10:00:00Z');
+        const releaseRetrySpy = vi.fn(async () => undefined);
+        let failSnapshotDeleteOnce = true;
+        const deleteArchiveSpy = vi.fn(async () => {
+            if (failSnapshotDeleteOnce) {
+                failSnapshotDeleteOnce = false;
+                return false;
+            }
+            return true;
+        });
+        const destroySpy = vi.fn(async (row: { id: string }) => {
+            await db.managedMachine.update({
+                where: { id: row.id },
+                data: { archivedAt: new Date(clockMs), allocation: 'confirmed-absent' },
+            });
+            return true;
+        });
+
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            sandboxPool: { globalDailyLimitUsd: 10, providerRates: { e2b: 0.4 }, now: () => new Date(clockMs) },
+            provisionSandbox: async ({ managed }) => ({
+                nativeResource: { sandboxId: `sbx-${managed.id}` },
+                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            }),
+            stopHostedMachine: async () => undefined,
+            archiveHostedMachine: async ({ managedId }) => ({
+                recoveryRef: `snap-f3f6-${managedId}`,
+                releaseVm: async () => { throw new Error('vm release failed transiently'); },
+            }),
+            releaseArchivedMachineVm: releaseRetrySpy,
+            deleteHostedArchive: deleteArchiveSpy,
+            destroyHostedMachine: destroySpy,
+            onError: vi.fn(),
+        });
+
+        try {
+            await worker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            clockMs += 5 * 60_000;
+            const idleSince = new Date(Date.now() - 120_000);
+            await db.managedMachine.update({ where: { id: managed.id }, data: { createdAt: idleSince } });
+            await db.machine.update({
+                where: { id: managed.enrolledMachineId! },
+                data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: idleSince },
+            });
+            await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', finishedAt: new Date() } });
+            worker.wake();
+            await worker.settled();
+
+            // F6: Archive at +7d commits durable recoveryRef with vmReleased=false when releaseVm throws.
+            clockMs += HOSTED_SANDBOX_ARCHIVE_AFTER_MS;
+            worker.wake();
+            await worker.settled();
+            expect(projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).hostedLifecycle)
+                .toMatchObject({ state: 'archived', recoveryRef: `snap-f3f6-${managed.id}`, vmReleased: false });
+
+            // Next sweep retries VM release via releaseArchivedMachineVm and sets vmReleased=true.
+            worker.wake();
+            await worker.settled();
+            expect(releaseRetrySpy).toHaveBeenCalledTimes(1);
+            expect(projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).hostedLifecycle)
+                .toMatchObject({ state: 'archived', recoveryRef: `snap-f3f6-${managed.id}`, vmReleased: true });
+
+            // F3: At +30d, first snapshot deletion returns false -> terminal delete MUST NOT run yet.
+            clockMs += HOSTED_SANDBOX_DELETE_AFTER_MS;
+            worker.wake();
+            await worker.settled();
+            expect(deleteArchiveSpy).toHaveBeenCalledTimes(1);
+            expect(destroySpy).not.toHaveBeenCalled();
+            expect((await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).archivedAt).toBeNull();
+
+            // Next sweep deletes snapshot then marks terminal archivedAt.
+            worker.wake();
+            await worker.settled();
+            expect(deleteArchiveSpy).toHaveBeenCalledTimes(2);
+            expect(destroySpy).toHaveBeenCalledTimes(1);
+            expect((await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).archivedAt).not.toBeNull();
+        } finally {
+            await worker.stop();
+        }
+    });
+
+    it('F4: abort arriving during wake still begins the billed lease once provider wake succeeds', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant-f4:${account.id}`,
+            accountId: account.id,
+            kind: 'included',
+            credits: 5_000,
+        }));
+
+        const presetId = randomUUID();
+        await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'stop' });
+        const { run: firstRun } = await admitRunForPreset(account.id, presetId);
+
+        let clockMs = Date.parse('2026-12-09T10:00:00Z');
+        let enteredWake!: () => void;
+        let finishWake!: () => void;
+        const wakeEntered = new Promise<void>(resolve => { enteredWake = resolve; });
+        const wakeGate = new Promise<void>(resolve => { finishWake = resolve; });
+
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            sandboxPool: { globalDailyLimitUsd: 10, providerRates: { e2b: 0.4 }, now: () => new Date(clockMs) },
+            provisionSandbox: async ({ managed }) => ({
+                nativeResource: { sandboxId: `sbx-${managed.id}` },
+                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            }),
+            stopHostedMachine: async () => undefined,
+            wakeStoppedMachine: async () => {
+                enteredWake();
+                await wakeGate;
+            },
+        });
+
+        try {
+            await worker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            clockMs += 5 * 60_000;
+            const idleSince = new Date(Date.now() - 120_000);
+            await db.managedMachine.update({ where: { id: managed.id }, data: { createdAt: idleSince } });
+            await db.machine.update({
+                where: { id: managed.enrolledMachineId! },
+                data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: idleSince },
+            });
+            await db.automationRun.update({ where: { id: firstRun.id }, data: { state: 'succeeded', finishedAt: new Date() } });
+            worker.wake();
+            await worker.settled();
+
+            // Trigger wake, abort worker while wake is in-flight, then let provider wake resolve.
+            await admitRunForPreset(account.id, presetId);
+            worker.wake();
+            await wakeEntered;
+            const stopping = worker.stop();
+            finishWake();
+            await stopping;
+
+            // Lease MUST have transitioned to 'running' (never left running unbilled!).
+            expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } }))
+                .toMatchObject({ status: 'running' });
+        } finally {
+            finishWake();
+            await worker.stop();
+        }
+    });
+
+    it('F5: enforces globalDailyLimitUsd across multiple same-day re-wakes of the same Machine', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant-f5:${account.id}`,
+            accountId: account.id,
+            kind: 'included',
+            credits: 10_000,
+        }));
+
+        const presetId = randomUUID();
+        await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'stop' });
+        const { run: run1 } = await admitRunForPreset(account.id, presetId);
+
+        let clockMs = Date.parse('2026-12-09T10:00:00Z');
+        // Rate $1.00 / standard hour (1000 millicredits). Small tier 1h hold = 500 millicredits ($0.50).
+        // Limit $0.75: Segment 1 (20m = 167 mc = $0.167) + Segment 2 (20m = 167 mc = $0.167) = $0.334.
+        // Segment 3 hold ($0.50) pushes projected total to $0.834 > $0.75 -> MUST fail with spend_limit_reached!
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            sandboxPool: { globalDailyLimitUsd: 0.75, providerRates: { e2b: 1.0 }, now: () => new Date(clockMs) },
+            provisionSandbox: async ({ managed }) => ({
+                nativeResource: { sandboxId: `sbx-${managed.id}` },
+                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            }),
+            stopHostedMachine: async () => undefined,
+            wakeStoppedMachine: async () => undefined,
+        });
+
+        try {
+            await worker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            const idleSince = new Date(Date.now() - 120_000);
+
+            // Segment 1: 20 minutes awake -> stop & settle (~167 mc debited today).
+            clockMs += 20 * 60_000;
+            await db.managedMachine.update({ where: { id: managed.id }, data: { createdAt: idleSince } });
+            await db.machine.update({
+                where: { id: managed.enrolledMachineId! },
+                data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: idleSince },
+            });
+            await db.automationRun.update({ where: { id: run1.id }, data: { state: 'succeeded', finishedAt: new Date() } });
+            worker.wake();
+            await worker.settled();
+
+            // Segment 2: re-wake same day ($0.167 + $0.50 = $0.667 <= $0.75 -> allowed), run 20m -> stop & settle (~167 mc).
+            const { run: run2 } = await admitRunForPreset(account.id, presetId);
+            worker.wake();
+            await worker.settled();
+            expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } }))
+                .toMatchObject({ status: 'running' });
+
+            clockMs += 20 * 60_000;
+            await db.managedMachine.update({ where: { id: managed.id }, data: { createdAt: idleSince } });
+            await db.machine.update({
+                where: { id: managed.enrolledMachineId! },
+                data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: idleSince },
+            });
+            await db.automationRun.update({ where: { id: run2.id }, data: { state: 'succeeded', finishedAt: new Date() } });
+            worker.wake();
+            await worker.settled();
+
+            // Segment 3: same-day re-wake pushes projected daily spend ($0.334 + $0.50 = $0.834 > $0.75) -> refused!
+            const { run: run3 } = await admitRunForPreset(account.id, presetId);
+            worker.wake();
+            await worker.settled();
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run3.id } }))
+                .toMatchObject({ state: 'failed', errorCode: 'spend_limit_reached' });
         } finally {
             await worker.stop();
         }

@@ -128,11 +128,12 @@ export function poolTeamLimitsBySeats(limits: AccountLimitsV1, paidSeats: number
     return pooled;
 }
 
-export async function readAccountPlanEntitlementInTx(tx: Tx, accountId: string, table: LimitTable, now: Date,
+function resolveWinningAccountEntitlement(
+    row: Awaited<ReturnType<typeof readAccountEntitlementSqlRowsInTx>>[number],
+    table: LimitTable,
+    now: Date,
     options: Readonly<{ includeVoiceBilling?: boolean }> = {},
 ) {
-    const [row] = await readAccountEntitlementSqlRowsInTx(tx, { table, now, accountId, take: 1 });
-    if (!row) return null;
     const account = { plan: row.plan, planSource: row.planSource, planEndsAt: row.planEndsAt,
         planRenews: row.planRenews, supporterRing: row.supporterRing,
         ...(options.includeVoiceBilling === false ? {} : { planVoiceBillingBlocked: row.planVoiceBillingBlocked }) };
@@ -151,6 +152,14 @@ export async function readAccountPlanEntitlementInTx(tx: Tx, accountId: string, 
             ? { ...teamResolved, limits: { ...teamResolved.limits, registeredPersistentMachinesMax: registeredMachinePool.limit } }
             : teamResolved,
     };
+}
+
+export async function readAccountPlanEntitlementInTx(tx: Tx, accountId: string, table: LimitTable, now: Date,
+    options: Readonly<{ includeVoiceBilling?: boolean }> = {},
+) {
+    const [row] = await readAccountEntitlementSqlRowsInTx(tx, { table, now, accountId, take: 1 });
+    if (!row) return null;
+    return resolveWinningAccountEntitlement(row, table, now, options);
 }
 
 /** One Account-keyset SELECT with the same winning Team rule as the individual entitlement read. */
@@ -1198,64 +1207,45 @@ export type AccountPlanLapseState =
     | Readonly<{ lapsed: false; planEndsAt: Date | null }>
     | Readonly<{ lapsed: true; lapsedAt: Date; reason: 'billing_blocked' | 'plan_expired' }>;
 
-function deriveAccountPlanLapseState(
-    account: Readonly<{
-        plan: string | null;
-        planSource: string | null;
-        planEndsAt: Date | null;
-        planVoiceBillingBlocked: boolean;
-    }>,
-    teams: readonly Readonly<{
-        paidSeats: number;
-        planEndsAt: Date | null;
-        planVoiceBillingBlocked: boolean;
-    }>[],
+function deriveAccountPlanLapseStateFromEntitlement(
+    row: Awaited<ReturnType<typeof readAccountEntitlementSqlRowsInTx>>[number],
     table: LimitTable,
     now: Date,
 ): AccountPlanLapseState {
-    let activeTeamEndsAt: Date | null | undefined;
-    let latestExpiredTeamEndsAt: Date | null = null;
-    for (const team of teams) {
-        if (team.paidSeats <= 0) continue;
-        if (team.planVoiceBillingBlocked) {
-            const lapsedAt = team.planEndsAt && team.planEndsAt.getTime() <= now.getTime() ? team.planEndsAt : now;
-            return { lapsed: true, lapsedAt, reason: 'billing_blocked' };
-        }
-        if (team.planEndsAt === null || team.planEndsAt.getTime() > now.getTime()) {
-            if (activeTeamEndsAt === undefined || team.planEndsAt === null
-                || (activeTeamEndsAt !== null && team.planEndsAt.getTime() > activeTeamEndsAt.getTime())) {
-                activeTeamEndsAt = team.planEndsAt;
-            }
-        } else if (!latestExpiredTeamEndsAt || team.planEndsAt.getTime() > latestExpiredTeamEndsAt.getTime()) {
-            latestExpiredTeamEndsAt = team.planEndsAt;
-        }
-    }
-    if (activeTeamEndsAt !== undefined) {
-        return { lapsed: false, planEndsAt: activeTeamEndsAt };
-    }
-    if (account.planVoiceBillingBlocked) {
-        const lapsedAt = account.planEndsAt && account.planEndsAt.getTime() <= now.getTime() ? account.planEndsAt : now;
+    const { account, team, resolved } = resolveWinningAccountEntitlement(row, table, now);
+    const winner = team ?? account;
+    const winnerEndsAt = winner.planEndsAt;
+    if (winner.planVoiceBillingBlocked === true) {
+        const lapsedAt = winnerEndsAt && winnerEndsAt.getTime() <= now.getTime() ? winnerEndsAt : now;
         return { lapsed: true, lapsedAt, reason: 'billing_blocked' };
     }
-    if (account.plan !== null) {
-        const resolved = resolveAccountPlan({ account, table, now });
+    const hasPaidPlan = team !== null || account.plan !== null;
+    if (hasPaidPlan) {
         const expired = resolved.graceEndsAt !== null
             || resolved.previousGraceEndsAt !== undefined
-            || (account.planEndsAt !== null && account.planEndsAt.getTime() <= now.getTime());
+            || (winnerEndsAt !== null && winnerEndsAt.getTime() <= now.getTime());
         if (expired) {
-            return { lapsed: true, lapsedAt: account.planEndsAt ?? now, reason: 'plan_expired' };
+            return { lapsed: true, lapsedAt: winnerEndsAt ?? now, reason: 'plan_expired' };
         }
-        return { lapsed: false, planEndsAt: account.planEndsAt };
+        return { lapsed: false, planEndsAt: winnerEndsAt };
     }
-    if (latestExpiredTeamEndsAt !== null) {
-        return { lapsed: true, lapsedAt: latestExpiredTeamEndsAt, reason: 'plan_expired' };
+    // When no configured teamPlan exists in the limit table, check if an unconfigured paid team row itself expired.
+    if (row.teamId && row.teamPaidSeats !== null && row.teamPaidSeats > 0) {
+        if (row.teamPlanVoiceBillingBlocked === true) {
+            const lapsedAt = row.teamPlanEndsAt && row.teamPlanEndsAt.getTime() <= now.getTime() ? row.teamPlanEndsAt : now;
+            return { lapsed: true, lapsedAt, reason: 'billing_blocked' };
+        }
+        if (row.teamPlanEndsAt !== null && row.teamPlanEndsAt.getTime() <= now.getTime()) {
+            return { lapsed: true, lapsedAt: row.teamPlanEndsAt, reason: 'plan_expired' };
+        }
+        return { lapsed: false, planEndsAt: row.teamPlanEndsAt };
     }
     return { lapsed: false, planEndsAt: null };
 }
 
-/** Batch-resolves plan lapse state for a set of Accounts using the canonical plan entitlement rules. */
+/** Batch-resolves plan lapse state for a set of Accounts using the single canonical SQL Team-winner & entitlement owner. */
 export async function readAccountsPlanLapseStateInTx(
-    tx: Pick<Tx, 'account' | 'teamMembership'>,
+    tx: Tx,
     accountIds: readonly string[],
     env: NodeJS.ProcessEnv,
     now: Date = new Date(),
@@ -1264,55 +1254,23 @@ export async function readAccountsPlanLapseStateInTx(
     const uniqueIds = [...new Set(accountIds)];
     if (uniqueIds.length === 0) return result;
     const table = resolveLimitTable(env, now);
-    const accountsById = new Map<string, Readonly<{
-        id: string;
-        plan: string | null;
-        planSource: string | null;
-        planEndsAt: Date | null;
-        planVoiceBillingBlocked: boolean;
-    }>>();
-    const teamsByAccountId = new Map<string, Array<Readonly<{
-        paidSeats: number;
-        planEndsAt: Date | null;
-        planVoiceBillingBlocked: boolean;
-    }>>>();
-    for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 4 })) {
-        const [accounts, memberships] = await Promise.all([
-            tx.account.findMany({
-                where: { id: { in: [...chunk] } },
-                select: { id: true, plan: true, planSource: true, planEndsAt: true, planVoiceBillingBlocked: true },
-            }),
-            tx.teamMembership.findMany({
-                where: {
-                    accountId: { in: [...chunk] },
-                    status: 'active',
-                    ...SEATED_TEAM_ROLE_WHERE,
-                    team: { is: { archivedAt: null, paidSeats: { gt: 0 } } },
-                },
-                select: {
-                    accountId: true,
-                    team: { select: { paidSeats: true, planEndsAt: true, planVoiceBillingBlocked: true } },
-                },
-            }),
-        ]);
-        for (const account of accounts) accountsById.set(account.id, account);
-        for (const membership of memberships) {
-            const list = teamsByAccountId.get(membership.accountId) ?? [];
-            list.push(membership.team);
-            teamsByAccountId.set(membership.accountId, list);
+    for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 8 })) {
+        const rows = await readAccountEntitlementSqlRowsInTx(tx, {
+            table,
+            now,
+            accountIds: [...chunk],
+            take: chunk.length,
+        });
+        for (const row of rows) {
+            result.set(row.accountId, deriveAccountPlanLapseStateFromEntitlement(row, table, now));
         }
-    }
-    for (const accountId of uniqueIds) {
-        const account = accountsById.get(accountId);
-        if (!account) continue;
-        result.set(accountId, deriveAccountPlanLapseState(account, teamsByAccountId.get(accountId) ?? [], table, now));
     }
     return result;
 }
 
 /** Resolves whether one Account's paid plan has lapsed (expired or billing-blocked). */
 export async function readAccountPlanLapseStateInTx(
-    tx: Pick<Tx, 'account' | 'teamMembership'>,
+    tx: Tx,
     accountId: string,
     env: NodeJS.ProcessEnv,
     now: Date = new Date(),
