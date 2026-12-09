@@ -1,4 +1,4 @@
-import type { AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { classifyManagedSessionHookRpcFailure, type AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type { CodexAppServerClient } from './client.js';
 import { isJsonObject, parseHooksListResponse, type CodexListedHook } from './hookWire.js';
@@ -31,9 +31,7 @@ export function createCodexManagedHooks(readLiveThread: () => Readonly<{
       const hooks = parseHooksListResponse(result);
       return hooks ? { ok: true as const, hooks } : failure('operation_failed');
     } catch (error) {
-      if (signal?.aborted) return failure('canceled');
-      const refusal = readJsonRpcApplicationRejection(error);
-      return failure(refusal?.code === -32601 ? 'unsupported' : 'operation_failed');
+      return classifyManagedSessionHookRpcFailure('list', readJsonRpcApplicationRejection(error)?.providerErrorCode, signal);
     }
   }
 
@@ -74,9 +72,9 @@ export function createCodexManagedHooks(readLiveThread: () => Readonly<{
         if (isJsonObject(receipt) && receipt.status === 'okOverridden') return failure('permission_denied');
         return failure('outcome_unknown');
       } catch (error) {
-        const refusal = readJsonRpcApplicationRejection(error);
-        if (refusal?.code === -32601) return failure('unsupported');
-        return failure('outcome_unknown');
+        return classifyManagedSessionHookRpcFailure(
+          'set_enabled', readJsonRpcApplicationRejection(error)?.providerErrorCode, options?.signal,
+        );
       }
     },
   };

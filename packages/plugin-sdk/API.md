@@ -1523,6 +1523,7 @@
 | `./agents/runtime` | `buildShellCommand` | value | daemon |
 | `./agents/runtime` | `buildUsageObservationEffect` | value | daemon |
 | `./agents/runtime` | `canPublishSessionResumeIdentity` | value | daemon |
+| `./agents/runtime` | `classifyManagedSessionHookRpcFailure` | value | any |
 | `./agents/runtime` | `compareVersions` | value | daemon |
 | `./agents/runtime` | `createAcpAgentRuntime` | value | any |
 | `./agents/runtime` | `createAcpSessionLoadResumeReachabilityProbe` | value | any |

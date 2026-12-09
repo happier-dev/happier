@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { createJsonRpcApplicationError } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type { DisposableCodexAppServerClient } from './client.js';
 import { createCodexNativeEventFixture } from './client.test-support.js';
 import { createCodexNativeAppServerSessionRuntime } from './native.js';
@@ -8,6 +9,7 @@ it('lists hooks for the loaded Codex thread and changes only the reported unmana
   const localKey = '/workspace/.codex/hooks.json:stop:0:0';
   const managedKey = '/policy/requirements.toml:stop:0:0';
   const requests: Array<{ method: string; params: unknown }> = [];
+  let refusal: 'hooks/list' | 'config/batchWrite' | undefined;
   let enabled = true;
   const hook = {
     key: localKey,
@@ -28,6 +30,7 @@ it('lists hooks for the loaded Codex thread and changes only the reported unmana
     launchFeatures: { realtimeConversationAdvertised: false },
     async request(method, params) {
       requests.push({ method, params });
+      if (refusal === method) throw createJsonRpcApplicationError({ method, code: -32601 });
       if (method === 'thread/start') return { thread: { id: 'vendor-thread' } };
       if (method === 'hooks/list') {
         return { data: [{ cwd: '/workspace', warnings: [], errors: [], hooks: [
@@ -74,6 +77,15 @@ it('lists hooks for the loaded Codex thread and changes only the reported unmana
     expect(requests.filter(({ method }) => method === 'config/batchWrite')).toHaveLength(1);
     expect(requests.filter(({ method }) => method === 'hooks/list').map(({ params }) => params))
       .toEqual(Array.from({ length: 5 }, () => ({ threadId: 'vendor-thread' })));
+    refusal = 'hooks/list';
+    await expect(hooks.list()).resolves.toEqual({
+      ok: false, diagnostic: { code: 'unsupported', retryable: false },
+    });
+    refusal = 'config/batchWrite';
+    await expect(hooks.setEnabled({ hookId: localKey, enabled: true })).resolves.toEqual({
+      ok: false, diagnostic: { code: 'unsupported', retryable: false },
+    });
+    expect(enabled).toBe(false);
   } finally {
     await session.dispose();
   }

@@ -269,6 +269,7 @@ export type { AgentSessionHookProviderPayload } from '../../agentRuntime/project
 export type { AgentSessionHookServerHandle } from '../../agentRuntime/projections.js';
 export type { AgentSessionHookServerStartRequest } from '../../agentRuntime/projections.js';
 export type { AgentSessionHooksService } from '../../agentRuntime/projections.js';
+export { classifyManagedSessionHookRpcFailure } from '../../agentRuntime/managedHooks.js';
 export type { AgentSessionHostServices } from '../../agentRuntime/projections.js';
 export type { AgentSessionInputFilesService } from '../../agentRuntime/projections.js';
 export { AgentInputImageUnavailableError, readAgentInputImageReferences, resolveVerifiedAgentInputImages } from '../../agentRuntime/verifiedInputImages.js';

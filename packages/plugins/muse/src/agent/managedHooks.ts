@@ -1,4 +1,4 @@
-import type { AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { classifyManagedSessionHookRpcFailure, type AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 
 import { isMuseMspSessionNotFound, readMuseMspErrorKind, type MuseMsp } from './msp.js';
@@ -33,16 +33,12 @@ export function createMuseManagedHooks(
           };
         }) };
       } catch (error) {
-        if (options?.signal?.aborted) {
-          return { ok: false, diagnostic: { code: 'canceled', retryable: false } };
-        }
         if (isMuseMspSessionNotFound(readMuseMspErrorKind(error))) {
           return { ok: false, diagnostic: { code: 'session_unavailable', retryable: true } };
         }
-        if (readJsonRpcApplicationRejection(error)?.code === -32601) {
-          return { ok: false, diagnostic: { code: 'unsupported', retryable: false } };
-        }
-        throw error;
+        return classifyManagedSessionHookRpcFailure(
+          'list', readJsonRpcApplicationRejection(error)?.providerErrorCode, options?.signal,
+        );
       }
     },
   };
