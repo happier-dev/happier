@@ -158,7 +158,7 @@ export function buildBoardWidgetAddContent(input: Readonly<{
     return {
         sections: [
             { id: 'builtins', title: t('widgetAdd.builtIn'), entries: offered ? widgets.builtIn.flatMap(widgetEntry) : [] },
-            ...(offered ? groupWidgetCandidatesByPlugin(widgets.fromPlugins).map((group) => ({
+            ...(offered ? groupWidgetCandidatesByPlugin(widgets.fromPlugins, widgets.builtIn).map((group) => ({
                 id: `plugin:${group.id}`, title: group.title, hint: t('widgetAdd.pluginTag'), pluginId: group.id, entries: group.candidates.flatMap(widgetEntry),
             })) : []),
             ...(publishSavedWidget && widgets.yours.length ? [{ id: 'yours', title: t('widgetDefinition.yourWidgets'), hint: t('widgetDefinition.yourWidgetsHint'), entries: widgets.yours.flatMap(widgetEntry) }] : []),

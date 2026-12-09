@@ -1,9 +1,11 @@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isHealthCheckEventSourceV1, isHomeMonitorEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
-import type {
-  SavedHealthCheckOptionV1,
-  SavedHealthChecksListResultV1,
+import {
+  SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1,
+  type SavedHealthCheckOptionV1,
+  type SavedHealthChecksListInputV1,
+  type SavedHealthChecksListResultV1,
 } from '@happier-dev/protocol/inputs/savedHealthCheckOptions';
 
 import {
@@ -81,7 +83,7 @@ function presentSavedServiceCheckOptions(
  * under definition demand, then the Account's material), held only for this read.
  */
 export async function listSavedServiceCheckOptions(
-  args: Readonly<{ serverId: string }>,
+  args: SavedHealthChecksListInputV1,
   signal: AbortSignal | undefined,
 ): Promise<SavedHealthChecksListResultV1 | ActionExecuteFailure> {
   const lifetime = captureActiveServerAccountScopeLifetime();
@@ -122,7 +124,10 @@ export async function listSavedServiceCheckOptions(
         errorCode: 'server_scope_mismatch',
         error: 'server_scope_mismatch',
       };
-    const checks = readSavedServiceChecks(Object.values(storage.getState().automations), access);
+    const savedChecks = readSavedServiceChecks(Object.values(storage.getState().automations), access);
+    const checks = args.scope === SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1
+      ? savedChecks.filter(({ definition }) => definition?.keyFlow)
+      : savedChecks;
     const environmentIds = [...new Set(checks.flatMap(({ definition }) =>
       definition?.titleTarget?.kind === 'environment' ? [definition.titleTarget.id] : []))];
     const environmentPage = environmentIds.length > 0

@@ -1,11 +1,12 @@
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
-import { afterEach, expect, it, onTestFinished } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { createElement } from 'react';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
-import { standardCleanup } from '@/dev/testkit';
+import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import {
   createProviderSettingsAccountHarness,
   createProviderSettingsHarness,
@@ -131,7 +132,7 @@ async function savedCheck(
   });
 }
 
-it('names every saved Check across private pages and releases the global definition demand', async () => {
+it('adds saved Key flow timing from the Telemetry Gallery and keeps every Check on the ordinary picker', async () => {
   const declaration = await projectBundledPluginUiDeclaration({
     packageName: '@happier-dev/plugins-machine-services', packageVersion: bundledMachineServices.version,
     manifest: bundledMachineServices, artifactGraphs: [],
@@ -179,6 +180,7 @@ it('names every saved Check across private pages and releases the global definit
     httpAnswers: {
       'POST /v3/automations/query': { select: input => page((input as { cursor?: string } | null)?.cursor) },
       'GET /v3/automations': { select: (_input, request) => page(new URL(request.url).searchParams.get('cursor')) },
+      'GET /v3/automations/automation-1': { body: automations[0] },
       'GET /v1/deployments/environments': { body: { ok: true, items: [environment], nextCursor: null } },
     },
   });
@@ -221,6 +223,101 @@ it('names every saved Check across private pages and releases the global definit
       },
     ],
   });
+
+  const { buildAccountWidgetAddSections } = await import('@/components/widgets/add/accountWidgetAddSections');
+  const { selectBuiltinWidgetCandidates } = await import('@/components/widgets/widgetCatalog');
+  const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+  const { resolveConfiguredWidgetInputs } = await import('@happier-dev/protocol/widgets');
+  const { ServiceCheckWidgetBody } = await import('@/components/projects/deployments/ServiceCheckWidget');
+  const { formatServiceCheckLatency } = await import('@/components/projects/deployments/serviceCheckPresentation');
+  const telemetry = TELEMETRY_KEY_FLOW_HEALTH_KIND_V1;
+  const candidates = selectBuiltinWidgetCandidates();
+  const checkWidget = candidates.find(row => row.definition?.kind === 'builtin' && row.definition.id === 'service_check')!;
+  const placed: import('@happier-dev/protocol/widgets').WidgetInstanceV1[] = [];
+  const gallery = {
+    candidates: [...candidates, {
+      key: `${telemetry.pluginId}/slowest-routes`,
+      surface: { pluginId: telemetry.pluginId, localId: 'slowest-routes' },
+      title: 'Slowest routes', pluginName: 'Telemetry', sharedPluginName: false,
+      icon: 'pulse', homeDefault: 'available', target: 'app',
+      sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
+    }],
+    instances: [], addInstance: async (instance: (typeof placed)[number]) => { placed.push(instance); },
+    labels: { count: String, submit: 'Add' },
+  } satisfies Omit<Parameters<typeof buildAccountWidgetAddSections>[0], 'scope'>;
+  const findKeyFlow = (owner: NonNullable<Parameters<typeof buildAccountWidgetAddSections>[0]['scope']>['owner']) =>
+    buildAccountWidgetAddSections({ ...gallery, scope: { ...scope, owner } })
+      .find(section => section.pluginId === telemetry.pluginId)?.entries
+      .find(entry => entry.id === `plugin-${telemetry.pluginId}/${telemetry.localId}`);
+  expect(findKeyFlow({ kind: 'corePage', pageId: 'public-profile', area: 'main' })).toBeUndefined();
+  const keyFlow = findKeyFlow({ kind: 'home' });
+  expect(keyFlow).toBeDefined();
+  expect(keyFlow?.title).toBe('Key flow');
+  const setup = keyFlow!.setup!();
+  const executor = createActionExecutor({
+    widgetAccountScope: () => scope,
+    savedHealthChecksList: (args, context) => listSavedServiceCheckOptions(args, context?.signal),
+  } as Parameters<typeof createActionExecutor>[0]);
+  const choice = await executor.execute('action.options.resolve',
+    { ...setup.optionsContext!(setup.initial, checkWidget.inputs?.fields[0]), fieldPath: 'check' },
+    { surface: 'ui', serverId: scope.serverId });
+  const address = { serverId: scope.serverId, automationId: 'automation-1', triggerId: automations[0]!.triggers[0]!.id };
+  expect(choice).toMatchObject({ ok: true, result: { options: [{ value: address, label: 'Checkout' }] } });
+  await expect(setup.submit({ ...setup.initial, bindings: { check: { kind: 'value', value: address } } }))
+    .resolves.toEqual({ ok: true });
+  expect(placed[0]).toMatchObject({ definition: { kind: 'builtin', id: 'service_check' },
+    bindings: { check: { kind: 'value', value: address } } });
+  expect(Object.keys(placed[0]!.bindings)).toEqual(['check']);
+  const bound = resolveConfiguredWidgetInputs({ instance: placed[0]!, descriptor: checkWidget,
+    providedContext: {}, viewerValues: {} });
+  if (bound.status !== 'ready') throw new Error('Expected the new Check widget to have its saved address');
+  const { createEmptyPluginAccountKvRowV1, setPluginAccountKvEntryV1 } = await import('@happier-dev/protocol/plugins/data/accountKvV1');
+  const { healthResultCheckpointKey, healthResultProjectionSchema, healthResultSourceSchema } = await import('@happier-dev/plugins-machine-services/health-results');
+  const checkpoint = createEmptyPluginAccountKvRowV1();
+  const trigger = automations[0]!.triggers[0]!;
+  if (trigger.kind !== 'pluginEvent') throw new Error('Expected a saved Key flow');
+  const sourceInstanceId = 'health:billing:1';
+  const observedAt = Date.now();
+  setPluginAccountKvEntryV1(checkpoint, healthResultCheckpointKey(sourceInstanceId), {
+    source: healthResultSourceSchema.parse({ sourceInstanceId, subject: { kind: 'environment', environmentId: 'env-billing-prod' } }),
+    current: healthResultProjectionSchema.parse({ v: 1,
+      members: [{ automationId: address.automationId, triggerId: address.triggerId,
+        triggerRevision: trigger.revision, sourceSelectorId: trigger.sourceSelectorId }],
+      checks: [{ checkId: 'c', result: { status: 'degraded', observedAt, latencyMs: 1420,
+        measurements: { measure: 'p95', value: 1420, unit: 'ms', basis: 'metric_points',
+          producers: [{ serviceName: checkout.serviceName }], window: { since: observedAt - checkout.windowMs, until: observedAt },
+          completeness: 'complete', reasons: [] },
+        evidence: { v: 1, items: [{ source: { kind: 'alert', label: 'Key flow' }, author: { kind: 'process' },
+          text: 'Checkout exceeded its p95 threshold' }] } } }],
+    }),
+  }, undefined);
+  account.home.answer(scope.serverId, `GET /v1/account/plugin-storage/${HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1}`,
+    { body: { status: 'present', revision: 1, content: { t: 'plain', v: checkpoint } } });
+  const { ingestPluginManifestV2 } = await import('@happier-dev/protocol/plugins/manifest/ingest');
+  const { PluginAccountAvailabilityIntentReadResponseV1Schema, createPackageAssetArchiveV1 } = await import('@happier-dev/protocol/plugins/availability');
+  const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+  const parsed = ingestPluginManifestV2(bundledMachineServices);
+  if (!parsed.ok) throw new Error('Expected bundled Machine services');
+  const manifest = parsed.manifest;
+  const archive = createPackageAssetArchiveV1({ manifest, files: manifest.contributes.resources.flatMap(resource =>
+    resource.source !== 'dynamic' && resource.kind === 'asset' ? [{ path: resource.path, bytes: new TextEncoder().encode('{}') }] : []) });
+  if (!archive) throw new Error('Expected the bundled release fixture');
+  const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ availabilityCursor: 1,
+    hostingCapability: { enabled: false },
+    intent: { pluginId: manifest.id, desiredVersion: manifest.version, enabled: true,
+      offlineUiHosting: 'disabled', writableCollections: [], revision: 'health-kinds' },
+    release: { ref: { pluginId: manifest.id, version: manifest.version },
+      archiveDigestSha256: `sha256:${'a'.repeat(64)}`, normalizedManifest: manifest, collectionContracts: [], uiSlots: [],
+      packageAssetArchive: archive.descriptor },
+    packageAssets: [], uiArtifacts: [] });
+  await act(async () => replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1,
+    intentReads: [{ pluginId: manifest.id, response }], materializations: [], snapshots: [] } }));
+  const screen = await renderScreen(createElement(ServiceCheckWidgetBody, {
+    input: bound.input, serverId: scope.serverId, testID: 'key-flow',
+  }));
+  try {
+    await vi.waitFor(() => expect(screen.getTextContent().replace(/\u00a0/g, ' ')).toContain(formatServiceCheckLatency(1420)));
+  } finally { await screen.unmount(); }
   expect(
     readAutomationDefinitionDetailsDemand(
       captureActiveServerAccountScopeLifetime(),

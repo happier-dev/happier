@@ -2614,7 +2614,7 @@ export type ActionExecutorDeps = Readonly<{
    * The Account's saved Checks named as its Checks list names them, for the Check widget's choices. Only a host that
    * opens the Account's private Check definitions supplies it; the read decides nothing about results.
    */
-  savedHealthChecksList?: (args: Readonly<{ serverId: string }>, context?: ActionExecutorContext) => Promise<
+  savedHealthChecksList?: (args: import('../../inputs/savedHealthCheckOptions.js').SavedHealthChecksListInputV1, context?: ActionExecutorContext) => Promise<
     import('../../inputs/savedHealthCheckOptions.js').SavedHealthChecksListResultV1 | ActionExecuteFailure>;
   /** The answering client's name for the exact Home addressed by an input form. */
   inputHomeLabel?: (serverId: string) => string;

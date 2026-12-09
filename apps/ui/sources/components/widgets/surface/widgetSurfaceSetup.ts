@@ -1,6 +1,8 @@
 import { VoiceTrackedSessionAddressV1Schema } from '@happier-dev/protocol/sessions/follow/voiceTrackedTargetsCompatibilityV1';
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readInputPath } from '@happier-dev/protocol/inputs';
+import { SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1 } from '@happier-dev/protocol/inputs/savedHealthCheckOptions';
+import { TELEMETRY_KEY_FLOW_HEALTH_KIND_V1 } from '@happier-dev/database-protocol';
 import { composeWidgetGroupContextV1, type WidgetInputBindingsV1, isWidgetTargetHostableV1, proposeWidgetInputDefaultBindingsV1, projectWidgetBindingInputV1, resolveConfiguredWidgetInputs, readWidgetInputTargetV1, widgetCandidateDefinitionV1, isSameWidgetDefinitionV1, countWidgetInstancesV1, type WidgetSizeV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 
 import type { SessionBoardCommandOutcome } from '@/components/sessions/board/useSessionBoardController';
@@ -130,15 +132,26 @@ export function partitionWidgetCandidatesBySource<T extends Pick<WidgetCandidate
  * surface lists each plugin under its own name (lab `widget-add` wsplit A). Two installed plugins
  * that share a display name stay apart, each named with its id.
  */
-export function groupWidgetCandidatesByPlugin<T extends Pick<WidgetCandidate, 'pluginName' | 'sharedPluginName' | 'surface'>>(
-    candidates: readonly T[],
-): readonly Readonly<{ id: string; title: string; candidates: readonly T[] }>[] {
-    const groups = new Map<string, { id: string; title: string; candidates: T[] }>();
+export function groupWidgetCandidatesByPlugin(
+    candidates: readonly WidgetCandidate[],
+    builtIns: readonly WidgetCandidate[] = [],
+): readonly Readonly<{ id: string; title: string; candidates: readonly WidgetCandidate[] }>[] {
+    const groups = new Map<string, { id: string; title: string; candidates: WidgetCandidate[] }>();
     for (const candidate of candidates) {
         const id = candidate.surface?.pluginId ?? candidate.pluginName;
         const group = groups.get(id);
         if (group) group.candidates.push(candidate);
         else groups.set(id, { id, title: describeWidgetCandidateSource(candidate), candidates: [candidate] });
+    }
+    const { pluginId, localId } = TELEMETRY_KEY_FLOW_HEALTH_KIND_V1;
+    const telemetry = groups.get(pluginId);
+    const serviceCheck = telemetry && builtIns.find(({ definition }) =>
+        definition?.kind === 'builtin' && definition.id === 'service_check');
+    if (telemetry && serviceCheck) {
+        telemetry.candidates.unshift({
+            ...serviceCheck, key: `${pluginId}/${localId}`, title: t('projects.deployments.monitoring.keyFlowTitle'),
+            addOptionsDraft: { scope: SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1 },
+        });
     }
     return [...groups.values()];
 }
@@ -307,7 +320,9 @@ export function buildWidgetCandidateSetup(input: Readonly<{
             const target = readWidgetInputTargetV1(optionsCandidate);
             const selected = target.kind === 'session'
                 ? VoiceTrackedSessionAddressV1Schema.safeParse(readInputPath(draftInput, target.path)) : null;
-            return { draftInput, ...(input.scope ? { consumer: { kind: 'widget' as const, surface: input.scope, definition: optionsDefinition,
+            return { draftInput: mode.kind === 'add' && optionsCandidate.addOptionsDraft
+                ? { ...optionsCandidate.addOptionsDraft, ...draftInput } : draftInput,
+                ...(input.scope ? { consumer: { kind: 'widget' as const, surface: input.scope, definition: optionsDefinition,
                 ...(selected?.success ? { selectedSession: selected.data } : {}) } } : {}) };
         },
         submit: (draft) => {

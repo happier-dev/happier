@@ -658,7 +658,7 @@ export default {
           icon: 'apps',
           href: '#diagnose',
           title: 'Widgets &amp; Actions',
-          text: 'Pin App vitals, Metric or Slowest routes on Home and boards. Agents and the CLI can call supported Telemetry Actions for reads, comparisons and issue updates.',
+          text: 'Pin App vitals, Metric, Slowest routes or a saved Key flow check on Home and boards. Agents and the CLI can call supported Telemetry Actions for reads, comparisons and issue updates.',
         },
         {
           icon: 'chart',
@@ -804,7 +804,7 @@ export default {
           label: 'Widgets on your Home',
           icon: 'apps',
           title: 'Pin app vitals and your slowest routes',
-          text: 'Add App vitals, a Metric or Slowest routes to your Home, a Project or a board. Widgets are never added for you; you choose what earns a place.',
+          text: 'Add App vitals, a Metric or Slowest routes to your Home, a Project or a board. Choose Key flow to pin the latest measurement and recent results of a saved Environment check. Widgets are never added for you; you choose what earns a place.',
           pic: {
             ...WIDGETS,
             // The route trace and its errors, not the whole Home (Boards shows that).

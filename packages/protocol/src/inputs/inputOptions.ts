@@ -49,7 +49,7 @@ import { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1, DEPLOYMENT_TELE
 import { readUsageScopeOptions, type UsageProjectOptionFacts } from '../usage/usageFilterOptions.js';
 import { readUsageAppCallsEnvironmentIds } from '../usage/usageVocabularyV1.js';
 import { isMachineRpcTimeoutError, readRpcErrorCode } from '../rpc/errors.js';
-import { SAVED_HEALTH_CHECKS_OPTIONS_SOURCE_ID_V1, resolveSavedHealthCheckOptionsV1 } from './savedHealthCheckOptions.js';
+import { SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1, SAVED_HEALTH_CHECKS_OPTIONS_SOURCE_ID_V1, resolveSavedHealthCheckOptionsV1 } from './savedHealthCheckOptions.js';
 import { resolveMachineSetupSoftwareOptions } from './machineSetupSoftwareOptions.js';
 import { DesktopDisplaysListResultSchema } from '../actions/specs/desktopShell.js';
 import { BrowserExtensionsListResultV1Schema } from '../actions/browserExtensionActions.js';
@@ -594,7 +594,8 @@ export async function resolveInputOptions(params: Readonly<{
   const savedHealthSource = optionsSourceId === inputTypeOptionsSourceId({ hostType: 'savedHealthSourceId' });
   if (optionsSourceId === SAVED_HEALTH_CHECKS_OPTIONS_SOURCE_ID_V1 || savedHealthSource) {
     return await resolveSavedHealthCheckOptionsV1({ deps, ctx, readFailure: params.readFailure,
-      ...(savedHealthSource ? { valueKind: 'transitionSource' } : {}) });
+      ...(savedHealthSource ? { valueKind: 'transitionSource' } : {}),
+      ...(!savedHealthSource && input.scope === SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1 ? { scope: input.scope } : {}) });
   }
 
   if (optionsSourceId === 'machines.volumes.available') {

@@ -7,6 +7,7 @@ import { readWidgetInputTargetV1, WidgetConnectedAccountPurposeBindingV1Schema, 
 import { buildQualifiedPluginContributionKey, PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginJsonSchemaV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { InputHintsSchema, InputPathSchema, type InputHints } from '@happier-dev/protocol/inputs';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginLocalizedStringV2Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { BUILTIN_WIDGET_DESCRIPTORS_V1, readBuiltinWidgetDescriptorV1, readWidgetDefinitionResourcesV1, type BuiltinWidgetDescriptorV1, type WidgetDefinitionV1, type WidgetInstanceV1, type WidgetDefinitionRefV1, type WidgetCandidateIdentityV1 } from '@happier-dev/protocol/widgets';
 import { t } from '@/text';
@@ -64,6 +65,8 @@ export type WidgetCandidate = WidgetCandidateIdentityV1 & Readonly<{
     /** Actual execution context; the gallery's physical host never chooses it. */
     target: WidgetTargetKind;
     inputs?: InputHints;
+    /** A gallery entry's initial option dependencies. They are never bound or stored in the Widget. */
+    addOptionsDraft?: Readonly<Record<string, JsonValue>>;
     inputSchema?: PluginJsonSchemaV2;
     publicPresentation?: WidgetPublicSnapshotPresentationV1;
     sessionInputPath?: string;

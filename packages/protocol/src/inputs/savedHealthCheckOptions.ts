@@ -11,6 +11,12 @@ import { readNonEmptyString } from './inputRecords.js';
 export const SAVED_HEALTH_CHECKS_OPTIONS_SOURCE_ID_V1 =
   'health.checks.saved' as const;
 
+export const SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1 = 'environmentKeyFlow' as const;
+export type SavedHealthChecksListInputV1 = Readonly<{
+  serverId: string;
+  scope?: typeof SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1;
+}>;
+
 /**
  * One saved Check, by the address its own pages use (the Automation and its health-check trigger). The address names
  * the Check only; reading it decrypts the viewer's own definition and results, so the value never carries its content.
@@ -43,6 +49,7 @@ export async function resolveSavedHealthCheckOptionsV1(
     deps: Pick<ActionExecutorDeps, 'savedHealthChecksList'>;
     ctx: ActionExecutorContext;
     valueKind?: 'transitionSource';
+    scope?: SavedHealthChecksListInputV1['scope'];
     readFailure: (result: unknown) => ActionExecuteFailure | null;
   }>,
 ): Promise<
@@ -63,7 +70,7 @@ export async function resolveSavedHealthCheckOptionsV1(
     };
   }
   const listed = await params.deps.savedHealthChecksList(
-    { serverId },
+    { serverId, ...(params.scope ? { scope: params.scope } : {}) },
     params.ctx,
   );
   const failure = params.readFailure(listed);

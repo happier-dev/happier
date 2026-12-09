@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import { MACHINE_BUILTIN_WIDGET_IDS_V1, PROJECT_BUILTIN_WIDGET_IDS_V1, SESSION_COMPANION_BUILTIN_ITEM_IDS, USAGE_BUILTIN_WIDGET_IDS_V1, WidgetAreaReadFailureDetailsV1Schema, normalizeWidgetSizeForSurfaceV1, supportsWidgetGroupsV1, type WidgetLayoutFragmentSummaryV1, type WidgetProjectAreaV1, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1, type WidgetSizeV1 } from '@happier-dev/protocol/widgets';
+import { MACHINE_BUILTIN_WIDGET_IDS_V1, PROJECT_BUILTIN_WIDGET_IDS_V1, SESSION_COMPANION_BUILTIN_ITEM_IDS, USAGE_BUILTIN_WIDGET_IDS_V1, WidgetAreaReadFailureDetailsV1Schema, isPublicProfileWidgetSurfaceV1, normalizeWidgetSizeForSurfaceV1, supportsWidgetGroupsV1, type WidgetLayoutFragmentSummaryV1, type WidgetProjectAreaV1, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1, type WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { prepareCurrentAppShellWidgetDeclarations } from '@/components/appShell/plugins/committedPluginUiProjection';
@@ -156,11 +156,12 @@ export function buildAccountWidgetAddSections(input: AccountWidgetAddInput): rea
         .map(family => ({ family, candidates: widgets.builtIn.filter(candidate => builtinWidgetFamilyOf(candidate) === family) }))
         .filter(({ candidates }) => candidates.length > 0);
     const otherBuiltIns = widgets.builtIn.filter(candidate => builtinWidgetFamilyOf(candidate) === null);
+    const builtInsForPluginSections = input.scope && isPublicProfileWidgetSurfaceV1(input.scope) ? [] : widgets.builtIn;
     return [
         ...families.map(({ family, candidates }) => ({ id: `builtins:${family.id}`, title: family.title(),
             hint: t('widgetAdd.builtIn').toLocaleLowerCase(), family: true as const, entries: candidates.map(entry) })),
         { id: 'builtins', title: t('widgetAdd.builtIn'), entries: otherBuiltIns.map(entry) },
-        ...groupWidgetCandidatesByPlugin(widgets.fromPlugins).map((group) => ({
+        ...groupWidgetCandidatesByPlugin(widgets.fromPlugins, builtInsForPluginSections).map((group) => ({
             id: `plugin:${group.id}`, title: group.title, hint: t('widgetAdd.pluginTag'), pluginId: group.id, entries: group.candidates.map(entry),
         })),
         // Definitions the person or their agents made (lab dbind G), only when there are any.
