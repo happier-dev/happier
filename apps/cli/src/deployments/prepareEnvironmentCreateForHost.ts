@@ -291,6 +291,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                         ...(input.preview === undefined ? {} : { preview: projectDeploymentPreviewReferenceV1(input.preview) }),
                         ...(previewDataTargetLinks.length ? { previewDataTargetLinks } : {}),
                         ...(input.buildMachineId === undefined ? {} : { buildMachineId: input.buildMachineId }),
+                        definitionCommitment,
                         ...(input.copyFrom === undefined ? {} : { copyFrom: input.copyFrom, copyPlan: copy!.copyPlan,
                             copyIntentCommitment: definitionCommitment }),
                         ...environmentContent,
