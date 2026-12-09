@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentEnvironmentHeaderV1, DeploymentTargetLinkHeaderV1, DeploymentTargetV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import type { ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol';
@@ -25,7 +24,9 @@ export type PreviewWorkflowForHostInput = Readonly<{
     event: PreviewLifecycleEventForHost;
     occurrenceKey: string;
     readEnvironment(reference: PreviewTemplateRefForHost): Promise<Pick<Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>, 'environment' | 'content' | 'targetLinks'>>;
-    readTargetLink(header: DeploymentTargetLinkHeaderV1): Promise<DeploymentTargetLinkProviderContentV1>;
+    readTargetLink(reference: PreviewTemplateRefForHost & Readonly<{ targetLinkId: string }>): Promise<Readonly<{
+        header: DeploymentTargetLinkHeaderV1; provider: DeploymentTargetLinkProviderContentV1;
+    }>>;
     readTargetDeclaration(source: DeploymentTargetV1['source']): Promise<DeploymentTargetV1 | null>;
     readPreviewDomain?(input: Parameters<typeof readPreviewDomainForHost>[0]): ReturnType<typeof readPreviewDomainForHost>;
     readNativeDataPlacements?(input: Readonly<{
@@ -179,22 +180,19 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
     const managed = [...policy.data.entries()].flatMap(([index, selection]) =>
         selection.kind === 'managed' ? [{ index, selection }] : []);
     const dataReads = await Promise.allSettled(managed.map(async ({ selection }) => {
-        const header = template.targetLinks.find(link => link.id === selection.dataTargetLinkId);
-        if (!header) throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
-        const [provider, target] = await Promise.all([
-            input.readTargetLink(header), input.readTargetDeclaration(header.source),
-        ]);
-        return { header, provider, target };
+        const linked = await input.readTargetLink({ ...input.templateRef, targetLinkId: selection.dataTargetLinkId });
+        const target = await input.readTargetDeclaration(linked.header.source);
+        return { linked, target };
     }));
     for (const [position, { index, selection }] of managed.entries()) {
         const read = dataReads[position]!;
         if (read.status === 'rejected') throw read.reason;
-        const { header, provider, target } = read.value;
-        if (header.role !== 'data' || target?.role !== 'data' || target.targetKind !== header.targetKind)
+        const { linked, target } = read.value;
+        if (linked.header.role !== 'data' || target?.role !== 'data' || target.targetKind !== linked.header.targetKind)
             return { kind: 'refused', reason: 'target_mismatch' };
         const branch = target.dataV1?.branches;
         if (!branch?.create || !branch.previewInput) return { kind: 'refused', reason: 'unsupported_action' };
-        const principal = provider.credentialPrincipal;
+        const principal = linked.provider.credentialPrincipal;
         if (principal.kind !== 'account' || principal.target.kind !== 'account')
             return { kind: 'refused', reason: 'deployment_target_role_unavailable' };
         const operands: Record<string, WorkflowActionFieldBindingV1> = {};
@@ -217,20 +215,20 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
         const { displayName: _displayName, ...parentBranchRef } = selection.parentBranchRef;
         blocks.push({ id: branchId, kind: 'action', actionId: branch.create.actionId, input: {
             ...operands, ...fields({ v: 1, serverId: input.templateRef.serverId,
-                credentialRef: principal.target.account, ...provider, parentBranchRef }),
+                credentialRef: principal.target.account, ...linked.provider, parentBranchRef }),
             environmentId: result(createId, 'environmentId'), expectedRevision: revision,
             targetLinkId: targetLink, expectedTargetLinkRevision: targetLinkRevision,
         } });
         blocks.push({ id: linkId, kind: 'action', actionId: 'deployments.targets.link', input: {
             ...fields({ serverId: input.templateRef.serverId, requestKey: `${requestKey}-data-${index}`,
                 targetId: target.id, source: target.source, role: 'data', targetKind: target.targetKind, machines: [],
-                ...(header.machineId ? { machineId: header.machineId, installationId: header.installationId! } : {}) }),
+                ...(linked.header.machineId ? { machineId: linked.header.machineId, installationId: linked.header.installationId! } : {}) }),
             environmentId: result(createId, 'environmentId'), expectedRevision: revision,
             replacesLinkId: targetLink, expectedTargetLinkRevision: targetLinkRevision,
             provider: { kind: 'object', fields: { credentialPrincipal: literal(principal),
                 providerIdentity: result(branchId, 'providerIdentity'), providerEnvironment: result(branchId, 'providerEnvironment'),
-                ...(provider.repositoryAccess ? { repositoryAccess: literal(provider.repositoryAccess) } : {}),
-                ...(provider.preparedNative ? { preparedNative: literal(provider.preparedNative) } : {}) } },
+                ...(linked.provider.repositoryAccess ? { repositoryAccess: literal(linked.provider.repositoryAccess) } : {}),
+                ...(linked.provider.preparedNative ? { preparedNative: literal(linked.provider.preparedNative) } : {}) } },
         } });
         revision = result(linkId, 'revision');
     }
