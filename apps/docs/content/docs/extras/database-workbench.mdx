@@ -98,6 +98,11 @@ approval policy. A deployed database also needs a working write login for edits.
 
 In **Insights**, use **Statements** and **Activity** where the selected target
 and login expose them. **Findings** surfaces observations from that database.
+Use **Ask for investigation** to open an editable Session draft with the
+selected finding and its available baseline. The draft uses your saved
+Investigate action. If the finding has expired, select a current finding in
+Insights.
+
 On PostgreSQL, **Activity** shows sessions waiting on locks and the sessions
 blocking them, even when another Workbench read is stuck behind the lock.
 MySQL **Activity** shows InnoDB row-lock and table metadata-lock waits, including

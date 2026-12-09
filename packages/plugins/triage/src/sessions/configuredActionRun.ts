@@ -11,10 +11,11 @@ import { readTriageActionPlacementV1, resolveTriageActionReferencesV1, resolveTr
 import { triageFailureSubjectEntryV1, triageHealthAlertEntryV1, type TriageSessionHandoffInputV1, type TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
 import { composeSessionInputHandoffV1, resolveSessionInputHandoffDeliveryV1, composeSessionInputV1, SessionMessageSendResultV1ProtocolSchema, type ActionSessionAddressV1, type SessionInputForgeEvidenceV1, type SessionStatusActionResultV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DatabaseFindingBriefBuildResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/plugin-sdk/errors';
 import { PluginError, isPluginError, type JsonValue, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 import type { PluginActionInputById, PluginActionResultById, PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
-import { pluginJsonValuesEqual, ProtocolComposerAttachmentAuthorValueV1Schema, ActionOperationGetV1ResponseProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
+import { pluginJsonValuesEqual, projectNativeJsonValueForTransport, ProtocolComposerAttachmentAuthorValueV1Schema, ActionOperationGetV1ResponseProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import { sameScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
 import { SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1, SessionPullRequestWatchReadResultV1Schema,
     SessionPullRequestConfiguredFixInputV1Schema, SessionPullRequestConfiguredFixResultV1Schema } from '@happier-dev/channels-protocol/v1';
@@ -48,12 +49,15 @@ type HandoffHost = Omit<TriageConfiguredActionRunHostV1, 'context' | 'selectActi
 type HandoffEntries = readonly NonNullable<Awaited<ReturnType<typeof readTriageEntrySessionFactsV1>>>[];
 
 /** Convert evidence to data only. The attachment dispatch owner alone frames it. */
-function handoffForgeEvidence(input: TriageSessionHandoffInputV1, health?: NonNullable<Awaited<ReturnType<typeof readTriageHealthAlertHandoffV1>>>): SessionInputForgeEvidenceV1 | undefined {
-    const items: SessionInputForgeEvidenceV1['items'][number][] = health ? [health.evidence] : [];
+function handoffForgeEvidence(input: TriageSessionHandoffInputV1,
+    health: NonNullable<Awaited<ReturnType<typeof readTriageHealthAlertHandoffV1>>> | undefined,
+    database: SessionInputForgeEvidenceV1 | undefined,
+): SessionInputForgeEvidenceV1 | undefined {
+    const items: SessionInputForgeEvidenceV1['items'][number][] = database ? [...database.items] : health ? [health.evidence] : [];
     for (const evidence of input.evidence) {
         switch (evidence.kind) {
             case 'failure': case 'alert': break; // The admitted subject contributes its single owner-read reference above.
-            case 'entry': case 'alertEntry': break; // Fresh source-owned attachment resolution below.
+            case 'entry': case 'alertEntry': case 'databaseFinding': break; // Resolved through the source owner.
             case 'hostedCi':
                 items.push({ source: { kind: 'hostedCi', label: evidence.summary.repository.repository,
                     ...(evidence.summary.webUrl === undefined ? {} : { url: evidence.summary.webUrl }) },
@@ -107,6 +111,12 @@ export async function runTriageConfiguredHandoffV1(
             detail: { reason: 'action_references_unresolved', cause: error.code } }, options.resumeStart, projectTriageNewSessionFailureV1(error));
     }
     if (configured.status !== 'resolved' || configured.action.target.kind !== 'agent') return unavailable('configuredActionUnavailable');
+    const databaseSources = input.evidence.filter(evidence => evidence.kind === 'databaseFinding');
+    if (input.context.kind === 'databaseFinding' ? input.task !== 'investigate' || databaseSources.length !== 1 : databaseSources.length > 0) {
+        return unavailable('evidenceInvalid');
+    }
+    const databaseSource = databaseSources[0];
+    const databaseWorkspace = input.context.kind === 'databaseFinding' ? input.context.workspace : undefined;
     const healthRead = input.context.kind === 'healthAlert' || input.context.kind === 'failure'
         ? await readTriageHealthAlertHandoffV1(host, input, options.signal) : undefined;
     if (options.signal.aborted) return finish({ kind: 'cancelled' }, options.resumeStart);
@@ -167,7 +177,7 @@ export async function runTriageConfiguredHandoffV1(
             if (repository === undefined || !sameScmHostingRepositoryIdentity(repository, evidenceRepository)) return unavailable('repositoryMismatch');
         } else if (evidence.kind === 'alert' || evidence.kind === 'failure') {
             if (!healthRead) return unavailable('evidenceInvalid');
-        } else {
+        } else if (evidence.kind === 'localTerminal') {
             // The operation address names observation custody, not the worker
             // or original checkout. Read only the existing authorized metadata.
             const read = ActionOperationGetV1ResponseProtocolSchema.safeParse(await host.executeAction(
@@ -191,9 +201,25 @@ export async function runTriageConfiguredHandoffV1(
         const failure = references.status === 'referenceUnavailable' ? references.failure : undefined;
         return targetUnavailable('action_references_unresolved', failure?.codes[0] ?? references.status, options.resumeStart, failure);
     }
-    const promptText = resolveTriageActionInstructionV1(action, references.prompt?.text ?? null,
-        { task: input.task, context: input.context.kind });
-    const forgeEvidence = handoffForgeEvidence(input, healthRead);
+    let databaseBrief: Extract<ReturnType<typeof DatabaseFindingBriefBuildResultV1ProtocolSchema.parse>, { ok: true }>['brief'] | undefined;
+    if (databaseSource !== undefined && options.resumeStart === undefined) {
+        try {
+            const read = DatabaseFindingBriefBuildResultV1ProtocolSchema.safeParse(await host.executeAction(
+                DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, projectNativeJsonValueForTransport(databaseSource.source), cancellation));
+            if (options.signal.aborted || read.success && !read.data.ok && read.data.status === 'cancelled') return finish({ kind: 'cancelled' });
+            if (!read.success) return unavailable('evidenceInvalid');
+            if (!read.data.ok) return finish({ kind: 'unavailable', reason: 'evidenceInvalid' }, undefined, { codes: [read.data.code] });
+            databaseBrief = read.data.brief;
+        } catch (error) {
+            if (options.signal.aborted) return finish({ kind: 'cancelled' });
+            if (!isPluginError(error)) throw error;
+            return finish({ kind: 'unavailable', reason: 'evidenceInvalid' }, undefined, projectTriageNewSessionFailureV1(error));
+        }
+    }
+    const promptText = databaseBrief === undefined
+        ? resolveTriageActionInstructionV1(action, references.prompt?.text ?? null, { task: input.task, context: input.context.kind })
+        : [references.prompt?.text, databaseBrief.text].filter(Boolean).join('\n\n');
+    const forgeEvidence = handoffForgeEvidence(input, healthRead, databaseBrief?.evidence);
     const attachment = forgeEvidence === undefined ? [] : [buildTriageForgeEvidenceAttachmentDraftV1(forgeEvidence)];
     if (attachment.some((item) => !ProtocolComposerAttachmentAuthorValueV1Schema.safeParse(item.value).success)) return unavailable('evidenceInvalid');
     const delivery = action.target.delivery;
@@ -365,7 +391,9 @@ export async function runTriageConfiguredHandoffV1(
                     forge: repository, projects: registry.status === 'read' ? registry.projects : [],
                     registryComplete: registry.status === 'read' && registry.complete })
             : resolveTriageActionPlacementV1({ workspaceMode: action.workspaceMode, projects: [], registryComplete: true }));
-        const execution = readTriageActionExecutionPlacementV1(placement);
+        const execution = databaseWorkspace !== undefined && action.workspaceMode === 'reference_only'
+            ? { executionTarget: { serverId: databaseWorkspace.serverId, machineId: databaseWorkspace.machineId }, directory: databaseWorkspace.rootPath }
+            : readTriageActionExecutionPlacementV1(placement);
         const checkout = resolveTriageActionCheckoutV1(action.workspaceMode, references.profile?.preferences);
         const projectQuery = checkout === 'preparedReviewWorkspace'
             ? repository === undefined ? undefined : { kind: 'repository' as const, repository }

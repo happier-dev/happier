@@ -66,7 +66,7 @@ export default defineConfig({
     root,
     resolve: { alias: reactNativeWebAliases, dedupe: ['react', 'react-dom'] },
     plugins: [sqliteWorkerFixture(), createWorkspacePackageSourcesPlugin([
-        ...['databases', 'database-protocol', 'protocol', 'plugin-sdk', 'plugin-ui'].map(name => ({
+        ...['databases', 'database-protocol', 'protocol', 'plugin-sdk', 'plugin-ui', 'triage-protocol', 'triage-sources'].map(name => ({
             packageName: `@happier-dev/${name}`, packageSourceRoot: resolve(root, '../..', name, 'src'),
         })),
     ])],

@@ -3193,6 +3193,12 @@ importers:
       '@happier-dev/plugin-ui':
         specifier: 0.0.0
         version: link:../../plugin-ui
+      '@happier-dev/triage-protocol':
+        specifier: 0.0.0
+        version: link:../../triage-protocol
+      '@happier-dev/triage-sources':
+        specifier: 0.0.0
+        version: link:../../triage-sources
       mysql2:
         specifier: 3.26.1
         version: 3.26.1(@types/node@25.0.10)

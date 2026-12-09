@@ -9,20 +9,23 @@ import {
 import {
   DatabaseFindingBriefBuildResultV1Schema,
   DatabaseFindingReadResultV1Schema,
+  DatabaseInsightBriefBuildInputV1ProtocolSchema,
   type DatabaseFindingBaselineV1,
   type DatabaseFindingV1,
   type DatabaseInsightBriefBuildInputV1,
   type DatabaseStatsReadV1,
   type DatabaseTargetV1,
 } from '@happier-dev/plugin-sdk/database';
-import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { projectNativeJsonValueForTransport, ProtocolWorkspaceAddressV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import { SessionInputHandoffResultV1Schema, type SessionInputHandoffInputV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
+import { TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1, TriageSessionHandoffResultV1Schema } from '@happier-dev/triage-protocol/v1';
+import { prepareTriageSessionHandoffV1, TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/triage-sources/runtime';
 import { Action, Button, ErrorState, Row, Stack, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, useExecutePluginAction, usePluginHostApi, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
 import { databaseFindingBaseline } from '../../../insights/brief.js';
 import { buildDatabaseFindingWorkflowSeed } from '../../../insights/findingEventSource.js';
-import { createDatabaseBriefHandoffControl, parseDatabaseWorktreeDraftPlacement } from '../../../insights/migration.js';
+import { createDatabaseBriefHandoffControl } from '../../../insights/migration.js';
 import { useWorkbenchInstance } from '../../hooks.js';
 import { statementByKey } from './statements.js';
 
@@ -46,10 +49,10 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
   const read = useExecutePluginAction(readAction);
   const [error, setError] = React.useState<{ title: string; details?: string } | PluginActionExecution | null>(null);
   const missing = t('plugins.database.insights.briefUnavailable', 'The finding brief could not be prepared.');
-  const prepareInput = async (baseline?: DatabaseFindingBaselineV1) => {
+  const prepareInput = async (baseline?: DatabaseFindingBaselineV1, useMountedConnection = true) => {
     if (sourceSelection) return projectNativeJsonValueForTransport({ target, recordKey, sourceSelection,
       ...(sourceBaseline === undefined ? {} : { baseline: sourceBaseline }) });
-    const subscriptionId = await client.readDemandSubscriptionId?.(target);
+    const subscriptionId = useMountedConnection ? await client.readDemandSubscriptionId?.(target) : undefined;
     return projectNativeJsonValueForTransport({ target, recordKey, request: request ?? statementByKey(recordKey),
       ...(subscriptionId === undefined ? {} : { subscriptionId }), ...(baseline === undefined ? {} : { baseline }) });
   };
@@ -114,8 +117,23 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
       return;
     }
     const message = t('plugins.database.insights.composerUnavailable', 'The brief could not be opened in the Composer.');
-    const handoff = result.status === 'success' ? SessionInputHandoffResultV1Schema.safeParse(result.result) : null;
-    const kind = handoff?.success ? handoff.data.kind : null;
+    const value = result.status === 'success' ? result.result : null;
+    const configured = value && typeof value === 'object' && 'handoff' in value ? value : null;
+    if (configured !== null) {
+      const handoff = TriageSessionHandoffResultV1Schema.safeParse(configured.handoff);
+      if (handoff.success && (handoff.data.kind === 'composed' || handoff.data.kind === 'cancelled')) {
+        setError(null);
+        return;
+      }
+      const failure = 'failure' in configured ? configured.failure : undefined;
+      const code = failure && typeof failure === 'object' && 'codes' in failure && Array.isArray(failure.codes) ? failure.codes[0] : undefined;
+      setError(code === 'database_finding_expired'
+        ? { title: t('plugins.database.insights.findingExpired', 'This finding has expired. Select a current finding in Insights.') }
+        : { title: missing, ...(typeof code === 'string' ? { details: code } : {}) });
+      return;
+    }
+    const handoff = SessionInputHandoffResultV1Schema.safeParse(value);
+    const kind = handoff.success ? handoff.data.kind : null;
     setError(kind === 'composed' || kind === 'authoringResult' || kind === 'cancelled' ? null : { title: message });
   };
   const openDraft = (handoff: Omit<SessionInputHandoffInputV1, 'input' | 'idempotencyKey'>) =>
@@ -125,14 +143,23 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
     kind: 'existing',
     session: surface.accountScope ? { selector: 'sessions', addresses: [{ serverId: surface.accountScope.serverId, sessionId: currentSession }] } : currentSession,
   } : null;
-  const placement = target.kind === 'worktree' ? parseDatabaseWorktreeDraftPlacement(target.workspace) : undefined;
-  const newSession: SessionInputHandoffInputV1['newSession'] = {
-    kind: 'new', seed: placement ? { placement } : {},
+  const prepareInvestigation = async ({ signal }: Readonly<{ signal: AbortSignal }>) => {
+    setError(null);
+    // The configured Action can outlive this pane and its Resource demand.
+    const input = await prepareInput(finding && databaseFindingBaseline(finding), false);
+    if (signal.aborted) return null;
+    const source = DatabaseInsightBriefBuildInputV1ProtocolSchema.parse(input);
+    const workspace = target.kind === 'worktree' ? ProtocolWorkspaceAddressV1Schema.safeParse(target.workspace) : null;
+    return prepareTriageSessionHandoffV1({ task: 'investigate', configuredActionId: TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1,
+      context: { kind: 'databaseFinding', ...(workspace?.success ? { workspace: workspace.data } : {}) },
+      evidence: [{ kind: 'databaseFinding', source }],
+      sessionChoice: { kind: 'new' }, agentChoice: { kind: 'configured' }, delivery: 'compose' });
   };
   return <Stack gap="small">
     <Row gap="small" align="center" wrap>
       {lead}
-      <Action.Control {...openDraft({ v: 1, sessionChoice: { kind: 'new' }, delivery: 'compose', newSession })}
+      <Action.Control action={TRIAGE_SESSION_HANDOFF_ACTION_REF_V1}
+        controller={{ prepare: prepareInvestigation, onSettled: settled }}
         title={t('plugins.database.insights.askInvestigation', 'Ask for investigation')} variant="secondary" />
       {sessionChoice ? <Action.Control
         {...openDraft({ v: 1, sessionChoice, delivery: 'compose' })}

@@ -12,6 +12,7 @@ import {
     SessionInputHandoffSessionChoiceV1Schema, SessionInputHandoffDeliveryChoiceV1Schema,
     SessionInputHandoffSendResultV1Schema, SessionInputHandoffCompositionResultV1Schema,
 } from '@happier-dev/plugin-sdk/sessions';
+import { DatabaseInsightBriefBuildInputV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
 import { AgentTargetKeyV2Schema } from '@happier-dev/plugin-sdk/agents';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
 import { ForgeCiFailureSummaryV1Schema } from '../ci/v1/failureSummary.js';
@@ -109,6 +110,7 @@ export type TriageSessionHandoffChoicesV1 = ReturnType<typeof TriageSessionHando
 /** Native evidence retains its domain identity; no evidence grants authority. */
 export const TriageSessionHandoffEvidenceV1Schema = defineProtocolUnion([
     defineProtocolObject({ kind: defineProtocolLiteral('failure'), subject: TriageFailureSubjectV1Schema }, closed),
+    defineProtocolObject({ kind: defineProtocolLiteral('databaseFinding'), source: DatabaseInsightBriefBuildInputV1ProtocolSchema }, closed),
     defineProtocolObject({ kind: defineProtocolLiteral('alert'), notice: healthNotice }, closed),
     defineProtocolObject({ kind: defineProtocolLiteral('hostedCi'), summary: ForgeCiFailureSummaryV1Schema }, closed),
     ForgeReleaseNotesContextV1Schema,
@@ -138,6 +140,7 @@ const handoffInputMembers = {
                 defineProtocolObject({ kind: defineProtocolLiteral('machine'), machine: ProtocolServiceHealthNoticeMachineV1Schema }, closed)]),
             ...healthPlacement }, closed),
         defineProtocolObject({ kind: defineProtocolLiteral('entry'), entry: selectedEntry }, closed),
+        defineProtocolObject({ kind: defineProtocolLiteral('databaseFinding'), workspace: ProtocolWorkspaceAddressV1Schema.optional() }, closed),
         defineProtocolObject({ kind: defineProtocolLiteral('repository'), repository: ScmHostingRepositoryIdentityV1ProtocolSchema,
             workspace: ProtocolWorkspaceAddressV1Schema.optional() }, closed),
     ]),

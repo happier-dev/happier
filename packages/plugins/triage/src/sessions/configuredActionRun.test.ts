@@ -4,6 +4,7 @@ import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } 
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
 import { testkitEntryRef, testkitLocator, testkitSnapshot, testkitViewer } from '../corpus/testkit/observations.test-support.js';
 import type { PluginAccountActionContext, PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
+import { DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DatabaseInsightBriefBuildInputV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
 
 import { TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { createTriageRunConfiguredActionHandler } from '../actions/configuredActionRun.js';
@@ -231,6 +232,61 @@ describe('configured action execution through the shared Session owner', () => {
             expect(owner.getSnapshot().phase).toMatchObject({ kind: 'unavailable',
                 failure: { codes: ['authoring_unavailable'], requestId: 'bulk-authoring-17' } });
         } finally { owner.dispose(); }
+    });
+
+    it.each(['ready', 'expired'] as const)('uses the admitted database brief for configured Investigate (%s)', async status => {
+        const workspace = acceptedWorkspace.checkout;
+        const source = DatabaseInsightBriefBuildInputV1ProtocolSchema.parse({
+            target: { kind: 'connection', ownerAccountId: 'data-owner', connectionId: 'selected-database' },
+            recordKey: 'statement-a',
+            request: { kind: 'stats.read', group: 'statements', selection: { page: { rows: 1 }, order: 'totalTime', statementKey: 'statement-a' } },
+            baseline: { v: 1, sourceRef: { pluginId: 'happier.database', localId: 'insights' },
+                sourceScope: { serverId: 'server-a', machineId: 'database-machine' }, evidenceIdentity: 'before-statement-a',
+                kind: 'statements', observedWindow: { fromMs: 1, toMs: 2 }, coverage: { status: 'complete' },
+                summary: { records: 1, calls: '10' },
+                basis: { bindingKey: 'selected-database', databaseIdentity: 'example', selectionKey: 'statement-a' } },
+        });
+        const ownerText = 'Investigate the selected database. Before: 10 calls.';
+        const ownerEvidence = { v: 1, items: [{ source: { kind: 'databaseFinding', label: 'Selected statement' },
+            author: { kind: 'process' }, text: '{"evidenceIdentity":"before-statement-a"}' }] };
+        const reads: JsonValue[] = [];
+        const drafts: OpenNewSessionRequest[] = [];
+        const signal = new AbortController().signal;
+        const ui = {
+            version: () => ({ methods: ['openNewSession'] }),
+            openNewSession: async (draft: OpenNewSessionRequest) => { drafts.push(draft); },
+            executeAction: async (id: Parameters<PluginClientActionUi['executeAction']>[0], input: JsonValue) => {
+                if (typeof id !== 'string' && id.localId === 'actions/read-v1') return { ...catalog,
+                    actions: [{ ...action, actionId: 'investigate', label: 'Investigate' }] };
+                if (id === DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1) {
+                    reads.push(input);
+                    return status === 'ready' ? { ok: true, brief: { text: ownerText, evidence: ownerEvidence } }
+                        : { ok: false, status: 'unavailable', code: 'database_finding_expired', reason: 'row_evicted' };
+                }
+                throw new Error('Unexpected host Action ' + JSON.stringify(id));
+            },
+        } as unknown as PluginClientActionUi;
+        const value = { v: 1, handoff: {
+            task: 'investigate', configuredActionId: 'investigate',
+            context: { kind: 'databaseFinding', workspace }, evidence: [{ kind: 'databaseFinding', source }],
+            sessionChoice: { kind: 'configured' }, agentChoice: { kind: 'configured' }, delivery: 'compose',
+        } };
+        const result = await createTriageRunConfiguredActionHandler()(value, { ui, signal } as TestAccountActionContext);
+        expect(reads).toEqual([source]);
+        if (status === 'expired') {
+            expect(result).toMatchObject({ handoff: { kind: 'unavailable', reason: 'evidenceInvalid' },
+                failure: { codes: ['database_finding_expired'] } });
+            expect(drafts).toEqual([]);
+            return;
+        }
+        expect(result).toEqual({ v: 1, handoff: { kind: 'composed', destination: { kind: 'newSessionDraft' } } });
+        expect(drafts).toEqual([expect.objectContaining({
+            placement: { kind: 'exactTarget', serverId: workspace.serverId, machineId: workspace.machineId, directory: workspace.rootPath },
+            actionDefault: expect.objectContaining({ configuredActionId: 'investigate', launchMode: 'start' }),
+            creationReview: expect.any(Object),
+        })]);
+        expect(JSON.stringify(drafts[0])).toContain(ownerText);
+        expect(JSON.stringify(drafts[0])).toContain('before-statement-a');
     });
 
     it('retains a typed catalog transport refusal in the configured handoff', async () => {

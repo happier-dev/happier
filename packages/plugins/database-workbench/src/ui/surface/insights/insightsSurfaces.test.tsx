@@ -34,6 +34,8 @@ import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protoco
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
 import { SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
+import { TriageSessionHandoffInputV1Schema } from '@happier-dev/triage-protocol/v1';
+import { TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/triage-sources/runtime';
 import {
   createPluginUiActionControlTestHost,
   createPluginUiTestkit,
@@ -837,15 +839,23 @@ describe('Database Insights surfaces', () => {
           initialFilter: { v: 1, all: [{ op: 'eq', field: '/observation/kind', value: 'statements' }] } },
       });
       await act(async () => { await actionControl.press(entry === 'workbench' ? 'Ask for investigation' : 'Send brief'); });
-      const handoffInput = SessionInputHandoffInputV1Schema.parse(handoff.mock.lastCall?.[0].input);
-      expect(handoffInput).toMatchObject({ delivery: 'compose', sessionChoice: entry === 'workbench' ? { kind: 'new' } : {
-        kind: 'existing', session: { selector: 'sessions', addresses: [{ serverId: scope.workspace.serverId, sessionId: 'session-1' }] },
-      } });
-      const evidence = JSON.parse(handoffInput.input.forgeEvidence!.items[0]!.text);
-      expect(evidence).toMatchObject({
-        baseline: { evidenceIdentity: 'observation-a', summary: { calls: '2100000' }, basis },
-        currentDetail: { evidenceIdentity: 'observation-b', summary: { calls: '2100001' } },
-      });
+      if (entry === 'workbench') {
+        expect(handoff.mock.lastCall?.[0]).toMatchObject({ action: TRIAGE_SESSION_HANDOFF_ACTION_REF_V1, input: { handoff: {
+          configuredActionId: 'investigate', sessionChoice: { kind: 'new' }, delivery: 'compose',
+          context: { kind: 'databaseFinding', workspace: scope.workspace },
+          evidence: [{ kind: 'databaseFinding', source: { target: descriptor.target, recordKey: 'q-lines',
+            baseline: { evidenceIdentity: 'observation-a', summary: { calls: '2100000' }, basis } } }],
+        } } });
+      } else {
+        const handoffInput = SessionInputHandoffInputV1Schema.parse(handoff.mock.lastCall?.[0].input);
+        expect(handoffInput).toMatchObject({ delivery: 'compose', sessionChoice: {
+          kind: 'existing', session: { selector: 'sessions', addresses: [{ serverId: scope.workspace.serverId, sessionId: 'session-1' }] },
+        } });
+        expect(JSON.parse(handoffInput.input.forgeEvidence!.items[0]!.text)).toMatchObject({
+          baseline: { evidenceIdentity: 'observation-a', summary: { calls: '2100000' }, basis },
+          currentDetail: { evidenceIdentity: 'observation-b', summary: { calls: '2100001' } },
+        });
+      }
       await page.press(await page.getByRole('button', { name: 'Dismiss finding' }));
       await settle();
       expect(dismiss.mock.calls.map(([call]) => call.input)).toEqual([{ target: descriptor.target, dismissalKey }]);
@@ -1071,21 +1081,18 @@ describe('Database Insights surfaces', () => {
       const selectionsOnOpen = pick.mock.calls.length;
       renderMarkdown.mockClear();
       await act(async () => { await actionControl.press('Ask for investigation'); });
-      expect(prepare).toHaveBeenCalledOnce();
+      expect(prepare).not.toHaveBeenCalled();
       expect(pick).toHaveBeenCalledTimes(selectionsOnOpen);
       expect(sourceRead).toHaveBeenCalledTimes(selectedReads);
-      expect(prepare.mock.lastCall?.[0].input).toEqual({ target: descriptor.target, recordKey: 'n-plus-one-17',
-        baseline: { summary: observation.summary, coverage: observation.coverage, observedWindow: observation.observedWindow },
-        sourceSelection: { target: { pluginId, sourceCustody: target.sourceCustody }, point: { pointId, protocol }, contributor: {
-          pluginId: contributorPluginId, contributionId: sourceRef.localId, sourceCustody: { kind: 'development', registeredRootId: 'source-root' },
-        } } });
       expect(handoff).toHaveBeenCalledOnce();
       expect(renderMarkdown).toHaveBeenCalledTimes(0);
-      expect(handoff).toHaveBeenCalledWith(expect.objectContaining({ action: 'session.input.handoff',
-        input: expect.objectContaining({ delivery: 'compose', input: expect.objectContaining({ text: 'Investigate repeated queries.', forgeEvidence: {
-          v: 1, items: [{ source: { kind: 'databaseFinding', label: 'Repeated query' }, author: { kind: 'process' }, text: 'Source evidence' }],
-        } }) }),
-      }));
+      expect(handoff).toHaveBeenCalledWith(expect.objectContaining({ action: TRIAGE_SESSION_HANDOFF_ACTION_REF_V1, input: {
+        v: 1, handoff: expect.objectContaining({ task: 'investigate', sessionChoice: { kind: 'new' }, delivery: 'compose',
+          evidence: [{ kind: 'databaseFinding', source: { target: descriptor.target, recordKey: 'n-plus-one-17',
+            baseline: { summary: observation.summary, coverage: observation.coverage, observedWindow: observation.observedWindow },
+            sourceSelection: selectedDetail?.selection } }],
+        }),
+      } }));
 
       const selections = pick.mock.calls.length;
       const readsBefore = sourceRead.mock.calls.length;
@@ -1922,22 +1929,22 @@ describe('Database Insights surfaces', () => {
         action: 'session.input.handoff',
         input: expect.objectContaining({ delivery: 'compose', sessionChoice: expect.objectContaining({ kind: 'existing' }) }),
       }));
+      handoff.mockResolvedValueOnce({ ok: true, result: { v: 1, handoff: { kind: 'unavailable', reason: 'evidenceInvalid' },
+        failure: { codes: ['database_finding_expired'] } } });
       await act(async () => { await actionControl.press('Ask for investigation'); });
       expect(handoff).toHaveBeenCalledTimes(2);
-      expect(findingCalls().filter(call => call.action === buildId)).toHaveLength(2);
+      expect(findingCalls().filter(call => call.action === buildId)).toHaveLength(1);
       expect(await details.queryByText('Investigate the selected statement')).toBeUndefined();
-      const newDraft = SessionInputHandoffInputV1Schema.parse(handoff.mock.lastCall?.[0].input);
-      expect(newDraft.newSession).toEqual({
-        kind: 'new', seed: { placement: {
-          kind: 'exactTarget', serverId: scope.workspace.serverId,
-          machineId: scope.workspace.machineId, directory: scope.workspace.rootPath,
-        } },
+      expect(handoff.mock.lastCall?.[0].action).toEqual(TRIAGE_SESSION_HANDOFF_ACTION_REF_V1);
+      const configured = handoff.mock.lastCall?.[0].input;
+      expect(configured).toMatchObject({ v: 1, handoff: expect.any(Object) });
+      const parsed = TriageSessionHandoffInputV1Schema.parse(configured && typeof configured === 'object' && 'handoff' in configured
+        ? configured.handoff : undefined);
+      expect(parsed).toMatchObject({ sessionChoice: { kind: 'new' }, delivery: 'compose',
+        context: { kind: 'databaseFinding', workspace: scope.workspace },
+        evidence: [{ kind: 'databaseFinding', source: { target: descriptor.target, recordKey: 'q-slow' } }],
       });
-      expect(handoff).toHaveBeenLastCalledWith(expect.objectContaining({
-        action: 'session.input.handoff',
-        input: expect.objectContaining({ delivery: 'compose', sessionChoice: { kind: 'new' },
-          input: expect.objectContaining({ text: 'Investigate the selected statement', forgeEvidence: expect.any(Object) }) }),
-      }));
+      expect(await details.queryByText('This finding has expired. Select a current finding in Insights.')).toBeTruthy();
       await act(async () => { await details.press(await details.getByRole('button', { name: 'Open in Console' })); });
       expect(openSurface).toHaveBeenCalledWith(expect.objectContaining({
         view: expect.objectContaining({ localId: WORKBENCH_PAGE_VIEW_ID }), subPath: expect.stringContaining('console'),

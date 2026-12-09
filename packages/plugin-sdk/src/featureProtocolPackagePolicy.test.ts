@@ -387,6 +387,7 @@ const FEATURE_PROTOCOL_SDK_IMPORT_ALLOWLIST: Readonly<Record<string, ReadonlySet
         'DatabaseEditsApplyInputV1Schema',
         'DatabaseFailureV1Schema',
         'DatabaseFindingObservationV1ProtocolSchema',
+        'DatabaseInsightBriefBuildInputV1ProtocolSchema',
         'DatabaseForeignKeyV1Schema',
         'DatabaseManualTargetV1Schema',
         'DatabaseOperationInputV1',

@@ -11960,6 +11960,14 @@ input and persisted formats keep their shapes. Older callers can omit the
 baseline. Earlier strict Brief readers require a matching Workbench SDK and
 bundled declaration when the field is supplied.
 
+In unreleased 0.3, the configured Triage Session handoff accepts a closed
+`databaseFinding` context and evidence arm. It carries the existing Database
+Brief Action's typed input and optional explicit workspace address. Triage
+reads the selected evidence through that Action before authoring the Session
+input. No authority or routing credential is carried by the evidence. Earlier
+strict readers require matching Triage, Workbench and bundled declarations
+for the new arm. Existing handoffs and stored formats keep their shapes.
+
 In unreleased 0.3, the native rollback boundary event accepts an optional
 `inputId` for a checkpoint tied to a host-admitted prompt. Native adapters
 that supply it require the matching strict runtime event reader. The Session
