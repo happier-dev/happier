@@ -14,7 +14,7 @@ export function projectSessionRowStatus(
     return {
         visible,
         showMark: actionable || (visible && layout?.statusForm !== 'hideDecoration'),
-        showWord: status.quietManualStanding === true || (words && Boolean(status.word) && Boolean(status.glyph)),
+        showWord: status.quietManualStanding === true || (words && Boolean(status.word) && Boolean(status.glyph || status.informativeWord)),
     };
 }
 

@@ -288,6 +288,7 @@ export type SessionItemProps = SessionItemBaseProps & Readonly<{
 type SessionItemContentProps = SessionItemBaseProps & Readonly<{
     sessionStatus: SessionStatus;
     externalSessionIdentity: ExternalSessionIdentityPresentation | null;
+    externalAgent: NonNullable<SessionListRowViewModel['externalSessionRuntime']>['externalAgent'] | null;
     sessionNameResolved: string;
     isSessionIdentityLoading: boolean;
     /** Last meaningful activity, rendered by the age leaf on the shared clock. */
@@ -620,6 +621,7 @@ const SessionItemContent = React.memo(
         forkActionContext,
         sessionStatus,
         externalSessionIdentity,
+        externalAgent,
         sessionNameResolved: savedSessionName,
         isSessionIdentityLoading,
         activityAt,
@@ -1303,12 +1305,19 @@ const SessionItemContent = React.memo(
         }, [activeTags, tagsEnabled]);
         const collectionRowDensity = resolveCollectionRowDensity('minimal');
         const workFacts = sessionWorkStatusFactsFromStatus(resolvedSession, sessionStatus);
-        const workStatus = workflowOccurrence?.lifecycle
+        // An ended Session's reason takes precedence over observations from its former writer.
+        const endReasonKey = !session.active && session.lifecycleStateReason ? 'session.machineDeleted'
+            : machineAccessRemoved ? 'session.accessWithdrawn' : null;
+        const sessionWorkStatus = workflowOccurrence?.lifecycle
             ? resolveWorkflowInvocationWorkStatus(workflowOccurrence.lifecycle, workflowOccurrence)
             : resolveWorkStatusTone({
                 kind: 'session',
                 facts: workFacts,
             });
+        const workStatus = !endReasonKey && sessionWorkStatus.state === 'disconnected'
+            && !isWorkStatusNeedsYou(sessionWorkStatus) && externalAgent && externalAgent.state !== 'unknown'
+            ? resolveWorkStatusTone({ kind: 'external_agent', facts: { externalAgent, word: t(externalAgent.labelKey) } })
+            : sessionWorkStatus;
         // The row's now line and count, as the awareness owner projected them (note > active task > goal; explicit count >
         // task list > managed Sessions; a completed count only while unread, D1; a note's own age only when it
         // predates the latest turn end, D4). A workflow step's row speaks its run instead.
@@ -1325,10 +1334,6 @@ const SessionItemContent = React.memo(
         const noteSetAt = nowLine && nowLineIsNote ? sessionStatus.awareness.statusReasonSetAt ?? null : null;
         const rowProgress = workflowOccurrence || rowContext?.progress === false ? null : sessionStatus.awareness.progress ?? null;
         const runningWorkCount = workflowOccurrence ? undefined : sessionStatus.awareness.runningWorkCount;
-        // Why an ended Session ended: it is the row's status (spoken and, on a one-line row, its trailing word).
-        const endReasonKey = !session.active && session.lifecycleStateReason ? 'session.machineDeleted'
-            : machineAccessRemoved
-                ? 'session.accessWithdrawn' : null;
         const rowPresentation = resolveSessionRowPresentation({
             status: workStatus,
             endReason: endReasonKey ? t(endReasonKey) : null,
@@ -2247,6 +2252,7 @@ function SessionItemFromRowViewModel(props: SessionItemProps) {
             sessionStatus={sessionStatus}
             botActivity={managedWakeFacts ? undefined : itemProps.botActivity}
             externalSessionIdentity={rowViewModel.externalSessionIdentity}
+            externalAgent={rowViewModel.externalSessionRuntime?.externalAgent ?? null}
             sessionNameResolved={sessionNameResolved}
             isSessionIdentityLoading={rowViewModel.isIdentityLoading}
             hasUnreadMessages={rowViewModel.hasUnreadMessages}

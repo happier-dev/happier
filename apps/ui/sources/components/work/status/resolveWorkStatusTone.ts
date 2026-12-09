@@ -481,10 +481,11 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
         case 'external_agent': {
             const { externalAgent, word } = input.facts;
             const indicator = externalAgent.indicator;
-            return workStatus(externalAgent.state, {
+            const status = workStatus(externalAgent.state, {
                 bucket: indicator === 'working' ? 'working' : indicator === 'action' ? 'needs_you' : indicator === 'ready' ? 'finished' : 'idle',
                 tone: indicator === 'action' ? 'attention' : 'neutral',
             }, word);
+            return { ...status, informativeWord: true };
         }
         case 'discussion': {
             const { attentionReason, attentionType } = input.facts;

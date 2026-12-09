@@ -1,5 +1,7 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { projectSessionDisplayV1 } from '@happier-dev/protocol/sessions';
+import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -9,9 +11,11 @@ import {
 } from '@/components/ui/treeDragDrop/ui/treeDropOverlayTypes';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionStatus } from '@/utils/sessions/sessionUtils';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
+import { buildSessionListRowViewModel } from './sessionListRowViewModels';
 import {
     createModelBackedSessionItemTestComponent,
     createSessionItemRowViewModel,
@@ -495,80 +499,100 @@ describe('SessionItem activity time', () => {
     });
 
     it.each([
-        ['web', 'working', 'status.workingExternally', 'working'],
-        ['ios', 'working', 'status.workingExternally', 'working'],
-        ['web', 'waiting', 'status.needsInputExternally', 'action_required'],
-        ['web', 'idle', 'status.ready', 'ready'],
-        ['web', 'unknown', 'status.externalStatusUnknown', 'none'],
-    ] as const)('keeps canonical status for external %s %s facts', async (platform, state, labelKey, indicator) => {
+        ['web', 'working', true, true, 'status.workingExternally', 'working'],
+        ['ios', 'working', true, false, 'status.workingExternally', 'working'],
+        ['web', 'waiting', true, true, 'status.needsInputExternally', 'waiting'],
+        ['web', 'retrying', true, true, 'status.retryingExternally', 'retrying'],
+        ['web', 'idle', true, true, 'status.ready', null],
+        ['web', 'recentlyActive', true, true, 'status.recentlyActive', null],
+        ['web', 'unknown', true, false, null, null],
+        ['web', 'working', false, false, null, null],
+    ] as const)('renders %s linked Session status (%s, current %s, words %s)', async (platform, status, current, statusWords, labelKey, markState) => {
         platformOs = platform;
-        mockSessionStatus = createStatusFixture({
-            ...defaultSessionStatus,
-            state: 'disconnected',
-            isConnected: false,
-            statusText: 'status.offline',
-            shouldShowStatus: true,
-            isPulsing: false,
-        });
-        const SessionItem = await importSessionItem();
-        const session = createSession('sess_external_status', {
+        const nowMs = Date.now();
+        const id = 'sess_external_status';
+        const serverId = 'server_a';
+        const qualifiedLinkIdentity = {
+            v: 1,
+            agent: { pluginId: 'happier.codex', localId: 'codex' },
+            source: { kind: 'codex.home', contractVersion: 1 },
+        } as const;
+        const metadata = {
+            name: 'External Session',
+            path: '/workspace/repo',
             host: 'MacBook Pro',
+            flavor: 'codex',
+            machineId: 'machine-a',
             externalSessionV1: {
                 v: 1,
                 agentId: 'codex',
                 machineId: 'machine-a',
                 remoteSessionId: 'native-session-1',
-                source: {
-                    kind: 'codexHome',
-                    home: '/Users/test/.codex',
-                },
+                source: { kind: qualifiedLinkIdentity.source.kind, home: 'user' },
+                qualifiedIdentity: qualifiedLinkIdentity,
             },
-        } as any);
-
+            externalAgentObservationV1: {
+                v: 1,
+                qualifiedLinkIdentity,
+                linkGeneration: 'link-generation-1',
+                status,
+                ...(status === 'unknown' ? {} : { observedAtMs: nowMs - 1_000, expiresAtMs: nowMs + (current ? 1_000 : -1) }),
+            },
+        };
+        const owner = createSessionOwnerMetadataV1({ metadata });
+        if (!owner.ok) throw new Error(`Invalid owner metadata fixture: ${owner.unsupportedFields.join(', ')}`);
+        const display = projectSessionDisplayV1({
+            sharedMetadata: projectSessionSharedMetadataV1({ metadata }),
+            ownerMetadata: owner.ownerMetadata,
+        });
+        const session = buildSessionListRenderableFromSession({
+            ...createSessionFixture({ id, active: false, activeAt: nowMs - 60_000, presence: 0,
+                metadataLayoutVersion: 1, metadata: null, ownerMetadataView: null, metadataVersion: 1 }),
+            metadataUndecided: true,
+        }, undefined, undefined, undefined, display);
+        const rowViewModel = buildSessionListRowViewModel({
+            item: { type: 'session', sessionId: id, serverId },
+            rowRenderableByKey: new Map([[sessionAddressKey({ serverId, sessionId: id }), session]]),
+            relativeNowMs: nowMs,
+            runtimeNowMs: nowMs,
+            unscopedSelectionIsUnique: true,
+            identityDisplay: 'avatar',
+            pinnedSessionKeys: new Set(),
+            sessionTags: {},
+            selectedSessionId: null,
+            showServerBadge: false,
+            showPinnedServerBadge: false,
+        });
         const screen = await renderScreen(
-            <SessionItem
+            <ArchiveProgressSessionItem
                 session={session}
-                rowViewModelOverrides={{
-                    externalSessionRuntime: {
-                        controlConnectivity: 'offline',
-                        detachedActivity: 'unknown',
-                        externalAgent: {
-                            state,
-                            labelKey,
-                            tone: state === 'working'
-                                ? 'live'
-                                : state === 'waiting'
-                                    ? 'attention'
-                                    : state === 'idle'
-                                        ? 'ready'
-                                        : 'muted',
-                            indicator: indicator === 'action_required' ? 'action' : indicator,
-                            nextExpiryAtMs: null,
-                        },
-                    } as any,
-                    externalSessionIdentity: {
-                        agentId: 'codex',
-                        agentLabel: 'agentInput.agent.codex',
-                        machineLabel: 'MacBook Pro',
-                        storageLabel: 'sessionsList.storageExternalFilter',
-                        identityLabel: 'agentInput.agent.codex · MacBook Pro',
-                        rowMetadataLabel: 'sessionsList.storageExternalFilter · agentInput.agent.codex · MacBook Pro',
-                    },
-                }}
-                serverId="server_a"
+                rowViewModel={rowViewModel}
+                serverId={serverId}
                 pinned={false}
                 selected={false}
                 compact={false}
+                statusWords={statusWords}
             />,
         );
 
-        // The external Session's own line stands on line 2; its status stays canonical (offline), never the external label.
-        expect(screen.getTextContent()).toContain('sessionsList.storageExternalFilter · agentInput.agent.codex · MacBook Pro');
-        expect(screen.getTextContent()).not.toContain(labelKey);
-        expect(screen.findByTestId(
-            `session-list-attention-indicator-sess_external_status-trailing-${indicator}`,
-        )).toBeNull();
+        expect(rowViewModel.externalSessionRuntime?.externalAgent.state).toBe(current ? status : 'unknown');
+        expect(rowViewModel.sessionStatus?.isConnected).toBe(false);
         expect(screen.findByType(Avatar)?.props.monochrome).toBe(true);
+        expect(screen.findByTestId(`session-row-request-peek-${id}`)).toBeNull();
+        const { t: translate } = await vi.importActual<typeof import('@/text')>('@/text');
+        if (labelKey) {
+            const label = translate(labelKey);
+            expect(spokenText(screen)).toContain(label);
+            const word = screen.findByTestId(`session-list-status-word-${id}`);
+            if (statusWords) expect(word?.props.children).toBe(label);
+            else expect(word).toBeNull();
+        } else {
+            expect(spokenText(screen)).toContain(rowViewModel.sessionStatus!.statusText);
+            expect(spokenText(screen)).not.toContain(translate('status.externalStatusUnknown'));
+            expect(spokenText(screen)).not.toContain(translate('status.workingExternally'));
+        }
+        if (markState) expect(screen.findByTestId(`session-list-attention-indicator-${id}-trailing-${markState}`)).toBeTruthy();
+        else expect(screen.findByTestId(`session-row-attention-indicator-${id}-trailing`)).toBeNull();
     });
 
     it('keeps retained working placement from replacing a quiet canonical status', async () => {
