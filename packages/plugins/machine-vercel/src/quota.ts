@@ -4,7 +4,12 @@ import type { HttpResponse } from '@happier-dev/plugin-sdk/http';
 type Quota = Awaited<ReturnType<NonNullable<ConnectedAccountRuntime['quota']>>>;
 
 const ORIGIN = 'https://api.vercel.com';
-const PLAN_LABELS = { hobby: 'Hobby', pro: 'Pro', enterprise: 'Enterprise', flex: 'Flex' } as const;
+const PLAN_LABELS = new Map([
+  ['hobby', 'Hobby'],
+  ['pro', 'Pro'],
+  ['enterprise', 'Enterprise'],
+  ['flex', 'Flex'],
+]);
 
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -48,8 +53,8 @@ export async function readVercelQuota(context: ConnectedAccountReadContext): Pro
   if (response.status < 200 || response.status >= 300) return { observedAtMs, planLabel: null, limits: [] };
   const value = body(response);
   if (!object(value) || value.id !== teamId) return { observedAtMs, planLabel: null, limits: [] };
-  const plan = object(value) && object(value.billing) && typeof value.billing.plan === 'string'
-    ? PLAN_LABELS[value.billing.plan.trim().toLowerCase() as keyof typeof PLAN_LABELS] : undefined;
+  const plan = object(value.billing) && typeof value.billing.plan === 'string'
+    ? PLAN_LABELS.get(value.billing.plan.trim().toLowerCase()) : undefined;
   // Publish the plan on the same team-scoped usage record as the Account's retained outcome.
   return { observedAtMs, providerOrganizationId: teamId, planLabel: plan ?? null, limits: [] };
 }

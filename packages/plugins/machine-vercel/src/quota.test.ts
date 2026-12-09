@@ -60,9 +60,11 @@ describe('Vercel account plan quota', () => {
 
   it.each([
     { name: 'unmapped plan', body: teamResponse('custom'), status: 200 },
+    { name: 'unmapped plan matching an inherited property', body: teamResponse('constructor'), status: 200 },
     { name: 'denied response', body: forbiddenResponse, status: 403 },
   ])('returns no plan label for $name', async ({ body, status }) => {
-    const { context } = readContext(body, status);
+    const { context, requests } = readContext(body, status);
     await expect(connectedAccountRuntime.quota?.(context)).resolves.toMatchObject({ observedAtMs: 1_000, planLabel: null });
+    expect(requests).toEqual([`https://api.vercel.com/v2/teams/${teamId}`]);
   });
 });
