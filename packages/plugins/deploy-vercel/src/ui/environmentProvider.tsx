@@ -2,6 +2,7 @@ import {
   EmptyState, ErrorState, LoadingState, Metadata, defineUiSurface,
   useLivePluginResourceProjection, usePluginTranslation, useSurfaceContext,
 } from '@happier-dev/plugin-ui';
+import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import { pluginIdentity, runtimeTargetId } from '../identity.js';
 
 const environmentResource = {
@@ -18,7 +19,7 @@ const environmentResource = {
   },
 };
 
-export const renderSurface = defineUiSurface(function EnvironmentProvider() {
+export const renderSurface: RenderSurface = defineUiSurface(function EnvironmentProvider() {
   const { target } = useSurfaceContext();
   return target?.kind === 'deploymentEnvironment' ? <VercelProject target={target} /> : null;
 });
