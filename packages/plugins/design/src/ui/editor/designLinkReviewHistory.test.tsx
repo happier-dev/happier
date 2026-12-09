@@ -155,4 +155,78 @@ describe('designLinkReviewHistory', () => {
 
         await mounted.unmount();
     });
+
+    it('loads rotated-link review history on demand via Studio link-review loader and renders historical threads', async () => {
+        const { loadDesignStudioPreviousLinkReviews } = await import('./designLinkReviewHistory.js');
+        const fetchHistory = vi.fn(async ({ after }: Readonly<{ artifactId: string; after?: string; limit?: number }>) => {
+            if (!after) {
+                return {
+                    discussions: [{ id: 'disc-active' }, { id: 'disc-rotated-1' }],
+                    next: 'disc-rotated-1',
+                };
+            }
+            return {
+                discussions: [{ id: 'disc-rotated-2' }],
+                next: null,
+            };
+        });
+        const executeAction = vi.fn(async (actionId: string, input: Record<string, unknown>) => {
+            if (actionId === 'discussion.read') {
+                const discussionId = String(input.discussionId);
+                return {
+                    v: 1,
+                    serverId: 'home',
+                    discussionId,
+                    messageSeq: 1,
+                    hasMoreOlder: false,
+                    incomplete: false,
+                    messages: [
+                        {
+                            id: `${discussionId}-m1`,
+                            discussionId,
+                            seq: 1,
+                            localId: null,
+                            authorAccountId: null,
+                            accountActor: null,
+                            mentionedAccountIds: [],
+                            createdAt: 1_700_000_000_000,
+                            messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: `${discussionId}-m1` },
+                            producerV1: { v: 1, kind: 'public_share_guest', shareId: 'old-share' },
+                            content: {
+                                v: 1,
+                                parts: [{ t: 'text', text: `Historical note from ${discussionId}` }],
+                                publicReview: { name: 'Samira' },
+                            },
+                        },
+                    ],
+                };
+            }
+            throw new Error(`Unexpected action ${actionId}`);
+        });
+
+        const firstPage = await loadDesignStudioPreviousLinkReviews({
+            artifactId: 'preview-1',
+            activeDiscussionIds: new Set(['disc-active']),
+            fetchHistory,
+            executeAction,
+            signal: new AbortController().signal,
+        });
+
+        expect(fetchHistory).toHaveBeenCalledWith({ artifactId: 'preview-1', after: undefined, limit: undefined });
+        expect(executeAction).toHaveBeenCalledTimes(1);
+        expect(executeAction).toHaveBeenCalledWith('discussion.read', { discussionId: 'disc-rotated-1' }, expect.anything());
+        expect(firstPage.entries).toHaveLength(1);
+        expect(firstPage.next).toBe('disc-rotated-1');
+
+        const mounted = await mountComponent(
+            <DesignPreviousLinkReviews
+                entries={firstPage.entries}
+                hasMore={firstPage.next !== null}
+                loading={false}
+            />,
+        );
+        expect(mounted.container.textContent).toContain('Previous link reviews (1)');
+        expect(mounted.container.textContent).toContain('Historical note from disc-rotated-1');
+        await mounted.unmount();
+    });
 });

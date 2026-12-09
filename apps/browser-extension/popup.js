@@ -1,6 +1,13 @@
 const DESTINATION_STORAGE_KEY = 'happierDefaultCaptureDestination';
 
 async function initPopup() {
+  if (typeof chrome !== 'undefined' && chrome.runtime?.connect) {
+    try {
+      chrome.runtime.connect({ name: 'happier-popup' });
+    } catch {
+      // Non-fatal if background port is unavailable.
+    }
+  }
   const statusDot = document.getElementById('statusDot');
   const statusBadge = document.getElementById('statusBadge');
   const destinationSelect = document.getElementById('destinationSelect');

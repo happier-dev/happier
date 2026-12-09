@@ -325,4 +325,66 @@ describe('SessionHeaderRunningProgramsPill', () => {
         resolveManaged();
         resolveDetected();
     });
+
+    it('renders non-listening Session-owned background child processes alongside listening services and stops them cleanly', async () => {
+        hasRunningMock.mockReturnValue(false);
+        const onStopBackgroundProgram = vi.fn();
+
+        const screen = await renderScreen(
+            <SessionHeaderRunningProgramsPill
+                sessionId="sess-1"
+                serverId="server-1"
+                machineId="machine-1"
+                backgroundPrograms={[
+                    {
+                        id: 'bg:sess-1:term-1:7711',
+                        sessionId: 'sess-1',
+                        terminalId: 'term-1',
+                        workspacePath: '/repo',
+                        pid: 7711,
+                        command: 'node scripts/worker.js',
+                        label: 'node worker.js',
+                        uptimeMs: 65_000,
+                        status: 'running',
+                        ports: [],
+                    },
+                    {
+                        id: 'bg:sess-other:term-2:9999',
+                        sessionId: 'sess-other',
+                        terminalId: 'term-2',
+                        workspacePath: '/other',
+                        pid: 9999,
+                        command: 'python other.py',
+                        label: 'python other.py',
+                        status: 'running',
+                        ports: [],
+                    },
+                ]}
+                onStopBackgroundProgram={onStopBackgroundProgram}
+            />,
+        );
+
+        // Pill renders for the Session's non-listening background process even with 0 listening services
+        const pill = screen.findByTestId('session-running-programs-pill');
+        expect(pill).not.toBeNull();
+        expect(screen.getTextContent()).toContain('1');
+
+        await act(async () => {
+            await screen.pressByTestIdAsync('session-running-programs-pill');
+        });
+
+        // Renders the Session-owned worker and excludes the foreign session's process
+        expect(screen.getTextContent()).toContain('node worker.js');
+        expect(screen.getTextContent()).toContain('PID 7711');
+        expect(screen.getTextContent()).not.toContain('python other.py');
+
+        // Pressing Stop invokes onStopBackgroundProgram with the background process record
+        await act(async () => {
+            await screen.pressByTestIdAsync('session-program-stop-bg:sess-1:term-1:7711');
+        });
+        expect(onStopBackgroundProgram).toHaveBeenCalledTimes(1);
+        expect(onStopBackgroundProgram).toHaveBeenCalledWith(
+            expect.objectContaining({ id: 'bg:sess-1:term-1:7711', pid: 7711 }),
+        );
+    });
 });

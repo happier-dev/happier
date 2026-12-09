@@ -65,6 +65,13 @@ export function createExtensionBridgeActionHandler(
     }
   });
 
+  const unsubscribeCaptures = options.onCaptureAccepted
+    ? options.bridge.subscribeCaptures(async (rawCapture) => {
+        const redactedCapture = redactExtensionBridgeCapturePayload(rawCapture);
+        await options.onCaptureAccepted!(redactedCapture);
+      })
+    : null;
+
   function checkCustody(context?: Parameters<typeof browserCommandScope>[0]) {
     const scope = browserCommandScope(context);
     return {
@@ -234,9 +241,16 @@ export function createExtensionBridgeActionHandler(
           ...(input.title !== undefined ? { title: input.title } : {}),
           payload: input.payload,
         };
+        if (!options.onCaptureAccepted) {
+          return {
+            status: 'failed',
+            errorCode: 'capture_target_unavailable',
+            message: 'No capture target or delivery sink is bound.',
+          };
+        }
         const redactedCapture = redactExtensionBridgeCapturePayload(rawCapture);
         try {
-          await options.onCaptureAccepted?.(redactedCapture);
+          await options.onCaptureAccepted(redactedCapture);
           return {
             status: 'captured',
             destination: redactedCapture.destination,
@@ -246,7 +260,7 @@ export function createExtensionBridgeActionHandler(
         } catch (error) {
           return {
             status: 'failed',
-            errorCode: 'target_unavailable',
+            errorCode: 'capture_target_unavailable',
             message: error instanceof Error ? error.message : 'Capture target is unavailable.',
           };
         }
@@ -260,6 +274,7 @@ export function createExtensionBridgeActionHandler(
     },
     dispose() {
       unsubscribeLifecycle();
+      unsubscribeCaptures?.();
       attachedTargetIds.clear();
     },
   };

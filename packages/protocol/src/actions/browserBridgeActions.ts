@@ -104,7 +104,7 @@ export const BrowserBridgeCaptureToTargetResultV1Schema = lazyZodSchema(() => z.
   }),
   z.strictObject({
     status: z.literal('failed'),
-    errorCode: z.enum(['permission_denied', 'daemon_unavailable', 'target_unavailable']),
+    errorCode: z.enum(['permission_denied', 'daemon_unavailable', 'target_unavailable', 'capture_target_unavailable']),
     message: z.string().check(z.trim(), z.minLength(1)),
   }),
 ]));

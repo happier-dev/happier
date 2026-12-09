@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
+import { DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 import type { DesignCommentThread } from './designCollaboration.js';
 
 const GUEST_RELATION = 'Guest (unverified)';
@@ -106,6 +108,58 @@ export async function loadPreviousLinkReviewHistory(input: Readonly<{
         if (threads.length > 0) entries.push({ discussionId, threads });
     }
     return { entries, next: page.next };
+}
+
+function toHistoricalReviewMessage(row: DiscussionOpenedMessageV1): HistoricalReviewMessageInput {
+    const raw = row as Readonly<Record<string, unknown>>;
+    const content = isRecord(row.content) && Array.isArray(row.content.parts)
+        ? {
+            parts: row.content.parts as readonly Readonly<{ t: string; text?: string }>[],
+            ...(isRecord(row.content.publicReview) && typeof row.content.publicReview.name === 'string'
+                ? { publicReview: { name: row.content.publicReview.name } }
+                : {}),
+        }
+        : null;
+    const replyTo = typeof raw.replyTo === 'string'
+        ? raw.replyTo
+        : typeof raw.parentMessageId === 'string'
+            ? raw.parentMessageId
+            : null;
+    return {
+        id: row.id,
+        createdAt: row.createdAt,
+        replyTo,
+        producer: row.producerV1 ?? null,
+        content,
+    };
+}
+
+/**
+ * Studio loader for rotated/revoked preview-link review history: lists historical discussions
+ * through `fetchHistory` and opens each non-active discussion through `discussion.read`.
+ */
+export async function loadDesignStudioPreviousLinkReviews(input: Readonly<{
+    artifactId: string;
+    activeDiscussionIds?: ReadonlySet<string>;
+    fetchHistory: (query: Readonly<{ artifactId: string; after?: string; limit?: number }>) => Promise<PublicReviewDiscussionHistoryPage>;
+    executeAction: (actionId: string, payload: JsonValue, options: { signal: AbortSignal }) => Promise<unknown>;
+    signal: AbortSignal;
+    after?: string;
+    limit?: number;
+}>): Promise<Readonly<{ entries: readonly DesignLinkReviewHistoryEntry[]; next: string | null }>> {
+    return loadPreviousLinkReviewHistory({
+        artifactId: input.artifactId,
+        activeDiscussionIds: input.activeDiscussionIds,
+        fetchHistory: input.fetchHistory,
+        readDiscussion: async (discussionId) => {
+            const page = DiscussionReadResultV1Schema.parse(
+                await input.executeAction('discussion.read', { discussionId }, { signal: input.signal }),
+            );
+            return { messages: page.messages.map(toHistoricalReviewMessage) };
+        },
+        after: input.after,
+        limit: input.limit,
+    });
 }
 
 /**

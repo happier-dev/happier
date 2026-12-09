@@ -26,7 +26,12 @@ export type ExtensionBridgeErrorCode =
   | 'permission_denied'
   | 'request_timeout'
   | 'request_aborted'
-  | 'bridge_command_failed';
+  | 'bridge_command_failed'
+  | 'capture_target_unavailable';
+
+export type ExtensionBridgeCaptureDeliveryResult =
+  | Readonly<{ captured: true }>
+  | Readonly<{ captured: false; errorCode: 'capture_target_unavailable'; error: string }>;
 
 export class ExtensionBridgeTransportError extends Error {
   readonly code: ExtensionBridgeErrorCode;
@@ -121,10 +126,11 @@ export type ExtensionCdpControlTransport = BrowserSidecarCdpEventCapableTranspor
   }>): Promise<Readonly<{ closed: boolean }>>;
   detachAll(scope?: BrowserSidecarCdpCommandScope): Promise<void>;
   subscribeLifecycle(listener: (event: ExtensionBridgeTabLifecycleEvent) => void): () => void;
-  subscribeCaptures(listener: (capture: ExtensionBridgeCapturePayload) => void): () => void;
+  subscribeCaptures(listener: (capture: ExtensionBridgeCapturePayload) => Promise<void> | void): () => void;
   /** Internal ingress called by the authenticated controlServer.ts route. */
   attachBridgeWriter(writer: (frame: Record<string, unknown>) => void): () => void;
   handleIncomingBridgeMessage(message: unknown): void;
+  handleCaptureSubmit(message: unknown): Promise<ExtensionBridgeCaptureDeliveryResult>;
   dispose(): void;
 }>;
 
@@ -138,7 +144,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
   const pending = new Map<string, PendingBridgeRequest>();
   const cdpEventListeners = new Set<BrowserSidecarCdpEventSubscriber>();
   const lifecycleListeners = new Set<(event: ExtensionBridgeTabLifecycleEvent) => void>();
-  const captureListeners = new Set<(capture: ExtensionBridgeCapturePayload) => void>();
+  const captureListeners = new Set<(capture: ExtensionBridgeCapturePayload) => Promise<void> | void>();
   const connectionWaiters = new Set<() => void>();
 
   let activeWriter: ((frame: Record<string, unknown>) => void) | null = null;
@@ -244,6 +250,49 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     });
   }
 
+  function parseCaptureSubmit(message: Record<string, unknown>): ExtensionBridgeCapturePayload {
+    const mode =
+      message.mode === 'element' || message.mode === 'console' ? message.mode : 'tab';
+    const destination = message.destination === 'side_chat' ? 'side_chat' : 'active_session';
+    return {
+      mode,
+      destination,
+      ...(typeof message.sessionId === 'string' ? { sessionId: message.sessionId } : {}),
+      ...(typeof message.url === 'string' ? { url: message.url } : {}),
+      ...(typeof message.title === 'string' ? { title: message.title } : {}),
+      payload: message.payload,
+    };
+  }
+
+  async function handleCaptureSubmit(message: unknown): Promise<ExtensionBridgeCaptureDeliveryResult> {
+    if (disposed || !isRecord(message) || message.kind !== 'capture_submit') {
+      return {
+        captured: false,
+        errorCode: 'capture_target_unavailable',
+        error: 'Capture target is unavailable.',
+      };
+    }
+    const listeners = [...captureListeners];
+    if (listeners.length === 0) {
+      return {
+        captured: false,
+        errorCode: 'capture_target_unavailable',
+        error: 'No capture target or delivery sink is bound.',
+      };
+    }
+    const capture = parseCaptureSubmit(message);
+    try {
+      await Promise.all(listeners.map((listener) => Promise.resolve(listener(capture))));
+      return { captured: true };
+    } catch (error) {
+      return {
+        captured: false,
+        errorCode: 'capture_target_unavailable',
+        error: error instanceof Error ? error.message : 'Capture target is unavailable.',
+      };
+    }
+  }
+
   function handleIncomingBridgeMessage(message: unknown): void {
     if (disposed || !isRecord(message)) return;
     const kind = message.kind;
@@ -337,20 +386,12 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     }
 
     if (kind === 'capture_submit') {
-      const mode =
-        message.mode === 'element' || message.mode === 'console' ? message.mode : 'tab';
-      const destination = message.destination === 'side_chat' ? 'side_chat' : 'active_session';
-      const capture: ExtensionBridgeCapturePayload = {
-        mode,
-        destination,
-        ...(typeof message.sessionId === 'string' ? { sessionId: message.sessionId } : {}),
-        ...(typeof message.url === 'string' ? { url: message.url } : {}),
-        ...(typeof message.title === 'string' ? { title: message.title } : {}),
-        payload: message.payload,
-      };
+      const capture = parseCaptureSubmit(message);
       for (const listener of [...captureListeners]) {
         try {
-          listener(capture);
+          void Promise.resolve(listener(capture)).catch(() => {
+            // Never break bridge processing on async listener rejection.
+          });
         } catch {
           // Never break bridge processing on listener throw.
         }
@@ -492,6 +533,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       };
     },
     handleIncomingBridgeMessage,
+    handleCaptureSubmit,
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -545,6 +587,18 @@ export function registerExtensionBridgeControlRoutes(
     EXTENSION_BRIDGE_REPLY_PATH,
     { preHandler: options.requireAuth },
     async (request, reply) => {
+      if (isRecord(request.body) && request.body.kind === 'capture_submit') {
+        const delivery = await options.bridge.handleCaptureSubmit(request.body);
+        if (delivery.captured) {
+          return reply.code(200).send({ ok: true, captured: true });
+        }
+        return reply.code(200).send({
+          ok: false,
+          captured: false,
+          errorCode: delivery.errorCode,
+          error: delivery.error,
+        });
+      }
       options.bridge.handleIncomingBridgeMessage(request.body);
       return reply.code(200).send({ ok: true });
     },

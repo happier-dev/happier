@@ -492,4 +492,200 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       extensionBridge.dispose();
     }
   });
+
+  it('delivers redacted captures through both subscribeCaptures and captureToTarget when bound, and fails honestly with capture_target_unavailable when unbound', async () => {
+    const custodianAccountId = 'acct-capture-sink-custodian';
+    const custodianContext = {
+      authorization: {
+        kind: 'session.browser' as const,
+        actorAccountId: custodianAccountId,
+        custodianAccountId,
+      },
+    };
+
+    // (a) Unbound: neither captureToTarget nor capture_submit may falsely report captured: true
+    const unboundBridge = createExtensionCdpControlTransport({ custodianAccountId });
+    const unboundHandler = createExtensionBridgeActionHandler({
+      bridge: unboundBridge,
+      custodianAccountId,
+    });
+    const unboundControlToken = 'unbound-capture-token';
+    const unboundServer = await startDaemonControlServer({
+      getChildren: () => [],
+      machineId: 'machine-unbound-capture',
+      stopSession: async () => false,
+      spawnSession: async () => ({ type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'unused' }),
+      requestShutdown: () => {},
+      onHappySessionWebhook: () => {},
+      controlToken: unboundControlToken,
+      extensionBridge: unboundBridge,
+    });
+
+    try {
+      const unboundActionResult = await unboundHandler.execute(
+        'browser.bridge.captureToTarget',
+        {
+          mode: 'tab',
+          destination: 'active_session',
+          sessionId: 'sess-unbound',
+          url: 'https://app.example.com/page?token=secret',
+          payload: { text: 'hello' },
+        },
+        custodianContext,
+      );
+      expect(unboundActionResult).toMatchObject({
+        status: 'failed',
+        errorCode: 'capture_target_unavailable',
+      });
+
+      const unboundSubmitResponse = await fetch(
+        `http://127.0.0.1:${unboundServer.port}${EXTENSION_BRIDGE_REPLY_PATH}`,
+        {
+          method: 'POST',
+          headers: {
+            'x-happier-daemon-token': unboundControlToken,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            kind: 'capture_submit',
+            mode: 'tab',
+            destination: 'active_session',
+            sessionId: 'sess-unbound',
+            url: 'https://app.example.com/page?token=secret',
+            payload: { text: 'hello' },
+          }),
+        },
+      );
+      const unboundSubmitJson = (await unboundSubmitResponse.json()) as Record<string, unknown>;
+      expect(unboundSubmitJson).toMatchObject({
+        ok: false,
+        captured: false,
+        errorCode: 'capture_target_unavailable',
+      });
+    } finally {
+      unboundHandler.dispose();
+      unboundBridge.dispose();
+      await unboundServer.stop();
+    }
+
+    // (b) Bound via routePublication: both subscribeCaptures (capture_submit) and captureToTarget deliver redacted payloads
+    const boundBridge = createExtensionCdpControlTransport({ custodianAccountId });
+    const deliveredCaptures: Array<ExtensionBridgeCapturePayload & Readonly<{ redacted: true }>> = [];
+    const credentials = { token: 'fixture', encryption: null } as const;
+    const features = FeaturesResponseSchema.parse({
+      features: {
+        browser: {
+          enabled: true,
+          viewTargets: { enabled: true },
+          internal: { enabled: true },
+          sidecar: { enabled: false },
+          context: { enabled: true },
+        },
+      },
+    });
+    let publishedControl: BrowserDaemonControlRoutes | null = null;
+    const publication = createBrowserRoutePublication({
+      params: {
+        machineId: 'machine-bound-capture',
+        credentials,
+        serverBaseUrl: 'http://127.0.0.1:3030',
+        processEnv: {},
+        getApiMachineForSessions: () => null,
+        daemonSessionMutationCustody: createDaemonSessionMutationCustody({ credentials }),
+        extensionBridge: boundBridge,
+        extensionBridgeCustodianAccountId: custodianAccountId,
+        onExtensionBridgeCapture: (capture) => {
+          deliveredCaptures.push(capture);
+        },
+      },
+      runtimeActionRouteProviderTarget: {
+        setBrowserDaemonControlRoutesProvider: (provider) => {
+          publishedControl = provider?.() ?? null;
+        },
+      },
+      readSessionAccountId: () => custodianAccountId,
+      setGuardBrowserResourceOwner: () => {},
+      shutdownSignal: new AbortController().signal,
+      resolveServerFeaturesSnapshot: () => ({ status: 'ready', features }),
+    });
+    const boundControlToken = 'bound-capture-token';
+    const boundServer = await startDaemonControlServer({
+      getChildren: () => [],
+      machineId: 'machine-bound-capture',
+      stopSession: async () => false,
+      spawnSession: async () => ({ type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'unused' }),
+      requestShutdown: () => {},
+      onHappySessionWebhook: () => {},
+      controlToken: boundControlToken,
+      extensionBridge: boundBridge,
+    });
+
+    try {
+      await publication.refreshBrowserRouteOwners();
+      expect(publishedControl).not.toBeNull();
+
+      // 1. Extension capture_submit via POST /reply -> subscribeCaptures -> redacted sink
+      const submitRes = await fetch(
+        `http://127.0.0.1:${boundServer.port}${EXTENSION_BRIDGE_REPLY_PATH}`,
+        {
+          method: 'POST',
+          headers: {
+            'x-happier-daemon-token': boundControlToken,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            kind: 'capture_submit',
+            mode: 'element',
+            destination: 'active_session',
+            sessionId: 'sess-bound',
+            url: 'https://app.example.com/profile?token=leak123#hash',
+            title: 'Profile',
+            payload: {
+              text: 'Secret ssn-9999 in element',
+              sensitiveValues: ['ssn-9999'],
+              headers: { authorization: 'Bearer hidden-jwt' },
+            },
+          }),
+        },
+      );
+      expect(await submitRes.json()).toMatchObject({ ok: true, captured: true });
+      expect(deliveredCaptures).toHaveLength(1);
+      expect(deliveredCaptures[0]?.url).toBe('https://app.example.com/profile');
+      expect(JSON.stringify(deliveredCaptures[0]?.payload)).not.toContain('ssn-9999');
+      expect(JSON.stringify(deliveredCaptures[0]?.payload)).not.toContain('hidden-jwt');
+
+      // 2. browser.bridge.captureToTarget action -> redacted sink
+      const execute = createBrowserDaemonRuntimeActionExecutor({
+        resolveControl: () => publishedControl,
+        featureGate: { isEnabled: (id) => id === 'browser.context', refresh: async () => {} },
+      });
+      const actionRes = await execute({
+        actionId: 'browser.bridge.captureToTarget',
+        input: {
+          mode: 'console',
+          destination: 'side_chat',
+          sessionId: 'sess-bound',
+          url: 'https://app.example.com/logs?apiKey=secret456',
+          payload: {
+            text: 'Error with api-secret-token',
+            sensitiveValues: ['api-secret-token'],
+          },
+        },
+        context: custodianContext,
+      });
+      expect(actionRes).toEqual({
+        status: 'captured',
+        destination: 'side_chat',
+        sessionId: 'sess-bound',
+        redacted: true,
+      });
+      expect(deliveredCaptures).toHaveLength(2);
+      expect(deliveredCaptures[1]?.url).toBe('https://app.example.com/logs');
+      expect(JSON.stringify(deliveredCaptures[1]?.payload)).not.toContain('api-secret-token');
+    } finally {
+      await publication.dispose();
+      boundBridge.dispose();
+      await boundServer.stop();
+    }
+  });
 });

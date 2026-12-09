@@ -11,7 +11,7 @@ import { createBrowserDaemonControlBroker } from "@/daemon/browser/control/broke
 import { createBrowserDaemonControlRoutes, type BrowserDaemonControlRoutes } from "@/daemon/browser/control/routes";
 import type { BrowserDaemonControlAdapter } from "@/daemon/browser/control/types";
 import { createExtensionBridgeControlAdapter } from "@/daemon/browser/extensionBridge/extensionBridgeBrokerAdapter";
-import { createExtensionBridgeActionHandler } from "@/daemon/browser/extensionBridge/extensionBridgeActionHandler";
+import { createExtensionBridgeActionHandler, type CreateExtensionBridgeActionHandlerInput } from "@/daemon/browser/extensionBridge/extensionBridgeActionHandler";
 import type { ExtensionCdpControlTransport } from "@/daemon/browser/extensionBridge/extensionCdpControlTransport";
 import { createBrowserContextRoutes, type BrowserContextRoutes } from "@/daemon/browser/context/routes";
 import { createUnavailableBrowserContextSource, type BrowserContextSource } from "@/daemon/browser/context/source";
@@ -110,6 +110,7 @@ onBrowserStoragePurgeOwnerReady?: (
     ) => void;
 extensionBridge?: ExtensionCdpControlTransport;
 extensionBridgeCustodianAccountId?: string;
+onExtensionBridgeCapture?: CreateExtensionBridgeActionHandlerInput['onCaptureAccepted'];
 processEnv: NodeJS.ProcessEnv;
 }>;
   runtimeActionRouteProviderTarget: Readonly<{
@@ -209,6 +210,9 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
           : {}),
         ...(extensionBridgeControlAdapter
           ? { adapter: extensionBridgeControlAdapter }
+          : {}),
+        ...(params.onExtensionBridgeCapture
+          ? { onCaptureAccepted: params.onExtensionBridgeCapture }
           : {}),
       })
     : null;

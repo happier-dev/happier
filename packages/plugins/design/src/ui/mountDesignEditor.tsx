@@ -63,6 +63,11 @@ import type { DesignFillControls, DesignFillCreateRequest } from './editor/Desig
 import { designNextViewports, designWorkWithEffectiveViewports, type DesignFramePlacement } from './editor/designWorkProjection.js';
 import { createDesignPresenceStore, DesignDiscussionDemand, DesignPresenceSource, designPresenceViewers,
   type DesignCommentModeration, type DesignCommentThread, type DesignPresenceSnapshot } from './editor/designCollaboration.js';
+import {
+  loadDesignStudioPreviousLinkReviews,
+  type DesignLinkReviewHistoryEntry,
+  type PublicReviewDiscussionHistoryPage,
+} from './editor/designLinkReviewHistory.js';
 import { DesignMixDraftObserver } from './editor/designEditorParts.js';
 import { designMixApplyInput, type DesignMixPart } from './editor/designNavigation.js';
 import { CopyToRepoForm, readRepoDesignEditor, RepoDesignEditorNotice, type CopyRepoCheckout, type DesignRepoEditorOpened } from './repoDesignEditor.js';
@@ -155,6 +160,11 @@ export type DesignEditorMountInput = Readonly<{
   frozenPreview?: boolean;
   /** Open a Work this editor just created (Fill's Create design); absent, the status line names it instead. */
   onCreatedWork?(artifactId: string): Promise<void>;
+  /** Optional host reader for rotated/revoked preview-link review discussions (`GET /v1/artifacts/:artifactId/public-review-discussions`). */
+  fetchPublicReviewDiscussions?(
+    query: Readonly<{ artifactId: string; after?: string; limit?: number }>,
+    options: { signal: AbortSignal },
+  ): Promise<PublicReviewDiscussionHistoryPage>;
 }>;
 
 /** The chrome a hosted page picks from its width and target: phones get the touch canvas, Sessions the Details pane. */
@@ -238,9 +248,32 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let linkReview: readonly { link: DesignLinkReviewLink; comments: readonly DesignLinkReviewComment[] }[] = [];
   let linkReviewReading = false;
   let linkReviewInvalidated = false;
+  let previousLinkReviewEntries: readonly DesignLinkReviewHistoryEntry[] = [];
+  let previousLinkReviewNext: string | null = null;
+  let previousLinkReviewLoading = false;
+  let previousLinkReviewError: string | null = null;
+  let previousLinkReviewArtifactId: string | null = null;
+  let previousLinkReviewActiveIds: ReadonlySet<string> = new Set();
   const linkReviewDemand = artifact && !input.frozenPreview && !input.readOnly ? { openLinkReview } : {};
-  const discussionDemand = { openThread, ...linkReviewDemand };
-  const pagedDiscussionDemand = { openThread, loadMore: loadMoreDiscussions, ...linkReviewDemand };
+  function currentDiscussionDemand() {
+    const previousLinkReviews =
+      artifact && !input.frozenPreview && !input.readOnly &&
+      (input.fetchPublicReviewDiscussions || previousLinkReviewEntries.length > 0 || previousLinkReviewLoading || previousLinkReviewError)
+        ? {
+            entries: previousLinkReviewEntries,
+            hasMore: previousLinkReviewNext !== null,
+            loading: previousLinkReviewLoading,
+            error: previousLinkReviewError,
+            ...(previousLinkReviewNext ? { loadMore: loadMorePreviousLinkReviews } : {}),
+          }
+        : undefined;
+    return {
+      openThread,
+      ...(cursor && !loadingPage ? { loadMore: loadMoreDiscussions } : {}),
+      ...linkReviewDemand,
+      ...(previousLinkReviews ? { previousLinkReviews } : {}),
+    };
+  }
 
   function projectDiscussion(discussion: Discussion) {
     const { ref, revision } = artifactBasis();
@@ -366,26 +399,66 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const listed = await input.executeAction(DESIGN_ACTION_IDS.previewList, { ref }, { signal });
     const newest = isRecord(listed) && Array.isArray(listed.previews) ? listed.previews[0] : undefined;
     const artifactId = isRecord(newest) && typeof newest.artifactId === 'string' ? newest.artifactId : null;
-    if (!artifactId) return [];
+    if (!artifactId) return { artifactId: null, reviews: [], activeDiscussionIds: new Set<string>() };
     const { publicShares } = StoredContentPublicSharesListResponseV1Schema.parse(
       await input.executeAction('artifact.public_link.list', { artifactId }, { signal }));
     const reviews: { link: DesignLinkReviewLink; comments: readonly DesignLinkReviewComment[] }[] = [];
+    const activeDiscussionIds = new Set<string>();
     for (const share of publicShares) {
       const page = PublicShareReviewOwnerOpenedCommentsV1Schema.parse(
         await input.executeAction('artifact.public_link.comments.list', { artifactId, shareId: share.id }, { signal }));
+      if (page.discussionId) activeDiscussionIds.add(page.discussionId);
       if (page.comments.length) reviews.push({ link: { artifactId, shareId: share.id }, comments: page.comments });
     }
-    return reviews;
+    return { artifactId, reviews, activeDiscussionIds };
+  }
+  async function loadPreviousLinkReviewsPage(append: boolean) {
+    const fetchHistory = input.fetchPublicReviewDiscussions;
+    const previewArtifactId = previousLinkReviewArtifactId;
+    if (!fetchHistory || !previewArtifactId || previousLinkReviewLoading || !root || input.signal.aborted) return;
+    previousLinkReviewLoading = true;
+    previousLinkReviewError = null;
+    render();
+    try {
+      const page = await loadDesignStudioPreviousLinkReviews({
+        artifactId: previewArtifactId,
+        activeDiscussionIds: previousLinkReviewActiveIds,
+        fetchHistory: (query) => fetchHistory(query, { signal: observationSignal }),
+        executeAction: input.executeAction,
+        signal: observationSignal,
+        ...(append && previousLinkReviewNext ? { after: previousLinkReviewNext } : {}),
+      });
+      if (!root || input.signal.aborted) return;
+      previousLinkReviewEntries = append
+        ? [...previousLinkReviewEntries, ...page.entries]
+        : page.entries;
+      previousLinkReviewNext = page.next;
+    } catch (error) {
+      if (root && !input.signal.aborted) {
+        previousLinkReviewError = error instanceof Error ? error.message : 'Previous link reviews could not be read.';
+      }
+    } finally {
+      previousLinkReviewLoading = false;
+      if (root && !input.signal.aborted) render();
+    }
+  }
+  function loadMorePreviousLinkReviews() {
+    if (previousLinkReviewNext) void loadPreviousLinkReviewsPage(true);
   }
   function openLinkReview() {
     if (!root || input.signal.aborted) return;
     if (linkReviewReading) { linkReviewInvalidated = true; return; }
     linkReviewReading = true;
-    void readLinkReview().then(reviews => {
+    void readLinkReview().then(({ artifactId: previewArtifactId, reviews, activeDiscussionIds }) => {
       if (!root || input.signal.aborted) return;
       linkReview = reviews;
+      previousLinkReviewArtifactId = previewArtifactId;
+      previousLinkReviewActiveIds = activeDiscussionIds;
       projected = undefined;
       render();
+      if (previewArtifactId && input.fetchPublicReviewDiscussions) {
+        void loadPreviousLinkReviewsPage(false);
+      }
     }).catch((error: unknown) => {
       if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'Comments on the preview link could not be read.');
     }).finally(() => {
@@ -994,7 +1067,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       };
     }
     const body = (
-      <DesignDiscussionDemand.Provider value={cursor && !loadingPage ? pagedDiscussionDemand : discussionDemand}>
+      <DesignDiscussionDemand.Provider value={currentDiscussionDemand()}>
         <DesignMixDraftObserver.Provider value={input.onMixDraft ?? null}>
           <DesignCanvasEditor
             work={displayWork}

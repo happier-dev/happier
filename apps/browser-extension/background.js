@@ -223,6 +223,7 @@ export function createExtensionController(chromeApi) {
   let nativePort = null;
   let connected = false;
   let initialized = false;
+  let popupOpenCount = 0;
 
   const supportsCdpAutomation = Boolean(chromeApi.debugger && chromeApi.tabGroups);
 
@@ -287,6 +288,19 @@ export function createExtensionController(chromeApi) {
         total,
         data,
       });
+    }
+  }
+
+  function releaseIdleNativeConnection() {
+    if (attachedTabs.size > 0 || popupOpenCount > 0 || !nativePort) return;
+    const port = nativePort;
+    nativePort = null;
+    connected = false;
+    inboundChunks.clear();
+    try {
+      port.disconnect?.();
+    } catch {
+      // Already disconnected.
     }
   }
 
@@ -442,7 +456,7 @@ export function createExtensionController(chromeApi) {
     return record;
   }
 
-  async function detachTabRecord(tabId, { reason, closeIfMine, skipSync = false }) {
+  async function detachTabRecord(tabId, { reason, closeIfMine, skipSync = false, skipRelease = false }) {
     const record = attachedTabs.get(tabId);
     if (!record) return { closed: false };
 
@@ -497,6 +511,10 @@ export function createExtensionController(chromeApi) {
       });
     }
 
+    if (!skipSync && !skipRelease) {
+      releaseIdleNativeConnection();
+    }
+
     return { closed };
   }
 
@@ -509,6 +527,7 @@ export function createExtensionController(chromeApi) {
 
   async function handleNativeMessage(message) {
     if (!message || typeof message !== 'object') return;
+    ensureNativeConnection();
     const { kind, requestId } = message;
 
     const replyOk = (result) => {
@@ -584,13 +603,16 @@ export function createExtensionController(chromeApi) {
         const record = findTabRecordByTargetId(message.targetId);
         if (!record) {
           replyOk({ closed: false });
+          releaseIdleNativeConnection();
           return;
         }
         const outcome = await detachTabRecord(record.tabId, {
           reason: null,
           closeIfMine: true,
+          skipRelease: true,
         });
         replyOk(outcome);
+        releaseIdleNativeConnection();
         return;
       }
 
@@ -604,6 +626,7 @@ export function createExtensionController(chromeApi) {
         syncKeepaliveAlarm();
         await persistAttachedTabs();
         replyOk({ detached: true });
+        releaseIdleNativeConnection();
         return;
       }
 
@@ -720,6 +743,7 @@ export function createExtensionController(chromeApi) {
       title: activeTab.title,
       payload,
     });
+    releaseIdleNativeConnection();
     return { ok: true };
   }
 
@@ -727,7 +751,9 @@ export function createExtensionController(chromeApi) {
     if (initialized) return;
     initialized = true;
     await restoreAttachedTabs();
-    ensureNativeConnection();
+    if (attachedTabs.size > 0) {
+      ensureNativeConnection();
+    }
 
     if (chromeApi.debugger?.onDetach) {
       chromeApi.debugger.onDetach.addListener((source, reason) => {
@@ -817,6 +843,7 @@ export function createExtensionController(chromeApi) {
                 mine: false,
               })
                 .then((record) => {
+                  ensureNativeConnection();
                   postToNativeHost({
                     kind: 'tab_lifecycle',
                     event: 'attached',
@@ -849,7 +876,20 @@ export function createExtensionController(chromeApi) {
       chromeApi.alarms.onAlarm.addListener((alarm) => {
         if (alarm?.name === KEEPALIVE_ALARM_NAME && attachedTabs.size === 0) {
           void chromeApi.alarms.clear(KEEPALIVE_ALARM_NAME);
+          releaseIdleNativeConnection();
         }
+      });
+    }
+
+    if (chromeApi.runtime?.onConnect) {
+      chromeApi.runtime.onConnect.addListener((port) => {
+        if (port?.name !== 'happier-popup') return;
+        popupOpenCount += 1;
+        ensureNativeConnection();
+        port.onDisconnect?.addListener(() => {
+          popupOpenCount = Math.max(0, popupOpenCount - 1);
+          releaseIdleNativeConnection();
+        });
       });
     }
 
@@ -857,6 +897,7 @@ export function createExtensionController(chromeApi) {
       chromeApi.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         if (!msg || typeof msg !== 'object') return false;
         if (msg.kind === 'popup_status') {
+          ensureNativeConnection();
           sendResponse({
             connected,
             supportsCdpAutomation,
