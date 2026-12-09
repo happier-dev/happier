@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { readSessionStopHoldCauseV1, resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
 import type { ManagedWakeProjection } from '@/sync/domains/pending/managedWakeProjection';
 import { useStorage } from '@/sync/domains/state/storage';
@@ -42,10 +42,11 @@ export function useSessionPendingActivationPresentation(input: Readonly<{
     const managedWakeProjection = deliveryFailure?.recovery === 'new_session' ? null : input.managedWakeProjection;
     const autoResumeAdmission = resolveSessionAutoResumeAdmissionV1({ metadata: ownerMetadata, archivedAt: session.archivedAt,
         machineAvailable: machineReachable === true, authorityAvailable: ownerMetadata !== null });
+    const holdCause = readSessionStopHoldCauseV1(ownerMetadata);
     const presentation = React.useMemo(() => suppressed || deliveryFailure?.recovery === 'new_session' ? null : resolvePendingActivationBanner({
         authorization: session.pendingActivationAuthorization, activeAt: session.activeAt, active: session.active,
-        machineReachable, canWrite, resumingAt, pendingMessages, managedWakeProjection, autoResumeAdmission,
-    }), [autoResumeAdmission, canWrite, deliveryFailure?.recovery, machineReachable, managedWakeProjection, pendingMessages, resumingAt,
+        machineReachable, canWrite, resumingAt, pendingMessages, managedWakeProjection, autoResumeAdmission, holdCause,
+    }), [autoResumeAdmission, holdCause, canWrite, deliveryFailure?.recovery, machineReachable, managedWakeProjection, pendingMessages, resumingAt,
         session.active, session.activeAt, session.pendingActivationAuthorization, suppressed]);
     return { presentation, deliveryFailure, managedWakeProjection, autoResumeAdmission, resumingAt };
 }

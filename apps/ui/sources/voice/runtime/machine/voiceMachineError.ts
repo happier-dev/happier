@@ -2,7 +2,7 @@ import { isMicrophoneUnavailableError, isPermissionDeniedMicrophoneError } from 
 import type { MicSessionFailure } from '@/voice/runtime/mic/MicSession';
 import { readVoiceProviderCredentialRemediationCode } from '@happier-dev/protocol/voice/providerOperations';
 import { isHostedVoiceConversationStopCause } from '@happier-dev/protocol/voice/hostedVoice';
-import { readSessionInputHeldCauseV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionInputHeldCauseV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS, readConnectedServiceUxDiagnosticFromError, type ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { readSafeVoiceRuntimeFailureCode, readSafeVoiceRuntimeFailureFacts } from '@/voice/runtime/voiceRuntimeFailureCode';
 import { readSafeVoiceProviderFailureMessage } from './voiceMachineErrorCopy';

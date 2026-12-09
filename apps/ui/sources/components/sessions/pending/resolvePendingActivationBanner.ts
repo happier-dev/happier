@@ -1,5 +1,5 @@
 import type { PendingActivationAuthorizationV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
-import type { SessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import type { SessionAutoResumeAdmissionV1, SessionInputHeldCauseV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import type { ManagedWakeProjection } from '@/sync/domains/pending/managedWakeProjection';
@@ -12,6 +12,8 @@ export type PendingActivationBannerPresentation = Readonly<{
     settingsAction: 'settings';
     managedWakeProjection?: ManagedWakeProjection;
     holdReason?: PendingMessage['pendingActivationHoldReason'];
+    /** Whose Stop holds a `held` Session. */
+    holdCause?: SessionInputHeldCauseV1;
     titleKey?: 'managedWake.refused';
 }>;
 
@@ -43,13 +45,14 @@ export function resolvePendingActivationBanner(input: Readonly<{
     pendingMessages: readonly PendingMessage[];
     managedWakeProjection?: ManagedWakeProjection | null;
     autoResumeAdmission?: SessionAutoResumeAdmissionV1;
+    holdCause?: SessionInputHeldCauseV1 | null;
 }>): PendingActivationBannerPresentation | null {
     if (!input.canWrite) return null;
     const managedWakeProjection = input.managedWakeProjection;
     const rows = input.pendingMessages.filter(isEligiblePendingUserRow).sort(comparePendingRows);
     if (!input.active && input.resumingAt == null && rows.length > 0 && input.autoResumeAdmission === 'held_by_person') {
         return { kind: input.machineReachable === false ? 'held_offline' : 'held', row: rows[0], primaryAction: input.machineReachable === true ? 'resume' : null,
-            secondaryAction: null, settingsAction: 'settings' };
+            secondaryAction: null, settingsAction: 'settings', ...(input.holdCause ? { holdCause: input.holdCause } : {}) };
     }
     // Current refusal can outlive a retained target after a grant downgrade.
     // Actual native progress/loss still wins over an older queue diagnostic.

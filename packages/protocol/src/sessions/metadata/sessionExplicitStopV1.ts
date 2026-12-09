@@ -96,6 +96,23 @@ export function readSessionExplicitStopV1FromMetadata(metadata: unknown):
   return parsed.success ? parsed.data : { status: 'invalid' };
 }
 
+/**
+ * Why a send waits under a Stop hold (its held `failureCause.errorCode`): a person's Stop, or a
+ * managing Session's Stop. Readers switch over every cause through `readSessionInputHeldCauseV1`.
+ */
+export const SESSION_INPUT_HELD_CAUSES_V1 = ['held_by_person', 'held_by_manager'] as const;
+export type SessionInputHeldCauseV1 = (typeof SESSION_INPUT_HELD_CAUSES_V1)[number];
+export function readSessionInputHeldCauseV1(code: unknown): SessionInputHeldCauseV1 | null {
+  return SESSION_INPUT_HELD_CAUSES_V1.find((cause) => cause === code) ?? null;
+}
+
+/** Whose Stop holds the Session; an unreadable hold or metadata reads as a person's. Null without a hold. */
+export function readSessionStopHoldCauseV1(metadata: unknown): SessionInputHeldCauseV1 | null {
+  const stop = readSessionExplicitStopV1FromMetadata(metadata);
+  if (stop === null) return null;
+  return 'status' in stop || stop.managerSessionId === undefined ? 'held_by_person' : 'held_by_manager';
+}
+
 export function writeSessionExplicitStopV1ToMetadata<M extends Record<string, unknown>>(
   metadata: M, stop: SessionExplicitStopV1,
 ): M & Record<typeof SESSION_EXPLICIT_STOP_METADATA_KEY, SessionExplicitStopV1> {

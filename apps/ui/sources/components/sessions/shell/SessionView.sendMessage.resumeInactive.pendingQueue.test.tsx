@@ -1305,17 +1305,20 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('explains a person-held ordinary message on the existing status line with Resume', async () => {
+    it.each([
+        { cause: 'held_by_person' as const, stop: {}, detail: 'session.pendingActivation.held.body' },
+        { cause: 'held_by_manager' as const, stop: { managerSessionId: 'lead-session' }, detail: 'session.pendingActivation.held.managerBody' },
+    ])('explains a $cause ordinary message on the existing status line with Resume', async ({ cause, stop, detail }) => {
         storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: 'online_only' } });
         setMachineOnline(true);
         const { writeSessionExplicitStopV1ToMetadata } = await import('@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1');
         const { SessionGuardStateV1Schema } = await import('@happier-dev/protocol/machines/guard/sessionGuardStateV1');
         const ownerMetadataView = writeSessionExplicitStopV1ToMetadata({ ...readSessionOwnerMetadataView(currentSession())!,
             sessionGuardStateV1: SessionGuardStateV1Schema.parse({ v: 1, kind: 'stopped', at: 5, rule: 'idle_sessions', freedBytes: 1 }) },
-            { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 100 });
+            { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 100, ...stop });
         updateSession({ metadataLayoutVersion: 1, ownerMetadataView, active: false, presence: 0 });
         homeSendResult = localId => ({ status: 'held', localId, code: 'session_input_target_unavailable',
-            failureCause: projectActionFailureCauseV1({ code: 'held_by_person' }, 'session.message.send', { allowUnknownErrorCode: true }) });
+            failureCause: projectActionFailureCauseV1({ code: cause }, 'session.message.send', { allowUnknownErrorCode: true }) });
         const screen = await renderSessionView({ routeServerId: runtime.serverId });
         try {
             await changeText(screen, 'Keep this until I resume.');
@@ -1326,7 +1329,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             expect(resumeCalls()).toEqual([]);
             expect(pendingWrites()).toEqual([]);
             expect(queueLine(screen)).toMatchObject({ text: 'session.pendingActivation.held.machineBackTitle',
-                detail: 'session.pendingActivation.held.body', action: { label: 'session.pendingActivation.actions.resume' } });
+                detail, action: { label: 'session.pendingActivation.actions.resume' } });
             expect(readComposerText(findAgentInput(screen))).toBe('');
             expect(storage.getState().sessionPending.s1.messages).toMatchObject([{ localId, pendingDeliveryStatus: 'server_queued' }]);
             expect(readSessionOwnerMetadataView(currentSession())?.sessionExplicitStopV1).toEqual(ownerMetadataView.sessionExplicitStopV1);

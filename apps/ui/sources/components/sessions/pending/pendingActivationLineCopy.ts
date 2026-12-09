@@ -1,6 +1,14 @@
+import type { SessionInputHeldCauseV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+
 import { t } from '@/text';
 
 import type { PendingActivationBannerPresentation } from './resolvePendingActivationBanner';
+
+/** A held Session's body names whose Stop holds it. */
+const HELD_BODY = {
+  held_by_person: () => t('session.pendingActivation.held.body'),
+  held_by_manager: () => t('session.pendingActivation.held.managerBody'),
+} satisfies Record<SessionInputHeldCauseV1, () => string>;
 
 /**
  * The words the composer's status line says for queued input waiting on this Session to start
@@ -11,6 +19,7 @@ export function pendingActivationLineCopy(
   kind: PendingActivationBannerPresentation['kind'],
   machine: string,
   primaryAction: PendingActivationBannerPresentation['primaryAction'] = null,
+  holdCause: SessionInputHeldCauseV1 = 'held_by_person',
 ): Readonly<{ text: string; detail: string }> {
   switch (kind) {
     case 'queued_offline':
@@ -38,7 +47,7 @@ export function pendingActivationLineCopy(
         text: primaryAction === 'resume'
           ? t('session.pendingActivation.held.machineBackTitle', { machine })
           : t('session.pendingActivation.held.title'),
-        detail: t('session.pendingActivation.held.body'),
+        detail: HELD_BODY[holdCause](),
       };
     case 'waiting':
       return {

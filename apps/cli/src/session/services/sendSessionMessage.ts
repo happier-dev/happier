@@ -17,7 +17,7 @@ import {
   type PermissionIntent,
 } from '@happier-dev/agents';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
-import { type SessionInputHeldCauseV1, type SessionInputResultGetResultV1,
+import { type SessionInputResultGetResultV1,
     type SessionInputResultV1, type SessionInputUsageV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 export type { SessionInputResultV1, SessionInputUsageV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
@@ -44,6 +44,7 @@ import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncr
 import { resolveSessionReceiverDeliveryV1, type SessionReceiverDeliveryDecisionV1 } from '@happier-dev/protocol/sessions/follow/sessionReceiverDeliveryV1';
 import {
   readSessionExplicitStopV1FromMetadata,
+  readSessionStopHoldCauseV1,
 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { isFollowDeliveryMutedV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 
@@ -2087,7 +2088,7 @@ export async function sendSessionMessage(
     // A managing Session's Stop holds the Session for that manager, not a person.
     // Only its Resume restarts it (resolveSessionResumeControlIntent); a send never does.
     const managerSessionId = stop !== null && !('status' in stop) ? stop.managerSessionId : undefined;
-    const code: SessionInputHeldCauseV1 = managerSessionId === undefined ? 'held_by_person' : 'held_by_manager';
+    const code = readSessionStopHoldCauseV1(decryptedMetadata) ?? 'held_by_person';
     return { ok: false, code, admissionResult,
       settlementResult: { status: 'held', code: 'session_input_target_unavailable', localId,
         failureCause: projectActionFailureCauseV1({ code }, 'session.message.send', { allowUnknownErrorCode: true }),
