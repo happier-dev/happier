@@ -2948,14 +2948,15 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             () => runTracedExternalActionInnerStage('cli.account_settings',
               () => ensureCliActionPolicySettings(credentials, resolveActionServerApiUrl())));
         }
-        const executor = await measureActionStartPhaseV1(originalContext, 'credentialed_factory',
-          () => resolveExecutor(credentials, sessionMemoryEnabled, routing, usesInstalledAccount || !params.readCredentials));
-        return await executor.execute(actionId, preparedSessionInput ?? input, {
+        const executor = await timeApprovalPhase('approval.cli.credentialed_factory', () =>
+          measureActionStartPhaseV1(originalContext, 'credentialed_factory',
+            () => resolveExecutor(credentials, sessionMemoryEnabled, routing, usesInstalledAccount || !params.readCredentials)));
+        return await timeApprovalPhase('approval.cli.execute', () => executor.execute(actionId, preparedSessionInput ?? input, {
           ...originalContext,
           ...(params.machineId && !originalContext?.executionRunTargetMachineId
             ? { executionRunTargetMachineId: params.machineId } : {}),
           ...(signal ? { signal } : {}),
-        });
+        }));
       }), undefined, args[2]?.actionRequestId),
       continueConfidentialApprovalRequest: async (input, context) => {
         const selection = await readApprovalReplayCredentials(context?.runtimeAccountId);

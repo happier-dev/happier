@@ -2,7 +2,7 @@ import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import Fastify from 'fastify';
 import nacl from 'tweetnacl';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionAutomationHttpPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -11,6 +11,7 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
@@ -103,8 +104,18 @@ it.each(['same key', 'changed key'] as const)('replays a PAT Session-target appr
           externalActionMachineRequestPrivateKey: currentKeys.secretKey, externalActionMachineInstallationId: 'source-installation',
           resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }),
           actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }) });
+        const requestId = 'c5a4921b-2e93-48a5-b597-0182968b9829';
+        const trace = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+        let phases: unknown[] = [];
         const decided = await executor.execute('approval.request.decide', { artifactId: created.result.artifactId, decision: 'approve' },
-          { surface: 'cli', authority: 'present_user' });
+          { surface: 'cli', authority: 'present_user', actionRequestId: requestId }).finally(() => {
+            phases = trace.mock.calls.filter(([message]) => message === '[ActionApproval] origin phase');
+            trace.mockRestore();
+          });
+        expect(phases).toEqual(expect.arrayContaining([
+          ['[ActionApproval] origin phase', expect.objectContaining({ requestId, phase: 'approval.cli.credentialed_factory', status: 'completed' })],
+          ['[ActionApproval] origin phase', expect.objectContaining({ requestId, phase: 'approval.cli.execute', status: 'completed' })],
+        ]));
         expect(machineReads).toBe(1);
         const retained = await store.approvalsGet({ artifactId: created.result.artifactId, serverId });
         if (scenario === 'same key') {
