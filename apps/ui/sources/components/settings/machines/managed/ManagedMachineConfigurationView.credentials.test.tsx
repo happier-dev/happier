@@ -652,13 +652,19 @@ describe('managed provisioner credential purposes', () => {
         const { presentConnectSheet } = await import('../../connectedServices/setup/ConnectedServiceSetupModal');
         const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
         const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
-        // The configurator's door opens Connect while the purpose has no account to choose (one already connected is chosen in place).
+        // REREVIEW-F N7 / lab o-2none: the empty account card waits for the person's Connect press.
         if (surface === 'configurator') await answerNativeCatalog(serverId, () => ({ controller, provisioners: [{ ...provisioner,
             credentialPurposes: provisioner.credentialPurposes!.map(entry => entry.purpose.purpose === cloudPurpose.purpose ? { ...entry, options: [] } : entry) }] }));
         const page = surface === 'setup' ? <></>
             : <ManagedMachineConfigurationView serverId={serverId} provisioner={buildQualifiedPluginContributionKey(contribution)}
                 initialController={controller} initialConnectPurpose={cloudPurpose.purpose} />;
         const screen = await renderAccountScreen(page);
+        if (surface === 'configurator') {
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('managed-config.connect:cloud-account')).not.toBeNull());
+            await flushHookEffects();
+            expect(screen.findByTestId(`connect-sheet:saved:${cloud.accountId}`)).toBeNull();
+            await screen.pressByTestIdAsync('managed-config.connect:cloud-account');
+        }
         if (surface === 'setup') await act(async () => { void presentConnectSheet({ intent: 'link', purposeRequest: {
             scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' },
             machineId: controller.machineId, purpose: cloudPurpose }, purpose: cloudPurpose }); });
@@ -1046,7 +1052,7 @@ describe('managed provisioner credential purposes', () => {
         await screen.unmount();
     });
 
-    it.each(['options', 'acquire'] as const)('signs the exact selected Connected Account in again, in front, from an authored provisioning refusal during %s', async phase => {
+    it.each(['options', 'acquire'] as const)('repairs the exact selected Connected Account in front with the authored provisioning refusal during %s', async phase => {
         const serverId = await setupHome();
         const { PluginError } = await import('@happier-dev/plugin-sdk/errors');
         const reason = 'Choose a Vercel project for Sandboxes';
@@ -1085,11 +1091,12 @@ describe('managed provisioner credential purposes', () => {
             && typeof node.props.onPress === 'function')[0]?.props.title).toBe('Use another account');
         vi.mocked(Modal.show).mockClear();
         await screen.pressByTestIdAsync('managed-config.account-repair');
-        // The account is signed in again in front of this page, never on a settings route pushed under it
+        // The account is repaired in front of this page, never on a settings route pushed under it
         // (DESIGN-ACCEPT-OWNED-1202 §3 Vercel c).
         await waitForHomeGovernance(() => expect(vi.mocked(Modal.show).mock.calls.some(([config]) => config.chrome?.testID === 'connect-sheet')).toBe(true));
         const sheet = [...vi.mocked(Modal.show).mock.calls].reverse().find(([config]) => config.chrome?.testID === 'connect-sheet')![0];
-        expect(sheet.props?.request).toMatchObject({ intent: 'reconnect', service: cloud.service, account: cloud });
+        expect(sheet.props?.request).toMatchObject({ intent: 'reconnect', service: cloud.service, account: cloud,
+            failureCode: 'vercel_project_required' });
         expect(route.push).not.toHaveBeenCalled();
         await act(async () => { sheet.onRequestClose?.(); });
         await screen.unmount();

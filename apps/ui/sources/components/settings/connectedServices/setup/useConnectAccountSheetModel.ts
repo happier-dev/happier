@@ -11,6 +11,7 @@ import type { ConnectedServiceSetupTarget } from './ConnectedServiceSetupPanel';
 import type { ConnectSheetAccountRequest, ConnectSheetAccountResult } from './ConnectedServiceSetupModal';
 import type { MachineAdministrationTargetSelectorProps } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import type { ConnectedAccountSetupFacts } from '../account/useConnectedAccountSetupCompletion';
+import { resolveConnectedAccountRepair } from '../connectedServiceSettingsErrors';
 
 /** Account inventory, purpose admission and returned selection belong to their existing owners. */
 export function useConnectAccountSheetModel(request: ConnectSheetAccountRequest,
@@ -27,7 +28,8 @@ export function useConnectAccountSheetModel(request: ConnectSheetAccountRequest,
         if (!request.service) return { kind: 'catalog' };
         const serviceKey = buildQualifiedPluginContributionKey(request.service);
         return request.intent === 'reconnect' && request.account
-            ? { kind: 'reconnect', serviceKey, accountId: request.account.accountId } : { kind: 'service', serviceKey };
+            ? { kind: 'reconnect', serviceKey, accountId: request.account.accountId,
+                repair: resolveConnectedAccountRepair(request.failureCode) } : { kind: 'service', serviceKey };
     });
     const [machineDemand, setMachineDemand] = React.useState<Readonly<{ key: string; required: boolean;
         availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability'] }> | null>(null);

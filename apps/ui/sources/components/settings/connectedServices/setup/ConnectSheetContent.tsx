@@ -220,6 +220,7 @@ function ConnectAccountSheetLeaf(
     localizePluginText: localizeOffer,
     selected: selectedEntry,
     targetKind: target.kind,
+    repair: target.kind === 'reconnect' ? target.repair : undefined,
     chrome: 'sheet',
     machineRequired: model.machineRequired,
   });

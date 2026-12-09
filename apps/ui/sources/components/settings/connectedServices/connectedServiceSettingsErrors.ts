@@ -83,6 +83,11 @@ export function resolveConnectedServiceSettingsErrorRecovery(error: unknown): 'e
     return status === 'rejected' || status === 'reconnectRequired' ? 'edit' : 'retry';
 }
 
+/** A missing project is saved Account configuration, not an expired sign-in. */
+export function resolveConnectedAccountRepair(code: string | undefined): 'configuration' | undefined {
+    return code === 'vercel_project_required' ? 'configuration' : undefined;
+}
+
 export function isConnectedServiceRuntimeCooldownError(error: unknown): boolean {
     return readConnectedServiceSettingsErrorCode(error) === 'connect_group_profile_runtime_cooldown';
 }

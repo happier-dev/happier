@@ -36,6 +36,8 @@ export type ConnectSheetAccountRequest = Readonly<{
      * accounts first; `reconnect` signs `account` in again.
      */
     intent: 'add' | 'link' | 'reconnect';
+    /** The refused operation's typed cause; the account recovery owner chooses its repair. */
+    failureCode?: string;
     purposeRequest?: ConnectedAccountPurposeSetupRequest;
     /** Resource consumers keep their existing purpose-default writer; inline callers own the returned account. */
     purposeSettlement?: 'resourceDefault';

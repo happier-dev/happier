@@ -3678,12 +3678,16 @@ describe('ConnectedAccountSetupController real ownership', () => {
         ]);
     });
 
-    it.each(['manual', 'repair'] as const)('opens established Account configuration through %s without reconnecting or revealing secrets', async (entry) => {
+    it.each(['manual', 'repair', 'repair-sheet'] as const)('opens established Account configuration through %s without reconnecting or revealing secrets', async (entry) => {
         waiveConfigurationConfirmation();
         const ref = { service, accountId: 'account-1' };
         const mode: PluginConnectedAccountAuthenticationModeV2 = { ...configuredMode, configuration: { ...configuredMode.configuration!, scope: 'account', changeBehavior: 'refresh' } };
         const target = { kind: 'account' as const, account: ref, modeId: 'oauth' };
         const reply = { ...configurationReply, target, mode, configuration: { ...configurationReply.configuration, status: 'ready' as const } };
+        if (entry === 'repair-sheet') storage.getState().applyProfile({ ...profileDefaults, id: 'account-a', connectedAccountsV4: [
+            QualifiedConnectedAccountProfileV4Schema.parse({ ref, status: 'connected', authenticationModeId: mode.id,
+                revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: 'config-1' }),
+        ] });
         installDescription({ ...described, accounts: [{ ref, status: 'connected', authenticationModeId: 'oauth',
             revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: 'config-1', scopes: [] }],
             descriptor: { ...described.descriptor, authentication: { defaultModeId: 'oauth', modes: [mode] } },
@@ -3694,7 +3698,10 @@ describe('ConnectedAccountSetupController real ownership', () => {
                 : command.operation === 'replaceConfiguration'
                     ? { ...reply, status: 'configurationCommitted', configuration: { ...reply.configuration, revision: 'config-2' } }
                     : description;
-        const screen = await focusedScreen(false, entry === 'repair');
+        const screen = entry === 'repair-sheet' ? await renderScreen(<InjectedAuthProvider credentials={null}>
+            <ConnectedAccountSetupController service={service} targetSelection={selection}
+                panel={{ intent: { kind: 'reconnect', accountId: ref.accountId, repair: 'configuration' }, onConnected, onCancel }} />
+        </InjectedAuthProvider>) : await focusedScreen(false, entry === 'repair');
         if (entry === 'manual') {
             const configureId = 'qualified-account-detail:configuration';
             await vi.waitFor(() => expect(screen.findHostByTestId(configureId)).not.toBeNull());
@@ -3711,7 +3718,8 @@ describe('ConnectedAccountSetupController real ownership', () => {
         await vi.waitFor(() => expect(controlCommands).toContainEqual({ operation: 'replaceConfiguration', target: controlTarget,
             expectedRevision: 'config-1', values: { endpoint: 'https://new.example' }, secretValues: { secret: 'explicit-replacement' } }));
         expect(authenticationCommands).toEqual([]);
-        expect(onConnected).not.toHaveBeenCalled();
+        if (entry === 'repair-sheet') expect(onConnected).toHaveBeenCalledWith(ref);
+        else expect(onConnected).not.toHaveBeenCalled();
     });
 
     it.each(['none', 'missing', 'reading', 'saving'] as const)('clears a service Saved Secret reference through Account CAS without opening its value (Machine: %s)', async selectedMachine => {

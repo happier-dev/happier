@@ -742,8 +742,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const credentialPresentations = React.useMemo(() => managedCredentialPresentations({ credentialPurposes,
         credentials: receiptFacts?.launch.credentials, personal: credentialAccounts.presentationsByKey }),
     [credentialAccounts.presentationsByKey, credentialPurposes, receiptFacts?.launch.credentials]);
-    // A door that asks to connect (the picker's "needs an account") opens Connect only while the purpose has no account
-    // to choose; one already connected is chosen in place, the first that isn't signed out (lab machine-pick-1204 o-2).
+    // Choose an existing account in place. With none, the step keeps its Connect card until pressed (lab o-2none).
     React.useEffect(() => {
         if (props.presetOnly || initialConnectConsumed.current || !props.initialConnectPurpose || !catalogCurrent || !draft || !catalogProvisioner
             // The purposes and their accounts are read with the catalog; until then which one applies is unknown.
@@ -759,10 +758,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             return status === null || !isConnectedAccountSignedOut(status);
         });
         const parsed = usable ? ConnectedAccountActionFormSelectionV1Schema.safeParse(usable.value) : undefined;
-        if (!entry || !parsed?.success) {
-            void openAccountSetup(props.initialConnectPurpose);
-            return;
-        }
+        if (!entry || !parsed?.success) return;
         const purposeKey = qualifiedPurposeKey(entry.purpose);
         setDraft(current => !current || current.credentials?.some(credential => qualifiedPurposeKey(credential.purpose) === purposeKey) ? current
             : setManagedConfiguratorCredentials(current, managedConfiguratorCredentialSelections({
@@ -1195,8 +1191,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                     ? { footnote: creationUnavailableReason ?? [billingFootnote, props.flowHeading ? null : accountSignInLine].filter(Boolean).join(' ') } : {}) },
         // A flow step saves its preset through the body's checkbox, not a second footer action.
         secondary: !props.presetOnly && !props.flowHeading ? [...(continuationCancel ?? []), { label: t('managedMachines.receipt.saveAsPreset'), onPress: () => { void save(); }, disabled: !maySave, testID: 'managed-config.save-preset', tone: 'text' }]
-            // The owner's way forward from its refusal, beside Back: the account's own repair (sign it in again, where its
-            // scope such as a Vercel project is chosen), else the provider's page ("Open Vercel").
+            // The owner's way forward from its refusal, beside Back: the account's own repair,
+            // else the provider's page ("Open Vercel").
             : flowFailure?.repairAccount && flowFailure.repairTarget && isRepairTargetCurrent(flowFailure.repairTarget)
                 ? [...(continuationCancel ?? []), { label: t('managedMachines.add.action.setUp'), tone: 'bordered' as const,
                     testID: 'managed-config.account-repair', onPress: () => openRepairAccount?.() }]
@@ -1227,14 +1223,14 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const refusalTarget = error?.repairTarget;
     const currentRefusal = refusalTarget && isRepairTargetCurrent(refusalTarget) ? error : null;
     const repairAccount = currentRefusal?.repairAccount;
-    // The account is repaired in front of this page, in the shared Connect sheet signing that exact account in again
-    // (where its scope, such as a Vercel project, is chosen); a route pushed under a modal page opened out of sight
+    // The shared Connect sheet repairs the exact account using the owner's typed cause; a route pushed under this
+    // modal page opened out of sight
     // (DESIGN-ACCEPT-OWNED-1202 §3 Vercel c). The refused read is retried once the account settles.
     const openRepairAccount = repairAccount && refusalTarget ? () => {
         if (!isRepairTargetCurrent(refusalTarget)
             || !areServerAccountScopesEqual(refusalTarget.binding.scope, captureActiveServerAccountScopeLifetime()?.scope)) return;
         void presentConnectSheet({ intent: 'reconnect', service: repairAccount.service, account: repairAccount,
-            scope: refusalTarget.binding.scope }).then((result) => {
+            failureCode: currentRefusal?.code, scope: refusalTarget.binding.scope }).then((result) => {
             if (result.kind !== 'dismissed' && isRepairTargetCurrent(refusalTarget)) retry();
         });
     } : undefined;

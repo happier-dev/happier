@@ -293,7 +293,7 @@ type ConnectedAccountServiceControllerProps = Readonly<{
 
 /** What a setup panel asks the controller for, and how it hears back. */
 export type ConnectedAccountSetupPanelIntent = Readonly<{
-    intent: Readonly<{ kind: 'add' }> | Readonly<{ kind: 'reconnect'; accountId: string }>;
+    intent: Readonly<{ kind: 'add' }> | Readonly<{ kind: 'reconnect'; accountId: string; repair?: 'configuration' }>;
     onConnected: (account: QualifiedConnectedAccountRef, facts?: ConnectedAccountSetupFacts) => void;
     modeId?: string | null;
     /**
@@ -452,6 +452,7 @@ const ConnectedAccountServiceController = React.memo(
     const leadModeId = controllerProps.panel?.methodOrder === 'declaredDefault' ? declaredAuthentication?.defaultModeId ?? null : null;
     const selectedSetupMode = resolveConnectedAccountSetupMode(declaredAuthentication?.modes ?? [], activeModeId, leadModeId);
     const panelIntent = controllerProps.panel?.intent ?? null;
+    const configurationRepair = panelIntent?.kind === 'reconnect' && panelIntent.repair === 'configuration';
     const installationScope = JSON.stringify([serverId, selectedSetupMode?.id, targetSelection.selectedTarget?.serverIdentityId,
         targetSelection.selectedTarget?.machineId]);
     const [completedInstallation, setCompletedInstallation] = React.useState<Readonly<{
@@ -466,7 +467,8 @@ const ConnectedAccountServiceController = React.memo(
         ? profile.connectedAccountsV4.find(account => account.ref.accountId === panelIntent.accountId
             && account.ref.service.pluginId === service.pluginId && account.ref.service.localId === service.localId) ?? null
         : null;
-    const manualReconnectMethods = resolveManualReconnectMethods(declaredAuthentication, reconnectedAccount?.authenticationModeId);
+    const manualReconnectMethods = configurationRepair ? null
+        : resolveManualReconnectMethods(declaredAuthentication, reconnectedAccount?.authenticationModeId);
     const savedManualMode = manualReconnectMethods?.savedManualMode;
     const defaultReconnectMode = manualReconnectMethods?.defaultReconnectMode;
     const reconnectFeatures = useServerFeaturesSnapshotForServerId(serverId, { enabled: defaultReconnectMode !== undefined });
@@ -485,7 +487,7 @@ const ConnectedAccountServiceController = React.memo(
         : reconnectDirectMode !== null;
     const accountDirectMode = panelIntent?.kind === 'add'
         ? hasAccountDirectSetup && isAccountDirectConnectedAccountModeV1(selectedSetupMode) ? selectedSetupMode : null
-        : defersManualReconnect ? null : reconnectDirectMode;
+        : configurationRepair || defersManualReconnect ? null : reconnectDirectMode;
     const accountDirectIdRef = React.useRef<string | null>(null);
     const [busy, setBusy] = React.useState(false);
     // Presentation reads which step failed so it can explain what the person can safely do next.
@@ -779,7 +781,8 @@ const ConnectedAccountServiceController = React.memo(
         selectedGroupId: route?.focus?.kind === 'group' ? route.focus.groupId : null,
     });
     const { present: presentAccountIdentity } = useConnectedAccountIdentityPrivacy();
-    const focusedAccountId = route?.focus?.kind === 'account' ? route.focus.accountId : null;
+    const focusedAccountId = route?.focus?.kind === 'account' ? route.focus.accountId
+        : configurationRepair && panelIntent?.kind === 'reconnect' ? panelIntent.accountId : null;
     const focusedPool = route?.focus?.kind === 'group';
     const machineAccounts = React.useMemo<
         readonly ConnectedAccountServiceProfile[]
@@ -1382,6 +1385,8 @@ const ConnectedAccountServiceController = React.memo(
                 if (!isControllerCurrent() || requestEpoch !== setupAttemptEpochRef.current) return false;
             } else if (pendingIntent) {
                 await beginIntent(pendingIntent, revision);
+            } else if (configurationRepair && configuration.target.kind === 'account') {
+                panelRef.current?.onConnected(configuration.target.account);
             } else {
                 await refreshDescription();
                 if (changeBehavior) {
@@ -1489,7 +1494,7 @@ const ConnectedAccountServiceController = React.memo(
     // A fresh method's Ready action owns beginning authentication, including after a method change.
     React.useEffect(() => {
         const panel = panelRef.current;
-        if (!panel || defersManualReconnect || accountDirectMode || panelStartedRef.current || !service || !description || machineRequired && !machineId || attempt || busy || !noPendingAttempt) return;
+        if (!panel || configurationRepair || defersManualReconnect || accountDirectMode || panelStartedRef.current || !service || !description || machineRequired && !machineId || attempt || busy || !noPendingAttempt) return;
         if (panel.intent.kind === 'reconnect') {
             panelStartedRef.current = true;
             void beginIntent({ kind: 'reconnect', account: { service, accountId: panel.intent.accountId } });
@@ -1498,7 +1503,7 @@ const ConnectedAccountServiceController = React.memo(
         if (!preparesInitialClientConfiguration || !selectedSetupMode) return;
         panelStartedRef.current = true;
         void beginIntent({ kind: 'connect', service, modeId: selectedSetupMode.id });
-    }, [accountDirectMode, attempt, beginIntent, busy, defersManualReconnect, description, machineId, machineRequired, noPendingAttempt, preparesInitialClientConfiguration, selectedSetupMode, service]);
+    }, [accountDirectMode, attempt, beginIntent, busy, configurationRepair, defersManualReconnect, description, machineId, machineRequired, noPendingAttempt, preparesInitialClientConfiguration, selectedSetupMode, service]);
 
     const title = resolveProjectedLocalizedText(description?.descriptor.title, localizeServiceText)
         || (registryEntry
@@ -1662,7 +1667,7 @@ const ConnectedAccountServiceController = React.memo(
         void readConfiguration({ kind: 'account', account, modeId: mode.id });
         return true;
     }, [visibleAccounts, description, readConfiguration]);
-    const configureRequested = !controllerProps.panel && readConnectedAccountConfigureRequest(params);
+    const configureRequested = configurationRepair || !controllerProps.panel && readConnectedAccountConfigureRequest(params);
     const configureOpened = React.useRef(false);
     React.useEffect(() => {
         if (!configureRequested || configureOpened.current || !service || !focusedAccountId

@@ -12,6 +12,7 @@ import {
   readConnectedServiceSettingsErrorCode,
   readConnectedServiceSettingsErrorDetailsCode,
   resolveConnectedServiceSettingsErrorRecovery,
+  resolveConnectedAccountRepair,
   resolveConnectedServiceSettingsErrorMessage,
 } from './connectedServiceSettingsErrors';
 
@@ -19,6 +20,10 @@ const neonConfigurationValues: ConnectedAccountAuthenticationContext['configurat
 const supabaseConfigurationValues: ConnectedAccountAuthenticationContext['configuration']['values'] = { organizationSlug: 'org-example' };
 
 describe('connected-service settings errors', () => {
+  it('repairs missing account configuration without asking for a new sign-in', () => {
+    expect(resolveConnectedAccountRepair('vercel_project_required')).toBe('configuration');
+    expect(resolveConnectedAccountRepair('credential_unavailable')).toBeUndefined();
+  });
   it('retains the scope-change refusal carried by the public Action result', () => {
     const message = 'Reconnect Vercel to grant access to this team.';
     expect(resolveConnectedServiceSettingsErrorMessage({ code: 'scope_switch_requires_reconnect',
