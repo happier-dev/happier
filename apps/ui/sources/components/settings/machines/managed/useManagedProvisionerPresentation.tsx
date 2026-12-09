@@ -18,7 +18,7 @@ import type { PluginProjectionInstalledPackageV2 } from '@happier-dev/protocol/d
 import { Icon } from '@/components/ui/icons/Icon';
 import { HappierBrandMark, type HostCatalogMark } from '@/components/ui/media/HappierBrandMark';
 import { useServerInstalledPluginBrand } from '@/components/settings/plugins/PluginMark';
-import { useBundledPluginBrandPresentation } from '@/components/plugins/shared/installedPluginBrandPresentation';
+import { useBundledPluginBrandPresentationResolution } from '@/components/plugins/shared/installedPluginBrandPresentation';
 import { getPreferredLanguage, t } from '@/text';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { resolvePluginContributedActionIconName } from '@/components/plugins/actions/pluginContributedActionPresentation';
@@ -151,8 +151,10 @@ function ManagedProvisionerBrandMark(props: ProvisionerMarkProps) {
 }
 
 function ManagedProvisionerGlyph(props: Readonly<{ pluginId?: string; icon?: string; size: number }>) {
-    const brand = withArt(useBundledPluginBrandPresentation(props.pluginId));
+    const resolution = useBundledPluginBrandPresentationResolution(props.pluginId);
+    const brand = withArt(resolution.presentation);
     if (brand) return <ManagedProvisionerBrandArt brand={brand} size={props.size} />;
+    if (resolution.resolving) return <View style={{ width: props.size, height: props.size }} />;
     return <Icon name={resolvePluginContributedActionIconName(props.icon)} size={props.size} />;
 }
 

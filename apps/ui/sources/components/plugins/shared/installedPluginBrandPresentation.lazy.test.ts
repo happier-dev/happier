@@ -60,6 +60,7 @@ import {
     clearAdmittedBundledBrandsForTests,
     readInstalledPluginBrandPresentation,
     useBundledPluginBrandPresentation,
+    useBundledPluginBrandPresentationResolution,
     useInstalledPluginBrandPresentation,
 } from './installedPluginBrandPresentation';
 
@@ -130,6 +131,22 @@ describe('lazy bundled plugin brand presentation', () => {
             });
             expect(lazyMarks.inspectorLoads).toBe(1);
             expect(lazyMarks.siblingLoads).toBe(0);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
+    it('settles an unmarked package so its declared glyph can replace the temporary blank slot', async () => {
+        const seen: Array<ReturnType<typeof useBundledPluginBrandPresentationResolution>> = [];
+        const hook = await renderHook(() => {
+            const resolution = useBundledPluginBrandPresentationResolution('happier.unmarked');
+            seen.push(resolution);
+            return resolution;
+        });
+        try {
+            expect(seen[0]).toEqual({ presentation: null, resolving: true });
+            await vi.waitFor(() => expect(hook.getCurrent()).toEqual({ presentation: null, resolving: false }));
+            expect(lazyMarks.inspectorLoads + lazyMarks.siblingLoads).toBe(0);
         } finally {
             await hook.unmount();
         }

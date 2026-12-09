@@ -200,6 +200,14 @@ async function loadBundledPluginBrandPresentation(
  * flashes its neutral text identity before its artwork.
  */
 export function useBundledPluginBrandPresentation(pluginId: string | null | undefined, displayName?: string, iconAgentId?: string | null): InstalledPluginBrandPresentation | null {
+    return useBundledPluginBrandPresentationResolution(pluginId, displayName, iconAgentId).presentation;
+}
+
+/** Resolving artwork is distinct from a settled package without artwork; consumers keep the mark slot blank. */
+export function useBundledPluginBrandPresentationResolution(pluginId: string | null | undefined, displayName?: string, iconAgentId?: string | null): Readonly<{
+    presentation: InstalledPluginBrandPresentation | null;
+    resolving: boolean;
+}> {
     const [state, setState] = React.useState<Readonly<{ pluginId: typeof pluginId; displayName: typeof displayName; iconAgentId: typeof iconAgentId; presentation: InstalledPluginBrandPresentation | null }> | null>(null);
     const cached = admittedBundledBrands.get(bundledBrandKey(pluginId, displayName, iconAgentId)) ?? null;
     React.useEffect(() => {
@@ -216,15 +224,15 @@ export function useBundledPluginBrandPresentation(pluginId: string | null | unde
         }
         if (!pluginId) return;
         void loadBundledPluginBrandPresentation(pluginId, displayName, iconAgentId).then((presentation) => {
-            if (cancelled || !presentation) return;
+            if (cancelled) return;
             setState({ pluginId, displayName, iconAgentId, presentation });
         });
         return () => {
             cancelled = true;
         };
     }, [pluginId, displayName, iconAgentId, cached]);
-    const held = state && state.pluginId === pluginId && state.displayName === displayName && state.iconAgentId === iconAgentId ? state.presentation : null;
-    return held ?? cached;
+    const settled = state && state.pluginId === pluginId && state.displayName === displayName && state.iconAgentId === iconAgentId ? state : null;
+    return { presentation: settled?.presentation ?? cached, resolving: !!pluginId && !cached && !settled };
 }
 
 function matchesInstalledBundledBrandMark(

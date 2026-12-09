@@ -13,8 +13,12 @@ import { PluginAccountAvailabilityIntentReadResponseV1Schema, PluginPortableRele
     readDeclaredPackageAssetsV1 } from '@happier-dev/protocol/plugins/availability';
 import { clearPluginAccountAvailabilityProjection, readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
 import { PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/machine-vercel/src/manifest';
+import { clearAdmittedBundledBrandsForTests } from '@/components/plugins/shared/installedPluginBrandPresentation';
+import { resetLoadedBundledPluginUiArtifactsForTests } from '@/sync/domains/plugins/availability/bundledPluginUiArtifactsLoader';
+import type { BundledPluginBrandMark } from '@/sync/domains/plugins/availability/bundledPluginUiArtifactInventory';
+import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui';
 
-const bundledMarks = vi.hoisted(() => [] as { pluginId: string; resourceId: string; releaseVersion: string; displayName: string; digest: string; bytes: Uint8Array }[]);
+const bundledMarks = vi.hoisted(() => [] as BundledPluginBrandMark[]);
 // App-published artwork is an asset boundary; keep the brand admission and rendering real.
 vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts', () => ({
     BUNDLED_PLUGIN_UI_APP_ARTIFACTS: [], BUNDLED_PLUGIN_UI_APP_DECLARATIONS: [], BUNDLED_PLUGIN_BRAND_MARKS: bundledMarks,
@@ -115,6 +119,27 @@ describe('managed provisioner presentation', () => {
             expect(screen.tree.findAll(node => node.props.name === 'cube')).toHaveLength(0);
             await screen.unmount();
         } finally { bundledMarks.length = 0; }
+    });
+    it('holds the mark slot through cold packaged-art loading instead of first drawing a cloud (REREVIEW-F N8)', async () => {
+        resetLoadedBundledPluginUiArtifactsForTests();
+        clearAdmittedBundledBrandsForTests();
+        const bytes = createValidPluginBrandPngFixture();
+        let releaseBytes!: (bytes: Uint8Array) => void;
+        const pendingBytes = new Promise<Uint8Array>(resolve => { releaseBytes = resolve; });
+        bundledMarks.push({ pluginId: 'custom.compute.cold', resourceId: 'brand-icon', releaseVersion: '0.0.0',
+            displayName: 'Native compute', digest: computePluginUiArtifactSha256DigestV1(bytes), loadBytes: () => pendingBytes });
+        const screen = await renderScreen(<Presentation icon="cloud" pluginId="custom.compute.cold" />);
+        try {
+            expect(screen.tree.findAll(node => node.props.name === 'cloud')).toHaveLength(0);
+            await act(async () => { releaseBytes(bytes); });
+            await vi.waitFor(() => expect(screen.tree.findAll(node => node.props.brand?.bytes === bytes).length).toBeGreaterThan(0));
+            expect(screen.tree.findAll(node => node.props.name === 'cloud')).toHaveLength(0);
+        } finally {
+            await screen.unmount();
+            bundledMarks.length = 0;
+            resetLoadedBundledPluginUiArtifactsForTests();
+            clearAdmittedBundledBrandsForTests();
+        }
     });
     it('renders the declared Action icon through the canonical renderer compatibility owner', async () => {
         const screen = await renderScreen(<Presentation icon="magic-wand" />);

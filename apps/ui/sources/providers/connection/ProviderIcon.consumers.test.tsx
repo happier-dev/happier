@@ -53,7 +53,7 @@ describe('packaged Provider marks through admitted consumers', () => {
         const { AgentModelsScreen } = await import('@/components/settings/agents/AgentModelsScreen');
         const screen = await renderScreen(<AgentModelsScreen agentTargetKey="agent:happier.agent.claude/claude" runtimeAgentId={null} />);
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('DeepSeek'));
-        expect(screen.findAllByType('Image').some(node => node.props.source?.uri?.startsWith('data:image/png;base64,'))).toBe(true);
+        await waitForHomeGovernance(() => expect(screen.findAllByType('Image').some(node => node.props.source?.uri?.startsWith('data:image/png;base64,'))).toBe(true));
     });
     it('renders the packaged mark in the session Runs through source section', async () => {
         rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async () => createProviderConnectionsDescribeFixture({
