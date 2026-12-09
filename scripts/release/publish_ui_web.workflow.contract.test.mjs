@@ -31,7 +31,7 @@ test('publish-ui-web workflow exists and is a dedicated rolling release publishe
 test('publish-ui-web uses release bot GitHub App token for rolling tag updates', async () => {
   const raw = await loadWorkflow('publish-ui-web.yml');
 
-  assert.match(raw, /actions\/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547/);
+  assert.match(raw, /actions\/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc/);
   assert.match(raw, /RELEASE_BOT_APP_ID/);
   assert.match(raw, /RELEASE_BOT_PRIVATE_KEY/);
 });

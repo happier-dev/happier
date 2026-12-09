@@ -37,7 +37,7 @@ test('workflows only reference existing node script entrypoints', () => {
       const checkoutRoots = [
         '',
         ...job.steps
-          .filter((step) => step?.uses === 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262')
+          .filter((step) => step?.uses === 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1')
           .map((step) => String(step?.with?.path ?? '').trim())
           .filter((checkoutPath) => checkoutPath && !checkoutPath.includes('${{'))
           .map((checkoutPath) => normalizePath(checkoutPath).replace(/^\.\//, '').replace(/\/$/, '')),

@@ -640,7 +640,7 @@ test('release workflow consumes the public validation profile, projects exact-ca
   assert.doesNotMatch(projection.run, /node --input-type=module|requested\(|candidate\(/);
   assert.match(
     JSON.stringify(status.steps),
-    /actions\/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02/,
+    /actions\/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9/,
   );
   assert.equal(
     status.steps.find((step) => String(step.uses ?? '').startsWith('actions/upload-artifact@')).with.name,

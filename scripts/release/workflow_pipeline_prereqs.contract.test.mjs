@@ -10,16 +10,16 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
 const workflowsDir = join(repoRoot, '.github', 'workflows');
 const reviewedCheckoutV4Uses = new Set([
-  'actions/checkout@11d5960a326750d5838078e36cf38b85af677262',
-  'actions/checkout@11d5960a326750d5838078e36cf38b85af677262',
+  'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+  'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
 ]);
 const reviewedSetupNodeV4Uses = new Set([
-  'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020',
-  'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020',
+  'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
+  'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
 ]);
 const reviewedDownloadArtifactV4Uses = new Set([
-  'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093',
-  'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093',
+  'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333',
+  'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333',
 ]);
 
 /**

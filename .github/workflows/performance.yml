@@ -15,13 +15,13 @@ jobs:
     continue-on-error: true
     steps:
       - name: Checkout performance candidate
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
       - name: Select performance comparison
@@ -45,7 +45,7 @@ jobs:
         run: node scripts/pipeline/perf/run-workflow.mjs
       - name: Upload reusable performance JSON
         if: always() && steps.selection.outputs.selected != 'false'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: performance-results
           path: |
@@ -55,7 +55,7 @@ jobs:
           if-no-files-found: warn
       - name: Upload comparison and profiles
         if: always() && steps.selection.outputs.selected != 'false'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: performance-comparison
           path: .happier/qa/perf/ci

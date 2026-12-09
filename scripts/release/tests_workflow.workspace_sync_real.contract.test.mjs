@@ -194,7 +194,7 @@ test('the real workspace-sync lane supplies every executable input the canonical
   assert.match(testMutagen.run, /go test -tags "\$\{MUTAGEN_MANAGER_TAGS\}" -p 1 \.\/cmd\/mutagen-sidecar/u);
   assert.match(testMutagen.run, /go test -tags "\$\{MUTAGEN_AGENT_TAGS\}" -p 1 \.\/cmd\/mutagen-agent/u);
 
-  assert.equal(setupCustodyGo.uses, 'actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16');
+  assert.equal(setupCustodyGo.uses, 'actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5');
   assert.equal(setupCustodyGo.with['go-version-file'], 'apps/cli/native/processcustody/go.mod');
   assert.equal(setupCustodyGo.with['cache-dependency-path'], 'apps/cli/native/processcustody/go.sum');
   assert.ok(
@@ -221,7 +221,7 @@ test('the real workspace-sync lane selects itself from Lane 08 change surfaces',
   // Third-party actions in a required lane are pinned to an immutable commit, like every
   // other action this job uses. `0e4a8c6` is the commit the annotated `v3` tag dereferences
   // to (dorny/paths-filter v3.0.4).
-  assert.equal(changes.uses, 'dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad');
+  assert.equal(changes.uses, 'dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d');
   const filters = YAML.parse(changes.with.filters).workspace_sync_real;
   for (const path of [
     // Subjects of the three real specs the canonical runner executes.

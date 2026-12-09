@@ -256,7 +256,7 @@ jobs:
             *) echo "Noncanonical CLI publisher channel: $CHANNEL" >&2; exit 1 ;;
           esac
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -264,7 +264,7 @@ jobs:
           persist-credentials: false
       - name: Setup Node for immutable candidate verification
         if: ${{ inputs.resume_version != '' }}
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
       - name: Install trusted release tooling dependencies
@@ -297,7 +297,7 @@ jobs:
           app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
         if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
@@ -339,7 +339,7 @@ jobs:
             --artifact-name "$CANDIDATE_ARTIFACT_NAME" \
             --github-output "$GITHUB_OUTPUT"
       - name: Checkout exact source as inert data
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ inputs.candidate_source_sha != '' && inputs.candidate_source_sha || steps.channel_meta.outputs.source_ref }}
@@ -393,7 +393,7 @@ jobs:
             HEAD
         if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Upload exact candidate source transport
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: cli-source-${{ steps.source.outputs.source_sha }}
           path: ${{ runner.temp }}/cli-source-${{ steps.source.outputs.source_sha }}.tar.gz
@@ -491,7 +491,7 @@ jobs:
             wrapper_name: happier-cliproxyapi-managed.exe
     steps:
       - name: Download exact candidate source transport
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4.3.0
         with:
           name: cli-source-${{ needs.prepare.outputs.source_sha }}
           path: ${{ runner.temp }}/cli-source
@@ -509,7 +509,7 @@ jobs:
           test -f "$GITHUB_WORKSPACE/scripts/pipeline/run.mjs"
 
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.4.0
         with:
           node-version-file: .node-version
 
@@ -528,7 +528,7 @@ jobs:
           rustc --version | grep -F 'rustc 1.94.1 '
 
       - name: Setup pinned Go toolchain and module cache
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6.5.0
         with:
           go-version-file: packages/plugins/cliproxyapi/managed-runtime/go.mod
           cache: true
@@ -758,7 +758,7 @@ jobs:
             -t 'uses the staged native helper for read, abort preservation, and committed deletion'
 
       - name: Upload exact unsigned native archive and provenance
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4.6.2
         with:
           name: cli-native-${{ matrix.platform_key }}-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: |
@@ -799,7 +799,7 @@ jobs:
             cli_target: windows-x64
     steps:
       - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.4.0
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -807,7 +807,7 @@ jobs:
           persist-credentials: false
 
       - name: Download exact unsigned native leaf as data
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4.3.0
         with:
           name: cli-native-${{ matrix.platform_key }}-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: ${{ runner.temp }}/cli-attestation-${{ matrix.platform_key }}
@@ -832,7 +832,7 @@ jobs:
           test "$(find dist/attestation-leaf -mindepth 1 -maxdepth 1 -type f | wc -l | tr -d ' ')" = "4"
 
       - name: Attest exact unsigned native archive from trusted control
-        uses: actions/attest@f7c74d28b9d84cb8768d0b8ca14a4bac6ef463e6 # v4.2.0
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.0
         with:
           subject-path: |
             dist/attestation-leaf/happier-v${{ needs.prepare.outputs.version }}-${{ matrix.cli_target }}.tar.gz
@@ -851,7 +851,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.4.0
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -859,7 +859,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.4.0
         with:
           node-version-file: .node-version
 
@@ -892,7 +892,7 @@ jobs:
       - name: Ensure x64 archive smoke execution through Rosetta
         run: softwareupdate --install-rosetta --agree-to-license
       - name: Download exact unsigned Darwin leaf
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4.3.0
         with:
           name: cli-native-darwin-arm64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: ${{ runner.temp }}/cli-unsigned-darwin-arm64
@@ -961,14 +961,14 @@ jobs:
           test "$(find dist/signed-leaf -maxdepth 1 -type f | wc -l | tr -d ' ')" = "12"
 
       - name: Upload exact signed Darwin leaf and evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4.6.2
         with:
           name: cli-signed-darwin-arm64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: dist/signed-leaf
           if-no-files-found: error
           retention-days: 7
       - name: Download exact unsigned Darwin leaf
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4.3.0
         with:
           name: cli-native-darwin-x64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: ${{ runner.temp }}/cli-unsigned-darwin-x64
@@ -1037,7 +1037,7 @@ jobs:
           test "$(find dist/signed-leaf -maxdepth 1 -type f | wc -l | tr -d ' ')" = "12"
 
       - name: Upload exact signed Darwin leaf and evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4.6.2
         with:
           name: cli-signed-darwin-x64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: dist/signed-leaf
@@ -1064,7 +1064,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.4.0
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -1072,7 +1072,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.4.0
         with:
           node-version-file: .node-version
 
@@ -1083,14 +1083,14 @@ jobs:
       - name: Install isolated signing dependencies
         uses: ./.github/actions/install-signing-dependencies
       - name: Download exact unsigned native leaves
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4.3.0
         with:
           pattern: cli-native-*-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: ${{ runner.temp }}/cli-unsigned-matrix
           merge-multiple: true
 
       - name: Download exact signed Darwin leaves
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4.3.0
         with:
           pattern: cli-signed-*-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: ${{ runner.temp }}/cli-signed-darwin
@@ -1159,7 +1159,7 @@ jobs:
           test "$(find "${GITHUB_WORKSPACE}/dist/release-assets/cli" -maxdepth 1 -type f | wc -l | tr -d ' ')" = "36"
 
       - name: Upload one signed candidate-native matrix
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4.6.2
         with:
           name: cli-candidate-native-${{ inputs.channel }}-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: dist/release-assets/cli
@@ -1175,7 +1175,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.4.0
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -1227,7 +1227,7 @@ jobs:
       version: ${{ needs.prepare.outputs.version }}
     steps:
       - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.4.0
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -1235,7 +1235,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4.4.0
         with:
           node-version-file: .node-version
 
@@ -1252,7 +1252,7 @@ jobs:
         uses: ./.github/actions/install-signing-dependencies
       - name: Download exact unsigned native matrix
         if: inputs.candidate_run_id == ''
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4.3.0
         with:
           pattern: cli-native-*-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: ${{ runner.temp }}/cli-unsigned-matrix
@@ -1260,7 +1260,7 @@ jobs:
 
       - name: Download exact signed Darwin leaves
         if: inputs.candidate_run_id == ''
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4.3.0
         with:
           pattern: cli-signed-*-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: ${{ runner.temp }}/cli-signed-darwin
@@ -1308,7 +1308,7 @@ jobs:
 
       - name: Download exact signed candidate-native matrix
         if: inputs.candidate_run_id != ''
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4.3.0
         with:
           artifact-ids: ${{ needs.prepare.outputs.candidate_artifact_id }}
           path: ${{ runner.temp }}/cli-promoted-candidate
@@ -1352,7 +1352,7 @@ jobs:
 
       - name: Create GitHub App token
         id: app_token
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v1.12.0
         with:
           app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
           private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
@@ -1432,14 +1432,14 @@ jobs:
       contents: write
     steps:
       - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
       - name: Install minisign
@@ -1452,7 +1452,7 @@ jobs:
           args: --frozen-lockfile
       - name: Create scoped release token
         id: app_token
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
           app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
           private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}

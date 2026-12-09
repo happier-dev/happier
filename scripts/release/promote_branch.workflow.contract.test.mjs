@@ -13,7 +13,7 @@ async function loadWorkflow(name) {
 
 test('promote-branch delegates branch updates to pipeline script', async () => {
   const raw = await loadWorkflow('promote-branch.yml');
-  assert.match(raw, /actions\/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547/);
+  assert.match(raw, /actions\/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc/);
   assert.match(raw, /node scripts\/pipeline\/run\.mjs promote-branch/);
 });
 

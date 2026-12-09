@@ -153,15 +153,15 @@ test('Darwin leaf handoff retains archives, evidence, and notary logs for every 
 });
 
 const PINNED_PUBLISH_ACTIONS = Object.freeze({
-  'actions/attest': 'f7c74d28b9d84cb8768d0b8ca14a4bac6ef463e6',
-  'actions/cache/restore': '0057852bfaa89a56745cba8c7296529d2fc39830',
-  'actions/cache/save': '0057852bfaa89a56745cba8c7296529d2fc39830',
-  'actions/checkout': '11d5960a326750d5838078e36cf38b85af677262',
-  'actions/create-github-app-token': 'd72941d797fd3113feb6b93fd0dec494b13a2547',
-  'actions/download-artifact': 'd3f86a106a0bac45b974a628896c90dbdf5c8093',
-  'actions/setup-go': '924ae3a1cded613372ab5595356fb5720e22ba16',
-  'actions/setup-node': '49933ea5288caeca8642d1e84afbd3f7d6820020',
-  'actions/upload-artifact': 'ea165f8d65b6e75b540449e92b4886f43607fa02',
+  'actions/attest': '1e69f48acb82d1966a394da916b4c1698aa569d6',
+  'actions/cache/restore': '55cc8345863c7cc4c66a329aec7e433d2d1c52a9',
+  'actions/cache/save': '55cc8345863c7cc4c66a329aec7e433d2d1c52a9',
+  'actions/checkout': '3d3c42e5aac5ba805825da76410c181273ba90b1',
+  'actions/create-github-app-token': 'f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc',
+  'actions/download-artifact': '9000827ccba6bdab643e8b6fd33ac0654aef8333',
+  'actions/setup-go': 'd8cbb8045d7f43706b9177cceb36c1f91a6644d5',
+  'actions/setup-node': '8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
+  'actions/upload-artifact': 'cf430e030ddbb5b0abf93d22962f4752f3646cd9',
   'oven-sh/setup-bun': '0c5077e51419868618aeaa5fe8019c62421857d6',
 });
 

@@ -63,7 +63,7 @@ test('explicit plugin versions reach every release channel and the generic plugi
 });
 
 function checkoutSteps(job) {
-  return (job?.steps ?? []).filter((step) => step?.uses === 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262');
+  return (job?.steps ?? []).filter((step) => step?.uses === 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1');
 }
 
 function assertTrustedControlCheckout(job, label) {
@@ -206,7 +206,7 @@ test('every npm credential-bearing job executes workflow-SHA control and only pu
     assert.match(source, /scripts\/pipeline\/npm\/publish-tarball\.mjs/);
     assert.doesNotMatch(source, /scripts\/pipeline\/run\.mjs|install-pnpm-dependencies|npm-release/);
     assert.match(source, new RegExp(`npm-pack-${packageKey}-.*needs\\.release\\.outputs\\.sha.*needs\\.release\\.outputs\\.${packageKey === 'server' ? 'server_version' : `${packageKey}_version`}`));
-    const download = job.steps.find((step) => step.uses === 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093');
+    const download = job.steps.find((step) => step.uses === 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333');
     assert.equal(download?.with?.path, `dist/release-assets/${packageKey}`);
   }
 });
@@ -323,7 +323,7 @@ test('public SDK releases use one lockstep pair publisher and return per-package
   assert.match(JSON.stringify(pair), /scripts\/pipeline\/npm\/publish-plugin-sdk-pair\.mjs/);
   assert.doesNotMatch(pair.steps.map((step) => String(step.run ?? '')).join('\n'), /\bnpm publish\b/);
   assert.equal(
-    pair.steps.find((step) => step.uses === 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093')?.with?.path,
+    pair.steps.find((step) => step.uses === 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333')?.with?.path,
     'dist/release-assets/plugin-sdk',
   );
   assert.equal(workflow.jobs?.['publish-plugin-ui'], undefined, 'the UI half must not become an independent publisher');
@@ -333,7 +333,7 @@ test('public SDK releases use one lockstep pair publisher and return per-package
   assertTrustedControlCheckout(sdk, 'publish-sdk');
   assert.match(JSON.stringify(sdk), /scripts\/pipeline\/npm\/publish-tarball\.mjs/);
   assert.equal(
-    sdk.steps.find((step) => step.uses === 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093')?.with?.path,
+    sdk.steps.find((step) => step.uses === 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333')?.with?.path,
     'dist/release-assets/sdk',
   );
 
@@ -385,7 +385,7 @@ test('the public Channels protocol is packed and published by the generic npm re
     'the Channels protocol has its own consumers and cadence; it never joins the lockstep pair publisher',
   );
   assert.equal(
-    job.steps.find((step) => step.uses === 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093')?.with?.path,
+    job.steps.find((step) => step.uses === 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333')?.with?.path,
     'dist/release-assets/channels-protocol',
   );
   assert.match(

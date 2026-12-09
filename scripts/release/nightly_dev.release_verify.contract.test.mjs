@@ -197,7 +197,7 @@ test('nightly-dev verifies exact immutable candidates before promoting any user-
   assert.equal(projection.env.CLI_RESUME_VERIFIED, '${{ needs.verify_resume_candidates.outputs.cli_verified }}');
   assert.equal(projection.env.RUNNER_RESUME_VERIFIED, '${{ needs.verify_resume_candidates.outputs.runner_verified }}');
   assert.equal(projection.env.IMMUTABLE_VERIFICATION_RESULT, '${{ needs.release_verify.result }}');
-  assert.match(JSON.stringify(status.steps), /actions\/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02/);
+  assert.match(JSON.stringify(status.steps), /actions\/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9/);
   assert.equal(
     status.steps.find((step) => String(step.uses ?? '').startsWith('actions/upload-artifact@')).with.name,
     'happier-release-status',

@@ -18,7 +18,7 @@ async function loadReleaseWorkflow(name = 'release-channel.yml') {
 }
 
 function checkoutSteps(job) {
-  return job.steps.filter((step) => step?.uses === 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262');
+  return job.steps.filter((step) => step?.uses === 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1');
 }
 
 function assertTrustedControlCheckout(step) {
@@ -169,7 +169,7 @@ test('deploy planning keeps release source inert and executes trusted workflow c
   assert.equal(job.environment, undefined, 'deploy planning must not request release-shared secrets');
   assert.equal(job.permissions?.contents, 'read');
   assert.equal(
-    job.steps.some((step) => step?.uses === 'actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547'),
+    job.steps.some((step) => step?.uses === 'actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc'),
     false,
     'deploy planning does not need an App token',
   );

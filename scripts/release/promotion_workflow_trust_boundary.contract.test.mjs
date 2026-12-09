@@ -20,7 +20,7 @@ async function loadWorkflow(name) {
 }
 
 function assertTrustedCheckout(step, label) {
-  assert.equal(step?.uses, 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', `${label} must use actions/checkout`);
+  assert.equal(step?.uses, 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', `${label} must use actions/checkout`);
   assert.equal(step?.with?.repository, '${{ job.workflow_repository }}', `${label} must checkout the workflow repository`);
   assert.equal(step?.with?.ref, '${{ job.workflow_sha }}', `${label} must checkout the immutable workflow SHA`);
   assert.equal(step?.with?.['persist-credentials'], false, `${label} must not persist checkout credentials`);
@@ -31,7 +31,7 @@ test('promotion release actor guards load only immutable workflow control before
     const { parsed } = await loadWorkflow(file);
     const guard = parsed?.jobs?.release_actor_guard;
     assert.ok(guard, `${file} release_actor_guard job`);
-    const checkouts = guard.steps.filter((step) => step?.uses === 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262');
+    const checkouts = guard.steps.filter((step) => step?.uses === 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1');
     assert.equal(checkouts.length, 1, `${file} guard must have one checkout`);
     assertTrustedCheckout(checkouts[0], `${file} guard checkout`);
     const checkoutIndex = guard.steps.indexOf(checkouts[0]);
@@ -53,11 +53,11 @@ test('promotion candidates execute only in secret-free validation jobs and privi
     assert.ok(promote, `${file} promote job`);
     assert.equal(promote.environment, 'release-shared', `${file} trusted promotion owns release secrets`);
 
-    const trustedRootCheckout = promote.steps.find((step) => step?.uses === 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' && !step?.with?.path);
+    const trustedRootCheckout = promote.steps.find((step) => step?.uses === 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' && !step?.with?.path);
     assertTrustedCheckout(trustedRootCheckout, `${file} privileged root checkout`);
 
     for (const step of promote.steps) {
-      if (step?.uses === 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' && step?.with?.path) {
+      if (step?.uses === 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' && step?.with?.path) {
         assert.equal(step.with['persist-credentials'], false, `${file} nested data checkout must not persist credentials`);
       }
       assert.notEqual(step?.['working-directory'], 'candidate', `${file} privileged promotion must not execute candidate code`);

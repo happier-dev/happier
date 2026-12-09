@@ -315,18 +315,18 @@ test('Docker candidate source is prepared without release or registry secrets', 
   );
 
   const controlCheckout = candidate.steps.find((step) => step.name === 'Checkout trusted workflow control bytes');
-  assert.equal(controlCheckout?.uses, 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262');
+  assert.equal(controlCheckout?.uses, 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1');
   assert.equal(controlCheckout?.with?.repository, '${{ job.workflow_repository }}');
   assert.equal(controlCheckout?.with?.ref, '${{ job.workflow_sha }}');
   assert.equal(controlCheckout?.with?.['persist-credentials'], false);
 
   const sourceCheckout = candidate.steps.find((step) => step.name === 'Checkout exact candidate source as inert data');
-  assert.equal(sourceCheckout?.uses, 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262');
+  assert.equal(sourceCheckout?.uses, 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1');
   assert.equal(sourceCheckout?.with?.path, '.candidate-source');
   assert.equal(sourceCheckout?.with?.repository, '${{ job.workflow_repository }}');
   assert.notEqual(sourceCheckout?.with?.ref, '${{ job.workflow_sha }}');
   assert.equal(sourceCheckout?.with?.['persist-credentials'], false);
-  assert.match(JSON.stringify(candidate), /actions\/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02/);
+  assert.match(JSON.stringify(candidate), /actions\/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9/);
 });
 
 test('Docker publication requires exact artifact versions for every selected image', async () => {
@@ -354,19 +354,19 @@ test('Docker registry publisher executes trusted control only and consumes the e
   assert.deepEqual(publish.permissions, { contents: 'read', packages: 'write' });
 
   const controlCheckout = publish.steps.find((step) => step.name === 'Checkout trusted workflow control bytes');
-  assert.equal(controlCheckout?.uses, 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262');
+  assert.equal(controlCheckout?.uses, 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1');
   assert.equal(controlCheckout?.with?.repository, '${{ job.workflow_repository }}');
   assert.equal(controlCheckout?.with?.ref, '${{ job.workflow_sha }}');
   assert.equal(controlCheckout?.with?.['persist-credentials'], false);
 
   const appToken = publish.steps.find((step) => step.name === 'Create GitHub App token');
-  assert.equal(appToken?.uses, 'actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547');
+  assert.equal(appToken?.uses, 'actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc');
   assert.equal(appToken?.with?.owner, '${{ github.repository_owner }}');
   assert.equal(appToken?.with?.repositories, '${{ github.event.repository.name }}');
   assert.equal(appToken?.with?.['permission-contents'], 'read');
 
   const serialized = JSON.stringify(publish);
-  assert.match(serialized, /actions\/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093/);
+  assert.match(serialized, /actions\/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333/);
   assert.match(serialized, /needs\.prepare_candidate\.outputs\.source_sha/);
   assert.doesNotMatch(serialized, /"uses":"\.\/\.candidate-source/);
   assert.doesNotMatch(serialized, /node \.candidate-source|pnpm --dir \.candidate-source/);

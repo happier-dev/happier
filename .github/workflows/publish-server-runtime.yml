@@ -151,7 +151,7 @@ jobs:
             *) echo "Noncanonical server-runtime publisher channel: $CHANNEL" >&2; exit 1 ;;
           esac
       - name: Checkout trusted workflow bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -165,7 +165,7 @@ jobs:
           test -z "$RETRY_VERSION" || test -z "$RESUME_VERSION"
       - name: Setup Node for immutable candidate verification
         if: ${{ inputs.resume_version != '' }}
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
       - name: Install trusted release tooling dependencies
@@ -198,7 +198,7 @@ jobs:
           app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
         if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
@@ -220,7 +220,7 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
         if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Checkout exact source as inert data
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ inputs.authorized_sha != '' && inputs.authorized_sha || steps.channel_meta.outputs.source_ref }}
@@ -263,7 +263,7 @@ jobs:
             HEAD
         if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Upload exact candidate source transport
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: server-runtime-source-${{ steps.source.outputs.source_sha }}
           path: ${{ runner.temp }}/server-runtime-source-${{ steps.source.outputs.source_sha }}.tar.gz
@@ -311,7 +311,7 @@ jobs:
     permissions: {}
     steps:
       - name: Download exact candidate source transport
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: server-runtime-source-${{ needs.prepare.outputs.source_sha }}
           path: ${{ runner.temp }}/server-runtime-source
@@ -326,7 +326,7 @@ jobs:
           test -f "$GITHUB_WORKSPACE/apps/server/package.json"
           test -f "$GITHUB_WORKSPACE/scripts/pipeline/run.mjs"
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
       - name: Setup Bun
@@ -354,7 +354,7 @@ jobs:
           } });
           NODE
       - name: Upload source-bound embedded UI
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: server-runtime-ui-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: apps/ui/dist
@@ -399,7 +399,7 @@ jobs:
             iroh_addon_target: win32-x64
     steps:
       - name: Download exact candidate source transport
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: server-runtime-source-${{ needs.prepare.outputs.source_sha }}
           path: ${{ runner.temp }}/server-runtime-source
@@ -414,7 +414,7 @@ jobs:
           test -f "$GITHUB_WORKSPACE/apps/server/package.json"
           test -f "$GITHUB_WORKSPACE/scripts/pipeline/run.mjs"
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
       - name: Setup Bun
@@ -458,7 +458,7 @@ jobs:
         shell: bash
         run: pnpm --filter @happier-dev/iroh-native run verify:native:windows
       - name: Download source-bound embedded UI
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: server-runtime-ui-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: apps/ui/dist
@@ -508,7 +508,7 @@ jobs:
           cp "${GITHUB_WORKSPACE}/dist/iroh-native-server-compiled-smoke${IROH_SMOKE_SUFFIX}" "$PACKAGED_IROH_SMOKE"
           "$PACKAGED_IROH_SMOKE"
       - name: Upload exact unsigned native server leaf
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: server-runtime-native-${{ matrix.platform_key }}-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: dist/release-assets/server/happier-server-v${{ needs.prepare.outputs.version }}-${{ matrix.server_target }}.tar.gz
@@ -526,14 +526,14 @@ jobs:
       contents: read
     steps:
       - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
       - name: Install isolated signing dependencies
@@ -560,12 +560,12 @@ jobs:
           certificate: ${{ secrets.APPLE_CERTIFICATE }}
           certificate-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
       - name: Download unsigned candidate
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: server-runtime-native-darwin-arm64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: dist/release-assets/server
       - name: Download unsigned candidate
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: server-runtime-native-darwin-x64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: dist/release-assets/server
@@ -620,7 +620,7 @@ jobs:
           cp "dist/notary/${PLATFORM_KEY}.server.json" dist/signed-leaf/
           cp "dist/notary/${PLATFORM_KEY}.server.json.notary-log.json" dist/signed-leaf/
       - name: Upload signed Darwin leaf and evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: server-runtime-signed-darwin-arm64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: dist/signed-leaf
@@ -639,7 +639,7 @@ jobs:
           cp "dist/notary/${PLATFORM_KEY}.server.json" dist/signed-leaf/
           cp "dist/notary/${PLATFORM_KEY}.server.json.notary-log.json" dist/signed-leaf/
       - name: Upload signed Darwin leaf and evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: server-runtime-signed-darwin-x64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: dist/signed-leaf
@@ -667,14 +667,14 @@ jobs:
       version: ${{ needs.prepare.outputs.version }}
     steps:
       - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
       - name: Setup Bun
@@ -686,13 +686,13 @@ jobs:
       - name: Install isolated signing dependencies
         uses: ./.github/actions/install-signing-dependencies
       - name: Download exact unsigned native server leaves
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: server-runtime-native-*-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: dist/release-assets/server
           merge-multiple: true
       - name: Download signed Darwin leaves
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: server-runtime-signed-*-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: dist/signed-darwin
@@ -708,7 +708,7 @@ jobs:
           cp "dist/signed-darwin/darwin-x64.server.json" dist/release-assets/server/
       - name: Create scoped release token
         id: app_token
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
           app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
           private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
@@ -756,14 +756,14 @@ jobs:
       contents: read
     steps:
       - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
       - name: Install minisign
@@ -776,7 +776,7 @@ jobs:
           args: --frozen-lockfile
       - name: Create scoped release token
         id: app_token
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
           app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
           private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}

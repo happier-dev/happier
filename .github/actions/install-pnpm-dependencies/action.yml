@@ -50,7 +50,7 @@ runs:
     - name: Restore pnpm store
       if: ${{ inputs.prepared-artifact == '' && inputs.cache-dependencies == 'true' }}
       id: dependency-cache
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ${{ steps.pnpm-store.outputs.path }}
         key: pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('{0}/pnpm-lock.yaml', inputs.working-directory), format('{0}/pnpm-workspace.yaml', inputs.working-directory), format('{0}/.npmrc', inputs.working-directory), format('{0}/patches/**', inputs.working-directory)) }}
@@ -80,7 +80,7 @@ runs:
     - name: Save pnpm store
       # Pull-request caches are visible only to their merge ref and evict trunk entries.
       if: ${{ inputs.prepared-artifact == '' && inputs.cache-dependencies == 'true' && steps.dependency-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' }}
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ${{ steps.pnpm-store.outputs.path }}
         key: ${{ steps.dependency-cache.outputs.cache-primary-key }}
@@ -91,7 +91,7 @@ runs:
       run: echo "seconds=$(date +%s)" >> "$GITHUB_OUTPUT"
     - name: Download this run's prepared workspace
       if: ${{ inputs.prepared-artifact != '' }}
-      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
       with:
         name: ${{ inputs.prepared-artifact }}
         path: ${{ runner.temp }}/gate-prepared

@@ -248,7 +248,7 @@ test('release-verify executes candidate identity verification only from trusted 
   );
   assert.equal(
     controlCheckout?.uses,
-    'actions/checkout@11d5960a326750d5838078e36cf38b85af677262',
+    'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
     'workflow control checkout must use the repository-approved immutable checkout identity',
   );
   assert.equal(controlCheckout.with.repository, '${{ job.workflow_repository }}');
@@ -268,7 +268,7 @@ test('release-verify executes candidate identity verification only from trusted 
   const setupNode = identity.steps.find((step) => step.name === 'Setup Node');
   assert.equal(
     setupNode?.uses,
-    'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020',
+    'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
     'verifier runtime setup must use the repository-approved immutable action identity',
   );
 

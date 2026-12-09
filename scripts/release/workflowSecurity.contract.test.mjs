@@ -386,14 +386,14 @@ test('publisher action recursion visits aliased local-action cycles once, includ
     const externalUses = await collectPublisherExternalActionUses({
       jobs: { publish: { steps: [
         {
-          uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262',
+          uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
           with: { repository: '${{ job.workflow_repository }}', ref: '${{ job.workflow_sha }}', path: 'trusted-control' },
         },
         { uses: './trusted-control/actions/a' },
       ] } },
     }, { repositoryRoot });
     assert.deepEqual(externalUses.sort(), [
-      'actions/checkout@11d5960a326750d5838078e36cf38b85af677262',
+      'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
       'example/a@1111111111111111111111111111111111111111',
       'example/b@2222222222222222222222222222222222222222',
     ]);
@@ -567,7 +567,7 @@ function compliantFixture() {
       release_actor_guard: {
         permissions: { contents: 'read' },
         steps: [{
-          uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262',
+          uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
           with: { repository: '${{ job.workflow_repository }}', ref: '${{ job.workflow_sha }}', 'persist-credentials': false },
         }, { uses: './.github/actions/release-actor-guard' }],
       },
@@ -575,7 +575,7 @@ function compliantFixture() {
         needs: ['release_actor_guard'],
         permissions: {},
         steps: [
-          { uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', with: { 'persist-credentials': false } },
+          { uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', with: { 'persist-credentials': false } },
           { run: 'build-candidate' },
         ],
       },
@@ -583,7 +583,7 @@ function compliantFixture() {
         needs: ['build_native'],
         permissions: { contents: 'write' },
         steps: [{
-          uses: 'actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547',
+          uses: 'actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc',
           with: {
             'private-key': '${{ secrets.RELEASE_BOT_PRIVATE_KEY }}',
             owner: '${{ github.repository_owner }}',
@@ -604,7 +604,7 @@ test('built-in read-only token use requires ephemeral checkout and no secret acc
   const fixture = new Map([[file, { jobs: { read: {
     permissions: { contents: 'read', actions: 'read' },
     steps: [{
-      uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262',
+      uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
       with: { 'persist-credentials': false },
     }, { env: { GH_TOKEN: '${{ github.token }}' }, run: 'gh run list' }],
   } } }]]);
@@ -630,7 +630,7 @@ test('security mutation fixtures reject each broken trust boundary and accept th
     ['candidate-isolation', (jobs) => { jobs.build_native.env = { TOKEN: '${{ secrets.X }}' }; }],
     ['candidate-isolation', (jobs) => {
       delete jobs.build_native.steps[0].with['persist-credentials'];
-      jobs.build_native.steps.push({ uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02', with: { path: '.' } });
+      jobs.build_native.steps.push({ uses: 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9', with: { path: '.' } });
     }],
     ['action-pins', (jobs) => { jobs.publish.steps[0].uses = 'actions/create-github-app-token@v2'; }],
     ['shell-inputs', (jobs) => { jobs.publish.steps[1].run = 'publish "${{ inputs.release_message }}"'; }],
@@ -654,12 +654,12 @@ test('reviewed security mutations distinguish the added trust boundaries', async
     ['PR token defaults', 'candidate-isolation', (workflow) => { workflow.on = 'pull_request'; delete workflow.permissions; }],
     ['pwn-request head checkout', 'trusted-control', (workflow) => {
       workflow.on = ['pull_request_target'];
-      workflow.jobs.publish.steps.push({ uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', with: { ref: '${{ github.event.pull_request.head.sha }}' } });
+      workflow.jobs.publish.steps.push({ uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', with: { ref: '${{ github.event.pull_request.head.sha }}' } });
     }],
     ['secret in shell source', 'shell-inputs', (workflow) => { workflow.jobs.publish.steps[1].run = 'publish "${{ secrets.X }}"'; }],
     ['head_ref in shell source', 'shell-inputs', (workflow) => { workflow.jobs.publish.steps[1].run = 'publish "${{ github.head_ref }}"'; }],
     ['event in github-script source', 'shell-inputs', (workflow) => {
-      workflow.jobs.publish.steps.push({ uses: 'actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b', with: { script: 'core.info("${{ github.event.issue.title }}")' } });
+      workflow.jobs.publish.steps.push({ uses: 'actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3', with: { script: 'core.info("${{ github.event.issue.title }}")' } });
     }],
     ['built-in write token without admission', 'actor-admission', (workflow) => {
       delete workflow.jobs.release_actor_guard;

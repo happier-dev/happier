@@ -24,7 +24,7 @@ jobs:
     steps:
       - name: Create GitHub App token
         id: app_token
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
           app-id: ${{ vars.ROADMAP_BOT_APP_ID || secrets.ROADMAP_BOT_APP_ID }}
           private-key: ${{ secrets.ROADMAP_BOT_PRIVATE_KEY }}
@@ -34,7 +34,7 @@ jobs:
           permission-organization-projects: write
 
       - name: Sync roadmap labels to project fields
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
           PROJECT_ORG: happier-dev
           PROJECT_NUMBER: "1"

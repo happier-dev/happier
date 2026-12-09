@@ -28,7 +28,7 @@ test('publish-github-release uses release bot GitHub App token for rolling tag u
     'publish job must expose RELEASE_BOT_PRIVATE_KEY via env for conditional app token creation',
   );
 
-  assert.match(raw, /actions\/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547/, 'publish-github-release must pin actions/create-github-app-token to the reviewed commit');
+  assert.match(raw, /actions\/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc/, 'publish-github-release must pin actions/create-github-app-token to the reviewed commit');
   assert.match(raw, /node scripts\/pipeline\/run\.mjs github-publish-release/, 'publish-github-release must delegate to pipeline script');
   assert.match(
     raw,

@@ -20,7 +20,7 @@ jobs:
 
     steps:
       - name: Validate actor permissions
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
           script: |
             const actor = context.actor;
@@ -35,7 +35,7 @@ jobs:
 
       - name: Create GitHub App token for maintainer-tools checkout
         id: maintainer_tools_token
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
           # Prefer a repo variable, but allow a repo secret as a fallback.
           app-id: ${{ vars.MAINTAINER_TOOLS_APP_ID || secrets.MAINTAINER_TOOLS_APP_ID }}
@@ -46,14 +46,14 @@ jobs:
           permission-contents: read
 
       - name: Checkout the repository Node version pin
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           sparse-checkout: .node-version
           sparse-checkout-cone-mode: false
 
       - name: Checkout maintainer tools
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: happier-dev/maintainers-tools
           path: maintainer-tools
@@ -61,7 +61,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
           cache: yarn
@@ -83,7 +83,7 @@ jobs:
           node maintainer-tools/packages/maintainer-cli/dist/index.js issue context "$ISSUE_REF" --json > issue-context.json
 
       - name: Post triage context comment
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
           script: |
             const fs = require('node:fs');

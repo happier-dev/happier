@@ -28,7 +28,7 @@ test('publish-server-runtime workflow publishes rolling server-preview tag via r
   const raw = await loadWorkflow('publish-server-runtime.yml');
   const parsed = YAML.parse(raw);
 
-  assert.match(raw, /actions\/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547/);
+  assert.match(raw, /actions\/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc/);
   assert.match(raw, /RELEASE_BOT_APP_ID/);
   assert.match(raw, /RELEASE_BOT_PRIVATE_KEY/);
 

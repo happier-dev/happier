@@ -189,7 +189,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -217,7 +217,7 @@ jobs:
     steps:
       - name: Checkout trusted workflow control bytes
         if: inputs.publish_cli || inputs.publish_stack
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -225,7 +225,7 @@ jobs:
           persist-credentials: false
       - name: Setup Node
         if: inputs.publish_cli || inputs.publish_stack
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
       - name: Resolve release inputs
@@ -261,7 +261,7 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
       - name: Checkout source ref
         if: inputs.publish_cli || inputs.publish_stack
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ steps.release_inputs.outputs.authorized_sha }}
           fetch-depth: 0
@@ -273,7 +273,7 @@ jobs:
         run: Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ('sha=' + (git rev-parse HEAD))
       - name: Setup Node
         if: inputs.publish_cli || inputs.publish_stack
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
       - name: Compile x64 GUI launcher with the installed MSVC toolchain
@@ -286,7 +286,7 @@ jobs:
         run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packages/cli-common/native/windows/service-launcher.test.ps1
       - name: Upload launcher for npm packaging
         if: inputs.publish_cli || inputs.publish_stack
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: windows-service-launcher-npm
           path: packages/cli-common/native/windows/bin/windows-x64/happier-service-launcher.exe
@@ -320,14 +320,14 @@ jobs:
       plugin_versions: ${{ steps.select_plugins.outputs.plugin_versions }}
     steps:
       - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
       - name: Resolve release inputs
@@ -360,7 +360,7 @@ jobs:
             --publish-channels-protocol "$INPUT_PUBLISH_CHANNELS_PROTOCOL" \
             --github-output "$GITHUB_OUTPUT"
       - name: Checkout source ref
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ steps.release_inputs.outputs.authorized_sha }}
           fetch-depth: 0
@@ -375,7 +375,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$LAUNCHER_SOURCE_SHA"
       - name: Download validated Windows service launcher
         if: inputs.publish_cli || inputs.publish_stack
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: windows-service-launcher-npm
           path: packages/cli-common/native/windows/bin/windows-x64
@@ -385,7 +385,7 @@ jobs:
           bun-version-file: apps/stack/scripts/provision/.bun-version
       - name: Setup pinned Go toolchain and module cache
         if: inputs.publish_cli
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: packages/plugins/cliproxyapi/managed-runtime/go.mod
           cache: true
@@ -414,7 +414,7 @@ jobs:
           fi
           echo "dir=${dir}" >> "$GITHUB_OUTPUT"
       - name: Checkout trusted npm release control
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -535,42 +535,42 @@ jobs:
             --mode pack
       - name: Upload npm pack artifact (cli)
         if: inputs.publish_cli
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: npm-pack-cli-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.cli_version }}
           path: dist/release-assets/cli
           if-no-files-found: error
       - name: Upload npm pack artifact (stack)
         if: inputs.publish_stack
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: npm-pack-stack-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.stack_version }}
           path: dist/release-assets/stack
           if-no-files-found: error
       - name: Upload npm pack artifact (server runner)
         if: inputs.publish_server
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: npm-pack-server-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.server_version }}
           path: dist/release-assets/server
           if-no-files-found: error
       - name: Upload npm pack artifact (plugin SDK pair)
         if: inputs.publish_plugin_sdk
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: npm-pack-plugin-sdk-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.plugin_sdk_version }}
           path: dist/release-assets/plugin-sdk
           if-no-files-found: error
       - name: Upload npm pack artifact (SDK)
         if: inputs.publish_sdk
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: npm-pack-sdk-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.sdk_version }}
           path: dist/release-assets/sdk
           if-no-files-found: error
       - name: Upload npm pack artifact (Channels protocol)
         if: inputs.publish_channels_protocol
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: npm-pack-channels-protocol-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.channels_protocol_version }}
           path: dist/release-assets/channels-protocol
@@ -650,19 +650,19 @@ jobs:
       id-token: write
     steps:
       - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
       - name: Download npm pack artifact (cli)
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: npm-pack-cli-${{ needs.release.outputs.sha }}-${{ needs.release.outputs.cli_version }}
           path: dist/release-assets/cli
       - name: Setup Node (npm publish)
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
           registry-url: https://registry.npmjs.org
@@ -703,19 +703,19 @@ jobs:
       id-token: write
     steps:
       - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
       - name: Download npm pack artifact (stack)
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: npm-pack-stack-${{ needs.release.outputs.sha }}-${{ needs.release.outputs.stack_version }}
           path: dist/release-assets/stack
       - name: Setup Node (npm publish)
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
           registry-url: https://registry.npmjs.org
@@ -746,19 +746,19 @@ jobs:
       id-token: write
     steps:
       - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
       - name: Download npm pack artifact (server runner)
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: npm-pack-server-${{ needs.release.outputs.sha }}-${{ needs.release.outputs.server_version }}
           path: dist/release-assets/server
       - name: Setup Node (npm publish)
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
           registry-url: https://registry.npmjs.org
@@ -795,19 +795,19 @@ jobs:
       plugin_ui_integrity: ${{ steps.publish.outputs.plugin_ui_integrity }}
     steps:
       - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
       - name: Download npm pack artifact (plugin SDK pair)
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: npm-pack-plugin-sdk-${{ needs.release.outputs.sha }}-${{ needs.release.outputs.plugin_sdk_version }}
           path: dist/release-assets/plugin-sdk
       - name: Setup Node (npm publish)
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
           registry-url: https://registry.npmjs.org
@@ -844,13 +844,13 @@ jobs:
         plugin: ${{ fromJSON(needs.release.outputs.publish_plugins) }}
     steps:
       - name: Checkout admitted plugin source
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.release.outputs.sha }}
           fetch-depth: 1
           persist-credentials: false
       - name: Checkout trusted npm release control
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -858,7 +858,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - name: Setup Node (npm publish)
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: trusted-control/.node-version
           registry-url: https://registry.npmjs.org
@@ -928,7 +928,7 @@ jobs:
             --integrity "$PUBLISH_INTEGRITY"
       - name: Upload plugin publication result
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: plugin-publish-status-${{ matrix.plugin }}
           path: ${{ runner.temp }}/plugin-publish-status/${{ matrix.plugin }}.json
@@ -945,14 +945,14 @@ jobs:
       plugins_json: ${{ steps.aggregate.outputs.plugins_json }}
     steps:
       - name: Checkout admitted plugin source
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.release.outputs.sha }}
           fetch-depth: 1
           persist-credentials: false
 
       - name: Checkout trusted npm release control
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -961,13 +961,13 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: trusted-control/.node-version
 
       - name: Download plugin publication results
         if: needs.release.outputs.publish_plugins != '[]'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: plugin-publish-status-*
           merge-multiple: true
@@ -1004,19 +1004,19 @@ jobs:
       sdk_integrity: ${{ steps.publish.outputs.integrity }}
     steps:
       - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
       - name: Download npm pack artifact (SDK)
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: npm-pack-sdk-${{ needs.release.outputs.sha }}-${{ needs.release.outputs.sdk_version }}
           path: dist/release-assets/sdk
       - name: Setup Node (npm publish)
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
           registry-url: https://registry.npmjs.org
@@ -1052,19 +1052,19 @@ jobs:
       channels_protocol_integrity: ${{ steps.publish.outputs.integrity }}
     steps:
       - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
       - name: Download npm pack artifact (Channels protocol)
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: npm-pack-channels-protocol-${{ needs.release.outputs.sha }}-${{ needs.release.outputs.channels_protocol_version }}
           path: dist/release-assets/channels-protocol
       - name: Setup Node (npm publish)
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
           registry-url: https://registry.npmjs.org

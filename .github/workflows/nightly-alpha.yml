@@ -61,13 +61,13 @@ jobs:
           test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
           test "$WORKFLOW_REF" = "$WORKFLOW_REPOSITORY/.github/workflows/nightly-alpha.yml@refs/heads/v0.3"
       - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
       - name: Authorize nightly actor
@@ -104,7 +104,7 @@ jobs:
           SOURCE_REF: ${{ inputs.source_ref }}
         run: test "$SOURCE_REF" = v0.3
       - name: Checkout requested nightly source
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.resolve_resume.outputs.source_sha || inputs.source_ref }}
           fetch-depth: 1
@@ -311,21 +311,21 @@ jobs:
       risk_session_continuity: ${{ needs.resolve_resume.outputs.verification_risks_json != '' && (fromJSON(needs.resolve_resume.outputs.verification_risks_json).sessionContinuity && 'true' || 'false') || steps.risk.outputs.risk_session_continuity }}
     steps:
       - name: Checkout trusted release control
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
       - name: Checkout exact nightly candidate
         if: ${{ needs.resolve_resume.outputs.verification_risks_json == '' }}
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
           fetch-depth: 0
           persist-credentials: false
           path: release-source
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
       - name: Install trusted release tooling dependencies
@@ -557,7 +557,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -566,7 +566,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .release-control/.node-version
 
@@ -615,7 +615,7 @@ jobs:
             --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Upload nightly release status artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: happier-release-status
           path: ${{ runner.temp }}/release-status.json

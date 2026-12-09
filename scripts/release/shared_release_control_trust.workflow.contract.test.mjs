@@ -21,7 +21,7 @@ function step(job, name) {
 }
 
 function assertTrustedControl(job, localStepName) {
-  const checkouts = job?.steps?.filter((candidate) => candidate?.uses === 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262') ?? [];
+  const checkouts = job?.steps?.filter((candidate) => candidate?.uses === 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1') ?? [];
   assert.equal(checkouts.length, 1, `${localStepName} job must have exactly one checkout`);
   assert.equal(checkouts[0].with?.repository, '${{ job.workflow_repository }}');
   assert.equal(checkouts[0].with?.ref, '${{ job.workflow_sha }}');

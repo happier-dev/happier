@@ -12,7 +12,7 @@ const sharedCommands = JSON.parse(execFileSync(process.execPath, [
   '-e',
   `import { SHARED_PACKAGE_TEST_COMMANDS } from ${JSON.stringify(new URL('../testing/runSharedPackageTests.ts', import.meta.url).href)}; process.stdout.write(JSON.stringify(SHARED_PACKAGE_TEST_COMMANDS));`,
 ], { encoding: 'utf8' }));
-const checkoutAction = 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262';
+const checkoutAction = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1';
 const setupBunAction = 'oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6';
 
 test('every CI and release Bun setup consumes the canonical provisioning version file', async () => {

@@ -177,7 +177,7 @@ test('Tauri workflow passes expression data through env instead of interpolating
 
   const resolveStep = parsed.jobs.resolve_source.steps.find((step) => step.id === 'resolve');
   assert.equal(parsed.jobs.resolve_source.permissions?.contents, 'read');
-  const sourceCheckout = parsed.jobs.resolve_source.steps.find((step) => step.uses === 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262');
+  const sourceCheckout = parsed.jobs.resolve_source.steps.find((step) => step.uses === 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1');
   assert.equal(sourceCheckout.with?.['persist-credentials'], false);
   const sourceRef = resolveStep.env.SOURCE_REF;
   const { source_ref: defaultSourceRef, environment: { options: environments } } = parsed.on.workflow_dispatch.inputs;
@@ -575,7 +575,7 @@ test('candidate code is isolated from Tauri and Apple private signing authority'
   assert.equal(trustedCheckout?.with?.ref, '${{ job.workflow_sha }}');
   assert.equal(trustedCheckout?.with?.['persist-credentials'], false);
   assert.equal(
-    finalize.steps.filter((step) => step?.uses === 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262').length,
+    finalize.steps.filter((step) => step?.uses === 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1').length,
     1,
     'secret-bearing finalizer must never checkout candidate source',
   );
@@ -606,7 +606,7 @@ test('candidate code is isolated from Tauri and Apple private signing authority'
   assert.equal(finalizedUpload?.with?.name, 'tauri-updates-${{ inputs.environment }}-${{ matrix.platform_key }}');
 
   assert.equal(prepareAssets?.permissions?.contents, 'read');
-  const prepareCheckout = prepareAssets.steps.find((step) => step?.uses === 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262');
+  const prepareCheckout = prepareAssets.steps.find((step) => step?.uses === 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1');
   assert.equal(prepareCheckout?.with?.repository, '${{ job.workflow_repository }}');
   assert.equal(prepareCheckout?.with?.ref, '${{ job.workflow_sha }}');
   assert.equal(prepareCheckout?.with?.['persist-credentials'], false);

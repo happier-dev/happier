@@ -46,7 +46,7 @@ test('Tauri release guard executes trusted workflow control bytes before using A
   assert.equal(build?.environment, undefined, 'candidate build must not request release-shared secrets');
   assert.equal(finalize?.environment, 'release-shared', 'trusted finalization owns release-shared secrets');
 
-  const checkoutSteps = guard?.steps?.filter((step) => step?.uses === 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262') ?? [];
+  const checkoutSteps = guard?.steps?.filter((step) => step?.uses === 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1') ?? [];
   assert.equal(checkoutSteps.length, 1, 'release actor guard must have exactly one checkout');
   const checkout = checkoutSteps[0];
   assert.equal(checkout?.with?.repository, '${{ job.workflow_repository }}');

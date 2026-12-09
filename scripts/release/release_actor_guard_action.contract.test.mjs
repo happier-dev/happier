@@ -21,7 +21,7 @@ test('release-actor-guard action supports trusted actors and URL-encodes actor p
   );
   assert.equal(
     token.uses,
-    'actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547',
+    'actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc',
   );
   assert.equal(token.with.owner, '${{ steps.params.outputs.org }}');
   assert.equal(token.with.repositories, '${{ github.event.repository.name }}');
