@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWriteStream } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
-
-import { createAcpSubprocessEnvScope } from '../testkit/subprocessHarness';
 
 const createdCaptureStreams: PassThrough[] = [];
 
@@ -25,8 +24,6 @@ vi.mock('@/ui/logger', () => ({
 }));
 
 describe('nodeToWebStreams (capture stream errors)', () => {
-  const envScope = createAcpSubprocessEnvScope();
-
   beforeEach(() => {
     createdCaptureStreams.length = 0;
     vi.mocked(createWriteStream).mockImplementation((_path: any, _opts?: any) => {
@@ -34,14 +31,10 @@ describe('nodeToWebStreams (capture stream errors)', () => {
       createdCaptureStreams.push(stream);
       return stream as any;
     });
-    envScope.patch({
-      HAPPIER_ACP_CAPTURE_IO: '1',
-      HAPPIER_STACK_TOOL_TRACE_FILE: '/tmp/happier-nodeToWebStreams-capture-errors.trace',
-    });
   });
 
   afterEach(() => {
-    envScope.restore();
+    for (const stream of createdCaptureStreams) stream.destroy();
   });
 
   it('attaches error listeners to capture streams', async () => {
@@ -49,7 +42,7 @@ describe('nodeToWebStreams (capture stream errors)', () => {
     const stdin = new PassThrough();
     const stdout = new PassThrough();
 
-    nodeToWebStreams(stdin, stdout);
+    nodeToWebStreams(stdin, stdout, tmpdir());
 
     expect(createdCaptureStreams).toHaveLength(2);
     expect(createdCaptureStreams[0].listenerCount('error')).toBeGreaterThan(0);
@@ -72,7 +65,7 @@ describe('nodeToWebStreams (capture stream errors)', () => {
     const stdin = new PassThrough();
     const stdout = new PassThrough();
 
-    nodeToWebStreams(stdin, stdout);
+    nodeToWebStreams(stdin, stdout, tmpdir());
 
     expect(callCount).toBe(2);
     expect(firstStream.writableEnded || firstStream.destroyed).toBe(true);

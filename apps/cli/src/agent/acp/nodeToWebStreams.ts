@@ -1,8 +1,6 @@
 import type { Readable, Writable } from 'node:stream';
-import { parseBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
 import { createWriteStream, type WriteStream } from 'node:fs';
-import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { dirname, join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { logger } from '@/ui/logger';
 import { getHolderReplayRange, setHolderReplayRange } from '@/subprocess/supervision/sessionHolderReplayPosition';
 
@@ -19,7 +17,7 @@ export function isClosedNodeStreamWriteError(error: unknown): boolean {
 export function nodeToWebStreams(
     stdin: Writable,
     stdout: Readable,
-    options?: Readonly<{ disableRawIoCapture?: boolean }>,
+    captureDirectory?: string,
 ): { writable: WritableStream<Uint8Array>; readable: ReadableStream<Uint8Array> } {
     const isBenignWriteError = (error: unknown): boolean => {
         const e = error as { message?: unknown };
@@ -37,9 +35,7 @@ export function nodeToWebStreams(
     };
 
     const capture = (() => {
-        if (options?.disableRawIoCapture || !parseBooleanEnv(sessionProcessEnvironment().HAPPIER_ACP_CAPTURE_IO, false)) return null;
-        const traceFile = (sessionProcessEnvironment().HAPPIER_STACK_TOOL_TRACE_FILE ?? '').toString().trim();
-        const baseDir = traceFile ? dirname(resolve(sessionWorkingDirectory(), traceFile)) : sessionWorkingDirectory();
+        if (!captureDirectory) return null;
         const withCaptureErrorHandler = (stream: WriteStream, streamLabel: 'stdin' | 'stdout'): WriteStream => {
             stream.on('error', (error) => {
                 logger.debug(`[nodeToWebStreams] Ignoring ACP ${streamLabel} capture stream error`, error);
@@ -49,8 +45,8 @@ export function nodeToWebStreams(
         let rawStdin: WriteStream | undefined;
         let rawStdout: WriteStream | undefined;
         try {
-            const stdinPath = join(baseDir, 'acp.stdin.raw');
-            const stdoutPath = join(baseDir, 'acp.stdout.raw');
+            const stdinPath = join(captureDirectory, 'acp.stdin.raw');
+            const stdoutPath = join(captureDirectory, 'acp.stdout.raw');
             rawStdin = createWriteStream(stdinPath, { flags: 'a' });
             rawStdout = createWriteStream(stdoutPath, { flags: 'a' });
             return {

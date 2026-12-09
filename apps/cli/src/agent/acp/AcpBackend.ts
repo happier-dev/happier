@@ -16,7 +16,6 @@ import { projectAcpPromptFailureCause } from './connection/projectAcpPromptFailu
  */
 
 import type { AcpProviderJournalFollower } from '@/plugins/runtime/context/transcripts/acpProviderJournal';
-import { parseBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
 import { AcpProviderTurns, type AcpProviderTurnLifecycle } from './turn/providerTurns';
 import type { AgentAcpProviderTurnSourceFactory, AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
 import { readDistinctNativeForkChildSessionId } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -52,8 +51,9 @@ import { randomUUID } from 'node:crypto';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createAcpWorkspaceTerminal } from './connection/acpWorkspaceTerminal';
 import { createWriteStream } from 'node:fs';
-import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { dirname, join, resolve } from 'node:path';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { join } from 'node:path';
+import { resolveAcpRawIoCapture } from './connection/resolveAcpRawIoCapture';
 import type {
   AgentMessage,
   AgentMessageHandler,
@@ -950,7 +950,7 @@ export class AcpBackend implements CatalogAcpBackend {
 
     try {
       const networkTransport = this.options.networkTransport;
-      const rawIoCapture = { disableRawIoCapture: this.options.disableRawIoCapture === true };
+      const rawIoCapture = resolveAcpRawIoCapture(this.options.disableRawIoCapture);
       let stream: Stream;
       let settleHeldProcessExit: (() => void) | undefined;
       const pendingHolderDispatch = new Set<Promise<void>>();
@@ -1129,7 +1129,7 @@ export class AcpBackend implements CatalogAcpBackend {
     const streams = nodeToWebStreams(
       spawnedProcess.stdin,
       spawnedProcess.stdout,
-      rawIoCapture,
+      rawIoCapture.bytesDirectory,
     );
     const writable = streams.writable;
     const readable = streams.readable;
@@ -1147,9 +1147,7 @@ export class AcpBackend implements CatalogAcpBackend {
     const transport = this.transport;
 
     const droppedStdoutCapture = (() => {
-      if (rawIoCapture.disableRawIoCapture || !parseBooleanEnv(sessionProcessEnvironment().HAPPIER_ACP_CAPTURE_IO, false)) return null;
-      const traceFile = (sessionProcessEnvironment().HAPPIER_STACK_TOOL_TRACE_FILE ?? '').toString().trim();
-      const baseDir = traceFile ? dirname(resolve(sessionWorkingDirectory(), traceFile)) : null;
+      const baseDir = rawIoCapture.droppedOutputDirectory;
       if (!baseDir) return null;
 
       const maxBytesRaw = (sessionProcessEnvironment().HAPPIER_ACP_CAPTURE_DROPPED_MAX_BYTES ?? '').toString().trim();

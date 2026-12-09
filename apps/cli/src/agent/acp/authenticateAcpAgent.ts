@@ -7,6 +7,7 @@ import {
   validateAuthenticationSelection,
 } from './AcpAuthentication';
 import { createAcpClientConnection, type AcpClientConnection } from './connection/createAcpClientConnection';
+import { resolveAcpRawIoCapture } from './connection/resolveAcpRawIoCapture';
 import { createAcpFilteredStdoutReadable } from './createAcpFilteredStdoutReadable';
 import { createAcpNdJsonStream } from './createAcpNdJsonStream';
 import { nodeToWebStreams } from './nodeToWebStreams';
@@ -45,10 +46,11 @@ export async function authenticateAcpAgent(params: Readonly<{
     if (!child.stdin || !child.stdout || !child.stderr) throw new Error('Failed to create ACP login pipes');
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', params.onStderr);
-    const { writable, readable } = nodeToWebStreams(child.stdin, child.stdout);
+    const rawIoCapture = resolveAcpRawIoCapture();
+    const { writable, readable } = nodeToWebStreams(child.stdin, child.stdout, rawIoCapture.bytesDirectory);
     connection = createAcpClientConnection({
       name: 'happier-cli-login',
-      transport: createAcpNdJsonStream(writable, createAcpFilteredStdoutReadable({ readable, transport })),
+      transport: createAcpNdJsonStream(writable, createAcpFilteredStdoutReadable({ readable, transport }), rawIoCapture),
       handlers: {
         sessionUpdate: () => {},
         requestPermission: () => ({ outcome: { outcome: 'cancelled' } }),

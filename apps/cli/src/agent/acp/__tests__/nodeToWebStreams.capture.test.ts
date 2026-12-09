@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import { nodeToWebStreams } from '../nodeToWebStreams';
+import { resolveAcpRawIoCapture } from '../connection/resolveAcpRawIoCapture';
 import {
   createAcpSubprocessEnvScope,
   waitForFileToContain,
@@ -11,12 +12,12 @@ import {
 import { withTempDir } from '@/testkit/fs/tempDir';
 
 describe('nodeToWebStreams (ACP IO capture)', () => {
-  it('captures stdin/stdout bytes when HAPPIER_ACP_CAPTURE_IO is enabled', async () => {
+  it.each(['1', 'true'])('captures stdin/stdout bytes with HAPPIER_ACP_CAPTURE_IO=%s', async flag => {
     await withTempDir('happier-acp-io-', async (dir) => {
       const traceFile = join(dir, 'tooltrace.jsonl');
       const envScope = createAcpSubprocessEnvScope();
       envScope.patch({
-        HAPPIER_ACP_CAPTURE_IO: '1',
+        HAPPIER_ACP_CAPTURE_IO: flag,
         HAPPIER_STACK_TOOL_TRACE_FILE: traceFile,
       });
 
@@ -24,7 +25,7 @@ describe('nodeToWebStreams (ACP IO capture)', () => {
         const stdin = new PassThrough();
         const stdout = new PassThrough();
 
-        const { writable, readable } = nodeToWebStreams(stdin, stdout);
+        const { writable, readable } = nodeToWebStreams(stdin, stdout, resolveAcpRawIoCapture().bytesDirectory);
 
         const encoder = new TextEncoder();
         const stdinPayload = '{"jsonrpc":"2.0","method":"ping"}\n';

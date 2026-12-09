@@ -5,6 +5,7 @@ import { WebSocket } from 'ws';
 
 import { createAcpNdJsonStream } from '../createAcpNdJsonStream';
 import { nodeToWebStreams } from '../nodeToWebStreams';
+import type { AcpRawIoCapture } from './resolveAcpRawIoCapture';
 
 export type AcpBackendNetworkTransport =
   | Readonly<{
@@ -50,7 +51,7 @@ function observeMessageWrites(
 
 export function createAcpNetworkStream(
   transport: AcpBackendNetworkTransport,
-  options: Readonly<{ disableRawIoCapture: boolean; onMessageWritten: (message: AnyMessage) => void }>,
+  options: AcpRawIoCapture & Readonly<{ onMessageWritten: (message: AnyMessage) => void }>,
 ): AcpNetworkStream {
   if (transport.kind === 'webSocket') {
     const stream = createWebSocketStream(transport.url, {
@@ -64,7 +65,7 @@ export function createAcpNetworkStream(
   }
 
   const socket = createConnection({ host: transport.host, port: transport.port });
-  const streams = nodeToWebStreams(socket, socket, options);
+  const streams = nodeToWebStreams(socket, socket, options.bytesDirectory);
   return Object.assign(createAcpNdJsonStream(streams.writable, streams.readable, options), {
     closeTransport() {
       socket.destroy();

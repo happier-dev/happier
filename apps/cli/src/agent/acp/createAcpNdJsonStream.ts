@@ -1,4 +1,3 @@
-import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { AnyMessage, Stream } from '@agentclientprotocol/sdk/unstable';
 import { createWriteStream, type WriteStream } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,7 +20,7 @@ export function createAcpNdJsonStream(
   output: WritableStream<Uint8Array>,
   input: ReadableStream<Uint8Array>,
   options?: Readonly<{
-    disableRawIoCapture?: boolean;
+    captureMessages?: true;
     onMessageReading?: (message: AnyMessage) => void;
     onMessageWriting?: (message: AnyMessage) => void;
     onMessageWritten?: (message: AnyMessage) => void;
@@ -39,7 +38,7 @@ export function createAcpNdJsonStream(
   const textEncoder = new TextEncoder();
   const textDecoder = new TextDecoder();
   const messageCapture: WriteStream | null =
-    !options?.disableRawIoCapture && sessionProcessEnvironment().HAPPIER_ACP_CAPTURE_IO === '1'
+    options?.captureMessages
       ? createWriteStream(join(tmpdir(), 'acp.client.messages.raw'), { flags: 'a' })
       : null;
 
