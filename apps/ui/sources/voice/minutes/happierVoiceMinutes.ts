@@ -84,6 +84,18 @@ export function formatHappierVoiceResetDate(epochMs: number): string {
   });
 }
 
+export function formatHappierVoicePackExpiry(expiry: HappierVoiceMinutes['packNextExpiry']): string | null {
+  if (!expiry || !Number.isFinite(expiry.atMs)) return null;
+  return t('settingsVoice.pages.minutes.packExpires', {
+    date: formatWithCachedDateTimeFormatter(expiry.atMs, undefined, {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    }),
+    minutes: expiry.minutes,
+  });
+}
+
 const selectBalanceEntry = (entry: HostedVoiceBalanceEntry) => entry;
 
 /**

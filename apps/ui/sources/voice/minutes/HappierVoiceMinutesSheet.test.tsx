@@ -174,6 +174,20 @@ describe('HappierVoiceMinutesSheet', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('shows when purchased minutes next expire even if checkout is unavailable', async () => {
+    await seedCloudHome();
+    const at = '2027-05-24T12:00:00Z';
+    homes.answer(serverId, '/v1/voice/balance', {
+      body: { ...balance(60), canPurchaseTopUp: false, packNextExpiry: { at, amount: 3600 } },
+    });
+    homes.answer(serverId, '/v1/account/plan', { status: 503, body: {} });
+    const screen = await renderScreen(<HappierVoiceMinutesSheet onClose={vi.fn()} accountId="account-a" />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getTextContent()).toContain(new Intl.DateTimeFormat(undefined, {
+      day: 'numeric', month: 'short', year: 'numeric',
+    }).format(new Date(at)));
+  });
+
   it.each(['missing offers', 'empty offers', 'server unavailable', 'native'] as const)(
     'does not offer checkout with %s',
     async (state) => {

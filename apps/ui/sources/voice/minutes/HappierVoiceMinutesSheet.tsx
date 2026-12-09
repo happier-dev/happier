@@ -27,6 +27,7 @@ import { refreshHostedVoiceBalance } from '@/sync/domains/voice/hostedVoiceBalan
 import { t } from '@/text';
 
 import {
+  formatHappierVoicePackExpiry,
   formatHappierVoiceResetDate,
   happierVoiceMinutesLight,
   useHappierVoiceMinutes,
@@ -278,12 +279,7 @@ function MinutesStage(
               date: formatHappierVoiceResetDate(minutes.resetsAtMs),
             })
           : null,
-        minutes.packNextExpiry && Number.isFinite(minutes.packNextExpiry.atMs)
-          ? t('settingsVoice.pages.minutes.packExpires', {
-              date: formatHappierVoiceResetDate(minutes.packNextExpiry.atMs),
-              minutes: minutes.packNextExpiry.minutes,
-            })
-          : null,
+        formatHappierVoicePackExpiry(minutes.packNextExpiry),
       ]
         .filter((part): part is string => part !== null)
         .join(' · ')

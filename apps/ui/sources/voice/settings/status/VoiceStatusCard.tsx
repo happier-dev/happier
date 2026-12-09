@@ -18,6 +18,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { t } from '@/text';
 import {
+  formatHappierVoicePackExpiry,
   formatHappierVoiceResetDate,
   happierVoiceMinutesLight,
   useHappierVoiceMinutes,
@@ -184,6 +185,7 @@ function MinutesMeter(
 ) {
   const { theme } = useUnistyles();
   const { minutes } = props;
+  const packExpiry = formatHappierVoicePackExpiry(minutes.packNextExpiry);
   const low = minutes.status === 'low' || minutes.status === 'depleted';
   const tone = low ? ('warning' as const) : ('neutral' as const);
   const fill = low
@@ -257,6 +259,7 @@ function MinutesMeter(
             })}
           </Text>
         ) : null}
+        {packExpiry ? <Text style={styles.legendText}>{packExpiry}</Text> : null}
       </View>
     </View>
   );

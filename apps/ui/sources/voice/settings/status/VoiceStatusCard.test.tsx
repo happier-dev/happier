@@ -117,6 +117,14 @@ describe('VoiceStatusCard', () => {
     expect(homes.requestsFor('/v1/account/plan')).toHaveLength(0);
   });
 
+  it('shows the next pack expiry in the hosted balance meter', async () => {
+    const at = '2027-05-24T12:00:00Z';
+    const screen = await render(voiceIn('hosted'), balance({ packNextExpiry: { at, amount: 3600 } }));
+    expect(text(screen, 'voice-status-card.meter')).toContain(new Intl.DateTimeFormat(undefined, {
+      day: 'numeric', month: 'short', year: 'numeric',
+    }).format(new Date(at)));
+  });
+
   it('shows the stopped-at-zero recovery copy without a purchase action', async () => {
     const screen = await render(voiceIn('hosted'), balance({ remainingSeconds: 0, packRemainingSeconds: 0, status: 'depleted' }));
     expect(text(screen, 'voice-status-card.quiet')).toBe(t('settingsVoice.pages.minutes.stoppedAtZero'));
