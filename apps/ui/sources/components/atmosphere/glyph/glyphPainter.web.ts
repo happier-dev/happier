@@ -264,7 +264,7 @@ export function createWebGlyphPainter(canvas: HTMLCanvasElement, onLost: () => v
             resources?.dispose();
             releaseCanvasBackingStore(canvas);
             // Activity and StrictMode can replay setup for the same DOM canvas.
-            queueMicrotask(() => { if (release()) releaseCanvasBackingStore(canvas, gl); });
+            if (gl) queueMicrotask(() => { if (release()) releaseCanvasBackingStore(canvas, gl); });
         },
     };
 }
@@ -512,8 +512,9 @@ export function paintWebStill(canvas: HTMLCanvasElement, frame: GlyphFrame, atla
     let retainedInCache = false;
     try {
         if (!rasterGlyphFrame(canvases, frame, atlas)) return;
-        target.clearRect(0, 0, width, height);
+        target.globalCompositeOperation = 'copy';
         target.drawImage(composed, 0, 0);
+        target.globalCompositeOperation = 'source-over';
         retainedInCache = storeStillCacheEntry(doc, cacheKey, composed, width * height * 4, sceneKey);
     } finally {
         releaseGlyphRasterScratch(canvases);

@@ -551,6 +551,7 @@ const markBodyDots = 1.4;
 const markBodyLift = { dark: 0.2, light: 0 };
 const markWashLift = { dark: 0.08, light: 0 };
 const haloReach = 1.8;
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 const bayerThreshold = Float64Array.from(BAYER, (v) => v + 0.02);
 const minBayerThreshold = 0.5 / 16 + 0.02;
 const glyphFieldInk = { light: [140, 135, 143], dark: [107, 105, 120] };
@@ -770,7 +771,7 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
         };
     }
     const lightArr = cells.light, washArr = cells.wash, baseArr = cells.base, inkArr = cells.ink;
-    const rampAt = cells.rampAt, rampGlyph = cells.rampGlyph, rampRgba = cells.rampRgba;
+    const rampAt = cells.rampAt, rampAt32 = cells.rampAt32, rampGlyph = cells.rampGlyph, rampRgba = cells.rampRgba, rampRgba32 = cells.rampRgba32;
     // Clear only the previous frame's active bounding box when reusing buffers (newly allocated typed arrays are already 0).
     if (reuse) {
         if (previous.body.cols !== cols) {
@@ -845,6 +846,7 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
     const palBg = palette.background;
     const colBg = colourPalette?.background;
     const markIsOne = mark === 1;
+    const markIsZero = mark === 0;
     const sdf = markIsOne ? markSdfField() : null;
 
     // Only the cells within the halo's active reach of the body are shaded (`haloReach` past the disc, the mark's
@@ -852,7 +854,13 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
     // in its own box.
     const maxMarkExtent = markIsOne && !look
         ? Math.min(2.4, markTraceExtent * markFit + Math.max(edge, maxHaloActiveDist - 1) + 0.05)
-        : reach(mark);
+        : markIsZero && !look
+            ? Math.min(reach(0), Math.max(1 + edge, maxHaloActiveDist) + 0.05)
+            : reach(mark);
+    const haloReach2 = haloReach * haloReach;
+    const outerDiscSkipR2 = markIsZero && !look
+        ? Math.max((1 + edge) * (1 + edge), maxHaloActiveDist * maxHaloActiveDist)
+        : Infinity;
     const span = maxMarkExtent * R;
     const pitchX = cw / dpr, pitchY = ch / dpr;
     const firstRow = Math.max(0, Math.floor((cy - span) / pitchY) - 1);
@@ -903,10 +911,25 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
     const dotColBase = Math.ceil((firstCol * pitchX) / latticePitch - 0.5);
     const dotColEnd = Math.ceil((endCol * pitchX) / latticePitch - 0.5);
     const dotColCount = dotColEnd - dotColBase;
+    if (dotColCount > 0) {
+        if (dotColCount > dotColCap) {
+            dotColCap = dotColCount;
+            dotColFx = new Float64Array(dotColCap);
+            dotColSdf = new Int32Array(dotColCap);
+            dotColDx2 = new Float64Array(dotColCap);
+            dotColInSilX = new Uint8Array(dotColCap);
+            dotColAx4 = new Float64Array(dotColCap);
+            dotColPxRound = new Int32Array(dotColCap);
+        }
+        for (let d = 0; d < dotColCount; d++) {
+            dotColPxRound[d] = Math.round((dotColBase + d + 0.5) * latticePitch * dpr);
+        }
+    }
 
     for (let j = firstRow; j < lower; j++) {
         const y = (j + 0.5) * pitchY;
         const fy = (y - cy) / R;
+        const fy2 = fy * fy;
         const foot = fade ? 1 - fadeBetween(y, fade.from, fade.to) : 1;
         const top = j * pitchY;
         const dyStart = Math.ceil(top / latticePitch - 0.5);
@@ -933,19 +956,26 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
             const ci = i - firstCol;
             const x = (i + 0.5) * pitchX;
             const fx = markIsOne ? cellColFx[ci] : (x - cx) / rSqueeze;
-            let depth;
-            if (markIsOne) {
+            let depth, distance;
+            if (markIsZero) {
+                const r2 = fx * fx + fy2;
+                if (r2 > haloReach2 || r2 > outerDiscSkipR2) continue;
+                distance = Math.sqrt(r2);
+                depth = 1 - distance;
+                at[0] = fx;
+                at[1] = fy;
+            } else if (markIsOne) {
                 const colDx2 = cellColDx2[ci];
                 const sdfVal = sdf[rowSdfOff + cellColSdf[ci]];
                 depth = (colDx2 === 0 && rowDy2 === 0 ? sdfVal : sdfVal - Math.sqrt(colDx2 + rowDy2)) * markFit;
                 if (depth < -0.8) continue;
+                distance = spherePointDistanceMark1(fx, fy, depth, at, haloReach, rowInSilY && cellColInSilX[ci] === 1 && cellColAx4[ci] + rowAy4 < 1);
+                if (distance > haloReach) continue;
             } else {
                 depth = outlineDepth(fx, fy, mark);
+                distance = spherePointDistance(fx, fy, depth, mark, at, haloReach);
+                if (distance > haloReach) continue;
             }
-            const distance = markIsOne
-                ? spherePointDistanceMark1(fx, fy, depth, at, haloReach, rowInSilY && cellColInSilX[ci] === 1 && cellColAx4[ci] + rowAy4 < 1)
-                : spherePointDistance(fx, fy, depth, mark, at, haloReach);
-            if (distance > haloReach) continue;
             const sx = at[0], sy = at[1];
             const crossesLimb = (soft || mark > 0) && Math.abs(depth) <= halfEdge;
             const outerHaloOnly = !look && !crossesLimb && depth < washMinDepth && depth <= glyphMinDepth && distance >= 1;
@@ -1020,57 +1050,64 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
                 const dxStart = Math.ceil(left / latticePitch - 0.5);
                 const dxEnd = Math.ceil((left + pitchX) / latticePitch - 0.5);
                 if (!crossesLimb) {
-                    const sRgb = shade.rgb;
-                    if (isLight) {
-                        const p0 = sRgb[0], p1 = sRgb[1], p2 = sRgb[2];
-                        const peak = p0 > p1 ? (p0 > p2 ? p0 : p2) : (p1 > p2 ? p1 : p2);
-                        dot[0] = Math.round(clamp(peak - (peak - p0) * 1.4, 0, 255));
-                        dot[1] = Math.round(clamp(peak - (peak - p1) * 1.4, 0, 255));
-                        dot[2] = Math.round(clamp(peak - (peak - p2) * 1.4, 0, 255));
-                    } else {
-                        dot[0] = sRgb[0]; dot[1] = sRgb[1]; dot[2] = sRgb[2];
-                    }
-                    const useBody = mark > 0 && inside;
-                    let d0 = dot[0], d1 = dot[1], d2 = dot[2], dAlpha = dotAlpha;
-                    if (useBody) {
-                        if (bodyLift > 0) {
-                            d0 = Math.round(mix(d0, 255, bodyLift));
-                            d1 = Math.round(mix(d1, 255, bodyLift));
-                            d2 = Math.round(mix(d2, 255, bodyLift));
+                    if (amount > minBayerThreshold) {
+                        const sRgb = shade.rgb;
+                        let d0, d1, d2;
+                        if (isLight) {
+                            const p0 = sRgb[0], p1 = sRgb[1], p2 = sRgb[2];
+                            const peak = p0 > p1 ? (p0 > p2 ? p0 : p2) : (p1 > p2 ? p1 : p2);
+                            d0 = Math.round(clamp(peak - (peak - p0) * 1.4, 0, 255));
+                            d1 = Math.round(clamp(peak - (peak - p1) * 1.4, 0, 255));
+                            d2 = Math.round(clamp(peak - (peak - p2) * 1.4, 0, 255));
+                        } else {
+                            d0 = sRgb[0]; d1 = sRgb[1]; d2 = sRgb[2];
                         }
-                        dAlpha = bodyDotAlpha;
-                    }
-                    for (let dy = dyStart; dy < dyEnd; dy++) {
-                        const dotY = (dy + 0.5) * latticePitch;
-                        const bayerRow = (dy & 3) * 4;
-                        const pyRound = Math.round(dotY * dpr);
-                        for (let dx = dxStart; dx < dxEnd; dx++) {
-                            if (amount <= bayerThreshold[bayerRow + (dx & 3)]) continue;
-                            const rIdx = ramp++;
-                            rampAt[rIdx * 2] = Math.round((dx + 0.5) * latticePitch * dpr);
-                            rampAt[rIdx * 2 + 1] = pyRound;
-                            rampGlyph[rIdx] = glyphLatticeTile;
-                            const r4 = rIdx * 4;
-                            rampRgba[r4] = d0;
-                            rampRgba[r4 + 1] = d1;
-                            rampRgba[r4 + 2] = d2;
-                            rampRgba[r4 + 3] = dAlpha;
+                        const useBody = mark > 0 && inside;
+                        let dAlpha = dotAlpha;
+                        if (useBody) {
+                            if (bodyLift > 0) {
+                                d0 = Math.round(mix(d0, 255, bodyLift));
+                                d1 = Math.round(mix(d1, 255, bodyLift));
+                                d2 = Math.round(mix(d2, 255, bodyLift));
+                            }
+                            dAlpha = bodyDotAlpha;
+                        }
+                        if (IS_LITTLE_ENDIAN) {
+                            const packedRgba = ((d0 & 255) | ((d1 & 255) << 8) | ((d2 & 255) << 16) | ((dAlpha & 255) << 24)) >>> 0;
+                            for (let dy = dyStart; dy < dyEnd; dy++) {
+                                const bayerRow = (dy & 3) * 4;
+                                const pyShift = (Math.round((dy + 0.5) * latticePitch * dpr) & 0xffff) << 16;
+                                for (let dx = dxStart; dx < dxEnd; dx++) {
+                                    if (amount <= bayerThreshold[bayerRow + (dx & 3)]) continue;
+                                    const rIdx = ramp++;
+                                    rampAt32[rIdx] = ((dotColPxRound[dx - dotColBase] & 0xffff) | pyShift) >>> 0;
+                                    rampGlyph[rIdx] = glyphLatticeTile;
+                                    rampRgba32[rIdx] = packedRgba;
+                                }
+                            }
+                        } else {
+                            for (let dy = dyStart; dy < dyEnd; dy++) {
+                                const bayerRow = (dy & 3) * 4;
+                                const pyRound = Math.round((dy + 0.5) * latticePitch * dpr);
+                                for (let dx = dxStart; dx < dxEnd; dx++) {
+                                    if (amount <= bayerThreshold[bayerRow + (dx & 3)]) continue;
+                                    const rIdx = ramp++;
+                                    rampAt[rIdx * 2] = dotColPxRound[dx - dotColBase];
+                                    rampAt[rIdx * 2 + 1] = pyRound;
+                                    rampGlyph[rIdx] = glyphLatticeTile;
+                                    const r4 = rIdx * 4;
+                                    rampRgba[r4] = d0;
+                                    rampRgba[r4 + 1] = d1;
+                                    rampRgba[r4 + 2] = d2;
+                                    rampRgba[r4 + 3] = dAlpha;
+                                }
+                            }
                         }
                     }
                 } else {
                     if (!dotColsReady && markIsOne && dotColCount > 0) {
-                        if (dotColCount > dotColCap) {
-                            dotColCap = dotColCount;
-                            dotColFx = new Float64Array(dotColCap);
-                            dotColSdf = new Int32Array(dotColCap);
-                            dotColDx2 = new Float64Array(dotColCap);
-                            dotColInSilX = new Uint8Array(dotColCap);
-                            dotColAx4 = new Float64Array(dotColCap);
-                            dotColPxRound = new Int32Array(dotColCap);
-                        }
                         for (let d = 0; d < dotColCount; d++) {
                             const dotX = (dotColBase + d + 0.5) * latticePitch;
-                            dotColPxRound[d] = Math.round(dotX * dpr);
                             const dfx = (dotX - cx) / rSqueeze;
                             dotColFx[d] = dfx;
                             const dmx = dfx / markFit;

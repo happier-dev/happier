@@ -36,10 +36,12 @@ export function snapCanvasBox(width: number, height: number, dpr: number) {
 export function useCanvasBackingStoreRelease(ref: React.RefObject<CanvasSurface | null>, pixelWidth: number, pixelHeight: number): void {
     React.useLayoutEffect(() => {
         const canvas = ref.current;
-        if (canvas && (canvas.width !== pixelWidth || canvas.height !== pixelHeight)) {
-            canvas.width = pixelWidth;
-            canvas.height = pixelHeight;
-        }
-        return () => releaseCanvasBackingStore(canvas);
+        if (!canvas) return;
+        if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+        if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
     }, [ref, pixelWidth, pixelHeight]);
+    React.useEffect(() => {
+        const canvas = ref.current;
+        return () => releaseCanvasBackingStore(canvas);
+    }, [ref]);
 }

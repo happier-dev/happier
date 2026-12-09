@@ -224,6 +224,19 @@ export function mergeInstalledPluginUiProjections(
     return deriveInstalledPluginUiProjection(installed, runtime, materializations, explicitOrigins, createDeclarationComparisons(), completeUiPluginIds);
 }
 
+function hasOwnEntries(map: Readonly<Record<string, unknown>> | undefined | null): boolean {
+    if (!map) return false;
+    for (const key in map) {
+        if (Object.hasOwn(map, key)) return true;
+    }
+    return false;
+}
+
+function assignOwnEntry(target: Record<string, unknown>, key: string, value: unknown): void {
+    if (key === '__proto__') Object.defineProperty(target, key, { value, enumerable: true, configurable: true, writable: true });
+    else target[key] = value;
+}
+
 function deriveInstalledPluginUiProjection(
     installed: readonly PluginUiProjectionModel[],
     runtime: PluginUiProjectionModel | null,
@@ -238,75 +251,187 @@ function deriveInstalledPluginUiProjection(
     // but cannot turn an unobserved UI declaration into a withdrawal.
     // Complete installations still retire omitted entries,
     // including renderer-only Machine installations with exact artifact slots.
-    const installedPluginIds = new Set(installed.flatMap(model => [
-        ...Object.keys(model.installedPackagesById),
-        ...declarationMaps(model).flatMap(map => Object.values(map).flatMap(entry => {
-            const record = asRecord(entry);
-            const id = readString(record?.pluginId);
-            return id && record?.contributionKind !== 'uiRenderer' ? [id] : [];
-        })),
-    ]).filter(id => completeUiPluginIds === undefined || completeUiPluginIds.has(id)));
-    const hostBundledPluginIds = new Set(installed.flatMap(model => Object.values(model.installedPackagesById)
-        .filter(plugin => plugin.source.kind === 'bundled' && !plugin.occurrenceId).map(plugin => plugin.id)));
-    const merge = <T>(read: (model: PluginUiProjectionModel) => Readonly<Record<string, T>>, options: Readonly<{
-        artifactFacts?: boolean;
-        hostDeclarations?: boolean;
-        uiCensus?: boolean;
-    }> = {}) => {
-        const { artifactFacts, hostDeclarations, uiCensus } = options;
-        const declared: Record<string, T> = Object.assign({}, ...installed.map(read));
-        for (const [key, entry] of Object.entries(runtime ? read(runtime) : {})) {
-            const declaration = asRecord(declared[key]);
-            // Account Actions and their per-Action executable graphs share
-            // Availability custody, independently of an optional Machine supplier.
-            if (artifactFacts && declaration?.generatedOwnerKind === 'clientContribution'
-                && readPluginUiAccountExecutableOrigin(declaration)) continue;
-            const pluginId = readString(asRecord(entry)?.pluginId);
-            const selectedOrigin = pluginId ? explicitOrigins?.get(pluginId) : undefined;
-            if (pluginId && hostBundledPluginIds.has(pluginId) && selectedOrigin && 'sourceRef' in selectedOrigin
-                && !(hostDeclarations && readPluginUiAccountExecutableOrigin(declaration))
-                && selectedOrigin.sourceRef.sourceCustody.kind === 'development'
-                && readPluginUiContributionSupplies(entry).some(supply => supply.phase === 'current' && supply.interactionEnabled
-                    && supply.executionOrigin && arePluginMachineExecutionOriginsEqual(supply.executionOrigin, selectedOrigin))) {
-                // Development renderer bytes are selected independently from
-                // an existing Account destination's requester custody. Only
-                // Machine-owned/new destinations take the runtime declaration.
-                declared[key] = entry;
-                continue;
-            }
-            const executableOwner = asRecord(entry)?.generatedOwnerKind;
-            if (artifactFacts && (executableOwner === 'clientContribution' || executableOwner === 'voiceProvider')
-                && declaration?.generatedOwnerKind !== 'renderer') {
-                // Installed declarations retain renderer bytes. Executable graphs
-                // instead accompany the runtime Actions/Voice declarations whose
-                // exact occurrence and origin the executable resolver admits.
-                declared[key] = entry;
-                continue;
-            }
-            if (declaration && Array.isArray(declaration.hostSupplies)
-                && (!declaration.occurrenceId || declaration.hostAccountOrigin)) {
-                declared[key] = Object.freeze(Object.assign({}, declared[key], {
-                    hostSupplies: readPluginUiContributionSupplies(entry),
-                    // Account surfaces retain their own custody; these supplies
-                    // are only optional scoped Machine transport. Other bundled
-                    // surfaces retain the selected producer's launch identity.
-                    ...(!declaration.hostAccountOrigin && (declaration.contributionKind === 'surfacePlacement' || declaration.contributionKind === 'settingsPage')
-                        ? {
-                            runtime: asRecord(entry)?.runtime ?? declaration.runtime,
-                            occurrenceId: asRecord(entry)?.occurrenceId,
-                            executionOrigin: asRecord(entry)?.executionOrigin,
-                            hostOrigin: asRecord(entry)?.hostOrigin,
-                        } : {}),
-                }));
-                continue;
-            }
-            if (!pluginId || ((!uiCensus || !installedPluginIds.has(pluginId)) && !declared[key])
-                || (artifactFacts && matchesInstalledArtifactSlot(entry, materializations))
-                || (declared[key] && sameDeclarationContent(declared[key], entry, comparisons))) {
-                declared[key] = entry;
+    const installedPluginIds = new Set<string>();
+    const hostBundledPluginIds = new Set<string>();
+    for (let i = 0; i < installed.length; i += 1) {
+        const model = installed[i]!;
+        const packages = model.installedPackagesById;
+        if (packages !== EMPTY_PLUGIN_UI_PROJECTION.installedPackagesById) {
+            for (const id in packages) {
+                if (!Object.hasOwn(packages, id)) continue;
+                if (completeUiPluginIds === undefined || completeUiPluginIds.has(id)) {
+                    installedPluginIds.add(id);
+                }
+                const pkg = packages[id]!;
+                if (pkg.source.kind === 'bundled' && !pkg.occurrenceId) {
+                    hostBundledPluginIds.add(pkg.id);
+                }
             }
         }
-        return Object.freeze(declared);
+        for (let d = 0; d < DECLARATION_MAP_KEYS.length; d += 1) {
+            const key = DECLARATION_MAP_KEYS[d]!;
+            const map = model[key] as Readonly<Record<string, unknown>> | undefined;
+            if (!map || map === EMPTY_PLUGIN_UI_PROJECTION[key]) continue;
+            for (const entryId in map) {
+                if (!Object.hasOwn(map, entryId)) continue;
+                const record = asRecord(map[entryId]);
+                const id = readString(record?.pluginId);
+                if (id && record?.contributionKind !== 'uiRenderer'
+                    && (completeUiPluginIds === undefined || completeUiPluginIds.has(id))) {
+                    installedPluginIds.add(id);
+                }
+            }
+        }
+    }
+    const mergeFamily = <K extends UnionMapKey>(
+        familyKey: K,
+        options?: Readonly<{
+            artifactFacts?: boolean;
+            hostDeclarations?: boolean;
+            uiCensus?: boolean;
+        }>,
+    ): NonNullable<PluginUiProjectionModel[K]> => {
+        const canonicalEmpty = (EMPTY_PLUGIN_UI_PROJECTION[familyKey] ?? EMPTY_UNION_FAMILY_FALLBACK) as NonNullable<PluginUiProjectionModel[K]>;
+        const runtimeMap = runtime?.[familyKey] as Readonly<Record<string, unknown>> | undefined;
+        const runtimeHasEntries = runtimeMap !== undefined && runtimeMap !== canonicalEmpty && hasOwnEntries(runtimeMap);
+        let nonEmptyInstalledCount = 0;
+        let singleInstalledMap: Readonly<Record<string, unknown>> | undefined;
+        for (let i = 0; i < installed.length; i += 1) {
+            const map = installed[i]![familyKey] as Readonly<Record<string, unknown>> | undefined;
+            if (map && map !== canonicalEmpty && hasOwnEntries(map)) {
+                nonEmptyInstalledCount += 1;
+                singleInstalledMap = map;
+            }
+        }
+        if (!runtimeHasEntries) {
+            if (nonEmptyInstalledCount === 0) return canonicalEmpty;
+            if (nonEmptyInstalledCount === 1 && Object.isFrozen(singleInstalledMap)) {
+                return singleInstalledMap as NonNullable<PluginUiProjectionModel[K]>;
+            }
+        }
+        const artifactFacts = options?.artifactFacts;
+        const hostDeclarations = options?.hostDeclarations;
+        const uiCensus = options?.uiCensus;
+        const declared: Record<string, unknown> = {};
+        if (nonEmptyInstalledCount > 0) {
+            for (let i = 0; i < installed.length; i += 1) {
+                const map = installed[i]![familyKey] as Readonly<Record<string, unknown>> | undefined;
+                if (!map || map === canonicalEmpty) continue;
+                for (const key in map) {
+                    if (!Object.hasOwn(map, key)) continue;
+                    assignOwnEntry(declared, key, map[key]);
+                }
+            }
+        }
+        if (runtimeHasEntries) {
+            for (const key in runtimeMap) {
+                if (!Object.hasOwn(runtimeMap, key)) continue;
+                const entry = runtimeMap[key];
+                const declaration = asRecord(declared[key]);
+                // Account Actions and their per-Action executable graphs share
+                // Availability custody, independently of an optional Machine supplier.
+                if (artifactFacts && declaration?.generatedOwnerKind === 'clientContribution'
+                    && readPluginUiAccountExecutableOrigin(declaration)) continue;
+                const pluginId = readString(asRecord(entry)?.pluginId);
+                const selectedOrigin = pluginId ? explicitOrigins?.get(pluginId) : undefined;
+                if (pluginId && hostBundledPluginIds.has(pluginId) && selectedOrigin && 'sourceRef' in selectedOrigin
+                    && !(hostDeclarations && readPluginUiAccountExecutableOrigin(declaration))
+                    && selectedOrigin.sourceRef.sourceCustody.kind === 'development'
+                    && readPluginUiContributionSupplies(entry).some(supply => supply.phase === 'current' && supply.interactionEnabled
+                        && supply.executionOrigin && arePluginMachineExecutionOriginsEqual(supply.executionOrigin, selectedOrigin))) {
+                    // Development renderer bytes are selected independently from
+                    // an existing Account destination's requester custody. Only
+                    // Machine-owned/new destinations take the runtime declaration.
+                    assignOwnEntry(declared, key, entry);
+                    continue;
+                }
+                const executableOwner = asRecord(entry)?.generatedOwnerKind;
+                if (artifactFacts && (executableOwner === 'clientContribution' || executableOwner === 'voiceProvider')
+                    && declaration?.generatedOwnerKind !== 'renderer') {
+                    // Installed declarations retain renderer bytes. Executable graphs
+                    // instead accompany the runtime Actions/Voice declarations whose
+                    // exact occurrence and origin the executable resolver admits.
+                    assignOwnEntry(declared, key, entry);
+                    continue;
+                }
+                if (declaration && Array.isArray(declaration.hostSupplies)
+                    && (!declaration.occurrenceId || declaration.hostAccountOrigin)) {
+                    assignOwnEntry(declared, key, Object.freeze(Object.assign({}, declared[key], {
+                        hostSupplies: readPluginUiContributionSupplies(entry),
+                        // Account surfaces retain their own custody; these supplies
+                        // are only optional scoped Machine transport. Other bundled
+                        // surfaces retain the selected producer's launch identity.
+                        ...(!declaration.hostAccountOrigin && (declaration.contributionKind === 'surfacePlacement' || declaration.contributionKind === 'settingsPage')
+                            ? {
+                                runtime: asRecord(entry)?.runtime ?? declaration.runtime,
+                                occurrenceId: asRecord(entry)?.occurrenceId,
+                                executionOrigin: asRecord(entry)?.executionOrigin,
+                                hostOrigin: asRecord(entry)?.hostOrigin,
+                            } : {}),
+                    })));
+                    continue;
+                }
+                if (!pluginId || ((!uiCensus || !installedPluginIds.has(pluginId)) && !declared[key])
+                    || (artifactFacts && matchesInstalledArtifactSlot(entry, materializations))
+                    || (declared[key] && sameDeclarationContent(declared[key], entry, comparisons))) {
+                    assignOwnEntry(declared, key, entry);
+                }
+            }
+        }
+        return Object.freeze(declared) as NonNullable<PluginUiProjectionModel[K]>;
+    };
+    const mergeSimpleFamily = <K extends UnionMapKey>(
+        familyKey: K,
+        filter?: (entry: NonNullable<PluginUiProjectionModel[K]>[string]) => boolean,
+    ): NonNullable<PluginUiProjectionModel[K]> => {
+        const canonicalEmpty = (EMPTY_PLUGIN_UI_PROJECTION[familyKey] ?? EMPTY_UNION_FAMILY_FALLBACK) as NonNullable<PluginUiProjectionModel[K]>;
+        const runtimeMap = runtime?.[familyKey] as Readonly<Record<string, unknown>> | undefined;
+        const runtimeHasEntries = runtimeMap !== undefined && runtimeMap !== canonicalEmpty && hasOwnEntries(runtimeMap);
+        let nonEmptyInstalledCount = 0;
+        let singleInstalledMap: Readonly<Record<string, unknown>> | undefined;
+        for (let i = 0; i < installed.length; i += 1) {
+            const map = installed[i]![familyKey] as Readonly<Record<string, unknown>> | undefined;
+            if (map && map !== canonicalEmpty && hasOwnEntries(map)) {
+                nonEmptyInstalledCount += 1;
+                singleInstalledMap = map;
+            }
+        }
+        if (nonEmptyInstalledCount === 0) {
+            if (!runtimeHasEntries) return canonicalEmpty;
+            return (Object.isFrozen(runtimeMap) ? runtimeMap : Object.freeze({ ...runtimeMap })) as NonNullable<PluginUiProjectionModel[K]>;
+        }
+        if (!runtimeHasEntries && nonEmptyInstalledCount === 1 && Object.isFrozen(singleInstalledMap)) {
+            if (!filter) return singleInstalledMap as NonNullable<PluginUiProjectionModel[K]>;
+            let allMatch = true;
+            let anyMatch = false;
+            for (const key in singleInstalledMap) {
+                if (!Object.hasOwn(singleInstalledMap, key)) continue;
+                if (filter(singleInstalledMap[key] as NonNullable<PluginUiProjectionModel[K]>[string])) anyMatch = true;
+                else allMatch = false;
+            }
+            if (!anyMatch) return canonicalEmpty;
+            if (allMatch) return singleInstalledMap as NonNullable<PluginUiProjectionModel[K]>;
+        }
+        const merged: Record<string, unknown> = {};
+        if (runtimeHasEntries) {
+            for (const key in runtimeMap) {
+                if (!Object.hasOwn(runtimeMap, key)) continue;
+                assignOwnEntry(merged, key, runtimeMap[key]);
+            }
+        }
+        let hasEntries = runtimeHasEntries;
+        for (let i = 0; i < installed.length; i += 1) {
+            const map = installed[i]![familyKey] as Readonly<Record<string, unknown>> | undefined;
+            if (!map || map === canonicalEmpty) continue;
+            for (const key in map) {
+                if (!Object.hasOwn(map, key)) continue;
+                const entry = map[key] as NonNullable<PluginUiProjectionModel[K]>[string];
+                if (filter && !filter(entry)) continue;
+                assignOwnEntry(merged, key, entry);
+                hasEntries = true;
+            }
+        }
+        return hasEntries ? Object.freeze(merged) as NonNullable<PluginUiProjectionModel[K]> : canonicalEmpty;
     };
     const projection = Object.freeze({
         ...(runtime ?? EMPTY_PLUGIN_UI_PROJECTION),
@@ -314,58 +439,79 @@ function deriveInstalledPluginUiProjection(
         installedPackagesById: mergeInstalledPackageProjections(installed, runtime),
         // Account availability owns portable and client Actions. Only daemon
         // execution needs the selected Machine's declaration and occurrence.
-        actionsById: Object.freeze(Object.assign({}, runtime?.actionsById,
-            ...installed.map(model => Object.fromEntries(Object.entries(model.actionsById)
-                .filter(([, action]) => action.execution.target !== 'daemon'))))),
-        resourcesById: Object.freeze(Object.assign({}, runtime?.resourcesById,
-            ...installed.map(model => Object.fromEntries(Object.entries(model.resourcesById)
-                .filter(([, resource]) => resource.execution?.target === 'account'))))),
-        connectedAccountDescriptorsById: Object.freeze(Object.assign({}, runtime?.connectedAccountDescriptorsById,
-            ...installed.map(model => model.connectedAccountDescriptorsById))),
-        workItemsById: Object.freeze(Object.assign({}, runtime?.workItemsById,
-            ...installed.map(model => model.workItemsById))),
-        dragSourcesById: Object.freeze(Object.assign({}, runtime?.dragSourcesById,
-            ...installed.map(model => model.dragSourcesById))),
-        dropTargetsById: Object.freeze(Object.assign({}, runtime?.dropTargetsById,
-            ...installed.map(model => model.dropTargetsById))),
-        translationsByPluginId: merge(model => model.translationsByPluginId, { uiCensus: true }),
-        sessionHeaderActionsById: merge(model => model.sessionHeaderActionsById, { uiCensus: true }),
+        actionsById: mergeSimpleFamily('actionsById', action => action.execution.target !== 'daemon'),
+        resourcesById: mergeSimpleFamily('resourcesById', resource => resource.execution?.target === 'account'),
+        connectedAccountDescriptorsById: mergeSimpleFamily('connectedAccountDescriptorsById'),
+        workItemsById: mergeSimpleFamily('workItemsById'),
+        dragSourcesById: mergeSimpleFamily('dragSourcesById'),
+        dropTargetsById: mergeSimpleFamily('dropTargetsById'),
+        translationsByPluginId: mergeFamily('translationsByPluginId', { uiCensus: true }),
+        sessionHeaderActionsById: mergeFamily('sessionHeaderActionsById', { uiCensus: true }),
         // Account Availability owns portable providers' custody; other providers
         // retain their Machine runtime's occurrence and origin.
-        searchProvidersById: Object.freeze(Object.assign({}, runtime?.searchProvidersById,
-            ...installed.map(model => Object.fromEntries(Object.entries(model.searchProvidersById)
-                .filter(([, provider]) => readPluginUiAccountExecutableOrigin(provider)))))),
-        mediaSourcesById: merge(model => model.mediaSourcesById, { uiCensus: true }),
-        hostedWebById: merge(model => model.hostedWebById, { artifactFacts: true, uiCensus: true }),
-        reactNativeBundlesById: merge(model => model.reactNativeBundlesById, { artifactFacts: true, uiCensus: true }),
-        surfacePlacementsById: merge(model => model.surfacePlacementsById, { hostDeclarations: true, uiCensus: true }),
-        settingsGroupsById: merge(model => model.settingsGroupsById, { uiCensus: true }),
-        settingsPagesById: merge(model => model.settingsPagesById, { hostDeclarations: true, uiCensus: true }),
+        searchProvidersById: mergeSimpleFamily('searchProvidersById', provider => Boolean(readPluginUiAccountExecutableOrigin(provider))),
+        mediaSourcesById: mergeFamily('mediaSourcesById', { uiCensus: true }),
+        hostedWebById: mergeFamily('hostedWebById', { artifactFacts: true, uiCensus: true }),
+        reactNativeBundlesById: mergeFamily('reactNativeBundlesById', { artifactFacts: true, uiCensus: true }),
+        surfacePlacementsById: mergeFamily('surfacePlacementsById', { hostDeclarations: true, uiCensus: true }),
+        settingsGroupsById: mergeFamily('settingsGroupsById', { uiCensus: true }),
+        settingsPagesById: mergeFamily('settingsPagesById', { hostDeclarations: true, uiCensus: true }),
         // The installed pluginUi census cannot withdraw independent contribution
         // families. Their current daemon projection owns declaration removal.
-        composerControlsById: merge(model => model.composerControlsById),
-        composerRegionsById: merge(model => model.composerRegionsById),
-        composerReferencesById: merge(model => model.composerReferencesById),
-        voiceProvidersById: merge(model => model.voiceProvidersById),
-        atmospherePicturesById: merge(model => model.atmospherePicturesById),
-        themesById: merge(model => model.themesById),
-        soundsById: merge(model => model.soundsById),
-        registrySourcesById: merge(model => model.registrySourcesById),
-        subjectKindsById: merge(model => model.subjectKindsById),
-        storeKindsById: merge(model => model.storeKindsById),
-        backupDestinationsById: merge(model => model.backupDestinationsById),
-        machineRecipesById: merge(model => model.machineRecipesById),
-        machineSetupPresetsById: merge(model => model.machineSetupPresetsById),
-        notificationCategoriesById: merge(model => model.notificationCategoriesById),
-        skillsById: merge(model => model.skillsById),
-        listExtensionsById: merge(model => model.listExtensionsById, { uiCensus: true }),
-        unknownEntriesById: merge(model => model.unknownEntriesById, { uiCensus: true }),
+        composerControlsById: mergeFamily('composerControlsById'),
+        composerRegionsById: mergeFamily('composerRegionsById'),
+        composerReferencesById: mergeFamily('composerReferencesById'),
+        voiceProvidersById: mergeFamily('voiceProvidersById'),
+        atmospherePicturesById: mergeFamily('atmospherePicturesById'),
+        themesById: mergeFamily('themesById'),
+        soundsById: mergeFamily('soundsById'),
+        registrySourcesById: mergeFamily('registrySourcesById'),
+        subjectKindsById: mergeFamily('subjectKindsById'),
+        storeKindsById: mergeFamily('storeKindsById'),
+        backupDestinationsById: mergeFamily('backupDestinationsById'),
+        machineRecipesById: mergeFamily('machineRecipesById'),
+        machineSetupPresetsById: mergeFamily('machineSetupPresetsById'),
+        notificationCategoriesById: mergeFamily('notificationCategoriesById'),
+        skillsById: mergeFamily('skillsById'),
+        listExtensionsById: mergeFamily('listExtensionsById', { uiCensus: true }),
+        unknownEntriesById: mergeFamily('unknownEntriesById', { uiCensus: true }),
     });
     return projection;
 }
 
+const EMPTY_UNION_FAMILY_FALLBACK: Readonly<Record<string, never>> = Object.freeze({});
+
 function mergeInstalledPackageProjections(installed: readonly PluginUiProjectionModel[], runtime: PluginUiProjectionModel | null) {
-    return Object.freeze(Object.assign({}, ...installed.map(model => model.installedPackagesById), runtime?.installedPackagesById));
+    const runtimeMap = runtime?.installedPackagesById;
+    const runtimeHas = runtimeMap !== undefined && runtimeMap !== EMPTY_PLUGIN_UI_PROJECTION.installedPackagesById && hasOwnEntries(runtimeMap);
+    let nonEmptyInstalled = 0;
+    let singleInstalled: PluginUiProjectionModel['installedPackagesById'] | undefined;
+    for (let i = 0; i < installed.length; i += 1) {
+        const map = installed[i]!.installedPackagesById;
+        if (map !== EMPTY_PLUGIN_UI_PROJECTION.installedPackagesById && hasOwnEntries(map)) {
+            nonEmptyInstalled += 1;
+            singleInstalled = map;
+        }
+    }
+    if (!runtimeHas && nonEmptyInstalled === 0) return EMPTY_PLUGIN_UI_PROJECTION.installedPackagesById;
+    if (!runtimeHas && nonEmptyInstalled === 1 && Object.isFrozen(singleInstalled)) return singleInstalled!;
+    if (runtimeHas && nonEmptyInstalled === 0 && Object.isFrozen(runtimeMap)) return runtimeMap!;
+    const merged: Record<string, PluginUiProjectionModel['installedPackagesById'][string]> = {};
+    for (let i = 0; i < installed.length; i += 1) {
+        const map = installed[i]!.installedPackagesById;
+        if (map === EMPTY_PLUGIN_UI_PROJECTION.installedPackagesById) continue;
+        for (const key in map) {
+            if (!Object.hasOwn(map, key)) continue;
+            assignOwnEntry(merged, key, map[key]);
+        }
+    }
+    if (runtimeHas) {
+        for (const key in runtimeMap) {
+            if (!Object.hasOwn(runtimeMap, key)) continue;
+            assignOwnEntry(merged, key, runtimeMap[key]);
+        }
+    }
+    return Object.freeze(merged);
 }
 
 /** Reuse cold presentation within one AppShell publication. Order matters when declarations overlap. */
@@ -818,7 +964,7 @@ function replacePublishedPluginSlices(previous: PublishedProjectionPluginIndex,
     const slices = { ...previous.slices };
     for (const [id, sliceModel] of changed) {
         const slice = sliceModel ? prepareSinglePluginSlice(id, sliceModel, previous.slices[id]) : undefined;
-        if (slice) Object.defineProperty(slices, id, { value: slice, enumerable: true, configurable: true, writable: true });
+        if (slice) assignOwnEntry(slices, id, slice);
         else delete slices[id];
     }
     Object.setPrototypeOf(slices, null);
@@ -836,46 +982,88 @@ function publishInstalledPluginChanges(previous: PluginUiProjectionModel | null,
     const removed = new Map<UnionMapKey, Set<string>>();
     const changedModels = new Map<string, PluginUiProjectionModel | null>();
     for (const id of changed) {
-        const installedSlices = installed.flatMap(model => {
-            const slice = installedIndexes.get(model)?.slices[id];
-            return slice ? [slice.model] : [];
-        });
+        const installedSlices: PluginUiProjectionModel[] = [];
+        for (let i = 0; i < installed.length; i += 1) {
+            const slice = installedIndexes.get(installed[i]!)?.slices[id];
+            if (slice) installedSlices.push(slice.model);
+        }
         const runtimeSlice = runtimeIndex.slices[id]?.model ?? null;
         const derived = deriveInstalledPluginUiProjection(installedSlices, runtimeSlice,
             materializations?.[id] ? { [id]: materializations[id]! } : undefined, selections, comparisons, completeUiPluginIds);
         const keys = pluginSliceKeys([previousIndex.slices[id]?.model, runtimeSlice, ...installedSlices]);
         const retained = retainPluginUnionSlice(previous, derived, keys);
-        changedModels.set(id, derived ? Object.freeze({ ...derived, ...Object.fromEntries(retained) }) as PluginUiProjectionModel : null);
-        for (const key of UNION_MAP_KEYS) {
-            const updates = replacements.get(key) ?? new Map<string, unknown>();
-            const removals = removed.get(key) ?? new Set<string>();
-            for (const entryId of keys.get(key) ?? []) {
-                removals.add(entryId);
-                const map = retained.get(key)!;
-                if (Object.hasOwn(map, entryId)) updates.set(entryId, map[entryId]);
+        if (derived) {
+            if (retained.size === 0) {
+                changedModels.set(id, derived);
+            } else {
+                const patched: Record<string, unknown> = { ...derived };
+                for (const [key, map] of retained) patched[key] = map;
+                changedModels.set(id, Object.freeze(patched) as PluginUiProjectionModel);
             }
-            replacements.set(key, updates);
-            removed.set(key, removals);
+        } else {
+            changedModels.set(id, null);
+        }
+        for (const [key, entryIds] of keys) {
+            let updates = replacements.get(key);
+            if (!updates) { updates = new Map<string, unknown>(); replacements.set(key, updates); }
+            let removals = removed.get(key);
+            if (!removals) { removals = new Set<string>(); removed.set(key, removals); }
+            const map = retained.get(key);
+            for (const entryId of entryIds) {
+                removals.add(entryId);
+                if (map && Object.hasOwn(map, entryId)) updates.set(entryId, map[entryId]);
+            }
         }
     }
-    const maps = Object.fromEntries(UNION_MAP_KEYS.map(key => {
-        const old = previous?.[key] ?? EMPTY_PLUGIN_UI_PROJECTION[key]!;
-        const updates = replacements.get(key);
+    const maps: Partial<Record<UnionMapKey, Readonly<Record<string, unknown>>>> = {};
+    for (let i = 0; i < UNION_MAP_KEYS.length; i += 1) {
+        const key = UNION_MAP_KEYS[i]!;
+        const old = (previous?.[key] ?? EMPTY_PLUGIN_UI_PROJECTION[key] ?? EMPTY_UNION_FAMILY_FALLBACK) as Readonly<Record<string, unknown>>;
         const removals = removed.get(key);
-        if (!updates || !removals || [...removals].every(id => Object.hasOwn(old, id) === updates.has(id)
-            && (!updates.has(id) || old[id] === updates.get(id)))) return [key, old];
+        if (!removals || removals.size === 0) {
+            maps[key] = old;
+            continue;
+        }
+        const updates = replacements.get(key);
+        let unchanged = true;
+        for (const id of removals) {
+            const hasUpdate = updates?.has(id) ?? false;
+            if (Object.hasOwn(old, id) !== hasUpdate || (hasUpdate && old[id] !== updates!.get(id))) {
+                unchanged = false;
+                break;
+            }
+        }
+        if (unchanged) {
+            maps[key] = old;
+            continue;
+        }
         const map: Record<string, unknown> = { ...old };
         for (const id of removals) delete map[id];
-        for (const [id, value] of updates) Object.defineProperty(map, id, { value, enumerable: true, configurable: true, writable: true });
+        if (updates) {
+            for (const [id, value] of updates) assignOwnEntry(map, id, value);
+        }
         if (key === 'atmospherePicturesById') {
             // Installed declarations establish insertion slots; runtime overrides
             // retain those slots, exactly as the canonical merge does. This one
             // family feeds an unsorted, visible picture picker.
-            const order = new Set([...installed.flatMap(model => Object.keys(model.atmospherePicturesById)), ...Object.keys(runtime.atmospherePicturesById)]);
-            return [key, Object.freeze(Object.fromEntries([...order].flatMap(id => Object.hasOwn(map, id) ? [[id, map[id]]] : [])))];
+            const order = new Set<string>();
+            for (let j = 0; j < installed.length; j += 1) {
+                for (const id in installed[j]!.atmospherePicturesById) {
+                    if (Object.hasOwn(installed[j]!.atmospherePicturesById, id)) order.add(id);
+                }
+            }
+            for (const id in runtime.atmospherePicturesById) {
+                if (Object.hasOwn(runtime.atmospherePicturesById, id)) order.add(id);
+            }
+            const ordered: Record<string, unknown> = {};
+            for (const id of order) {
+                if (Object.hasOwn(map, id)) assignOwnEntry(ordered, id, map[id]);
+            }
+            maps[key] = Object.freeze(ordered);
+        } else {
+            maps[key] = Object.freeze(map);
         }
-        return [key, Object.freeze(map)];
-    }));
+    }
     const model = Object.freeze({ ...runtime, ...maps, generation: runtime.generation }) as PluginUiProjectionModel;
     if (previous) {
         const old = asRecord(previous)!;
@@ -1140,11 +1328,22 @@ function pluginUnionMembers(members: readonly PluginUiProjectionUnionMember[], s
 function retainPluginUnionSlice(previous: PluginUiProjectionModel | null, next: PluginUiProjectionModel | null,
     keys: ReadonlyMap<UnionMapKey, ReadonlySet<string>> | undefined): ReadonlyMap<UnionMapKey, Readonly<Record<string, unknown>>> {
     const maps = new Map<UnionMapKey, Readonly<Record<string, unknown>>>();
-    for (const key of UNION_MAP_KEYS) {
-        const old = previous?.[key];
-        const map = next?.[key] ?? {};
-        maps.set(key, Object.freeze(Object.fromEntries([...(keys?.get(key) ?? [])].flatMap(id => Object.hasOwn(map, id)
-            ? [[id, retainPluginUiProjectionValue(old?.[id], map[id])]] : []))));
+    if (!keys || keys.size === 0) return maps;
+    for (const [key, entryIds] of keys) {
+        const canonicalEmpty = (EMPTY_PLUGIN_UI_PROJECTION[key] ?? EMPTY_UNION_FAMILY_FALLBACK) as Readonly<Record<string, unknown>>;
+        const old = previous?.[key] as Readonly<Record<string, unknown>> | undefined;
+        const map = next?.[key] as Readonly<Record<string, unknown>> | undefined;
+        if (!map || map === canonicalEmpty || entryIds.size === 0) {
+            maps.set(key, canonicalEmpty);
+            continue;
+        }
+        let retained: Record<string, unknown> | undefined;
+        for (const id of entryIds) {
+            if (!Object.hasOwn(map, id)) continue;
+            if (!retained) retained = {};
+            assignOwnEntry(retained, id, retainPluginUiProjectionValue(old?.[id], map[id]));
+        }
+        maps.set(key, retained ? Object.freeze(retained) : canonicalEmpty);
     }
     return maps;
 }
@@ -1160,40 +1359,77 @@ function publishPluginUnionChanges(snapshot: PluginUiProjectionUnion, members: r
     for (const id of changed) {
         const scoped = pluginUnionMembers(members, source, id, previousFacts);
         const derived = derivePluginUiProjectionUnion(scoped.members, selections, comparisons, scoped.supplyFacts);
-        const pluginKeys = new Map(UNION_MAP_KEYS.map(key => [key, new Set([
-            ...previousSource.keysByPlugin.get(id)?.get(key) ?? [], ...source.keysByPlugin.get(id)?.get(key) ?? [],
-        ])]));
-        const maps = retainPluginUnionSlice(snapshot.pluginUiProjection, derived.pluginUiProjection, pluginKeys);
-        changedModels.set(id, derived.pluginUiProjection ? Object.freeze({ ...derived.pluginUiProjection, ...Object.fromEntries(maps) }) as PluginUiProjectionModel : null);
-        for (const key of UNION_MAP_KEYS) {
-            const updates = replacements.get(key) ?? new Map<string, unknown>();
-            const keys = removed.get(key) ?? new Set<string>();
-            for (const entryId of pluginKeys.get(key) ?? []) {
-                keys.add(entryId);
-                const map = maps.get(key)!;
-                if (Object.hasOwn(map, entryId)) updates.set(entryId, map[entryId]);
+        const prevKeys = previousSource.keysByPlugin.get(id);
+        const nextKeys = source.keysByPlugin.get(id);
+        const pluginKeys = new Map<UnionMapKey, ReadonlySet<string>>();
+        if (prevKeys) {
+            for (const [key, prevSet] of prevKeys) {
+                const nextSet = nextKeys?.get(key);
+                if (!nextSet || nextSet === prevSet) pluginKeys.set(key, prevSet);
+                else pluginKeys.set(key, new Set([...prevSet, ...nextSet]));
             }
-            replacements.set(key, updates);
-            removed.set(key, keys);
+        }
+        if (nextKeys) {
+            for (const [key, nextSet] of nextKeys) {
+                if (!pluginKeys.has(key)) pluginKeys.set(key, nextSet);
+            }
+        }
+        const maps = retainPluginUnionSlice(snapshot.pluginUiProjection, derived.pluginUiProjection, pluginKeys);
+        if (derived.pluginUiProjection) {
+            if (maps.size === 0) {
+                changedModels.set(id, derived.pluginUiProjection);
+            } else {
+                const patched: Record<string, unknown> = { ...derived.pluginUiProjection };
+                for (const [key, map] of maps) patched[key] = map;
+                changedModels.set(id, Object.freeze(patched) as PluginUiProjectionModel);
+            }
+        } else {
+            changedModels.set(id, null);
+        }
+        for (const [key, entryIds] of pluginKeys) {
+            let updates = replacements.get(key);
+            if (!updates) { updates = new Map<string, unknown>(); replacements.set(key, updates); }
+            let keys = removed.get(key);
+            if (!keys) { keys = new Set<string>(); removed.set(key, keys); }
+            const map = maps.get(key);
+            for (const entryId of entryIds) {
+                keys.add(entryId);
+                if (map && Object.hasOwn(map, entryId)) updates.set(entryId, map[entryId]);
+            }
         }
     }
     const { phase, hasEstablishingMembers, soleMember, admittedContributing: admitted, establishingFacts, emptyProjection }
         = readUnionPublicationFacts(members, selections, source);
     const maps: Partial<Record<UnionMapKey, Readonly<Record<string, unknown>>>> = {};
-    for (const key of UNION_MAP_KEYS) {
-        const old = snapshot.pluginUiProjection?.[key] ?? EMPTY_PLUGIN_UI_PROJECTION[key]!;
-        const updates = replacements.get(key) ?? new Map<string, unknown>();
-        const removals = removed.get(key) ?? new Set<string>();
+    for (let i = 0; i < UNION_MAP_KEYS.length; i += 1) {
+        const key = UNION_MAP_KEYS[i]!;
+        const old = (snapshot.pluginUiProjection?.[key] ?? EMPTY_PLUGIN_UI_PROJECTION[key] ?? EMPTY_UNION_FAMILY_FALLBACK) as Readonly<Record<string, unknown>>;
+        const updates = replacements.get(key);
+        const removals = removed.get(key);
         const pictureOrderChanged = key === 'atmospherePicturesById' && (source.pictureSources.length !== previousSource.pictureSources.length
             || source.pictureSources.some((member, index) => member.machineId !== previousSource.pictureSources[index]?.machineId
                 || member.serverKey !== previousSource.pictureSources[index]?.serverKey || member.pictures !== previousSource.pictureSources[index]?.pictures));
-        if (!pictureOrderChanged && [...removals].every(id => Object.hasOwn(old, id) === updates.has(id) && (!updates.has(id) || old[id] === updates.get(id)))) {
-            maps[key] = old;
-            continue;
+        if (!pictureOrderChanged) {
+            if (!removals || removals.size === 0) {
+                maps[key] = old;
+                continue;
+            }
+            let unchanged = true;
+            for (const id of removals) {
+                const hasUpdate = updates?.has(id) ?? false;
+                if (Object.hasOwn(old, id) !== hasUpdate || (hasUpdate && old[id] !== updates!.get(id))) {
+                    unchanged = false;
+                    break;
+                }
+            }
+            if (unchanged) {
+                maps[key] = old;
+                continue;
+            }
         }
         const map: Record<string, unknown> = { ...old };
-        for (const id of removals) delete map[id];
-        for (const [id, value] of updates) Object.defineProperty(map, id, { value, enumerable: true, configurable: true, writable: true });
+        if (removals) for (const id of removals) delete map[id];
+        if (updates) for (const [id, value] of updates) assignOwnEntry(map, id, value);
         if (key === 'atmospherePicturesById') {
             // The picture picker consumes this family's insertion order. The
             // canonical first supply identifies its actual first emitter, even

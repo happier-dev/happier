@@ -39,6 +39,7 @@ export type EnsureActivePluginAccountCollectionContractInput = Readonly<{
 type AccountCollectionContribution = Parameters<typeof normalizePluginAccountCollectionContractV1>[0]['contribution'];
 const normalizedContractByManifest = new WeakMap<object, Map<string, ReturnType<typeof normalizePluginAccountCollectionContractV1>>>();
 const digestClaimBodyByManifest = new WeakMap<object, Promise<string>>();
+const utf8Encoder = new TextEncoder();
 
 function readNormalizedManifestContract(
     pluginId: string,
@@ -57,36 +58,55 @@ function readNormalizedManifestContract(
     return normalized;
 }
 
+type DigestClaimComputation = Readonly<{
+    digest: PluginUiArtifactDigestV1;
+    /** Exact canonical JSON string of the digest preimage when computed via `createCanonicalJsonSigningInput`. */
+    canonicalPreimageJson?: string;
+    /** Whether `preimage.contributes` renamed `modelPacks` to `voiceModelPacks`. */
+    rewrittenForVoiceModelPacks?: boolean;
+}>;
+
 async function computeManifestDigestAsync(
     manifest: Parameters<typeof computePluginManifestDigestV2>[0],
-): Promise<PluginUiArtifactDigestV1> {
+): Promise<DigestClaimComputation> {
     const precomputed = readPrecomputedDeclarationField(manifest, 'canonicalDeclarationDigest');
     if (precomputed && typeof precomputed.value === 'string' && isPluginUiArtifactDigestV1(precomputed.value)) {
-        return precomputed.value;
+        return { digest: precomputed.value };
     }
     const subtle = globalThis.crypto?.subtle;
     if (typeof subtle?.digest === 'function') {
         const { modelPacks, ...otherContributions } = manifest.contributes;
-        const preimage = modelPacks?.every(pack => pack.task === undefined)
+        const rewrittenForVoiceModelPacks = Boolean(modelPacks?.every(pack => pack.task === undefined));
+        const preimage = rewrittenForVoiceModelPacks
             ? { ...manifest, contributes: { ...otherContributions, voiceModelPacks: modelPacks } }
             : manifest;
-        const bytes = new TextEncoder().encode(createCanonicalJsonSigningInput(preimage));
-        return await computePluginUiArtifactSha256DigestV1(bytes, async (input) => {
+        const canonicalJson = createCanonicalJsonSigningInput(preimage);
+        const bytes = utf8Encoder.encode(canonicalJson);
+        const digest = await computePluginUiArtifactSha256DigestV1(bytes, async (input) => {
             const buffer = input.byteOffset === 0 && input.byteLength === input.buffer.byteLength
                 ? input.buffer as ArrayBuffer
                 : input.buffer.slice(input.byteOffset, input.byteOffset + input.byteLength) as ArrayBuffer;
             return new Uint8Array(await subtle.digest('SHA-256', buffer));
         });
+        return { digest, canonicalPreimageJson: canonicalJson, rewrittenForVoiceModelPacks };
     }
-    return computePluginManifestDigestV2(manifest);
+    return { digest: computePluginManifestDigestV2(manifest) };
 }
 
-function readDigestClaimBody(manifest: Parameters<typeof computePluginManifestDigestV2>[0]): Promise<string> {
+function readDigestClaimBody(
+    manifest: Parameters<typeof computePluginManifestDigestV2>[0],
+    onCanonicalPreimage?: (json: string, rewrittenForVoiceModelPacks: boolean) => void,
+): Promise<string> {
     const cached = digestClaimBodyByManifest.get(manifest);
     if (cached !== undefined) return cached;
     const pending = computeManifestDigestAsync(manifest)
-        .catch(() => computePluginManifestDigestV2(manifest))
-        .then((manifestDigestSha256) => JSON.stringify({ pluginId: manifest.id, manifestDigestSha256 }));
+        .catch((): DigestClaimComputation => ({ digest: computePluginManifestDigestV2(manifest) }))
+        .then(({ digest, canonicalPreimageJson, rewrittenForVoiceModelPacks }) => {
+            if (canonicalPreimageJson !== undefined) {
+                onCanonicalPreimage?.(canonicalPreimageJson, rewrittenForVoiceModelPacks === true);
+            }
+            return JSON.stringify({ pluginId: manifest.id, manifestDigestSha256: digest });
+        });
     digestClaimBodyByManifest.set(manifest, pending);
     void pending.catch(() => {
         if (digestClaimBodyByManifest.get(manifest) === pending) digestClaimBodyByManifest.delete(manifest);
@@ -151,7 +171,20 @@ export function createPluginAccountCollectionContractBootstrap(
                 const retirement = input.accountLifetime.onRetire(() => controller.abort());
                 let authority: BootstrapRequestAuthority | null = null;
                 try {
-                    authority = await dependencies.captureRequestAuthority(input.accountLifetime.scope);
+                    // Hold any transiently computed canonical JSON only for this in-flight claim's
+                    // optional 404 fallback so we never walk deferred manifest fields twice and never
+                    // retain large JSON strings in a module-global cache.
+                    let transientCanonicalPreimageJson: string | undefined;
+                    let transientRewrittenForVoiceModelPacks = false;
+                    const claimBodyPromise = readDigestClaimBody(selected.manifest, (json, rewritten) => {
+                        transientCanonicalPreimageJson = json;
+                        transientRewrittenForVoiceModelPacks = rewritten;
+                    });
+                    const [capturedAuthority, claimBody] = await Promise.all([
+                        dependencies.captureRequestAuthority(input.accountLifetime.scope),
+                        claimBodyPromise,
+                    ]);
+                    authority = capturedAuthority;
                     const selection = input.readAvailability().readCurrentAccountExecution(input.pluginId);
                     if (!input.accountLifetime.isCurrent() || selection.kind !== 'available' || selection.custodyId !== selected.custodyId) return false;
                     const { request } = authority;
@@ -159,12 +192,27 @@ export function createPluginAccountCollectionContractBootstrap(
                         method: 'POST', headers: { 'Content-Type': 'application/json' },
                         body, signal: controller.signal,
                     });
-                    const claimBody = await readDigestClaimBody(selected.manifest);
-                    if (!input.accountLifetime.isCurrent()) return false;
                     let response = await sendClaim(claimBody);
                     if (response.status === 404 && (await response.json())?.error === 'plugin_declaration_not_found') {
                         if (!input.accountLifetime.isCurrent()) return false;
-                        response = await sendClaim(JSON.stringify({ manifest: selected.manifest }));
+                        let fullBody: string;
+                        if (transientCanonicalPreimageJson !== undefined) {
+                            if (!transientRewrittenForVoiceModelPacks) {
+                                fullBody = `{"manifest":${transientCanonicalPreimageJson}}`;
+                            } else {
+                                const parsed = JSON.parse(transientCanonicalPreimageJson) as {
+                                    contributes?: Record<string, unknown>;
+                                };
+                                if (parsed.contributes && Object.hasOwn(parsed.contributes, 'voiceModelPacks')) {
+                                    parsed.contributes.modelPacks = parsed.contributes.voiceModelPacks;
+                                    delete parsed.contributes.voiceModelPacks;
+                                }
+                                fullBody = JSON.stringify({ manifest: parsed });
+                            }
+                        } else {
+                            fullBody = JSON.stringify({ manifest: selected.manifest });
+                        }
+                        response = await sendClaim(fullBody);
                     }
                     if (!response.ok) return false;
                     const result = PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.safeParse(await response.json());

@@ -1,5 +1,6 @@
 import { PluginError, type JsonValue, type PluginContributionRef } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext, AdmittedTargetedOperationExecutionHandle, AdmittedTargetedOperationExecutionOptions, ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
+import type { TargetedContributionManifestDeclaration } from '@happier-dev/cli-common/plugins/registration';
 import { createTargetedContributionsService, projectAdmittedTargetedContributionSnapshot, requireAdmittedTargetedOperationExecutionBinding, resolveAdmittedTargetedOperationInput, validateTargetedOperationInput, validateTargetedOperationResult } from '@happier-dev/cli-common/plugins/registration';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
@@ -21,6 +22,27 @@ import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountC
 import { growthGscRowsV1Schema } from '@happier-dev/protocol/growth/gscRowsV1';
 import { growthPlacementAdmissionRefusalSchema, growthPlacementRecordSchema, growthPlacementResultSchema, growthPlacementWriteResultSchema,
     growthSiteEraseResultSchema, growthSiteRowsPageSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
+
+const declarationRowsByKeyCache = new WeakMap<
+    readonly TargetedContributionManifestDeclaration[],
+    Map<string, TargetedContributionManifestDeclaration>
+>();
+
+function readDeclarationRowsByKey(
+    declarations: readonly TargetedContributionManifestDeclaration[],
+): Map<string, TargetedContributionManifestDeclaration> {
+    let rowsByKey = declarationRowsByKeyCache.get(declarations);
+    if (!rowsByKey) {
+        rowsByKey = new Map();
+        for (let i = 0; i < declarations.length; i += 1) {
+            const row = declarations[i]!;
+            const key = `${row.manifest.id}\u0000${row.occurrenceId}`;
+            if (!rowsByKey.has(key)) rowsByKey.set(key, row);
+        }
+        declarationRowsByKeyCache.set(declarations, rowsByKey);
+    }
+    return rowsByKey;
+}
 
 /** Physical UI services over the existing Account Data, Action and admission owners. */
 export function createPluginSurfaceAccountActionServices(input: Readonly<{
@@ -83,11 +105,25 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
                     message: 'Targeted contribution snapshot is unavailable',
                 });
             }
-            const rowsByKey = new Map<string, (typeof declarations)[number]>();
-            for (const row of declarations) {
-                const key = `${row.manifest.id}\u0000${row.occurrenceId}`;
-                if (!rowsByKey.has(key)) rowsByKey.set(key, row);
+            if (admitted.contributions.length === 0) {
+                let targetRow: (typeof declarations)[number] | undefined;
+                for (let i = 0; i < declarations.length; i += 1) {
+                    const row = declarations[i]!;
+                    if (row.manifest.id === admitted.target.pluginId && row.occurrenceId === admitted.target.occurrenceId) {
+                        targetRow = row;
+                        break;
+                    }
+                }
+                return projectAdmittedTargetedContributionSnapshot(
+                    point,
+                    admitted,
+                    (id, occurrenceId) => (id === admitted.target.pluginId && occurrenceId === admitted.target.occurrenceId
+                        ? targetRow?.sourceCustody ?? null
+                        : null),
+                    targetRow?.targetSourceCustody,
+                );
             }
+            const rowsByKey = readDeclarationRowsByKey(declarations);
             const targetRow = rowsByKey.get(`${admitted.target.pluginId}\u0000${admitted.target.occurrenceId}`);
             return projectAdmittedTargetedContributionSnapshot(
                 point,

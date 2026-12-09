@@ -213,12 +213,16 @@ function readGroupedFamilyEntries(
         if (cached) return { grouped: cached, immutable: true };
     }
     const grouped = new Map<string, Record<string, unknown>>();
-    let allEntriesFrozen = mapFrozen;
+    // For installedPackagesById, entryPluginId returns the own property key (`entryId`) without reading
+    // the entry object, so a frozen map alone guarantees immutable plugin grouping even when entry records
+    // are plain objects (as produced by availability/reader.ts).
+    const keyOnlyGrouping = key === 'installedPackagesById';
+    let allEntriesImmutable = mapFrozen;
     for (const entryId in map) {
         if (!Object.hasOwn(map, entryId)) continue;
         const entry = map[entryId];
-        if (allEntriesFrozen && entry !== null && typeof entry === 'object' && !Object.isFrozen(entry)) {
-            allEntriesFrozen = false;
+        if (!keyOnlyGrouping && allEntriesImmutable && entry !== null && typeof entry === 'object' && !Object.isFrozen(entry)) {
+            allEntriesImmutable = false;
         }
         const id = entryPluginId(key, entryId, entry);
         if (!id) continue;
@@ -235,10 +239,57 @@ function readGroupedFamilyEntries(
     for (const pluginMap of grouped.values()) {
         Object.freeze(pluginMap);
     }
-    if (allEntriesFrozen) {
+    if (allEntriesImmutable) {
         cache.set(map, grouped);
     }
-    return { grouped, immutable: allEntriesFrozen };
+    return { grouped, immutable: allEntriesImmutable };
+}
+
+function collectScopedFamilyEntries(
+    key: UnionMapKey,
+    sourceMap: Readonly<Record<string, unknown>>,
+    targetPluginIds: ReadonlySet<string>,
+    groups: Map<string, Partial<Record<UnionMapKey, Readonly<Record<string, unknown>>>>>,
+): void {
+    const cache = readFamilyGroupCache(key);
+    if (Object.isFrozen(sourceMap)) {
+        const cached = cache.get(sourceMap);
+        if (cached) {
+            for (const id of targetPluginIds) {
+                const pluginMap = cached.get(id);
+                if (pluginMap) groups.get(id)![key] = pluginMap;
+            }
+            return;
+        }
+    }
+    const scoped = new Map<string, Record<string, unknown>>();
+    if (key === 'installedPackagesById') {
+        for (const id of targetPluginIds) {
+            if (!Object.hasOwn(sourceMap, id)) continue;
+            const entry = sourceMap[id];
+            const pluginMap: Record<string, unknown> = {};
+            if (id === '__proto__') Object.defineProperty(pluginMap, id, { value: entry, enumerable: true, configurable: true, writable: true });
+            else pluginMap[id] = entry;
+            groups.get(id)![key] = Object.freeze(pluginMap);
+        }
+        return;
+    }
+    for (const entryId in sourceMap) {
+        if (!Object.hasOwn(sourceMap, entryId)) continue;
+        const entry = sourceMap[entryId];
+        const id = entryPluginId(key, entryId, entry);
+        if (!id || !targetPluginIds.has(id)) continue;
+        let pluginMap = scoped.get(id);
+        if (!pluginMap) {
+            pluginMap = {};
+            scoped.set(id, pluginMap);
+        }
+        if (entryId === '__proto__') Object.defineProperty(pluginMap, entryId, { value: entry, enumerable: true, configurable: true, writable: true });
+        else pluginMap[entryId] = entry;
+    }
+    for (const [id, pluginMap] of scoped) {
+        groups.get(id)![key] = Object.freeze(pluginMap);
+    }
 }
 
 function areSlicesStructurallyEqual(previousSlice: PublishedPluginSlice, candidateSlice: PublishedPluginSlice): boolean {
@@ -322,15 +373,24 @@ export function prepareProjectionPluginIndex(model: PluginUiProjectionModel, pre
         }
         if (changedPluginIds.size === 0) return previous!;
     }
+    const useScopedCollection = changedPluginIds !== null
+        && previous !== null && previous !== undefined
+        && changedPluginIds.size * 2 < Object.keys(previous.slices).length;
     const groups = new Map<string, Partial<Record<UnionMapKey, Readonly<Record<string, unknown>>>>>();
     if (changedPluginIds) {
         for (const id of changedPluginIds) groups.set(id, {});
     }
-    let allFamiliesImmutable = Object.isFrozen(model) && changedFamilies.length === UNION_MAP_KEYS.length;
+    let allFamiliesImmutable = Object.isFrozen(model) && changedFamilies.length === UNION_MAP_KEYS.length && !useScopedCollection;
     for (let i = 0; i < changedFamilies.length; i += 1) {
         const key = changedFamilies[i]!;
         const sourceMap = (model[key] ?? EMPTY_UNION_FAMILY) as Readonly<Record<string, unknown>>;
         if (isCanonicalEmptyFamily(key, sourceMap)) continue;
+        if (useScopedCollection) {
+            // Incremental update: collect only the changed plugin(s)' entries instead of grouping and
+            // freezing dictionaries for all ~70 plugins only to discard the unchanged ones.
+            collectScopedFamilyEntries(key, sourceMap, changedPluginIds!, groups);
+            continue;
+        }
         const { grouped, immutable } = readGroupedFamilyEntries(key, sourceMap);
         if (!immutable) allFamiliesImmutable = false;
         if (changedPluginIds) {

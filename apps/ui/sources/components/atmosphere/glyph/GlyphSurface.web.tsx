@@ -52,7 +52,20 @@ function appendVisualSignature(parts: string[], value: unknown, depth: number): 
         parts.push(']');
         return true;
     }
-    if (ArrayBuffer.isView(value)) return false;
+    if (ArrayBuffer.isView(value)) {
+        // Key small numeric typed arrays (e.g. createLoadingMarkScene's 22-particle Float32Array)
+        // so still-frame caching skips megabyte RGBA pixel hashing without unbounded key strings.
+        if (value instanceof DataView || value.byteLength > 2048) return false;
+        const view = value as unknown as ArrayLike<number>;
+        parts.push(value.constructor.name, '[');
+        for (let i = 0; i < view.length; i += 1) {
+            if (i > 0) parts.push(',');
+            const item = view[i]!;
+            parts.push(Number.isFinite(item) ? String(item) : 'NaN');
+        }
+        parts.push(']');
+        return true;
+    }
     const proto = Object.getPrototypeOf(value);
     if (proto !== Object.prototype && proto !== null) return false;
     const record = value as Record<string, unknown>;
@@ -92,23 +105,34 @@ function canonicalizeLayersForStillKey(layers: readonly GlyphLayer[], seconds: n
     const out: GlyphLayer[] = new Array(layers.length);
     for (let i = 0; i < layers.length; i += 1) {
         const layer = layers[i]!;
-        if (layer.kind === 'field' && layer.mode === 'animated'
-            && layer.elapsedS !== undefined && layer.elapsedS >= glyphFieldDurationS
-            && layer.stampTimeS !== undefined) {
-            const stampTime = layer.stampTimeS;
-            const hasActiveStir = layer.stirs?.some((s) => stampTime >= s.at && stampTime - s.at < glyphFieldTrailLifeS) ?? false;
-            const hasActiveRipple = layer.ripples?.some((r) => stampTime >= r.at && stampTime - r.at < glyphFieldRippleLifeS) ?? false;
-            if (!hasActiveStir && !hasActiveRipple) {
-                changed = true;
-                out[i] = {
-                    ...layer,
-                    mode: 'still',
-                    elapsedS: undefined,
-                    stampTimeS: undefined,
-                    stirs: undefined,
-                    ripples: undefined,
-                };
-                continue;
+        if (layer.kind === 'field') {
+            const isSettledAnimated = layer.mode === 'animated'
+                && layer.elapsedS !== undefined && layer.elapsedS >= glyphFieldDurationS
+                && layer.stampTimeS !== undefined
+                && !(layer.stirs?.some((s) => layer.stampTimeS! >= s.at && layer.stampTimeS! - s.at < glyphFieldTrailLifeS) ?? false)
+                && !(layer.ripples?.some((r) => layer.stampTimeS! >= r.at && layer.stampTimeS! - r.at < glyphFieldRippleLifeS) ?? false);
+            if (isSettledAnimated || layer.mode === 'still') {
+                const planet = layer.planet;
+                const planetHasExtraKeys = planet !== undefined && Object.keys(planet).length > 3;
+                const needsCanonicalField = isSettledAnimated
+                    || layer.elapsedS !== undefined
+                    || layer.stampTimeS !== undefined
+                    || layer.stirs !== undefined
+                    || layer.ripples !== undefined
+                    || planetHasExtraKeys;
+                if (needsCanonicalField) {
+                    changed = true;
+                    out[i] = {
+                        ...layer,
+                        mode: 'still',
+                        elapsedS: undefined,
+                        stampTimeS: undefined,
+                        stirs: undefined,
+                        ripples: undefined,
+                        ...(planet ? { planet: { cx: planet.cx, cy: planet.cy, R: planet.R } } : {}),
+                    };
+                    continue;
+                }
             }
         }
         if (layer.kind === 'planet' && layer.settle !== undefined) {
@@ -351,7 +375,7 @@ export const GlyphSurface = React.memo(function GlyphSurface({
     useGlyphClock(motion, readiness, paint, warmWhenHidden, viewport, digitCadence);
 
     return <View pointerEvents="none" testID={testID} style={[style, { width, height }]}>
-        <canvas key={`gl-${dpr}-${cellW}-${cellH}`} ref={webgl} aria-hidden style={{ ...StyleSheet.absoluteFill, width, height, visibility: 'hidden' }} />
-        <canvas key={`still-${dpr}-${cellW}-${cellH}`} ref={still} aria-hidden style={{ ...StyleSheet.absoluteFill, width, height, visibility: 'hidden' }} />
+        <canvas key={`gl-${dpr}-${cellW}-${cellH}`} ref={webgl} width={0} height={0} aria-hidden style={{ ...StyleSheet.absoluteFill, width, height, visibility: 'hidden' }} />
+        <canvas key={`still-${dpr}-${cellW}-${cellH}`} ref={still} width={0} height={0} aria-hidden style={{ ...StyleSheet.absoluteFill, width, height, visibility: 'hidden' }} />
     </View>;
 });

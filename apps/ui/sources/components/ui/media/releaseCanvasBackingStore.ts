@@ -8,7 +8,9 @@ type CanvasSurface = { width: number; height: number };
  */
 export function releaseCanvasBackingStore(canvas: CanvasSurface | null | undefined, gl?: WebGL2RenderingContext | null): void {
     if (!canvas) return;
-    gl?.getExtension('WEBGL_lose_context')?.loseContext();
-    canvas.width = 0;
-    canvas.height = 0;
+    if (gl && !gl.isContextLost()) {
+        gl.getExtension('WEBGL_lose_context')?.loseContext();
+    }
+    if (canvas.width !== 0) canvas.width = 0;
+    if (canvas.height !== 0) canvas.height = 0;
 }

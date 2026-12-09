@@ -36,7 +36,7 @@ import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plu
 import { PLUGIN_MEDIA_SOURCE_ACTION_ROLES_V1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { preparePluginContributionPointDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/targeted';
 import { forwardPrecomputedDeclarationFields } from '@happier-dev/protocol/plugins/contributions/deferredDeclarationFields';
-import { samePluginUiMaterializationFacts, normalizePluginInstalledUiDeclarations, projectPluginUiInstalledPackage, type PluginUiActionProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { normalizePluginInstalledUiDeclarations, projectPluginUiInstalledPackage, type PluginUiActionProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { readPluginMachineMaterializations } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { preparePluginUiProjectionOrigins } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { prepareProjectionPluginIndex, publishProjectionWithInstalledPackages, type PublishedProjectionPluginIndex } from '@/sync/domains/plugins/ui/projectionUnionIndex';
@@ -708,7 +708,14 @@ function cloneMaterialization(
         uiArtifactSets: Map<PluginMachineMaterializationV1['uiArtifacts'], PluginMachineMaterializationV1['uiArtifacts']>;
     }>,
 ): PluginMachineMaterializationV1 {
-    if (previous && retainIfEqual(previous, materialization) === previous) return previous;
+    if (previous) {
+        if (previous === materialization) return previous;
+        if (sameMaterializationRowUnclocked(previous, materialization)) {
+            if (previous.observedAt === materialization.observedAt) return previous;
+            return freezeAvailabilitySnapshotValue({ ...previous, observedAt: materialization.observedAt });
+        }
+        if (previous.observedAt === materialization.observedAt && retainIfEqual(previous, materialization) === previous) return previous;
+    }
     // A decoded list is admitted once, immutable and shared by every Machine row
     // that reported it: retain it once per replacement, never copy it per row.
     const admittedUiArtifacts = isAdmittedPluginMachineUiArtifactSetV1(materialization.uiArtifacts)
@@ -858,7 +865,21 @@ function snapshotPluginAccountAvailabilitySnapshot(
         })),
         intentReads: freezeAvailabilitySnapshotValue(snapshot.intentReads.map((projection) => {
             const held = previousIntents.get(projection.pluginId);
-            if (held && retainIfEqual(held, projection) === held) return held;
+            if (held) {
+                if (held === projection) return held;
+                if (sameUnstampedIntentReadRow(held, projection)) {
+                    if (held.response.availabilityCursor === projection.response.availabilityCursor) return held;
+                    return freezeAvailabilitySnapshotValue({
+                        pluginId: held.pluginId,
+                        response: freezeAvailabilitySnapshotValue({
+                            ...held.response,
+                            availabilityCursor: projection.response.availabilityCursor,
+                        }),
+                    });
+                }
+                if (held.response.availabilityCursor === projection.response.availabilityCursor
+                    && retainIfEqual(held, projection) === held) return held;
+            }
             return freezeAvailabilitySnapshotValue({
                 pluginId: projection.pluginId,
                 response: snapshotIntentReadResponse(projection.response),
@@ -930,9 +951,19 @@ function mergeNamedPluginInventory(
  * anything else is replaced whole (`retainIfEqual`), never rebuilt. Local edits to the ordered
  * snapshot retain the unchanged rows beside them.
  */
-function retainAvailabilityRows<T>(previous: readonly T[] | undefined, next: readonly T[]): readonly T[] {
+function retainAvailabilityRows<T>(
+    previous: readonly T[] | undefined,
+    next: readonly T[],
+    isEqual?: (left: T, right: T) => boolean,
+): readonly T[] {
     if (!previous) return next;
-    const rows = next.map((row, index) => retainIfEqual(previous[index], row));
+    const rows = next.map((row, index) => {
+        const prior = previous[index];
+        if (prior === undefined) return row;
+        if (prior === row) return prior;
+        if (isEqual) return isEqual(prior, row) ? prior : row;
+        return retainIfEqual(prior, row);
+    });
     return previous.length === rows.length && rows.every((row, index) => row === previous[index])
         ? previous : Object.freeze(rows);
 }
@@ -1036,13 +1067,21 @@ function readInstalledPluginsAdmission(
 ): PluginAccountInstalledPluginsAdmission {
     if (admitted.kind === 'unavailable') return admitted;
     const snapshot = state!.snapshot;
-    return retainIfEqual(previous?.installed, Object.freeze({
+    const completeness = snapshot.inventoryComplete === false ? 'incomplete' : 'complete';
+    const plugins = readInstalledPluginRows(state!, scope, admitted.materializations,
+        previous?.installed.kind === 'available' ? previous.installed.plugins : [], previous?.state);
+    if (previous?.installed.kind === 'available'
+        && previous.installed.availabilityCursor === snapshot.availabilityCursor
+        && previous.installed.completeness === completeness
+        && previous.installed.plugins === plugins) {
+        return previous.installed;
+    }
+    return Object.freeze({
         kind: 'available',
         availabilityCursor: snapshot.availabilityCursor,
-        completeness: snapshot.inventoryComplete === false ? 'incomplete' : 'complete',
-        plugins: readInstalledPluginRows(state!, scope, admitted.materializations,
-            previous?.installed.kind === 'available' ? previous.installed.plugins : [], previous?.state),
-    }));
+        completeness,
+        plugins,
+    });
 }
 
 type InstalledPluginRows = Extract<PluginAccountInstalledPluginsAdmission, { kind: 'available' }>['plugins'];
@@ -1122,7 +1161,7 @@ function readInstalledPluginRows(state: AvailabilityProjectionState, scope: Serv
                     && oldReleases.length === censusReleases.length && oldReleases.every((release, index) => release === censusReleases[index])
                     && oldIntents.length === intents.length && oldIntents.every(({ response }, index) =>
                         response.release === intents[index]!.response.release
-                        && sameStrictJsonValue(response.intent, intents[index]!.response.intent)),
+                        && sameAccountPluginIntent(response.intent, intents[index]!.response.intent)),
             };
             releaseInputs.set(pluginId, input);
         }
@@ -1150,7 +1189,7 @@ function readInstalledPluginRows(state: AvailabilityProjectionState, scope: Serv
         const contributorDeclaration = release?.normalizedManifest ?? materialization.declaredManifest
             ?? bundle?.normalizedManifest ?? null;
         const declaration = contributorDeclaration ?? bundle?.presentationManifest ?? null;
-        let uiModel = incumbent && samePluginUiMaterializationFacts(incumbent.materialization, materialization) && incumbent.declaration === declaration
+        let uiModel = incumbent && sameMaterializationRowUnclocked(incumbent.materialization, materialization) && incumbent.declaration === declaration
             && incumbent.release === release ? incumbent.uiModel : undefined;
         if (!uiModel) {
             let byEntries = input.declarations.get(declaration);
@@ -1194,21 +1233,43 @@ function readInstalledPluginRows(state: AvailabilityProjectionState, scope: Serv
         // Release-less content stays with the live source: no census producer
         // will complete preparation of an omitted manifest or UI declaration.
         const missingDeclarationState = materialization.portableRelease ? 'preparing' : 'unavailable';
-        installations.push(retainIfEqual(incumbent, Object.freeze({
-            materialization,
-            declaration,
-            contributorDeclaration,
-            declarationState: declaration ? 'known' : missingDeclarationState,
-            uiDeclarationState: materialization.declaredUiEntries !== undefined || release ? 'known' : missingDeclarationState,
-            release,
-            execution: classifyMaterializationRelease(state, scope, materialization),
-            uiModel,
-        })));
+        const declarationState = declaration ? 'known' : missingDeclarationState;
+        const uiDeclarationState = materialization.declaredUiEntries !== undefined || release ? 'known' : missingDeclarationState;
+        const execution = classifyMaterializationRelease(state, scope, materialization);
+        if (incumbent
+            && incumbent.materialization === materialization
+            && incumbent.declaration === declaration
+            && incumbent.contributorDeclaration === contributorDeclaration
+            && incumbent.declarationState === declarationState
+            && incumbent.uiDeclarationState === uiDeclarationState
+            && incumbent.release === release
+            && incumbent.uiModel === uiModel
+            && sameReleaseClassification(incumbent.execution, execution)) {
+            installations.push(incumbent);
+        } else {
+            installations.push(Object.freeze({
+                materialization,
+                declaration,
+                contributorDeclaration,
+                declarationState,
+                uiDeclarationState,
+                release,
+                execution,
+                uiModel,
+            }));
+        }
     }
-    const plugins = [...byPluginId].sort(([a], [b]) => compareCodeUnits(a, b)).map(([pluginId, installations]) => retainIfEqual(previousPlugins.get(pluginId), Object.freeze({
-        pluginId,
-        installations: Object.freeze(installations),
-    })));
+    const plugins = [...byPluginId].sort(([a], [b]) => compareCodeUnits(a, b)).map(([pluginId, installations]) => {
+        const prior = previousPlugins.get(pluginId);
+        if (prior && prior.installations.length === installations.length
+            && installations.every((inst, index) => inst === prior.installations[index])) {
+            return prior;
+        }
+        return Object.freeze({
+            pluginId,
+            installations: Object.freeze(installations),
+        });
+    });
     // A cursor-only republication keeps the list, so consumers' per-list facts still hold.
     return plugins.length === previous.length && plugins.every((plugin, index) => plugin === previous[index])
         ? previous : Object.freeze(plugins);
@@ -1616,15 +1677,28 @@ function prepareBundledUiDeclarations(bundles: readonly PluginHostBundledUiDecla
         // The catalog owns executable slot coordinates. Client contributions
         // borrow Account custody too; their UI realm does not require a Machine.
         if (accountPresentation && presentationManifest) {
+            const reactNativeGraphsByArtifactId = new Map<string, Extract<PluginUiArtifactsManifestEntryV2, { tier: 'reactNative' }>[]>();
+            for (let i = 0; i < accountActionArtifactGraphs.length; i += 1) {
+                const graph = accountActionArtifactGraphs[i]!;
+                if (graph.tier !== 'reactNative') continue;
+                const list = reactNativeGraphsByArtifactId.get(graph.artifactId);
+                if (list) list.push(graph);
+                else reactNativeGraphsByArtifactId.set(graph.artifactId, [graph]);
+            }
             const slots = [...derivePluginAccountExecutionArtifactSlots(presentationManifest.contributes)
                 .map(({ contributionId, registrationRight }) => ({ contributionId, reference: registrationRight.target })),
                 ...derivePluginContributionRegistrationRights(presentationManifest.contributes).flatMap(right =>
                     right.target.realm === 'client'
                         ? [{ contributionId: right.family === 'actions' ? right.localId : `${right.family}/${right.localId}`, reference: right.target }] : [])];
             for (const { contributionId, reference } of slots) {
-                declaredArtifactGraphs.push(...accountActionArtifactGraphs.flatMap(graph => graph.tier === 'reactNative'
-                    && graph.artifactId === reference.artifactId && graph.executable.exports.includes(reference.exportName)
-                    ? [Object.freeze({ contributionId, graph })] : []));
+                const candidates = reactNativeGraphsByArtifactId.get(reference.artifactId);
+                if (!candidates) continue;
+                for (let j = 0; j < candidates.length; j += 1) {
+                    const graph = candidates[j]!;
+                    if (graph.executable.exports.includes(reference.exportName)) {
+                        declaredArtifactGraphs.push(Object.freeze({ contributionId, graph }));
+                    }
+                }
             }
         }
         const artifactGraphsByContributionId = new Map([...indexAvailabilityRows(declaredArtifactGraphs, entry => entry.contributionId)]
@@ -2014,7 +2088,7 @@ function retainUiMaterializations(previous: readonly PluginMachineMaterializatio
     const rows = next.map(row => {
         const key = materializationLookupKey(row);
         const before = preceding.get(key);
-        return { key, row: before && samePluginUiMaterializationFacts(before, row) ? before : row };
+        return { key, row: before && sameMaterializationRowUnclocked(before, row) ? before : row };
     }).sort((left, right) => compareCodeUnits(left.key, right.key)).map(({ row }) => row);
     return previous?.length === rows.length && rows.every((row, index) => row === previous[index])
         ? previous : Object.freeze(rows);
@@ -2036,8 +2110,9 @@ function retainUiInstalledPlugins(previous: PluginAccountUiProjectionInputs['ins
         const installations = plugin.installations.map(installation => {
             const key = materializationLookupKey(installation.materialization);
             const before = previousInstallations.get(key);
-            const execution = retainIfEqual(before?.execution, installation.execution);
-            const unchanged = before && samePluginUiMaterializationFacts(before.materialization, installation.materialization)
+            const execution = before && sameReleaseClassification(before.execution, installation.execution)
+                ? before.execution : installation.execution;
+            const unchanged = before && sameMaterializationRowUnclocked(before.materialization, installation.materialization)
                 && before.declaration === installation.declaration && before.contributorDeclaration === installation.contributorDeclaration
                 && before.release === installation.release
                 && before.declarationState === installation.declarationState && before.uiDeclarationState === installation.uiDeclarationState
@@ -2053,20 +2128,65 @@ function retainUiInstalledPlugins(previous: PluginAccountUiProjectionInputs['ins
 }
 
 /** Share unchanged family rows once, when this descriptive model is published. Rows are identity-bound (projection proofs), so each is kept or replaced whole, never rebuilt. */
-function retainAccountUiProjectionRows(previous: PluginUiProjectionModel | null | undefined, next: PluginUiProjectionModel | null): PluginUiProjectionModel | null {
+function retainAccountUiProjectionRows(
+    previous: PluginUiProjectionModel | null | undefined,
+    next: PluginUiProjectionModel | null,
+    scoped = false,
+): PluginUiProjectionModel | null {
     if (!previous || !next) return next;
-    const families = Object.fromEntries(Object.entries(next).map(([key, value]) => {
-        const before: unknown = previous[key as keyof PluginUiProjectionModel];
+    const families: Record<string, unknown> = {};
+    let allFamiliesSame = true;
+    const nextKeys = Object.keys(next);
+    for (let i = 0; i < nextKeys.length; i += 1) {
+        const key = nextKeys[i]!;
+        const value: unknown = (next as unknown as Readonly<Record<string, unknown>>)[key];
+        const before: unknown = (previous as unknown as Readonly<Record<string, unknown>>)[key];
+        if (value === before) {
+            families[key] = before;
+            continue;
+        }
         if (!value || typeof value !== 'object' || Array.isArray(value)
             || !before || typeof before !== 'object' || Array.isArray(before)) {
-            return [key, retainIfEqual(before, value)];
+            const retained = retainIfEqual(before, value);
+            families[key] = retained;
+            if (retained !== before) allFamiliesSame = false;
+            continue;
         }
         const previousRows = before as Readonly<Record<string, unknown>>;
-        const rows = Object.freeze(Object.fromEntries(Object.entries(value).map(([id, row]) =>
-            [id, retainIfEqual(previousRows[id], row)])));
-        return [key, retainIfEqual(before, rows)];
-    }));
-    return retainIfEqual(previous, Object.freeze({ ...next, ...families }));
+        const nextRows = value as Readonly<Record<string, unknown>>;
+        const rowKeys = Object.keys(nextRows);
+        if (rowKeys.length === 0) {
+            if (!scoped && Object.keys(previousRows).length === 0) {
+                families[key] = before;
+            } else {
+                families[key] = value;
+                allFamiliesSame = false;
+            }
+            continue;
+        }
+        const rows: Record<string, unknown> = {};
+        let allRowsMatchBefore = !scoped;
+        for (let j = 0; j < rowKeys.length; j += 1) {
+            const id = rowKeys[j]!;
+            const prevRow = previousRows[id];
+            const retainedRow = retainIfEqual(prevRow, nextRows[id]);
+            if (id === '__proto__') Object.defineProperty(rows, id, { value: retainedRow, enumerable: true, configurable: true, writable: true });
+            else rows[id] = retainedRow;
+            if (allRowsMatchBefore && (!Object.hasOwn(previousRows, id) || prevRow !== retainedRow)) {
+                allRowsMatchBefore = false;
+            }
+        }
+        if (allRowsMatchBefore && Object.keys(previousRows).length === rowKeys.length) {
+            families[key] = before;
+        } else {
+            families[key] = Object.freeze(rows);
+            allFamiliesSame = false;
+        }
+    }
+    if (!scoped && allFamiliesSame && Object.keys(previous).length === nextKeys.length) {
+        return previous;
+    }
+    return Object.freeze({ ...next, ...families }) as PluginUiProjectionModel;
 }
 
 type AvailabilityObservation = Readonly<{
@@ -2160,10 +2280,223 @@ function deriveDeclarationAvailabilityObservations(state: AvailabilityProjection
 }
 
 const unclockedMaterializationCache = new WeakMap<PluginMachineMaterializationV1, Omit<PluginMachineMaterializationV1, 'observedAt'>>();
+const targetedMaterializationRowCache = new WeakMap<
+    PluginMachineMaterializationV1,
+    WeakMap<PluginPortableReleaseManifestV1, PluginMachineMaterializationV1>
+>();
 const unstampedIntentReadCache = new WeakMap<
     PluginAccountAvailabilityIntentReadProjection,
     Readonly<{ pluginId: string; response: Omit<PluginAccountAvailabilityIntentReadProjection['response'], 'availabilityCursor'> }>
 >();
+
+function readTargetedMaterializationRow(
+    materialization: PluginMachineMaterializationV1,
+    declaration: PluginPortableReleaseManifestV1,
+): PluginMachineMaterializationV1 {
+    if (materialization.declaredManifest === declaration) return materialization;
+    if (Object.isFrozen(materialization)) {
+        let byDecl = targetedMaterializationRowCache.get(materialization);
+        const cached = byDecl?.get(declaration);
+        if (cached) return cached;
+        const row = Object.freeze({ ...materialization, declaredManifest: declaration });
+        if (!byDecl) {
+            byDecl = new WeakMap();
+            targetedMaterializationRowCache.set(materialization, byDecl);
+        }
+        byDecl.set(declaration, row);
+        return row;
+    }
+    return Object.freeze({ ...materialization, declaredManifest: declaration });
+}
+
+function sameStringArray(left: readonly string[], right: readonly string[]): boolean {
+    if (left === right) return true;
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+        if (left[i] !== right[i]) return false;
+    }
+    return true;
+}
+
+function sameHostingCapability(
+    left: PluginAccountAvailabilityIntentReadResponseV1['hostingCapability'],
+    right: PluginAccountAvailabilityIntentReadResponseV1['hostingCapability'],
+): boolean {
+    if (left === right) return true;
+    if (left.enabled !== right.enabled) return false;
+    if (!left.enabled) return true;
+    const rightEnabled = right as Extract<typeof right, { enabled: true }>;
+    return left.maxArtifactBytes === rightEnabled.maxArtifactBytes
+        && left.maxAccountBytes === rightEnabled.maxAccountBytes;
+}
+
+function sameAccountPluginIntent(
+    left: PluginAccountAvailabilityIntentReadResponseV1['intent'],
+    right: PluginAccountAvailabilityIntentReadResponseV1['intent'],
+): boolean {
+    if (left === right) return true;
+    if (!left || !right) return false;
+    if (left.pluginId !== right.pluginId
+        || left.desiredVersion !== right.desiredVersion
+        || left.enabled !== right.enabled
+        || left.offlineUiHosting !== right.offlineUiHosting
+        || left.revision !== right.revision
+        || left.writableCollections.length !== right.writableCollections.length) {
+        return false;
+    }
+    if (left.projectScope !== right.projectScope) {
+        if (!left.projectScope || !right.projectScope) return false;
+        if (left.projectScope.kind !== right.projectScope.kind
+            || !sameStringArray(left.projectScope.projectKeys, right.projectScope.projectKeys)) {
+            return false;
+        }
+    }
+    if (left.writableCollections !== right.writableCollections) {
+        for (let i = 0; i < left.writableCollections.length; i += 1) {
+            const a = left.writableCollections[i]!;
+            const b = right.writableCollections[i]!;
+            if (a === b) continue;
+            if (a.pluginId !== b.pluginId
+                || a.collectionId !== b.collectionId
+                || a.schemaVersion !== b.schemaVersion
+                || a.contractDigest !== b.contractDigest) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+function sameReleaseClassification(
+    left: PluginAccountAvailabilityReleaseClassificationV1 | undefined,
+    right: PluginAccountAvailabilityReleaseClassificationV1,
+): boolean {
+    if (left === right) return true;
+    if (!left) return false;
+    if (left.serverIdentityId !== right.serverIdentityId
+        || left.releaseContent !== right.releaseContent
+        || left.materializationRef.machineId !== right.materializationRef.machineId
+        || left.materializationRef.materializationId !== right.materializationRef.materializationId
+        || left.materializationRef.pluginId !== right.materializationRef.pluginId
+        || left.validation.kind !== right.validation.kind) {
+        return false;
+    }
+    if (left.validation.kind === 'rejected' && right.validation.kind === 'rejected') {
+        return left.validation.reason === right.validation.reason;
+    }
+    return true;
+}
+
+function sameMaterializationRowUnclocked(
+    left: Omit<PluginMachineMaterializationV1, 'observedAt'>,
+    right: Omit<PluginMachineMaterializationV1, 'observedAt'>,
+): boolean {
+    if (left === right) return true;
+    if (left.serverIdentityId !== right.serverIdentityId
+        || left.machineId !== right.machineId
+        || left.materializationId !== right.materializationId
+        || left.pluginId !== right.pluginId
+        || left.version !== right.version
+        || left.sourceClass !== right.sourceClass
+        || left.portableRelease !== right.portableRelease
+        || left.enabled !== right.enabled
+        || left.trustState !== right.trustState
+        || left.archiveDigestSha256 !== right.archiveDigestSha256) {
+        return false;
+    }
+    if (left.declaredManifest !== right.declaredManifest) {
+        if (!left.declaredManifest || !right.declaredManifest
+            || !sameStrictJsonValue(left.declaredManifest, right.declaredManifest)) {
+            return false;
+        }
+    }
+    if (left.declaredUiEntries !== right.declaredUiEntries) {
+        if (!left.declaredUiEntries || !right.declaredUiEntries
+            || !sameStrictJsonValue(left.declaredUiEntries, right.declaredUiEntries)) {
+            return false;
+        }
+    }
+    if (left.uiArtifacts !== right.uiArtifacts) {
+        if (left.uiArtifacts.length !== right.uiArtifacts.length) return false;
+        if (left.uiArtifacts.length > 0 && !sameStrictJsonValue(left.uiArtifacts, right.uiArtifacts)) return false;
+    }
+    return true;
+}
+
+function sameUnclockedMaterializationList(
+    left: readonly Omit<PluginMachineMaterializationV1, 'observedAt'>[],
+    right: readonly Omit<PluginMachineMaterializationV1, 'observedAt'>[],
+): boolean {
+    if (left === right) return true;
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+        if (!sameMaterializationRowUnclocked(left[i]!, right[i]!)) return false;
+    }
+    return true;
+}
+
+function sameUnstampedIntentReadRow(
+    left: Readonly<{ pluginId: string; response: Omit<PluginAccountAvailabilityIntentReadProjection['response'], 'availabilityCursor'> }>,
+    right: Readonly<{ pluginId: string; response: Omit<PluginAccountAvailabilityIntentReadProjection['response'], 'availabilityCursor'> }>,
+): boolean {
+    if (left === right) return true;
+    if (left.pluginId !== right.pluginId) return false;
+    const a = left.response;
+    const b = right.response;
+    if (a === b) return true;
+    if (a.release !== b.release
+        || a.managedResourcesReviewed !== b.managedResourcesReviewed
+        || a.uiArtifacts.length !== b.uiArtifacts.length
+        || a.packageAssets.length !== b.packageAssets.length
+        || !sameHostingCapability(a.hostingCapability, b.hostingCapability)
+        || !sameAccountPluginIntent(a.intent, b.intent)) {
+        return false;
+    }
+    if (a.currentDeclaration !== b.currentDeclaration) {
+        if (!a.currentDeclaration || !b.currentDeclaration
+            || a.currentDeclaration.declarationDigestSha256 !== b.currentDeclaration.declarationDigestSha256) {
+            return false;
+        }
+    }
+    if (a.uiArtifacts.length > 0 && a.uiArtifacts !== b.uiArtifacts
+        && !sameStrictJsonValue(a.uiArtifacts, b.uiArtifacts)) return false;
+    if (a.packageAssets.length > 0 && a.packageAssets !== b.packageAssets
+        && !sameStrictJsonValue(a.packageAssets, b.packageAssets)) return false;
+    if (a.machineDeclarations !== b.machineDeclarations
+        && (!a.machineDeclarations || !b.machineDeclarations || !sameStrictJsonValue(a.machineDeclarations, b.machineDeclarations))) return false;
+    if (a.declarationBodies !== b.declarationBodies
+        && (!a.declarationBodies || !b.declarationBodies || !sameStrictJsonValue(a.declarationBodies, b.declarationBodies))) return false;
+    if (a.managedResources !== b.managedResources
+        && (!a.managedResources || !b.managedResources || !sameStrictJsonValue(a.managedResources, b.managedResources))) return false;
+    return true;
+}
+
+function sameUnstampedIntentReadList(
+    left: readonly Readonly<{ pluginId: string; response: Omit<PluginAccountAvailabilityIntentReadProjection['response'], 'availabilityCursor'> }>[],
+    right: readonly Readonly<{ pluginId: string; response: Omit<PluginAccountAvailabilityIntentReadProjection['response'], 'availabilityCursor'> }>[],
+): boolean {
+    if (left === right) return true;
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+        if (!sameUnstampedIntentReadRow(left[i]!, right[i]!)) return false;
+    }
+    return true;
+}
+
+function sameMachineMaterializationsUnclocked(
+    left: AvailabilityObservation['value']['machineMaterializations'],
+    right: AvailabilityObservation['value']['machineMaterializations'],
+): boolean {
+    if (left === right) return true;
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+        const a = left[i]!;
+        const b = right[i]!;
+        if (a === b) continue;
+        if (a.machineIndex !== b.machineIndex || !sameUnclockedMaterializationList(a.materializations, b.materializations)) return false;
+    }
+    return true;
+}
 
 function unclockMaterializationRow(row: PluginMachineMaterializationV1): Omit<PluginMachineMaterializationV1, 'observedAt'> {
     if (Object.isFrozen(row)) {
@@ -2236,16 +2569,28 @@ function deriveAvailabilityObservations(state: AvailabilityProjectionState,
             if (rows) rows.push(declaration); else accountDeclarations.set(target, [declaration]);
         }
     }
-    for (const installation of installed.kind === 'available' ? installed.plugins.flatMap(plugin => plugin.installations) : []) {
-        const { materialization, contributorDeclaration: declaration } = installation;
-        const targets = new Set(declaration?.contributes.targetedPluginContributions.map(contribution => contribution.target.pluginId));
-        // The observation carries the resolved declaration only as a change fact;
-        // the Machine census and execution authority remain unchanged.
-        const row = declaration ? { ...materialization, declaredManifest: declaration } : materialization;
-        for (const target of targets) {
-            if (target === row.pluginId) continue;
-            const rows = targetedMaterializations.get(target);
-            if (rows) rows.push(row); else targetedMaterializations.set(target, [row]);
+    if (installed.kind === 'available') {
+        for (let p = 0; p < installed.plugins.length; p += 1) {
+            const installations = installed.plugins[p]!.installations;
+            for (let i = 0; i < installations.length; i += 1) {
+                const { materialization, contributorDeclaration: declaration } = installations[i]!;
+                const targeted = declaration?.contributes.targetedPluginContributions;
+                if (!targeted || targeted.length === 0) continue;
+                let targets: Set<string> | undefined;
+                for (let t = 0; t < targeted.length; t += 1) {
+                    const target = targeted[t]!.target.pluginId;
+                    if (target === materialization.pluginId) continue;
+                    (targets ??= new Set()).add(target);
+                }
+                if (!targets) continue;
+                // The observation carries the resolved declaration only as a change fact;
+                // the Machine census and execution authority remain unchanged.
+                const row = readTargetedMaterializationRow(materialization, declaration!);
+                for (const target of targets) {
+                    const rows = targetedMaterializations.get(target);
+                    if (rows) rows.push(row); else targetedMaterializations.set(target, [row]);
+                }
+            }
         }
     }
     const releases = state.releasesByPluginId;
@@ -2284,9 +2629,15 @@ function deriveAvailabilityObservations(state: AvailabilityProjectionState,
         }
         if (!sameArrayElementsFast(left.machines, right.machines) && !sameStrictJsonValue(left.machines, right.machines)) return false;
         if (!sameArrayElementsFast(left.releases, right.releases) && !sameStrictJsonValue(left.releases, right.releases)) return false;
-        if (!sameArrayElementsFast(left.intentReads, right.intentReads) && !sameStrictJsonValue(left.intentReads, right.intentReads)) return false;
-        if (!sameArrayElementsFast(left.materializations, right.materializations) && !sameStrictJsonValue(left.materializations, right.materializations)) return false;
-        if (!sameMachineMaterializationsFast(left.machineMaterializations, right.machineMaterializations) && !sameStrictJsonValue(left.machineMaterializations, right.machineMaterializations)) return false;
+        if (!sameArrayElementsFast(left.intentReads, right.intentReads)
+            && !sameUnstampedIntentReadList(left.intentReads, right.intentReads)
+            && !sameStrictJsonValue(left.intentReads, right.intentReads)) return false;
+        if (!sameArrayElementsFast(left.materializations, right.materializations)
+            && !sameUnclockedMaterializationList(left.materializations, right.materializations)
+            && !sameStrictJsonValue(left.materializations, right.materializations)) return false;
+        if (!sameMachineMaterializationsFast(left.machineMaterializations, right.machineMaterializations)
+            && !sameMachineMaterializationsUnclocked(left.machineMaterializations, right.machineMaterializations)
+            && !sameStrictJsonValue(left.machineMaterializations, right.machineMaterializations)) return false;
         return true;
     };
     const observe = (value: AvailabilityObservation['value'], prior?: AvailabilityObservation): AvailabilityObservation =>
@@ -2303,7 +2654,8 @@ function deriveAvailabilityObservations(state: AvailabilityProjectionState,
     // Every plugin observes the same ordered Machine census. Only Machines
     // with that plugin's rows supply a plugin-specific observation.
     const machines = retainAvailabilityRows(previous?.empty.value.machines,
-        Object.freeze(snapshot.snapshots.map(({ serverIdentityId, machineId }) => Object.freeze({ serverIdentityId, machineId }))));
+        Object.freeze(snapshot.snapshots.map(({ serverIdentityId, machineId }) => Object.freeze({ serverIdentityId, machineId }))),
+        (left, right) => left.serverIdentityId === right.serverIdentityId && left.machineId === right.machineId);
     const byPluginAndMachine = new Map<string, Map<number, PluginMachineMaterializationV1[]>>();
     snapshot.snapshots.forEach((machine, machineIndex) => {
         for (const row of machine.materializations) {
@@ -2738,7 +3090,7 @@ function deriveAccountUiProjection(input: Readonly<{
                     ? selected.manifest.contributes.actions : readBundledActionPresentations(bundle)),
             }]; })) }),
     }) : null;
-    const retained = retainAccountUiProjectionRows(previous?.model, model);
+    const retained = retainAccountUiProjectionRows(previous?.model, model, scopedPluginIds !== undefined);
     const prepared = retained ? preparePluginUiProjectionOrigins(retained) : null;
     if (scopedPluginIds !== undefined && previous) {
         return {
@@ -3161,7 +3513,8 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
         const sameScope = state !== null && areServerAccountScopesEqual(state.scope, next.scope);
         const sameCoverage = sameScope && state!.namedInventoryOnly === next.namedInventoryOnly;
         const sameIntentReads = sameScope && state!.snapshot.intentReads === next.snapshot.intentReads;
-        const sameRetirements = sameScope && sameStrictJsonValue(state!.retiredPluginIds ?? [], next.retiredPluginIds ?? []);
+        const sameIntentFacts = sameIntentReads || (sameScope && sameUnstampedIntentReadList(state!.snapshot.intentReads, next.snapshot.intentReads));
+        const sameRetirements = sameScope && sameStringArray(state!.retiredPluginIds ?? [], next.retiredPluginIds ?? []);
         if (declarationBodies && !areServerAccountScopesEqual(declarationBodies.scope, next.scope)) declarationBodies = null;
         if (sameCoverage && state!.snapshot.availabilityCursor === next.snapshot.availabilityCursor
             && state!.intentCensusIncomplete === next.intentCensusIncomplete
@@ -3170,7 +3523,7 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
             && state!.snapshot.materializations === next.snapshot.materializations
             && state!.snapshot.snapshots === next.snapshot.snapshots
             && state!.snapshot.releases === next.snapshot.releases
-            && sameStrictJsonValue(state!.stalePluginIds, next.stalePluginIds)
+            && sameStringArray(state!.stalePluginIds, next.stalePluginIds)
             && sameRetirements) return false;
         const nextState = Object.freeze({ ...next,
             bundledUiByPluginId,
@@ -3181,10 +3534,14 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
             releasesByPluginId: sameScope && state!.snapshot.releases === next.snapshot.releases
                 ? state!.releasesByPluginId : indexAvailabilityRows(next.snapshot.releases ?? [], row => row.ref.pluginId),
         });
-        const admitted = retainIfEqual(sameScope ? derived?.materializations : undefined,
-            readMaterializationAdmission(nextState, nextState.scope));
+        const rawAdmitted = readMaterializationAdmission(nextState, nextState.scope);
+        const prevAdmitted = sameScope ? derived?.materializations : undefined;
+        const admitted = prevAdmitted && prevAdmitted.kind === 'available' && rawAdmitted.kind === 'available'
+            && prevAdmitted.availabilityCursor !== rawAdmitted.availabilityCursor
+            ? rawAdmitted
+            : retainIfEqual(prevAdmitted, rawAdmitted);
         // Machine facts and the census cursor publish independently of Account UI declarations.
-        const accountUi = derived && sameCoverage && sameIntentReads && sameRetirements && state!.bundledUiByPluginId === bundledUiByPluginId
+        const accountUi = derived && sameCoverage && sameIntentFacts && sameRetirements && state!.bundledUiByPluginId === bundledUiByPluginId
             ? derived.accountUi
             : deriveAccountUiProjection({ scope: nextState.scope, hostBundledUi }, nextState, sameScope ? derived?.accountUi : undefined, undefined, sameScope ? state! : undefined);
         const nextProjection = {
@@ -3460,11 +3817,15 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
                 .map(entry => {
                     const held = previousIntentReads.get(entry.pluginId);
                     if (held === entry) return held;
-                    const release = retainIfEqual(held?.response.release, entry.response.release);
+                    const release = held?.response.release === entry.response.release
+                        ? entry.response.release
+                        : retainIfEqual(held?.response.release, entry.response.release);
                     return release === entry.response.release ? entry : Object.freeze({ ...entry,
                         response: Object.freeze({ ...entry.response, release }) });
                 })
-                .sort((left, right) => compareCodeUnits(left.pluginId, right.pluginId))));
+                .sort((left, right) => compareCodeUnits(left.pluginId, right.pluginId))),
+                (left, right) => left.response.availabilityCursor === right.response.availabilityCursor
+                    && sameUnstampedIntentReadRow(left, right));
             const retainedPluginIds = new Set(intentReads.map((entry) => entry.pluginId));
             const stalePluginIds = new Set(canMerge ? previous.stalePluginIds : []);
             for (const pluginId of replacedPluginIds) stalePluginIds.delete(pluginId);
@@ -3490,9 +3851,17 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
                     ),
                     intentReads,
                     snapshots: retainAvailabilityRows(canMerge ? previous.snapshot.snapshots : undefined,
-                        Object.freeze(inventory.snapshots)),
+                        Object.freeze(inventory.snapshots),
+                        (left, right) => left.serverIdentityId === right.serverIdentityId
+                            && left.machineId === right.machineId
+                            && left.materializations.length === right.materializations.length
+                            && left.materializations.every((row, index) => {
+                                const other = right.materializations[index]!;
+                                return row === other || (row.observedAt === other.observedAt && sameMaterializationRowUnclocked(row, other));
+                            })),
                     materializations: retainAvailabilityRows(canMerge ? previous.snapshot.materializations : undefined,
-                        Object.freeze(inventory.materializations)),
+                        Object.freeze(inventory.materializations),
+                        (left, right) => left.observedAt === right.observedAt && sameMaterializationRowUnclocked(left, right)),
                     releases: retainAvailabilityRows(canMerge ? previous.snapshot.releases : undefined,
                         Object.freeze(inventory.releases)),
                 }),
