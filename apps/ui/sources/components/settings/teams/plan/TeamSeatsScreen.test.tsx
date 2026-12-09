@@ -43,6 +43,8 @@ const { TeamSeatsScreen } = await import('./TeamSeatsScreen');
 const { TeamUsageScreen } = await import('./TeamUsageScreen');
 const { TeamSeatReviewSheet } = await import('./TeamSeatReviewSheet');
 const { Modal } = await import('@/modal');
+// The Home front door loads the Action executor on its first read; resolve that graph before any case's deadline starts.
+await import('@/sync/ops/actions/defaultActionExecutor');
 
 const SEATS_PATH = '/v1/teams/billing/seats';
 const DECIDE_PATH = '/v1/teams/seats/requests/decide';
