@@ -485,13 +485,22 @@ export async function captureSavedSecretSourcePreparationForOperation(input: Rea
     const store = context ? createCliProfileStoreForOperation({ operationContext: context, signal: input.signal })
       : createCliProfileStore({ credentials, signal: input.signal });
     const source = await store.readSourceSnapshot();
+    if (context) {
+      const ownerSnapshot = context.readSnapshot();
+      if (!ownerSnapshot) throw new Error('saved_secret_account_lifetime_changed');
+      // Reconcile the invocation with the Home revision this census already read.
+      if (source.version > ownerSnapshot.settingsVersion && !await context.replaceAccountSettings({
+        ...ownerSnapshot, source: 'network', settings: AccountSettingsSchema.parse(source.raw),
+        rawSettings: source.raw, settingsVersion: source.version, loadedAtMs: Date.now(),
+        ...readAccountSettingsSecretReadCustody(credentials),
+      }, input.signal)) throw new Error('saved_secret_account_lifetime_changed');
+    }
     let profileCatalog = await store.readProfileCatalog();
     if (profileCatalog.status !== 'ready' || profileCatalog.source === undefined) {
       throw new Error('saved_secret_profile_catalog_unavailable');
     }
     if (context) {
-      const ownerSnapshot = context.readSnapshot();
-      if (!ownerSnapshot || !await context.commitProfileCatalog({ expectedSettingsVersion: ownerSnapshot.settingsVersion, catalog: profileCatalog })) {
+      if (!await context.commitProfileCatalog({ expectedSettingsVersion: source.version, catalog: profileCatalog })) {
         throw new Error('saved_secret_profile_catalog_unavailable');
       }
       const publishedCatalog = context.readSnapshot()?.profileCatalog;

@@ -96,6 +96,8 @@ describe('personal Saved Secret key rotation', () => {
         let sourcePending: Promise<void> | undefined;
         let profileAccountId = accountId;
         let presentationInvalid = false;
+        let settingsVersion = 0;
+        let profileRows: { id: string; revision: number; content: null }[] = [];
         vi.stubGlobal('fetch', async () => Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {} })));
         vi.mocked(axios.get).mockImplementation(async (url, config) => {
             const path = new URL(String(url)).pathname;
@@ -109,15 +111,15 @@ describe('personal Saved Secret key rotation', () => {
             if (path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1) return { status: 200, data: presentationInvalid
                 ? { status: 'present', revision: 1, content: { t: 'encrypted', c: 'invalid-fixture' } } : { status: 'absent' } };
             if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
-            if (path.endsWith('/currentness')) return { status: 200, data: { mode, version: 1, settingsVersion: 0,
+            if (path.endsWith('/currentness')) return { status: 200, data: { mode, version: 1, settingsVersion,
                 signingKeyFingerprint: null, contentKeyFingerprint: fingerprint, updatedAt: 1,
                 recipientEnvelopeReadiness: mode === 'plain' ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } } };
             if (path === '/v2/account/settings') {
                 await sourcePending;
-                return { status: 200, data: { version: 0, content: { t: 'plain', v: {} } } };
+                return { status: 200, data: { version: settingsVersion, content: { t: 'plain', v: {} } } };
             }
             if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
-            if (path === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [], nextCursor: null,
+            if (path === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: profileRows, nextCursor: null,
                 complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } } };
             if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return { status: 200, data: { status: 'ready', revision: 1 } };
             if (path === PROFILE_TRANSFER_ROUTE_V1 || path.startsWith('/v1/account/')) return { status: 200, data: { status: 'absent' } };
@@ -128,6 +130,10 @@ describe('personal Saved Secret key rotation', () => {
             releaseSource() { releaseSource?.(); },
             mismatchProfile() { profileAccountId = 'other-account'; },
             invalidatePresentation() { presentationInvalid = true; },
+            observeDeletedProfile() {
+                settingsVersion = 1;
+                profileRows = [{ id: 'deleted-profile', revision: 1, content: null }];
+            },
         };
     }
     it('reads each selected export resource at acquisition and settlement and preserves per-item refusals', async () => {
@@ -246,6 +252,16 @@ describe('personal Saved Secret key rotation', () => {
             expect(fixture.started.has('/v1/account/profile')).toBe(true);
             expect(fixture.started.has(CONNECTED_PRESENTATION_ROWS_ROUTE_V1)).toBe(true);
         } finally { fixture.releaseSource(); await pending; }
+    });
+    it('lists an exact Saved Secret after Profile deletion advances the retained Settings revision', async () => {
+        const fixture = finiteFixture();
+        fixture.observeDeletedProfile();
+        const execute = createCliPersonalSavedSecretActionExecute({ ...fixture,
+            home: async () => { throw new Error('List must not mutate'); } });
+        await expect(execute({ actionId: 'secrets.list', input: { secretId: 'item-1' }, context: { surface: 'cli' } }))
+            .resolves.toMatchObject({ secrets: [{ secretId: 'item-1', updatedAt: 7 }] });
+        const settingsReads = vi.mocked(axios.get).mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v2/account/settings');
+        expect(settingsReads).toHaveLength(2);
     });
     it.each(['account', 'encryption'] as const)('refuses reference capture on %s mismatch without mutation', async kind => {
         const fixture = finiteFixture();
