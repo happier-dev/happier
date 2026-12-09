@@ -5,6 +5,7 @@ const isDeepStrictEqual = (left: unknown, right: unknown): boolean => sameStrict
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { hasDeploymentReceiptContentV1, type DeploymentRestoreActivationReferenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { resolveDeploymentRestoreCaptureV1, type DeploymentRestoreResolvedCaptureV1 } from '@happier-dev/deployments';
+import { TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1, usesOwnTelemetryCollectorV1 } from '@happier-dev/deployments/telemetry';
 import type { DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -432,12 +433,17 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         railpackRuntimeVariableNames: selectEnvironmentVariableBindingsForPhaseV1(
                             environment.content.bindings, 'runtime', { railpack: true }).map(binding => binding.name) }),
                     onTelemetryProjection: facts => {
-                        telemetrySampling = facts.flatMap(({ service, samplingProvenance, usesOwnCollector }) =>
-                            samplingProvenance || usesOwnCollector ? [{
+                        telemetrySampling = facts.flatMap(({ service, samplingProvenance, usesOwnCollector, declaredEnvironmentNames }) => {
+                            const declaresNoOtlpKeys = declaredEnvironmentNames !== undefined
+                                && !usesOwnTelemetryCollectorV1(declaredEnvironmentNames)
+                                && !TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1.some(name => declaredEnvironmentNames.has(name));
+                            return samplingProvenance || usesOwnCollector || declaresNoOtlpKeys ? [{
                                 service,
                                 ...(samplingProvenance ? { provenance: samplingProvenance } : {}),
                                 ...(usesOwnCollector ? { collectorOrigin: 'appOwned' as const } : {}),
-                            }] : []);
+                                ...(declaresNoOtlpKeys ? { declaresNoOtlpKeys: true as const } : {}),
+                            }] : [];
+                        });
                         const telemetryTokenHash = secretMaterial?.telemetryTokenHash;
                         const telemetryMachineId = environment.environment.telemetryMachineId;
                         deliveredTelemetry = facts.some(fact => fact.receivesTelemetry) && telemetryMachineId && telemetryTokenHash

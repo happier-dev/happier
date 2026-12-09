@@ -411,6 +411,7 @@ describe('own-server target at the Action host boundary', () => {
             ...(replaceRoute ? { recreateContainerIds: true } : {}) });
         vi.stubEnv('PATH', `${join(root, 'docker')}${delimiter}${process.env.PATH ?? ''}`);
         const registeredImage = await docker.registerImage('app', 'A');
+        const workerImage = scenario === 'telemetry_delivery' ? await docker.registerImage('worker', 'A') : null;
         const image = scenario === 'joining_current_successor'
             ? { ...registeredImage, registryReference: `registry.example.test/app@${registeredImage.manifestDigest}` } : registeredImage;
         if (scenario === 'joining_current_successor') {
@@ -435,6 +436,7 @@ describe('own-server target at the Action host boundary', () => {
                 ...(previewCopy ? { DATABASE_URL: previewCompanion ? 'postgres://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}'
                     : 'postgres://${DB_USER}:${DB_PASSWORD}@database:5432/${DB_NAME}' }
                     : { DEPLOY_PASSWORD: '${DEPLOY_PASSWORD:?required}' }) } },
+                ...(workerImage ? { worker: { image: workerImage.registryReference, environment: { WORKER_MODE: 'private-test-value' } } } : {}),
                 ...(previewCopy && !previewCompanion ? { database: { image: 'postgres:17', environment: {
                     POSTGRES_USER: '${DB_USER}', POSTGRES_PASSWORD: '${DB_PASSWORD}', POSTGRES_DB: '${DB_NAME}' },
                     volumes: [{ type: 'volume', source: 'postgres-data', target: '/var/lib/postgresql/data' }] } } : {}),
@@ -507,7 +509,7 @@ describe('own-server target at the Action host boundary', () => {
             controller: { machineId: environment.environment.controllerMachineId, installationId: 'installation-a' },
             builder: { machineId: environment.environment.buildMachineId!, installationId: 'installation-a' }} };
         receipt.content.machineResults = [];
-        receipt.content.images = [image];
+        receipt.content.images = workerImage ? [image, workerImage] : [image];
         if (storedPrivatePublication) {
             if (environment.content.definition.kind !== 'stored') throw new Error('Stored fixture required');
             receipt.content.sourceIntent = environment.content.definition;
@@ -4835,8 +4837,9 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
             expect(review.reviewedEffect).toMatchObject({ storage: { warnings: [
                 { kind: 'concurrent_writers', service: 'app', target: '/data', replicas: 2 },
             ] } });
-            expect(review.reviewedEffect).toMatchObject({ inspection: 'complete', services: [{ name: 'app', replicas: 2,
-                resources: { cpus: '1.0', memory: '128M' } }], risks: expect.arrayContaining([
+            expect(review.reviewedEffect).toMatchObject({ inspection: 'complete',
+                services: [{ name: 'app', replicas: 2, resources: { cpus: '1.0', memory: '128M' } },
+                    ...(workerImage ? [{ name: 'worker' }] : [])], risks: expect.arrayContaining([
                     { kind: 'privileged', service: 'app' }, { kind: 'non_loopback_publish', service: 'app' },
                     { kind: 'missing_reboot_restart_policy', service: 'app' },
                 ]) });
@@ -4908,10 +4911,11 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     const authored = scenario === 'telemetry_no_header';
                     expect(nativeEnvironment.OTEL_TRACES_SAMPLER).toBe(authored ? 'always_off' : 'parentbased_traceidratio');
                     if (!authored) expect(nativeEnvironment.OTEL_TRACES_SAMPLER_ARG).toBe('0.25');
-                    expect(receipt.content.machineResults[0]).toMatchObject({
-                        currentDeploymentId: receipt.deployment.id,
-                        telemetrySampling: [{ service: 'app', provenance: authored ? 'authored' : 'managed' }],
-                    });
+                    expect(receipt.content.machineResults[0]?.currentDeploymentId).toBe(receipt.deployment.id);
+                    expect(receipt.content.machineResults[0]?.telemetrySampling).toEqual([
+                        { service: 'app', provenance: authored ? 'authored' : 'managed' },
+                        ...(delivered ? [{ service: 'worker', declaresNoOtlpKeys: true }] : []),
+                    ]);
                     expect(receipt.content.machineResults[0]).not.toHaveProperty('telemetrySampling.0.ratio');
                     expect(receipt.content.machineResults[0]).not.toHaveProperty('telemetrySampling.0.collectorOrigin');
                 }
@@ -4926,6 +4930,7 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     telemetryMachineId: 'collector-machine', telemetryTokenHash: deliveredTelemetryHash,
                 } : {}]);
                 expect(JSON.stringify(receipt.content)).not.toContain('review-secret-value-sentinel');
+                expect(JSON.stringify(receipt.content)).not.toContain('private-test-value');
                 return;
             }
             if (scenario !== 'retained_health_first_deploy') expect(stored.size).toBe(0);

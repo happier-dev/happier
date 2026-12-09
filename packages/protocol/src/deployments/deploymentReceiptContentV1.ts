@@ -153,6 +153,7 @@ export const DeploymentMachineResultV1Schema = z.strictObject({
     telemetrySampling: z.optional(z.array(z.strictObject({
         service: text, provenance: z.optional(z.enum(['authored', 'managed'])),
         collectorOrigin: z.optional(z.literal('appOwned')),
+        declaresNoOtlpKeys: z.optional(z.literal(true)),
     }))),
     actionOperationId: z.optional(id), previousDeploymentId: z.optional(id), currentDeploymentId: z.optional(id),
     activation: z.enum(['pending', 'succeeded', 'failed', 'cancelled', 'outcome_unknown']),

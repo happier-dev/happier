@@ -284,6 +284,7 @@ const zhHant: Shared_deploymentTelemetryTranslations.Copy = {
     metrics: '指標',
   },
   readiness: {
+    addVariables: ({ services }) => `為 ${services} 新增 OpenTelemetry 變數。`,
     title: '準備中',
     description: '每個選項都會在對應的資料抵達後開始記錄。',
   },

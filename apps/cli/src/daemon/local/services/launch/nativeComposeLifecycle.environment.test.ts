@@ -552,8 +552,8 @@ describe('Environment project native activation', () => {
                 context => project.activate({ render: rendered, context }));
             expect(requests.filter(request => request.args[0] === 'image' && request.args[1] === 'save')).toHaveLength(1);
             expect(referenceAddress).toBe(ownCollector ? reviewReferenceAddress : containerReferenceAddress);
-            if (telemetry) expect(telemetryFacts).toContainEqual({ service: 'web', usesOwnCollector: ownCollector,
-                receivesTelemetry: !ownCollector, requiresTelemetryEndpoint: !ownCollector });
+            if (telemetry) expect(telemetryFacts).toContainEqual(expect.objectContaining({ service: 'web', usesOwnCollector: ownCollector,
+                receivesTelemetry: !ownCollector, requiresTelemetryEndpoint: !ownCollector }));
             expect(rendered.basis.configInputDigests).toEqual([{ path: 'compose.yaml', digest: sourceDigest }]);
             expect(activation.nativeIdsForService('web')).toEqual(['a'.repeat(64)]);
             expect(activation.nativeIdsForService('db')).toEqual(['c'.repeat(64)]);

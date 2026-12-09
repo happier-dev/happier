@@ -138,6 +138,7 @@ describe('createNativeRuntimeProjectionForHost own-collector sampler preservatio
 
                 expect(facts).toEqual([{
                     service: 'web',
+                    declaredEnvironmentNames: new Set(environmentNames),
                     usesOwnCollector: true,
                     samplingProvenance: 'managed',
                     requiresTelemetryEndpoint: false,
@@ -268,6 +269,7 @@ describe('createNativeRuntimeProjectionForHost own-collector sampler preservatio
 
             expect(facts).toEqual([{
                 service: 'web',
+                declaredEnvironmentNames: new Set(telemetryKeys),
                 usesOwnCollector: true,
                 samplingProvenance: 'authored',
                 requiresTelemetryEndpoint: false,

@@ -3750,8 +3750,12 @@ installation and service. The optional `provenance` is `authored` when an
 authored sampler or argument won and `managed` when a managed sampling binding
 won. When Compose selects the app's own collector, launch records
 `collectorOrigin: 'appOwned'` on the same service entry, even without an observed
-sampler. An omitted fact is unknown. This record carries no collector endpoint,
-token, sampler value or ratio. Contributed targets omit collector origin when
+sampler. `declaresNoOtlpKeys: true` means native Compose reported no telemetry
+variable names for that service, including names resolved from `env_file`. The
+Telemetry tab offers the existing Add Telemetry handoff for those services.
+An omitted fact is unknown, including on earlier receipts. This record carries
+no variable contents, collector endpoint, token, sampler value or ratio.
+Contributed targets omit collector origin when
 their serving launch cannot attest it. In the Environment’s Telemetry tab, the
 service name accompanies this status when the exact serving Receipt attests it.
 

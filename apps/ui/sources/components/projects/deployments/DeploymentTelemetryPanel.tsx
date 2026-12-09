@@ -104,8 +104,10 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
     telemetryApplied?: boolean;
     /** The hosted selection also demands status while a serving deployment is pending. */
     hostedServingDeploymentId?: string | null;
+    lastDeployAtMs?: number;
     appAuthoredSampling?: boolean;
     appCollectorServices?: readonly string[];
+    servicesWithoutOtlp?: readonly string[];
     eventsEndpoint?: ProductEventsEndpoint;
     /** Re-read the Environment after a save, so the next save carries its new revision. */
     onChanged: () => void;
@@ -190,7 +192,9 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
       initialTelemetryTab={props.initialTelemetryTab}
       telemetryApplied={props.telemetryApplied}
       hostedServingDeploymentId={props.hostedServingDeploymentId}
+      lastDeployAtMs={props.lastDeployAtMs}
       appCollectorLabel={appCollectorLabel}
+      servicesWithoutOtlp={props.servicesWithoutOtlp}
       environmentName={props.environmentName}
       eventsEndpoint={eventsEndpoint}
       onOpenSettings={canManage && lifetime ? open : null}
@@ -427,7 +431,9 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
   initialTelemetryTab?: TelemetryTab;
   telemetryApplied: boolean | undefined;
   hostedServingDeploymentId: string | null | undefined;
+  lastDeployAtMs?: number;
   appCollectorLabel?: string;
+  servicesWithoutOtlp?: readonly string[];
   environmentName: string;
   eventsEndpoint: ProductEventsEndpoint;
   onOpenSettings: ((readStatus?: TelemetryCaptureReads['status']) => void) | null;
@@ -587,6 +593,15 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
   const statusFailure = captureResourceFailure(collectorStatus?.error);
   const readiness = status?.environmentReadiness;
   const keptOn = t('deploymentTelemetry.recording.keptOn', { machine });
+  const firstDataLabel = () => {
+    const lastDeploy = props.lastDeployAtMs === undefined ? undefined :
+      `${t('projects.deployments.services.columnLastDeploy')} ${new Intl.DateTimeFormat(locale, {
+        dateStyle: 'medium', timeStyle: 'short',
+      }).format(props.lastDeployAtMs)}`;
+    // This panel mounts for the saved Requests collector.
+    const savedPreference = `${t('deploymentTelemetry.sheet.requests')} ${t('deploymentTelemetry.state.on')}`;
+    return [t('deploymentTelemetry.recording.waiting'), lastDeploy, savedPreference].filter(Boolean).join(' · ');
+  };
   // On a capability's own view the bar says that capability's delivery; the capture lists say the collector's.
   const capabilitySample = tab === 'llmCalls' ? status?.capabilityLastSampleAt?.appLlmCost
     : tab === 'metrics' ? status?.capabilityLastSampleAt?.metrics : undefined;
@@ -597,9 +612,9 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
     ? `${keptOn} ${t('deploymentTelemetry.recording.nextDeploy')}`
     : storageFull ? t('deploymentTelemetry.recording.storageFull')
     : hosted && readiness === 'waiting_for_first_data'
-      ? `${t('deploymentTelemetry.recording.waiting')} ${t('deploymentTelemetry.recording.nextDeploy')}`
+      ? `${firstDataLabel()} ${t('deploymentTelemetry.recording.nextDeploy')}`
     : capabilitySample !== undefined ? formatTelemetryCapabilityStatus(capabilitySample)
-    : !hosted && status?.lastReceivedAt === null ? t('deploymentTelemetry.recording.waiting')
+    : !hosted && status?.lastReceivedAt === null ? firstDataLabel()
     : (!hosted || readiness === 'receiving') && typeof status?.lastReceivedAt === 'number' ? t('deploymentTelemetry.recording.receiving', {
       time: new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }).format(status.lastReceivedAt),
     }) : keptOn;
@@ -667,10 +682,10 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
         <TelemetryExceptionSummary active={active} environmentId={environment.id} lifetime={lifetime}
           retainedLastSeen={status?.capabilityLastSampleAt?.exceptions} />
       ) : null}
-      {status?.capabilityLastSampleAt && status.lastReceivedAt !== undefined ? (
-        <TelemetryCapabilityReadiness lastReceivedAt={status.lastReceivedAt} samples={status.capabilityLastSampleAt}
-          recorded={capabilities} onAddTelemetry={addTelemetry} addingTelemetry={openingSetup} />
-      ) : null}
+      <TelemetryCapabilityReadiness lastReceivedAt={status?.capabilityLastSampleAt ? status.lastReceivedAt : undefined}
+        samples={status?.lastReceivedAt === undefined ? undefined : status.capabilityLastSampleAt}
+        servicesWithoutOtlp={props.servicesWithoutOtlp} recorded={capabilities}
+        onAddTelemetry={addTelemetry} addingTelemetry={openingSetup} />
       <View style={styles.lines}>
       {!failed && statusFailure ? (
         <SurfaceStateCard kind="unavailable" size="line" title={t('deploymentTelemetry.unavailable.title')}

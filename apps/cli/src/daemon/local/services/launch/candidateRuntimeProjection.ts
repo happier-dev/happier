@@ -15,6 +15,7 @@ export type NativeComposeTelemetryProjectionFact = Readonly<{
     receivesTelemetry: boolean;
     requiresTelemetryEndpoint: boolean;
     samplingProvenance?: 'authored' | 'managed';
+    declaredEnvironmentNames?: ReadonlySet<string>;
 }>;
 
 const samplerKeys = ['OTEL_TRACES_SAMPLER', 'OTEL_TRACES_SAMPLER_ARG'] as const;
@@ -169,6 +170,7 @@ export function createNativeRuntimeProjectionForHost(input: Readonly<{
                 const samplingProvenance = receivesAuthoredSampling ? 'authored'
                     : samplerKeys.some(key => serviceTelemetryNames.includes(key)) ? 'managed' : undefined;
                 telemetryFacts.push({ service: name, usesOwnCollector,
+                    ...(nativeEnvironmentNames ? { declaredEnvironmentNames: nativeEnvironmentNames } : {}),
                     ...(bindRuntimeEnvironment && samplingProvenance ? { samplingProvenance } : {}),
                     requiresTelemetryEndpoint: serviceTelemetryNames.includes('OTEL_EXPORTER_OTLP_ENDPOINT'),
                     receivesTelemetry: bindRuntimeEnvironment && !usesOwnCollector

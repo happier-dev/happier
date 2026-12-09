@@ -711,7 +711,8 @@ it('waits for the serving receipt to confirm delivery of managed telemetry befor
   const detail = environmentDetailForHome({ environment: environmentHeaderForHome({ telemetryMachineId: collectorId }) });
   const servingId = detail.targetLinks.find(row => row.targetLink.id === detail.environment.runtimeTargetLinkId)?.targetLink.activeDeploymentId;
   if (!servingId) throw new Error('Expected a serving receipt in the fixture');
-  const serving = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: servingId, state: 'succeeded' }) });
+  const settledAtMs = Date.UTC(2026, 11, 9, 12, 30);
+  const serving = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: servingId, state: 'succeeded', settledAtMs }) });
   const receipt = createDeferred<Awaited<ReturnType<DeploymentReadTransportV1['readReceipt']>>>();
   const { controller } = controllerFor({ detail, receipt: serving, readReceipt: () => receipt.promise });
   const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
@@ -733,6 +734,53 @@ it('waits for the serving receipt to confirm delivery of managed telemetry befor
         telemetryMachineId: collectorId, telemetryTokenHash: 'a'.repeat(64) })),
     } } }));
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('deploymentTelemetry.recording.waiting')));
+    const banner = screen.findByTestId('project-deployments.telemetry.collector')?.props.children;
+    expect(banner).toContain(t('projects.deployments.services.columnLastDeploy'));
+    expect(banner).toContain(new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(settledAtMs));
+    expect(banner).toContain(`${t('deploymentTelemetry.sheet.requests')} ${t('deploymentTelemetry.state.on')}`);
+  } finally { await screen.unmount(); controller.retire(); }
+});
+
+it.each([false, true])('offers the existing telemetry setup for a flagged serving service (%s)', async flagged => {
+  const { AppPresentationPlatformProvider } = await import('@/components/ui/presentation/AppPresentationPlatformProvider');
+  const { TelemetryCaptureFixtureProvider } = await import('@/dev/testkit/fixtures/telemetryCaptureFixtures');
+  const { t } = await import('@/text');
+  const collectorId = 'collector';
+  const detail = environmentDetailForHome({ environment: environmentHeaderForHome({ telemetryMachineId: collectorId }) });
+  const servingId = detail.targetLinks.find(row => row.targetLink.id === detail.environment.runtimeTargetLinkId)?.targetLink.activeDeploymentId;
+  if (!servingId) throw new Error('Expected a serving receipt in the fixture');
+  const fixture = createDeploymentReceiptDetailV1();
+  const serving = createDeploymentReceiptDetailV1({ deployment: { ...fixture.deployment, id: servingId },
+    content: { ...fixture.content, machineResults: fixture.content.machineResults.map(member => ({ ...member,
+      activation: 'succeeded', currentDeploymentId: servingId, telemetryMachineId: collectorId, telemetryTokenHash: 'a'.repeat(64),
+      telemetrySampling: [{ service: 'api', provenance: 'managed' as const },
+        ...(flagged ? [{ service: 'worker', declaresNoOtlpKeys: true as const }] : [])],
+    })) } });
+  const { controller } = controllerFor({ detail, receipt: serving });
+  const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+  const source = { kind: 'environment', serverId: scope.serverId, environmentId: detail.environment.id };
+  const invoke = vi.fn(async ({ actionId }: { actionId: string }) => actionId.endsWith('/capture/status')
+    ? { ok: true, source, coverage: { lostObservations: 0, reason: null }, lastReceivedAt: 1_700_000_000_000 }
+    : { ok: true, source, items: [] });
+  const screen = await renderScreen(<AppPresentationPlatformProvider><TelemetryCaptureFixtureProvider invoke={invoke}>
+    <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id} demand={shown}
+      accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null} review={noReview}
+      onOpenReceipt={() => {}} lifetime={lifetime} />
+    </TelemetryCaptureFixtureProvider></AppPresentationPlatformProvider>);
+  try {
+    await selectEnvironmentTab(screen, 'telemetry');
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('deploymentTelemetry.recording.receiving', {
+      time: new Intl.DateTimeFormat('en', { hour: 'numeric', minute: '2-digit' }).format(1_700_000_000_000),
+    })));
+    const requests = screen.findByTestId('project-deployments.telemetry.readiness.requests');
+    const handoff = screen.findByTestId('project-deployments.telemetry.requests.add-telemetry');
+    if (flagged) {
+      expect(requests?.findAll(node => typeof node.props.children === 'string' && node.props.children.includes('worker'))).not.toHaveLength(0);
+      expect(requests?.findAll(node => typeof node.props.children === 'string' && node.props.children.includes('api'))).toHaveLength(0);
+      expect(handoff).not.toBeNull();
+    } else {
+      expect(handoff).toBeNull();
+    }
   } finally { await screen.unmount(); controller.retire(); }
 });
 

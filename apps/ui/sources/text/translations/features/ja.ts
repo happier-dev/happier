@@ -284,6 +284,7 @@ const ja: Shared_deploymentTelemetryTranslations.Copy = {
     metrics: 'メトリクス',
   },
   readiness: {
+    addVariables: ({ services }) => `${services} に OpenTelemetry 変数を追加してください。`,
     title: '準備中',
     description: '選択した項目ごとに、データが届き次第記録が始まります。',
   },

@@ -619,6 +619,16 @@ reject the new native targeted shape. No migration, new field, wire epoch or
 compatibility adapter is added. The inspected `../0.2` frontier at
 `9d13311c372a320c3fb82ea83981612cf1fa0102` has no receipt Event source schema.
 
+## Native deployment telemetry declaration (unreleased 0.3)
+
+The serving receipt’s existing `machineResults[].telemetrySampling` entry can
+carry `declaresNoOtlpKeys: true` for a service. A missing field has unknown
+declaration status, so earlier stored receipts remain readable. The private
+receipt carries the service name and the fact without the variables themselves.
+Matching development Protocol, CLI and UI readers load together because older
+strict readers reject the additional field. The inspected `../0.2` frontier at
+`6b38678be9e` has no deployment receipt contract.
+
 ## Database finding Event binding IDs (unreleased 0.3)
 
 Database finding source contract version 2 publishes the Home-qualified binding ID

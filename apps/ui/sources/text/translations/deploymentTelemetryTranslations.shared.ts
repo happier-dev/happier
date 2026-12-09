@@ -207,7 +207,7 @@ export type Copy = Readonly<{
     metrics: string;
   }>;
   /** While a recorded choice has kept nothing yet (lab p7Setup-waiting): each choice's own delivery. */
-  readiness: Readonly<{ title: string; description: string }>;
+  readiness: Readonly<{ title: string; description: string; addVariables: (p: Readonly<{ services: string }>) => string }>;
   exceptionSummary: Readonly<{
     openTriage: string;
     openCount: (p: Readonly<{ count: number }>) => string;
@@ -384,6 +384,7 @@ const en: Copy = {
     metrics: 'Metrics',
   },
   readiness: {
+    addVariables: ({ services }) => `Add OpenTelemetry variables to ${services}.`,
     title: 'Getting ready',
     description: 'Each choice starts as soon as its data arrives.',
   },

@@ -284,6 +284,7 @@ const fr: Shared_deploymentTelemetryTranslations.Copy = {
     metrics: 'Métriques',
   },
   readiness: {
+    addVariables: ({ services }) => `Ajoutez les variables OpenTelemetry à ${services}.`,
     title: 'Préparation en cours',
     description: 'Chaque option démarre dès que ses données arrivent.',
   },

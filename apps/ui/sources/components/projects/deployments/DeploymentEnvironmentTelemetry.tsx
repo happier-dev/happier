@@ -5,11 +5,13 @@ import { hasPublicTelemetryCollectorIngressV1, readDeploymentDomainHostnameV1 } 
 
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { DeploymentTelemetryPanel } from './DeploymentTelemetryPanel';
+import { deploymentReceiptAtMs } from './deploymentPresentation';
 import { readProductEventsEndpoint } from './productAnalytics/ProductEventsSnippet';
 import { useDeploymentEnvironmentDomains } from './useDeploymentReads';
 
 type PanelProps = React.ComponentProps<typeof DeploymentTelemetryPanel>;
-type Props = Omit<PanelProps, 'detail' | 'appAuthoredSampling' | 'appCollectorServices' | 'hostedServingDeploymentId' | 'telemetryApplied' | 'eventsEndpoint'> & Readonly<{
+type Props = Omit<PanelProps, 'detail' | 'appAuthoredSampling' | 'appCollectorServices' | 'servicesWithoutOtlp'
+    | 'hostedServingDeploymentId' | 'telemetryApplied' | 'eventsEndpoint' | 'lastDeployAtMs'> & Readonly<{
     detail: DeploymentEnvironmentReadDetailV1;
     servingReceipt: DeploymentReceiptReadDetailV1 | null;
     controller: DeploymentReadControllerV1 | null;
@@ -57,7 +59,8 @@ export const DeploymentEnvironmentTelemetry = React.memo(function DeploymentEnvi
     const runtime = detail.runtimeTargetLink;
     const activeId = runtime?.activeDeploymentId ?? null;
     const hosted = runtime?.source.kind === 'plugin';
-    const members = servingReceipt && servingReceipt.deployment.id === activeId ? servingReceipt.content?.machineResults : undefined;
+    const activeReceipt = servingReceipt?.deployment.id === activeId ? servingReceipt : null;
+    const members = activeReceipt?.content?.machineResults;
     const sampling = React.useMemo(() => members?.flatMap(member => {
         const version = detail.memberVersions[member.machineId];
         return member.currentDeploymentId === activeId && version?.state === 'active' && !version.uncertain
@@ -66,11 +69,16 @@ export const DeploymentEnvironmentTelemetry = React.memo(function DeploymentEnvi
     }) ?? [], [activeId, detail.memberVersions, members]);
     const collectorServicesKey = [...new Set(sampling.filter(fact => fact.collectorOrigin === 'appOwned').map(fact => fact.service))].join('\0');
     const collectorServices = React.useMemo(() => collectorServicesKey ? collectorServicesKey.split('\0') : EMPTY_SERVICES, [collectorServicesKey]);
+    const servicesWithoutOtlpKey = [...new Set(sampling.filter(fact => fact.declaresNoOtlpKeys).map(fact => fact.service))].join('\0');
+    const servicesWithoutOtlp = React.useMemo(() => servicesWithoutOtlpKey ? servicesWithoutOtlpKey.split('\0') : EMPTY_SERVICES,
+        [servicesWithoutOtlpKey]);
 
     return <DeploymentTelemetryPanel {...props}
         eventsEndpoint={eventsEndpoint}
+        lastDeployAtMs={activeReceipt ? deploymentReceiptAtMs(activeReceipt.deployment) : undefined}
         appAuthoredSampling={sampling.some(fact => fact.provenance === 'authored')}
         appCollectorServices={collectorServices}
+        servicesWithoutOtlp={servicesWithoutOtlp}
         hostedServingDeploymentId={hosted ? activeId : undefined}
         telemetryApplied={hosted ? undefined : activeId === null ? false : members?.some(member =>
             member.activation === 'succeeded' && member.currentDeploymentId === activeId

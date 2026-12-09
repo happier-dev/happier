@@ -238,8 +238,10 @@ describe('deployment opaque environment through source, installation grants and 
                     'PASSWORD=${PASSWORD}',
                 ]);
                 expect(telemetryFacts).toEqual([
-                    { service: 'web', usesOwnCollector: true, receivesTelemetry: false, requiresTelemetryEndpoint: false },
-                    { service: 'worker', usesOwnCollector: false, receivesTelemetry: true, requiresTelemetryEndpoint: true },
+                    { service: 'web', usesOwnCollector: true, receivesTelemetry: false, requiresTelemetryEndpoint: false,
+                        declaredEnvironmentNames: new Set(Object.keys(authored.services.web.environment)) },
+                    { service: 'worker', usesOwnCollector: false, receivesTelemetry: true, requiresTelemetryEndpoint: true,
+                        declaredEnvironmentNames: new Set(Object.keys(authored.services.worker.environment)) },
                 ]);
             } finally { await launch.release(); }
         }, 'telemetry');
