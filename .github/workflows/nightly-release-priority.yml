@@ -2,6 +2,12 @@ name: NIGHTLY — Release priority admission
 
 on:
   workflow_call:
+    inputs:
+      dev_entry:
+        description: Dev entry shares release.yml and excludes its own scheduled run
+        type: boolean
+        required: false
+        default: false
     outputs:
       admitted:
         value: ${{ jobs.release_priority.outputs.admitted }}
@@ -21,11 +27,19 @@ jobs:
     steps:
       - name: Check release activity once before nightly admission
         id: release
+        env:
+          DEV_ENTRY: ${{ inputs.dev_entry }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
           script: |
+            const devEntry = process.env.DEV_ENTRY === 'true';
+            if (devEntry && context.eventName === 'workflow_dispatch') {
+              core.setOutput('admitted', 'true');
+              return;
+            }
             const { data } = await github.rest.actions.listWorkflowRuns({
               ...context.repo, workflow_id: 'release.yml', status: 'in_progress', per_page: 1,
+              ...(devEntry ? { event: 'workflow_dispatch' } : {}),
             });
             const admitted = data.total_count === 0;
             core.setOutput('admitted', String(admitted));

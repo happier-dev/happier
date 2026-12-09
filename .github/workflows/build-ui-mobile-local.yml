@@ -244,10 +244,10 @@ jobs:
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/main") ;;
             *) echo "Untrusted workflow control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
-    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
+    if: ${{ !(github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}
 
   release_actor_guard:
-    if: ${{ !((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))) }}
+    if: ${{ !((github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))) }}
     timeout-minutes: 240
     needs: [trusted_ref_guard]
     name: Release actor guard
@@ -269,7 +269,7 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   resolve_existing_apk:
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
     name: Resolve existing production APK candidate
     needs:
       - release_actor_guard
@@ -345,56 +345,12 @@ jobs:
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json tagName --jq '.tagName' >/dev/null
           printf 'retry_version=%s\n' "$app_version" >> "$GITHUB_OUTPUT"
 
-  validate_expo_token:
-    timeout-minutes: 240
-    name: Validate EXPO_TOKEN
-    needs:
-      - release_actor_guard
-      - trusted_ref_guard
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.retry_version == '' && inputs.action != 'retry_testflight_distribution' && inputs.action != 'retry_store_publication' && (inputs.action == 'ota' || inputs.action == 'retry_android_store_submit' || inputs.platform == 'all' || inputs.platform == 'android' || inputs.platform == 'ios')) }}
-    runs-on: ubuntu-24.04
-    environment: release-shared
-    steps:
-      - name: Fail when EXPO_TOKEN is missing
-        env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -z "$EXPO_TOKEN" ]; then
-            echo "EXPO_TOKEN is required for BUILD — UI Mobile (local runner)." >&2
-            echo "Set the repository secret EXPO_TOKEN, or call this workflow from a trusted workflow that provides it." >&2
-            exit 1
-          fi
-
-  validate_apple_api_private_key:
-    continue-on-error: ${{ inputs.ios_best_effort }}
-    timeout-minutes: 240
-    name: Validate APPLE_API_PRIVATE_KEY (iOS submit)
-    needs:
-      - release_actor_guard
-      - trusted_ref_guard
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (((inputs.action == 'build_and_submit' && (inputs.platform == 'all' || inputs.platform == 'ios')) || inputs.action == 'retry_testflight_distribution' || (inputs.action == 'retry_store_publication' && inputs.platform == 'ios')) && (inputs.environment == 'dev' || inputs.environment == 'preview' || inputs.environment == 'production')) }}
-    runs-on: ubuntu-24.04
-    environment: release-shared
-    steps:
-      - name: Fail when APPLE_API_PRIVATE_KEY is missing
-        env:
-          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-        run: |
-          set -euo pipefail
-          if [ -z "$APPLE_API_PRIVATE_KEY" ]; then
-            echo "APPLE_API_PRIVATE_KEY is required for iOS submit in non-interactive mode." >&2
-            echo "Set the repository secret APPLE_API_PRIVATE_KEY, or run via workflow_call from a trusted workflow that provides it." >&2
-            exit 1
-          fi
-
   build_android:
     timeout-minutes: 240
     name: Build (android)
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.validate_expo_token.result == 'success' && needs.resolve_existing_apk.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.retry_version == '' && needs.resolve_existing_apk.outputs.retry_version == '' && inputs.action != 'ota' && inputs.action != 'retry_android_store_submit' && inputs.action != 'retry_testflight_distribution' && inputs.action != 'retry_store_publication' && (inputs.platform == 'all' || inputs.platform == 'android')) }}
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.resolve_existing_apk.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && (inputs.retry_version == '' && needs.resolve_existing_apk.outputs.retry_version == '' && inputs.action != 'ota' && inputs.action != 'retry_android_store_submit' && inputs.action != 'retry_testflight_distribution' && inputs.action != 'retry_store_publication' && (inputs.platform == 'all' || inputs.platform == 'android')) }}
     needs:
       - release_actor_guard
-      - validate_expo_token
       - resolve_existing_apk
       - trusted_ref_guard
     runs-on: ubuntu-24.04
@@ -413,9 +369,17 @@ jobs:
       EAS_PLATFORM: android
       GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
     steps:
+      - name: Validate EXPO_TOKEN
+        run: |
+          set -euo pipefail
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "EXPO_TOKEN is required for BUILD — UI Mobile." >&2
+            exit 1
+          fi
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          persist-credentials: false
           ref: ${{ inputs.source_ref != '' && inputs.source_ref || github.sha }}
           fetch-depth: 1
       - name: Checkout trusted mobile publication control bytes
@@ -466,8 +430,9 @@ jobs:
           echo "CMAKE_C_COMPILER_LAUNCHER=$ccache_executable" >> "$GITHUB_ENV"
           echo "CMAKE_CXX_COMPILER_LAUNCHER=$ccache_executable" >> "$GITHUB_ENV"
           ccache --version
-      - name: Cache Android native build inputs
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Restore Android native build inputs
+        id: android_native_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
             ~/.gradle/caches
@@ -519,6 +484,17 @@ jobs:
             ${store_args[@]+"${store_args[@]}"} \
             --secrets-source env
           printf 'skipped=%s\n' "$(node -p "require('./dist/ui-mobile/native-build_android.json').skipped === true")" >> "$GITHUB_OUTPUT"
+      - name: Save Android native build inputs
+        # Preserve downloaded inputs after a failed Gradle build to avoid cold
+        # retries against Maven Central when it rate-limits the runner (HTTP 429).
+        if: always() && steps.android_native_cache.outcome == 'success' && steps.android_native_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.ccache
+          key: ${{ steps.android_native_cache.outputs.cache-primary-key }}
       - name: Save patched React Native Android artifact
         if: steps.rn_android_artifact_cache.outputs.cache-hit != 'true' && steps.native_build.outputs.skipped != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -568,7 +544,7 @@ jobs:
   publish_android_apk:
     timeout-minutes: 240
     name: Sign and publish Android APK
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.build_android.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.retry_version == '' && inputs.action != 'ota' && (inputs.platform == 'all' || inputs.platform == 'android') && needs.build_android.outputs.has_apk == 'true') }}
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.build_android.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && (inputs.retry_version == '' && inputs.action != 'ota' && (inputs.platform == 'all' || inputs.platform == 'android') && needs.build_android.outputs.has_apk == 'true') }}
     needs:
       - release_actor_guard
       - build_android
@@ -633,10 +609,9 @@ jobs:
     continue-on-error: ${{ inputs.ios_best_effort }}
     timeout-minutes: 240
     name: Build (ios)
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.validate_expo_token.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.retry_version == '' && inputs.action != 'ota' && inputs.action != 'retry_android_store_submit' && inputs.action != 'retry_testflight_distribution' && inputs.action != 'retry_store_publication' && (inputs.platform == 'all' || inputs.platform == 'ios')) }}
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && (inputs.retry_version == '' && inputs.action != 'ota' && inputs.action != 'retry_android_store_submit' && inputs.action != 'retry_testflight_distribution' && inputs.action != 'retry_store_publication' && (inputs.platform == 'all' || inputs.platform == 'ios')) }}
     needs:
       - release_actor_guard
-      - validate_expo_token
       - trusted_ref_guard
     runs-on: xcode-27
     permissions:
@@ -662,9 +637,25 @@ jobs:
       APP_STORE_CONNECT_PRODUCTION_WAIT_PROCESSING: ${{ vars.APP_STORE_CONNECT_PRODUCTION_WAIT_PROCESSING }}
       APP_STORE_CONNECT_PRODUCTION_PROCESSING_TIMEOUT_SECONDS: ${{ vars.APP_STORE_CONNECT_PRODUCTION_PROCESSING_TIMEOUT_SECONDS }}
     steps:
+      - name: Validate APPLE_API_PRIVATE_KEY
+        if: ${{ inputs.action == 'build_and_submit' && (inputs.environment == 'dev' || inputs.environment == 'preview' || inputs.environment == 'production') }}
+        run: |
+          set -euo pipefail
+          if [ -z "$APPLE_API_PRIVATE_KEY" ]; then
+            echo "APPLE_API_PRIVATE_KEY is required for iOS submit in non-interactive mode." >&2
+            exit 1
+          fi
+      - name: Validate EXPO_TOKEN
+        run: |
+          set -euo pipefail
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "EXPO_TOKEN is required for BUILD — UI Mobile." >&2
+            exit 1
+          fi
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          persist-credentials: false
           ref: ${{ inputs.source_ref != '' && inputs.source_ref || github.sha }}
           fetch-depth: 1
       - name: Checkout trusted deferred TestFlight control bytes
@@ -753,10 +744,9 @@ jobs:
 
   retry_android_store_submit:
     name: Resume Android store submission (preserved AAB)
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.validate_expo_token.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.action == 'retry_android_store_submit') }}
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && (inputs.action == 'retry_android_store_submit') }}
     needs:
       - release_actor_guard
-      - validate_expo_token
       - trusted_ref_guard
     timeout-minutes: 30
     runs-on: ubuntu-24.04
@@ -765,6 +755,15 @@ jobs:
       contents: read
     environment: release-shared
     steps:
+      - name: Validate EXPO_TOKEN
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "EXPO_TOKEN is required for BUILD — UI Mobile." >&2
+            exit 1
+          fi
       - name: Checkout trusted workflow control bytes
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -859,7 +858,7 @@ jobs:
 
   retry_store_publication:
     name: Resume production store publication (existing binary)
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.action == 'retry_store_publication') }}
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && (inputs.action == 'retry_store_publication') }}
     needs:
       - release_actor_guard
       - trusted_ref_guard
@@ -869,6 +868,16 @@ jobs:
       contents: read
     environment: release-shared
     steps:
+      - name: Validate APPLE_API_PRIVATE_KEY
+        if: ${{ inputs.platform == 'ios' }}
+        env:
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$APPLE_API_PRIVATE_KEY" ]; then
+            echo "APPLE_API_PRIVATE_KEY is required for iOS submit in non-interactive mode." >&2
+            exit 1
+          fi
       - name: Checkout trusted workflow control bytes
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -930,10 +939,9 @@ jobs:
 
   retry_testflight_distribution:
     name: Resume TestFlight distribution (existing build)
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.validate_apple_api_private_key.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.action == 'retry_testflight_distribution') }}
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && (inputs.action == 'retry_testflight_distribution') }}
     needs:
       - release_actor_guard
-      - validate_apple_api_private_key
       - trusted_ref_guard
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -941,6 +949,17 @@ jobs:
       contents: read
     environment: release-shared
     steps:
+      - name: Validate APPLE_API_PRIVATE_KEY
+        id: apple_prerequisites
+        continue-on-error: ${{ inputs.ios_best_effort }}
+        env:
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$APPLE_API_PRIVATE_KEY" ]; then
+            echo "APPLE_API_PRIVATE_KEY is required for iOS submit in non-interactive mode." >&2
+            exit 1
+          fi
       - name: Checkout trusted workflow control bytes
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -961,6 +980,7 @@ jobs:
         with:
           node-version-file: .node-version
       - name: Attach existing processed build to TestFlight groups
+        if: ${{ steps.apple_prerequisites.outcome == 'success' }}
         env:
           RELEASE_ENVIRONMENT: ${{ inputs.environment }}
           RELEASE_PROFILE: ${{ inputs.profile == 'auto' && inputs.environment || inputs.profile }}
@@ -1031,10 +1051,9 @@ jobs:
   ota_update:
     timeout-minutes: 240
     name: OTA update
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.validate_expo_token.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.retry_version == '' && inputs.action == 'ota') }}
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && (inputs.retry_version == '' && inputs.action == 'ota') }}
     needs:
       - release_actor_guard
-      - validate_expo_token
       - trusted_ref_guard
     runs-on: ubuntu-24.04
     environment: release-shared
@@ -1043,9 +1062,17 @@ jobs:
       APP_ENV: ${{ inputs.environment }}
       EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
     steps:
+      - name: Validate EXPO_TOKEN
+        run: |
+          set -euo pipefail
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "EXPO_TOKEN is required for BUILD — UI Mobile." >&2
+            exit 1
+          fi
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          persist-credentials: false
           ref: ${{ inputs.source_ref != '' && inputs.source_ref || github.sha }}
           fetch-depth: 0
       - name: Setup Node
@@ -1081,7 +1108,7 @@ jobs:
   promote_existing_apk:
     timeout-minutes: 240
     name: Recover rolling APK projection
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.resolve_existing_apk.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.retry_version != '' || needs.resolve_existing_apk.outputs.retry_version != '') }}
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.resolve_existing_apk.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && (inputs.retry_version != '' || needs.resolve_existing_apk.outputs.retry_version != '') }}
     needs:
       - release_actor_guard
       - resolve_existing_apk

@@ -64,13 +64,13 @@ test('informational release metrics run beside publication without becoming a re
   assert.equal(source.jobs.results.needs.includes('performance'), false);
   const release = await workflow('release.yml');
   assert.equal(release.jobs.performance.uses, './.github/workflows/performance-release.yml');
-  assert.equal(release.jobs.performance.with.source_sha, '${{ needs.release_preflight.outputs.source_sha }}');
-  assert.deepEqual(release.jobs.performance.needs, ['release_preflight']);
+  assert.equal(release.jobs.performance.with.source_sha, '${{ needs.prepare_release_candidate.outputs.source_sha || needs.release_preflight.outputs.source_sha }}');
+  assert.deepEqual(release.jobs.performance.needs, ['release_preflight', 'prepare_release_candidate']);
   for (const [name, job] of Object.entries(release.jobs)) {
     if (name === 'performance') continue;
     assert.equal([job.needs].flat().includes('performance'), false, `${name} must not wait for informational metrics`);
   }
-  const nightly = await workflow('nightly-dev.yml');
+  const nightly = await workflow('nightly-alpha.yml');
   assert.equal(nightly.jobs.verify_source_ci.needs.includes('performance'), false);
   assert.equal(nightly.jobs.performance.uses, './.github/workflows/performance-release.yml');
   const perf = await workflow('performance-release.yml');

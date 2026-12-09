@@ -32,19 +32,19 @@ test('explicit web exclusion is respected for all UI modes', () => {
 });
 
 test('native-only planning output suppresses web publication and deployment; resume consumes admitted web', () => {
-  const workflow = parse(readFileSync(new URL('../../.github/workflows/release-channel.yml', import.meta.url), 'utf8'));
+  const workflow = parse(readFileSync(new URL('../../.github/workflows/release-channel-plan.yml', import.meta.url), 'utf8'));
   const inputs = { deploy_targets: 'ui', ui_expo_action: 'native_submit', desktop_mode: 'none', publish_ui_web: true, environment: 'production' };
   const needs = {};
-  const steps = { resolve_resume: { outputs: {} }, bump_plan: { outputs: { publish_ui_web: String(plan(['--ui-expo-action', 'native_submit']).publish_ui_web) } } };
+  const steps = { request: { outputs: { request_json: JSON.stringify(inputs) } }, resolve_resume: { outputs: {} }, bump_plan: { outputs: { publish_ui_web: String(plan(['--ui-expo-action', 'native_submit']).publish_ui_web) } } };
   const expression = workflow.jobs.plan.outputs.publish_ui_web_needed.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
-  const selected = Function('needs', 'steps', `return (${expression})`)(needs, steps);
-  assert.equal(selected, false);
+  const selected = evaluate(workflow.jobs.plan.outputs.publish_ui_web_needed, inputs, needs, {}, steps);
+  assert.equal(String(selected), 'false');
   const deployed = evaluate(workflow.jobs.plan.outputs.deploy_ui_web, inputs, needs, {}, steps);
   assert.ok(deployed === false || deployed === 'false' || deployed === undefined);
   steps.resolve_resume.outputs = { deploy_ui_complete: 'true', deploy_ui_intent_recorded: 'true', deploy_ui_web_requested: 'false', deploy_ui_expo_action: 'native_submit', deploy_ui_desktop_mode: 'none' };
   assert.equal(evaluate(workflow.jobs.plan.outputs.deploy_ui_resume_complete, inputs, needs, {}, steps), true, 'completed native-only deployment resumes without requiring web');
   steps.resolve_resume.outputs = { ui_web_requested: 'true', deploy_ui_web_requested: 'true' };
-  assert.equal(Function('needs', 'steps', `return (${expression})`)(needs, steps), true);
+  assert.equal(String(evaluate(workflow.jobs.plan.outputs.publish_ui_web_needed, inputs, needs, {}, steps)), 'true');
   const resumed = evaluate(workflow.jobs.plan.outputs.deploy_ui_web, inputs, needs, {}, steps);
   assert.ok(resumed === true || resumed === 'true');
 });

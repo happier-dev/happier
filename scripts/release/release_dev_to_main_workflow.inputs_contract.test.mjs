@@ -51,9 +51,9 @@ test('release workflow uses compact grouped inputs', async () => {
   }
 
   const { parsed: channel } = await loadWorkflow('release-channel.yml');
-  const dispatch = channel.jobs.plan.steps.find((step) => step?.id === 'dispatch');
+  const dispatch = parsed.jobs.release_preflight.steps.find((step) => step?.id === 'dispatch');
   assert.equal(dispatch.env.PUBLIC_SDK_RELEASE_APPROVAL, '${{ inputs.public_sdk_release_approval }}');
-  assert.equal(channel.jobs.plan.outputs.sdk_auth_readiness, '${{ steps.dispatch.outputs.sdk_auth_readiness }}');
+  assert.equal(channel.jobs.plan.outputs.sdk_auth_readiness, '${{ fromJSON(inputs.shared_plan_json).sdk_auth_readiness }}');
   assert.equal(
     channel.jobs.trusted_decisions.steps.find(step => step.run?.includes('admit-release.mjs')).env.SDK_AUTH_READINESS,
     '${{ needs.plan.outputs.sdk_auth_readiness }}',
@@ -61,8 +61,8 @@ test('release workflow uses compact grouped inputs', async () => {
 });
 
 test('release workflow resolves the public profile internally before CI and planning', async () => {
-  const { raw, parsed } = await loadWorkflow('release-channel.yml');
-  const resolver = parsed.jobs.plan;
+  const { raw, parsed } = await loadWorkflow();
+  const resolver = parsed.jobs.release_preflight;
   const resolverStep = resolver?.steps?.find((step) => step?.id === 'profile');
 
   assert.ok(resolver, 'workflow dispatch must resolve profile ownership before callers can schedule checks');
@@ -70,15 +70,15 @@ test('release workflow resolves the public profile internally before CI and plan
   assert.ok(resolver.steps.indexOf(resolverStep) < resolver.steps.findIndex(step => step.id === 'dispatch'));
   assert.equal(resolver.outputs.validation_profile, '${{ steps.profile.outputs.profile }}');
   assert.equal(resolver.outputs.checks_profile, '${{ steps.profile.outputs.checks_profile }}');
-  assert.equal(resolverStep?.env?.VALIDATION_PROFILE, '${{ inputs.validation_profile }}');
+  assert.match(resolverStep?.env?.VALIDATION_PROFILE, /inputs.validation_profile.*preview-and-production.*stable.*integrated/);
   assert.match(
     resolverStep?.run ?? '',
     /node scripts\/pipeline\/release-validation\/resolve-profile\.mjs "\$VALIDATION_PROFILE"/,
   );
   assert.doesNotMatch(resolverStep?.run ?? '', /CHECKS_PROFILE/);
 
-  assert.equal(parsed.jobs.plan.outputs.validation_profile, '${{ steps.profile.outputs.profile }}');
-  assert.equal(parsed.jobs.plan.outputs.checks_profile, '${{ steps.profile.outputs.checks_profile }}');
+  assert.equal(resolver.outputs.validation_profile, '${{ steps.profile.outputs.profile }}');
+  assert.equal(resolver.outputs.checks_profile, '${{ steps.profile.outputs.checks_profile }}');
   assert.doesNotMatch(raw, /inputs\.checks_profile/, 'no workflow path may retain a caller-selected checks profile');
 });
 
@@ -86,7 +86,9 @@ test('release workflow derives promotion inputs from confirm and uses compact de
   const { raw, parsed } = await loadWorkflow('release-channel.yml');
   const promoteMain = parsed.jobs.promote_main;
 
-  assert.match(raw, /CONFIRM:\s*\$\{\{ inputs\.confirm \}\}/, 'confirm should cross the workflow boundary as environment data');
+  const root = await loadWorkflow();
+  const dispatch = root.parsed.jobs.release_preflight.steps.find(step => step.id === 'dispatch');
+  assert.match(dispatch.env.CONFIRM, /inputs.confirm/, 'confirm crosses the workflow boundary as environment data');
   assert.equal(promoteMain.with.source, '${{ needs.plan.outputs.source_ref }}', 'canonical preflight resolves the production source branch from confirm');
   assert.match(promoteMain.with.mode, /inputs\.confirm/, 'confirm should select the production promotion mode');
   assert.match(promoteMain.with.confirm, /inputs\.confirm/, 'confirm should select the promotion confirmation text');
@@ -104,7 +106,7 @@ test('release workflow derives promotion inputs from confirm and uses compact de
   assert.match(raw, /contains\(format\(',\{0\},', inputs\.deploy_targets\), ',docs,'\)/);
 
   assert.equal(parsed.jobs.deploy_ui.with.desktop_mode, '${{ needs.plan.outputs.deploy_ui_desktop_mode }}');
-  assert.match(String(parsed.jobs.plan.outputs.deploy_ui_desktop_mode), /inputs\.desktop_mode/);
+  assert.equal(parsed.jobs.plan.outputs.deploy_ui_desktop_mode, '${{ fromJSON(inputs.shared_plan_json).deploy_ui_desktop_mode }}');
   assert.doesNotMatch(raw, /desktop_build:\s*\$\{\{ inputs\.desktop_mode != 'none' \}\}/);
   assert.doesNotMatch(raw, /desktop_publish_release:\s*\$\{\{ inputs\.desktop_mode == 'build_and_publish' \}\}/);
   assert.doesNotMatch(raw, /expo_builder:\s*eas_cloud/);

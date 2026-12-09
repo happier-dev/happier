@@ -50,6 +50,16 @@ on:
         type: boolean
   workflow_call:
     inputs:
+      preparation_only:
+        description: Build unsigned candidates for this run without signing or publishing
+        required: false
+        default: false
+        type: boolean
+      prepared_version:
+        description: Exact version of this run's previously prepared unsigned candidates
+        required: false
+        default: ""
+        type: string
       trust_roots_result:
         required: false
         default: ""
@@ -92,7 +102,7 @@ on:
     outputs:
       version:
         description: Exact immutable HStack version published by this invocation
-        value: ${{ jobs.finalize_publish.outputs.version || jobs.prepare.outputs.resume_version }}
+        value: ${{ jobs.finalize_publish.outputs.version || (inputs.preparation_only == true && jobs.prepare.outputs.version) || jobs.prepare.outputs.resume_version }}
 
 permissions:
   contents: read
@@ -128,10 +138,10 @@ jobs:
             "$WORKFLOW_REPOSITORY/.github/workflows/publish-hstack-binaries.yml@refs/heads/main") ;;
             *) echo "Untrusted HStack publisher control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
-    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
+    if: ${{ !(github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))) }}
 
   prepare:
-    if: ${{ !cancelled() && true && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    if: ${{ !cancelled() && true && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))))) }}
     needs:
       - trusted_ref_guard
     timeout-minutes: 45
@@ -194,7 +204,7 @@ jobs:
             --candidate-version "$RESUME_VERSION"
           echo "version=$RESUME_VERSION" >> "$GITHUB_OUTPUT"
       - name: Authorize release actor
-        if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
+        if: ${{ !(github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))) }}
         uses: ./.github/actions/release-actor-guard
         with:
           team_slug: release-admins
@@ -264,7 +274,7 @@ jobs:
             --format=tar.gz \
             --output "${RUNNER_TEMP}/hstack-source-${SOURCE_SHA}.tar.gz" \
             HEAD
-        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+        if: ${{ inputs.prepared_version == '' && inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Upload exact candidate source transport
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -272,7 +282,7 @@ jobs:
           path: ${{ runner.temp }}/hstack-source-${{ steps.source.outputs.source_sha }}.tar.gz
           if-no-files-found: error
           retention-days: 2
-        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+        if: ${{ inputs.prepared_version == '' && inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
@@ -290,6 +300,7 @@ jobs:
       - name: Allocate immutable version
         id: version
         env:
+          PREPARED_VERSION: ${{ inputs.prepared_version }}
           RELEASE_CHANNEL: ${{ inputs.channel }}
           ALLOW_STABLE: ${{ inputs.allow_stable }}
           CANDIDATE_BASE_VERSION: ${{ steps.candidate_base.outputs.base_version }}
@@ -297,20 +308,24 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          node scripts/pipeline/release/publish-hstack-binaries.mjs \
-            --channel "$RELEASE_CHANNEL" \
-            --allow-stable "$ALLOW_STABLE" \
-            --base-version "$CANDIDATE_BASE_VERSION" \
-            --resolve-version-only \
-            --github-output "$GITHUB_OUTPUT" \
-            --run-contracts false \
-            --check-installers false
+          if [ -n "$PREPARED_VERSION" ]; then
+            echo "version=${PREPARED_VERSION}" >> "$GITHUB_OUTPUT"
+          else
+            node scripts/pipeline/release/publish-hstack-binaries.mjs \
+              --channel "$RELEASE_CHANNEL" \
+              --allow-stable "$ALLOW_STABLE" \
+              --base-version "$CANDIDATE_BASE_VERSION" \
+              --resolve-version-only \
+              --github-output "$GITHUB_OUTPUT" \
+              --run-contracts false \
+              --check-installers false
+          fi
         if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
     name: Prepare authorized publisher source and version
 
   build_windows_service_launcher:
     name: Build Windows service launcher
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
+    if: ${{ inputs.prepared_version == '' && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
     needs: [prepare]
     runs-on: windows-2022
     timeout-minutes: 20
@@ -349,7 +364,7 @@ jobs:
 
   build_candidate:
     name: Build unsigned HStack candidate
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
+    if: ${{ inputs.prepared_version == '' && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
     needs: [prepare, build_windows_service_launcher]
     timeout-minutes: 90
     runs-on: ubuntu-24.04
@@ -418,7 +433,7 @@ jobs:
 
   finalize_darwin:
     name: Sign and notarize HStack (both architectures)
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
+    if: ${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
     needs: [prepare, build_candidate]
     timeout-minutes: 240
     runs-on: macos-15
@@ -568,7 +583,7 @@ jobs:
 
   finalize_publish:
     name: Finalize and publish exact HStack candidate
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
+    if: ${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
     needs: [prepare, build_candidate, finalize_darwin]
     timeout-minutes: 90
     runs-on: ubuntu-24.04
@@ -657,7 +672,7 @@ jobs:
 
   promote_existing:
     name: Recover rolling HStack projection
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version != '' && inputs.resume_version == '') }}
+    if: ${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version != '' && inputs.resume_version == '') }}
     needs:
       - prepare
     timeout-minutes: 60

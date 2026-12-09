@@ -26,7 +26,7 @@ function context({ waive_ci = false, resume = false, dry_run = false } = {}) {
 }
 
 test('admission reaches its CI decision owner and requested publishers run for fresh, waived, and resumed releases', () => {
-  const publishers = Object.entries(workflow.jobs).filter(([id]) => id.startsWith('publish_'));
+  const publishers = Object.entries(workflow.jobs).filter(([id]) => id.startsWith('publish_') && !['publish_ui_mobile', 'publish_ui_desktop'].includes(id));
   assert.ok(publishers.length > 0);
   for (const waive_ci of [false, true]) for (const resume of [false, true]) for (const dry_run of [false, true]) {
     const { inputs, needs } = context({ waive_ci, resume, dry_run });

@@ -92,6 +92,90 @@ const expected = {
   channel: 'dev',
 };
 
+test('canonical dev recovery translates historical nightly origins without losing runner or exact source proof', () => {
+  const policy = { profileId: 'integrated', includeSuiteIds: [], waiveSuiteIds: [] };
+  const releaseStatus = projectReleaseStatus('nightly', {
+    RELEASE_RUN: String(RUN_ID), RELEASE_RUN_URL: originRun().html_url, RELEASE_RUN_NAME: 'NIGHTLY dev',
+    RELEASE_CHANNEL: 'dev', SOURCE_SHA, CANDIDATE_RESULT: 'success', IMMUTABLE_VERIFICATION_RESULT: 'success',
+    RUNNER_CANDIDATE_RESULT: 'success', RUNNER_CANDIDATE_VERSION: '0.3.0-dev.73', VERIFICATION_PROFILE: 'integrated',
+    MOBILE_RESULT: 'success', DESKTOP_RESULT: 'failure',
+    SOURCE_PLATFORM_RESULT: 'success', SOURCE_MYSQL_RESULT: 'skipped', SOURCE_TRUST_ROOTS_RESULT: 'success',
+  });
+  const input = { originRun: originRun({ head_branch: 'v0.3' }), artifacts: [statusArtifact()],
+    downloadedDigest: DIGEST, status: releaseStatus,
+    expected: { ...expected, workflowPath: '.github/workflows/release.yml', sourceSha: SOURCE_SHA, verificationPolicy: policy } };
+  const resumed = resolveReleaseResume(input);
+  assert.equal(resumed.verifiedVersions.runner, '0.3.0-dev.73');
+  assert.equal(resumed.requested.uiMobile, true);
+  assert.equal(resumed.completed.uiMobile, true);
+  assert.equal(resumed.completed.uiDesktop, false);
+  assert.deepEqual(resumed.sourceValidationGates, { platform: true, mysql: false, trustRoots: true });
+  assert.deepEqual(resumed.desktop, { artifacts: {} });
+  assert.throws(() => resolveReleaseResume({ ...input, expected: { ...input.expected, sourceSha: 'f'.repeat(40) } }), /source SHA/u);
+  assert.throws(() => inspectReleaseResumeOrigin({ ...input, expected: { ...input.expected, channel: 'production' } }), /workflow path/u);
+  assert.throws(() => inspectReleaseResumeOrigin({ ...input, originRun: originRun({ path: '.github/workflows/tests.yml' }) }), /workflow path/u);
+});
+
+test('new dev recovery requires scoped status and preserves completed delivery across chained resumes', async (t) => {
+  const input = { originRun: originRun({ path: '.github/workflows/release.yml', event: 'schedule' }),
+    artifacts: [statusArtifact({ name: 'happier-release-status-dev' })], downloadedDigest: DIGEST,
+    status: projectReleaseStatus('standard', {
+      RELEASE_RUN: String(RUN_ID), RELEASE_RUN_URL: originRun().html_url, RELEASE_RUN_NAME: 'RELEASE dev',
+      RELEASE_CHANNEL: 'dev', SOURCE_SHA, CANDIDATE_RESULT: 'success', IMMUTABLE_VERIFICATION_RESULT: 'success',
+      REQUEST_RUNNER: 'true', RUNNER_CANDIDATE_RESULT: 'success', RUNNER_VERSION: '0.3.0-dev.73', VERIFICATION_PROFILE: 'integrated',
+      REQUEST_UI_MOBILE: 'true', MOBILE_RESULT: 'success', REQUEST_UI_DESKTOP: 'true',
+      DESKTOP_RESULT: 'skipped', UI_DESKTOP_RESUME_COMPLETE: 'true', DESKTOP_ORIGIN_RUN_ID: String(RUN_ID - 1),
+      SOURCE_PLATFORM_RESULT: 'success', SOURCE_MYSQL_RESULT: 'skipped', SOURCE_TRUST_ROOTS_RESULT: 'success',
+    }), expected: { ...expected, workflowPath: '.github/workflows/release.yml', sourceSha: SOURCE_SHA,
+      verificationPolicy: { profileId: 'integrated', includeSuiteIds: [], waiveSuiteIds: [] } } };
+  const resolved = resolveReleaseResume(input);
+  assert.equal(resolved.verifiedVersions.runner, '0.3.0-dev.73');
+  assert.equal(resolved.completed.uiDesktop, true);
+  assert.equal(resolved.desktopOriginRunId, RUN_ID - 1);
+  assert.equal(resolved.desktop, undefined, 'completed desktop is not rebuilt from a later run');
+  assert.equal(resolved.sourceValidationGates.platform, true);
+  assert.doesNotThrow(() => resolveReleaseResume({ ...input, originRun: { ...input.originRun, event: 'workflow_dispatch' } }));
+  assert.throws(() => inspectReleaseResumeOrigin({ ...input, artifacts: [statusArtifact()] }), /ambiguous/u);
+  assert.throws(() => inspectReleaseResumeOrigin({ ...input, artifacts: [] }), /exactly one happier-release-status-dev/u);
+  assert.throws(() => inspectReleaseResumeOrigin({ ...input, expected: { ...input.expected, channel: 'production' } }), /event and channel/u);
+  const wrongMobile = { ...input.status, surfaces: input.status.surfaces.map(surface => surface.id === 'ui_mobile'
+    ? { ...surface, identity: { ...surface.identity, sourceSha: 'f'.repeat(40) } } : surface) };
+  assert.throws(() => resolveReleaseResume({ ...input, status: wrongMobile }), /source SHA/u);
+  const unfinishedDesktop = { ...input.status, surfaces: input.status.surfaces.map(surface => surface.id === 'ui_desktop'
+    ? { ...surface, state: 'failed', result: 'failed' } : surface) };
+  assert.throws(() => resolveReleaseResume({ ...input, status: unfinishedDesktop }), /original desktop candidate run/u);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shared-dev-resume-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const [file, value] of Object.entries({ run: input.originRun, artifacts: input.artifacts, status: input.status })) {
+    fs.writeFileSync(path.join(root, `${file}.json`), JSON.stringify(value));
+  }
+  await main(['--mode', 'resolve', '--origin-run-json', path.join(root, 'run.json'),
+    '--artifacts-json', path.join(root, 'artifacts.json'), '--status-json', path.join(root, 'status.json'),
+    '--downloaded-digest', DIGEST, '--expected-repository', REPOSITORY, '--expected-workflow', input.expected.workflowPath,
+    '--expected-channel', 'dev', '--expected-source-sha', SOURCE_SHA, '--verification-profile', 'integrated',
+    '--github-output', path.join(root, 'outputs')]);
+  const outputs = Object.fromEntries(fs.readFileSync(path.join(root, 'outputs'), 'utf8').trim().split('\n').map(line => {
+    const separator = line.indexOf('=');
+    return [line.slice(0, separator), line.slice(separator + 1)];
+  }));
+  assert.equal(outputs.runner_version, '0.3.0-dev.73');
+  assert.equal(outputs.ui_mobile_requested, 'true');
+  assert.equal(outputs.ui_mobile_complete, 'true');
+  assert.equal(outputs.ui_desktop_requested, 'true');
+  assert.equal(outputs.ui_desktop_complete, 'true');
+  assert.equal(outputs.desktop_origin_run_id, String(RUN_ID - 1));
+});
+
+test('alpha resume accepts its current scoped status and historical unscoped status only on its own workflow', () => {
+  const input = { originRun: originRun({ path: '.github/workflows/nightly-alpha.yml', head_branch: 'v0.3' }),
+    expected: { ...expected, workflowPath: '.github/workflows/nightly-alpha.yml', channel: 'alpha' } };
+  assert.equal(inspectReleaseResumeOrigin({ ...input, artifacts: [statusArtifact({ name: 'happier-release-status-alpha' })] }).artifactId, 1234);
+  assert.equal(inspectReleaseResumeOrigin({ ...input, artifacts: [statusArtifact()] }).artifactId, 1234);
+  assert.throws(() => inspectReleaseResumeOrigin({ ...input, artifacts: [statusArtifact(), statusArtifact({ id: 2, name: 'happier-release-status-alpha' })] }), /ambiguous/u);
+  assert.throws(() => inspectReleaseResumeOrigin({ ...input, expected: { ...input.expected, workflowPath: '.github/workflows/release.yml' },
+    artifacts: [statusArtifact({ name: 'happier-release-status-alpha' })] }), /workflow path/u);
+});
+
 for (const channel of ['dev', 'alpha']) test(`${channel} nightly replays real source and complete policy proof across chained resumes`, () => {
   const workflowPath = `.github/workflows/nightly-${channel}.yml`;
   const policy = { profileId: 'integrated', includeSuiteIds: [], waiveSuiteIds: [] };
@@ -336,6 +420,12 @@ test('combined resume selects one channel artifact and exact matching UI job nam
   assert.throws(() => resolveReleaseResume({ ...scoped, originRun: { ...input.originRun, path: '.github/workflows/release-preview-and-production.yml' },
     expected: { ...scoped.expected, workflowPath: '.github/workflows/release-preview-and-production.yml' } }), /event|workflow/);
   assert.equal(resolveReleaseResume({ ...input, jobs: [job(`Release single channel / ${suffix}`)] }).uiCompleted.nativeIos, true);
+  assert.equal(resolveReleaseResume({ ...input, jobs: [job(`Release preview channel / ${suffix}`)] }).uiCompleted.nativeIos, true,
+    'the current matrix caller uses channel names even for an unscoped single-channel status');
+  assert.equal(resolveReleaseResume({ ...input, jobs: [parallel] }).uiCompleted.nativeIos, true);
+  assert.equal(resolveReleaseResume({ ...input, jobs: [job(`Release production channel / ${suffix}`)] }).uiCompleted.nativeIos, false);
+  assert.equal(resolveReleaseResume({ ...input, jobs: [job(`Release preview channel / ${suffix}`),
+    job(`Release single channel / ${suffix}`)] }).uiCompleted.nativeIos, false);
   assert.equal(resolveReleaseResume({ ...input, jobs: [job(suffix), job(`Release single channel / ${suffix}`)] }).uiCompleted.nativeIos, false);
 });
 
@@ -713,11 +803,11 @@ test('release resume binds the conductor operation and authorized source when su
 test('resume accepts the named v0.3 control branch without changing source identity', () => {
   assert.deepEqual(inspectReleaseResumeOrigin({
     originRun: originRun({ path: '.github/workflows/release.yml', head_branch: 'v0.3' }),
-    artifacts: [statusArtifact()],
+    artifacts: [statusArtifact({ name: 'happier-release-status-dev' })],
     expected: { ...expected, workflowPath: '.github/workflows/release.yml' },
   }), {
     artifactDigest: DIGEST, artifactId: 1234, workflowSha: SOURCE_SHA,
-    statusArtifactName: 'happier-release-status',
+    statusArtifactName: 'happier-release-status-dev',
   });
 });
 

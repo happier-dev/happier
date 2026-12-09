@@ -655,15 +655,15 @@ test('CLI candidate-only mode finalizes one signed native matrix without a GitHu
   assert.deepEqual(candidate.needs, ['prepare', 'build_native', 'finalize_darwin']);
   assert.equal(
     candidate.if,
-    "${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_only == true) }}",
+    "${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_only == true) }}",
   );
   assert.equal(
     jobs.publish.if,
-    "${{ always() && inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_only != true && needs.admit_publication.result == 'success' }}",
+    "${{ inputs.preparation_only != true && always() && inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_only != true && needs.admit_publication.result == 'success' }}",
   );
   assert.equal(
     jobs.promote_existing.if,
-    "${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version != '' && inputs.resume_version == '' && inputs.candidate_only != true) }}",
+    "${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version != '' && inputs.resume_version == '' && inputs.candidate_only != true) }}",
   );
   assert.equal(candidate.permissions?.contents, 'read');
   assert.equal(candidate.permissions?.['id-token'], undefined);
@@ -815,7 +815,7 @@ test('CLI publishing can promote one exact signed candidate run without rebuildi
   const build = workflow.jobs.build_native;
   assert.equal(
     build.if,
-    "${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_run_id == '') }}",
+    "${{ inputs.prepared_version == '' && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_run_id == '') }}",
     'selecting a prior candidate must make every native builder job unreachable',
   );
 

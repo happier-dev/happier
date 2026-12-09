@@ -45,6 +45,16 @@ on:
         type: string
   workflow_call:
     inputs:
+      preparation_only:
+        description: "Prepare same-run OTA artifacts without native build or publication"
+        required: false
+        default: false
+        type: boolean
+      use_prepared:
+        description: "Consume OTA bytes already prepared for this exact SHA in this run"
+        required: false
+        default: false
+        type: boolean
       environment:
         type: string
         default: dev
@@ -88,6 +98,7 @@ env:
 
 jobs:
   trusted_ref_guard:
+    if: ${{ !(github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}
     timeout-minutes: 240
     name: Trusted workflow ref guard
     permissions:
@@ -117,6 +128,7 @@ jobs:
           esac
 
   release_actor_guard:
+    if: ${{ !cancelled() && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
     timeout-minutes: 240
     needs: [trusted_ref_guard]
     name: Release actor guard
@@ -131,17 +143,31 @@ jobs:
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
       - name: Authorize release actor
+        if: ${{ !(github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}
         uses: ./.github/actions/release-actor-guard
         with:
           team_slug: release-admins
           app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+      - name: Validate same-run OTA preparation input
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
+          PREPARATION_ONLY: ${{ inputs.preparation_only }}
+          USE_PREPARED: ${{ inputs.use_prepared }}
+        run: |
+          set -euo pipefail
+          if [ "$PREPARATION_ONLY" = true ] || [ "$USE_PREPARED" = true ]; then
+            if [[ ! "$SOURCE_REF" =~ ^[a-f0-9]{40}$ ]] || { [ "$PREPARATION_ONLY" = true ] && [ "$USE_PREPARED" = true ]; }; then
+              echo "Same-run OTA preparation requires an exact SHA and one phase." >&2
+              exit 1
+            fi
+          fi
 
   prepare_ota:
     timeout-minutes: 240
     name: Prepare exact OTA bytes without credentials
     needs: [release_actor_guard]
-    if: inputs.publish_ota
+    if: ${{ !cancelled() && needs.release_actor_guard.result == 'success' && (inputs.publish_ota && !inputs.use_prepared) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -204,7 +230,7 @@ jobs:
     timeout-minutes: 240
     name: Publish prepared OTA bytes from trusted control
     needs: [release_actor_guard, prepare_ota]
-    if: inputs.publish_ota
+    if: ${{ !cancelled() && needs.release_actor_guard.result == 'success' && (!inputs.preparation_only && inputs.publish_ota && (needs.prepare_ota.result == 'success' || (inputs.use_prepared && needs.prepare_ota.result == 'skipped'))) }}
     runs-on: ubuntu-24.04
     environment: release-shared
     permissions:
@@ -232,13 +258,13 @@ jobs:
       - name: Download exact prepared OTA bytes
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4.3.0
         with:
-          name: ui-mobile-${{ inputs.environment }}-ota-${{ needs.prepare_ota.outputs.source_sha }}
+          name: ui-mobile-${{ inputs.environment }}-ota-${{ inputs.use_prepared && inputs.source_ref || needs.prepare_ota.outputs.source_sha }}
           path: ${{ runner.temp }}/prepared-ota
       - name: Publish Android OTA from validated bytes
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           RELEASE_MESSAGE: ${{ inputs.release_message }}
-          SOURCE_SHA: ${{ needs.prepare_ota.outputs.source_sha }}
+          SOURCE_SHA: ${{ inputs.use_prepared && inputs.source_ref || needs.prepare_ota.outputs.source_sha }}
         run: |
           set -euo pipefail
           node scripts/pipeline/expo/ota-update.mjs \
@@ -249,7 +275,7 @@ jobs:
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           RELEASE_MESSAGE: ${{ inputs.release_message }}
-          SOURCE_SHA: ${{ needs.prepare_ota.outputs.source_sha }}
+          SOURCE_SHA: ${{ inputs.use_prepared && inputs.source_ref || needs.prepare_ota.outputs.source_sha }}
         run: |
           set -euo pipefail
           node scripts/pipeline/expo/ota-update.mjs \
@@ -258,7 +284,7 @@ jobs:
             --message "$RELEASE_MESSAGE" --eas-cli-version "$EAS_CLI_VERSION"
 
   publish:
-    if: inputs.eas_builder == 'eas_cloud'
+    if: ${{ !cancelled() && needs.release_actor_guard.result == 'success' && (!inputs.preparation_only && inputs.eas_builder == 'eas_cloud') }}
     timeout-minutes: 240
     needs: [release_actor_guard]
     runs-on: ubuntu-24.04
@@ -336,7 +362,7 @@ jobs:
     timeout-minutes: 240
     name: iOS TestFlight submit (cloud, best-effort)
     needs: [release_actor_guard]
-    if: inputs.submit_ios_testflight && inputs.eas_builder == 'eas_cloud'
+    if: ${{ !cancelled() && needs.release_actor_guard.result == 'success' && (!inputs.preparation_only && inputs.submit_ios_testflight && inputs.eas_builder == 'eas_cloud') }}
     runs-on: ubuntu-24.04
     permissions:
       actions: write
@@ -446,7 +472,7 @@ jobs:
   android_local:
     name: Android APK (shared host build)
     needs: [release_actor_guard]
-    if: ${{ inputs.publish_android_apk && inputs.eas_builder == 'eas_local' }}
+    if: ${{ !cancelled() && needs.release_actor_guard.result == 'success' && (!inputs.preparation_only && inputs.publish_android_apk && inputs.eas_builder == 'eas_local') }}
     permissions:
       actions: write
       contents: write
@@ -465,7 +491,7 @@ jobs:
   ios_local:
     name: iOS TestFlight submit (shared host build, best-effort)
     needs: [release_actor_guard]
-    if: ${{ inputs.submit_ios_testflight && inputs.eas_builder == 'eas_local' }}
+    if: ${{ !cancelled() && needs.release_actor_guard.result == 'success' && (!inputs.preparation_only && inputs.submit_ios_testflight && inputs.eas_builder == 'eas_local') }}
     permissions:
       actions: write
       contents: write

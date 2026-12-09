@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import YAML from 'yaml';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const workflowPath = new URL('../../.github/workflows/release-npm.yml', import.meta.url);
 
@@ -43,15 +44,19 @@ test('explicit plugin versions reach every release channel and the generic plugi
   const release = YAML.parse(await readFile(new URL('../../.github/workflows/release.yml', import.meta.url), 'utf8'));
   const channel = YAML.parse(await readFile(new URL('../../.github/workflows/release-channel.yml', import.meta.url), 'utf8'));
   assert.equal(release.on.workflow_dispatch.inputs.plugin_versions, undefined);
-  assert.ok(Object.keys(release.on.workflow_dispatch.inputs).length <= 25);
   assert.equal(release.jobs.release_preflight.outputs.plugin_versions, '${{ steps.dispatch.outputs.plugin_versions }}');
   assert.equal(channel.on.workflow_call.inputs.plugin_versions.default, '{}');
   assert.equal(npm.on.workflow_call.inputs.plugin_versions.default, '{}');
-  for (const id of ['release_single', 'release_production']) {
-    assert.equal(release.jobs[id].with.plugin_versions, '${{ needs.release_preflight.outputs.plugin_versions }}');
-    assert.ok(release.jobs[id].needs.includes('release_preflight'));
+  const publication = release.jobs.release_channels;
+  const approved = '{"sample":"1.0.0"}';
+  for (const environment of ['preview', 'production', 'preview-and-production']) {
+    for (const selected of environment === 'preview-and-production' ? ['preview', 'production'] : [environment]) {
+      assert.equal(evaluate(publication.with.plugin_versions, { environment },
+        { release_preflight: { outputs: { plugin_versions: approved } } }, {}, {}, {}, { channel: selected }),
+      environment === 'preview-and-production' && selected === 'preview' ? '{}' : approved);
+    }
   }
-  assert.equal(release.jobs.release_preview.with.plugin_versions, '{}', 'combined preview allocates a preview version while production consumes the approved stable version');
+  assert.ok(publication.needs.includes('release_preflight'));
   assert.equal(channel.jobs.publish_npm.with.plugin_versions, '${{ inputs.plugin_versions }}');
   const selection = npm.jobs.release.steps.find(({ id }) => id === 'select_plugins');
   assert.equal(selection.env.INPUT_PLUGIN_VERSIONS, '${{ inputs.plugin_versions }}');
@@ -60,6 +65,7 @@ test('explicit plugin versions reach every release channel and the generic plugi
   const pack = npm.jobs['publish-plugins'].steps.find(({ id }) => id === 'pack');
   assert.equal(pack.env.PLUGIN_VERSION, "${{ fromJSON(needs.release.outputs.plugin_versions)[matrix.plugin] || '' }}");
   assert.match(pack.run, /--version "\$PLUGIN_VERSION"/u);
+  assert.ok(Object.keys(release.on.workflow_dispatch.inputs).length <= 25);
 });
 
 function checkoutSteps(job) {

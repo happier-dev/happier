@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
@@ -100,9 +101,10 @@ test('publish-docker supports workflow_call and is wired from release workflow',
   );
 
   const release = await loadWorkflow('release-channel.yml');
+  const planning = (await loadWorkflow('release-channel-plan.yml')).replaceAll('fromJSON(steps.request.outputs.request_json).', 'inputs.');
   assert.match(release, /publish_cli_binaries:/);
   assert.match(
-    release,
+    planning + release,
     /publish_server_runtime_needed:\s*\$\{\{[^\n]*steps\.resolve_resume\.outputs\.server_requested == 'true'[^\n]*inputs\.force_deploy == true[^\n]*steps\.bump_plan\.outputs\.publish_server == 'true'[^\n]*steps\.plan\.outputs\.changed_ui == 'true'[^\n]*steps\.plan\.outputs\.changed_server == 'true'[^\n]*steps\.plan\.outputs\.changed_shared == 'true'[^\n]*\}\}[\s\S]*?publish_server_runtime:[\s\S]*?needs\.plan\.outputs\.publish_server_runtime_needed == 'true'/,
     'server runtime artifacts should publish when relay Docker needs fresh server bits',
   );
@@ -181,15 +183,13 @@ test('Docker publishes verified immutable inputs before rolling projection', asy
   }
 });
 
-test('nightly Docker consumes promoted candidates', async () => {
-  const nightly = await loadWorkflow('nightly-dev.yml');
-  assert.match(
-    nightly,
-    /docker:[\s\S]*?needs:\s*\[prepare_release_candidate, cli, server_runtime, release_verify\][\s\S]*?uses:\s+\.\/\.github\/workflows\/publish-docker\.yml/,
-    'nightly dev Docker images wait for their CLI/server artifact verification',
-  );
-  assert.match(nightly, /server_version:\s*\${{\s*needs\.server_runtime\.outputs\.version\s*}}/);
-  assert.match(nightly, /cli_version:\s*\${{\s*needs\.cli\.outputs\.version\s*}}/);
+test('rolling Docker consumes verified exact candidates through shared channel execution', async () => {
+  const docker = YAML.parse(await loadWorkflow('release-channel.yml')).jobs.publish_docker;
+  assert.equal(docker.uses, './.github/workflows/publish-docker.yml');
+  assert.ok(docker.needs.includes('verify_release_candidates'));
+  assert.match(docker.if, /needs\.verify_release_candidates\.result == 'success'/);
+  assert.equal(docker.with.server_version, '${{ needs.publish_server_runtime.outputs.version }}');
+  assert.equal(docker.with.cli_version, '${{ needs.publish_cli_binaries.outputs.version }}');
 });
 
 test('publish-docker publishes generic hosted images and returns their exact map', async () => {
@@ -259,7 +259,7 @@ test('auxiliary Docker images follow their exact release planner decisions', asy
   const publishDocker = YAML.parse(await loadWorkflow('publish-docker.yml'));
   const triggers = publishDocker.on ?? publishDocker.true;
   const release = YAML.parse(await loadWorkflow('release-channel.yml'));
-  const nightlies = await Promise.all(['nightly-dev.yml', 'nightly-alpha.yml'].map(async (name) => YAML.parse(await loadWorkflow(name))));
+  const plan = YAML.parse(await loadWorkflow('release-channel-plan.yml'));
   const publication = publishDocker.jobs.publish.steps.find((step) => step.name === 'Build & push images (trusted pipeline)');
 
   for (const component of ['iroh_relay', 'sqlite_helper', 'voice_bridge']) {
@@ -267,10 +267,10 @@ test('auxiliary Docker images follow their exact release planner decisions', asy
     const changed = `changed_${component}`;
     assert.equal(triggers.workflow_call.inputs[input].default, false, input);
     assert.equal(triggers.workflow_dispatch.inputs[input].default, false, input);
-    assert.equal(release.jobs.plan.outputs[changed], '${{ steps.plan.outputs.' + changed + ' }}');
-    assert.equal(release.jobs.publish_docker.with[input], "${{ inputs.force_deploy == true || needs.plan.outputs." + changed + " == 'true' }}");
+    assert.equal(plan.jobs.plan.outputs[changed], '${{ steps.plan.outputs.' + changed + ' }}');
+    assert.match(release.jobs.publish_docker.with[input], new RegExp(`inputs.force_deploy == true \\|\\| needs.plan.outputs.${changed} == 'true'`));
     assert.ok(release.jobs.publish_docker.if.includes(`needs.plan.outputs.${changed} == 'true'`));
-    for (const nightly of nightlies) assert.equal(nightly.jobs.docker.with[input], true, input);
+    for (const environment of ['dev', 'alpha']) assert.equal(evaluate(release.jobs.publish_docker.with[input], { environment }), true, `${environment}/${input}`);
     assert.equal(publication.env[input.toUpperCase()], '${{ inputs.' + input + ' }}');
     assert.ok(publication.run.includes(`--${input.replaceAll('_', '-')} "$${input.toUpperCase()}"`));
   }

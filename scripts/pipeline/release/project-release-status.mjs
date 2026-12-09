@@ -161,6 +161,11 @@ export function projectReleaseStatus(mode, env) {
     deployUi: value(env, 'REQUEST_DEPLOY_UI'), deployServer: value(env, 'REQUEST_DEPLOY_SERVER'), deployWebsite: value(env, 'REQUEST_DEPLOY_WEBSITE'), deployDocs: value(env, 'REQUEST_DEPLOY_DOCS'),
     docker: value(env, 'REQUEST_DOCKER'), npm: value(env, 'REQUEST_NPM'), pluginSdk: value(env, 'REQUEST_PLUGIN_SDK'), sdk: value(env, 'REQUEST_SDK'),
   };
+  const devDelivery = env.RELEASE_CHANNEL === 'dev';
+  const desktopOriginRunId = Number(env.DESKTOP_ORIGIN_RUN_ID || env.RELEASE_RUN);
+  if (devDelivery && value(env, 'REQUEST_UI_DESKTOP') && (!Number.isSafeInteger(desktopOriginRunId) || desktopOriginRunId < 1)) {
+    throw new Error('[release] desktop candidate origin run ID must be a positive safe integer');
+  }
   const deployUiResumeIdentity = env.DEPLOY_UI_WEB !== undefined && env.DEPLOY_UI_DESKTOP_MODE !== undefined
     && env.DEPLOY_UI_EXPO_ACTION !== undefined ? {
     deployWeb: value(env, 'DEPLOY_UI_WEB'),
@@ -181,6 +186,7 @@ export function projectReleaseStatus(mode, env) {
       requested('cli-immutable-candidate', request.cli, false, 'verified'), requested('hstack-immutable-candidate', request.stack, false, 'verified'), requested('server-immutable-candidate', request.server, false, 'verified'), requested('runner-immutable-candidate', request.runner, false, 'verified'), requested('ui-web-immutable-candidate', request.uiWeb, false, 'verified'),
       requested('cli_rolling_release', request.cli, false, 'verified'), requested('hstack_rolling_release', request.stack, false, 'verified'), requested('server_rolling_release', request.server, false, 'verified'), requested('runner_rolling_release', request.runner, false, 'verified'), requested('ui_web_rolling_release', request.uiWeb, false, 'verified'),
       requested('deploy_ui', request.deployUi, request.deployUi, 'accepted'), requested('deploy_server', request.deployServer, false, 'accepted'), requested('deploy_website', request.deployWebsite, false, 'accepted'), requested('deploy_docs', request.deployDocs, false, 'accepted'),
+      ...(devDelivery ? [requested('ui_mobile', value(env, 'REQUEST_UI_MOBILE'), false, 'accepted'), requested('ui_desktop', value(env, 'REQUEST_UI_DESKTOP'), false, 'accepted')] : []),
       requested('docker', request.docker, false, 'accepted'), requested('npm', request.npm, false, 'accepted'), requested('post_promotion_identity', true, false, 'verified'),
       requested('npm_plugin_sdk', request.pluginSdk, false, 'verified'), requested('npm_plugin_ui', request.pluginSdk, false, 'verified'), requested('npm_sdk', request.sdk, false, 'verified'),
     ],
@@ -208,6 +214,10 @@ export function projectReleaseStatus(mode, env) {
       accepted('deploy_docs', 'DEPLOY_DOCS_RESULT', 'DEPLOY_DOCS_RESUME_COMPLETE', { job: 'deploy_docs' }),
       accepted('docker', 'DOCKER_RESULT', 'DOCKER_RESUME_COMPLETE', { job: 'publish_docker' }),
       accepted('npm', 'NPM_RESULT', 'NPM_RESUME_COMPLETE', { job: 'publish_npm' }),
+      ...(devDelivery ? [
+        accepted('ui_mobile', 'MOBILE_RESULT', 'UI_MOBILE_RESUME_COMPLETE', { job: 'ui_mobile' }),
+        accepted('ui_desktop', 'DESKTOP_RESULT', 'UI_DESKTOP_RESUME_COMPLETE', { job: 'ui_desktop' }, { candidateOriginRunId: desktopOriginRunId }),
+      ] : []),
       observed('post_promotion_identity', 'RELEASE_VERIFY_RESULT', exact('RELEASE_VERIFY_RESULT'), { job: 'release_verify' }),
       npmPackage('npm_plugin_sdk', '@happier-dev/plugin-sdk', request.pluginSdk, 'NPM_PLUGIN_SDK_RESULT', 'NPM_PLUGIN_SDK_VERSION', 'NPM_PLUGIN_SDK_INTEGRITY', { job: 'publish_plugin_sdk_pair' }),
       npmPackage('npm_plugin_ui', '@happier-dev/plugin-ui', request.pluginSdk, 'NPM_PLUGIN_UI_RESULT', 'NPM_PLUGIN_UI_VERSION', 'NPM_PLUGIN_UI_INTEGRITY', { job: 'publish_plugin_sdk_pair' }),

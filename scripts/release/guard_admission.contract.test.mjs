@@ -32,14 +32,16 @@ function admitted(file, id, seen = new Set(), inheritedContext = true) {
   return dependencies.some(dependency => admitted(file, dependency, seen, inheritedContext));
 }
 test('nightly roots admit actors before reusable release work', () => {
-  for (const file of ['nightly-dev.yml', 'nightly-alpha.yml']) {
-    assert.equal(admitted(file, 'resolve_resume', new Set(), false), true, file);
-    const steps = workflows[file].jobs.resolve_resume.steps;
+  for (const file of ['release.yml', 'nightly-alpha.yml']) {
+    const admissionId = file === 'release.yml' ? 'schedule_admission' : 'resolve_resume';
+    assert.equal(admitted(file, admissionId, new Set(), false), true, file);
+    const steps = workflows[file].jobs[admissionId].steps;
     const control = steps.find(step => step.name === 'Reject cross-repository or untrusted nightly control');
     const actor = steps.find(step => step.uses === './.github/actions/release-actor-guard');
     assert.ok(steps.indexOf(control) < steps.indexOf(actor), file);
     assert.equal(actor.if, undefined, file);
-    const refs = file === 'nightly-alpha.yml' ? ['refs/heads/v0.3'] : ['refs/heads/v0.3', 'refs/heads/dev', 'refs/heads/preview', 'refs/heads/main'];
+    // Run 2: manual dev releases the dispatched commit on dev; alpha keeps v0.3.
+    const refs = file === 'nightly-alpha.yml' ? ['refs/heads/v0.3'] : ['refs/heads/dev'];
     for (const [repository, ref, expected] of [
       ...refs.map(ref => ['happier-dev/happier', ref, 0]),
       ['other/repo', refs[0], 1],
@@ -47,7 +49,7 @@ test('nightly roots admit actors before reusable release work', () => {
     ]) {
       const result = spawnSync('bash', ['-c', control.run], { env: {
         ...process.env, CALLER_REPOSITORY: repository, WORKFLOW_REPOSITORY: 'happier-dev/happier',
-        WORKFLOW_REF: `happier-dev/happier/.github/workflows/${file}@${ref}`,
+        WORKFLOW_REF: `happier-dev/happier/.github/workflows/${file}@${ref}`, EVENT_NAME: 'workflow_dispatch',
       } });
       assert.equal(result.status, expected, `${file}: ${repository}@${ref}`);
     }
@@ -63,7 +65,7 @@ test('channel execution consumes root release actor admission', () => {
     .map(([id]) => ({ file, id })));
   assert.ok(callers.length > 0);
   for (const { file, id } of callers) {
-    assert.equal(file, 'release.yml', 'only the guarded release dispatcher owns channel calls');
+    assert.ok(['release.yml', 'nightly-alpha.yml'].includes(file), 'only guarded release entries own channel calls');
     assert.equal(admitted(file, id), true, `${file}/${id} must require successful actor admission`);
   }
 });
@@ -119,7 +121,8 @@ test('every caller identity bypass is restricted to guarded workflow entries', (
       for (const value of [job.if, ...(job.steps ?? []).map(step => step.if)]) {
         if (!String(value).includes('github.workflow_ref')) continue;
         if (!String(value).includes('release.yml@') && !String(value).includes('deploy-on-deploy-branch.yml@')) continue;
-        assert.ok(String(value).includes(String(value).includes(inheritedCallerAdmission(file, workflows)) ? inheritedCallerAdmission(file, workflows) : inheritedCallerAdmission('release-npm.yml', workflows)), `${file}/${id} must use GitHub caller identity, never an input`);
+        assert.ok(String(value).includes("github.workflow_ref == format('{0}/.github/workflows/"), `${file}/${id} uses GitHub's caller identity`);
+        if (String(value).includes('release.yml@')) assert.ok(String(value).includes('github.triggering_actor == github.actor'), `${file}/${id} retains rerun actor identity`);
         assert.ok(reachable(file, file === 'deploy.yml' ? 'deploy-on-deploy-branch.yml' : 'release.yml'), `${file}/${id} skip must have a reachable admitted caller`);
       }
     }
@@ -127,6 +130,12 @@ test('every caller identity bypass is restricted to guarded workflow entries', (
   // Every root call must transitively depend on successful admission. Nested calls
   // inherit this same run identity; nightly and direct child identities cannot match it.
   for (const [id, job] of Object.entries(workflows['release.yml'].jobs)) {
+    if (job.uses === './.github/workflows/nightly-release-priority.yml') {
+      assert.deepEqual(job.permissions, { actions: 'read' }, 'pre-admission priority can only read release activity');
+      assert.equal(job.secrets, undefined);
+      assert.deepEqual(workflows['nightly-release-priority.yml'].permissions, { actions: 'read' });
+      continue;
+    }
     if (job.uses?.startsWith('./.github/workflows/')) assert.equal(admitted('release.yml', id), true, id);
   }
 });

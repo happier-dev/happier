@@ -77,7 +77,7 @@ const signedPublishers = [
 ];
 
 test('reachable release graph has one CLI GitHub Release writer for every signed CLI tag namespace', () => {
-  const reachable = reachableWorkflowNames(['release.yml', 'nightly-dev.yml']);
+  const reachable = reachableWorkflowNames(['release.yml', 'nightly-alpha.yml']);
   assert.ok(reachable.has('release-channel.yml'), 'root dispatch must reach the reusable channel execution owner');
   assert.ok(workflow('release.yml').on.workflow_dispatch, 'root retains manual dispatch authority');
   assert.ok(workflow('release-channel.yml').on.workflow_call, 'channel execution must be reusable');
@@ -85,7 +85,7 @@ test('reachable release graph has one CLI GitHub Release writer for every signed
   assert.ok(reachable.has('publish-cli-binaries.yml'), 'signed CLI publisher must remain reachable');
 
   const cliTag = /^(?:cli-v|cli-(?:stable|preview|dev))(?:$|\$\{\{)/;
-  const competingWriters = reachableWorkflowEdges(['release.yml', 'nightly-dev.yml'])
+  const competingWriters = reachableWorkflowEdges(['release.yml', 'nightly-alpha.yml'])
     .filter((edge) => edge.target === 'publish-github-release.yml')
     .filter((edge) => cliTag.test(String(edge.with.tag ?? '')))
     .map((edge) => ({
@@ -408,7 +408,7 @@ test('every App token reachable from full or nightly release has exact repositor
     'promote-ui.yml/promote/app_token',
   ]);
   const observedRefWriters = new Set();
-  for (const name of reachableWorkflowNames(['release.yml', 'nightly-dev.yml'])) {
+  for (const name of reachableWorkflowNames(['release.yml', 'nightly-alpha.yml'])) {
     for (const [jobName, job] of Object.entries(workflow(name).jobs ?? {})) {
       for (const step of job.steps ?? []) {
         if (!usesAction(step, 'actions/create-github-app-token')) continue;
@@ -456,18 +456,19 @@ test('preview release forwards one complete CLI candidate identity and binds it 
   }
   const jobs = workflow('release-channel.yml').jobs;
   assert.match(
-    jobs.plan.outputs.publish_cli_binaries_needed,
-    /inputs\.candidate_run_id != ''/,
+    workflow('release-channel-plan.yml').jobs.plan.outputs.publish_cli_binaries_needed,
+    /request_json\).candidate_run_id != ''/,
     'selecting a candidate must not be silently ignored when no CLI diff is detected',
   );
-  const inputValidation = jobs.plan.steps.find((step) => step.name === 'Validate release dispatch');
+  const plan = workflow('release-channel-plan.yml').jobs.plan;
+  const inputValidation = parsed.jobs.release_preflight.steps.find((step) => step.name === 'Validate release dispatch');
   assert.ok(inputValidation, 'release input validation step');
   assert.match(inputValidation.run, /validate-release-dispatch\.mjs/);
 
-  const sourceBinding = jobs.plan.steps.find(
+  const sourceBinding = plan.steps.find(
     (step) => step.name === 'Bind admitted release candidate',
   );
-  assert.equal(sourceBinding.env.CANDIDATE_SOURCE_SHA, '${{ inputs.candidate_source_sha }}');
+  assert.equal(sourceBinding.env.CANDIDATE_SOURCE_SHA, '${{ fromJSON(steps.request.outputs.request_json).candidate_source_sha }}');
   assert.match(sourceBinding.run, /\[ "\$CANDIDATE_SOURCE_SHA" != "\$source_sha" \]/);
   assert.match(sourceBinding.run, /CLI candidate source does not match the admitted release source/);
 

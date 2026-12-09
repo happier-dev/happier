@@ -2,9 +2,36 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { publishablePlugins } from './component-registry.mjs';
-import { validateReleaseDispatch } from './validate-release-dispatch.mjs';
+import { validateReleaseDispatch, validateReleaseEntryInputs } from './validate-release-dispatch.mjs';
 
 const sha = 'a'.repeat(40);
+
+test('manual environment=dev admits CI and resume intent while rejecting standard release overrides', () => {
+  const inputs = { environment: 'dev', ci_run_id: '123', resume_run_id: '456',
+    validation_profile: 'integrated', ui_expo_action: 'none', desktop_mode: 'none',
+    public_sdk_release_approval: '{}', dry_run: false, approve_public_sdk_release: false };
+  assert.doesNotThrow(() => validateReleaseEntryInputs(inputs));
+  assert.doesNotThrow(() => validateReleaseEntryInputs({ ...inputs, validation_profile: 'auto' }));
+  assert.doesNotThrow(() => validateReleaseEntryInputs({ environment: 'dev' }));
+  for (const extra of [{ validation_profile: 'stable' }, { waive_ci: true }, { dry_run: true },
+    { deploy_targets: 'cli' }, { source_ref: sha }, { channel: 'dev' }, { authorized_promotion_source_sha: sha }, { hmaint_operation_id: 'rel_abcdefgh' },
+    { public_sdk_release_approval: '{"sdk":{"authReadiness":"ready"}}' },
+    { public_sdk_release_approval: '{"pluginSdk":{}}' }, { approve_public_sdk_release: true }]) {
+    assert.throws(() => validateReleaseEntryInputs({ ...inputs, ...extra }), /Manual dev does not accept/u);
+  }
+  for (const extra of [{ ci_run_id: '0' }, { resume_run_id: '-1' }]) {
+    assert.throws(() => validateReleaseEntryInputs({ ...inputs, ...extra }), /Dev (ci_run_id|resume_run_id)/u);
+  }
+});
+
+test('standard entry admission retains conductor identity and refuses dev-only source selectors', () => {
+  const inputs = { environment: 'production', hmaint_operation_id: 'rel_abcdefgh', hmaint_attempt_id: 'attempt_1' };
+  assert.doesNotThrow(() => validateReleaseEntryInputs(inputs));
+  for (const extra of [{ hmaint_operation_id: '' }, { hmaint_attempt_id: '' }]) {
+    assert.throws(() => validateReleaseEntryInputs({ ...inputs, ...extra }), /hmaint/u);
+  }
+
+});
 
 function valid(overrides = {}) {
   return {

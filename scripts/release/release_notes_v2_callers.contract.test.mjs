@@ -21,11 +21,12 @@ test('normal release carries one required project release ID through the canonic
 
   assert.deepEqual(root.on.workflow_dispatch.inputs.release_notes_id, {
     description: 'Release notes — Exact approved project release ID',
-    required: true,
+    required: false,
     type: 'string',
+    default: '',
   });
   assert.match(raw, /RELEASE_NOTES_ID:\s*\$\{\{ inputs\.release_notes_id \}\}/);
-  assert.match(raw, /scripts\/pipeline\/release\/validate-release-dispatch\.mjs/);
+  assert.match((await workflow('release.yml')).raw, /scripts\/pipeline\/release\/validate-release-dispatch\.mjs/);
   assert.match(projection.run, /--release-id "\$RELEASE_NOTES_ID"/);
   assert.match(projection.run, /--source-sha "\$SOURCE_SHA"/);
   assert.match(projection.run, /--repo-root "\$GITHUB_WORKSPACE\/release-source"/);
@@ -53,7 +54,7 @@ test('normal release admits canonical v2 notes for the exact authorized source b
 
   const checkout = admission.steps.find((step) => step.name === 'Checkout inert candidate for notes and deploy comparison');
   assert.equal(checkout.with.ref, '${{ needs.plan.outputs.source_sha }}');
-  const dispatch = parsed.jobs.plan.steps.find((step) => step.env?.AUTHORIZED_PROMOTION_SOURCE_SHA);
+  const dispatch = (await workflow('release.yml')).parsed.jobs.release_preflight.steps.find((step) => step.env?.AUTHORIZED_PROMOTION_SOURCE_SHA);
   assert.equal(dispatch.env.AUTHORIZED_PROMOTION_SOURCE_SHA, '${{ inputs.authorized_promotion_source_sha }}');
 
   const projection = admission.steps.find((step) => step.id === 'release_notes');
@@ -115,15 +116,15 @@ test('UI-only callers validate a v2 bundle against their exact source and forwar
 });
 
 test('scheduled nightly uses generic release metadata and never selects a human-authored release packet', async () => {
-  const { raw, parsed } = await workflow('nightly-dev.yml');
+  const { raw, parsed } = await workflow('release.yml');
   const candidate = parsed.jobs.prepare_release_candidate;
 
   assert.equal(candidate.outputs.release_message, '${{ steps.identity.outputs.release_message }}');
   assert.doesNotMatch(JSON.stringify(candidate.steps), /project-release-notes\.mjs/);
   assert.match(raw, /release_message=Automated nightly dev release\./);
   assert.equal(
-    parsed.jobs.ui_desktop.with.release_message,
+    parsed.jobs.prepare_desktop_production.with.release_message,
     '${{ needs.prepare_release_candidate.outputs.release_message }}',
   );
-  assert.doesNotMatch(raw, /release_notes_id/);
+  assert.doesNotMatch(JSON.stringify(candidate.steps), /release_notes_id/);
 });

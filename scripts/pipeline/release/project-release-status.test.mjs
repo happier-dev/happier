@@ -3,6 +3,27 @@ import assert from 'node:assert/strict';
 
 import { projectReleaseStatus } from './project-release-status.mjs';
 
+test('shared dev status preserves runner, mobile and desktop outcomes beside a failed binary sibling', () => {
+  const status = projectReleaseStatus('standard', {
+    RELEASE_RUN: '42', RELEASE_RUN_URL: 'https://github.com/happier-dev/happier/actions/runs/42',
+    RELEASE_RUN_NAME: 'RELEASE', RELEASE_CHANNEL: 'dev', SOURCE_SHA: 'a'.repeat(40),
+    CANDIDATE_RESULT: 'success', IMMUTABLE_VERIFICATION_RESULT: 'failure',
+    REQUEST_RUNNER: 'true', RUNNER_CANDIDATE_RESULT: 'success', RUNNER_VERSION: '0.3.0-dev.4', RUNNER_RESUME_VERIFIED: 'true',
+    REQUEST_SERVER: 'true', SERVER_CANDIDATE_RESULT: 'failure',
+    REQUEST_UI_MOBILE: 'true', MOBILE_RESULT: 'skipped', UI_MOBILE_RESUME_COMPLETE: 'true',
+    REQUEST_UI_DESKTOP: 'true', DESKTOP_RESULT: 'failure', DESKTOP_ORIGIN_RUN_ID: '37',
+  });
+  assert.equal(status.surfaces.find(surface => surface.id === 'runner-immutable-candidate').state, 'complete');
+  assert.equal(status.surfaces.find(surface => surface.id === 'ui_mobile').state, 'published');
+  assert.equal(status.surfaces.find(surface => surface.id === 'ui_desktop').state, 'failed');
+  assert.equal(status.surfaces.find(surface => surface.id === 'ui_desktop').identity.candidateOriginRunId, 37);
+  assert.equal(status.surfaces.find(surface => surface.id === 'deploy_ui').requested, false);
+  assert.equal(status.terminal, 'failed');
+  const alpha = projectReleaseStatus('standard', { RELEASE_RUN: '42', RELEASE_RUN_URL: 'https://github.com/happier-dev/happier/actions/runs/42',
+    RELEASE_RUN_NAME: 'ALPHA', RELEASE_CHANNEL: 'alpha', SOURCE_SHA: 'a'.repeat(40) });
+  assert.equal(alpha.surfaces.some(surface => ['ui_mobile', 'ui_desktop'].includes(surface.id)), false);
+});
+
 test('each selected plugin keeps its own optional exact npm publication status', () => {
   const status = projectReleaseStatus('standard', {
     RELEASE_RUN: '43', RELEASE_RUN_URL: 'https://github.com/happier-dev/happier/actions/runs/43', RELEASE_RUN_NAME: 'RELEASE', SOURCE_SHA: 'b'.repeat(40), RELEASE_CHANNEL: 'preview',

@@ -7,6 +7,7 @@ const workflow = fs.readFileSync(path.resolve(import.meta.dirname, '../../.githu
 const job = (name) => workflow.match(new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [a-z_]+:|(?![\\s\\S]))`, 'm'))?.[1] ?? '';
 
 test('store-only recovery uses trusted control and exact candidate notes, never a native build or binary submission', () => {
+  assert.equal(job('validate_expo_token'), '', 'Expo credential prerequisites run inline with their consumers');
   const recovery = job('retry_store_publication');
   assert.ok(recovery, 'store-only recovery action must be runnable');
   assert.match(recovery, /ref: \$\{\{ job.workflow_sha \}\}/);
@@ -14,7 +15,7 @@ test('store-only recovery uses trusted control and exact candidate notes, never 
   assert.match(recovery, /project-release-notes\.mjs/);
   assert.match(recovery, /store-publish\.mjs/);
   assert.doesNotMatch(recovery, /native-build|submit\.mjs|ui-mobile-release|eas submit/);
-  for (const name of ['build_android', 'build_ios', 'validate_expo_token']) {
+  for (const name of ['build_android', 'build_ios']) {
     assert.match(job(name), /inputs.action != 'retry_store_publication'/, `${name} must not run during store-only recovery`);
   }
 });

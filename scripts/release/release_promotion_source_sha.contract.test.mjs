@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
 
 import { createReleaseCliDryRunEnv, RELEASE_CLI_DRY_RUN_TIMEOUT_MS } from './releaseCliDryRunTestkit.mjs';
+import { validateReleaseDispatch } from '../pipeline/release/validate-release-dispatch.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
@@ -254,16 +255,21 @@ test('release workflow admits one authorized promotion-source SHA and passes it 
   assert.equal(inputs.authorized_promotion_source_sha.type, 'string');
   assert.equal(inputs.hmaint_operation_id.type, 'string');
   assert.equal(inputs.release_notes_id.type, 'string');
-  assert.equal(inputs.release_notes_id.required, true);
-  assert.match(raw, /AUTHORIZED_PROMOTION_SOURCE_SHA:\s*\$\{\{ inputs\.authorized_promotion_source_sha \}\}/);
-  assert.match(raw, /HMAINT_OPERATION_ID:\s*\$\{\{ inputs\.hmaint_operation_id \}\}/);
-  assert.match(raw, /RELEASE_NOTES_ID:\s*\$\{\{ inputs\.release_notes_id \}\}/);
-  assert.match(raw, /scripts\/pipeline\/release\/validate-release-dispatch\.mjs/);
-  assert.match(rootRaw, /run-name:\s*\$\{\{ inputs\.hmaint_operation_id != '' && format\('RELEASE — Publish \(\{0\}, \{1\}\)', inputs\.hmaint_operation_id, inputs\.hmaint_attempt_id\) \|\| 'RELEASE — Publish \(manual\)' \}\}/);
-  assert.match(
-    raw,
-    /Checkout authorized release planning source[\s\S]*?ref: \$\{\{ inputs\.authorized_promotion_source_sha \|\| steps\.dispatch\.outputs\.source_ref \}\}/,
-  );
+  assert.equal(inputs.release_notes_id.required, false, 'manual dev has no materialized release notes');
+  const dispatch = YAML.parse(rootRaw).jobs.release_preflight.steps.find(step => step.id === 'dispatch');
+  assert.equal(dispatch.env.RELEASE_NOTES_ID, '${{ inputs.release_notes_id }}');
+  assert.throws(() => validateReleaseDispatch({ authorizedPromotionSourceSha: 'a'.repeat(40),
+    operationId: 'rel_release_notes', attemptId: 'attempt_1', releaseNotesId: '',
+    environment: 'production', confirm: 'release dev to main' }), /release_notes_id/u,
+  'standard dispatch still requires valid materialized release notes');
+  assert.match(rootRaw, /AUTHORIZED_PROMOTION_SOURCE_SHA:\s*\$\{\{ inputs\.authorized_promotion_source_sha \}\}/);
+  assert.match(rootRaw, /HMAINT_OPERATION_ID:\s*\$\{\{ inputs\.hmaint_operation_id \}\}/);
+  assert.match(rootRaw, /RELEASE_NOTES_ID:\s*\$\{\{ inputs\.release_notes_id \}\}/);
+  assert.match(rootRaw, /scripts\/pipeline\/release\/validate-release-dispatch\.mjs/);
+  assert.match(YAML.parse(rootRaw)['run-name'], /format\('RELEASE — Publish \(\{0\}, \{1\}\)', inputs\.hmaint_operation_id, inputs\.hmaint_attempt_id\)/);
+  const planner = YAML.parse(readFileSync(resolve(repoRoot, '.github/workflows/release-channel-plan.yml'), 'utf8'));
+  const checkout = planner.jobs.plan.steps.find(step => step.name === 'Checkout authorized release planning source');
+  assert.equal(checkout.with.ref, '${{ fromJSON(steps.request.outputs.request_json).authorized_promotion_source_sha || fromJSON(steps.request.outputs.request_json).source_ref }}');
   assert.match(raw, /promote_main:[\s\S]*?source_sha: \$\{\{[^\n]+\}\}/);
   assert.match(raw, /promote_preview:[\s\S]*?source_sha: \$\{\{[^\n]+\}\}/);
   assert.match(raw, /sync_dev:[\s\S]*?source_sha: \$\{\{ needs\.plan\.outputs\.source_sha \}\}/);
@@ -309,11 +315,14 @@ test('a selected release candidate stays pinned after its source branch advances
 
 test('the channel plan admits a pinned candidate once and later jobs consume that decision', () => {
   const channel = YAML.parse(readFileSync(resolve(repoRoot, '.github/workflows/release-channel.yml'), 'utf8'));
-  const bind = channel.jobs.plan.steps.find((step) => step.id === 'source');
+  const root = YAML.parse(readFileSync(resolve(repoRoot, '.github/workflows/release.yml'), 'utf8'));
+  const planner = YAML.parse(readFileSync(resolve(repoRoot, '.github/workflows/release-channel-plan.yml'), 'utf8'));
+  const bind = root.jobs.release_preflight.steps.find((step) => step.id === 'source');
   assert.match(bind.run, /resolve-authorized-release-source\.mjs/);
   assert.match(bind.run, /--allow-source-ancestor/);
   assert.match(bind.run, /--authorized-sha "\$AUTHORIZED_PROMOTION_SOURCE_SHA"/);
-  const planningSource = channel.jobs.plan.steps.find((step) => step.id === 'planning_source');
+  const planningSource = planner.jobs.plan.steps.find((step) => step.id === 'planning_source');
+  assert.equal(channel.jobs.plan.outputs.source_sha, '${{ fromJSON(inputs.shared_plan_json).source_sha }}');
   assert.match(planningSource.run, /AUTHORIZED_PROMOTION_SOURCE_SHA/, 'planning still checks out exactly the candidate');
   assert.doesNotMatch(planningSource.run, /ls-remote/, 'planning must not re-decide the source branch tip');
 });

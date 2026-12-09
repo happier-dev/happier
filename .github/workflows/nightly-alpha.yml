@@ -1,5 +1,4 @@
 name: NIGHTLY — Alpha Releases
-
 on:
   workflow_dispatch:
     inputs:
@@ -9,31 +8,28 @@ on:
         default: v0.3
         type: string
       ci_run_id:
-        description: "Completed canonical push CI run ID for this exact source (optional; avoids waiting on a hosted runner)"
+        description: Completed canonical push CI run ID for this exact source (optional; avoids waiting on a hosted runner)
         required: false
         default: ""
         type: string
       resume_run_id:
-        description: "Resume — prior nightly run ID whose verified immutable candidates may be reused"
+        description: Resume — prior nightly run ID whose verified immutable candidates may be reused
         required: false
         default: ""
         type: string
-
 permissions:
   actions: read
   contents: write
   packages: write
-
 concurrency:
   group: nightly-alpha-${{ github.ref }}
   cancel-in-progress: false
-
 jobs:
   release_priority:
     uses: ./.github/workflows/nightly-release-priority.yml
-
   resolve_resume:
-    needs: [release_priority]
+    needs:
+      - release_priority
     if: ${{ needs.release_priority.outputs.admitted == 'true' }}
     name: Admit nightly and resolve resumable candidates
     timeout-minutes: 15
@@ -84,10 +80,10 @@ jobs:
           expected_workflow: .github/workflows/nightly-alpha.yml
           expected_channel: alpha
           verification_profile: integrated
-
   prepare_release_candidate:
     name: Prepare exact nightly candidate
-    needs: [resolve_resume]
+    needs:
+      - resolve_resume
     if: github.ref == 'refs/heads/v0.3'
     timeout-minutes: 15
     runs-on: ubuntu-24.04
@@ -167,20 +163,20 @@ jobs:
 
           echo "release_needed=false" >> "$GITHUB_OUTPUT"
           echo "Alpha nightly already completed successfully for $SOURCE_SHA (run $prior_run_id), and all core rolling tags still match."
-
   performance:
     name: Collect informational nightly performance
-    needs: [prepare_release_candidate]
+    needs:
+      - prepare_release_candidate
     if: ${{ needs.prepare_release_candidate.outputs.release_needed == 'true' }}
     permissions:
       contents: read
     uses: ./.github/workflows/performance-release.yml
     with:
       source_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-
   verify_source_ci:
     name: Validate exact nightly source once
-    needs: [prepare_release_candidate]
+    needs:
+      - prepare_release_candidate
     if: ${{ needs.prepare_release_candidate.outputs.release_needed == 'true' }}
     uses: ./.github/workflows/release-source-validation.yml
     permissions:
@@ -201,423 +197,78 @@ jobs:
       waive_ci: false
       deploy_targets: ""
       force_deploy: false
-
   nightly_noop:
     name: Nightly already current
-    needs: [prepare_release_candidate]
+    needs:
+      - prepare_release_candidate
     if: ${{ needs.prepare_release_candidate.outputs.release_needed == 'false' }}
     timeout-minutes: 5
     runs-on: ubuntu-24.04
     steps:
       - run: echo "Nightly already completed successfully for ${{ needs.prepare_release_candidate.outputs.source_sha }} and all core rolling tags still match."
-
-  cli:
-    name: CLI binaries (alpha)
-    needs: [resolve_resume, prepare_release_candidate, verify_source_ci]
+  plan_alpha:
+    name: Plan certified dev channel
+    needs:
+      - prepare_release_candidate
     if: ${{ needs.prepare_release_candidate.outputs.release_needed == 'true' }}
-    permissions:
-      actions: read
-      contents: write
-      id-token: write
-      attestations: write
-      artifact-metadata: write
-    uses: ./.github/workflows/publish-cli-binaries.yml
-    secrets: inherit
-    with:
-      source_contracts_result: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
-      channel: alpha
-      source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-      authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-      resume_version: ${{ needs.resolve_resume.outputs.cli_version }}
-      publish_rolling: false
-      allow_stable: false
-      release_message: ${{ needs.prepare_release_candidate.outputs.release_message }}
-
-  hstack:
-    name: HStack binaries (alpha)
-    needs: [resolve_resume, prepare_release_candidate, verify_source_ci]
-    if: ${{ needs.prepare_release_candidate.outputs.release_needed == 'true' }}
-    uses: ./.github/workflows/publish-hstack-binaries.yml
-    secrets: inherit
-    with:
-      source_contracts_result: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
-      channel: alpha
-      source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-      authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-      resume_version: ${{ needs.resolve_resume.outputs.stack_version }}
-      publish_rolling: false
-      allow_stable: false
-      release_message: ${{ needs.prepare_release_candidate.outputs.release_message }}
-
-  runner:
-    name: Runner binaries (alpha)
-    needs: [resolve_resume, prepare_release_candidate, verify_source_ci]
-    if: ${{ needs.prepare_release_candidate.outputs.release_needed == 'true' }}
-    uses: ./.github/workflows/publish-runner-binaries.yml
-    secrets: inherit
-    with:
-      source_contracts_result: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
-      channel: alpha
-      source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-      authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-      resume_version: ${{ needs.resolve_resume.outputs.runner_version }}
-      publish_rolling: false
-      allow_stable: false
-      release_message: ${{ needs.prepare_release_candidate.outputs.release_message }}
-
-  server_runtime:
-    name: Server runtime (alpha)
-    needs: [resolve_resume, prepare_release_candidate, verify_source_ci]
-    if: ${{ needs.prepare_release_candidate.outputs.release_needed == 'true' }}
-    uses: ./.github/workflows/publish-server-runtime.yml
-    secrets: inherit
-    with:
-      source_contracts_result: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
-      channel: alpha
-      source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-      authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-      resume_version: ${{ needs.resolve_resume.outputs.server_version }}
-      publish_rolling: false
-      allow_stable: false
-      release_message: ${{ needs.prepare_release_candidate.outputs.release_message }}
-
-  ui_web:
-    name: UI web bundle (alpha)
-    needs: [resolve_resume, prepare_release_candidate, verify_source_ci]
-    if: ${{ needs.prepare_release_candidate.outputs.release_needed == 'true' }}
-    uses: ./.github/workflows/publish-ui-web.yml
-    secrets: inherit
-    with:
-      source_contracts_result: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
-      channel: alpha
-      source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-      authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-      resume_version: ${{ needs.resolve_resume.outputs.ui_web_version }}
-      publish_rolling: false
-      allow_stable: false
-      release_message: ${{ needs.prepare_release_candidate.outputs.release_message }}
-
-  resolve_validation_risk:
-    name: Resolve changed-seam validation risk
-    needs: [prepare_release_candidate, verify_source_ci, resolve_resume]
-    if: ${{ needs.prepare_release_candidate.outputs.release_needed == 'true' }}
-    timeout-minutes: 15
-    runs-on: ubuntu-24.04
     permissions:
       contents: read
-    outputs:
-      verification_risks_json: ${{ needs.resolve_resume.outputs.verification_risks_json || steps.risk.outputs.verification_risks_json }}
-      risk_cli_upgrade: ${{ needs.resolve_resume.outputs.verification_risks_json != '' && (fromJSON(needs.resolve_resume.outputs.verification_risks_json).cliUpgrade && 'true' || 'false') || steps.risk.outputs.risk_cli_upgrade }}
-      risk_session_continuity: ${{ needs.resolve_resume.outputs.verification_risks_json != '' && (fromJSON(needs.resolve_resume.outputs.verification_risks_json).sessionContinuity && 'true' || 'false') || steps.risk.outputs.risk_session_continuity }}
-    steps:
-      - name: Checkout trusted release control
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          persist-credentials: false
-      - name: Checkout exact nightly candidate
-        if: ${{ needs.resolve_resume.outputs.verification_risks_json == '' }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-          fetch-depth: 0
-          persist-credentials: false
-          path: release-source
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version-file: .node-version
-      - name: Install trusted release tooling dependencies
-        if: ${{ needs.resolve_resume.outputs.verification_risks_json == '' }}
-        uses: ./.github/actions/install-pnpm-dependencies
-        with:
-          release-tooling: 'true'
-      - name: Resolve risk since the last fully promoted nightly
-        if: ${{ needs.resolve_resume.outputs.verification_risks_json == '' }}
-        id: risk
-        working-directory: release-source
-        env:
-          CANDIDATE_SOURCE_SHA: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-        run: |
-          set -euo pipefail
-          git fetch --force --no-tags origin 'refs/tags/ui-web-alpha:refs/tags/ui-web-alpha' 2>/dev/null || true
-          if base="$(git rev-parse 'ui-web-alpha^{commit}' 2>/dev/null)"; then
-            :
-          else
-            base="$(git rev-list --max-parents=0 HEAD | tail -n 1)"
-          fi
-          node ../scripts/pipeline/release/analyze-release-change.mjs \
-            --base "$base" \
-            --head "$CANDIDATE_SOURCE_SHA" \
-            --channel alpha \
-            --profile integrated \
-            --has-cli-candidate true \
-            --has-server-candidate true \
-            --has-published-relay-predecessor false \
-            --repository-root "$PWD" \
-            --github-output "$GITHUB_OUTPUT"
-
-  release_verify:
-    permissions:
       actions: read
+    uses: ./.github/workflows/release-channel-plan.yml
+    with:
+      request_json: ${{ toJSON(inputs) }}
+      admission_json: ${{ toJSON(needs.prepare_release_candidate.outputs) }}
+      environment: alpha
+  release_channel:
+    name: Release alpha channel
+    needs:
+      - prepare_release_candidate
+      - resolve_resume
+      - verify_source_ci
+      - plan_alpha
+    permissions:
+      attestations: write
+      artifact-metadata: write
+      actions: write
       contents: write
+      id-token: write
+      issues: write
       packages: write
       pull-requests: read
-    name: Verify exact immutable nightly candidates
-    needs: [prepare_release_candidate, cli, hstack, runner, server_runtime, ui_web, resolve_validation_risk, resolve_resume, verify_source_ci]
-    uses: ./.github/workflows/release-verify.yml
+    uses: ./.github/workflows/release-channel.yml
     secrets: inherit
     with:
-      resume_verified_versions_json: ${{ needs.resolve_resume.outputs.verified_versions_json }}
-      source_binary_smoke_validated: ${{ needs.verify_source_ci.outputs.binary_smoke_production == 'success' }}
-      channel: alpha
-      candidate_source_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-      candidate_build_run_id: ${{ github.run_id }}
-      publication_run_id: ${{ github.run_id }}
-      candidate_cli_version: ${{ needs.cli.outputs.version }}
-      candidate_stack_version: ${{ needs.hstack.outputs.version }}
-      candidate_server_version: ${{ needs.server_runtime.outputs.version }}
-      candidate_runner_version: ${{ needs.runner.outputs.version }}
-      candidate_ui_web_version: ${{ needs.ui_web.outputs.version }}
-      verify_cli_release: ${{ needs.resolve_resume.outputs.cli_version == '' }}
-      verify_stack_release: ${{ needs.resolve_resume.outputs.stack_version == '' }}
-      verify_server_release: ${{ needs.resolve_resume.outputs.server_version == '' }}
-      verify_runner_release: ${{ needs.resolve_resume.outputs.runner_version == '' }}
-      verify_ui_web_release: ${{ needs.resolve_resume.outputs.ui_web_version == '' }}
+      dry_run: false
+      force_deploy: false
+      waive_ci: false
+      include_validation_suites: ${{ inputs.include_validation_suites }}
+      waive_validation_suites: ${{ inputs.waive_validation_suites }}
+      override_reason: ${{ inputs.override_reason }}
+      workflow_control_sha: ${{ inputs.workflow_control_sha }}
+      resume_run_id: ${{ inputs.resume_run_id }}
+      hmaint_operation_id: ${{ inputs.hmaint_operation_id }}
+      hmaint_attempt_id: ${{ inputs.hmaint_attempt_id }}
+      release_notes_id: ""
+      shared_desktop_prepared: false
+      approve_public_sdk_release: ${{ inputs.approve_public_sdk_release }}
+      public_sdk_release_approval: "{}"
+      qualified_v4_activation_approval: false
+      candidate_run_id: ${{ inputs.candidate_run_id }}
+      candidate_version: ${{ inputs.candidate_version }}
+      candidate_source_sha: ${{ inputs.candidate_source_sha }}
+      shared_plan_json: ${{ needs.plan_alpha.outputs.plan_json }}
       validation_profile: integrated
-      risk_cli_upgrade: ${{ needs.resolve_validation_risk.outputs.risk_cli_upgrade == 'true' }}
-      risk_session_continuity: ${{ needs.resolve_validation_risk.outputs.risk_session_continuity == 'true' }}
-      risk_relay_upgrade: false
-
-  verify_resume_candidates:
-    name: Verify successful immutable siblings for resume
-    if: ${{ always() && needs.prepare_release_candidate.outputs.release_needed == 'true' && needs.prepare_release_candidate.result == 'success' && needs.release_verify.result != 'success' }}
-    needs: [prepare_release_candidate, cli, hstack, runner, server_runtime, ui_web, release_verify]
-    uses: ./.github/workflows/verify-release-resume-candidates.yml
-    with:
-      channel: alpha
-      candidate_source_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-      candidate_cli_version: ${{ needs.cli.result == 'success' && needs.cli.outputs.version || '' }}
-      candidate_stack_version: ${{ needs.hstack.result == 'success' && needs.hstack.outputs.version || '' }}
-      candidate_server_version: ${{ needs.server_runtime.result == 'success' && needs.server_runtime.outputs.version || '' }}
-      candidate_runner_version: ${{ needs.runner.result == 'success' && needs.runner.outputs.version || '' }}
-      candidate_ui_web_version: ${{ needs.ui_web.result == 'success' && needs.ui_web.outputs.version || '' }}
-
-  promote_server:
-    name: Promote verified server candidate
-    needs: [prepare_release_candidate, server_runtime, release_verify, verify_source_ci]
-    uses: ./.github/workflows/publish-server-runtime.yml
-    secrets: inherit
-    with:
-      source_contracts_result: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
-      channel: alpha
-      retry_version: ${{ needs.server_runtime.outputs.version }}
-      allow_stable: false
-      release_message: ${{ needs.prepare_release_candidate.outputs.release_message }}
-
-  promote_hstack:
-    name: Promote verified HStack candidate
-    needs: [prepare_release_candidate, hstack, release_verify, verify_source_ci]
-    uses: ./.github/workflows/publish-hstack-binaries.yml
-    secrets: inherit
-    with:
-      source_contracts_result: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
-      channel: alpha
-      retry_version: ${{ needs.hstack.outputs.version }}
-      allow_stable: false
-      release_message: ${{ needs.prepare_release_candidate.outputs.release_message }}
-
-  promote_cli:
-    name: Promote verified CLI candidate
-    needs: [prepare_release_candidate, cli, release_verify, verify_source_ci]
-    permissions:
-      actions: read
-      contents: write
-      id-token: write
-      attestations: write
-      artifact-metadata: write
-    uses: ./.github/workflows/publish-cli-binaries.yml
-    secrets: inherit
-    with:
-      source_contracts_result: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
-      channel: alpha
-      retry_version: ${{ needs.cli.outputs.version }}
-      allow_stable: false
-      release_message: ${{ needs.prepare_release_candidate.outputs.release_message }}
-
-  publish_npm:
-    name: Publish CLI npm package (alpha)
-    needs: [prepare_release_candidate, cli, promote_cli, release_verify]
-    if: ${{ needs.prepare_release_candidate.outputs.release_needed == 'true' && needs.release_verify.result == 'success' && needs.promote_cli.result == 'success' }}
-    # A called workflow cannot exceed its caller's permissions; npm provenance needs the OIDC token.
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/release-npm.yml
-    secrets: inherit
-    with:
-      promotion_source_ref: ${{ inputs.source_ref }}
-      channel: alpha
-      source_ref: v0.3
-      authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-      publish_cli: true
-      publish_stack: false
-      publish_server: false
-      npm_tag: alpha
-      cli_version: ${{ needs.cli.outputs.version }}
-
-  promote_runner:
-    name: Promote verified Runner candidate
-    needs: [prepare_release_candidate, runner, release_verify, verify_source_ci]
-    uses: ./.github/workflows/publish-runner-binaries.yml
-    secrets: inherit
-    with:
-      source_contracts_result: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
-      channel: alpha
-      retry_version: ${{ needs.runner.outputs.version }}
-      allow_stable: false
-      release_message: ${{ needs.prepare_release_candidate.outputs.release_message }}
-
-  promote_ui_web:
-    name: Promote verified UI web candidate
-    needs: [prepare_release_candidate, ui_web, release_verify, verify_source_ci]
-    uses: ./.github/workflows/publish-ui-web.yml
-    secrets: inherit
-    with:
-      source_contracts_result: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
-      channel: alpha
-      retry_version: ${{ needs.ui_web.outputs.version }}
-      allow_stable: false
-      release_message: ${{ needs.prepare_release_candidate.outputs.release_message }}
-
-  docker:
-    name: Docker images (alpha)
-    needs: [prepare_release_candidate, cli, server_runtime, release_verify]
-    uses: ./.github/workflows/publish-docker.yml
-    secrets: inherit
-    with:
-      channel: alpha
-      source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-      authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-      server_version: ${{ needs.server_runtime.outputs.version }}
-      cli_version: ${{ needs.cli.outputs.version }}
-      push_latest: false
-      hosted_services: api,worker,ui
-      registries: dockerhub,ghcr
-      build_relay: true
-      build_dev_box: true
-      # State optional image decisions explicitly; the called defaults are off.
-      build_iroh_relay: true
-      build_sqlite_helper: true
-
-  verify_promoted:
-    name: Verify promoted nightly references
-    needs: [prepare_release_candidate, promote_server, promote_hstack, promote_cli, promote_ui_web, promote_runner, docker]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - name: Verify rolling references bind the candidate SHA
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          EXPECTED_SHA: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-        run: |
-          set -euo pipefail
-          resolve_tag_commit() {
-            tag="$1"
-            read -r object_type object_sha <<EOF
-          $(gh api "repos/${GH_REPO}/git/ref/tags/${tag}" --jq '.object.type + " " + .object.sha')
-          EOF
-            while [ "$object_type" = "tag" ]; do
-              read -r object_type object_sha <<EOF
-          $(gh api "repos/${GH_REPO}/git/tags/${object_sha}" --jq '.object.type + " " + .object.sha')
-          EOF
-            done
-            test "$object_type" = "commit"
-            printf '%s\n' "$object_sha"
-          }
-          for tag in server-alpha stack-alpha cli-alpha runner-alpha ui-web-alpha; do
-            actual="$(resolve_tag_commit "$tag")"
-            test "$actual" = "$EXPECTED_SHA"
-            release_target="$(gh api "repos/${GH_REPO}/releases/tags/${tag}" --jq '.target_commitish')"
-            test "$release_target" = "$EXPECTED_SHA"
-          done
-
-
-  release_status:
-    name: Project terminal nightly release status
-    if: ${{ always() && needs.prepare_release_candidate.outputs.release_needed != 'false' }}
-    needs: [verify_source_ci, resolve_validation_risk, prepare_release_candidate, cli, hstack, runner, server_runtime, ui_web, release_verify, verify_resume_candidates, promote_server, promote_hstack, promote_cli, promote_runner, promote_ui_web, publish_npm, docker, verify_promoted]
-    timeout-minutes: 15
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: .release-control
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version-file: .release-control/.node-version
-
-      - name: Project nightly release status facts
-        env:
-          RELEASE_RUN: ${{ github.run_id }}
-          RELEASE_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          RELEASE_RUN_NAME: NIGHTLY — Alpha Releases
-          RELEASE_CHANNEL: alpha
-          SOURCE_SHA: ${{ needs.prepare_release_candidate.outputs.source_sha || 'unavailable' }}
-          CANDIDATE_RESULT: ${{ needs.prepare_release_candidate.result }}
-          VERIFICATION_RISKS_JSON: ${{ needs.resolve_validation_risk.outputs.verification_risks_json }}
-          VERIFICATION_PROFILE: integrated
-          SOURCE_PLATFORM_RESULT: ${{ needs.verify_source_ci.outputs.platform_result }}
-          SOURCE_MYSQL_RESULT: ${{ needs.verify_source_ci.outputs.mysql_result }}
-          SOURCE_TRUST_ROOTS_RESULT: ${{ needs.verify_source_ci.outputs.trust_roots_result }}
-          IMMUTABLE_VERIFICATION_RESULT: ${{ needs.release_verify.result }}
-          CLI_CANDIDATE_VERSION: ${{ needs.cli.outputs.version }}
-          STACK_CANDIDATE_VERSION: ${{ needs.hstack.outputs.version }}
-          SERVER_CANDIDATE_VERSION: ${{ needs.server_runtime.outputs.version }}
-          RUNNER_CANDIDATE_VERSION: ${{ needs.runner.outputs.version }}
-          UI_WEB_CANDIDATE_VERSION: ${{ needs.ui_web.outputs.version }}
-          CLI_CANDIDATE_RESULT: ${{ needs.cli.result }}
-          STACK_CANDIDATE_RESULT: ${{ needs.hstack.result }}
-          SERVER_CANDIDATE_RESULT: ${{ needs.server_runtime.result }}
-          RUNNER_CANDIDATE_RESULT: ${{ needs.runner.result }}
-          UI_WEB_CANDIDATE_RESULT: ${{ needs.ui_web.result }}
-          CLI_RESUME_VERIFIED: ${{ needs.verify_resume_candidates.outputs.cli_verified }}
-          HSTACK_RESUME_VERIFIED: ${{ needs.verify_resume_candidates.outputs.stack_verified }}
-          SERVER_RESUME_VERIFIED: ${{ needs.verify_resume_candidates.outputs.server_verified }}
-          RUNNER_RESUME_VERIFIED: ${{ needs.verify_resume_candidates.outputs.runner_verified }}
-          UI_WEB_RESUME_VERIFIED: ${{ needs.verify_resume_candidates.outputs.ui_web_verified }}
-          CLI_RESULT: ${{ needs.promote_cli.result }}
-          STACK_RESULT: ${{ needs.promote_hstack.result }}
-          SERVER_RESULT: ${{ needs.promote_server.result }}
-          RUNNER_RESULT: ${{ needs.promote_runner.result }}
-          UI_WEB_RESULT: ${{ needs.promote_ui_web.result }}
-          NPM_RESULT: ${{ needs.publish_npm.result }}
-          DOCKER_RESULT: ${{ needs.docker.result }}
-          POST_PROMOTION_RESULT: ${{ needs.verify_promoted.result }}
-        run: |
-          set -euo pipefail
-          node "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/project-release-status.mjs" \
-            --mode nightly \
-            --out "$RUNNER_TEMP/release-status.json" \
-            --summary "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload nightly release status artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: happier-release-status
-          path: ${{ runner.temp }}/release-status.json
-          if-no-files-found: error
-          overwrite: true
+      environment: alpha
+      deploy_targets: ""
+      ui_expo_action: none
+      desktop_mode: none
+      confirm: ""
+      authorized_promotion_source_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
+      shared_source_validation_sha: ${{ needs.verify_source_ci.outputs.source_sha }}
+      shared_ci_result: ${{ needs.verify_source_ci.outputs.ci_result }}
+      shared_mysql_result: ${{ needs.verify_source_ci.outputs.mysql_result }}
+      shared_platform_result: ${{ needs.verify_source_ci.outputs.platform_result }}
+      shared_trust_roots_result: ${{ needs.verify_source_ci.outputs.trust_roots_result }}
+      shared_source_contracts_alpha: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
+      shared_binary_smoke_alpha: ${{ needs.verify_source_ci.outputs.binary_smoke_production }}
+    if: ${{ always() && needs.verify_source_ci.result == 'success' && needs.plan_alpha.result == 'success' }}

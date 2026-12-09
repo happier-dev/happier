@@ -203,12 +203,15 @@ const exceptions = {
     matches: (workflow, job) => !hasSecrets({ env: workflow.env, job }) && job.environment === undefined
       && job.permissions?.contents === 'read' && job.permissions?.issues === 'write'
       && Object.values(job.permissions).filter((value) => value === 'write').length === 1
-      && ['snapshot_release_issues', 'release_preview', 'release_production'].every((id) => needs(job).includes(id))
+      && ['snapshot_release_issues', 'release_channels'].every((id) => needs(job).includes(id))
       && everyTruthyPathRequires(job.if, (atom) => atom === "needs.snapshot_release_issues.outputs.eligible == 'true'")
-      && everyTruthyPathRequires(job.if, (atom) => /^needs\.release_(?:preview|production)\.outputs\.release_complete == 'true'$/.test(atom))
+      && job.steps.find(step => step.id === 'channel_status')?.env?.STATUS_DIRECTORY === '${{ runner.temp }}/release-channel-statuses'
+      && job.steps.filter(step => step.env?.GITHUB_TOKEN).every(step => step.if === "${{ steps.channel_status.outputs.to_stage != '' }}" && step.env.TO_STAGE === '${{ steps.channel_status.outputs.to_stage }}')
       && job.steps.filter((step) => actionName(step.uses) === 'actions/checkout')
         .every((step) => step.with?.ref === undefined && step.with?.['persist-credentials'] === false)
-      && job.steps.filter((step) => step.run).every((step) => String(step.run).includes('scripts/pipeline/github/reconcile-issue-stage.mjs advance')),
+      && job.steps.filter((step) => step.run).every((step) => step.id === 'channel_status'
+        ? String(step.run).includes("status.terminal === 'complete' || status.terminal === 'published'")
+        : String(step.run).includes('scripts/pipeline/github/reconcile-issue-stage.mjs advance')),
   },
   'perf-comment-v0-3.yml/comment': {
     rules: ['trusted-control', 'actor-admission'],
@@ -324,7 +327,7 @@ const workflows = new Map(await Promise.all((await readdir(workflowDirectory))
   .filter((file) => /\.ya?ml$/.test(file))
   .map(async (file) => [file, YAML.parse(await readFile(new URL(file, workflowDirectory), 'utf8'))])));
 
-const callerAdmissionContexts = ['build-tauri.yml', 'build-ui-mobile-local.yml', 'publish-docker.yml', 'publish-server-runtime.yml', 'deploy.yml', 'tests.yml', 'release-npm.yml'].map(file => inheritedCallerAdmission(file, Object.fromEntries(workflows)));
+const callerAdmissionContexts = ['build-tauri.yml', 'build-ui-mobile-local.yml', 'publish-docker.yml', 'publish-server-runtime.yml', 'deploy.yml', 'tests.yml', 'release-npm.yml', 'publish-ui-mobile-dev.yml', 'promote-branch.yml', 'promote-docs.yml', 'promote-server.yml', 'promote-ui.yml', 'promote-website.yml'].map(file => inheritedCallerAdmission(file, Object.fromEntries(workflows)));
 
 test('publisher action recursion rejects local action paths outside the repository', async () => {
   const workspace = await mkdtemp(join(tmpdir(), 'publisher-action-escape-'));
@@ -512,24 +515,34 @@ test('workflow security W6: roadmap App token has exact organization and project
   });
 });
 
+const mobileCredentialConsumers = [
+  ['build_android', 'EXPO_TOKEN'], ['build_ios', 'EXPO_TOKEN'],
+  ['retry_android_store_submit', 'EXPO_TOKEN'], ['ota_update', 'EXPO_TOKEN'],
+  ['build_ios', 'APPLE_API_PRIVATE_KEY'], ['retry_store_publication', 'APPLE_API_PRIVATE_KEY'],
+  ['retry_testflight_distribution', 'APPLE_API_PRIVATE_KEY'],
+];
+
 test('workflow security W7: mobile credential validation requires actor admission and inert secret data', () => {
   const jobs = workflows.get('build-ui-mobile-local.yml').jobs;
-  for (const id of ['validate_expo_token', 'validate_apple_api_private_key']) {
+  for (const [id, key] of mobileCredentialConsumers) {
     assert.ok(guardedByActor(jobs, id), id);
-    for (const step of jobs[id].steps) assert.doesNotMatch(String(step.run ?? ''), secretReference);
+    const prerequisite = jobs[id].steps.find(step => step.name === `Validate ${key}`);
+    assert.ok(prerequisite, `${id} must check credentials before consuming them`);
+    assert.doesNotMatch(String(prerequisite.run ?? ''), secretReference);
   }
 });
 
 test('workflow security W7: the real validation shells accept quoted credentials and refuse missing credentials', () => {
   const jobs = workflows.get('build-ui-mobile-local.yml').jobs;
-  for (const [id, key] of [['validate_expo_token', 'EXPO_TOKEN'], ['validate_apple_api_private_key', 'APPLE_API_PRIVATE_KEY']]) {
-    const step = jobs[id].steps[0];
-    assert.ok(step.env?.[key]);
+  for (const [id, key] of mobileCredentialConsumers) {
+    const step = jobs[id].steps.find(step => step.name === `Validate ${key}`);
+    assert.ok(step.env?.[key] ?? jobs[id].env?.[key]);
     for (const value of ['', 'test-value"; $(exit 17)\nsecond-line']) {
       const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', step.run], {
         env: { ...process.env, [key]: value }, encoding: 'utf8',
       });
       assert.equal(result.status === 0, value.length > 0, id);
+      if (value) assert.ok(!(result.stdout + result.stderr).includes(value), 'credentials stay out of logs');
     }
   }
 });

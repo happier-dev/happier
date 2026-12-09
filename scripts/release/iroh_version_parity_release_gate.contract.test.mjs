@@ -26,7 +26,7 @@ test('an Iroh transport edit is planned as a transport change, not a relay deplo
 
 test('the release plan publishes the Iroh transport decision the parity gate consumes', async () => {
   const planner = await read('scripts/pipeline/release/compute-changed-components.mjs');
-  const workflow = await read('.github/workflows/release-channel.yml');
+  const workflow = await read('.github/workflows/release-channel-plan.yml');
 
   assert.match(planner, /changed_iroh_transport:\s*String\(Boolean\(classified\.iroh_transport\)\)/u);
   assert.match(workflow, /changed_iroh_transport:\s*\$\{\{\s*steps\.plan\.outputs\.changed_iroh_transport\s*\}\}/u);
@@ -38,8 +38,8 @@ test('version parity runs whenever the Iroh transport component changes', async 
   // property of the source being released, so the release plan — which is the
   // job that already resolves the changed components against the authorized
   // source — proves it.
-  const workflow = await read('.github/workflows/release-channel.yml');
-  const plan = workflow.slice(workflow.indexOf('\n  plan:'), workflow.indexOf('\n  mysql_db_contract:'));
+  const workflow = await read('.github/workflows/release-channel-plan.yml');
+  const plan = workflow.slice(workflow.indexOf('\n  plan:'), workflow.length);
   assert.ok(plan.length > 0, 'expected the release plan job');
 
   const gate = plan.slice(plan.indexOf('verify-iroh-lock-parity.mjs'));
@@ -58,7 +58,7 @@ test('the parity gate never turns an Iroh transport change into a relay publicat
 
   assert.match(
     workflow,
-    /build_iroh_relay:\s*\$\{\{\s*inputs\.force_deploy == true \|\| needs\.plan\.outputs\.changed_iroh_relay == 'true'\s*\}\}/u,
+    /build_iroh_relay:[^\n]*inputs\.force_deploy == true \|\| needs\.plan\.outputs\.changed_iroh_relay == 'true'/u,
   );
   assert.doesNotMatch(workflow, /build_iroh_relay:[^\n]*changed_iroh_transport/u);
 });

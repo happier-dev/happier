@@ -65,9 +65,9 @@ test('CLI and plugin artifact publishers consume admitted hotfix contracts while
 
 
 test('public SDK comparison consumes admitted stable SHA without repeating hotfix admission', async () => {
-  const {jobs} = await workflow('release-channel.yml');
+  const {jobs} = await workflow('release-channel-plan.yml');
   const step = jobs.plan.steps.find(step => step.id === 'public_sdk_analysis');
-  assert.match(step.env.PLAN_BASE_SHA, /steps.dispatch.outputs.base_sha/);
+  assert.match(step.env.PLAN_BASE_SHA, /fromJSON\(steps.request.outputs.request_json\).base_sha/);
   assert.match(step.env.VALIDATION_PROFILE, /hotfix.*stable/);
 });
 

@@ -50,6 +50,16 @@ on:
         type: boolean
   workflow_call:
     inputs:
+      preparation_only:
+        description: Build unsigned candidates for this run without signing or publishing
+        required: false
+        default: false
+        type: boolean
+      prepared_version:
+        description: Exact version of this run's previously prepared unsigned candidates
+        required: false
+        default: ""
+        type: string
       trust_roots_result:
         required: false
         default: ""
@@ -92,7 +102,7 @@ on:
     outputs:
       version:
         description: Exact immutable UI web version published by this invocation
-        value: ${{ jobs.publish.outputs.version || jobs.prepare.outputs.resume_version }}
+        value: ${{ jobs.publish.outputs.version || (inputs.preparation_only == true && jobs.prepare.outputs.version) || jobs.prepare.outputs.resume_version }}
 
 permissions:
   contents: read
@@ -128,10 +138,10 @@ jobs:
             "$WORKFLOW_REPOSITORY/.github/workflows/publish-ui-web.yml@refs/heads/main") ;;
             *) echo "Untrusted UI-web publisher control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
-    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
+    if: ${{ !(github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))) }}
 
   prepare:
-    if: ${{ !cancelled() && true && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    if: ${{ !cancelled() && true && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))))) }}
     needs:
       - trusted_ref_guard
     timeout-minutes: 30
@@ -199,7 +209,7 @@ jobs:
             --candidate-version "$RESUME_VERSION"
           echo "version=$RESUME_VERSION" >> "$GITHUB_OUTPUT"
       - name: Authorize release actor
-        if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
+        if: ${{ !(github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))) }}
         uses: ./.github/actions/release-actor-guard
         with:
           team_slug: release-admins
@@ -266,17 +276,24 @@ jobs:
       - name: Allocate exact UI-web version
         id: version
         env:
+          PREPARED_VERSION: ${{ inputs.prepared_version }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           CHANNEL: ${{ inputs.channel }}
           ALLOW_STABLE: ${{ inputs.allow_stable }}
           CANDIDATE_BASE_VERSION: ${{ steps.candidate_base.outputs.base_version }}
         run: |
           set -euo pipefail
-          node scripts/pipeline/release/publish-ui-web.mjs \
-            --channel "$CHANNEL" \
-            --allow-stable "$ALLOW_STABLE" \
-            --base-version "$CANDIDATE_BASE_VERSION" \
-            --resolve-version-only \
-            --github-output "$GITHUB_OUTPUT"
+          if [ -n "$PREPARED_VERSION" ]; then
+            echo "version=${PREPARED_VERSION}" >> "$GITHUB_OUTPUT"
+          else
+            node scripts/pipeline/release/publish-ui-web.mjs \
+              --channel "$CHANNEL" \
+              --allow-stable "$ALLOW_STABLE" \
+              --base-version "$CANDIDATE_BASE_VERSION" \
+              --resolve-version-only \
+              --github-output "$GITHUB_OUTPUT"
+          fi
         if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Package exact candidate source as inert transport data
         env:
@@ -287,7 +304,7 @@ jobs:
             --format=tar.gz \
             --output "${RUNNER_TEMP}/ui-web-source-${SOURCE_SHA}.tar.gz" \
             HEAD
-        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+        if: ${{ inputs.prepared_version == '' && inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Upload exact candidate source transport
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -295,12 +312,12 @@ jobs:
           path: ${{ runner.temp }}/ui-web-source-${{ steps.source.outputs.source_sha }}.tar.gz
           if-no-files-found: error
           retention-days: 2
-        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+        if: ${{ inputs.prepared_version == '' && inputs.retry_version == '' && inputs.resume_version == '' }}
     name: Prepare authorized publisher source and version
 
   build_candidate:
     name: Build unsigned UI-web candidate
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
+    if: ${{ inputs.prepared_version == '' && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
     needs: [prepare]
     timeout-minutes: 90
     runs-on: ubuntu-24.04
@@ -400,7 +417,7 @@ jobs:
           retention-days: 2
 
   publish:
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
+    if: ${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
     needs: [prepare, build_candidate]
     timeout-minutes: 90
     runs-on: ubuntu-24.04
@@ -512,7 +529,7 @@ jobs:
 
   promote_existing:
     name: Recover rolling UI web projection
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version != '' && inputs.resume_version == '') }}
+    if: ${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version != '' && inputs.resume_version == '') }}
     needs:
       - prepare
     timeout-minutes: 60

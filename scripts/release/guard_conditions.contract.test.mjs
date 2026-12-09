@@ -16,7 +16,10 @@ const releaseRefs = [...new Set([...channelGuard.matchAll(/workflows\/release.ym
 assert.ok(releaseRefs.length);
 const deployRefs = ['preview', 'production'].flatMap(environment => ['ui', 'server', 'website', 'docs'].map(component => `refs/heads/deploy/${environment}/${component}`));
 function github(caller, ref, event_name = caller === 'deploy-on-deploy-branch.yml' ? 'push' : 'workflow_dispatch', repository = 'happier-dev/happier') {
-  return { event_name, repository, ref, ref_name: ref.replace('refs/heads/', ''), workflow_ref: `${repository}/.github/workflows/${caller}@${ref}` };
+  return { event_name, repository, actor: 'maintainer', triggering_actor: 'maintainer', ref, ref_name: ref.replace('refs/heads/', ''), workflow_ref: `${repository}/.github/workflows/${caller}@${ref}` };
+}
+function callerRefs(parent) {
+  return parent === 'deploy-on-deploy-branch.yml' ? deployRefs : parent === 'nightly-alpha.yml' ? ['refs/heads/v0.3'] : releaseRefs;
 }
 function contexts(workflow) {
   const inputs = Object.fromEntries(Object.entries(workflow.on.workflow_call?.inputs ?? {}).map(([key, spec]) => [key, spec.type === 'boolean' ? true : spec.default ?? '']));
@@ -42,18 +45,18 @@ function verifyJobs(corpus) {
       const { inputs, needs } = fixture;
       for (const parent of [file, ...parents]) {
         const inherited = parent !== file;
-        const refs = parent === 'deploy-on-deploy-branch.yml' ? deployRefs : releaseRefs;
+        const refs = callerRefs(parent);
         for (const ref of refs) for (const result of ['skipped', 'success', 'failure']) {
           needs.release_actor_guard.result = result;
           assert.equal(Boolean(evaluate(job.if, inputs, needs, github(parent, ref))), result === 'success' || (inherited && result === 'skipped'), `${file}/${id}: ${parent}@${ref}, guard ${result}`);
           evaluated++;
         }
         needs.release_actor_guard.result = 'skipped';
-        for (const ref of ['refs/heads/untrusted', 'refs/tags/dev']) assert.equal(Boolean(evaluate(job.if, inputs, needs, github(parent, ref))), false, `${file}/${id} refuses skipped guard outside caller allowlist`);
+        for (const ref of ['refs/heads/untrusted', 'refs/tags/dev', ...releaseRefs.filter(ref => !callerRefs(parent).includes(ref))]) assert.equal(Boolean(evaluate(job.if, inputs, needs, github(parent, ref))), false, `${file}/${id} refuses skipped guard outside caller allowlist`);
       }
       needs.release_actor_guard.result = 'skipped';
       needs.trusted_ref_guard.result = 'failure';
-      assert.equal(Boolean(evaluate(job.if, inputs, needs, github(parents[0], parents[0] === 'deploy-on-deploy-branch.yml' ? deployRefs[0] : releaseRefs[0]))), false, `${file}/${id} refuses failed control admission`);
+      assert.equal(Boolean(evaluate(job.if, inputs, needs, github(parents[0], callerRefs(parents[0])[0]))), false, `${file}/${id} refuses failed control admission`);
     }
   }
   assert.ok(evaluated > 0);
@@ -68,13 +71,17 @@ test('every actor-skip condition refuses callers outside the admitted ref, event
     const expression = guard.steps.find(step => step.uses === './.github/actions/release-actor-guard')?.if ?? guard.if;
     const { inputs, needs } = contexts(workflow)[0];
     for (const parent of parents) {
-      const refs = parent === 'deploy-on-deploy-branch.yml' ? deployRefs : releaseRefs;
+      const refs = callerRefs(parent);
       for (const ref of refs) assert.equal(Boolean(evaluate(expression, inputs, needs, github(parent, ref))), false, `${file} inherits ${parent}@${ref}`);
-      for (const ref of ['refs/heads/untrusted', 'refs/tags/dev']) assert.equal(Boolean(evaluate(expression, inputs, needs, github(parent, ref))), true, `${file} requires actor admission outside allowlist`);
+      for (const ref of ['refs/heads/untrusted', 'refs/tags/dev', ...releaseRefs.filter(ref => !callerRefs(parent).includes(ref))]) assert.equal(Boolean(evaluate(expression, inputs, needs, github(parent, ref))), true, `${file} requires actor admission outside allowlist`);
       const wrongEvent = github(parent, refs[0], 'pull_request');
       assert.equal(Boolean(evaluate(expression, inputs, needs, wrongEvent)), true, `${file} refuses wrong caller event`);
       const wrongRepository = { ...github(parent, refs[0]), workflow_ref: `other/repo/.github/workflows/${parent}@${refs[0]}` };
       assert.equal(Boolean(evaluate(expression, inputs, needs, wrongRepository)), true, `${file} refuses wrong caller repository`);
+      if (parent === 'release.yml' || parent === 'nightly-alpha.yml') {
+        const rerun = { ...github(parent, refs[0]), triggering_actor: 'different-actor' };
+        assert.equal(Boolean(evaluate(expression, inputs, needs, rerun)), true, `${file} requires actor admission after a different actor reruns the caller`);
+      }
     }
     assert.equal(Boolean(evaluate(expression, inputs, needs, github(file, releaseRefs[0]))), true, `${file} requires direct actor admission`);
   }
@@ -89,9 +96,9 @@ function descendants(root, seen = new Set()) {
   return seen;
 }
 test('scheduled caller chains and direct desktop dispatch retain child admission and publishing', () => {
-  const roots = ['nightly-dev.yml', 'nightly-alpha.yml', 'release-build-dry-run.yml'].filter(file => workflows[file]);
-  assert.ok(roots.includes('nightly-dev.yml'));
-  assert.ok(descendants('nightly-dev.yml').has('publish-github-release.yml'), 'nightly desktop chain reaches GitHub publisher');
+  const roots = ['release.yml', 'nightly-alpha.yml', 'release-build-dry-run.yml'];
+  assert.ok(workflows['release.yml'].on.schedule);
+  assert.ok(descendants('release.yml').has('publish-github-release.yml'), 'shared dev desktop chain reaches GitHub publisher');
   roots.push('build-tauri.yml');
   let evaluated = 0;
   for (const root of roots) {
@@ -101,7 +108,7 @@ test('scheduled caller chains and direct desktop dispatch retain child admission
       const workflow = workflows[file];
       if (!workflow?.jobs.release_actor_guard && file !== 'publish-github-release.yml') continue;
       if (file === root) continue;
-      const context = github(root, releaseRefs[0], event);
+      const context = github(root, root === 'nightly-alpha.yml' ? 'refs/heads/v0.3' : 'refs/heads/dev', event);
       const guard = workflow.jobs.release_actor_guard;
       const fixtures = contexts(workflow).map(fixture => ({ ...fixture, inputs: { ...fixture.inputs, build_only: false } }));
       const { inputs, needs } = fixtures[0];
@@ -117,14 +124,15 @@ test('scheduled caller chains and direct desktop dispatch retain child admission
         evaluated++;
         continue;
       }
+      const inherited = callers(workflow).includes(root);
       const refGuard = workflow.jobs.trusted_ref_guard;
       assert.ok(refGuard, `${root} -> ${file} retains control-ref admission`);
-      assert.equal(Boolean(evaluate(refGuard.if ?? '${{ true }}', inputs, needs, context)), true, `${root} -> ${file} must run control-ref guard`);
+      assert.equal(Boolean(evaluate(refGuard.if ?? '${{ true }}', inputs, needs, context)), !inherited || refGuard.if === undefined, `${root} -> ${file} inherits control admission only from its admitted caller`);
       assert.ok(guard, `${root} -> ${file} requires actor admission`);
       const actor = guard.steps.find(step => step.uses === './.github/actions/release-actor-guard');
       assert.ok(actor, file);
-      assert.equal(Boolean(evaluate(guard.if ?? '${{ true }}', inputs, needs, context)), true, `${root} -> ${file} runs actor job`);
-      assert.equal(Boolean(evaluate(actor.if ?? '${{ true }}', inputs, needs, context)), true, `${root} -> ${file} runs actor check`);
+      const actorRuns = Boolean(evaluate(guard.if ?? '${{ true }}', inputs, needs, context)) && Boolean(evaluate(actor.if ?? '${{ true }}', inputs, needs, context));
+      assert.equal(actorRuns, !inherited, `${root} -> ${file} inherits actor admission only from its admitted caller`);
       for (const [id, job] of Object.entries(workflow.jobs)) {
         if (!job.if?.includes("needs.release_actor_guard.result == 'skipped'")) continue;
         // Each job mutates guard results; keep its positive fixtures independent.
@@ -132,7 +140,7 @@ test('scheduled caller chains and direct desktop dispatch retain child admission
         assert.ok(fixture, `${root} -> ${file}/${id} admits successful actor and ref guards`);
         for (const result of ['skipped', 'success', 'failure']) {
           fixture.needs.release_actor_guard.result = result;
-          assert.equal(Boolean(evaluate(job.if, fixture.inputs, fixture.needs, context)), result === 'success', `${root} -> ${file}/${id}: actor ${result}`);
+          assert.equal(Boolean(evaluate(job.if, fixture.inputs, fixture.needs, context)), result === 'success' || (inherited && result === 'skipped'), `${root} -> ${file}/${id}: actor ${result}`);
         }
         evaluated++;
       }

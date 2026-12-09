@@ -19,14 +19,14 @@ async function loadFile(rel) {
 }
 
 const evaluate = (value, inputs) => typeof value === 'string' && value.startsWith('${{')
-  ? Function('inputs', 'format', `return ${value.slice(3, -2)}`)(inputs, (pattern, name) => pattern.replace('{0}', name)) : value;
+  ? Function('inputs', 'steps', 'fromJSON', 'format', `return ${value.slice(3, -2)}`)(inputs, { request: { outputs: { request_json: JSON.stringify(inputs) } } }, JSON.parse, (pattern, name) => pattern.replace('{0}', name)) : value;
 
 test('selective desktop recovery composes current workflow inputs with canonical channel status admission', async () => {
   const desktop = parse(await readFile(workflowPath, 'utf8'));
   const reusable = parse(await loadFile('.github/actions/resolve-release-resume/action.yml'));
   const channelWorkflow = parse(await loadFile('.github/workflows/release-channel.yml'));
   const releaseWorkflow = parse(await loadFile('.github/workflows/release.yml'));
-  const nightly = parse(await loadFile('.github/workflows/nightly-dev.yml'));
+  const planningWorkflow = parse(await loadFile('.github/workflows/release-channel-plan.yml'));
   const resolveExpected = (caller, callerInputs) => {
     const inputs = Object.fromEntries(Object.entries(reusable.inputs).map(([name, input]) => [name, input.default]));
     Object.assign(inputs, Object.fromEntries(Object.entries(caller.with)
@@ -46,10 +46,11 @@ test('selective desktop recovery composes current workflow inputs with canonical
     const consumerInputs = { resume_run_id: String(runId), resume_workflow: workflow, environment,
       resume_operation_id: workflow === 'release.yml' ? operationId : '', source_ref: sourceSha };
     const expected = resolveExpected(desktop.jobs.resolve_resume, consumerInputs);
-    const producer = workflow === 'release.yml' ? channelWorkflow : nightly;
-    const upload = Object.values(producer.jobs).flatMap((job) => job.steps ?? [])
+    const upload = Object.values(channelWorkflow.jobs).flatMap((job) => job.steps ?? [])
       .find((step) => String(step.with?.name ?? '').includes('happier-release-status'));
-    const artifactName = evaluate(upload.with.name, { environment, combined_preview_production: combined });
+    // Historical nightly runs remain resumable even though their producer workflow was retired.
+    const artifactName = workflow === 'nightly-dev.yml' ? 'happier-release-status'
+      : evaluate(upload.with.name, { environment, combined_preview_production: combined });
     const originRun = { id: runId, run_number: 337, path: `.github/workflows/${workflow}`, event: 'workflow_dispatch',
       status: 'completed', conclusion: 'failure', head_sha: sourceSha, head_branch: 'dev',
       html_url: `https://github.com/${repository}/actions/runs/${runId}`,
@@ -66,9 +67,11 @@ test('selective desktop recovery composes current workflow inputs with canonical
       IMMUTABLE_VERIFICATION_RESULT: 'success', REQUEST_DEPLOY_UI: 'true', DEPLOY_UI_RESULT: 'failure',
       DEPLOY_UI_DESKTOP_MODE: 'build_and_publish', DEPLOY_UI_EXPO_ACTION: 'native_submit',
     });
-    const originJob = releaseWorkflow.jobs[combined ? `release_${environment}` : 'release_single'];
+    const originName = workflow === 'release.yml'
+      ? releaseWorkflow.jobs.release_channels.name.replace('${{ matrix.channel }}', environment)
+      : 'Nightly dev release';
     const job = { id: 77, run_id: runId, head_sha: sourceSha,
-      name: `${originJob.name} / deploy_ui / Mobile native (local runner) / Build (ios)`,
+      name: `${originName} / deploy_ui / Mobile native (local runner) / Build (ios)`,
       status: 'completed', conclusion: 'success',
       steps: [{ name: 'EAS build (local runner) (pipeline)', status: 'completed', conclusion: 'success' }] };
     const inspected = inspectReleaseResumeOrigin({ originRun, artifacts, expected });
@@ -77,7 +80,7 @@ test('selective desktop recovery composes current workflow inputs with canonical
     assert.deepEqual(resolved.desktop.finalizedArtifacts['windows-x86_64'], { id: 11, digest });
     if (workflow === 'release.yml') {
       assert.equal(resolved.uiCompleted.nativeIos, true, 'job evidence must use the actual selected status topology');
-      const fullExpected = resolveExpected(channelWorkflow.jobs.plan.steps.find((step) => step.id === 'resolve_resume'), { resume_run_id: String(runId), environment,
+      const fullExpected = resolveExpected(planningWorkflow.jobs.plan.steps.find((step) => step.id === 'resolve_resume'), { resume_run_id: String(runId), environment,
         authorized_promotion_source_sha: sourceSha, hmaint_operation_id: operationId, combined_preview_production: !combined });
       const full = resolveReleaseResume({ originRun, artifacts, expected: fullExpected, downloadedDigest: digest, status, jobs: [job] });
       assert.deepEqual(full.desktop, resolved.desktop, 'full recovery consumes origin topology even when the new invocation changes channel grouping');

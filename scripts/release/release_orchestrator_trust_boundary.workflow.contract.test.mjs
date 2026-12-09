@@ -190,15 +190,16 @@ test('deploy planning keeps release source inert and executes trusted workflow c
 
 test('public exact-SHA release admission consumes already-materialized versions without a manual bump input', async () => {
   const workflow = await loadReleaseWorkflow();
-  const validation = workflow.jobs.plan.steps.find((step) => step?.name === 'Validate release dispatch');
+  const root = await loadReleaseWorkflow('release.yml');
+  const validation = root.jobs.release_preflight.steps.find((step) => step?.name === 'Validate release dispatch');
   assert.match(validation?.run ?? '', /validate-release-dispatch\.mjs/);
 
   const admitted = runReleaseInputValidation({ BUMP: 'none', DRY_RUN: 'false' });
   assert.equal(admitted.status, 0, admitted.stderr);
-  const root = await loadReleaseWorkflow('release.yml');
   assert.equal(root.on.workflow_dispatch.inputs.bump, undefined);
   assert.equal(validation?.env?.BUMP, 'none');
-  const bumpPlan = workflow.jobs.plan.steps.find((step) => step?.id === 'bump_plan');
+  const planning = await loadReleaseWorkflow('release-channel-plan.yml');
+  const bumpPlan = planning.jobs.plan.steps.find((step) => step?.id === 'bump_plan');
   assert.equal(
     bumpPlan?.env?.BUMP_PRESET,
     'none',

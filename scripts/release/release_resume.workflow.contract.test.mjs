@@ -183,76 +183,66 @@ for (const [name, buildJobs] of [
   });
 }
 
-test('nightly resume pins the prior source, reuses completed immutable candidates, and records future resume identities', () => {
-  const parsed = workflow('nightly-dev.yml');
-  assert.ok(parsed.on.workflow_dispatch.inputs.resume_run_id);
-  const inlineResume = parsed.jobs.resolve_resume.steps.find(step => step.id === 'resolve');
-  assert.equal(inlineResume.uses, './.github/actions/resolve-release-resume');
-  assert.equal(inlineResume.with.expected_workflow, '.github/workflows/nightly-dev.yml');
-  assert.equal(parsed.jobs.ui_desktop.with.resume_run_id, '${{ inputs.resume_run_id }}');
-  assert.ok(needs(parsed.jobs.prepare_release_candidate).includes('resolve_resume'));
-  const checkout = parsed.jobs.prepare_release_candidate.steps.find((step) => String(step.name).includes('Checkout requested nightly source'));
-  assert.match(checkout.with.ref, /needs\.resolve_resume\.outputs\.source_sha/);
+test('shared dev resume pins the prior source, reuses candidates, and records future resume identities', () => {
+  const root = workflow('release.yml');
+  const channel = workflow('release-channel.yml');
+  const planner = workflow('release-channel-plan.yml').jobs.plan;
+  assert.ok(root.on.workflow_dispatch.inputs.resume_run_id);
+  const admission = root.jobs.schedule_admission.steps.find(step => step.id === 'resolve');
+  assert.equal(admission.uses, './.github/actions/resolve-release-resume');
+  assert.equal(admission.with.expected_workflow, '.github/workflows/release.yml');
+  assert.equal(admission.with.expected_channel, 'dev');
+  assert.ok(needs(root.jobs.prepare_release_candidate).includes('schedule_admission'));
+  const checkout = root.jobs.prepare_release_candidate.steps.find(step => step.name === 'Checkout requested nightly source');
+  assert.match(checkout.with.ref, /needs\.schedule_admission\.outputs\.source_sha/);
+  assert.equal(root.jobs.plan_dev.with.admission_json, '${{ toJSON(needs.prepare_release_candidate.outputs) }}');
+  assert.equal(root.jobs.release_channels.with.shared_plan_json, "${{ needs[format('plan_{0}', matrix.channel)].outputs.plan_json }}");
   for (const [jobName, output] of [
-    ['cli', 'cli_version'],
-    ['hstack', 'stack_version'],
-    ['server_runtime', 'server_version'],
-    ['ui_web', 'ui_web_version'],
+    ['publish_cli_binaries', 'cli_version'], ['publish_hstack_binaries', 'stack_version'],
+    ['publish_server_runtime', 'server_version'], ['publish_runner_binaries', 'runner_version'],
   ]) {
-    assert.equal(parsed.jobs[jobName].with.resume_version, `\${{ needs.resolve_resume.outputs.${output} }}`);
-    assert.equal(parsed.jobs[jobName].with.authorized_sha, '${{ needs.prepare_release_candidate.outputs.source_sha }}');
+    assert.equal(channel.jobs[jobName].with.resume_version, `\${{ needs.plan.outputs.resume_${output} }}`);
+    assert.equal(channel.jobs[jobName].with.authorized_sha, '${{ needs.plan.outputs.source_sha }}');
   }
-  assert.equal(parsed.jobs.release_verify.with.verify_cli_release, "${{ needs.resolve_resume.outputs.cli_version == '' }}");
-  assert.ok(needs(parsed.jobs.release_verify).includes('resolve_resume'), 'verification must directly depend on the resume outputs it consumes');
-  assert.equal(parsed.jobs.release_verify.with.verify_stack_release, "${{ needs.resolve_resume.outputs.stack_version == '' }}");
-  assert.equal(parsed.jobs.release_verify.with.verify_server_release, "${{ needs.resolve_resume.outputs.server_version == '' }}");
-  assert.equal(parsed.jobs.release_verify.with.verify_ui_web_release, "${{ needs.resolve_resume.outputs.ui_web_version == '' }}");
-  assert.ok(
-    parsed.jobs.release_verify.needs.includes('resolve_resume'),
-    'nightly candidate verification must declare the resume evidence it reads',
-  );
-  assert.equal(parsed.jobs.release_verify.with.risk_cli_upgrade, "${{ needs.resolve_validation_risk.outputs.risk_cli_upgrade == 'true' }}");
-  assert.equal(parsed.jobs.release_verify.with.risk_session_continuity, "${{ needs.resolve_validation_risk.outputs.risk_session_continuity == 'true' }}");
-  assert.equal(parsed.jobs.release_verify.with.risk_relay_upgrade, false);
-  assert.match(
-    parsed.jobs.resolve_validation_risk.steps.map((step) => step.run ?? '').join('\n'),
-    /ui-web-dev\^\{commit\}[\s\S]*analyze-release-change\.mjs[\s\S]*--github-output/,
-  );
-  const riskStep = parsed.jobs.resolve_validation_risk.steps.find((step) => step.id === 'risk');
-  assert.equal(riskStep['working-directory'], 'release-source');
-  assert.match(riskStep.run, /node \.\.\/scripts\/pipeline\/release\/analyze-release-change\.mjs/);
-  assert.match(riskStep.run, /--channel dev/);
-  assert.doesNotMatch(riskStep.run, /node scripts\//, 'nightly candidate source must remain inert during risk selection');
-  const statusSource = parsed.jobs.release_status.steps.map((step) => step.run ?? '').join('\n');
-  assert.match(statusSource, /project-release-status\.mjs[\s\S]*--mode nightly/);
-  const projection = parsed.jobs.release_status.steps.find((step) => String(step.name).includes('Project nightly'));
-  assert.equal(projection.env.CLI_RESUME_VERIFIED, '${{ needs.verify_resume_candidates.outputs.cli_verified }}');
-  assert.equal(projection.env.HSTACK_RESUME_VERIFIED, '${{ needs.verify_resume_candidates.outputs.stack_verified }}');
-  assert.equal(projection.env.DESKTOP_ORIGIN_RUN_ID, '${{ inputs.resume_run_id || github.run_id }}');
+  assert.equal(channel.jobs.publish_ui_desktop.with.resume_run_id, '${{ inputs.resume_run_id }}');
+  const risk = planner.steps.find(step => step.id === 'rolling_risk');
+  assert.equal(risk['working-directory'], 'release-source');
+  assert.match(risk.run, /ui-web-\$\{RELEASE_CHANNEL\}\^\{commit\}[\s\S]*analyze-release-change\.mjs/);
+  assert.match(risk.run, /node \.\.\/scripts\/pipeline\/release\/analyze-release-change\.mjs/);
+  assert.match(risk.run, /--channel "\$RELEASE_CHANNEL"/);
+  assert.doesNotMatch(risk.run, /node scripts\//, 'candidate checkout remains inert during risk selection');
+  for (const riskName of ['cli_upgrade', 'session_continuity', 'relay_upgrade']) {
+    assert.equal(channel.jobs.verify_candidates.with[`risk_${riskName}`], `\${{ needs.plan.outputs.risk_${riskName} == 'true' }}`);
+  }
+  const projection = channel.jobs.release_status.steps.find(step => step.name === 'Project release status facts');
+  assert.equal(projection.env.CLI_RESUME_VERIFIED, "${{ needs.verify_candidates.outputs.cli_verified == 'true' }}");
+  assert.equal(projection.env.HSTACK_RESUME_VERIFIED, "${{ needs.verify_candidates.outputs.stack_verified == 'true' }}");
+  assert.equal(projection.env.RUNNER_RESUME_VERIFIED, "${{ needs.verify_candidates.outputs.runner_verified == 'true' }}");
 });
 
 test('full release resume binds the prior run to the same operation and authorized source', () => {
   const root = workflow('release.yml');
   const parsed = workflow('release-channel.yml');
   assert.ok(root.on.workflow_dispatch.inputs.resume_run_id);
-  const resume = parsed.jobs.plan.steps.find((step) => step.id === 'resolve_resume');
+  const planner = workflow('release-channel-plan.yml').jobs.plan;
+  const resume = planner.steps.find((step) => step.id === 'resolve_resume');
   assert.equal(resume.uses, './.github/actions/resolve-release-resume');
   assert.equal(
     resume.with.expected_workflow,
-    '.github/workflows/release.yml',
+    "${{ inputs.environment == 'alpha' && '.github/workflows/nightly-alpha.yml' || '.github/workflows/release.yml' }}",
   );
-  assert.equal(resume.with.expected_source_sha, '${{ inputs.authorized_promotion_source_sha }}');
-  assert.equal(resume.with.expected_operation_id, '${{ inputs.hmaint_operation_id }}');
-  assert.ok(parsed.jobs.plan.steps.indexOf(resume) < parsed.jobs.plan.steps.findIndex((step) => step.id === 'bump_plan'));
+  assert.equal(resume.with.expected_source_sha, '${{ fromJSON(steps.request.outputs.request_json).authorized_promotion_source_sha }}');
+  assert.equal(resume.with.expected_operation_id, '${{ fromJSON(steps.request.outputs.request_json).hmaint_operation_id }}');
+  assert.ok(planner.steps.indexOf(resume) < planner.steps.findIndex((step) => step.id === 'bump_plan'));
   assert.equal(resume['continue-on-error'], undefined, 'failed resume admission stops the merged plan');
-  assert.match(parsed.jobs.plan.outputs.publish_cli_binaries_needed, /steps\.resolve_resume\.outputs\.cli_requested/);
-  assert.match(parsed.jobs.plan.outputs.publish_stack, /steps\.resolve_resume\.outputs\.stack_requested/);
-  assert.match(parsed.jobs.plan.outputs.publish_server_runtime_needed, /steps\.resolve_resume\.outputs\.server_requested/);
-  assert.match(parsed.jobs.plan.outputs.publish_runner_binaries_needed, /steps\.resolve_resume\.outputs\.runner_requested/);
-  assert.match(parsed.jobs.plan.outputs.publish_runner_binaries_needed, /steps\.plan\.outputs\.changed_runner/);
-  assert.match(parsed.jobs.plan.outputs.publish_ui_web_needed, /steps\.resolve_resume\.outputs\.ui_web_requested/);
+  assert.match(planner.outputs.publish_cli_binaries_needed, /steps\.resolve_resume\.outputs\.cli_requested/);
+  assert.match(planner.outputs.publish_stack, /steps\.resolve_resume\.outputs\.stack_requested/);
+  assert.match(planner.outputs.publish_server_runtime_needed, /steps\.resolve_resume\.outputs\.server_requested/);
+  assert.match(planner.outputs.publish_runner_binaries_needed, /steps\.resolve_resume\.outputs\.runner_requested/);
+  assert.match(planner.outputs.publish_runner_binaries_needed, /steps\.plan\.outputs\.changed_runner/);
+  assert.match(planner.outputs.publish_ui_web_needed, /steps\.resolve_resume\.outputs\.ui_web_requested/);
   // Production planning reruns on resume after main may already equal the candidate.
-  const bumpPlanStep = parsed.jobs.plan.steps.find((step) => step.id === 'bump_plan');
+  const bumpPlanStep = planner.steps.find((step) => step.id === 'bump_plan');
   for (const product of ['cli', 'stack', 'server']) {
     const name = `RESUME_${product.toUpperCase()}_VERSION`;
     assert.equal(bumpPlanStep.env[name], `\${{ steps.resolve_resume.outputs.${product}_version }}`);
@@ -293,8 +283,9 @@ test('full release resume binds the prior run to the same operation and authoriz
     assert.equal(parsed.jobs.verify_candidates.with[`verify_${product}_release`], `\${{ needs.publish_${{ cli: 'cli_binaries', stack: 'hstack_binaries', server: 'server_runtime', runner: 'runner_binaries', ui_web: 'ui_web' }[product]}.result == 'success' }}`);
   }
   const statusSource = parsed.jobs.release_status.steps.map((step) => step.run ?? '').join('\n');
-  assert.match(statusSource, /project-release-status\.mjs[\s\S]*--mode standard/);
+  assert.match(statusSource, /project-release-status\.mjs[\s\S]*--mode "\$\{RELEASE_STATUS_MODE\}"/);
   const projection = parsed.jobs.release_status.steps.find((step) => String(step.name).includes('Project release status facts'));
+  assert.equal(projection.env.RELEASE_STATUS_MODE, 'standard');
   assert.equal(projection.env.CLI_RESUME_VERIFIED, "${{ needs.verify_candidates.outputs.cli_verified == 'true' }}");
   assert.equal(projection.env.SERVER_RESUME_VERIFIED, "${{ needs.verify_candidates.outputs.server_verified == 'true' }}");
   assert.equal(projection.env.RUNNER_RESUME_VERIFIED, "${{ needs.verify_candidates.outputs.runner_verified == 'true' }}");
@@ -342,21 +333,20 @@ test('failed aggregate verification independently certifies successful immutable
     assert.match(step.if, /always\(\)/);
   }
 
-  for (const [name, groupedJob, candidates] of [
-    ['nightly-dev.yml', 'release_verify', ['cli', 'hstack', 'runner', 'server_runtime', 'ui_web']],
+  const channel = workflow('release-channel.yml');
+  const independent = channel.jobs.verify_candidates;
+  for (const [product, candidate, promotion] of [
+    ['cli', 'publish_cli_binaries', 'promote_cli_binaries'],
+    ['stack', 'publish_hstack_binaries', 'promote_hstack_binaries'],
+    ['server', 'publish_server_runtime', 'promote_server_runtime'],
+    ['runner', 'publish_runner_binaries', 'promote_runner_binaries'],
+    ['ui_web', 'publish_ui_web', 'promote_ui_web'],
   ]) {
-    const parsed = workflow(name);
-    const independent = parsed.jobs.verify_resume_candidates;
-    assert.ok(independent, `${name} must independently certify successful siblings`);
-    assert.ok(needs(independent).includes(groupedJob));
-    for (const candidate of candidates) assert.ok(needs(independent).includes(candidate));
-    if (name === 'nightly-dev.yml') {
-      assert.equal(independent.with.candidate_runner_version, "${{ needs.runner.result == 'success' && needs.runner.outputs.version || '' }}");
-    }
-    assert.match(independent.if, new RegExp(`needs\\.${groupedJob}\\.result != 'success'`));
-    assert.ok(needs(parsed.jobs.release_status).includes('verify_resume_candidates'));
-    for (const promotion of Object.values(parsed.jobs).filter((job) => String(job.name ?? '').startsWith('Promote verified') || String(job.name ?? '').startsWith('Recover rolling'))) {
-      assert.equal(needs(promotion).includes('verify_resume_candidates'), false, 'independent evidence must never gate promotion');
-    }
+    assert.ok(needs(independent).includes(candidate), `${product} must receive candidate provenance`);
+    assert.equal(independent.with[`candidate_${product}_version`], `\${{ needs.${candidate}.result == 'success' && needs.${candidate}.outputs.version || '' }}`);
+    assert.match(channel.jobs[promotion].if, new RegExp(`needs\\.verify_candidates\\.outputs\\.${product}_verified == 'true'`));
+    assert.doesNotMatch(channel.jobs[promotion].if, /needs\.verify_candidates\.result == 'success'/,
+      'a failed sibling cannot suppress an independently verified promotion');
   }
+  assert.ok(needs(channel.jobs.release_status).includes('verify_candidates'));
 });

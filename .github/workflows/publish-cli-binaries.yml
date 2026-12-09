@@ -70,6 +70,16 @@ on:
         type: string
   workflow_call:
     inputs:
+      preparation_only:
+        description: Build unsigned candidates for this run without signing or publishing
+        required: false
+        default: false
+        type: boolean
+      prepared_version:
+        description: Exact version of this run's previously prepared unsigned candidates
+        required: false
+        default: ""
+        type: string
       trust_roots_result:
         required: false
         default: ""
@@ -124,7 +134,7 @@ on:
     outputs:
       version:
         description: Exact immutable CLI version published by this invocation
-        value: ${{ jobs.publish.outputs.version || jobs.prepare.outputs.resume_version }}
+        value: ${{ jobs.publish.outputs.version || (inputs.preparation_only == true && jobs.prepare.outputs.version) || jobs.prepare.outputs.resume_version }}
 
 permissions:
   contents: read
@@ -161,10 +171,10 @@ jobs:
             "$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/main") ;;
             *) echo "Untrusted CLI publisher control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
-    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
+    if: ${{ !(github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))) }}
 
   prepare:
-    if: ${{ !cancelled() && true && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    if: ${{ !cancelled() && true && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))))) }}
     name: Prepare authorized publisher source and version
     needs:
       - trusted_ref_guard
@@ -291,7 +301,7 @@ jobs:
             --candidate-version "$RESUME_VERSION"
           echo "version=$RESUME_VERSION" >> "$GITHUB_OUTPUT"
       - name: Authorize release actor
-        if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
+        if: ${{ !(github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))) }}
         uses: ./.github/actions/release-actor-guard
         with:
           team_slug: release-admins
@@ -392,7 +402,7 @@ jobs:
             --format=tar.gz \
             --output "${RUNNER_TEMP}/cli-source-${SOURCE_SHA}.tar.gz" \
             HEAD
-        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+        if: ${{ inputs.prepared_version == '' && inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Upload exact candidate source transport
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -400,7 +410,7 @@ jobs:
           path: ${{ runner.temp }}/cli-source-${{ steps.source.outputs.source_sha }}.tar.gz
           if-no-files-found: error
           retention-days: 2
-        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+        if: ${{ inputs.prepared_version == '' && inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
@@ -433,6 +443,7 @@ jobs:
       - name: Allocate one release version for the native matrix
         id: version
         env:
+          PREPARED_VERSION: ${{ inputs.prepared_version }}
           PROMOTE_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
           CANDIDATE_BASE_VERSION: ${{ steps.candidate_base.outputs.base_version }}
           RELEASE_CHANNEL: ${{ inputs.channel }}
@@ -441,7 +452,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if [ -n "$PROMOTE_CANDIDATE_VERSION" ]; then
+          if [ -n "$PREPARED_VERSION" ]; then
+            echo "version=${PREPARED_VERSION}" >> "$GITHUB_OUTPUT"
+          elif [ -n "$PROMOTE_CANDIDATE_VERSION" ]; then
             echo "version=${PROMOTE_CANDIDATE_VERSION}" >> "$GITHUB_OUTPUT"
           else
             node scripts/pipeline/release/publish-cli-binaries.mjs \
@@ -454,7 +467,7 @@ jobs:
         if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
 
   build_native:
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_run_id == '') }}
+    if: ${{ inputs.prepared_version == '' && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_run_id == '') }}
     name: Build and verify CLI (${{ matrix.platform_key }})
     needs: [prepare]
     runs-on: ${{ matrix.runner }}
@@ -796,7 +809,7 @@ jobs:
           retention-days: 7
 
   attest_native:
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_run_id == '') }}
+    if: ${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_run_id == '') }}
     name: Attest CLI candidate leaf (${{ matrix.platform_key }})
     needs: [prepare, build_native]
     runs-on: ubuntu-24.04
@@ -863,7 +876,7 @@ jobs:
             dist/attestation-leaf/happier-difftastic-v${{ needs.prepare.outputs.version }}-${{ matrix.cli_target }}.tar.gz
 
   finalize_darwin:
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_run_id == '') }}
+    if: ${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_run_id == '') }}
     name: Sign and notarize CLI (both architectures)
     needs: [prepare, build_native, attest_native]
     timeout-minutes: 240
@@ -1077,7 +1090,7 @@ jobs:
 
 
   finalize_candidate:
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_only == true) }}
+    if: ${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_only == true) }}
     name: Finalize signed CLI candidate matrix
     needs: [prepare, build_native, finalize_darwin]
     runs-on: ubuntu-24.04
@@ -1189,7 +1202,7 @@ jobs:
           retention-days: 7
 
   admit_publication:
-    if: ${{ always() && inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_only != true && needs.prepare.result == 'success' && ((inputs.candidate_run_id == '' && needs.build_native.result == 'success' && needs.finalize_darwin.result == 'success') || (inputs.candidate_run_id != '' && needs.build_native.result == 'skipped' && needs.finalize_darwin.result == 'skipped')) }}
+    if: ${{ inputs.preparation_only != true && always() && inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_only != true && needs.prepare.result == 'success' && ((inputs.candidate_run_id == '' && (needs.build_native.result == 'success' || (inputs.prepared_version != '' && needs.build_native.result == 'skipped')) && needs.finalize_darwin.result == 'success') || (inputs.candidate_run_id != '' && needs.build_native.result == 'skipped' && needs.finalize_darwin.result == 'skipped')) }}
     name: Re-admit exact CLI source without publication secrets
     needs: [prepare, build_native, finalize_darwin]
     runs-on: ubuntu-24.04
@@ -1237,7 +1250,7 @@ jobs:
             --summary-file "$GITHUB_STEP_SUMMARY"
 
   publish:
-    if: ${{ always() && inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_only != true && needs.admit_publication.result == 'success' }}
+    if: ${{ inputs.preparation_only != true && always() && inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_only != true && needs.admit_publication.result == 'success' }}
     name: Publish complete CLI matrix
     needs: [prepare, build_native, finalize_darwin, admit_publication]
     runs-on: ubuntu-24.04
@@ -1444,7 +1457,7 @@ jobs:
 
   promote_existing:
     name: Recover rolling CLI projection
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version != '' && inputs.resume_version == '' && inputs.candidate_only != true) }}
+    if: ${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version != '' && inputs.resume_version == '' && inputs.candidate_only != true) }}
     needs:
       - prepare
     timeout-minutes: 60

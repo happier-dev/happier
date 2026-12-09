@@ -153,6 +153,21 @@ outputs:
   deploy_ui_desktop_mode:
     description: deploy ui desktop mode
     value: ${{ (steps.resume.outputs.deploy_ui_desktop_mode || steps.empty.outputs.deploy_ui_desktop_mode) }}
+  desktop_origin_run_id:
+    description: desktop origin run id
+    value: ${{ steps.resume.outputs.desktop_origin_run_id || '' }}
+  ui_mobile_requested:
+    description: ui mobile requested
+    value: ${{ steps.resume.outputs.ui_mobile_requested || 'false' }}
+  ui_desktop_requested:
+    description: ui desktop requested
+    value: ${{ steps.resume.outputs.ui_desktop_requested || 'false' }}
+  ui_mobile_complete:
+    description: ui mobile complete
+    value: ${{ steps.resume.outputs.ui_mobile_complete || 'false' }}
+  ui_desktop_complete:
+    description: ui desktop complete
+    value: ${{ steps.resume.outputs.ui_desktop_complete || 'false' }}
 runs:
   using: composite
   steps:

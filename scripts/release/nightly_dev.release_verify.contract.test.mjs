@@ -1,283 +1,218 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { readFileSync, existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import YAML from 'yaml';
-
-const here = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(here, '..', '..');
-
-for (const channel of ['dev', 'alpha']) test(`${channel} nightly consumes canonical exact-source and immutable resume proofs`, async () => {
-  const workflow = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', `nightly-${channel}.yml`), 'utf8'));
-  const resume = workflow.jobs.resolve_resume;
-  if (resume.uses) {
-    assert.equal(resume.uses, './.github/workflows/resolve-release-resume.yml');
-    assert.equal(resume.with.verification_profile, 'integrated');
-  } else {
-    assert.equal(resume.steps.find(step => step.id === 'resolve').with.verification_profile, 'integrated');
-    assert.equal(resume.outputs.verified_versions_json, '${{ steps.resolve.outputs.verified_versions_json }}');
-  }
-  const source = workflow.jobs.verify_source_ci;
-  assert.equal(source.with.resume_run_id, '${{ inputs.resume_run_id }}');
-  assert.equal(source.with.resume_workflow, `.github/workflows/nightly-${channel}.yml`);
-  assert.equal(source.with.resume_channel, channel);
-  assert.equal(workflow.jobs.release_verify.with.resume_verified_versions_json, '${{ needs.resolve_resume.outputs.verified_versions_json }}');
-  const status = workflow.jobs.release_status;
-  assert.ok(status.needs.includes('verify_source_ci'));
-  const env = status.steps.find(step => step.name === 'Project nightly release status facts').env;
-  assert.equal(env.VERIFICATION_PROFILE, 'integrated');
-  for (const gate of ['platform', 'mysql', 'trust_roots']) assert.equal(env[`SOURCE_${gate.toUpperCase()}_RESULT`], `\${{ needs.verify_source_ci.outputs.${gate}_result }}`);
-  assert.equal(workflow.jobs.verify_promoted.with?.resume_verified_versions_json, undefined, 'mutable references consume no immutable skip');
+const workflow = file => YAML.parse(readFileSync(new URL(`../../.github/workflows/${file}`, import.meta.url), 'utf8'));
+const dependencies = job => Array.isArray(job.needs) ? job.needs : [job.needs];
+test('dev and standard enter release.yml and consume a single admitted plan before shared source proof', () => {
+  const entry = workflow('release.yml');
+  assert.deepEqual(entry.on.schedule, [{ cron: '17 2 * * *' }]);
+  assert.equal(existsSync(new URL('../../.github/workflows/nightly-dev.yml', import.meta.url)), false);
+  for (const name of ['plan_dev', 'plan_production', 'plan_preview']) assert.equal(entry.jobs[name].uses, './.github/workflows/release-channel-plan.yml');
+  assert.equal(entry.jobs.release_channels.uses, './.github/workflows/release-channel.yml');
+  assert.ok(dependencies(entry.jobs.release_channels).includes('source_validation'));
+  assert.match(entry.jobs.release_channels.with.shared_plan_json, /plan_\{0\}/);
+  assert.ok(entry.jobs.performance, '0.3 informational performance remains reachable');
+  const plan = workflow('release-channel-plan.yml').jobs.plan;
+  assert.equal(plan.steps.some(step => step.name === 'Validate release dispatch'), false, 'admitted dispatch is consumed, not re-admitted');
+  assert.ok(plan.steps.some(step => step.id === 'public_sdk_analysis'), '0.3 public SDK planning remains intact');
+});
+test('alpha keeps its cross-ref ingress and source policy while consuming shared execution without native products', () => {
+  const alpha = workflow('nightly-alpha.yml');
+  assert.equal(alpha.on.schedule, undefined);
+  assert.equal(alpha.on.workflow_dispatch.inputs.source_ref.default, 'v0.3');
+  assert.equal(alpha.jobs.release_channel.uses, './.github/workflows/release-channel.yml');
+  assert.equal(alpha.jobs.release_channel.with.environment, 'alpha');
+  assert.equal(alpha.jobs.release_channel.with.ui_expo_action, 'none');
+  assert.equal(alpha.jobs.release_channel.with.desktop_mode, 'none');
+  assert.ok(alpha.jobs.performance);
+});
+test('shared channel retains trusted decisions and runner, and dev mobile waits for all verified candidates', () => {
+  const channel = workflow('release-channel.yml');
+  assert.ok(channel.jobs.trusted_decisions);
+  assert.ok(channel.jobs.publish_runner_binaries);
+  assert.ok(channel.jobs.promote_runner_binaries);
+  assert.ok(dependencies(channel.jobs.publish_ui_mobile).includes('verify_release_candidates'));
+  assert.match(channel.jobs.publish_ui_mobile.if, /verify_release_candidates.result == 'success'/);
+  assert.match(channel.jobs.publish_ui_mobile.if, /environment == 'dev'/);
+  assert.match(channel.jobs.publish_ui_desktop.if, /environment == 'dev'/);
+  assert.match(channel.jobs.release_status.steps.find(step => step.name === 'Upload release status artifact').with.name, /environment/);
 });
 
-for (const name of ['nightly-dev.yml', 'nightly-alpha.yml']) test(`${name} replays admitted risk instead of a moved rolling baseline`, async () => {
-  const workflow = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', name), 'utf8'));
-  const risk = workflow.jobs.resolve_validation_risk;
-  const evaluate = (expression, admitted) => Function('needs', 'steps', 'fromJSON',
-    `return (${expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`)(
-    { resolve_resume: { outputs: { verification_risks_json: admitted } } },
-    { risk: { outputs: { risk_cli_upgrade: 'true', risk_session_continuity: 'true' } } }, JSON.parse,
-  );
-  for (const admitted of [false, true]) {
-    const proof = JSON.stringify({ cliUpgrade: admitted, sessionContinuity: admitted, relayUpgrade: false });
-    assert.equal(evaluate(risk.outputs.risk_cli_upgrade, proof), String(admitted));
-    assert.equal(evaluate(risk.outputs.risk_session_continuity, proof), String(admitted));
-    const analyze = risk.steps.find(step => step.id === 'risk');
-    assert.equal(evaluate(analyze.if, proof), false, 'resume must not analyze a newly moved baseline');
-  }
-  assert.equal(evaluate(risk.outputs.risk_cli_upgrade, ''), 'true', 'fresh runs use current analysis');
-  assert.equal(evaluate(risk.steps.find(step => step.id === 'risk').if, ''), true);
-  assert.ok(risk.needs.includes('resolve_resume'));
-});
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { evaluate } from './releaseConditionsTestkit.mjs';
+import { validateReleaseEntryInputs } from '../pipeline/release/validate-release-dispatch.mjs';
 
-test('nightly-dev verifies exact immutable candidates before promoting any user-consumed dev reference', async () => {
-  const [raw, releaseVerifyRaw] = await Promise.all([
-    readFile(join(repoRoot, '.github', 'workflows', 'nightly-dev.yml'), 'utf8'),
-    readFile(join(repoRoot, '.github', 'workflows', 'release-verify.yml'), 'utf8'),
-  ]);
-  const workflow = YAML.parse(raw);
-  const releaseVerifyWorkflow = YAML.parse(releaseVerifyRaw);
-
-  assert.deepEqual(workflow.jobs.release_verify.needs, ['prepare_release_candidate', 'cli', 'hstack', 'runner', 'server_runtime', 'ui_web', 'resolve_validation_risk', 'resolve_resume', 'verify_source_ci']);
-  assert.match(
-    raw,
-    /release_verify:[\s\S]*?channel:\s*dev/,
-    'nightly-dev should validate the dev channel through release-verify',
-  );
-  assert.match(
-    raw,
-    /permissions:\s*[\s\S]*?actions:\s*read/,
-    'nightly-dev should grant actions: read because the reusable release-verify workflow requires it',
-  );
-  assert.match(
-    raw,
-    /release_verify:[\s\S]*?secrets:\s*inherit/,
-    'nightly-dev should inherit secrets for the reusable release-verify workflow',
-  );
-  assert.match(
-    raw,
-    /release_verify:[\s\S]*?validation_profile:\s*integrated/,
-    'nightly-dev should select the bounded integrated profile rather than a parallel toggle fleet',
-  );
-
-  const candidate = workflow.jobs.prepare_release_candidate;
-  assert.ok(candidate, 'nightly must bind its requested source ref once before parallel publication');
-  assert.equal(candidate.outputs.source_sha, '${{ steps.identity.outputs.source_sha }}');
-  assert.equal(candidate.outputs.release_message, '${{ steps.identity.outputs.release_message }}');
-  assert.equal(candidate.outputs.release_needed, '${{ steps.release_needed.outputs.release_needed }}');
-  assert.doesNotMatch(
-    JSON.stringify(candidate.steps),
-    /project-release-notes\.mjs/,
-    'automatic nightlies must not require a human-authored canonical release-note entry',
-  );
-  assert.match(JSON.stringify(candidate.steps), /Automated nightly dev release\./);
-
-  const exactSha = '${{ needs.prepare_release_candidate.outputs.source_sha }}';
-  for (const jobName of ['cli', 'hstack', 'runner', 'server_runtime', 'ui_web']) {
-    const job = workflow.jobs[jobName];
-    assert.ok(job.needs.includes('prepare_release_candidate'), `${jobName} must wait for the exact nightly candidate`);
-    assert.ok(job.needs.includes('verify_source_ci'), `${jobName} must wait for ordinary CI on the exact source`);
-    assert.equal(job.if, "${{ needs.prepare_release_candidate.outputs.release_needed == 'true' }}");
-    assert.equal(job.with.source_ref, exactSha, `${jobName} must consume the exact nightly candidate SHA`);
-  }
-
-  const npm = workflow.jobs.publish_npm;
-  assert.ok(npm, 'nightly must publish the promoted CLI candidate to npm');
-  assert.equal(npm.uses, './.github/workflows/release-npm.yml');
-  assert.deepEqual(npm.needs, ['prepare_release_candidate', 'cli', 'promote_cli', 'release_verify']);
-  assert.equal(npm.with.channel, 'dev');
-  assert.equal(npm.with.npm_tag, 'dev');
-  assert.equal(npm.with.source_ref, 'dev');
-  assert.equal(npm.with.authorized_sha, exactSha);
-  assert.equal(npm.with.cli_version, '${{ needs.cli.outputs.version }}');
-  assert.equal(npm.with.publish_cli, true);
-  assert.equal(npm.with.publish_stack, false);
-  assert.equal(npm.with.publish_server, false);
-  assert.match(String(npm.if), /needs\.release_verify\.result == 'success'/);
-  assert.match(String(npm.if), /needs\.promote_cli\.result == 'success'/);
-  assert.equal(npm.permissions?.['id-token'], 'write', 'npm provenance needs the caller to grant the OIDC token');
-  assert.ok(!workflow.jobs.verify_promoted.needs.includes('publish_npm'), 'an npm failure must not skip post-promotion verification');
-  for (const jobName of ['cli', 'hstack', 'runner', 'server_runtime', 'ui_web', 'docker']) {
-    assert.equal(
-      workflow.jobs[jobName].with.authorized_sha,
-      exactSha,
-      `${jobName} must enforce the caller-authorized nightly candidate SHA`,
-    );
-  }
-  for (const jobName of ['cli', 'hstack', 'runner', 'server_runtime', 'ui_web']) {
-    assert.equal(workflow.jobs[jobName].with.publish_rolling, false, `${jobName} must stop after immutable publication`);
-  }
-
-  const releaseVerify = workflow.jobs.release_verify;
-  for (const [inputName, input] of Object.entries(releaseVerifyWorkflow.on.workflow_call.inputs)) {
-    if (input.required === true) {
-      assert.ok(
-        Object.hasOwn(releaseVerify.with, inputName),
-        `nightly release verification must supply required reusable input ${inputName}`,
-      );
+test('admitted plan outputs real GitHub output records for dev and standard requests', () => {
+  const steps = workflow('release-channel-plan.yml').jobs.plan.steps;
+  const request = steps.find(step => step.id === 'request');
+  const result = steps.find(step => step.id === 'result');
+  const directory = mkdtempSync(join(tmpdir(), 'happier-shared-plan-'));
+  try {
+    for (const environment of ['dev', 'production']) {
+      const output = join(directory, environment);
+      const admission = { source_sha: 'a'.repeat(40), validation_profile: 'integrated' };
+      const run = spawnSync('bash', ['-c', request.run], { encoding: 'utf8', env: { ...process.env,
+        REQUEST_JSON: JSON.stringify({ validation_profile: 'auto', force_deploy: true }),
+        ADMISSION_JSON: JSON.stringify(admission), RELEASE_ENVIRONMENT: environment, GITHUB_OUTPUT: output,
+      } });
+      assert.equal(run.status, 0, run.stderr);
+      const text = readFileSync(output, 'utf8');
+      assert.equal(text.endsWith('\n'), true, 'GitHub output must end with an actual newline');
+      const admitted = JSON.parse(text.slice('request_json='.length));
+      assert.equal(admitted.authorized_promotion_source_sha, admission.source_sha);
+      assert.equal(admitted.force_deploy, environment === 'production');
     }
-  }
-  assert.equal(releaseVerify.with.candidate_source_sha, exactSha);
-  assert.equal(releaseVerify.with.candidate_build_run_id, '${{ github.run_id }}');
-  assert.equal(releaseVerify.with.publication_run_id, '${{ github.run_id }}');
-  assert.equal(releaseVerify.with.candidate_cli_version, '${{ needs.cli.outputs.version }}');
-  assert.equal(releaseVerify.with.candidate_stack_version, '${{ needs.hstack.outputs.version }}');
-  assert.equal(releaseVerify.with.candidate_server_version, '${{ needs.server_runtime.outputs.version }}');
-  assert.equal(releaseVerify.with.candidate_runner_version, '${{ needs.runner.outputs.version }}');
-  assert.equal(releaseVerify.with.candidate_ui_web_version, '${{ needs.ui_web.outputs.version }}');
-  assert.equal(releaseVerify.with.verify_cli_release, "${{ needs.resolve_resume.outputs.cli_version == '' }}");
-  assert.equal(releaseVerify.with.verify_stack_release, "${{ needs.resolve_resume.outputs.stack_version == '' }}");
-  assert.equal(releaseVerify.with.verify_server_release, "${{ needs.resolve_resume.outputs.server_version == '' }}");
-  assert.equal(releaseVerify.with.verify_runner_release, "${{ needs.resolve_resume.outputs.runner_version == '' }}");
-  assert.equal(releaseVerify.with.verify_ui_web_release, "${{ needs.resolve_resume.outputs.ui_web_version == '' }}");
-
-  const orderedPromotions = ['promote_server', 'promote_hstack', 'promote_cli', 'promote_ui_web'];
-  const requiredPredecessor = {
-    promote_server: 'release_verify',
-    promote_hstack: 'release_verify',
-    promote_cli: 'release_verify',
-    promote_ui_web: 'release_verify',
-  };
-  const immutableVersionSource = {
-    promote_server: '${{ needs.server_runtime.outputs.version }}',
-    promote_hstack: '${{ needs.hstack.outputs.version }}',
-    promote_cli: '${{ needs.cli.outputs.version }}',
-    promote_ui_web: '${{ needs.ui_web.outputs.version }}',
-  };
-  for (const jobName of orderedPromotions) {
-    const job = workflow.jobs[jobName];
-    assert.ok(
-      job.needs.includes('prepare_release_candidate'),
-      `${jobName} must directly depend on the exact-candidate notes producer`,
-    );
-    assert.ok(job.needs.includes(requiredPredecessor[jobName]), `${jobName} must follow the safe promotion order`);
-    assert.equal(job.with.retry_version, immutableVersionSource[jobName]);
-  }
-  assert.ok(workflow.jobs.promote_runner.needs.includes('prepare_release_candidate'));
-  assert.ok(workflow.jobs.promote_runner.needs.includes('release_verify'));
-  assert.equal(workflow.jobs.promote_runner.with.retry_version, '${{ needs.runner.outputs.version }}');
-
-  assert.ok(workflow.jobs.ui_mobile.needs.includes('release_verify'));
-  assert.ok(workflow.jobs.ui_desktop.needs.includes('release_verify'));
-  assert.ok(workflow.jobs.docker.needs.includes('release_verify'));
-  assert.ok(workflow.jobs.verify_promoted.needs.includes('docker'));
-  assert.ok(workflow.jobs.verify_promoted.needs.includes('ui_mobile'));
-  assert.ok(workflow.jobs.verify_promoted.needs.includes('ui_desktop'));
-  assert.ok(workflow.jobs.verify_promoted.needs.includes('promote_runner'));
-  assert.equal(workflow.jobs.verify_promoted.uses, undefined);
-  assert.match(JSON.stringify(workflow.jobs.verify_promoted.steps), /runner-dev/);
-
-  const status = workflow.jobs.release_status;
-  assert.ok(status, 'nightly must project terminal release status even when upstream work fails');
-  assert.equal(status.if, "${{ always() && needs.prepare_release_candidate.outputs.release_needed != 'false' }}");
-  const projection = status.steps.find((step) => step.name === 'Project nightly release status facts');
-  assert.equal(projection.env.RELEASE_RUN_URL, 'https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}');
-  assert.match(projection.run, /project-release-status\.mjs/);
-  assert.equal(projection.env.CLI_RESUME_VERIFIED, '${{ needs.verify_resume_candidates.outputs.cli_verified }}');
-  assert.equal(projection.env.RUNNER_RESUME_VERIFIED, '${{ needs.verify_resume_candidates.outputs.runner_verified }}');
-  assert.equal(projection.env.IMMUTABLE_VERIFICATION_RESULT, '${{ needs.release_verify.result }}');
-  assert.match(JSON.stringify(status.steps), /actions\/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9/);
-  assert.equal(
-    status.steps.find((step) => String(step.uses ?? '').startsWith('actions/upload-artifact@')).with.name,
-    'happier-release-status',
-  );
+    const output = join(directory, 'plan');
+    const run = spawnSync('bash', ['-c', result.run], { encoding: 'utf8', env: { ...process.env,
+      GITHUB_OUTPUT: output, PLAN_source_sha: 'a'.repeat(40), PLAN_publish_cli: 'true',
+    } });
+    assert.equal(run.status, 0, run.stderr);
+    const text = readFileSync(output, 'utf8');
+    assert.equal(text.endsWith('\n'), true);
+    assert.deepEqual(JSON.parse(text.slice('plan_json='.length)), { source_sha: 'a'.repeat(40), publish_cli: 'true' });
+  } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
-test('scheduled nightlies require exact-SHA CI and safely no-op only after a complete matching nightly', async () => {
-  const raw = await readFile(join(repoRoot, '.github', 'workflows', 'nightly-dev.yml'), 'utf8');
-  const workflow = YAML.parse(raw);
-  const candidate = workflow.jobs.prepare_release_candidate;
-  const verify = workflow.jobs.verify_source_ci;
-  const noOp = workflow.jobs.nightly_noop;
+test('issue advancement passes each snapshotted issue set to the canonical reconciler', () => {
+  const step = workflow('release-channel.yml').jobs.advance_release_issues.steps.at(-1);
+  const directory = mkdtempSync(join(tmpdir(), 'happier-shared-issues-'));
+  try {
+    writeFileSync(join(directory, 'node'), '#!/bin/sh\nprintf "CALL\\n" >> "$ARGV"\nprintf "%s\\n" "$@" >> "$ARGV"\n', { mode: 0o755 });
+    const output = join(directory, 'args');
+    const run = spawnSync('bash', ['-c', step.run], { encoding: 'utf8', env: { ...process.env,
+      PATH: `${directory}:${process.env.PATH}`, ARGV: output, GITHUB_REPOSITORY: 'happier-dev/happier',
+      SOURCE_ISSUES_JSON: '[1, 2]', DEV_ISSUES_JSON: '[3]', PREVIEW_ISSUES_JSON: '[4]',
+      INCLUDE_PREVIEW_STAGE: 'true', TO_STAGE: 'stage:stable',
+    } });
+    assert.equal(run.status, 0, run.stderr);
+    const calls = readFileSync(output, 'utf8').trim().split('CALL\n').filter(Boolean).map(call => call.trim().split('\n'));
+    assert.deepEqual(calls, ['stage:source', 'stage:dev', 'stage:preview'].map((from, index) => [
+      'scripts/pipeline/github/reconcile-issue-stage.mjs', 'advance', '--repo', 'happier-dev/happier',
+      '--issues-json', ['[1, 2]', '[3]', '[4]'][index], '--from-stage', from, '--to-stage', 'stage:stable',
+    ]));
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
 
-  assert.equal(candidate.permissions.actions, 'read');
-  assert.match(JSON.stringify(candidate.steps), /gh run list/);
-  assert.match(JSON.stringify(candidate.steps), /--status success/);
-  for (const tag of ['server-dev', 'stack-dev', 'cli-dev', 'runner-dev', 'ui-web-dev']) {
-    assert.match(JSON.stringify(candidate.steps), new RegExp(tag));
+test('dev source decisions preserve exact HEAD, canonical manual CI, no-op and blocked CI outcomes', () => {
+  const entry = workflow('release.yml');
+  const selection = entry.jobs.prepare_release_candidate.steps.find(step => step.id === 'ci_evidence');
+  const decision = entry.jobs.prepare_release_candidate.steps.find(step => step.id === 'release_need');
+  const directory = mkdtempSync(join(tmpdir(), 'happier-shared-dev-ci-'));
+  const head = 'a'.repeat(40), prior = 'b'.repeat(40);
+  try {
+    writeFileSync(join(directory, 'gh'), `#!/bin/sh
+case "$2" in
+  *actions/workflows/tests.yml/runs*) printf '%s\\n' "$CI_EVIDENCE" ;;
+  *actions/runs/*) printf '%s\\n' "$RUN_FACTS" ;;
+  *git/ref/tags/*) printf 'commit %s\\n' "$ROLLING_SHA" ;;
+  *compare/*) printf '%s\\n' "$COMPARE_RESULT" ;;
+  *) exit 93 ;;
+esac
+`, { mode: 0o755 });
+    const run = (step, env) => {
+      const output = join(directory, 'output'); writeFileSync(output, '');
+      const result = spawnSync('bash', ['-c', step.run], { encoding: 'utf8', env: { ...process.env,
+        PATH: `${directory}:${process.env.PATH}`, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: join(directory, 'summary'),
+        GITHUB_REPOSITORY: 'happier-dev/happier', EVENT_NAME: 'schedule', HEAD_SHA: head,
+        PINNED_SOURCE: '', REQUESTED_CI_RUN_ID: '', COMPARE_RESULT: 'ahead', ...env,
+      } });
+      return { result, output: Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').filter(Boolean).map(line => line.split('='))) };
+    };
+    const absent = run(selection, { CI_EVIDENCE: '' });
+    assert.equal(absent.result.status, 0, absent.result.stderr);
+    assert.equal(absent.output.ci_available, 'false');
+    const blocked = run(decision, { CI_AVAILABLE: 'false', SOURCE_SHA: head });
+    assert.deepEqual(blocked.output, { release_needed: 'false', waiting_for_ci: 'true', decision: 'blocked_ci' });
+    const exact = run(selection, { CI_EVIDENCE: `123 ${head}` });
+    assert.equal(exact.result.status, 0, exact.result.stderr);
+    assert.deepEqual(exact.output, { ci_run_id: '123', source_sha: head, ci_available: 'true' });
+    assert.notEqual(run(selection, { CI_EVIDENCE: `123 ${prior}` }).result.status, 0, 'a successful ancestor cannot replace 0.3 HEAD binding');
+    const manual = { EVENT_NAME: 'workflow_dispatch', REQUESTED_CI_RUN_ID: '456', PINNED_SOURCE: head };
+    assert.equal(run(selection, { ...manual, RUN_FACTS: `${head} dev push completed success .github/workflows/tests.yml` }).result.status, 0);
+    for (const facts of [`${prior} dev push completed success .github/workflows/tests.yml`, `${head} other push completed success .github/workflows/tests.yml`, `${head} dev pull_request completed success .github/workflows/tests.yml`, `${head} dev push completed failure .github/workflows/tests.yml`, `${head} dev push completed success .github/workflows/other.yml`]) assert.notEqual(run(selection, { ...manual, RUN_FACTS: facts }).result.status, 0, facts);
+    assert.notEqual(run(selection, { ...manual, REQUESTED_CI_RUN_ID: '4;6' }).result.status, 0);
+    const auto = run(selection, { EVENT_NAME: 'workflow_dispatch', PINNED_SOURCE: head, REQUESTED_CI_RUN_ID: '', CI_EVIDENCE: '456', RUN_FACTS: `${head} dev push completed success .github/workflows/tests.yml` });
+    assert.equal(auto.result.status, 0, auto.result.stderr);
+    assert.deepEqual(auto.output, { ci_run_id: '456', source_sha: head, ci_available: 'true' });
+    const missing = run(selection, { EVENT_NAME: 'workflow_dispatch', PINNED_SOURCE: head, REQUESTED_CI_RUN_ID: '', CI_EVIDENCE: '' });
+    assert.equal(missing.result.status, 0, missing.result.stderr);
+    assert.equal(missing.output.ci_available, 'false');
+    const manualBlocked = run(decision, { EVENT_NAME: 'workflow_dispatch', CI_AVAILABLE: missing.output.ci_available, SOURCE_SHA: head });
+    assert.equal(manualBlocked.output.decision, 'blocked_ci');
+    for (const compare of ['behind', 'diverged']) assert.notEqual(run(decision, { EVENT_NAME: 'workflow_dispatch', CI_AVAILABLE: 'true', SOURCE_SHA: head, ROLLING_SHA: prior, COMPARE_RESULT: compare }).result.status, 0, `manual dev refuses ${compare}`);
+    for (const rolling of [head, prior]) assert.equal(run(decision, { EVENT_NAME: 'workflow_dispatch', CI_AVAILABLE: 'true', SOURCE_SHA: head, ROLLING_SHA: rolling }).output.decision, 'publish', 'manual repair republishes current or forward source');
+    assert.equal(run(decision, { CI_AVAILABLE: 'true', SOURCE_SHA: head, ROLLING_SHA: head }).output.decision, 'already_current');
+    assert.equal(run(decision, { CI_AVAILABLE: 'true', SOURCE_SHA: head, ROLLING_SHA: prior }).output.decision, 'publish');
+    assert.notEqual(run(decision, { CI_AVAILABLE: 'true', SOURCE_SHA: head, ROLLING_SHA: prior, COMPARE_RESULT: 'behind' }).result.status, 0);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('rolling promotion consumes product-specific verification and native publication consumes full candidate verification', () => {
+  const channel = workflow('release-channel.yml');
+  for (const [product, promote] of [['cli','promote_cli_binaries'], ['stack','promote_hstack_binaries'], ['runner','promote_runner_binaries'], ['server','promote_server_runtime'], ['ui_web','promote_ui_web']]) {
+    assert.ok(dependencies(channel.jobs[promote]).includes('verify_candidates'));
+    assert.match(channel.jobs[promote].if, new RegExp(product + "_verified == 'true'"));
+    assert.equal(dependencies(channel.jobs[promote]).includes('verify_release_candidates'), false, 'a failed sibling cannot suppress a verified product');
   }
-  assert.equal(verify.permissions.actions, 'read');
-  assert.deepEqual(verify.needs, ['prepare_release_candidate']);
-  assert.equal(verify.if, "${{ needs.prepare_release_candidate.outputs.release_needed == 'true' }}");
-  assert.equal(verify.uses, './.github/workflows/release-source-validation.yml');
-  assert.equal(verify.with.source_sha, '${{ needs.prepare_release_candidate.outputs.source_sha }}');
-  assert.equal(verify.with.source_branch, 'dev');
-  assert.equal(verify.with.ci_run_id, '${{ inputs.ci_run_id }}');
-  assert.equal(noOp.if, "${{ needs.prepare_release_candidate.outputs.release_needed == 'false' }}");
-  assert.match(JSON.stringify(noOp.steps), /already completed successfully/);
+  assert.ok(dependencies(channel.jobs.publish_ui_mobile).includes('verify_release_candidates'));
+  assert.ok(dependencies(channel.jobs.publish_ui_desktop).includes('verify_candidates'));
+  for (const native of ['publish_ui_mobile', 'publish_ui_desktop']) assert.ok(dependencies(channel.jobs.release_verify).includes(native));
 });
 
-test('ordinary nightlies advance the pre-bound source issue snapshot only after dev promotion is verified', async () => {
-  const raw = await readFile(join(repoRoot, '.github', 'workflows', 'nightly-dev.yml'), 'utf8');
-  const workflow = YAML.parse(raw);
-  const snapshot = workflow.jobs.snapshot_source_issues;
-  const advance = workflow.jobs.advance_source_issues_to_dev;
-
-  assert.deepEqual(snapshot.needs, ['resolve_resume']);
-  assert.equal(snapshot.permissions.issues, 'read');
-  assert.match(JSON.stringify(snapshot.steps), /reconcile-issue-stage\.mjs snapshot/);
-  assert.match(JSON.stringify(snapshot.steps), /stage:source/);
-  assert.ok(workflow.jobs.prepare_release_candidate.needs.includes('snapshot_source_issues'));
-
-  assert.deepEqual(advance.needs, ['snapshot_source_issues', 'verify_promoted']);
-  assert.equal(advance.permissions.issues, 'write');
-  assert.match(String(advance.if), /needs\.verify_promoted\.result == 'success'/);
-  assert.match(JSON.stringify(advance.steps), /reconcile-issue-stage\.mjs advance/);
-  assert.match(JSON.stringify(advance.steps), /stage:source/);
-  assert.match(JSON.stringify(advance.steps), /stage:dev/);
-});
-
-// REL-NIGHTLY-ALIGN-1208: callers must conform before GitHub can start a run.
-for (const name of ['nightly-dev.yml', 'nightly-alpha.yml']) test(`${name} passes only declared reusable workflow inputs and all required inputs`, async () => {
-  const workflow = YAML.parse(await readFile(join(repoRoot, '.github/workflows', name), 'utf8'));
-  for (const [id, job] of Object.entries(workflow.jobs)) {
+test('every shared dev and alpha reusable call supplies exactly its declared inputs and required values', () => {
+  for (const file of ['release.yml', 'nightly-alpha.yml', 'release-channel.yml']) for (const [name, job] of Object.entries(workflow(file).jobs)) {
     if (!job.uses?.startsWith('./.github/workflows/')) continue;
-    const called = YAML.parse(await readFile(join(repoRoot, job.uses), 'utf8'));
-    const inputs = called.on.workflow_call.inputs ?? {};
-    for (const input of Object.keys(job.with ?? {})) assert.ok(Object.hasOwn(inputs, input), `${name}/${id}: undeclared ${input}`);
-    for (const [input, schema] of Object.entries(inputs)) if (schema.required) assert.ok(Object.hasOwn(job.with ?? {}, input), `${name}/${id}: missing ${input}`);
+    const called = workflow(job.uses.split('/').at(-1)).on.workflow_call.inputs ?? {};
+    for (const key of Object.keys(job.with ?? {})) assert.ok(Object.hasOwn(called, key), `${file}/${name}: unknown ${key}`);
+    for (const [key, spec] of Object.entries(called)) if (spec.required) assert.ok(Object.hasOwn(job.with ?? {}, key), `${file}/${name}: missing ${key}`);
   }
-  assert.equal(workflow.jobs.publish_npm.with.promotion_source_ref, name === 'nightly-dev.yml' ? 'dev' : '${{ inputs.source_ref }}');
 });
 
-for (const name of ['nightly-dev.yml', 'nightly-alpha.yml']) test(`${name} promotes verified products concurrently without repeating candidate verification`, async () => {
-  const workflow = YAML.parse(await readFile(join(repoRoot, '.github/workflows', name), 'utf8'));
-  const jobs = workflow.jobs;
-  for (const [id, job] of Object.entries(jobs)) {
-    if (!id.startsWith('promote_')) continue;
-    assert.ok(job.needs.includes('release_verify'), `${id} must retain candidate verification`);
-    assert.equal(job.needs.some(dep => dep.startsWith('promote_')), false, `${id} must not wait on another product`);
-    assert.ok(jobs.verify_promoted.needs.includes(id), `${id} must join post-promotion verification`);
+test('dev issue snapshot advances only after the terminal verified channel and replays admitted risks', () => {
+  const channel = workflow('release-channel.yml');
+  const advance = channel.jobs.advance_release_issues;
+  assert.ok(dependencies(advance).includes('release_status'));
+  assert.match(advance.if, /needs.release_verify.result == 'success'/);
+  assert.match(advance.if, /needs.release_status.result == 'success'/);
+  const plan = workflow('release-channel-plan.yml').jobs.plan;
+  const inputs = { environment: 'dev' };
+  for (const admitted of [false, true]) {
+    const steps = { request: { outputs: { request_json: JSON.stringify(inputs) } }, resolve_resume: { outputs: { verification_risks_json: JSON.stringify({ cliUpgrade: admitted, sessionContinuity: admitted, relayUpgrade: admitted }) } }, rolling_risk: { outputs: { risk_cli_upgrade: 'true', risk_session_continuity: 'true', risk_relay_upgrade: 'true' } }, plan: { outputs: {} } };
+    for (const key of ['risk_cli_upgrade', 'risk_session_continuity', 'risk_relay_upgrade']) assert.equal(evaluate(plan.outputs[key], inputs, {}, {}, steps), String(admitted));
+    assert.equal(evaluate(plan.steps.find(step => step.id === 'rolling_risk').if, inputs, {}, {}, steps), false);
   }
-  assert.equal(jobs.verify_promoted.uses, undefined, 'post-promotion check must not rerun release-verify');
-  assert.ok(jobs.verify_promoted.steps.some(step => /resolve_tag_commit/.test(step.run ?? '')));
-  if (name === 'nightly-dev.yml') for (const product of ['desktop']) {
-    const prepare = jobs[`prepare_ui_${product}`];
-    assert.ok(prepare.needs.includes('verify_source_ci'));
-    assert.equal(prepare.needs.includes('release_verify'), false);
-    assert.equal(prepare.with.preparation_only, true);
-    assert.equal(jobs[`ui_${product}`].with.use_prepared, true);
-    assert.ok(jobs[`ui_${product}`].needs.includes('release_verify'));
+});
+
+// Run 2 owner ruling: reuse environment without expanding the dispatch schema.
+test('manual dev reuses environment and pins the dispatched dev commit behind actor and ref admission', () => {
+  const entry = workflow('release.yml');
+  const inputs = entry.on.workflow_dispatch.inputs;
+  assert.equal(Object.keys(inputs).length, 25);
+  assert.ok(inputs.environment.options.includes('dev'));
+  assert.equal(inputs.channel, undefined);
+  assert.equal(inputs.source_ref, undefined);
+  const defaults = Object.fromEntries(Object.entries(inputs).map(([key, spec]) => [key, spec.default ?? '']));
+  assert.doesNotThrow(() => validateReleaseEntryInputs({ ...defaults, environment: 'dev' }));
+  const event = { event_name: 'workflow_dispatch', sha: 'a'.repeat(40), ref: 'refs/heads/dev' };
+  assert.equal(evaluate(entry.jobs.release_priority.if, { environment: 'dev' }, {}, event), true);
+  assert.equal(evaluate(entry.jobs.release_priority.if, { environment: 'production' }, {}, event), false);
+  assert.equal(evaluate(entry.jobs.release_preflight.if, { environment: 'dev' }, {}, event), false);
+  const source = entry.jobs.prepare_release_candidate.steps.find(step => step.uses?.startsWith('actions/checkout@'));
+  assert.equal(evaluate(source.with.ref, { environment: 'dev' }, { schedule_admission: { outputs: { source_sha: '' } } }, event), event.sha);
+  const resume = entry.jobs.schedule_admission.steps.find(step => step.id === 'resolve');
+  assert.equal(evaluate(resume.with.expected_source_sha, { environment: 'dev' }, {}, event), event.sha);
+  const admission = entry.jobs.schedule_admission;
+  assert.ok(admission.steps.some(step => step.uses === './.github/actions/release-actor-guard'));
+  const guard = admission.steps.find(step => step.name === 'Reject cross-repository or untrusted nightly control');
+  for (const ref of ['dev', 'v0.3', 'preview', 'main', 'topic']) {
+    const result = spawnSync('bash', ['-c', guard.run], { encoding: 'utf8', env: { ...process.env,
+      CALLER_REPOSITORY: 'happier-dev/happier', WORKFLOW_REPOSITORY: 'happier-dev/happier',
+      WORKFLOW_REF: `happier-dev/happier/.github/workflows/release.yml@refs/heads/${ref}`,
+      EVENT_NAME: 'workflow_dispatch',
+    } });
+    assert.equal(result.status === 0, ref === 'dev', ref);
   }
 });

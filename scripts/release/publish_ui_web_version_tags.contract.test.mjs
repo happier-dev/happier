@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { dirname, resolve } from 'node:path';
+import { dirname, resolve, join } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -117,4 +119,41 @@ test('trusted UI-web publication consumes prepared source/version-bound bytes wi
   assert.match(out, new RegExp(`happier-ui-web-v${version.replaceAll('.', '\\.')}\\-web-any\\.tar\\.gz`));
   assert.match(out, new RegExp(`--target-sha\\s+${authorizedSha}`));
   assert.match(out, /publish-release\.mjs/);
+});
+
+test('publish-ui-web allocates the next dev version from published releases, not the calling workflow run number', () => {
+  // The run number is per workflow file: moving dev from nightly-dev.yml (run 446) to
+  // release.yml (run 253) allocated ui-web-v0.2.28-dev.253, behind the published dev.446.
+  const dir = mkdtempSync(join(tmpdir(), 'ui-web-version-'));
+  try {
+    const outputPath = join(dir, 'github-output');
+    writeFileSync(outputPath, '');
+    execFileSync(
+      process.execPath,
+      [
+        resolve(repoRoot, 'scripts', 'pipeline', 'release', 'publish-ui-web.mjs'),
+        '--channel', 'publicdev',
+        '--allow-stable', 'false',
+        '--base-version', '0.2.28',
+        '--resolve-version-only',
+        '--github-output', outputPath,
+      ],
+      {
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          GITHUB_RUN_NUMBER: '253',
+          HAPPIER_RELEASE_PUBLISHED_VERSIONS_JSON: JSON.stringify({
+            github: { 'ui-web': ['ui-web-v0.2.28-dev.445', 'ui-web-v0.2.28-dev.446', 'ui-web-v0.2.27-dev.900'] },
+          }),
+        },
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 30_000,
+      },
+    );
+    assert.match(readFileSync(outputPath, 'utf8'), /^version=0\.2\.28-dev\.447$/m);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -32,39 +32,50 @@ test('release workflow only promotes and publishes the exact prepared candidate 
   }
   assert.doesNotMatch(raw, /^  bump_versions_dev:/m);
   assert.doesNotMatch(raw, /needs\.bump_versions_dev/);
-  assert.match(raw, /node scripts\/pipeline\/release\/validate-release-dispatch\.mjs/);
-  assert.match(raw, /CONFIRM:\s*\$\{\{ inputs\.confirm \}\}/);
-  assert.match(raw, /ENVIRONMENT:\s*\$\{\{ inputs\.environment \}\}/);
+  const root = parse(await loadWorkflow('release.yml'));
+  const dispatch = root.jobs.release_preflight.steps.find(step => step.id === 'dispatch');
+  assert.match(dispatch.run, /validate-release-dispatch\.mjs/);
+  for (const environment of ['preview', 'production']) {
+    assert.equal(evaluate(dispatch.env.ENVIRONMENT, { environment }, {}), environment);
+    assert.equal(evaluate(dispatch.env.CONFIRM, { environment, confirm: 'release dev to main' }, {}), 'release dev to main');
+  }
 
-  assert.match(raw, /source_ref:\s*\$\{\{ inputs\.environment == 'production' && 'main' \|\| 'preview' \}\}/);
-  assert.match(raw, /publish_npm:[\s\S]*?source_ref:\s*\$\{\{ inputs\.environment == 'production' && 'main' \|\| 'preview' \}\}/);
+  for (const environment of ['preview', 'production']) {
+    assert.equal(evaluate(jobs.publish_npm.with.source_ref, { environment }, {}), environment === 'production' ? 'main' : 'preview');
+  }
+  assert.equal(jobs.publish_cli_binaries.with.source_ref, '${{ needs.plan.outputs.source_sha }}');
   assert.match(raw, /deploy_ui:[\s\S]*?bump:\s*none/);
   for (const required of ["inputs.dry_run != true", "inputs.environment == 'production'", "needs.release_verify.result == 'success'"]) {
     assert.ok(everyTruthyPathRequires(jobs.sync_dev.if, (atom) => atom === required), `dev synchronization requires ${required}`);
   }
+  const planningRaw = await loadWorkflow('release-channel-plan.yml');
   assert.match(
-    raw,
+    planningRaw,
     /Compute versioned component changes \(latest release tags\.\.release head\)[\s\S]*?node scripts\/pipeline\/run\.mjs release-compute-versioned-component-changes/,
   );
-  assert.match(raw, /VERSIONED_APP_CHANGED:\s*\$\{\{\s*steps\.versioned_plan\.outputs\.changed_app\s*\}\}/);
-  assert.match(raw, /VERSIONED_CLI_CHANGED:\s*\$\{\{\s*steps\.versioned_plan\.outputs\.changed_cli\s*\}\}/);
+  assert.match(planningRaw, /VERSIONED_APP_CHANGED:\s*\$\{\{\s*steps\.versioned_plan\.outputs\.changed_app\s*\}\}/);
+  assert.match(planningRaw, /VERSIONED_CLI_CHANGED:\s*\$\{\{\s*steps\.versioned_plan\.outputs\.changed_cli\s*\}\}/);
 });
 
 test('unified release records irreversible server migration admission before branch promotion', async () => {
   const raw = await loadWorkflow('release-channel.yml');
   const root = await loadWorkflow('release.yml');
-  const admission = raw.indexOf('qualified-connected-accounts-v4-activation-admission.mjs');
-  const previewPromotion = raw.indexOf('\n  promote_preview:');
-  const productionPromotion = raw.indexOf('\n  promote_main:');
+  const planningRaw = await loadWorkflow('release-channel-plan.yml');
+  const admission = planningRaw.indexOf('qualified-connected-accounts-v4-activation-admission.mjs');
+  const rootWorkflow = parse(root);
+  for (const id of ['plan_preview', 'plan_production']) {
+    assert.equal(rootWorkflow.jobs[id].uses, './.github/workflows/release-channel-plan.yml');
+    assert.ok(rootWorkflow.jobs.release_channels.needs.includes(id));
+  }
+  assert.match(rootWorkflow.jobs.release_channels.with.shared_plan_json, /plan_\{0\}/);
 
   assert.ok(admission >= 0, 'release planning must run the qualified V4 activation admission check');
-  assert.ok(previewPromotion > admission, 'activation admission must precede preview branch promotion');
-  assert.ok(productionPromotion > admission, 'activation admission must precede production branch promotion');
+  assert.ok(planningRaw.indexOf('id: result') > admission, 'plan output is emitted after activation admission');
   assert.match(root, /qualified_v4_activation_approval:\s*\n\s*description: "?Irreversible server migrations — explicit approval only:/);
-  assert.match(raw, /QUALIFIED_V4_ACTIVATION_APPROVAL:\s*\$\{\{ inputs\.qualified_v4_activation_approval \}\}/);
-  assert.match(raw, /--approval-kind explicit-checkbox/);
-  assert.doesNotMatch(raw, /--approval-kind release-confirm/);
-  assert.match(raw, /qualified_v4_activation_approval:\s*\$\{\{ inputs\.qualified_v4_activation_approval \}\}/);
+  assert.match(planningRaw, /QUALIFIED_V4_ACTIVATION_APPROVAL:.*qualified_v4_activation_approval/);
+  assert.match(planningRaw, /--approval-kind explicit-checkbox/);
+  assert.doesNotMatch(planningRaw, /--approval-kind release-confirm/);
+  assert.match(root, /qualified_v4_activation_approval:\s*\$\{\{ inputs\.qualified_v4_activation_approval \}\}/);
   assert.match(root, /backup\/restore readiness/i);
   assert.match(root, /old-server or old-daemon rollback/i);
   assert.match(root, /old API and worker writers are stopped/i);
@@ -139,72 +150,37 @@ test('release workflow fans a versioned Stack target through immutable publicati
   assert.match(verifierRaw, /--verify-stack-release "\$VERIFY_STACK_RELEASE"/);
 });
 
-test('release workflow plans preview-to-main promotions from preview instead of dev', async () => {
-  const raw = await loadWorkflow('release-channel.yml');
-  const workflow = parse(raw);
-  const ci = workflow.jobs.plan;
-  const validation = ci.steps.find((step) => step.id === 'dispatch');
-  const plan = workflow.jobs.plan;
-  const planningCheckout = plan.steps.find((step) => step.name === 'Checkout authorized release planning source');
-
+test('release workflow plans preview-to-main promotions from its admitted request', async () => {
+  const root = parse(await loadWorkflow('release.yml'));
+  const plan = parse(await loadWorkflow('release-channel-plan.yml')).jobs.plan;
+  const validation = root.jobs.release_preflight.steps.find(step => step.id === 'dispatch');
+  const checkout = plan.steps.find(step => step.name === 'Checkout authorized release planning source');
   assert.match(validation.run, /validate-release-dispatch\.mjs/);
-  assert.equal(validation.env.CONFIRM, '${{ inputs.confirm }}');
-  assert.equal(validation.env.ENVIRONMENT, '${{ inputs.environment }}');
-  assert.equal(ci.outputs.source_ref, '${{ steps.dispatch.outputs.source_ref }}');
-  assert.equal(planningCheckout.with.ref, '${{ inputs.authorized_promotion_source_sha || steps.dispatch.outputs.source_ref }}');
-  assert.match(raw, /COMPARE_LABEL:\s*\$\{\{\s*steps\.dispatch\.outputs\.compare_label\s*\}\}/);
-  assert.match(raw, /commits to release \(\$COMPARE_LABEL\)/, 'release plan summary should describe the actual compared branch range');
-  assert.match(
-    raw,
-    /### Changed components \(\$COMPARE_LABEL\)/,
-    'changed component summary should describe the actual compared branch range',
-  );
+  assert.equal(evaluate(validation.env.CONFIRM, { environment: 'production', confirm: 'release preview to main' }, {}), 'release preview to main');
+  assert.equal(root.jobs.release_preflight.outputs.source_ref, '${{ steps.dispatch.outputs.source_ref }}');
+  const sha = 'a'.repeat(40);
+  for (const source_ref of ['dev', 'preview']) {
+    const request = { authorized_promotion_source_sha: sha, source_ref, compare_label: `${source_ref}..main` };
+    assert.equal(evaluate(checkout.with.ref, {}, {}, {}, { request: { outputs: { request_json: JSON.stringify(request) } } }), sha);
+  }
+  assert.match(await loadWorkflow('release-channel-plan.yml'), /COMPARE_LABEL:.*fromJSON\(steps\.request\.outputs\.request_json\)\.compare_label/);
 });
 
 test('release workflow publishes server runner only when explicitly requested', async () => {
-  const raw = await loadWorkflow('release-channel.yml');
-
-  // Server runner publishing must be an explicit target so server deploy remains independent.
-  // The logic lives in the shared pipeline script (not inline bash).
-  assert.match(raw, /node scripts\/pipeline\/run\.mjs release-resolve-bump-plan/);
-  assert.match(raw, /--deploy-targets "\$\{DEPLOY_TARGETS\}"/);
-
-  assert.match(
-    raw,
-    /publish_server_runtime:[\s\S]*?uses:\s*\.\/\.github\/workflows\/publish-server-runtime\.yml/,
-    'server runtime publishing should be handled by a dedicated workflow (decoupled from SaaS deploy)',
-  );
-  assert.match(
-    raw,
-    /publish_server_runtime:[\s\S]*?channel:\s*\$\{\{\s*inputs\.environment == 'production' && 'stable' \|\| 'preview'\s*\}\}/,
-    'server runtime publishing should select stable vs preview through the shared channel mapping',
-  );
-  assert.match(
-    raw,
-    /publish_server_runtime:[\s\S]*?source_ref:\s*\$\{\{\s*inputs\.environment == 'production' && 'main' \|\| 'preview'\s*\}\}/,
-    'server runtime publishing should build from main for production and preview for preview releases',
-  );
-  assert.match(
-    raw,
-    /publish_server_runtime:[\s\S]*?allow_stable:\s*\$\{\{\s*inputs\.environment == 'production'\s*\}\}/,
-    'server runtime publishing should explicitly unlock stable publishing only for production releases',
-  );
-  assert.match(
-    raw,
-    /publish_ui_web:[\s\S]*?channel:\s*\$\{\{\s*inputs\.environment == 'production' && 'stable' \|\| 'preview'\s*\}\}/,
-    'UI web publishing should share the same stable vs preview channel mapping',
-  );
-  assert.match(
-    raw,
-    /publish_docker:[\s\S]*?channel:\s*\$\{\{\s*inputs\.environment == 'production' && 'stable' \|\| 'preview'\s*\}\}/,
-    'Docker publishing should share the same stable vs preview channel mapping',
-  );
-
-  assert.match(
-    raw,
-    /deploy_server:[\s\S]*?publish_runtime_release:\s*false/,
-    'SaaS server deploy must not implicitly publish rolling server runtime releases',
-  );
+  const planning = await loadWorkflow('release-channel-plan.yml');
+  assert.match(planning, /node scripts\/pipeline\/run\.mjs release-resolve-bump-plan/);
+  assert.match(planning, /--deploy-targets "\$\{DEPLOY_TARGETS\}"/);
+  const { jobs } = parse(await loadWorkflow('release-channel.yml'));
+  assert.equal(jobs.publish_server_runtime.uses, './.github/workflows/publish-server-runtime.yml');
+  for (const [environment, channel] of [['preview', 'preview'], ['production', 'stable'], ['dev', 'dev'], ['alpha', 'alpha']]) {
+    for (const id of ['publish_server_runtime', 'publish_ui_web', 'publish_docker']) {
+      assert.equal(evaluate(jobs[id].with.channel, { environment }, {}), channel, id);
+    }
+    assert.equal(evaluate(jobs.publish_server_runtime.with.allow_stable, { environment }, {}), environment === 'production');
+    const sha = 'b'.repeat(40);
+    assert.equal(evaluate(jobs.publish_server_runtime.with.source_ref, { environment }, { plan: { outputs: { source_sha: sha } } }), sha);
+  }
+  assert.equal(jobs.deploy_server.with.publish_runtime_release, false, 'SaaS deploy must not implicitly publish a runtime');
 });
 
 test('release workflow can publish self-host UI web bundle via a dedicated workflow', async () => {
@@ -234,7 +210,7 @@ test('release workflow delegates deploy plan computation to pipeline script', as
 
 test('release workflow computes deploy selection from its admitted exact source in live and dry-run planning', async () => {
   const workflow = parse(await loadWorkflow('release-channel.yml'));
-  const plan = workflow.jobs.plan;
+  const plan = parse(await loadWorkflow('release-channel-plan.yml')).jobs.plan;
   const trusted = workflow.jobs.trusted_decisions;
   const checkout = plan.steps.find((step) => step.name === 'Checkout authorized release planning source');
   const compute = trusted.steps.find((step) => step.id === 'deploy_plan');
@@ -247,7 +223,7 @@ test('release workflow computes deploy selection from its admitted exact source 
   assert.ok(trusted.steps.indexOf(admission) < trusted.steps.indexOf(compute));
   assert.equal(plan.outputs.source_sha, '${{ steps.planning_source.outputs.source_sha }}');
   assert.match(planningSource.run, /git rev-parse HEAD/);
-  assert.equal(checkout.with.ref, '${{ inputs.authorized_promotion_source_sha || steps.dispatch.outputs.source_ref }}');
+  assert.equal(checkout.with.ref, '${{ fromJSON(steps.request.outputs.request_json).authorized_promotion_source_sha || fromJSON(steps.request.outputs.request_json).source_ref }}');
   const sourceSha = 'a'.repeat(40);
   for (const dryRun of [false, true]) {
     assert.equal(evaluate(compute.env.SOURCE_REF, { dry_run: dryRun }, { plan: { outputs: { source_sha: sourceSha } } }), sourceSha, 'deploy selection must consume the exact SHA whose notes and publication were admitted');
@@ -472,10 +448,9 @@ test('promote-ui prepares OTA bytes without secrets and publishes the exact boun
 test('release workflow derives Expo updates from the exact-candidate approved notes projection', async () => {
   const raw = await loadWorkflow('release-channel.yml');
   assert.doesNotMatch(raw, /inputs\.release_message/);
-  assert.match(
-    raw,
-    /plan:[\s\S]*?release_notes_expo_message:\s*\$\{\{\s*steps\.release_notes\.outputs\.expo_message\s*\}\}/,
-  );
+  const trusted = parse(raw).jobs.trusted_decisions;
+  assert.match(trusted.outputs.release_notes_expo_message, /steps\.release_notes\.outputs\.expo_message/);
+  assert.match(trusted.outputs.release_notes_expo_message, /needs\.plan\.outputs\.release_message/);
   assert.match(raw, /project-release-notes\.mjs/);
   assert.match(raw, /deploy_ui:[\s\S]*?uses:\s*\.\/\.github\/workflows\/promote-ui\.yml/);
   assert.doesNotMatch(raw, /deploy_ui:[\s\S]*?expo_update_message:/, 'the UI promoter derives OTA copy from the exact approved release-notes ID');

@@ -26,7 +26,7 @@ test('build-ui-mobile-local resumes TestFlight distribution from trusted control
   const retry = workflow?.jobs?.retry_testflight_distribution;
   assert.ok(retry, 'expected a dedicated TestFlight distribution retry job');
   assert.ok(retry.if.includes("inputs.action == 'retry_testflight_distribution'"));
-  assert.deepEqual(retry.needs, ['release_actor_guard', 'validate_apple_api_private_key', 'trusted_ref_guard']);
+  assert.deepEqual(retry.needs, ['release_actor_guard', 'trusted_ref_guard']);
   assert.equal(retry['runs-on'], 'ubuntu-24.04');
   assert.equal(retry.permissions?.contents, 'read');
 
@@ -61,8 +61,6 @@ test('build-ui-mobile-local resumes TestFlight distribution from trusted control
   const dispatch = buildIos?.steps?.find((step) => step.name === 'Dispatch exact TestFlight reconciliation');
   assert.match(dispatch?.run ?? '', /dispatch-testflight-reconciliation\.mjs/);
 
-  assert.match(workflow.jobs?.validate_expo_token?.if ?? '', /action != 'retry_testflight_distribution'/);
-  assert.match(workflow.jobs?.validate_apple_api_private_key?.if ?? '', /action == 'retry_testflight_distribution'/);
   assert.match(workflow.jobs?.build_android?.if ?? '', /action != 'retry_testflight_distribution'/);
   assert.match(workflow.jobs?.build_ios?.if ?? '', /action != 'retry_testflight_distribution'/);
 
@@ -90,7 +88,7 @@ test('build-ui-mobile-local resubmits a preserved Android store artifact from tr
   const retry = workflow?.jobs?.retry_android_store_submit;
   assert.ok(retry, 'expected a dedicated Android store submission retry job');
   assert.ok(retry.if.includes("inputs.action == 'retry_android_store_submit'"));
-  assert.deepEqual(retry.needs, ['release_actor_guard', 'validate_expo_token', 'trusted_ref_guard']);
+  assert.deepEqual(retry.needs, ['release_actor_guard', 'trusted_ref_guard']);
   assert.equal(retry['runs-on'], 'ubuntu-24.04');
   assert.equal(retry.permissions?.actions, 'read');
   assert.equal(retry.permissions?.contents, 'read');
@@ -124,7 +122,6 @@ test('build-ui-mobile-local resubmits a preserved Android store artifact from tr
   assert.match(submit?.run ?? '', /--wait true/, 'recovery must report the terminal EAS submission result');
   assert.doesNotMatch(JSON.stringify(retry), /Install dependencies|native-build\.mjs|ui-mobile-release/);
 
-  assert.match(workflow.jobs?.validate_expo_token?.if ?? '', /action == 'retry_android_store_submit'/);
   assert.match(workflow.jobs?.build_android?.if ?? '', /action != 'retry_android_store_submit'/);
   assert.match(workflow.jobs?.build_ios?.if ?? '', /action != 'retry_android_store_submit'/);
 

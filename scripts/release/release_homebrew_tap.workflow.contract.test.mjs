@@ -17,8 +17,9 @@ test('the configured stable Homebrew publication follows its own verified CLI an
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'release-channel.yml'), 'utf8');
   const { jobs } = YAML.parse(raw);
   const job = jobs.publish_homebrew_tap;
-  assert.match(jobs.plan.outputs.publish_homebrew_tap_needed, /inputs\.environment == 'production'/);
-  assert.match(jobs.plan.outputs.publish_homebrew_tap_needed, /vars\.HOMEBREW_TAP_REPO_NAME != ''/);
+  const plan = YAML.parse(await readFile(join(repoRoot, '.github/workflows/release-channel-plan.yml'), 'utf8')).jobs.plan;
+  assert.match(plan.outputs.publish_homebrew_tap_needed, /request_json\).environment == 'production'/);
+  assert.match(plan.outputs.publish_homebrew_tap_needed, /vars\.HOMEBREW_TAP_REPO_NAME != ''/);
   assert.match(job.if, /inputs\.dry_run != true/);
   assert.match(job.if, /needs\.plan\.outputs\.publish_homebrew_tap_needed == 'true'/);
   assert.match(job.if, /needs\.verify_candidates\.outputs\.cli_verified == 'true'/);

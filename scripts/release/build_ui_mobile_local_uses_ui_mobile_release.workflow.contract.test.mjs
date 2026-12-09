@@ -5,6 +5,7 @@ import path from 'node:path';
 import YAML from 'yaml';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
 
@@ -248,7 +249,6 @@ test('local native builds reuse independent Android caches and honor fingerprint
   assert.equal(workflow.on.workflow_call.inputs.fingerprint_mode.default, 'always');
   assert.equal(workflow.on.workflow_call.inputs.ios_best_effort.default, false);
   assert.equal(workflow.jobs.build_ios['continue-on-error'], '${{ inputs.ios_best_effort }}');
-  assert.equal(workflow.jobs.validate_apple_api_private_key['continue-on-error'], '${{ inputs.ios_best_effort }}');
   for (const platform of ['android', 'ios']) {
     const job = workflow.jobs[`build_${platform}`];
     const build = job.steps.find(step => step.run?.includes('ui-mobile-release'));
@@ -257,7 +257,7 @@ test('local native builds reuse independent Android caches and honor fingerprint
     assert.equal(build.env.FINGERPRINT_MODE, '${{ inputs.fingerprint_mode }}');
     assert.equal(job.steps.find(step => step.uses?.startsWith('actions/checkout@')).with['fetch-depth'], 1);
   }
-  const cache = workflow.jobs.build_android.steps.find(step => step.uses?.startsWith('actions/cache@'));
+  const cache = workflow.jobs.build_android.steps.find(step => step.id === 'android_native_cache');
   assert.ok(cache);
   for (const location of ['~/.gradle/caches', '~/.gradle/wrapper', '~/.ccache']) assert.ok(cache.with.path.includes(location));
   assert.match(cache.with.key, /android-native-v1-/);
@@ -302,8 +302,36 @@ test('APK publication installs signing dependencies and native cache survives ca
   const download = publish.find(step => step.uses?.startsWith('actions/download-artifact@'));
   assert.ok(download.with.name);
   assert.equal(download.with.path, 'dist/ui-mobile');
-  const cache = workflow.jobs.build_android.steps.find(step => step.name === 'Cache Android native build inputs');
+  const cache = workflow.jobs.build_android.steps.find(step => step.name === 'Restore Android native build inputs');
   assert.ok(cache.with.key.includes('pnpm-lock.yaml'));
   assert.ok(cache.with.key.includes('patches/**'));
   assert.ok(!cache.with.key.includes('candidate_sha'));
+});
+
+
+test('Android native cache survives a failed build and preserves the restored key', () => {
+  const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8'));
+  const steps = workflow.jobs.build_android.steps;
+  const restore = steps.find(step => step.id === 'android_native_cache');
+  const save = steps.find(step => step.name === 'Save Android native build inputs');
+  assert.ok(restore?.uses?.startsWith('actions/cache/restore@'));
+  assert.ok(save?.uses?.startsWith('actions/cache/save@'));
+  assert.deepEqual(save.with.path, restore.with.path);
+  assert.equal(save.with.key, '${{ steps.android_native_cache.outputs.cache-primary-key }}');
+  const build = steps.find(step => step.name === 'EAS build (local runner) (pipeline)');
+  assert.ok(steps.indexOf(restore) < steps.indexOf(build));
+  assert.ok(steps.indexOf(save) > steps.indexOf(build));
+  assert.match(save.if, /always\(\)/);
+  for (const outcome of ['success', 'failure', 'skipped']) for (const hit of ['true', 'false']) {
+    assert.equal(Boolean(evaluate(save.if.replaceAll('outputs.cache-hit', "outputs['cache-hit']"), {}, {}, {}, {
+      android_native_cache: { outcome, outputs: { 'cache-hit': hit } },
+    })), outcome === 'success' && hit !== 'true');
+  }
+});
+
+test('every mobile checkout leaves no persisted job credential beside candidate code', () => {
+  const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8'));
+  for (const [name, job] of Object.entries(workflow.jobs)) for (const step of job.steps ?? []) {
+    if (step.uses?.startsWith('actions/checkout@')) assert.equal(step.with?.['persist-credentials'], false, `${name}/${step.name}`);
+  }
 });
