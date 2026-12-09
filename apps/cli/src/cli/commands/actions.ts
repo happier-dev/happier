@@ -23,7 +23,8 @@ import {
   SavedSecretsInputFailure, SavedSecretsInputReadApproval,
 } from '@/cli/actions/adapters/savedSecretsInput';
 
-import { compileActionCliFields, compileActionCliFieldsFromJsonSchema } from '@/cli/actions/compileSingleCommand';
+import type { compileActionCliFields } from '@/cli/actions/compileSingleCommand';
+import { compileActionCliFieldsFromJsonSchema } from '@/cli/actions/fieldCompiler';
 import type { ActionCliExecutionDeps } from '@/cli/actions/executeCommand';
 import {
   ACTION_CLI_HELP_FLAGS,
@@ -359,7 +360,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
 
   // The invoked Action, its request identity and its input are resolved before
   // authentication so an argument defect never constructs an executor.
-  const { ExternalActionRequestIdV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
+  const { ExternalActionRequestIdV1Schema } = await import('@happier-dev/protocol/actions/externalActionRequestId');
   if (!requestId || !ExternalActionRequestIdV1Schema.safeParse(requestId).success) {
     throw Object.assign(new Error('Invalid --request-id.'), { code: 'invalid_arguments' });
   }
@@ -368,7 +369,8 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   if (!contributed && !spec) throw Object.assign(new Error(`Unknown Action id: ${requested}`), { code: 'invalid_arguments' });
   const supportsWait = supportsFiniteActionOutcome(spec);
   const wait = supportsWait && hasInvokeOption(args, INVOKE_WAIT_FLAG);
-  const localInvocation = !spec ? null : (() => {
+  const localInvocation = !spec ? null : await (async () => {
+    const { compileActionCliFields } = await import('@/cli/actions/compileSingleCommand');
     const compiled = compileActionCliFields(spec, {
       reservedFlags: [...INVOKE_TRANSPORT_VALUE_FLAGS, INVOKE_YES_FLAG, ...(supportsWait ? [INVOKE_WAIT_FLAG] : [])],
     });

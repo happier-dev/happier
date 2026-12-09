@@ -1,7 +1,6 @@
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { isMachineManagedInstallationActionIdV1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import type { CliReceivingMachineSetupPlan } from './cliActionDeps/types';
-import { createCliManagedInstallationRespond } from '@/machines/managed/installationResponse';
 import { BotTemplateInstantiateInputV1Schema, projectBotTemplateInstantiationRequesterInputV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { readDeploymentReadReceiverMachineId } from '@/deployments/deploymentReadReceiver';
 import { createSessionFollowActionDeps, createSessionTrackedTargetCompatibilityDep } from '@/api/sessionFollowActionDeps';
@@ -1395,9 +1394,14 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...(readAdmittedInputTypeOptions ? { readAdmittedInputTypeOptions } : {}),
       ...(sessionMemoryEnabled !== undefined ? { sessionMemoryEnabled } : {}),
       ...(teamCredentialUsageExport ? { teamCredentialUsageExport } : {}),
-      ...(params.externalActionClient ? { machineManagedInstallationRespond: createCliManagedInstallationRespond({
-        credentials, serverId: approvalServerId, serverIdentityId, serverUrl: approvalServerApiUrl,
-      }) } : {}),
+      ...(params.externalActionClient ? {
+        machineManagedInstallationRespond: (async (input, context) => {
+          const { createCliManagedInstallationRespond } = await import('@/machines/managed/installationResponse');
+          return createCliManagedInstallationRespond({
+            credentials, serverId: approvalServerId, serverIdentityId, serverUrl: approvalServerApiUrl,
+          })(input, context);
+        }) satisfies NonNullable<ActionExecutorDeps['machineManagedInstallationRespond']>,
+      } : {}),
       clientActionExecute: params.clientActionExecute ?? getDaemonClientActionExecutor(approvalServerId),
       ...(terminalAccountLifecycle && hasStoredSessionCredentialProvenance(credentials) ? {
         accountLifecycleAction: (async args => (await import('./cliActionDeps/accountLifecycle')).createCliAccountLifecycleAction({

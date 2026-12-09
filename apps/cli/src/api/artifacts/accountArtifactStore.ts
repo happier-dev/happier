@@ -6,7 +6,7 @@ import { artifactAccessUrl as accessUrl, requireArtifactAccessResponse as requir
   reportArtifactTemplateAcceptedVersion } from './artifactAccessHttp';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
-import { executeCanvasEditDecisionV1 } from '@happier-dev/protocol/actions';
+import type { executeCanvasEditDecisionV1 } from '@happier-dev/protocol/actions/executor/canvasEditDecision';
 import { CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1, type CanvasEditDecisionInputV1,
   type PrepareCanvasEditCandidateV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import type { ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
@@ -2042,6 +2042,7 @@ export function createAccountArtifactStore(params: Readonly<{
         return response.status >= 200 && response.status < 300 ? response.data
           : refuse(typeof response.data?.error === 'string' ? response.data.error : 'action_failed');
       };
+      const { executeCanvasEditDecisionV1 } = await import('@happier-dev/protocol/actions/executor/canvasEditDecision');
       return await executeCanvasEditDecisionV1(input, context, {
         readDiscussion,
         decline: request => send(CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1.decline, request),

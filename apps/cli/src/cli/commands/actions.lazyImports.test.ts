@@ -57,7 +57,7 @@ describe('Action command loading', () => {
     expect(JSON.parse(census!)).toEqual({ intentReads: 1, heavyModuleLoads: 0 });
   }, 120_000);
 
-  it('keeps installed Workflow authorization out of successful Machine plugin invocations', async () => {
+  it('keeps unrelated Action setup out of successful Machine plugin invocations', async () => {
     const repo = resolve(import.meta.dirname, '../../../../..');
     const entry = resolve(import.meta.dirname, 'actions.ts');
     const script = `
@@ -105,7 +105,18 @@ describe('Action command loading', () => {
       let unrelatedLoads = 0;
       let heavyModuleLoads = 0;
       let approvalPromptLoads = 0;
+      let builtInCompilerLoads = 0;
+      let managedInstallationLoads = 0;
+      let protocolActionsBarrelLoads = 0;
+      let enrollmentLoads = 0;
+      let externalActionApiLoads = 0;
+      let preCredentialLoads;
       const hooks = registerHooks({ load(url, context, next) {
+        if (url.endsWith('/cli/actions/compileSingleCommand.ts')) builtInCompilerLoads++;
+        if (url.endsWith('/cli/src/machines/managed/installationResponse.ts')) managedInstallationLoads++;
+        if (/\\/packages\\/protocol\\/(?:src|dist)\\/actions\\/index\\.(?:ts|js)$/.test(url)) protocolActionsBarrelLoads++;
+        if (/\\/packages\\/protocol\\/(?:src|dist)\\/machines\\/enrollmentV1\\.(?:ts|js)$/.test(url)) enrollmentLoads++;
+        if (/\\/packages\\/protocol\\/(?:src|dist)\\/actions\\/externalActionApi\\.(?:ts|js)$/.test(url)) externalActionApiLoads++;
         if (url.endsWith('/approvalPrompt.ts')) approvalPromptLoads++;
         if (url.endsWith('/installedWorkflowActionAuthorization.ts')) unrelatedLoads++;
         if (url.endsWith('/createCliActionExecutorFromCredentials.ts') || url.endsWith('/createCliActionExecutor.ts')) heavyModuleLoads++;
@@ -118,10 +129,13 @@ describe('Action command loading', () => {
         const { handleActionsCommand } = await import(pathToFileURL(${JSON.stringify(entry)}).href);
         const token = 'e30.' + Buffer.from(JSON.stringify({ sub: 'plugin-census-fixture', tokenEpoch: 0 })).toString('base64url') + '.signature';
         await handleActionsCommand(['invoke', id, '--input-json', '{}', '--json'], {
-          readCredentialsFn: async () => ({ token, encryption: null, credentialProvenance: 'stored_session' }),
+          readCredentialsFn: async () => {
+            preCredentialLoads ??= { enrollmentLoads, externalActionApiLoads };
+            return { token, encryption: null, credentialProvenance: 'stored_session' };
+          },
         });
         process.exitCode = 0;
-        console.log(JSON.stringify({ requests, intentReads, unrelatedLoads, heavyModuleLoads, approvalPromptLoads }));
+        console.log(JSON.stringify({ requests, intentReads, unrelatedLoads, heavyModuleLoads, approvalPromptLoads, builtInCompilerLoads, managedInstallationLoads, protocolActionsBarrelLoads, preCredentialLoads }));
       } finally {
         hooks.deregister();
         server.closeAllConnections();
@@ -135,7 +149,9 @@ describe('Action command loading', () => {
     ], { cwd: repo, env: { ...process.env, TSX_TSCONFIG_PATH: resolve(repo, 'apps/cli/tsconfig.json') } });
     const [envelope, census] = stdout.trim().split('\n');
     expect(JSON.parse(envelope!), census).toMatchObject({ ok: true });
-    expect(JSON.parse(census!)).toEqual({ requests: ['action.spec.get', 'action.invoke'], intentReads: 1, unrelatedLoads: 0, heavyModuleLoads: 1, approvalPromptLoads: 0 });
+    expect(JSON.parse(census!)).toEqual({ requests: ['action.spec.get', 'action.invoke'], intentReads: 1, unrelatedLoads: 0, heavyModuleLoads: 1, approvalPromptLoads: 0,
+      builtInCompilerLoads: 0, managedInstallationLoads: 0, protocolActionsBarrelLoads: 0,
+      preCredentialLoads: { enrollmentLoads: 0, externalActionApiLoads: 0 } });
   }, 120_000);
 
   it('does not load the Protocol root or execution kernel for a cancelled inbox.get', async () => {
