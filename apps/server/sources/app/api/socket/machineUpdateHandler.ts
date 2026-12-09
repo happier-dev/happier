@@ -427,9 +427,24 @@ export function machineUpdateHandler(
                             errorClass: "Error", errorCode: "action_forbidden", httpStatus: null } } : {}) } });
                     return;
                 }
+                const driveCallerMachineId = verifiedInvocation
+                    ? verifiedInvocation.binding.sessionActionOrigin
+                        ? (typeof verifiedInvocation.binding.sessionActionSource?.machineId === "string"
+                            ? verifiedInvocation.binding.sessionActionSource.machineId
+                            : null)
+                        : undefined
+                    : sourceMachineId;
                 const result = await enqueuePendingMessageByAuthenticatedMachine({
                     followSourceApp: { forwardRpcForUser: createServerRpcForwarder({ io: socket.nsp.server }) },
                     sourceAuthentication: readSessionAccessAuthenticationFromSocket(socket),
+                    ...(driveCallerMachineId !== undefined
+                        ? {
+                            driveReach: {
+                                callerMachineId: driveCallerMachineId,
+                                resolveCurrentSessionMachine: options.resolveCurrentSessionMachine,
+                            },
+                        }
+                        : {}),
                     ...(parsed.data.reply ? { reply: parsed.data.reply } : {}),
                     ...(parsed.data.v === 1 && parsed.data.recovery ? { recovery: parsed.data.recovery } : {}),
                     ...(parsed.data.followSources ? { followSources: parsed.data.followSources } : {}),

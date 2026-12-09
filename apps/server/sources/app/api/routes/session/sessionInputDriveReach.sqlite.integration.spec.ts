@@ -1,0 +1,359 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineResponseV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import { decodeBase64 } from 'privacy-kit';
+import { db } from '@/storage/db';
+import { auth } from '@/app/auth/auth';
+import { getOrCreateServerIdentityId, initializeServerIdentityCache } from '@/app/serverIdentity/serverIdentity';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
+import { sessionPendingRoutes } from './pendingRoutes';
+import { registerSessionMessageRoutes } from './registerSessionMessageRoutes';
+
+const CONTENT_PROTOCOL_HEADERS = { 'x-happier-account-stored-content-protocol': '4' } as const;
+
+async function createBoundMachine(params: Readonly<{
+    accountId: string;
+    driveReach?: unknown;
+}>) {
+    const token = await auth.createToken(params.accountId, undefined, {
+        signIn: 'new',
+        kind: 'terminal',
+        authority: 'account_automation',
+    });
+    const verified = await auth.verifyToken(token);
+    if (!verified?.signIn?.id) throw new Error('Expected signed-in terminal token');
+    const machineId = randomUUID();
+    const machine = await db.machine.create({
+        data: {
+            id: machineId,
+            accountId: params.accountId,
+            signInId: verified.signIn.id,
+            installationId: `inst-${machineId}`,
+            installationPublicKey: randomBytes(32),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+            metadata: encodePlainMachineStoredContent({}),
+            ...(params.driveReach !== undefined ? { driveReach: params.driveReach as never } : {}),
+        },
+    });
+    return { machine, token };
+}
+
+async function createSessionOnMachine(params: Readonly<{
+    accountId: string;
+    machineId: string;
+}>) {
+    const homeId = await getOrCreateServerIdentityId();
+    const sessionId = randomUUID();
+    const session = await db.session.create({
+        data: {
+            id: sessionId,
+            accountId: params.accountId,
+            tag: randomUUID(),
+            metadata: '{}',
+            encryptionMode: 'plain',
+            runtimeMachineTarget: {
+                homeId,
+                accountId: params.accountId,
+                sessionId,
+                machineId: params.machineId,
+                installationId: `inst-${params.machineId}`,
+            },
+        },
+    });
+    await db.accessKey.create({
+        data: {
+            accountId: params.accountId,
+            machineId: params.machineId,
+            sessionId: session.id,
+            data: 'access-key-fixture',
+        },
+    });
+    return session;
+}
+
+describe('Session input & Pending queue Machine drive reach (SQLite integration)', () => {
+    let harness: LightSqliteHarness;
+
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: 'happier-session-input-drive-reach-',
+            initAuth: true,
+            initEncrypt: false,
+            initFiles: false,
+            env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' },
+        });
+        await initializeServerIdentityCache();
+    }, 180_000);
+
+    afterAll(async () => {
+        await harness?.close();
+    });
+
+    it('refuses CLI sign-in bound to m1 (own_machine) from enqueuing Pending input into a Session on m2, while admitting same-Machine and unbound app sign-in', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const { machine: m1, token: m1CliToken } = await createBoundMachine({
+            accountId: owner.id,
+            driveReach: { kind: 'own_machine' },
+        });
+        const { machine: m2 } = await createBoundMachine({ accountId: owner.id });
+        const appToken = await auth.createToken(owner.id, undefined, {
+            signIn: 'new',
+            kind: 'account',
+            authority: 'present_user',
+        });
+        const sessionOnM1 = await createSessionOnMachine({ accountId: owner.id, machineId: m1.id });
+        const sessionOnM2 = await createSessionOnMachine({ accountId: owner.id, machineId: m2.id });
+
+        await withAuthenticatedTestApp(
+            app => {
+                sessionPendingRoutes(app);
+                registerSessionMessageRoutes(app);
+            },
+            async app => {
+                // (a) m1 (own_machine) CLI -> m2 Pending enqueue MUST be refused 403 machine_reach_denied.
+                const refusedPending = await app.inject({
+                    method: 'POST',
+                    url: `/v2/sessions/${sessionOnM2.id}/pending`,
+                    headers: { authorization: `Bearer ${m1CliToken}`, ...CONTENT_PROTOCOL_HEADERS },
+                    payload: {
+                        localId: randomUUID(),
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'blocked cross-machine cli' } } },
+                        messageRole: 'user',
+                    },
+                });
+                expect(refusedPending.statusCode, refusedPending.body).toBe(403);
+                expect(refusedPending.json()).toEqual({
+                    error: 'machine_reach_denied',
+                    details: { rule: { kind: 'own_machine' } },
+                });
+                expect(await db.sessionPendingMessage.count({ where: { sessionId: sessionOnM2.id } })).toBe(0);
+
+                // (c1) m1 (own_machine) CLI -> m1 (same Machine) Pending enqueue MUST succeed.
+                const sameMachinePending = await app.inject({
+                    method: 'POST',
+                    url: `/v2/sessions/${sessionOnM1.id}/pending`,
+                    headers: { authorization: `Bearer ${m1CliToken}`, ...CONTENT_PROTOCOL_HEADERS },
+                    payload: {
+                        localId: randomUUID(),
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'same machine ok' } } },
+                        messageRole: 'user',
+                    },
+                });
+                expect(sameMachinePending.statusCode, sameMachinePending.body).toBe(200);
+
+                // (c2) Unbound app sign-in -> m2 Pending enqueue MUST succeed.
+                const appPending = await app.inject({
+                    method: 'POST',
+                    url: `/v2/sessions/${sessionOnM2.id}/pending`,
+                    headers: { authorization: `Bearer ${appToken}`, ...CONTENT_PROTOCOL_HEADERS },
+                    payload: {
+                        localId: randomUUID(),
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'unbound app ok' } } },
+                        messageRole: 'user',
+                    },
+                });
+                expect(appPending.statusCode, appPending.body).toBe(200);
+
+                // (c3) m1 set to `any` reach -> m2 Pending enqueue MUST succeed.
+                await db.machine.update({ where: { id: m1.id }, data: { driveReach: { kind: 'any' } as never } });
+                const anyReachPending = await app.inject({
+                    method: 'POST',
+                    url: `/v2/sessions/${sessionOnM2.id}/pending`,
+                    headers: { authorization: `Bearer ${m1CliToken}`, ...CONTENT_PROTOCOL_HEADERS },
+                    payload: {
+                        localId: randomUUID(),
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'any reach ok' } } },
+                        messageRole: 'user',
+                    },
+                });
+                expect(anyReachPending.statusCode, anyReachPending.body).toBe(200);
+            },
+            { authentication: 'real' },
+        );
+    });
+
+    it('refuses Agent signed external-action execution (sessionActionOrigin on m1 own_machine) from Pending enqueue & Message send into m2, while admitting same-Machine and unbound-app signed execution', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const { machine: m1 } = await createBoundMachine({
+            accountId: owner.id,
+            driveReach: { kind: 'own_machine' },
+        });
+        const { machine: m2 } = await createBoundMachine({ accountId: owner.id });
+        const sessionOnM1 = await createSessionOnMachine({ accountId: owner.id, machineId: m1.id });
+        const sessionOnM2 = await createSessionOnMachine({ accountId: owner.id, machineId: m2.id });
+
+        await withAuthenticatedTestApp(
+            app => {
+                app.addHook('preHandler', async request => {
+                    const mode = request.headers['x-test-external-action-mode'];
+                    if (mode === 'agent-m1') {
+                        request.externalActionExecutionAuthorized = true;
+                        request.externalActionInputConstraints = { models: null, permissionModes: null };
+                        request.externalActionExecutionAuthorizationBinding = {
+                            sessionActionOrigin: { caller: { sessionId: sessionOnM1.id } },
+                            sessionActionSource: { machineId: m1.id, installationId: `inst-${m1.id}` },
+                        } as never;
+                    } else if (mode === 'unbound-app') {
+                        request.externalActionExecutionAuthorized = true;
+                        request.externalActionInputConstraints = { models: null, permissionModes: null };
+                        request.externalActionExecutionAuthorizationBinding = {
+                            machineId: m1.id,
+                        } as never;
+                    }
+                });
+                sessionPendingRoutes(app);
+                registerSessionMessageRoutes(app);
+            },
+            async app => {
+                const agentHeaders = {
+                    'x-test-user-id': owner.id,
+                    'x-test-auth-token-kind': 'account',
+                    'x-test-external-action-mode': 'agent-m1',
+                    ...CONTENT_PROTOCOL_HEADERS,
+                };
+
+                // (b1) Agent on m1 (own_machine) -> m2 Pending enqueue MUST be refused 403 machine_reach_denied.
+                const refusedAgentPending = await app.inject({
+                    method: 'POST',
+                    url: `/v2/sessions/${sessionOnM2.id}/pending`,
+                    headers: agentHeaders,
+                    payload: {
+                        localId: randomUUID(),
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'agent pending blocked' } } },
+                        messageRole: 'user',
+                    },
+                });
+                expect(refusedAgentPending.statusCode, refusedAgentPending.body).toBe(403);
+                expect(refusedAgentPending.json()).toEqual({
+                    error: 'machine_reach_denied',
+                    details: { rule: { kind: 'own_machine' } },
+                });
+                expect(await db.sessionPendingMessage.count({ where: { sessionId: sessionOnM2.id } })).toBe(0);
+
+                // (b2) Agent on m1 (own_machine) -> m2 Message send MUST be refused 403 machine_reach_denied.
+                const refusedAgentMessage = await app.inject({
+                    method: 'POST',
+                    url: `/v2/sessions/${sessionOnM2.id}/messages`,
+                    headers: agentHeaders,
+                    payload: {
+                        localId: randomUUID(),
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'agent message blocked' } } },
+                        messageRole: 'user',
+                    },
+                });
+                expect(refusedAgentMessage.statusCode, refusedAgentMessage.body).toBe(403);
+                expect(refusedAgentMessage.json()).toEqual({
+                    error: 'machine_reach_denied',
+                    details: { rule: { kind: 'own_machine' } },
+                });
+                expect(await db.sessionMessage.count({ where: { sessionId: sessionOnM2.id } })).toBe(0);
+
+                // (c4) Agent on m1 (own_machine) -> m1 (same Machine) Pending enqueue & Message send MUST succeed.
+                const sameMachineAgentPending = await app.inject({
+                    method: 'POST',
+                    url: `/v2/sessions/${sessionOnM1.id}/pending`,
+                    headers: agentHeaders,
+                    payload: {
+                        localId: randomUUID(),
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'agent same machine pending ok' } } },
+                        messageRole: 'user',
+                    },
+                });
+                expect(sameMachineAgentPending.statusCode, sameMachineAgentPending.body).toBe(200);
+
+                const sameMachineAgentMessage = await app.inject({
+                    method: 'POST',
+                    url: `/v2/sessions/${sessionOnM1.id}/messages`,
+                    headers: agentHeaders,
+                    payload: {
+                        localId: randomUUID(),
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'agent same machine msg ok' } } },
+                        messageRole: 'user',
+                    },
+                });
+                expect(sameMachineAgentMessage.statusCode, sameMachineAgentMessage.body).toBe(200);
+
+                // (c5) Signed external action without sessionActionOrigin (unbound app root) -> m2 MUST succeed.
+                const unboundAppActionHeaders = {
+                    'x-test-user-id': owner.id,
+                    'x-test-auth-token-kind': 'account',
+                    'x-test-external-action-mode': 'unbound-app',
+                    ...CONTENT_PROTOCOL_HEADERS,
+                };
+                const unboundAppActionPending = await app.inject({
+                    method: 'POST',
+                    url: `/v2/sessions/${sessionOnM2.id}/pending`,
+                    headers: unboundAppActionHeaders,
+                    payload: {
+                        localId: randomUUID(),
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'unbound app action ok' } } },
+                        messageRole: 'user',
+                    },
+                });
+                expect(unboundAppActionPending.statusCode, unboundAppActionPending.body).toBe(200);
+            },
+            { authentication: 'fixture' },
+        );
+    });
+
+    it('refuses Machine socket pending enqueue from m1 (own_machine) into a Session on m2', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const { machine: m1 } = await createBoundMachine({
+            accountId: owner.id,
+            driveReach: { kind: 'own_machine' },
+        });
+        const { machine: m2 } = await createBoundMachine({ accountId: owner.id });
+        const sessionOnM2 = await createSessionOnMachine({ accountId: owner.id, machineId: m2.id });
+
+        const handlers = new Map<string, (...args: unknown[]) => unknown>();
+        const fakeSocket = {
+            id: 'sock-m1',
+            connected: true,
+            data: {
+                clientType: 'machine-scoped',
+                machineId: m1.id,
+                authMachineId: m1.id,
+                authTokenKind: 'terminal',
+                authAuthority: 'account_automation',
+            },
+            handshake: { auth: { machineId: m1.id } },
+            nsp: { server: { to: () => ({ emit: () => {} }) } },
+            on: (event: string, handler: (...args: unknown[]) => unknown) => {
+                handlers.set(event, handler);
+            },
+        };
+        machineUpdateHandler(owner.id, fakeSocket as never, {});
+
+        const enqueueHandler = handlers.get(SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1);
+        expect(enqueueHandler).toBeTypeOf('function');
+
+        let ack: unknown;
+        await enqueueHandler!(
+            {
+                v: 1,
+                sessionId: sessionOnM2.id,
+                targetMachineId: m2.id,
+                localId: randomUUID(),
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'blocked machine socket' } } },
+                requestedAction: { v: 1, kind: 'enqueue' },
+            },
+            (response: unknown) => { ack = response; },
+        );
+        const parsed = SessionPendingEnqueueByMachineResponseV1Schema.parse(ack);
+        expect(parsed.result).toMatchObject({
+            status: 'rejected',
+            code: 'session_input_unauthorized',
+            failureCause: {
+                phase: 'session.input.machine_drive_reach',
+                errorCode: 'machine_reach_denied',
+                httpStatus: 403,
+            },
+        });
+        expect(await db.sessionPendingMessage.count({ where: { sessionId: sessionOnM2.id } })).toBe(0);
+    });
+});

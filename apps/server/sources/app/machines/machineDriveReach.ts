@@ -116,3 +116,40 @@ export function readMachineDriveCallerId(auth: Readonly<{
         || auth.authTokenKind === 'account' && auth.authAuthority === 'account_automation') return null;
     return undefined;
 }
+
+/**
+ * Resolve the verified Machine drive-reach caller for an authenticated HTTP request.
+ * Ordinary requests reuse `readMachineDriveCallerId` plus any request-scoped verified reach.
+ * Signed external-action executions retain the verified Agent origin Machine when
+ * `sessionActionOrigin` is present (failing closed if `sessionActionSource.machineId` is absent),
+ * and otherwise defer to the already-admitted root authorization.
+ */
+export function readRequestMachineDriveCaller(request: Readonly<{
+    authMachineId?: unknown;
+    authTokenKind?: unknown;
+    authAuthority?: unknown;
+    externalActionExecutionAuthorized?: unknown;
+    externalActionExecutionAuthorizationBinding?: Readonly<{
+        sessionActionOrigin?: unknown;
+        sessionActionSource?: Readonly<{ machineId?: unknown }>;
+    }>;
+}>): Readonly<{
+    callerMachineId: string | null;
+    verifiedDriveReach?: VerifiedMachineDriveReach;
+}> | undefined {
+    if (request.externalActionExecutionAuthorized === true) {
+        const binding = request.externalActionExecutionAuthorizationBinding;
+        if (!binding?.sessionActionOrigin) return undefined;
+        const originMachineId = typeof binding.sessionActionSource?.machineId === 'string'
+            ? binding.sessionActionSource.machineId
+            : null;
+        return { callerMachineId: originMachineId };
+    }
+    const callerMachineId = readMachineDriveCallerId(request);
+    if (callerMachineId === undefined) return undefined;
+    const verifiedDriveReach = readRequestMachineDriveReach(request);
+    return {
+        callerMachineId,
+        ...(verifiedDriveReach ? { verifiedDriveReach } : {}),
+    };
+}

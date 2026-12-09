@@ -1289,6 +1289,7 @@ export async function listCurrentSessionAudienceAccountsInTx(input: {
 export async function readSessionMachineDriveRefusalInTx(
     reader: Tx,
     input: Readonly<{ accountId: string; sessionId: string; callerMachineId: string | null;
+        targetMachineId?: string;
         verifiedDriveReach?: VerifiedMachineDriveReach;
         resolveCurrentSessionMachine?: (actor: { accountId: string; sessionId: string }) => Promise<string | null> }>,
 ) {
@@ -1299,6 +1300,6 @@ export async function readSessionMachineDriveRefusalInTx(
         select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true },
     });
     const target = session && readStoredCommittedSessionInputMachineTarget(session);
-    const targetMachineId = target?.machineId ?? await input.resolveCurrentSessionMachine?.(input) ?? null;
+    const targetMachineId = target?.machineId ?? await input.resolveCurrentSessionMachine?.(input) ?? input.targetMachineId ?? null;
     return projectMachineDriveReachDenial(rule, input.callerMachineId, targetMachineId);
 }

@@ -20,6 +20,8 @@ import { resolveSessionAccountChangePublications } from "@/app/session/changeTra
 import { reconcileSessionPendingQueueStateInTx } from "@/app/session/pending/reconcileSessionPendingQueueState";
 import { applyPendingSessionStateChange } from "@/app/session/pending/applyPendingSessionStateChange";
 import { mapPendingMessageRow, projectPendingDeliveryRecovery } from "@/app/session/pending/mapPendingMessageRow";
+import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
+import type { VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
 import {
     assertSessionOwnerInTx,
     resolveStructuralSessionAccess,
@@ -27,6 +29,7 @@ import {
     type SessionAccessOperationDecision,
     buildSessionAccessProjectionSelect,
     readSessionAccessProjectionContextInTx,
+    readSessionMachineDriveRefusalInTx,
     SESSION_ACCESS_SESSION_BATCH_SIZE,
     type SessionAccessProjectionRow,
     type EffectiveSessionAccess,
@@ -700,6 +703,12 @@ export type EnqueuePendingMessageResult =
       }
     | {
         ok: false;
+        error: "forbidden";
+        code: "machine_reach_denied";
+        details: MachineReachDenialDetailsV1;
+      }
+    | {
+        ok: false;
         error: PendingSessionAccessError | "forbidden" | "invalid-params" | "internal";
         code?: EncryptionPolicyRejectionCode | "session_access_forbidden";
         admissionRejectionCode?: SessionInputAdmissionRejectionCodeV1;
@@ -729,6 +738,11 @@ type EnqueuePendingMessageInput = {
     resumeWhenAvailable?: true;
     requestEqualityEvidenceV1?: SessionInputRequestEqualityEvidenceV1;
     diagnosticCorrelationId?: string;
+    driveReach?: Readonly<{
+        callerMachineId: string | null;
+        verifiedDriveReach?: VerifiedMachineDriveReach;
+        resolveCurrentSessionMachine?: (actor: { accountId: string; sessionId: string }) => Promise<string | null>;
+    }>;
 } & (
     | Readonly<{ ciphertext: string; content?: never }>
     | Readonly<{ content: PrismaJson.SessionPendingMessageContent; ciphertext?: never }>
@@ -1015,6 +1029,17 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
         return { ok: false, error: "invalid-params" };
     }
     return { ok: true, localId, admitInTx: async tx => {
+            if (params.driveReach) {
+                const denied = await readSessionMachineDriveRefusalInTx(tx, {
+                    accountId: requestAccountId,
+                    sessionId,
+                    callerMachineId: params.driveReach.callerMachineId,
+                    ...(params.driveReach.verifiedDriveReach ? { verifiedDriveReach: params.driveReach.verifiedDriveReach } : {}),
+                    resolveCurrentSessionMachine: params.driveReach.resolveCurrentSessionMachine,
+                    targetMachineId: admission.kind === "machine" ? admission.targetMachineId : params.targetMachineId,
+                });
+                if (denied) return { ok: false, error: "forbidden", code: denied.code, details: denied.details } as const;
+            }
             const session = await tx.session.findUnique({
                 where: { id: sessionId },
                 select: {
@@ -1942,6 +1967,7 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
     followSources?: SessionPendingEnqueueByMachineRequestV1['followSources'];
     followRelations?: SessionPendingEnqueueByMachineRequestV1['followRelations'];
     followDeliveryV1?: SessionPendingEnqueueByMachineRequestV1['followDeliveryV1'];
+    driveReach?: EnqueuePendingMessageInput['driveReach'];
 }>): Promise<SessionInputAdmissionResultV1> {
     let executionRunFrontier: ExecutionRunFollowFrontierWitness | undefined;
     const original = params.followDeliveryV1?.original;
@@ -1977,6 +2003,7 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
         content: params.content,
         usageTimingV1: params.usageTimingV1,
         requestedAction: params.requestedAction,
+        ...(params.driveReach ? { driveReach: params.driveReach } : {}),
         ...(params.requestEqualityEvidenceV1
             ? { requestEqualityEvidenceV1: params.requestEqualityEvidenceV1 }
             : {}),
@@ -2041,6 +2068,18 @@ async function publishPendingInputAdmissionResult(params: Readonly<{
             status: "outcomeUnknown",
             localId: params.localId,
             code: "session_input_admission_outcome_unknown",
+        };
+    }
+    if (result.error === "forbidden" && result.code === "machine_reach_denied") {
+        return {
+            status: "rejected",
+            code: "session_input_unauthorized",
+            failureCause: {
+                phase: "session.input.machine_drive_reach",
+                errorClass: "HttpStatusError",
+                errorCode: "machine_reach_denied",
+                httpStatus: 403,
+            },
         };
     }
     if (result.admissionRejectionCode === 'session_input_target_unavailable' ||

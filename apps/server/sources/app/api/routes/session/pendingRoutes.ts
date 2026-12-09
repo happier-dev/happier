@@ -70,6 +70,7 @@ import { controlAutonomousExchange, readAutonomousExchangeControl } from '@/app/
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1, SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionPendingEnqueueByMachineResponseV1Schema, SessionPendingTemplateOnboardingRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import { readRequestMachineDriveCaller } from '@/app/machines/machineDriveReach';
 import { UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 
 type SessionStoredMessageContent = z.infer<typeof SessionStoredMessageContentSchema>;
@@ -720,12 +721,17 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 ...('followDeliveryV1' in body ? { followDeliveryV1: SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1.followDeliveryV1.parse(body.followDeliveryV1) } : {}),
                 ...('nextTurnNote' in body ? { nextTurnNote: SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1.nextTurnNote.parse(body.nextTurnNote) } : {}),
             } : {};
+            const driveCaller = readRequestMachineDriveCaller(request);
+            const driveReach = driveCaller
+                ? { ...driveCaller, resolveCurrentSessionMachine: app.resolveCurrentSessionMachine }
+                : undefined;
             const res = await (content
                 ? enqueuePendingMessage({
                       ...followAdmission,
                       actorUserId: request.userId,
                       ...(replyIntent ? { reply: replyIntent } : {}),
                       authentication: readSessionAccessAuthenticationFromRequest(request),
+                      ...(driveReach ? { driveReach } : {}),
                       sessionId,
                       ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}),
                       localId,
@@ -743,6 +749,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                       actorUserId: request.userId,
                       ...(replyIntent ? { reply: replyIntent } : {}),
                       authentication: readSessionAccessAuthenticationFromRequest(request),
+                      ...(driveReach ? { driveReach } : {}),
                       sessionId,
                       ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}),
                       localId,
@@ -759,6 +766,9 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             if (!res.ok) {
                 const authenticationStatus = pendingAuthenticationStatus(res.error);
                 if (authenticationStatus) return reply.code(authenticationStatus).send({ error: res.error });
+                if (res.error === "forbidden" && res.code === "machine_reach_denied") {
+                    return reply.code(403).send({ error: res.code, details: res.details });
+                }
                 const code = getOptionalErrorCode(res);
                 const payload = { error: res.error, ...(code ? { code } : {}),
                     ...('failureCause' in res && res.failureCause ? { failureCause: res.failureCause } : {}),

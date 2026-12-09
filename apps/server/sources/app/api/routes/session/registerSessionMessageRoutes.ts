@@ -40,7 +40,7 @@ import {
     type PostgresSessionAccessRawRow,
 } from "@/app/session/access/sessionAccess";
 import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
-import { readMachineDriveCallerId, readRequestMachineDriveReach } from '@/app/machines/machineDriveReach';
+import { readRequestMachineDriveCaller } from '@/app/machines/machineDriveReach';
 import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { db } from "@/storage/db";
@@ -669,16 +669,14 @@ export function registerSessionMessageRoutes(app: Fastify) {
         // This public route is an authenticated Account boundary. Transcript-only
         // observation is reserved for the existing publisher/runtime owners; a
         // caller-controlled flag must never suppress immutable human authorship.
-        const driveCallerMachineId = request.externalActionExecutionAuthorized ? undefined : readMachineDriveCallerId(request);
-        const verifiedDriveReach = driveCallerMachineId !== undefined ? readRequestMachineDriveReach(request) : undefined;
+        const driveCaller = readRequestMachineDriveCaller(request);
         const inputAdmission = {
             inputAdmission: "authenticatedAccount" as const,
             authentication: readSessionAccessAuthenticationFromRequest(request),
-            ...(driveCallerMachineId !== undefined
+            ...(driveCaller
                 ? {
                     driveReach: {
-                        callerMachineId: driveCallerMachineId,
-                        ...(verifiedDriveReach ? { verifiedDriveReach } : {}),
+                        ...driveCaller,
                         resolveCurrentSessionMachine: app.resolveCurrentSessionMachine,
                     },
                 }
