@@ -492,10 +492,11 @@ jobs:
       resume_source_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_source_sha }}
 
   deploy_server:
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_server_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && (needs.promote_server_runtime.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_server_rolling_complete == 'true') && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_server_requested == 'true') }}
+    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_server_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && ((needs.publish_server_runtime.result == 'success' && needs.verify_candidates.outputs.server_verified == 'true') || fromJSON(needs.plan.outputs.value || '{}').resume_server_rolling_complete == 'true') && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_server_requested == 'true') }}
     needs:
       - plan
-      - promote_server_runtime
+      - publish_server_runtime
+      - verify_candidates
     permissions:
       packages: write
       contents: write
@@ -509,7 +510,7 @@ jobs:
       allow_cross_promote: true
       bump: none
       publish_runtime_release: false
-      server_version: ${{ needs.promote_server_runtime.outputs.version || fromJSON(needs.plan.outputs.value || '{}').resume_server_version }}
+      server_version: ${{ needs.publish_server_runtime.outputs.version || fromJSON(needs.plan.outputs.value || '{}').resume_server_version }}
       run_tests: false
 
   publish_server_runtime:

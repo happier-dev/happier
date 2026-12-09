@@ -256,11 +256,16 @@ test('release-npm is compatible with npm trusted publishing (OIDC)', async () =>
 test('release-npm installs Sapling before cli integration tests', async () => {
   const raw = await loadWorkflow('release-npm.yml');
 
-  assert.match(
-    raw,
-    /release:[\s\S]*?runs-on:\s*ubuntu-22\.04/,
-    'release-npm should pin ubuntu-22.04 because the Sapling installer is Ubuntu 22.04 specific',
-  );
+  const runner = parse(raw).jobs.release['runs-on'];
+  for (const publish_cli of [false, true]) {
+    for (const run_tests of [false, true]) {
+      assert.equal(
+        evaluate(runner, { publish_cli, run_tests }, {}),
+        publish_cli && run_tests ? 'ubuntu-22.04' : 'ubuntu-24.04',
+        `release runner for cli=${publish_cli}, tests=${run_tests}`,
+      );
+    }
+  }
   assert.doesNotMatch(
     raw,
     /MINISIGN_|bootstrap-minisign|release-prepare-binary-assets/,

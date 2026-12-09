@@ -53,7 +53,9 @@ test('the full hosted release binds one exact candidate SHA and publishes runtim
   const deploy = release.jobs.deploy_server;
   assert.ok(needs(publisher).includes('plan'));
   assert.ok(needs(deploy).includes('plan'));
-  assert.ok(needs(deploy).includes('promote_server_runtime'));
+  assert.ok(needs(deploy).includes('publish_server_runtime'));
+  assert.ok(needs(deploy).includes('verify_candidates'));
+  assert.ok(!needs(deploy).includes('promote_server_runtime'));
   assert.equal(
     publisher.with.authorized_sha,
     "${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}",
