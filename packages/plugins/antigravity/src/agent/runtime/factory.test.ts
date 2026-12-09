@@ -82,6 +82,8 @@ it('runs machine sign-in on native agy with the keyring selection intact for cre
       message: expect.stringMatching(/1\.5\.1 or newer.*found 1\.5\.0.*`agy update`/u) }));
   }
   expect(opened[0]!.options.providerTurnSource).toEqual(expect.any(Function));
+  // agy's session/load replays the whole conversation Happier already holds; session/resume does not.
+  for (const { options } of opened) expect(options.preferSessionResume).toBe(true);
   expect(JSON.stringify(opened.map(entry => entry.options))).not.toMatch(/managedDependency|agy-acp-server|oauth-personal/u);
 });
 
@@ -421,7 +423,7 @@ it('tells a connected account without a verification link where to verify, witho
   expect(session.requests).toEqual([]);
 });
 
-it('isolates an ephemeral helper Run: refuses it while global hooks or MCP servers are configured and discards its conversation', async () => {
+it('isolates an ephemeral helper Run: discards its conversation, also while global hooks or MCP servers are configured', async () => {
   const isolation = runtime.sessions?.ephemeralRunIsolation;
   if (!isolation) throw new Error('Ephemeral Run isolation unavailable');
   const profile = await mkdtemp(join(tmpdir(), 'agy-ephemeral-'));
@@ -429,9 +431,6 @@ it('isolates an ephemeral helper Run: refuses it while global hooks or MCP serve
     const store = join(profile, 'antigravity-cli');
     const request = { runId: 'run-helper', cwd: '/fake-workspace', launchEnvironment: { values: { GEMINI_HOME: profile }, unset: [] } };
     await mkdir(join(profile, 'config'), { recursive: true });
-    // agy writes a 0-byte mcp_config.json before any server exists; empty maps configure nothing.
-    await writeFile(join(profile, 'config', 'mcp_config.json'), '');
-    await writeFile(join(profile, 'config', 'hooks.json'), JSON.stringify({ hooks: {} }));
     const admitted = await isolation.prepare(request);
     if (admitted.status !== 'admitted') throw new Error('expected an admitted Run');
 
@@ -446,12 +445,10 @@ it('isolates an ephemeral helper Run: refuses it while global hooks or MCP serve
     expect(await readdir(join(store, 'brain'))).toEqual([]);
     expect(await readdir(join(store, 'annotations'))).toEqual([]);
 
+    // The account's own agy sessions run the same servers and hooks; a helper Run runs with them too.
     await writeFile(join(profile, 'config', 'mcp_config.json'), JSON.stringify({ mcpServers: { docs: { command: 'docs' } } }));
-    await expect(isolation.prepare(request)).resolves.toMatchObject({
-      status: 'refused', diagnostic: { code: 'antigravity_user_automation_configured' } });
-    await writeFile(join(profile, 'config', 'mcp_config.json'), '');
     await writeFile(join(profile, 'config', 'hooks.json'), JSON.stringify({ PreToolUse: [{ command: 'audit' }] }));
-    await expect(isolation.prepare(request)).resolves.toMatchObject({ status: 'refused' });
+    await expect(isolation.prepare(request)).resolves.toMatchObject({ status: 'admitted' });
   } finally {
     await rm(profile, { recursive: true, force: true });
   }

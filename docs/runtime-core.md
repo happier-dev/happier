@@ -1270,9 +1270,10 @@ every Run it creates (`withAgentEphemeralRunIsolation` in
 environment before it opens and may refuse it (the Run fails with the diagnostic
 code), add launch environment, or return a `discard` that receives the native
 session ids the Run opened (from `provider_session_id` messages and
-`readProviderSessionId`) after disposal. Antigravity refuses while the profile's
-global hooks or MCP servers configure anything and deletes the helper
-conversation. Runs with other retention never reach the facet.
+`readProviderSessionId`) after disposal. Antigravity deletes the helper
+conversation; the helper runs with the profile's global hooks and MCP servers,
+like every Antigravity session of that account. Runs with other retention never
+reach the facet.
 
 In 0.3 development source, Pending-target reconciliation uses that live interaction
 for both request/response and streaming Runs, including before the first input.

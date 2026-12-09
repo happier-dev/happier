@@ -1626,6 +1626,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     } : {}),
     initialSessionModeId: options.initialSessionModeId,
     disableSessionModeUpdates: options.disableSessionModeUpdates,
+    preferSessionResume: options.preferSessionResume,
     resolveSessionModeIds: options.resolveSessionModeIds,
     permissionSessionModeIds,
     agentName: dependencies.agentId,

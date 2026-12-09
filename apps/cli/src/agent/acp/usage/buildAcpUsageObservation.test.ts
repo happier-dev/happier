@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { AgentUsageObservedPayloadV1Schema } from '@happier-dev/protocol/runtime/agentUsageObservedPayloadV1';
 import { buildTokenCountAgentMessageFromUsageObservation, buildTokenCountSessionMessageFromUsageObservation, buildLegacyUsageReportFromUsageObservation } from '@/usage/legacy/legacyUsageTransport';
@@ -18,16 +18,20 @@ it('keeps partial ACP counters through telemetry into the runtime without synthe
     .toMatchObject({ tokens: { input: 8, output: 2, cacheRead: null, cacheWrite: null, reasoning: null, total: null } });
 });
 
-it('names the model the provider says executed when the usage report itself names none', async () => {
+it('reads the model the provider says executed only for a usage report that names none', async () => {
   const update = { inputTokens: 8, outputTokens: 2 };
-  expect(buildAcpUsageUpdateObservation({ provider: 'fixture', update, executedModelId: 'executed-model' }))
-    .toMatchObject({ modelId: 'executed-model' });
-  expect(buildAcpUsageUpdateObservation({ provider: 'fixture', update: { ...update, modelId: 'reported-model' }, executedModelId: 'executed-model' }))
+  // A provider may answer from its own records on disk, so the read is skipped whenever it is not needed.
+  const readExecutedModelId = vi.fn(() => 'executed-model');
+  expect(buildAcpUsageUpdateObservation({ provider: 'fixture', update: { ...update, modelId: 'reported-model' }, readExecutedModelId }))
     .toMatchObject({ modelId: 'reported-model' });
-  expect(await buildAcpPromptUsageObservation({ provider: 'fixture', promptResponse: { usage: update }, executedModelId: 'executed-model' }))
-    .toMatchObject({ modelId: 'executed-model' });
-  expect(await buildAcpPromptUsageObservation({ provider: 'fixture', promptResponse: { modelId: 'response-model', usage: update }, executedModelId: 'executed-model' }))
+  expect(await buildAcpPromptUsageObservation({ provider: 'fixture', promptResponse: { modelId: 'response-model', usage: update }, readExecutedModelId }))
     .toMatchObject({ modelId: 'response-model' });
+  expect(await buildAcpPromptUsageObservation({ provider: 'fixture', promptResponse: {}, readExecutedModelId })).toBeNull();
+  expect(readExecutedModelId).not.toHaveBeenCalled();
+  expect(buildAcpUsageUpdateObservation({ provider: 'fixture', update, readExecutedModelId }))
+    .toMatchObject({ modelId: 'executed-model' });
+  expect(await buildAcpPromptUsageObservation({ provider: 'fixture', promptResponse: { usage: update }, readExecutedModelId }))
+    .toMatchObject({ modelId: 'executed-model' });
 });
 
 describe('buildAcpPromptUsageObservation', () => {

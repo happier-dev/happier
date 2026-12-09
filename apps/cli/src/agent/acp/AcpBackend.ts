@@ -148,8 +148,9 @@ import { handleAcpSessionNotification, isPromptTurnSessionUpdate } from './updat
 import type { AcpFailedTurnContinuationDecider, AcpTurnOutcome } from './turn/outcome';
 import { mapStopReasonToAcpTurnOutcome, readPromptStopReason, type AcpPromptStopReasonProjector } from './turn/completion';
 import { abortPendingAcpPermissionRequests } from './permissions/permissionFinalization';
-import { resolveCanonicalAbsolutePathComparisonIdentity } from '@happier-dev/cli-common/path';
+import { resolveCanonicalAbsolutePath, resolveCanonicalAbsolutePathComparisonIdentity } from '@happier-dev/cli-common/path';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
+import { realpathWithAbsentSuffix } from '@/utils/path/physicalAncestorPath';
 import {
   readAdvertisedAuthMethodIds,
   readBoundedInitializeMetadata,
@@ -358,6 +359,8 @@ export interface AcpBackendOptions {
   providerJournalFollower?: AcpProviderJournalFollower;
   initialSessionModeId?: string;
   disableSessionModeUpdates?: boolean;
+  /** Provider opt-in to reopen with an advertised `session/resume` (see `AgentAcpRuntimeOptions`). */
+  preferSessionResume?: boolean;
   resolveSessionModeIds?: (agentVersion: string | undefined) => readonly string[];
   /** Additional mode ids that only the admitted permission control can select. */
   permissionSessionModeIds?: readonly string[];
@@ -458,6 +461,21 @@ export interface AcpBackendOptions {
 
   /** Observes only accumulator-owned terminal result publications. */
   onPublishedTerminalToolResult?: (result: MergedAcpToolResult) => void;
+}
+
+/**
+ * A folder's comparison identity through its symlink-free spelling; the lexical identity when the
+ * filesystem cannot answer (a foreign spelling, or a permission error on an ancestor).
+ */
+async function resolvePhysicalFolderIdentity(folder: string): Promise<string | null> {
+  const canonical = resolveCanonicalAbsolutePath(folder);
+  // Another platform's spelling (a Windows drive path seen on POSIX) has no physical alias here.
+  if (!canonical) return resolveCanonicalAbsolutePathComparisonIdentity(folder);
+  try {
+    return resolveCanonicalAbsolutePathComparisonIdentity(await realpathWithAbsentSuffix(canonical.path));
+  } catch {
+    return resolveCanonicalAbsolutePathComparisonIdentity(canonical.path);
+  }
 }
 
 /**
@@ -1838,16 +1856,22 @@ export class AcpBackend implements CatalogAcpBackend {
     const response = await peer.listSessions(request);
     // `cwd` is a filter the Agent may ignore (agy 1.5.25 answers every session of every folder,
     // without a cursor), so a session that reports another folder is dropped here. One that reports
-    // no folder is kept: the Agent did not say it belongs elsewhere.
-    const requestedFolder = typeof cwd === 'string' ? resolveCanonicalAbsolutePathComparisonIdentity(cwd) : null;
+    // no folder is kept: the Agent did not say it belongs elsewhere. Folders are compared physically
+    // (symlinks, home, separators, Windows case), so one folder named two ways is kept.
+    const requestedFolder = typeof cwd === 'string' ? await resolvePhysicalFolderIdentity(cwd) : null;
     if (!requestedFolder || !Array.isArray(response?.sessions)) return response;
-    return {
-      ...response,
-      sessions: response.sessions.filter((session) => {
-        const listedCwd = typeof session?.cwd === 'string' && session.cwd.trim() ? session.cwd : null;
-        return !listedCwd || resolveCanonicalAbsolutePathComparisonIdentity(listedCwd) === requestedFolder;
-      }),
-    };
+    const listedFolders = new Map<string, Promise<string | null>>();
+    const kept = await Promise.all(response.sessions.map(async (session) => {
+      const listedCwd = typeof session?.cwd === 'string' && session.cwd.trim() ? session.cwd : null;
+      if (!listedCwd) return true;
+      let identity = listedFolders.get(listedCwd);
+      if (!identity) {
+        identity = resolvePhysicalFolderIdentity(listedCwd);
+        listedFolders.set(listedCwd, identity);
+      }
+      return await identity === requestedFolder;
+    }));
+    return { ...response, sessions: response.sessions.filter((_session, index) => kept[index]) };
   }
 
   async closeSession(sessionId: SessionId): Promise<void> {
@@ -1970,10 +1994,11 @@ export class AcpBackend implements CatalogAcpBackend {
     // An adopted held Agent's open Session is answered from the stored handshake
     // (`ACP_SESSION_HOLDER_HANDSHAKE`): the Agent itself is never asked to load it.
     const reentersHeldSession = this.sessionHolderAdoption ? await this.sessionHolderAdoption.adopted : false;
-    // Happier keeps its own transcript, so a session is reopened with `session/resume` (no history
-    // replay) when the Agent advertises it, and with `session/load` while a caller captures the
+    // Happier keeps its own transcript, so a provider that opts in reopens with `session/resume` (no
+    // history replay) when the Agent advertises it, and with `session/load` while a caller captures the
     // replayed history. The Agent restores neither model nor mode here; the caller re-applies them.
-    const resume = this.negotiatedSessionCapabilities.resumeSession && !this.replayCapture;
+    const resume = this.options.preferSessionResume === true
+      && this.negotiatedSessionCapabilities.resumeSession && !this.replayCapture;
     if (!resume && !this.negotiatedSessionCapabilities.loadSession && !reentersHeldSession) {
       throw new Error(
         `${this.transport.agentName} did not negotiate ACP session/load support during initialize`,
@@ -3090,7 +3115,7 @@ export class AcpBackend implements CatalogAcpBackend {
         const observation = await buildAcpPromptUsageObservation({
           provider: this.options.agentName,
           promptResponse,
-          executedModelId: this.readProviderExecutedModelId(),
+          readExecutedModelId: () => this.readProviderExecutedModelId(),
           ...(this.options.projectPromptUsage
             ? { projectUsage: input => this.options.projectPromptUsage!({ ...input, ...completionContext }) }
             : {}),

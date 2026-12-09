@@ -1,10 +1,11 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { openSqliteDatabaseSync, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
+import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 
 import { ANTIGRAVITY_APP_DATA_DIR } from '../install/cliRuntime.js';
 import { isSafeAntigravityConversationId } from '../cliPrint/conversationStore.js';
+import { resolveAntigravityProfileDir } from './subagents/brainRecords.js';
 
 /** CORTEX_STEP_TYPE_ERROR_MESSAGE: the step agy appends to a conversation when a turn fails. */
 const ERROR_STEP_TYPE = 17;
@@ -32,8 +33,7 @@ export function readAntigravityTurnErrorRecord(
   onReadFailure: (reason: string) => void,
 ): string | null {
   if (!providerSessionId || !isSafeAntigravityConversationId(providerSessionId)) return null;
-  const profile = geminiDir ?? join(resolveHomeDirFromEnvironment(process.env), '.gemini');
-  const path = join(profile, ANTIGRAVITY_APP_DATA_DIR, 'conversations', `${providerSessionId}.db`);
+  const path = join(resolveAntigravityProfileDir(geminiDir), ANTIGRAVITY_APP_DATA_DIR, 'conversations', `${providerSessionId}.db`);
   if (!existsSync(path)) return null;
   try {
     const database = openSqliteDatabaseSync(path, { readOnly: true });

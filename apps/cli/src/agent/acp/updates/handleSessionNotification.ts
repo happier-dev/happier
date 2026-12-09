@@ -297,7 +297,7 @@ export async function handleAcpSessionNotification(params: Readonly<{
       const observation = buildAcpUsageUpdateObservation({
         provider: params.agentName,
         update,
-        executedModelId: params.readExecutedModelId?.() ?? null,
+        readExecutedModelId: params.readExecutedModelId,
       });
       const telemetry = observation ? buildTokenCountAgentMessageFromUsageObservation(observation) : null;
       if (telemetry) {

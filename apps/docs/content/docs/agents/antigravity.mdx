@@ -154,20 +154,19 @@ or reconnect it, use it in a pool session, or its last known limit resets. See
 When Antigravity tracks its work as a step checklist, Happier shows the steps as the
 session's task list instead of raw tool rows.
 
-Antigravity always runs the profile's global hooks and starts its global MCP
-servers, and cannot be told to skip them for one conversation. So when Antigravity
-is chosen for a helper task, such as writing a commit message, Happier runs it only
-if `config/hooks.json` and `config/mcp_config.json` in the profile configure
-nothing, and otherwise reports that another agent is needed for the task. The
-helper's conversation is deleted afterwards, so it does not appear in Antigravity's
-conversation list.
+When Antigravity is chosen for a helper task, such as writing a commit message, the
+helper runs with the profile's global hooks and MCP servers, like any Antigravity
+conversation. Its conversation is deleted afterwards, so it does not appear in
+Antigravity's conversation list.
 
 ## Slash commands
 
 Antigravity's own sign-in commands, `/login` and `/logout`, are not sent to Antigravity
 from a Happier session, because they would change the sign-in underneath the session.
 Happier replies with a notice instead: manage the account under **Settings → Connected
-services**, or run `agy` in a terminal to change its own sign-in.
+services**, or run `agy` in a terminal to change its own sign-in. Antigravity runs a known
+command wherever it appears in a message, so Happier also answers these two when they
+appear later in a message, not only at its start.
 
 When a session continues from another session or agent, Happier includes the earlier
 conversation in the first message. Antigravity runs a slash command it recognizes anywhere in

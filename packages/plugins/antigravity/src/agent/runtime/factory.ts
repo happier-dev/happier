@@ -99,6 +99,8 @@ export function resolveAntigravityLaunch(input: Readonly<{
         executable: { kind: 'systemTool', id: ANTIGRAVITY_CLI_SYSTEM_TOOL_ID },
         args: ['acp', ...(geminiDir ? ['--gemini-dir', geminiDir, '--app-data-dir', ANTIGRAVITY_APP_DATA_DIR] : [])],
       },
+      // Live-verified on agy 1.5.25: session/load replays the whole conversation, session/resume does not.
+      preferSessionResume: true,
       definition: {
         auth: {
           selectMethod: ({ agentVersion }) => selectAntigravityAuthentication({ agentVersion, connected, apiKey }),
@@ -159,7 +161,10 @@ export const createAntigravityAgentRuntime: AgentRuntimeFactory = () => ({
       return await context.protocols.acp.open({ ...request, launchEnvironment: launch.launchEnvironment }, {
         ...launch.options,
         ...(definition ? { definition: { ...definition, sessionUpdates, sanitizeToolUpdateContent: subagents.reviseToolUpdate } } : {}),
-        providerTurnSource: createAntigravityBackgroundContinuation({}, { profileDir: resolveAntigravityProfileDir(launch.geminiDir), subagents }),
+        providerTurnSource: createAntigravityBackgroundContinuation({}, {
+          profileDir: resolveAntigravityProfileDir(launch.geminiDir), subagents,
+          warn: message => context.services.logger.warn(message),
+        }),
       });
     },
     ephemeralRunIsolation: createAntigravityEphemeralRunIsolation(

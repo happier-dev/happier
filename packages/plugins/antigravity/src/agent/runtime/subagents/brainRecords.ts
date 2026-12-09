@@ -1,5 +1,6 @@
 import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 
 import { resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 
@@ -156,6 +157,8 @@ export function createAntigravitySwarmBoardReader(profileDir: string, coordinato
   const posts: AntigravitySwarmBoardPost[] = [];
   let offset = 0;
   let partialLine = '';
+  // Keeps a character agy has not finished writing for the next read.
+  let decoder = new StringDecoder('utf8');
   const consume = (line: string) => {
     let post: Record<string, unknown> | null;
     try {
@@ -182,13 +185,14 @@ export function createAntigravitySwarmBoardReader(profileDir: string, coordinato
           // agy rewrote the board: read it again from the start.
           offset = 0;
           partialLine = '';
+          decoder = new StringDecoder('utf8');
           posts.length = 0;
         }
         if (size === offset) return posts;
         const buffer = Buffer.alloc(size - offset);
         const bytesRead = readSync(fd, buffer, 0, buffer.length, offset);
         offset += bytesRead;
-        const lines = (partialLine + buffer.toString('utf8', 0, bytesRead)).split('\n');
+        const lines = (partialLine + decoder.write(buffer.subarray(0, bytesRead))).split('\n');
         partialLine = lines.pop() ?? '';
         for (const line of lines) if (line.trim()) consume(line);
         return posts;
@@ -281,7 +285,7 @@ export function createAntigravityInboxReader(profileDir: string, conversationId:
  * Follows a conversation's `transcript.jsonl` and answers which model ran its latest step: the model
  * of the newest `PLANNER_RESPONSE` after the newest `USER_INPUT`, or null while a new prompt has not
  * been answered yet. The transcript is append-only, so each read consumes only the bytes appended
- * since the previous one.
+ * since the previous one; a character or line agy has not finished writing waits for the next read.
  */
 export function createAntigravityTranscriptModelReader(profileDir: string, conversationId: string): Readonly<{
   read(): string | null;
@@ -290,6 +294,7 @@ export function createAntigravityTranscriptModelReader(profileDir: string, conve
   const path = dir ? join(dir, 'logs', 'transcript.jsonl') : null;
   let offset: number | null = null;
   let partialLine = '';
+  let decoder = new StringDecoder('utf8');
   let model: string | null = null;
 
   const consume = (line: string) => {
@@ -319,6 +324,7 @@ export function createAntigravityTranscriptModelReader(profileDir: string, conve
           // First read, or agy rewrote the file: start from the newest steps and drop the cut line.
           offset = Math.max(0, size - TRANSCRIPT_TAIL_BYTES);
           partialLine = '';
+          decoder = new StringDecoder('utf8');
           model = null;
           if (offset > 0) partialLine = '\u0000';
         }
@@ -326,7 +332,7 @@ export function createAntigravityTranscriptModelReader(profileDir: string, conve
         const buffer = Buffer.alloc(size - offset);
         const bytesRead = readSync(fd, buffer, 0, buffer.length, offset);
         offset += bytesRead;
-        const lines = (partialLine + buffer.toString('utf8', 0, bytesRead)).split('\n');
+        const lines = (partialLine + decoder.write(buffer.subarray(0, bytesRead))).split('\n');
         partialLine = lines.pop() ?? '';
         const [first, ...rest] = lines;
         // A line that started before the tail window is incomplete.

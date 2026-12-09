@@ -83,6 +83,11 @@ export type AgentAcpRuntimeOptions = Readonly<{
   providerTurnSource?: AgentAcpProviderTurnSourceFactory;
   initialSessionModeId?: string;
   disableSessionModeUpdates?: boolean;
+  /**
+   * Reopen a Session with `session/resume` (no history replay) when the Agent advertises it, instead
+   * of `session/load`. Opt-in: an Agent may advertise resume yet set the reopened Session up differently.
+   */
+  preferSessionResume?: boolean;
   /** Expose only advertised modes in this provider's negotiated workflow. An empty list disables controls. */
   resolveSessionModeIds?: (agentVersion: string | undefined) => readonly string[];
 }>;

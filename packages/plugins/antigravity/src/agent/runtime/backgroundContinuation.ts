@@ -20,6 +20,8 @@ type Continuation = {
   pendingFinish: object | null;
   settle?: ReturnType<typeof setTimeout>;
   stall?: ReturnType<typeof setTimeout>;
+  /** Whether a working subagent alone has already held this continuation past its stall deadline. */
+  heldBySubagents?: boolean;
 };
 
 const progressUpdates = new Set<unknown>([
@@ -56,7 +58,12 @@ function timer(ms: number, callback: () => void): ReturnType<typeof setTimeout> 
 }
 
 /** The session's native records: the profile agy keeps them in and the owner of its subagent state. */
-export type AntigravityNativeSessionRecords = Readonly<{ profileDir: string; subagents: AntigravitySubagentWork }>;
+export type AntigravityNativeSessionRecords = Readonly<{
+  profileDir: string;
+  subagents: AntigravitySubagentWork;
+  /** Reports a continuation a working subagent keeps open past its stall deadline (it has no limit of its own). */
+  warn?: (message: string) => void;
+}>;
 
 /**
  * Agy resumes generation on the same connection after a background command finishes. ACP supplies no terminal frame for it.
@@ -144,7 +151,12 @@ export function createAntigravityBackgroundContinuation(
     function armStall(turn: Continuation): void {
       clearTimeout(turn.stall);
       turn.stall = timer(stallMs, () => {
-        if (hasBlockingCalls(turn.tools) || hasWorkingSubagents()) armStall(turn);
+        const blockingCall = hasBlockingCalls(turn.tools);
+        if (!blockingCall && hasWorkingSubagents() && !turn.heldBySubagents) {
+          turn.heldBySubagents = true;
+          records?.warn?.(`[antigravity] Continuation reported no progress for ${stallMs}ms; kept open while a subagent still works`);
+        }
+        if (blockingCall || hasWorkingSubagents()) armStall(turn);
         else finish(turn, { kind: 'failed', message: 'Antigravity continuation stopped reporting progress' });
       });
     }

@@ -1,3 +1,7 @@
+import { mkdtemp, mkdir, rm, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import { AcpBackend } from '../AcpBackend';
@@ -12,11 +16,13 @@ function backendWithPeer(input: Readonly<{
     resumeSession?: boolean;
   }>;
   peer: Record<string, unknown>;
+  preferSessionResume?: boolean;
 }>): AcpBackend {
   const backend = new AcpBackend({
     agentName: 'test',
     cwd: '/workspace',
     command: 'noop',
+    ...(input.preferSessionResume ? { preferSessionResume: true } : {}),
   });
   (backend as any).connection = { peer: input.peer };
   (backend as any).negotiatedSessionCapabilities = Object.freeze({
@@ -104,12 +110,47 @@ describe('AcpBackend negotiated session lifecycle', () => {
     expect(unfiltered.sessions).toHaveLength(5);
   });
 
-  it('reopens with session/resume when advertised and with session/load only while history is captured', async () => {
+  it.skipIf(process.platform === 'win32')('keeps a listed session whose folder is the requested one through a symlink', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'acp-list-symlink-'));
+    try {
+      const real = join(dir, 'real-project');
+      const link = join(dir, 'linked-project');
+      await mkdir(real);
+      await symlink(real, link, 'dir');
+      const listSessions = vi.fn(async () => ({ sessions: [
+        { sessionId: 'via-real-path', cwd: real },
+        { sessionId: 'via-link', cwd: link },
+        { sessionId: 'elsewhere', cwd: join(dir, 'other') },
+      ] }));
+      const backend = backendWithPeer({ capabilities: { listSessions: true }, peer: { listSessions } });
+      const page = await backend.listSessions({ cwd: link });
+      expect(page.sessions.map((session) => session.sessionId)).toEqual(['via-real-path', 'via-link']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps session/load for an advertised session/resume the provider did not opt into', async () => {
     const loadSession = vi.fn(async () => ({}));
     const resumeSession = vi.fn(async () => ({}));
     const backend = backendWithPeer({
       capabilities: { loadSession: true, resumeSession: true },
       peer: { loadSession, resumeSession },
+    });
+    (backend as any).sessionHolderAdoption = null;
+
+    await (backend as any).loadSessionOnCurrentConnection('acp-1', 1_000);
+    expect(loadSession).toHaveBeenCalledTimes(1);
+    expect(resumeSession).not.toHaveBeenCalled();
+  });
+
+  it('reopens with session/resume when advertised and preferred, and with session/load only while history is captured', async () => {
+    const loadSession = vi.fn(async () => ({}));
+    const resumeSession = vi.fn(async () => ({}));
+    const backend = backendWithPeer({
+      capabilities: { loadSession: true, resumeSession: true },
+      peer: { loadSession, resumeSession },
+      preferSessionResume: true,
     });
     (backend as any).sessionHolderAdoption = null;
 

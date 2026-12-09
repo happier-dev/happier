@@ -460,6 +460,7 @@ export {
 export {
   buildHappierReplayPromptFromDialog,
   fitHappierReplaySeedWithinTotalBudget,
+  findPromptSlashCommandRunAnywhere,
   makeHappierReplaySlashCommandsInert,
   measureHappierReplayDialogLineChars,
   planHappierReplayTranscriptCharBudget,
