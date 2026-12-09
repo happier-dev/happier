@@ -61,6 +61,9 @@ public final class HappierHostedWebFrameModule: Module {
       Prop("externalHttpLinks") { (view: HostedWebArtifactView, enabled: Bool) in
         view.setExternalHttpLinks(enabled)
       }
+      OnViewDidUpdateProps { (view: HostedWebArtifactView) in
+        view.commitProps()
+      }
 
       // Expo view AsyncFunctions live on the view ref and execute on the main
       // queue. The JS component invokes this only while its host bridge is

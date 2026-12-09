@@ -189,22 +189,18 @@ function useSharedPetSkiaImage(source: NativeSkiaDataSource): SkImage | null {
     return image;
 }
 
-export const PetSprite = React.memo(function PetSprite(props: PetSpriteProps): React.ReactElement {
-    const { cellWidth, cellHeight } = props.frame;
-    const box = props.fit?.box;
-    const bounds = props.fit?.bounds;
-    const layout = React.useMemo(
-        () => petSpriteLayout({ cellWidth, cellHeight, spriteVersionNumber: props.spriteVersionNumber, scale: props.scale, fit: box === undefined ? undefined : { box, bounds }, dpr: PixelRatio.get() }),
-        [cellWidth, cellHeight, props.spriteVersionNumber, props.scale, box, bounds],
-    );
-    const still = layout.offset(props.frame);
-    const image = useSharedPetSkiaImage(resolveSkiaDataSource(props.spritesheetSource));
-    const { track } = props;
-    const offsets = React.useMemo(() => (track ? track.cells.map(layout.offset) : NO_OFFSETS), [track, layout]);
-    // −1: the still frame; otherwise the step the UI-thread track shows. Without a track the frame is a plain prop.
+const TrackedPetSpriteImage = React.memo(function TrackedPetSpriteImage(props: Readonly<{
+    image: SkImage | null;
+    track: PetSpriteTrack;
+    layout: ReturnType<typeof petSpriteLayout>;
+    still: Readonly<{ x: number; y: number }>;
+    monochrome?: boolean;
+}>): React.ReactElement {
+    const { track, layout, still } = props;
+    const offsets = React.useMemo(() => track.cells.map(layout.offset), [track, layout]);
+    // −1: the still frame; otherwise the step the UI-thread track shows.
     const step = useSharedValue(-1);
     useHostActivelyViewedEffect((viewed) => {
-        if (!track) return;
         if (!viewed) {
             if (track.steps.iterations !== Infinity) track.onFinish?.();
             return;
@@ -218,37 +214,78 @@ export const PetSprite = React.memo(function PetSprite(props: PetSpriteProps): R
     const x = useDerivedValue(() => offsets[step.get()]?.x ?? still.x, [offsets, still.x]);
     const y = useDerivedValue(() => offsets[step.get()]?.y ?? still.y, [offsets, still.y]);
 
+    return (
+        <SkiaImage
+            image={props.image}
+            x={x}
+            y={y}
+            width={layout.atlasWidth}
+            height={layout.atlasHeight}
+            sampling={SMOOTH_SAMPLING}
+        >
+            {props.monochrome ? <ColorMatrix matrix={GREYSCALE} /> : null}
+        </SkiaImage>
+    );
+});
+
+export const PetSprite = React.memo(function PetSprite(props: PetSpriteProps): React.ReactElement {
+    const { cellWidth, cellHeight } = props.frame;
+    const box = props.fit?.box;
+    const bounds = props.fit?.bounds;
+    const layout = React.useMemo(
+        () => petSpriteLayout({ cellWidth, cellHeight, spriteVersionNumber: props.spriteVersionNumber, scale: props.scale, fit: box === undefined ? undefined : { box, bounds }, dpr: PixelRatio.get() }),
+        [cellWidth, cellHeight, props.spriteVersionNumber, props.scale, box, bounds],
+    );
+    const still = layout.offset(props.frame);
+    const image = useSharedPetSkiaImage(resolveSkiaDataSource(props.spritesheetSource));
+    const { track } = props;
+
     const rootStyle = React.useMemo<ViewStyle>(() => ({
         width: layout.width,
         height: layout.height,
         backgroundColor: 'transparent',
         overflow: 'hidden',
     }), [layout.height, layout.width]);
+    const containerStyle = React.useMemo(
+        () => (props.style ? [rootStyle, props.style] : rootStyle),
+        [props.style, rootStyle],
+    );
     const canvasStyle = React.useMemo(() => ({
         position: 'absolute' as const,
         ...layout.clip,
     }), [layout.clip]);
+    const dataSet = React.useMemo(() => ({ petState: props.frame.state }), [props.frame.state]);
     const dataProps: PetSpriteDataProps = {
         testID: props.testID ?? 'pet-companion-sprite',
-        dataSet: { petState: props.frame.state },
+        dataSet,
         'data-pet-state': props.frame.state,
-        style: props.style ? [rootStyle, props.style] : rootStyle,
+        style: containerStyle,
     };
 
     return (
         <View {...dataProps}>
             {props.spritesheetSource ? (
                 <Canvas style={canvasStyle}>
-                    <SkiaImage
-                        image={image}
-                        x={track ? x : still.x}
-                        y={track ? y : still.y}
-                        width={layout.atlasWidth}
-                        height={layout.atlasHeight}
-                        sampling={SMOOTH_SAMPLING}
-                    >
-                        {props.monochrome ? <ColorMatrix matrix={GREYSCALE} /> : null}
-                    </SkiaImage>
+                    {track ? (
+                        <TrackedPetSpriteImage
+                            image={image}
+                            track={track}
+                            layout={layout}
+                            still={still}
+                            monochrome={props.monochrome}
+                        />
+                    ) : (
+                        <SkiaImage
+                            image={image}
+                            x={still.x}
+                            y={still.y}
+                            width={layout.atlasWidth}
+                            height={layout.atlasHeight}
+                            sampling={SMOOTH_SAMPLING}
+                        >
+                            {props.monochrome ? <ColorMatrix matrix={GREYSCALE} /> : null}
+                        </SkiaImage>
+                    )}
                 </Canvas>
             ) : null}
         </View>

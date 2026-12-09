@@ -12,9 +12,15 @@ import { useCanvasRenderState } from './useCanvasRenderState';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
+const ABSOLUTE_TOP_LEFT = Object.freeze({ position: 'absolute' as const, left: 0, top: 0 });
+
 export const BackdropCanvas = React.memo(function BackdropCanvas(props: BackdropCanvasProps) {
     type Drawn = { localId: string | null; w: number; h: number };
-    const state = useCanvasRenderState({ size: props.size, span: props.span, horizon: props.horizon }, props.source);
+    const geometryInput = React.useMemo(
+        () => ({ size: props.size, span: props.span, horizon: props.horizon }),
+        [props.horizon, props.size, props.span],
+    );
+    const state = useCanvasRenderState(geometryInput, props.source);
     const [shown, setShown] = React.useState<{ uri: string; render: NativeBackdropRender }>();
     const [target, setTarget] = React.useState<Readonly<{ key: string; uri: string; render: NativeBackdropRender; settle: NonNullable<ReturnType<typeof backdropSettle>>; drawn: Drawn }> | null>(null);
     const owned = React.useRef(new Set<NativeBackdropRender>());
@@ -40,7 +46,29 @@ export const BackdropCanvas = React.memo(function BackdropCanvas(props: Backdrop
     const rendered = React.useRef(props.onRendered); rendered.current = props.onRendered;
     const dpr = props.dpr ?? PixelRatio.get();
     const request = backdropRenderRequest({ ...props, ...state.geometry }, dpr);
-    const displaySize = { width: request.width / dpr, height: request.height / dpr };
+    const displayWidth = request.width / dpr;
+    const displayHeight = request.height / dpr;
+    const displaySize = React.useMemo(
+        () => ({ width: displayWidth, height: displayHeight }),
+        [displayHeight, displayWidth],
+    );
+    const rootStyle = React.useMemo(
+        () => [props.style, displaySize],
+        [displaySize, props.style],
+    );
+    const animatedCanvasStyle = React.useMemo(
+        () => [displaySize, ABSOLUTE_TOP_LEFT],
+        [displaySize],
+    );
+    const shownUri = shown?.uri;
+    const imageSource = React.useMemo(
+        () => (shownUri ? { uri: shownUri } : null),
+        [shownUri],
+    );
+    const handleImageLoad = React.useCallback(() => {
+        setAnimated(null);
+        ready.current?.();
+    }, []);
     const key = backdropRequestKey(request);
     const active = useHostActivelyViewed();
     const reducedMotion = useReducedMotionPreference();
@@ -130,9 +158,9 @@ export const BackdropCanvas = React.memo(function BackdropCanvas(props: Backdrop
         return () => { cancelled = true; cancelAnimationFrame(tick); };
     }, [target, playback, paused, reducedMotion, props.resettle]);
     React.useEffect(() => () => animated?.dispose(), [animated]);
-    return <View pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" testID={props.testID} style={[props.style, displaySize]}>
-        {shown ? <Image source={{ uri: shown.uri }} contentFit="fill" transition={0} onLoad={() => { setAnimated(null); ready.current?.(); }} style={displaySize} /> : null}
-        {animated ? <Canvas pointerEvents="none" style={[displaySize, { position: 'absolute', left: 0, top: 0 }]}>
+    return <View pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" testID={props.testID} style={rootStyle}>
+        {imageSource ? <Image source={imageSource} contentFit="fill" transition={0} onLoad={handleImageLoad} style={displaySize} /> : null}
+        {animated ? <Canvas pointerEvents="none" style={animatedCanvasStyle}>
             <SkiaImage image={animated} x={0} y={0} width={displaySize.width} height={displaySize.height} fit="fill" />
         </Canvas> : null}
     </View>;

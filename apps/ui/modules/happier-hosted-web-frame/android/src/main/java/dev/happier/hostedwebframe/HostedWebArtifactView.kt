@@ -104,6 +104,8 @@ internal class HostedWebArtifactView(
   private var activeInlineDocument = false
   private var disposed = false
   private var allowedNavigationOrigins = emptySet<HostedWebOrigin>()
+  private var lastAllowedNavigationOriginStrings: List<String>? = null
+  private var framePropsDirty = false
   private var externalHttpLinks = false
 
   init {
@@ -126,32 +128,45 @@ internal class HostedWebArtifactView(
   fun setArtifactHandleToken(token: String?) {
     val normalized = token?.takeIf { it.isNotBlank() }
     if (artifactHandleToken == normalized && (normalized == null || inlineDocumentHandleToken == null)) return
-    clearCurrentFrameState()
     artifactHandleToken = normalized
     if (normalized != null) inlineDocumentHandleToken = null
-    loadedKey = null
-    loadIfReady()
+    framePropsDirty = true
   }
 
   fun setInlineDocumentHandleToken(token: String?) {
     val normalized = token?.takeIf { it.isNotBlank() }
     if (inlineDocumentHandleToken == normalized && (normalized == null || artifactHandleToken == null)) return
-    clearCurrentFrameState()
     inlineDocumentHandleToken = normalized
     if (normalized != null) artifactHandleToken = null
-    loadedKey = null
-    loadIfReady()
+    framePropsDirty = true
   }
 
   fun setInitialPathAndQuery(pathAndQuery: String?) {
-    if (initialPathAndQuery == pathAndQuery) return
+    val nextPath = pathAndQuery?.takeIf(::isSafePathAndQuery)
+    if (initialPathAndQuery == nextPath) return
+    initialPathAndQuery = nextPath
+    framePropsDirty = true
+  }
+
+  fun commitProps() {
+    if (!framePropsDirty) return
+    framePropsDirty = false
+    val inlineDocument = inlineDocumentHandleToken != null
+    val token = inlineDocumentHandleToken ?: artifactHandleToken
+    val pathAndQuery = if (inlineDocument) "/" else initialPathAndQuery
+    if (token == null || pathAndQuery == null) {
+      clearCurrentFrameState()
+      return
+    }
+    val nextKey = "${if (inlineDocument) "inline" else "artifact"}\u001F$token\u001F$pathAndQuery"
+    if (loadedKey == nextKey) return
     clearCurrentFrameState()
-    initialPathAndQuery = pathAndQuery?.takeIf(::isSafePathAndQuery)
-    loadedKey = null
     loadIfReady()
   }
 
   fun setAllowedNavigationOrigins(origins: List<String>) {
+    if (lastAllowedNavigationOriginStrings == origins) return
+    lastAllowedNavigationOriginStrings = origins
     allowedNavigationOrigins = origins.mapNotNull(::parseOrigin).toSet()
   }
 
@@ -594,8 +609,8 @@ internal class HostedWebArtifactView(
     }
 
     fun matches(uri: Uri): Boolean {
-      return uri.scheme?.lowercase(Locale.ROOT) == scheme
-        && uri.host?.lowercase(Locale.ROOT) == host
+      return uri.scheme.equals(scheme, ignoreCase = true)
+        && uri.host.equals(host, ignoreCase = true)
         && effectivePort(uri.scheme, uri.port) == port
     }
   }
@@ -603,6 +618,11 @@ internal class HostedWebArtifactView(
   companion object {
     private val activeProfileNames = mutableSetOf<String>()
     private val pendingProfileNames = LinkedHashSet<String>()
+    private val REJECTION_HEADERS = mapOf(
+      "Cache-Control" to "no-store",
+      "X-Content-Type-Options" to "nosniff"
+    )
+    private val EMPTY_BYTES = ByteArray(0)
     private var orphanedProfilesSwept = false
     private val markerGeneration = AtomicLong(0L)
     private val markerExecutor by lazy {
@@ -814,11 +834,8 @@ internal class HostedWebArtifactView(
         "utf-8",
         status,
         reason,
-        mapOf(
-          "Cache-Control" to "no-store",
-          "X-Content-Type-Options" to "nosniff"
-        ),
-        ByteArrayInputStream(ByteArray(0))
+        REJECTION_HEADERS,
+        ByteArrayInputStream(EMPTY_BYTES)
       )
     }
   }

@@ -199,6 +199,8 @@ final class HostedWebArtifactView: ExpoView, WKNavigationDelegate, WKScriptMessa
   private var initialPathAndQuery: String?
   private var title: String?
   private var allowedNavigationOrigins = Set<HostedWebArtifactOrigin>()
+  private var lastAllowedNavigationOriginStrings: [String]?
+  private var framePropsDirty = false
   private var externalHttpLinks = false
   private var activeOrigin: HostedWebArtifactOrigin?
   private var activeSchemeHandler: HostedWebArtifactSchemeHandler?
@@ -252,10 +254,9 @@ final class HostedWebArtifactView: ExpoView, WKNavigationDelegate, WKScriptMessa
     guard artifactHandleToken != normalized || (normalized != nil && inlineDocumentHandleToken != nil) else {
       return
     }
-    clearCurrentFrameState()
     artifactHandleToken = normalized
     if normalized != nil { inlineDocumentHandleToken = nil }
-    loadIfReady()
+    framePropsDirty = true
   }
 
   func setInlineDocumentHandleToken(_ token: String?) {
@@ -263,10 +264,9 @@ final class HostedWebArtifactView: ExpoView, WKNavigationDelegate, WKScriptMessa
     guard inlineDocumentHandleToken != normalized || (normalized != nil && artifactHandleToken != nil) else {
       return
     }
-    clearCurrentFrameState()
     inlineDocumentHandleToken = normalized
     if normalized != nil { artifactHandleToken = nil }
-    loadIfReady()
+    framePropsDirty = true
   }
 
   func setTitle(_ title: String?) {
@@ -278,15 +278,39 @@ final class HostedWebArtifactView: ExpoView, WKNavigationDelegate, WKScriptMessa
   }
 
   func setInitialPathAndQuery(_ pathAndQuery: String?) {
-    guard initialPathAndQuery != pathAndQuery else {
+    let nextPath = pathAndQuery.flatMap { Self.isSafePathAndQuery($0) ? $0 : nil }
+    guard initialPathAndQuery != nextPath else {
+      return
+    }
+    initialPathAndQuery = nextPath
+    framePropsDirty = true
+  }
+
+  func commitProps() {
+    guard framePropsDirty else {
+      return
+    }
+    framePropsDirty = false
+    let inlineDocument = inlineDocumentHandleToken != nil
+    let token = inlineDocumentHandleToken ?? artifactHandleToken
+    let pathAndQuery = inlineDocument ? "/" : initialPathAndQuery
+    guard let token, let pathAndQuery else {
+      clearCurrentFrameState()
+      return
+    }
+    let nextKey = "\(inlineDocument ? "inline" : "artifact")\u{001F}\(token)\u{001F}\(pathAndQuery)"
+    guard loadedKey != nextKey else {
       return
     }
     clearCurrentFrameState()
-    initialPathAndQuery = pathAndQuery.flatMap { Self.isSafePathAndQuery($0) ? $0 : nil }
     loadIfReady()
   }
 
   func setAllowedNavigationOrigins(_ origins: [String]) {
+    guard lastAllowedNavigationOriginStrings != origins else {
+      return
+    }
+    lastAllowedNavigationOriginStrings = origins
     allowedNavigationOrigins = Set(origins.compactMap(HostedWebArtifactOrigin.navigationOrigin))
   }
 

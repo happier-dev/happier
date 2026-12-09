@@ -177,6 +177,14 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
   private var lastMeasuredBoundsWidth: CGFloat = -1
   private var lastMeasuredMinimumHeight: CGFloat = -1
   private var lastMeasuredMaximumHeight: CGFloat? = nil
+  private struct ReferenceAccessibilitySignature: Equatable {
+    let ref: String?
+    let label: String?
+    let frame: CGRect
+  }
+  private var mayContainReferenceAttachments = false
+  private var lastReferenceAccessibilitySignatures: [ReferenceAccessibilitySignature] = []
+  private var lastAccessibilityValue: String?
   private var accessibilityDirty = true
   private var lastAccessibilityBounds: CGRect = .null
 
@@ -221,6 +229,7 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
 
   private var fullRange: NSRange { NSRange(location: 0, length: textStorage.length) }
   private func referenceRuns() -> [(range: NSRange, attachment: ComposerReferenceAttachment)] {
+    if !mayContainReferenceAttachments { return [] }
     var result: [(NSRange, ComposerReferenceAttachment)] = []
     textStorage.enumerateAttribute(.attachment, in: fullRange) { value, range, _ in
       if let attachment = value as? ComposerReferenceAttachment { result.append((range, attachment)) }
@@ -319,7 +328,12 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
   private func applyDocument(_ update: DocumentUpdate) -> Bool {
     let currentValue = sourceText
     let value = update.text ?? currentValue
-    let referencesChanged = update.references.map { !NSArray(array: references).isEqual(to: $0) } ?? false
+    let referencesChanged: Bool
+    if let nextReferences = update.references {
+      referencesChanged = !(references.isEmpty && nextReferences.isEmpty) && !NSArray(array: references).isEqual(to: nextReferences)
+    } else {
+      referencesChanged = false
+    }
     if let updatedReferences = update.references { references = updatedReferences }
     var mutated = false
     if value != currentValue || update.historyId != nil {
@@ -419,6 +433,11 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
       drawChip(attachment)
       attributed.replaceCharacters(in: range, with: NSAttributedString(attachment: attachment))
     }
+    if !admitted.isEmpty {
+      mayContainReferenceAttachments = true
+    } else if !recordUndo && undoManager?.canUndo != true && undoManager?.canRedo != true {
+      mayContainReferenceAttachments = false
+    }
     let scroll = contentOffset
     if recordUndo {
       let effect = historyId.map { id in
@@ -447,6 +466,7 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
     undoManager.registerUndo(withTarget: self) { input in
       input.registerCommandUndo(effect: effect, direction: direction == "undo" ? "redo" : "undo")
       input.rendering = true
+      input.mayContainReferenceAttachments = true
       input.textStorage.setAttributedString(before)
       input.hasAppliedDecorations = true
       input.selectedRange = selection
@@ -990,33 +1010,57 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
     }
     if accessibilityDirty { updateAccessibility(runs: runs) }
   }
-  private func referenceRect(_ range: NSRange) -> CGRect {
-    layoutManager.ensureLayout(for: textContainer)
+  private func referenceRect(_ range: NSRange, ensuringLayout: Bool = true) -> CGRect {
+    if ensuringLayout { layoutManager.ensureLayout(for: textContainer) }
     let glyphRange = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
     return layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer).offsetBy(dx: textContainerInset.left, dy: textContainerInset.top)
   }
   private func updateAccessibility(runs precomputedRuns: [(range: NSRange, attachment: ComposerReferenceAttachment)]? = nil) {
     let runs = precomputedRuns ?? referenceRuns()
     let hadReferenceAccessibility = !accessibleReferenceElements.isEmpty || (accessibilityCustomActions?.isEmpty == false)
-    if !runs.isEmpty || hadReferenceAccessibility {
-      accessibleReferenceElements = runs.map { run in
-        let element = ComposerReferenceAccessibilityElement(accessibilityContainer: self)
-        element.accessibilityLabel = run.attachment.reference["accessibilityLabel"] as? String ?? run.attachment.reference["label"] as? String
-        element.accessibilityTraits = .button
-        element.accessibilityFrameInContainerSpace = referenceRect(run.range)
-        element.activate = { [weak self] in if let ref = run.attachment.reference["ref"] as? String { self?.onReferencePress?(ref) } }
-        return element
+    if !runs.isEmpty {
+      layoutManager.ensureLayout(for: textContainer)
+      var nextSignatures: [ReferenceAccessibilitySignature] = []
+      nextSignatures.reserveCapacity(runs.count)
+      for run in runs {
+        let label = run.attachment.reference["accessibilityLabel"] as? String ?? run.attachment.reference["label"] as? String
+        let ref = run.attachment.reference["ref"] as? String
+        nextSignatures.append(ReferenceAccessibilitySignature(
+          ref: ref,
+          label: label,
+          frame: referenceRect(run.range, ensuringLayout: false)
+        ))
       }
-      accessibilityCustomActions = runs.map { run in
-        let name = run.attachment.reference["accessibilityLabel"] as? String ?? run.attachment.reference["label"] as? String ?? ""
-        return UIAccessibilityCustomAction(name: name) { [weak self] _ in
-          guard let ref = run.attachment.reference["ref"] as? String else { return false }
-          self?.onReferencePress?(ref); return true
+      if nextSignatures != lastReferenceAccessibilitySignatures || !hadReferenceAccessibility {
+        lastReferenceAccessibilitySignatures = nextSignatures
+        accessibleReferenceElements = zip(runs, nextSignatures).map { run, signature in
+          let element = ComposerReferenceAccessibilityElement(accessibilityContainer: self)
+          element.accessibilityLabel = signature.label
+          element.accessibilityTraits = .button
+          element.accessibilityFrameInContainerSpace = signature.frame
+          element.activate = { [weak self] in if let ref = run.attachment.reference["ref"] as? String { self?.onReferencePress?(ref) } }
+          return element
         }
+        accessibilityCustomActions = zip(runs, nextSignatures).map { run, signature in
+          let name = signature.label ?? ""
+          return UIAccessibilityCustomAction(name: name) { [weak self] _ in
+            guard let ref = run.attachment.reference["ref"] as? String else { return false }
+            self?.onReferencePress?(ref); return true
+          }
+        }
+        onReferenceAccessibilityChange?()
       }
+    } else if hadReferenceAccessibility {
+      lastReferenceAccessibilitySignatures = []
+      accessibleReferenceElements = []
+      accessibilityCustomActions = []
       onReferenceAccessibilityChange?()
     }
-    accessibilityValue = readableText(in: fullRange, runs: runs)
+    let nextValue = readableText(in: fullRange, runs: runs)
+    if nextValue != lastAccessibilityValue {
+      lastAccessibilityValue = nextValue
+      accessibilityValue = nextValue
+    }
     if accessibilityHintDirty {
       let nextHint = ([composerAccessibilityHint].compactMap { $0 } + decorations.compactMap { $0["label"] as? String }).joined(separator: ". ")
       if nextHint != lastAccessibilityHint {

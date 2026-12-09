@@ -27,6 +27,7 @@ internal class HappierComposerInputView(context: Context, appContext: AppContext
   private val onComposerPaste by EventDispatcher<Map<String, Any>>()
   val editor = ComposerEditText(context)
   private var autoFocus = false
+  private var editable: Boolean? = null
   private var initialScrollY = 0.0
   private var scrollRestoreToken: String? = null
   private var controlledValue: String? = null
@@ -41,12 +42,24 @@ internal class HappierComposerInputView(context: Context, appContext: AppContext
     editor.id = View.generateViewId()
     addView(editor, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     editor.onComposerChange = { text, selection, eventCount, history ->
-      val payload = mapOf("text" to text, "selection" to selection, "eventCount" to eventCount,
-        "nativeInputTag" to editor.id, "references" to editor.referenceSnapshots()) + caretPayload()
-      onComposerChange(if (history == null) payload else payload + ("history" to history))
+      val payload = HashMap<String, Any>(8)
+      payload["text"] = text
+      payload["selection"] = selection
+      payload["eventCount"] = eventCount
+      payload["nativeInputTag"] = editor.id
+      payload["references"] = editor.referenceSnapshots()
+      putCaret(payload)
+      if (history != null) payload["history"] = history
+      onComposerChange(payload)
     }
     editor.onComposerHistoryDiscard = { ids -> onComposerHistoryDiscard(mapOf("ids" to ids)) }
-    editor.onComposerSelection = { selection -> onComposerSelection(mapOf("selection" to selection, "nativeInputTag" to editor.id) + caretPayload()) }
+    editor.onComposerSelection = { selection ->
+      val payload = HashMap<String, Any>(4)
+      payload["selection"] = selection
+      payload["nativeInputTag"] = editor.id
+      putCaret(payload)
+      onComposerSelection(payload)
+    }
     editor.onComposerKey = { event -> onComposerKeyPress(event) }
     editor.onHardwareBack = {
       val back = (appContext.reactContext as? ReactContext)?.getNativeModule(DeviceEventManagerModule::class.java)
@@ -63,14 +76,32 @@ internal class HappierComposerInputView(context: Context, appContext: AppContext
     editor.onComposerAttachmentDrop = { payload -> onComposerAttachmentDrop(payload) }
     editor.onComposerPaste = { payload -> onComposerPaste(payload) }
     editor.onComposerHeight = { height -> onComposerContentHeightChange(mapOf("height" to height)) }
-    editor.onComposerScroll = { y -> onComposerScroll(mapOf("y" to y) + caretPayload()) }
-    editor.setOnFocusChangeListener { _, focused -> if (focused) onComposerFocus(mapOf("nativeInputTag" to editor.id) + caretPayload()) else onComposerBlur(emptyMap()) }
+    editor.onComposerScroll = { y ->
+      val payload = HashMap<String, Any>(4)
+      payload["y"] = y
+      putCaret(payload)
+      onComposerScroll(payload)
+    }
+    editor.setOnFocusChangeListener { _, focused ->
+      if (focused) {
+        val payload = HashMap<String, Any>(4)
+        payload["nativeInputTag"] = editor.id
+        putCaret(payload)
+        onComposerFocus(payload)
+      } else {
+        onComposerBlur(emptyMap())
+      }
+    }
     importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
   }
 
-  private fun caretPayload(): Map<String, Any> {
-    val rect = editor.caretRect() ?: return emptyMap()
-    return mapOf("caretRect" to mapOf("left" to rect.getValue("x"), "top" to rect.getValue("y"), "height" to rect.getValue("height")))
+  private fun putCaret(payload: MutableMap<String, Any>) {
+    val rect = editor.caretRect() ?: return
+    payload["caretRect"] = mapOf(
+      "left" to rect.getValue("x"),
+      "top" to rect.getValue("y"),
+      "height" to rect.getValue("height"),
+    )
   }
 
   fun stageValue(value: String) { controlledValue = value }
@@ -99,6 +130,8 @@ internal class HappierComposerInputView(context: Context, appContext: AppContext
   }
 
   fun setEditable(enabled: Boolean) {
+    if (editable == enabled) return
+    editable = enabled
     editor.isFocusable = enabled
     editor.isFocusableInTouchMode = enabled
     editor.isCursorVisible = enabled
@@ -121,7 +154,8 @@ internal class HappierComposerInputView(context: Context, appContext: AppContext
       "send" -> EditorInfo.IME_ACTION_SEND
       else -> EditorInfo.IME_ACTION_NONE
     }
-    editor.imeOptions = action or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+    val nextImeOptions = action or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+    if (editor.imeOptions != nextImeOptions) editor.imeOptions = nextImeOptions
   }
 
   fun setInitialScrollY(value: Double) {

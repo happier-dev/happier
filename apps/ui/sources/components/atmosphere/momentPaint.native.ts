@@ -11,53 +11,71 @@ type Colour = string | Readonly<{ gradient: number }>;
 type Gradient = Readonly<{ kind: 'linear' | 'radial'; points: readonly number[]; stops: [number, string][] }>;
 type State = { fill: Colour; stroke: Colour; alpha: number; width: number; font: string; align: 'left' | 'center'; baseline: 'alphabetic' | 'middle' | 'top'; dash: readonly number[] };
 
+const MOMENT_FONT_RE = /^(\d+)\s+([\d.]+)px\s+(.*)$/;
+const MONO_FONT_RE = /plex\s*mono|monospace/i;
+
 /** Canvas/Skia interpretation only. Brand owns every frame, path coordinate and scene. Runs on JS, never the UI runtime. */
 export function paintNativeMomentCommands(canvas: SkCanvas, commands: readonly MomentVectorCommand[], env: NativeMomentEnvironment): void {
     let state: State = { fill: '#000', stroke: '#000', alpha: 1, width: 1, font: '400 10px InterLab', align: 'left', baseline: 'alphabetic', dash: [] };
     const stack: State[] = [];
     const gradients = new Map<number, Gradient>();
     const shaders = new Map<number, SkShader>();
-    const fonts = new Map<string, SkFont>();
+    const fonts = new Map<string, { font: SkFont; metrics?: ReturnType<SkFont['getMetrics']> }>();
+    const colors = new Map<string, ReturnType<typeof Skia.Color>>();
     const paint = Skia.Paint(); paint.setAntiAlias(true);
     const path = Skia.PathBuilder.Make();
+    let hasShader = false;
+    let hasPathEffect = false;
+    const resolveColor = (value: string) => {
+        let resolved = colors.get(value);
+        if (resolved === undefined) {
+            resolved = Skia.Color(value);
+            colors.set(value, resolved);
+        }
+        return resolved;
+    };
     const apply = (colour: Colour, stroke = false) => {
-        paint.setShader(null); paint.setPathEffect(null);
+        if (hasShader) { paint.setShader(null); hasShader = false; }
+        if (hasPathEffect) { paint.setPathEffect(null); hasPathEffect = false; }
         paint.setStyle(stroke ? PaintStyle.Stroke : PaintStyle.Fill);
         paint.setStrokeWidth(state.width);
         paint.setBlendMode(BlendMode.SrcOver);
         if (typeof colour === 'string') {
-            const rgba = Skia.Color(colour);
+            const rgba = resolveColor(colour);
             paint.setColor(rgba); paint.setAlphaf(rgba[3] * state.alpha);
         } else {
             let shader = shaders.get(colour.gradient);
             if (!shader) {
                 const gradient = gradients.get(colour.gradient);
                 if (!gradient) throw new Error('Atmosphere gradient is unavailable');
-                const colors = gradient.stops.map(([, value]) => Skia.Color(value));
+                const stopColors = gradient.stops.map(([, value]) => resolveColor(value));
                 const positions = gradient.stops.map(([position]) => position);
                 const p = gradient.points;
                 shader = gradient.kind === 'linear'
-                    ? Skia.Shader.MakeLinearGradient({ x: p[0], y: p[1] }, { x: p[2], y: p[3] }, colors, positions, TileMode.Clamp)
-                    : Skia.Shader.MakeTwoPointConicalGradient({ x: p[0], y: p[1] }, p[2], { x: p[3], y: p[4] }, p[5], colors, positions, TileMode.Clamp);
+                    ? Skia.Shader.MakeLinearGradient({ x: p[0], y: p[1] }, { x: p[2], y: p[3] }, stopColors, positions, TileMode.Clamp)
+                    : Skia.Shader.MakeTwoPointConicalGradient({ x: p[0], y: p[1] }, p[2], { x: p[3], y: p[4] }, p[5], stopColors, positions, TileMode.Clamp);
                 shaders.set(colour.gradient, shader);
             }
-            paint.setColor(Skia.Color('#fff')); paint.setAlphaf(state.alpha); paint.setShader(shader);
+            paint.setColor(resolveColor('#fff')); paint.setAlphaf(state.alpha); paint.setShader(shader);
+            hasShader = true;
         }
         if (stroke && state.dash.length) {
             const dash = Skia.PathEffect.MakeDash([...state.dash], 0);
             paint.setPathEffect(dash); dash?.dispose();
+            hasPathEffect = true;
         }
     };
-    const textFont = () => {
-        let font = fonts.get(state.font);
-        if (font) return font;
-        const match = /^(\d+)\s+([\d.]+)px\s+(.*)$/.exec(state.font);
+    const textFontEntry = () => {
+        let entry = fonts.get(state.font);
+        if (entry) return entry;
+        const match = MOMENT_FONT_RE.exec(state.font);
         if (!match) throw new Error('Atmosphere moment font is invalid');
         const weight = Number(match[1]), size = Number(match[2]);
-        const mono = /plex\s*mono|monospace/i.test(match[3]);
+        const mono = MONO_FONT_RE.test(match[3]);
         const face = mono ? (weight >= 600 ? env.monoStrong : env.mono) : weight >= 600 ? env.sansStrong : weight >= 500 ? env.sansMedium : env.sans;
-        font = Skia.Font(face, size); fonts.set(state.font, font);
-        return font;
+        entry = { font: Skia.Font(face, size) };
+        fonts.set(state.font, entry);
+        return entry;
     };
     try {
         for (const command of commands) {
@@ -96,11 +114,23 @@ export function paintNativeMomentCommands(canvas: SkCanvas, commands: readonly M
                 case 'fillRect': apply(state.fill); canvas.drawRect(Skia.XYWHRect(command[1], command[2], command[3], command[4]), paint); break;
                 case 'setLineDash': state.dash = command[1]; break;
                 case 'fillText': {
-                    apply(state.fill); const font = textFont(); const metrics = font.getMetrics();
-                    const width = font.getGlyphWidths(font.getGlyphIDs(command[1])).reduce((sum, n) => sum + n, 0);
-                    const x = command[2] - (state.align === 'center' ? width / 2 : 0);
-                    const y = command[3] - (state.baseline === 'middle' ? (metrics.ascent + metrics.descent) / 2 : state.baseline === 'top' ? metrics.ascent : 0);
-                    canvas.drawText(command[1], x, y, paint, font); break;
+                    apply(state.fill);
+                    const entry = textFontEntry();
+                    const font = entry.font;
+                    let x = command[2];
+                    if (state.align === 'center') {
+                        const widths = font.getGlyphWidths(font.getGlyphIDs(command[1]));
+                        let width = 0;
+                        for (let i = 0; i < widths.length; i++) width += widths[i];
+                        x -= width / 2;
+                    }
+                    let y = command[3];
+                    if (state.baseline !== 'alphabetic') {
+                        const metrics = (entry.metrics ??= font.getMetrics());
+                        y -= state.baseline === 'middle' ? (metrics.ascent + metrics.descent) / 2 : metrics.ascent;
+                    }
+                    canvas.drawText(command[1], x, y, paint, font);
+                    break;
                 }
                 case 'drawImage':
                     if (env.mark) { apply('#fff'); canvas.drawImageRect(env.mark, Skia.XYWHRect(0, 0, env.mark.width(), env.mark.height()), Skia.XYWHRect(command[2], command[3], command[4], command[5]), paint); }
@@ -108,6 +138,6 @@ export function paintNativeMomentCommands(canvas: SkCanvas, commands: readonly M
             }
         }
     } finally {
-        path.dispose(); paint.dispose(); fonts.forEach(font => font.dispose()); shaders.forEach(shader => shader.dispose());
+        path.dispose(); paint.dispose(); fonts.forEach(entry => entry.font.dispose()); shaders.forEach(shader => shader.dispose());
     }
 }

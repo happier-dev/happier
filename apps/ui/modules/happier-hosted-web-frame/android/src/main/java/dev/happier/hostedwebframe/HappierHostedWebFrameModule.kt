@@ -97,6 +97,10 @@ class HappierHostedWebFrameModule : Module() {
         view.setExternalHttpLinks(enabled)
       }
 
+      OnViewDidUpdateProps { view ->
+        view.commitProps()
+      }
+
       AsyncFunction("postHostMessage") { view: HostedWebArtifactView, serializedMessage: String ->
         view.postHostMessage(serializedMessage)
       }

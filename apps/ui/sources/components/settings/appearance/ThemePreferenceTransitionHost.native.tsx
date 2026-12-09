@@ -5,7 +5,7 @@ import Animated, { cancelAnimation, Easing, runOnJS, useAnimatedStyle, useShared
 import { Canvas, Image, Picture, createPicture, type SkCanvas, type SkImage } from '@shopify/react-native-skia';
 import { captureNativeLayer } from '@/components/ui/motion/stepMotion/freezeLayer.native';
 import { createThemeHorizonGlyphSampler, FURTHER_PLANET_MOMENT_TIMINGS, themeHorizonGlyphCell } from '@happier-dev/brand/planet-moments';
-import { useAtmosphereMoment } from '@/components/atmosphere/atmosphereMoments';
+import { isAtmosphereMomentOn, readAtmosphereMoments } from '@/components/atmosphere/atmosphereMoments';
 import { useNativeMomentEnvironment } from '@/components/atmosphere/useNativeMomentEnvironment';
 import { GlyphSurface, type GlyphMotion, type GlyphSurfaceReadiness } from '@/components/atmosphere/glyph/GlyphSurface.native';
 import { readThemeRuntimeInk } from '@/theme/profiles/themeProfileRuntime';
@@ -26,13 +26,11 @@ export function ThemePreferenceTransitionHost(props: Readonly<{ children: React.
     const [size, setSize] = React.useState({ width: 0, height: 0 });
     const [overlay, setOverlay] = React.useState<Overlay | null>(null);
     const [playing, setPlaying] = React.useState(false);
-    const moment = useAtmosphereMoment('themeSwitch');
     const signedIn = useOptionalAuth()?.isAuthenticated === true;
-    const preference = React.useRef(false); preference.current = moment.on && signedIn;
+    const signedInRef = React.useRef(signedIn);
+    signedInRef.current = signedIn;
     const complete = React.useRef<(() => void) | null>(null);
     const disposed = React.useRef(false);
-    const reveal = useSharedValue(0);
-    const clip = useAnimatedStyle(() => ({ height: size.height * (1 - reveal.value) }));
     const finish = React.useCallback(() => { complete.current?.(); complete.current = null; }, []);
     const handleLayout = React.useCallback((event: LayoutChangeEvent) => {
         const { width, height } = event.nativeEvent.layout;
@@ -44,7 +42,6 @@ export function ThemePreferenceTransitionHost(props: Readonly<{ children: React.
     }, []);
     React.useEffect(() => {
         disposed.current = false;
-        let horizon = false;
         const controller = createNativeThemePreferenceTransitionController({
             async captureSurface() {
                 const view = surface.current;
@@ -57,8 +54,7 @@ export function ThemePreferenceTransitionHost(props: Readonly<{ children: React.
                 return image;
             },
             showOverlay(image, direction = 'sunrise') {
-                horizon = preference.current;
-                reveal.value = 0;
+                const horizon = signedInRef.current && isAtmosphereMomentOn(readAtmosphereMoments(), 'themeSwitch');
                 overlayActiveRef.current = true;
                 const latestSize = sizeRef.current;
                 setSize(prev => (prev.width === latestSize.width && prev.height === latestSize.height ? prev : latestSize));
@@ -68,8 +64,7 @@ export function ThemePreferenceTransitionHost(props: Readonly<{ children: React.
             waitForFrame: () => new Promise<void>(resolve => requestAnimationFrame(() => resolve())),
             animateOverlay: () => disposed.current ? undefined : new Promise<void>(resolve => {
                 complete.current = resolve;
-                if (horizon) setPlaying(true);
-                else reveal.value = withTiming(1, { duration: THEME_TRANSITION_DURATION_MS, easing: Easing.bezier(...THEME_TRANSITION_EASING_BEZIER) }, () => { runOnJS(finish)(); });
+                setPlaying(true);
             }),
             hideOverlay() {
                 overlayActiveRef.current = false;
@@ -78,16 +73,47 @@ export function ThemePreferenceTransitionHost(props: Readonly<{ children: React.
             releaseSurface: image => image.dispose(),
         });
         const unregister = registerNativeThemePreferenceTransitionController(controller);
-        return () => { disposed.current = true; overlayActiveRef.current = false; unregister(); cancelAnimation(reveal); finish(); };
-    }, [reveal, finish]);
+        return () => { disposed.current = true; overlayActiveRef.current = false; unregister(); finish(); };
+    }, [finish]);
     return <View style={FLEX_ONE_STYLE} onLayout={handleLayout}>
         <View ref={surface} collapsable={false} style={FLEX_ONE_STYLE}>{props.children}</View>
         {overlay ? <View pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={StyleSheet.absoluteFill}>
-            {overlay.horizon ? <HorizonOverlay overlay={overlay} size={size} playing={playing} onDone={finish} /> : <Animated.View style={[StyleSheet.absoluteFill, { overflow: 'hidden' }, clip]}>
-                <CapturedTheme image={overlay.image} size={size} />
-            </Animated.View>}
+            {overlay.horizon
+                ? <HorizonOverlay overlay={overlay} size={size} playing={playing} onDone={finish} />
+                : <ThemeWipeOverlay image={overlay.image} size={size} playing={playing} onDone={finish} />}
         </View> : null}
     </View>;
+}
+
+const WIPE_OVERFLOW_STYLE = Object.freeze({ overflow: 'hidden' as const });
+
+function ThemeWipeOverlay({ image, size, playing, onDone }: Readonly<{
+    image: SkImage;
+    size: { width: number; height: number };
+    playing: boolean;
+    onDone: () => void;
+}>) {
+    const reveal = useSharedValue(0);
+    const clip = useAnimatedStyle(() => ({ height: size.height * (1 - reveal.value) }), [reveal, size.height]);
+    const containerStyle = React.useMemo(
+        () => [StyleSheet.absoluteFill, WIPE_OVERFLOW_STYLE, clip],
+        [clip],
+    );
+    React.useEffect(() => {
+        if (!playing) {
+            reveal.value = 0;
+            return;
+        }
+        reveal.value = withTiming(
+            1,
+            { duration: THEME_TRANSITION_DURATION_MS, easing: Easing.bezier(...THEME_TRANSITION_EASING_BEZIER) },
+            () => { runOnJS(onDone)(); },
+        );
+        return () => cancelAnimation(reveal);
+    }, [onDone, playing, reveal]);
+    return <Animated.View style={containerStyle}>
+        <CapturedTheme image={image} size={size} />
+    </Animated.View>;
 }
 
 function HorizonOverlay({ overlay, size, playing, onDone }: Readonly<{

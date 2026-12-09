@@ -318,16 +318,20 @@ export function HostedArtifactFrame(props: HostedArtifactFrameProps): React.Reac
     React.useEffect(() => {
         if (!adapter) props.onUnavailable?.('native_frame_adapter_unavailable');
     }, [adapter, props.onUnavailable]);
+    const source = React.useMemo(
+        () => ({
+            kind: 'artifact' as const,
+            token: props.artifactHandleToken,
+            initialPathAndQuery: props.initialPathAndQuery,
+        }),
+        [props.artifactHandleToken, props.initialPathAndQuery],
+    );
     if (!adapter) return null;
     return (
         <LoadedHostedNativeFrame
             {...props}
             adapter={adapter}
-            source={{
-                kind: 'artifact',
-                token: props.artifactHandleToken,
-                initialPathAndQuery: props.initialPathAndQuery,
-            }}
+            source={source}
         />
     );
 }
@@ -570,31 +574,41 @@ function RegisteredInlineDocumentFrame(
         retireCurrentGeneration('native_inline_document_load_failed');
     }, [props.onBlockedNavigation, retireCurrentGeneration]);
 
-    if (!adapter || !generation || registeredToken !== generation.token) return null;
     const bridge = props.bridge;
-    const onMcpAppMessage = (event: HostedArtifactFrameNativeMessageEvent) => {
-        if (!appRelay || registeredTokenRef.current !== generation.token) return;
-        const { data, url } = event.nativeEvent ?? {};
-        if (typeof data !== 'string' || typeof url !== 'string') return;
-        let message: unknown;
-        try {
-            if (readPluginHostedWebBridgeFrameOriginV1(new URL(url)) !== generation.physicalFrameOrigin) return;
-            message = JSON.parse(data);
-        } catch {
-            return;
+    const inlineSource = React.useMemo(
+        () => (generation ? { kind: 'inlineDocument' as const, token: generation.token } : null),
+        [generation],
+    );
+    const onMessage = React.useMemo(() => {
+        if (!generation) return undefined;
+        if (appRelay) {
+            return (event: HostedArtifactFrameNativeMessageEvent) => {
+                if (registeredTokenRef.current !== generation.token) return;
+                const { data, url } = event.nativeEvent ?? {};
+                if (typeof data !== 'string' || typeof url !== 'string') return;
+                let message: unknown;
+                try {
+                    if (readPluginHostedWebBridgeFrameOriginV1(new URL(url)) !== generation.physicalFrameOrigin) return;
+                    message = JSON.parse(data);
+                } catch {
+                    return;
+                }
+                if (appRelay.isRetiredMessage(message)) {
+                    retireCurrentGeneration('native_inline_document_load_failed');
+                    return;
+                }
+                appRelay.channel.receive(message);
+            };
         }
-        if (appRelay.isRetiredMessage(message)) {
-            retireCurrentGeneration('native_inline_document_load_failed');
-            return;
-        }
-        appRelay.channel.receive(message);
-    };
-    const onMessage = appRelay ? onMcpAppMessage : bridge
-        ? createPluginHostedWebNativeMessageBridge({
-            bridge,
-            physicalFrameOrigin: generation.physicalFrameOrigin,
-        })
-        : undefined;
+        return bridge
+            ? createPluginHostedWebNativeMessageBridge({
+                bridge,
+                physicalFrameOrigin: generation.physicalFrameOrigin,
+            })
+            : undefined;
+    }, [appRelay, bridge, generation, retireCurrentGeneration]);
+
+    if (!adapter || !generation || !inlineSource || registeredToken !== generation.token) return null;
     const { onUnavailable: _onUnavailable, ...frameProps } = props;
     const attachHostMessages = appRelay?.channel.attach ?? bridge?.attachHostMessages;
     return (
@@ -602,7 +616,7 @@ function RegisteredInlineDocumentFrame(
             key={generation.token}
             {...frameProps}
             adapter={adapter}
-            source={{ kind: 'inlineDocument', token: generation.token }}
+            source={inlineSource}
             onLoadError={handleInlineLoadError}
             onBlockedNavigation={handleInlineBlockedNavigation}
             {...(attachHostMessages ? { attachHostMessages } : {})}
