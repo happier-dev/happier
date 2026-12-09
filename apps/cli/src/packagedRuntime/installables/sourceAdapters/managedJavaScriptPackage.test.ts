@@ -1,6 +1,6 @@
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { InstallableDependencyDescriptorSchema } from '@happier-dev/protocol/installables';
 import { getRuntimeInstallableAdapterForDescriptor } from '../registry';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -16,6 +16,40 @@ const descriptor = InstallableDependencyDescriptorSchema.parse({
 });
 
 describe('managed JavaScript package executable', () => {
+    it('launches an existing stable-channel package and reports installed and available versions separately', async () => {
+        await withTempDir('happier-managed-js-stable-', async home => {
+            const stable = InstallableDependencyDescriptorSchema.parse({
+                ...descriptor, source: { ...descriptor.source, version: 'latest' },
+            });
+            const adapter = await getRuntimeInstallableAdapterForDescriptor(stable, { ownerId: 'acme.language' });
+            const env = { HAPPIER_HOME_DIR: home, HAPPIER_JS_RUNTIME_PATH: process.execPath, PATH: '' };
+            const packageRoot = join(home, 'tools', 'providers', descriptor.key, 'current', 'workspace', 'node_modules', '@acme', 'language');
+            await mkdir(packageRoot, { recursive: true });
+            await writeFile(join(packageRoot, 'package.json'), JSON.stringify({
+                name: '@acme/language', version: '1.2.3', bin: { 'language-server': 'server.cjs' },
+            }));
+            const entry = join(packageRoot, 'server.cjs');
+            await writeFile(entry, 'process.exit(0);');
+            const registry = vi.fn(async () => Response.json({ version: '1.3.0' }));
+            vi.stubGlobal('fetch', registry);
+            try {
+                expect(await adapter.resolveLaunchCommand?.({ env })).toMatchObject({
+                    ok: true, command: process.execPath, args: [await realpath(entry)],
+                });
+                expect(await adapter.detectCapabilityStatus?.({ env })).toMatchObject({
+                    installed: true, installedVersion: '1.2.3',
+                });
+                expect(registry).not.toHaveBeenCalled();
+                expect(await adapter.detectCapabilityStatus?.({ env, includeLatestVersion: true })).toMatchObject({
+                    installed: true, installedVersion: '1.2.3', availableVersion: '1.3.0',
+                });
+                expect(registry).toHaveBeenCalledWith(
+                    'https://registry.npmjs.org/@acme%2Flanguage/latest', expect.anything(),
+                );
+            } finally { vi.unstubAllGlobals(); }
+        });
+    });
+
     it('runs the exact installed package entry with empty PATH, without a shell launcher or acquisition on read', async () => {
         await withTempDir('happier-managed-js-package-', async home => {
             const adapter = await getRuntimeInstallableAdapterForDescriptor(descriptor, { ownerId: 'acme.language' });

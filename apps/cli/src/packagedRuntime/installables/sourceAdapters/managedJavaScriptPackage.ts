@@ -3,7 +3,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import type { InstallableDependencyDescriptor } from '@happier-dev/protocol/installables';
 import { PluginManagedDependencyContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/managedDependencies';
 import {
-    installAgentCliForRuntime, removeAgentCliManagedInstallForRuntime,
+    fetchAgentCliLatestVersion, installAgentCliForRuntime, removeAgentCliManagedInstallForRuntime,
     resolveAgentCliManagedCommandPathForRuntime, resolveDirectJavaScriptRuntimeCommand,
     resolveExistingManagedJavaScriptRuntimeCommand, resolvePlatformFromNodePlatform,
     resolveManagedPackageJavaScriptEntry,
@@ -27,50 +27,63 @@ export function getManagedJavaScriptPackageRuntimeInstallableAdapter(
             packageName: source.packageName, version: source.version }] }).success) return null;
     const packageName = source.packageName;
     const version = source.version;
+    const followsStable = version === 'latest';
     // Reuse the canonical package acquisition/coordinator and its lock, promotion, cancellation and cleanup.
     // This runtime descriptor is an installation recipe, never an Agent contribution or session binding.
     const runtimeSpec: AgentCliRuntimeDescriptor = {
         id: descriptor.key, title: descriptor.display.name, binaryName, sourcePreferenceDefault: 'managed-first',
-        managedInstall: { kind: 'managed_package', packageName: `${packageName}@${version}`, binaryName,
+        managedInstall: { kind: 'managed_package', packageName: followsStable ? packageName : `${packageName}@${version}`, binaryName,
             packageBinarySetup: { kind: 'npm_package_bin', packageName, version, bin: binaryName } },
         manualInstallKind: 'none', manualInstallRecipes: {}, acceptsJavaScriptFileOverride: false,
     };
     const environment = (env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv => env ?? { ...process.env, HAPPIER_HOME_DIR: configuration.happyHomeDir };
     const unavailable = (): RuntimeInstallableLaunchCommandResolution => ({ ok: false,
-        errorMessage: 'The pinned JavaScript package or managed runtime is not installed', canAutoInstall: false });
-    const resolve = async (env?: NodeJS.ProcessEnv): Promise<RuntimeInstallableLaunchCommandResolution> => {
+        errorMessage: 'The required JavaScript package or managed runtime is not installed', canAutoInstall: false });
+    const resolve = (env?: NodeJS.ProcessEnv) => {
         const processEnv = environment(env);
         const selectedRuntime = resolveExistingManagedJavaScriptRuntimeCommand(processEnv);
-        if (!selectedRuntime) return unavailable();
+        if (!selectedRuntime) return null;
         const command = resolveDirectJavaScriptRuntimeCommand({ isBunRuntime: false, processEnv, currentExecPath: selectedRuntime });
-        if (!command || !isAbsolute(command)) return unavailable();
+        if (!command || !isAbsolute(command)) return null;
         const launcher = resolveAgentCliManagedCommandPathForRuntime(runtimeSpec, { processEnv });
         const executable = resolveManagedPackageJavaScriptEntry({
             workspaceDir: join(dirname(dirname(launcher)), 'workspace'), packageName, version, bin: binaryName,
         });
-        return executable ? { ok: true, command, args: [executable], source: 'managed' } : unavailable();
+        return executable ? { command, ...executable } : null;
+    };
+    const resolveLaunch = (env?: NodeJS.ProcessEnv): RuntimeInstallableLaunchCommandResolution => {
+        const selected = resolve(env);
+        return selected ? { ok: true, command: selected.command, args: [selected.entry], source: 'managed' } : unavailable();
     };
     return {
         key: descriptor.key, capabilityId: descriptor.capabilityId,
         async detectCapabilityStatus(params = {}) {
-            const installed = (await resolve(params.env)).ok;
+            const installedVersion = resolve(params.env)?.version ?? null;
+            const installed = installedVersion !== null;
+            const latest = followsStable && params.includeLatestVersion && (installed || !params.onlyIfInstalled)
+                ? (await fetchAgentCliLatestVersion({
+                    runtimeSpec, installSource: 'managed', env: environment(params.env),
+                }).catch(() => null))?.latestVersion
+                : undefined;
             // One producer serves managed-dependency readiness and the capability/Tools reader.
-            return { installed, installedVersion: installed ? version : null, sourceKind: 'managed_package',
-                ...(installed ? { version, availableVersion: version } : {}) };
+            const availableVersion = followsStable ? latest : installedVersion;
+            return { installed, installedVersion, sourceKind: 'managed_package',
+                ...(installedVersion ? { version: installedVersion } : {}),
+                ...(availableVersion ? { availableVersion } : {}) };
         },
         async detectLaunchResolution(params = {}) {
-            const launch = await resolve(params.env);
+            const launch = resolveLaunch(params.env);
             return { availability: launch.ok ? { ok: true } : { ok: false, errorMessage: launch.errorMessage },
                 canAutoInstall: false, canBackgroundAutoUpdate: false };
         },
-        resolveLaunchCommand: params => resolve(params?.env),
+        resolveLaunchCommand: async params => resolveLaunch(params?.env),
         async installOrUpgrade(options = {}) {
             const platform = resolvePlatformFromNodePlatform(process.platform);
             if (!platform) return { ok: false, errorMessage: 'Managed JavaScript packages are unavailable on this platform', logPath: null };
             const result = await installAgentCliForRuntime({ runtimeSpec, platform, env: environment(options.env),
                 sourcePolicy: 'managed_only', skipIfInstalled: false, signal: options.signal, onProgress: options.onProgress });
             if (!result.ok) return { ok: false, errorMessage: result.errorMessage, logPath: result.logPath };
-            const launch = await resolve(options.env);
+            const launch = resolveLaunch(options.env);
             return launch.ok ? { ok: true, logPath: result.logPath }
                 : { ok: false, errorMessage: launch.errorMessage, logPath: result.logPath };
         },

@@ -10,11 +10,13 @@ describe('PluginManagedDependencyContributionV2Schema', () => {
       expect(PluginManagedDependencyContributionV2Schema.safeParse({ ...dependency, sources: [source] }).success).toBe(false);
     }
   });
-  it('admits pinned managed JavaScript packages and refuses ranges, paths and undeclared executables', () => {
+  it('admits the stable channel and exact managed JavaScript package versions', () => {
     const source = { kind: 'managedJavaScriptPackage', installId: 'dep.acme.json', packageName: '@acme/languages', version: '4.10.0' };
     const dependency = { id: 'json', title: 'JSON', executable: 'json-server', sources: [source] };
     expect(PluginManagedDependencyContributionV2Schema.parse(dependency)).toEqual(dependency);
-    for (const patch of [{ version: '^4.10.0' }, { version: 'latest' }, { packageName: '../project' }, { packageName: 'https://example.test/code.tgz' }, { command: 'node' }]) {
+    const stable = { ...dependency, sources: [{ ...source, version: 'latest' }] };
+    expect(PluginManagedDependencyContributionV2Schema.parse(stable)).toEqual(stable);
+    for (const patch of [{ version: '^4.10.0' }, { version: 'next' }, { packageName: '../project' }, { packageName: 'https://example.test/code.tgz' }, { command: 'node' }]) {
       expect(PluginManagedDependencyContributionV2Schema.safeParse({ ...dependency, sources: [{ ...source, ...patch }] }).success).toBe(false);
     }
     expect(PluginManagedDependencyContributionV2Schema.safeParse({ ...dependency, executable: undefined }).success).toBe(false);

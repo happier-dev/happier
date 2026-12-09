@@ -8331,7 +8331,8 @@ type acquisition disabled. The archive keeps the standard-library declarations
 beside its executable; see [binary runtime](binary-runtime.md#native-language-server-acquisition-03-development-source).
 
 JavaScript language servers can declare a `managedJavaScriptPackage` source in
-`managedDependencies`, with an exact `packageName`, `version`, and `installId`.
+`managedDependencies`, with a `packageName`, `version`, and `installId`.
+The version is an exact npm package version or the `latest` stable dist-tag.
 The dependency's `executable` names a bin in the installed package's metadata.
 The shared managed package installer retains its dependencies and disables
 lifecycle scripts. The resolver runs the JavaScript entry through the existing

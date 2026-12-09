@@ -33,6 +33,12 @@ It does not execute the npm shell shim, search PATH, install a missing runtime,
 or fetch a package when a file opens. Missing prerequisites use the ordinary
 Install flow. External plugins use this same source and resolver.
 
+Clawpatch uses the same managed JavaScript package source with the npm
+`latest` dist-tag. The existing install and upgrade operation resolves the
+tag and records the exact package version in the promoted workspace. Machine
+Tools reads that version from installed npm metadata. An explicit update check
+reads the vendor's current stable version. Launch uses the installed package.
+
 The development `lang-markdown` plugin declares native Marksman 2026-02-08
 through the checksum-pinned executable-asset path. Its release supplies Linux
 x64/arm64, universal macOS, and Windows x64 assets; Windows arm64 is unavailable.

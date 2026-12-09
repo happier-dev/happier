@@ -65,7 +65,7 @@ export const CLAWPATCH_PLUGIN = definePlugin({
       title: 'clawpatch executable', executable: 'clawpatch',
       platforms: ['linux', 'macos', 'windows'], architectures: ['x64', 'arm64'],
       sources: [{ kind: 'managedJavaScriptPackage', installId: 'dep.review-clawpatch',
-        packageName: 'clawpatch', version: '0.8.4' }],
+        packageName: 'clawpatch', version: 'latest' }],
     },
   },
 });

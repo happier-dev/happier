@@ -194,14 +194,16 @@ export async function installManagedPackageAgentCli(params: Readonly<{
         .join(delimiter);
     }
     const { packageName, allowBuild } = params.managedInstall;
-    // Named vendor runtimes follow stable. Configured ACP definitions and
-    // dependency recipes already carry an explicit package identity/version.
-    const followsStable = !packageSetup && /^(?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]*$/i.test(packageName);
+    // Built-in Agents declare a bare npm identity. Typed package recipes can
+    // opt into the same channel or carry an exact version (including custom ACP).
+    const stablePackageName = packageSetup?.version === AGENT_RUNTIME_NPM_STABLE_TAG
+      ? packageSetup.packageName
+      : !packageSetup && /^(?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]*$/i.test(packageName) ? packageName : null;
     const addArgs = [
-      '--dir', workspaceDir, 'add', followsStable ? `${packageName}@${AGENT_RUNTIME_NPM_STABLE_TAG}` : packageName,
+      '--dir', workspaceDir, 'add', stablePackageName ? `${stablePackageName}@${AGENT_RUNTIME_NPM_STABLE_TAG}` : packageName,
       // Save pnpm's resolved version in the promoted workspace. Exempt only
       // the vendor package from the release-age hold, keeping it for dependencies.
-      ...(followsStable ? ['--save-exact', `--config.minimum-release-age-exclude=${packageName}`] : []),
+      ...(stablePackageName ? ['--save-exact', `--config.minimum-release-age-exclude=${stablePackageName}`] : []),
       ...(allowBuild === true
         ? [`--allow-build=${packageName}`, '--ignore-scripts=false']
         : ['--ignore-scripts']),
@@ -231,7 +233,7 @@ export async function installManagedPackageAgentCli(params: Readonly<{
     const packageBinarySetup = params.managedInstall.packageBinarySetup;
     const selectedPackageBin = packageBinarySetup?.kind === 'npm_package_bin'
       ? resolveManagedPackageBin({ workspaceDir, ...packageBinarySetup }) : params.managedInstall.binaryName;
-    if (!selectedPackageBin) throw new Error('Installed npm package does not provide an unambiguous executable at the pinned version');
+    if (!selectedPackageBin) throw new Error('Installed npm package does not provide an unambiguous executable for the selected release');
     await writeManagedPackageLauncher({
       outputPath: launcherPath,
       workspaceDir: launcherWorkspaceDir,
