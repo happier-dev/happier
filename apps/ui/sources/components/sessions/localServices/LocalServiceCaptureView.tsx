@@ -281,15 +281,13 @@ export function LocalServiceCaptureView(
   const stale = bodyKind === 'list' && failed;
   // The bar says only "Preparing" or "Capture on", and only when no line already says the capture's state.
   // Waiting already says capture is on and listening, so the bar does not repeat it as a bare "Capture on".
-  const statusText = stale || gaps !== null || restartRequired || bodyKind === 'waiting'
+  const statusText = stale || gaps !== null || restartRequired || bodyKind === 'waiting' || enabled === false
     ? null
     : ready?.preparing
       ? t('deploymentTelemetry.local.preparing')
-      : enabled === false && bodyKind === 'list'
-        ? t('ui.pluginUi.captureRetained')
-        : enabled
-          ? t('deploymentTelemetry.local.on')
-          : null;
+      : enabled
+        ? t('deploymentTelemetry.local.on')
+        : null;
   // The time window and "…" stand over the rows, in one place on every tab. They are there while a list is (or is about
   // to be) shown, and give way while one request's detail is the page on a phone: a window does not apply to a single
   // request (lab dbCapture-tracep), nor to a capture that did not answer.
@@ -448,6 +446,19 @@ export function LocalServiceCaptureView(
         />
       ) : null}
       <View style={styles.lines}>
+        {enabled === false && bodyKind === 'list' ? (
+          <SurfaceFreshnessLine
+            testID={`${testID}-retained`}
+            reason={t('ui.pluginUi.captureRetained')}
+            action={approval.approvalPending ? undefined : {
+              label: t('deploymentTelemetry.local.turnOn'),
+              onPress: turnOn,
+              busy: turningOn,
+              disabled: turningOn,
+              testID: `${testID}-turn-on`,
+            }}
+          />
+        ) : null}
         {restartRequired ? (
           <SurfaceFreshnessLine
             testID={`${testID}-restart`}

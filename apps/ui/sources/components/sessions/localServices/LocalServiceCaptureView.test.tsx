@@ -283,11 +283,17 @@ describe('LocalServiceCaptureView', () => {
     } finally { await screen.unmount(); }
   });
 
-  it('keeps retained endpoints and Clear when recording is off', async () => {
-    const { invoke } = machine(call => call.actionId.endsWith('/capture/status')
-      ? { ok: true, source, coverage, enabled: false }
-      : { ok: true, source, items: [{ serviceName: 'web', method: 'GET', route: '/invoices/:id',
-          requestCount: 52, errorCount: 0, errorRate: 0, totalDurationMs: 52, databaseTimeMs: 12 }] });
+  it('turns recording on without clearing retained endpoints', async () => {
+    let enabled = false;
+    const { invoke, calls } = machine(call => {
+      if (call.actionId.endsWith('/capture/configure')) {
+        enabled = true;
+        return { ok: true, enabled };
+      }
+      if (call.actionId.endsWith('/capture/status')) return { ok: true, source, coverage, enabled };
+      return { ok: true, source, items: [{ serviceName: 'web', method: 'GET', route: '/invoices/:id',
+        requestCount: 52, errorCount: 0, errorRate: 0, totalDurationMs: 52, databaseTimeMs: 12 }] };
+    });
     const screen = await renderScreen(view(invoke));
     try {
       await settle();
@@ -298,6 +304,17 @@ describe('LocalServiceCaptureView', () => {
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 60)); });
       expect(screen.findByTestId('capture-menu.clear')).not.toBeNull();
       expect(screen.findByTestId('capture-menu.turn-off')).toBeNull();
+      await screen.pressByTestIdAsync('capture-menu');
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 60)); });
+      expect(screen.findByTestId('capture-turn-on')).not.toBeNull();
+      await screen.pressByTestIdAsync('capture-turn-on');
+      await settle();
+      expect(calls.filter(call => call.actionId.endsWith('/capture/configure')).map(call => call.input)).toEqual([
+        { project: { serverId: 'home', machineId: 'laptop', projectId: 'billing-api' }, enabled: true },
+      ]);
+      expect(calls.some(call => call.actionId.endsWith('/capture/clear'))).toBe(false);
+      expect(screen.findByTestId('telemetry.capture.endpoint.GET /invoices/:id')).not.toBeNull();
+      expect(screen.findByTestId('capture-turn-on')).toBeNull();
     } finally { await screen.unmount(); }
   });
 
