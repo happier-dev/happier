@@ -273,8 +273,14 @@ describe('W28-I Native Mobile Pass 3 — Cold-Open Deferral & 120fps Gesture/Scr
         );
 
         const detector = screen.findByType(GestureDetector);
-        const pan = (detector.props.gesture as { gestures: [{ gestures: [{ __handlers: Record<string, (e: unknown) => void> }] }] })
-            .gestures[1].gestures[0];
+        type MockGestureNode = {
+            __handlers?: Record<string, (e: unknown) => void>;
+            gestures?: ReadonlyArray<MockGestureNode>;
+        };
+        const pan = (detector.props.gesture as MockGestureNode).gestures?.[1]?.gestures?.[0];
+        if (!pan?.__handlers) {
+            throw new Error('Expected UsageScrubLens pan gesture node with handlers');
+        }
 
         bridgeCounts.runOnJS = 0;
         await act(async () => {

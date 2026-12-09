@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import cliDistBuildManifest from '@happier-dev/cli-common/cliDistBuildManifest';
+import { readRecordedCliDistBuildManifestFingerprint } from '@happier-dev/cli-common/cliDistBuildManifest';
 import {
   readDefaultManagedReleaseChannelSync,
   resolveInstalledFirstPartyComponentPaths,
@@ -190,7 +190,7 @@ export function resolvePackagedRuntimeEntrypoint(
     }
 
     const recordedCandidate = existingCandidates.find(
-      (candidate) => cliDistBuildManifest.readRecordedCliDistBuildManifestFingerprint(
+      (candidate) => readRecordedCliDistBuildManifestFingerprint(
         dirname(candidate),
       ) !== null,
     );
