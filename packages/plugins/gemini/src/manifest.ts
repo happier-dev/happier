@@ -4,6 +4,7 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HookHandler } from '@happier-dev/plugin-sdk/hooks';
 
+import { GEMINI_ACP_RUNTIME_DEFINITION } from './agent/acp/definition.js';
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { GEMINI_ACP_COMMAND, GEMINI_PREFLIGHT_SESSION_CONTROLS } from './agent/preflight/catalogs.js';
 import { geminiConnectedServiceStateSharingDescriptor } from './agent/connectedServices/descriptor.js';
@@ -97,7 +98,7 @@ export const GEMINI_PLUGIN = definePlugin({
     gemini: {
       declaration: {
         title: 'Gemini',
-        runtime: { kind: 'custom' },
+        runtime: { kind: 'custom', permissionModeMapping: GEMINI_ACP_RUNTIME_DEFINITION.permissionModeMapping },
         providerRequirements: {
           acceptsProtocols: ['gemini'],
           required: { streaming: true, toolRoundTrips: true },

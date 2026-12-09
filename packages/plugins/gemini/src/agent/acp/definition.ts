@@ -19,6 +19,15 @@ function projectGeminiMissingSession(evidence: AgentAcpTerminalEvidence): Plugin
 }
 
 export const GEMINI_ACP_RUNTIME_DEFINITION = Object.freeze({
+  // Gemini CLI advertises Plan only when enabled. The host still mediates
+  // read-only permission requests under the vendor's default approval mode.
+  permissionModeMapping: {
+    default: 'default',
+    'read-only': 'default',
+    'safe-yolo': ['auto_edit'],
+    yolo: ['yolo'],
+    plan: ['plan'],
+  },
   timeouts: {
     initMs: 120_000,
     idleMs: 500,

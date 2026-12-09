@@ -214,6 +214,7 @@ function writePublicComposerAgent(dir: string): string {
       // This scripted ACP producer supports these concrete modes for the raw-policy scenario.
       // Advertisement and setter admission share the producer's catalog.
       const inputPolicyModes = ['bypass', 'plan', 'ask'];
+      const geminiApprovalModes = ['default', 'auto_edit', 'yolo', 'plan'];
       const modeState = () => ({ currentModeId: 'default', availableModes: [
         { id: 'default', name: 'Default' }, { id: 'auto_edit', name: 'Auto edit' }, { id: 'yolo', name: 'YOLO' },
       ] });
@@ -237,6 +238,10 @@ function writePublicComposerAgent(dir: string): string {
         if (result.sessionId && scenario === 'configuration-update-input-policy') {
           result.modes = { currentModeId: inputPolicyModes[0],
             availableModes: inputPolicyModes.map(id => ({ id, name: id })) };
+        }
+        if (result.sessionId && scenario === 'configuration-update-gemini') {
+          selectedMode = 'default';
+          result.modes = { currentModeId: selectedMode, availableModes: geminiApprovalModes.map(id => ({ id, name: id })) };
         }
         if (result.sessionId && scenario.startsWith('configuration-update-candidates-')) {
           const ids = scenario.endsWith('legacy') ? ['legacy', 'ask']
@@ -585,7 +590,9 @@ function writePublicComposerAgent(dir: string): string {
                   }
               : { configOptions: [] });
           } else if (request.method === 'session/set_mode') {
-            if (scenario === 'configuration-update-input-policy' && !inputPolicyModes.includes(request.params.modeId)) {
+            const advertisedModes = scenario === 'configuration-update-input-policy' ? inputPolicyModes
+              : scenario === 'configuration-update-gemini' ? geminiApprovalModes : undefined;
+            if (advertisedModes && !advertisedModes.includes(request.params.modeId)) {
               send({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'mode not advertised' } });
               continue;
             }
@@ -3831,6 +3838,60 @@ describe('createPublicAcpSession', () => {
       } finally {
         unsubscribe();
         await operations.resetOrDisposeRuntime();
+      }
+    });
+  });
+
+  it('applies Gemini approval and Plan changes to the opened ACP Session', async () => {
+    await withTempDir('happier-gemini-approval-modes-', async dir => {
+      const fixture = createFixture(dir, 'configuration-update-gemini');
+      const resolved = await fixture.resolve();
+      fixture.resolve.mockResolvedValue({ ...resolved, toolId: 'gemini-cli' });
+      const { signal } = fixture.dependencies;
+      const runtime = await createGeminiAgentRuntime({
+        plugin: { id: GEMINI_PLUGIN_MANIFEST.id, version: GEMINI_PLUGIN_MANIFEST.version }, agent: { id: 'gemini' }, signal,
+      });
+      if (!runtime.sessions) throw new Error('Gemini must expose sessions');
+      const run: ExecService['run'] = async () => ({
+        termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
+        stdout: new TextEncoder().encode('--acp'), stderr: new Uint8Array(),
+        stdoutTruncated: false, stderrTruncated: false,
+      });
+      const context = {
+        signal,
+        services: { exec: { run, readEnvironment: () => ({}) } },
+        protocols: { acp: { open: (request: AgentSessionOpenRequest, options: AgentAcpRuntimeOptions) =>
+          createPublicAcpSession(request, options, { ...fixture.dependencies, agentId: 'gemini' }) } },
+      } as unknown as AgentSessionRuntimeContext;
+      const session = await runtime.sessions.open({
+        kind: 'create', sessionId: 'gemini-approval-modes', cwd: dir,
+        launchEnvironment: { values: { HOME: dir, GEMINI_CLI_HOME: dir, GEMINI_API_KEY: 'fixture-gemini-key' }, unset: [] },
+      }, context);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => events.push(event));
+      try {
+        const changes = [
+          { permissionIntent: 'safe-yolo', modeId: null, nativeMode: 'auto_edit' },
+          { permissionIntent: 'safe-yolo', modeId: 'plan', nativeMode: 'plan' },
+          { permissionIntent: 'default', modeId: null, nativeMode: 'default' },
+        ] as const;
+        for (const [index, { permissionIntent, modeId, nativeMode }] of changes.entries()) {
+          const updatedAtMs = index + 1;
+          await expect(session.updateConfiguration?.({
+            mode: { value: modeId, updatedAtMs }, model: { value: null, updatedAtMs: 0 },
+            permissionIntent: { value: permissionIntent, updatedAtMs }, options: {},
+          })).resolves.toMatchObject({ status: 'applied' });
+          events.length = 0;
+          await session.send({ inputIds: [`gemini-${index}`], input: { text: 'report approval mode' },
+            delivery: { kind: 'newTurn', turnId: `gemini-turn-${index}` } });
+          await collectUntil(events, 'turn-complete');
+          expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta',
+            text: JSON.stringify({ selectedMode: nativeMode, selectedModel: null, selectedOptions: {} }),
+          }));
+        }
+      } finally {
+        subscription.dispose();
+        await session.dispose();
       }
     });
   });
