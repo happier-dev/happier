@@ -8,14 +8,14 @@ import type { ProjectSourceV1, ProjectSourceOwnerV1 } from '@happier-dev/protoco
 import { resolveProjectSourceAccessInTx, type ProjectSourceAccess, type ProjectSourceAccessResult } from '@/app/projects/sources/projectSourceService';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { resolveMachinePrincipalAccessForMachinesInTx, resolveMachineAdmissionsWithPrincipalAccessInTx } from '@/app/machines/machineAccess';
-import { evaluateStoredMachineMaintenanceWindow } from '@/app/machines/machineMaintenancePolicy';
+import { evaluateStoredMachineMaintenanceWindow } from '../machines/machineMaintenancePolicy';
 import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { MaintenanceWindowEvaluationV1 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import type { Tx } from '@/storage/inTx';
-import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { withActionFailureDiagnostic, type ActionFailureDiagnosticInput } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { log } from '@/utils/logging/log';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -62,9 +62,8 @@ export function deploymentFailure<TError extends Extract<DeploymentActionFailure
 /** One placement refusal shape: credential_scope_denied carrying the deciding owner's next Action. */
 function projectDeploymentPlacementRefusal(details: Readonly<{ reason: string; requiredFact: string; remedy: string; machineId?: string; actionIds?: readonly string[] }>,
     phase: string): ActionExecuteFailure {
-    const error = Object.assign(new Error('credential_scope_denied'), { code: 'credential_scope_denied' });
     return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', details,
-        failureCause: projectActionFailureCauseV1(error, phase) };
+        failureCause: readActionFailureCauseV1({ phase: phase, errorClass: 'Error', errorCode: 'credential_scope_denied', httpStatus: null }) };
 }
 /** The root ran on another Machine than the Environment's recorded controller; callers never select a replacement. */
 export function projectDeploymentControllerPlacementFailure(controllerMachineId: string | null): ActionExecuteFailure {

@@ -6,7 +6,7 @@ import { createDeploymentDataSizeActionForHost } from './dataSize';
 
 afterEach(() => vi.restoreAllMocks());
 
-function createHostFixture(options: { template?: ReturnType<typeof createDeploymentEnvironmentDetailV1>['content']['template'] } = {}) {
+function createHostFixture(options: { template?: NonNullable<ReturnType<typeof createDeploymentEnvironmentDetailV1>['content']>['template'] } = {}) {
     const detail = createDeploymentEnvironmentDetailV1();
     detail.environment.serverId = 'home';
     detail.environment.id = 'env-1';

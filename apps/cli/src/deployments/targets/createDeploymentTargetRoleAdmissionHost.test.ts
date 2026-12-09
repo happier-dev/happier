@@ -1242,11 +1242,11 @@ it('batches N managed data target link artifact reads into 1 POST /v1/artifacts/
     }
 });
 
-it.each([
+it.each<readonly [string, 'plain' | 'e2ee', NonNullable<ActionExecutorContext['externalActionCredential']>['grant']]>([
     ['full-grant plain', 'plain', API_TOKEN_FULL_GRANT_V1],
     ['scoped-grant plain', 'plain', { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [ACTION_INVOKE_ACTION_ID_V1] }, approve: false }],
     ['full-grant e2ee', 'e2ee', API_TOKEN_FULL_GRANT_V1],
-] as const)('admits same-Account PAT provider deployment target-role Actions (%s) via token artifact store and signed HTTP projection', async (_label, mode, grant) => {
+])('admits same-Account PAT provider deployment target-role Actions (%s) via token artifact store and signed HTTP projection', async (_label, mode, grant) => {
     const stored = createDeploymentTargetRoleAdmissionFixture('branches.list');
     const serverIdentityId = 'srv_pat_role_test';
     const selected = stored.state.environment.targetLinks[0]!;
@@ -1374,7 +1374,7 @@ it.each([
         if (!projected) throw new Error(`Expected PAT account projection for ${mode}`);
         disposeProjection = projected.dispose;
 
-        const daemonPurposes = { owner: { id: 'daemon-purposes' } } as unknown as NonNullable<Awaited<ReturnType<NonNullable<Awaited<ReturnType<typeof createDeploymentTargetRoleAdmissionHost>>>['readConnectedAccountPurposes']>>>;
+        const daemonPurposes = { owner: { id: 'daemon-purposes' } } as unknown as NonNullable<Awaited<ReturnType<NonNullable<NonNullable<Awaited<ReturnType<typeof createDeploymentTargetRoleAdmissionHost>>>['readConnectedAccountPurposes']>>>>;
         const context: ActionExecutorContext = {
             externalActionExecutionAuthorization: authorization,
             externalActionCredential: { accountId, principalId, credentialId, grant },

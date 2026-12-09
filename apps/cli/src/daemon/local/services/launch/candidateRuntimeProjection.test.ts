@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1 } from '@happier-dev/deployments/telemetry';
 import { createNativeRuntimeProjectionForHost, type NativeComposeTelemetryProjectionFact } from './candidateRuntimeProjection';
+import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
 
 describe('createNativeRuntimeProjectionForHost own-collector sampler preservation', () => {
@@ -11,6 +12,7 @@ describe('createNativeRuntimeProjectionForHost own-collector sampler preservatio
         'suppresses collector export keys while preserving non-authored sampler keys in %s environment form',
         async form => {
             const root = await mkdtemp(join(tmpdir(), 'happier-candidate-projection-'));
+            const redaction = createProviderRedactionLease({ values: [] });
             try {
                 const projectionFile = join(root, 'projection.json');
                 const includeFile = join(root, 'include.json');
@@ -111,9 +113,10 @@ describe('createNativeRuntimeProjectionForHost own-collector sampler preservatio
                 });
 
                 await projection.prepare({
-                    host: { command: '/docker', prefix: [], cwd: root, env: { PATH: '/usr/bin' } },
+                    host: { command: '/docker', args: [], prefix: [], cwd: root, env: { PATH: '/usr/bin' } },
                     environmentNames,
                     telemetryEnvironmentNames: telemetryKeys,
+                    redaction,
                     assertCurrent: async () => {},
                     retainBytes() {},
                     emptyEnvironmentFile: async () => emptyEnvironmentFile,
@@ -163,6 +166,7 @@ describe('createNativeRuntimeProjectionForHost own-collector sampler preservatio
                     expect(written.services.web.environment).not.toContain(`${exportKey}=\${${exportKey}}`);
                 }
             } finally {
+                redaction.close();
                 await rm(root, { recursive: true, force: true });
             }
         },
@@ -170,6 +174,7 @@ describe('createNativeRuntimeProjectionForHost own-collector sampler preservatio
 
     it('keeps authored sampler precedence under usesOwnCollector without projecting managed sampler keys', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-candidate-projection-authored-'));
+        const redaction = createProviderRedactionLease({ values: [] });
         try {
             const projectionFile = join(root, 'projection.json');
             const includeFile = join(root, 'include.json');
@@ -242,9 +247,10 @@ describe('createNativeRuntimeProjectionForHost own-collector sampler preservatio
             });
 
             await projection.prepare({
-                host: { command: '/docker', prefix: [], cwd: root, env: { PATH: '/usr/bin' } },
+                host: { command: '/docker', args: [], prefix: [], cwd: root, env: { PATH: '/usr/bin' } },
                 environmentNames: telemetryKeys,
                 telemetryEnvironmentNames: telemetryKeys,
+                redaction,
                 assertCurrent: async () => {},
                 retainBytes() {},
                 emptyEnvironmentFile: async () => emptyEnvironmentFile,
@@ -281,6 +287,7 @@ describe('createNativeRuntimeProjectionForHost own-collector sampler preservatio
             expect(written.services.web.environment).toContain('OTEL_TRACES_SAMPLER_ARG=${OTEL_TRACES_SAMPLER_ARG}');
             expect(written.services.web.environment).not.toContain('OTEL_EXPORTER_OTLP_HEADERS');
         } finally {
+            redaction.close();
             await rm(root, { recursive: true, force: true });
         }
     });
