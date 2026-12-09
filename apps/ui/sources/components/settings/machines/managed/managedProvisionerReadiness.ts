@@ -3,10 +3,10 @@ import type { ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 import { resolvePluginActionConnectedAccountUseRequestsV2 } from '@happier-dev/protocol/plugins/manifest/v2';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { isQualifiedConnectedAccountProfileActiveV4, type QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { isQualifiedConnectedAccountProfileActiveV4, isQualifiedConnectedAccountProfileUsableV4, type QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { projectConnectedAccountHostAccessScopes } from '@happier-dev/cli-common/connectedAccounts';
 
-type ManagedProvisionerAccountConnection = 'connected' | 'missing' | 'unknown';
+type ManagedProvisionerAccountConnection = 'ready' | 'connected' | 'missing' | 'unknown';
 
 /** Display-only inventory: selecting and admitting a credential stays in configuration. */
 export function describeManagedProvisionerAccountConnection(input: Readonly<{
@@ -21,9 +21,17 @@ export function describeManagedProvisionerAccountConnection(input: Readonly<{
     if (!purposes.length) return undefined;
     const accounts = input.accounts;
     if (!accounts) return 'unknown';
-    return purposes.every(purpose => accounts.some(account => isQualifiedConnectedAccountProfileActiveV4(account, input.now)
-        && purpose.serviceRefs.some(service => buildQualifiedPluginContributionKey(service) === buildQualifiedPluginContributionKey(account.ref.service))))
-        ? 'connected' : 'missing';
+    const matchesPurpose = (purpose: typeof purposes[number], account: QualifiedConnectedAccountProfileV4) =>
+        purpose.serviceRefs.some(service => buildQualifiedPluginContributionKey(service) === buildQualifiedPluginContributionKey(account.ref.service));
+    if (!purposes.every(purpose => accounts.some(account => matchesPurpose(purpose, account)
+        && isQualifiedConnectedAccountProfileActiveV4(account, input.now)))) return 'missing';
+    return purposes.every(purpose => accounts.some(account => {
+        if (!matchesPurpose(purpose, account)) return false;
+        const authentication = account.ref.service.pluginId === input.manifest.id
+            ? input.manifest.contributes.connectedAccountDescriptors.find(service => service.id === account.ref.service.localId)?.authentication
+            : undefined;
+        return authentication && isQualifiedConnectedAccountProfileUsableV4({ profile: account, authentication, now: input.now });
+    })) ? 'ready' : 'connected';
 }
 
 export type ManagedProvisionerReadiness = Readonly<{
@@ -58,7 +66,8 @@ export function describeManagedProvisionerReadiness(input: Readonly<{
     const noAccount = check?.code === 'credential_unavailable' || failure === 'credential_unavailable';
     const homeUnreachable = check?.available === true && check.code === 'home_not_guest_reachable';
     const unreadable = Boolean(failure) && !noAccount;
-    const kind: ManagedProvisionerReadiness['kind'] = noAccount ? input.accountConnection === 'connected' ? 'needsSetup'
+    const kind: ManagedProvisionerReadiness['kind'] = noAccount ? input.accountConnection === 'ready' ? 'ready'
+        : input.accountConnection === 'connected' ? 'needsSetup'
         : input.accountConnection === 'unknown' ? 'unverified' : 'needsAccount'
         : unreadable ? 'unavailable'
         : !check || unknown ? 'unverified'

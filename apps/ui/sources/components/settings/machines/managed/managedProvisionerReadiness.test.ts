@@ -8,17 +8,34 @@ import { ACCOUNT_ID } from '../../../../../../../packages/plugins/machine-vercel
 import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
 describe('provisioner prerequisite repair', () => {
+    it.each([
+        { name: 'E2B', load: () => import('../../../../../../../packages/plugins/machine-e2b/src/manifest') },
+        { name: 'Freestyle', load: () => import('../../../../../../../packages/plugins/machine-freestyle/src/manifest') },
+    ])('presents a connected $name credential with no account configuration as ready', async ({ load }) => {
+        const { PLUGIN } = await load();
+        const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN.manifest);
+        const service = manifest.contributes.connectedAccountDescriptors[0]!;
+        const connection = describeManagedProvisionerAccountConnection({ manifest,
+            descriptor: manifest.contributes.machineProvisioners[0]!, now: 100,
+            accounts: [{ ref: { service: { pluginId: manifest.id, localId: service.id }, accountId: 'owner' },
+                displayName: 'Owner', status: 'connected', authenticationModeId: 'token', revisionSemantics: 'revisioned',
+                credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] }],
+        });
+        expect(describeManagedProvisionerReadiness({ failure: 'credential_unavailable', accountConnection: connection }))
+            .toMatchObject({ kind: 'ready', canConfigure: true });
+    });
     it('keeps an unselected credential separate from the scoped service connection', () => {
         expect(describeManagedProvisionerReadiness({ failure: 'credential_unavailable', accountConnection: 'connected' }))
             .toMatchObject({ kind: 'needsSetup', canConfigure: true });
         const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN.manifest);
         const descriptor = manifest.contributes.machineProvisioners[0]!;
         const connected = { ref: { service: { pluginId: manifest.id, localId: ACCOUNT_ID }, accountId: 'vercel-owner' },
-            displayName: 'Vercel', status: 'connected' as const, authenticationModeId: 'manual', revisionSemantics: 'revisioned' as const,
+            displayName: 'Vercel', status: 'connected' as const, authenticationModeId: 'token', revisionSemantics: 'revisioned' as const,
             credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] };
         const connection = (accounts: readonly QualifiedConnectedAccountProfileV4[] | undefined) => describeManagedProvisionerAccountConnection({
             manifest, descriptor, accounts, now: 100 });
         expect(connection([connected])).toBe('connected');
+        expect(connection([{ ...connected, configurationReady: true }])).toBe('ready');
         expect(connection([{ ...connected, ref: { ...connected.ref, service: { ...connected.ref.service, pluginId: 'other.plugin' } } }])).toBe('missing');
         expect(connection([{ ...connected, status: 'needs_reauth' }])).toBe('missing');
         expect(connection([])).toBe('missing');

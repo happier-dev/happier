@@ -140,6 +140,22 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
             ? source.filter(isControllerLocalOffer) : source;
     }, [readsCards, allCards, selectedCard, catalog.provisioners, props.sessionPlacement]);
     const { checks, setChecks, isCurrentFor } = catalog;
+    React.useEffect(() => {
+        if (props.presetOnly || !accountInventory.resolved || accountInventory.accounts.length === 0) return;
+        // A controller can supply the whole catalog before the Account declarations have loaded.
+        // Their credential/configuration policy still belongs to the Account declaration owner.
+        const reader = catalog.accountReader;
+        for (const pluginId of new Set(provisioners.filter(provisioner => {
+            const outcome = checks[buildQualifiedPluginContributionKey(provisioner.contribution)];
+            return (outcome?.kind === 'failed' ? outcome.code
+                : outcome?.kind === 'succeeded' ? outcome.value.code : undefined) === 'credential_unavailable';
+        }).map(provisioner => provisioner.contribution.pluginId))) {
+            const selected = reader?.readCurrentAccountExecution(pluginId);
+            if (selected?.kind === 'unavailable' && selected.code === 'plugin_ui_declaration_pending') {
+                void reader?.ensureCurrentAccountExecution(pluginId);
+            }
+        }
+    }, [props.presetOnly, catalog.accountReader, provisioners, checks, accountInventory.resolved, accountInventory.accounts]);
     const approval = useActionApprovalContinuation({ serverId: props.serverId, scopeKey: JSON.stringify([props.serverId, catalog.binding?.accountId]), onExecuted: () => {} });
     handler.current = approval.requestApproval;
     const router = useRouter();

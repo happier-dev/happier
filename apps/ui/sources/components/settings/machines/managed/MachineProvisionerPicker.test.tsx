@@ -115,30 +115,37 @@ async function checkExecution(input: unknown, read: (contribution: { pluginId: s
 
 // The bundled machine plugins the Account catalog reads. The Account reader loads the bundled set once per
 // test file, so every test installs the same set.
-async function installBundledMachinePlugins() {
+async function installBundledMachinePlugins(cold = false) {
   const { PLUGIN } = await import('../../../../../../../packages/plugins/machine-vercel/src/manifest');
   const { LIMA_PLUGIN } = await import('../../../../../../../packages/plugins/machine-lima/src/manifest');
   const { PLUGIN: E2B_PLUGIN } = await import('../../../../../../../packages/plugins/machine-e2b/src/manifest');
+  const { PLUGIN: FREESTYLE_PLUGIN } = await import('../../../../../../../packages/plugins/machine-freestyle/src/manifest');
   const { PLUGIN: MARITIME_PLUGIN } = await import('../../../../../../../packages/plugins/machine-maritime/src/manifest');
   const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
   const { installBundledPluginUiDeclarationsForTests } = await import('@/dev/testkit/mocks/bundledPluginUiAssets');
   const vercel = PluginPortableReleaseManifestV1Schema.parse(PLUGIN.manifest);
   const lima = PluginPortableReleaseManifestV1Schema.parse(LIMA_PLUGIN.manifest);
   const e2b = PluginPortableReleaseManifestV1Schema.parse(E2B_PLUGIN.manifest);
+  const freestyle = PluginPortableReleaseManifestV1Schema.parse(FREESTYLE_PLUGIN.manifest);
   const maritime = PluginPortableReleaseManifestV1Schema.parse(MARITIME_PLUGIN.manifest);
   onTestFinished(installBundledPluginUiDeclarationsForTests([
     { pluginId: vercel.id, pluginVersion: vercel.version, packageName: '@happier-dev/plugins-machine-vercel', displayName: 'Vercel Machines', entriesById: {}, normalizedManifest: vercel },
     { pluginId: lima.id, pluginVersion: lima.version, packageName: '@happier-dev/plugins-machine-lima', displayName: 'Lima Machines', entriesById: {}, normalizedManifest: lima },
     { pluginId: e2b.id, pluginVersion: e2b.version, packageName: '@happier-dev/plugins-machine-e2b', displayName: 'E2B Machines', entriesById: {}, normalizedManifest: e2b },
+    { pluginId: freestyle.id, pluginVersion: freestyle.version, packageName: '@happier-dev/plugins-machine-freestyle', displayName: 'Freestyle Machines', entriesById: {}, normalizedManifest: freestyle },
     { pluginId: maritime.id, pluginVersion: maritime.version, packageName: '@happier-dev/plugins-machine-maritime', displayName: 'Maritime Machines', entriesById: {}, normalizedManifest: maritime },
-  ]));
-  return { vercel, lima, e2b, maritime };
+  ].map(entry => cold ? {
+    ...entry, normalizedManifest: undefined, hasMachineProvisioners: true as const,
+    presentationManifest: PluginPortableReleaseManifestV1Schema.parse({ ...entry.normalizedManifest, contributes: {} }),
+    loadDeclaration: async () => entry,
+  } : entry)));
+  return { vercel, lima, e2b, freestyle, maritime };
 }
 
 // Controller-only empty/loading states require a settled Account catalog with
 // no offers; a missing Account answer is an availability failure instead.
 async function publishNoAccountProvisioners(serverId: string) {
-  const { vercel, lima, e2b, maritime } = await installBundledMachinePlugins();
+  const { vercel, lima, e2b, freestyle, maritime } = await installBundledMachinePlugins();
   const { PluginAccountAvailabilityIntentReadResponseV1Schema } = await import('@happier-dev/protocol/plugins/availability');
   const { clearPluginAccountAvailabilityProjection, replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
   const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
@@ -148,7 +155,7 @@ async function publishNoAccountProvisioners(serverId: string) {
     snapshot: {
       // This fixture settles Account offers, not the selected daemon's plugin census.
       availabilityCursor: 1, inventoryComplete: false, materializations: [], snapshots: [],
-      intentReads: [vercel, lima, e2b, maritime].map(({ id: pluginId }) => ({
+      intentReads: [vercel, lima, e2b, freestyle, maritime].map(({ id: pluginId }) => ({
         pluginId,
         response: PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
           availabilityCursor: 1, hostingCapability: { enabled: false },
@@ -778,6 +785,69 @@ describe('provisioner picker demand', () => {
       expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(0);
     } finally { await screen.unmount(); }
   });
+  it.each([
+    { provider: 'e2b' as const, withController: false }, { provider: 'e2b' as const, withController: true },
+    { provider: 'freestyle' as const, withController: false }, { provider: 'freestyle' as const, withController: true },
+    { provider: 'vercel' as const, withController: false }, { provider: 'vercel' as const, withController: true },
+  ])('presents $provider account configuration with controller=$withController', async ({ provider, withController }) => {
+    const bundled = await installBundledMachinePlugins(true);
+    const manifest = bundled[provider];
+    const serverId = await harness.addHome({ name: 'Connected cloud', serverUrl: 'https://connected-cloud.example.test',
+      serverIdentityId: 'srv_connected_cloud', accountId: 'owner', currentAccount: true });
+    const { clearPluginAccountAvailabilityProjection, replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    onTestFinished(clearPluginAccountAvailabilityProjection);
+    replacePluginAccountAvailabilityProjection({ scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId) || serverId, accountId: 'owner' },
+      snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+    const controller = { machineId: 'controller', installationId: 'installation' };
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, withController
+      ? [createControllerMachineFixture({ id: controller.machineId, installationId: controller.installationId, activeAt: Date.now(), kind: 'persistent' })] : []);
+    if (withController) {
+      await answerControllerAction(serverId, '/v1/actions/machines.provisioners.list', {
+        select: value => { const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
+          return { body: { v: 1, actionId: 'machines.provisioners.list', requestId: request.requestId, execution: { ok: true,
+            result: { controller, provisioners: Object.values(bundled).flatMap(manifest => manifest.contributes.machineProvisioners.map(descriptor => ({
+              contribution: { pluginId: manifest.id, localId: descriptor.id }, occurrenceId: `controller-${descriptor.id}`,
+              acquireExecutionTarget: manifest.contributes.actions.find(action => action.id === descriptor.actions.acquire)!.execution.target, descriptor,
+            }))) } } } }; },
+      });
+      await answerControllerAction(serverId, '/v1/actions/machines.provisioners.check', {
+        select: async value => { const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
+          return { body: { v: 1, actionId: 'machines.provisioners.check', requestId: request.requestId,
+            execution: await checkExecution(request.input, contribution => contribution.pluginId === bundled.lima.id
+              ? { ok: true, result: { available: true } }
+              : { ok: false, errorCode: 'credential_unavailable', error: 'credential_unavailable' }) } }; },
+      });
+    }
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+    const profileScope = { serverId, accountId: 'owner' };
+    storage.getState().activateProfileScope(profileScope);
+    storage.getState().applyProfileForScope(profileScope, { ...profileDefaults, id: 'owner', connectedAccountsV4: [{
+      ref: { service: { pluginId: manifest.id, localId: manifest.contributes.connectedAccountDescriptors[0]!.id }, accountId: `connected-${provider}` },
+      displayName: provider, status: 'connected', authenticationModeId: 'token', revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [],
+    }] });
+    runtimeHost.current = provider === 'freestyle' && !withController ? 'native' : 'browser';
+    onTestFinished(() => { runtimeHost.current = null; });
+    const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
+    const flow = { setFooter: vi.fn(), onLeave: vi.fn() };
+    const screen = await renderPicker(<MachineProvisionerPicker serverId={serverId} flow={flow}
+      {...(withController ? { controller } : {})} />);
+    try {
+      const key = buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: manifest.contributes.machineProvisioners[0]!.id });
+      await waitForHomeGovernance(() => {
+        const cards = screen.tree.findAll(node => node.props.testID === 'managed-picker.provisioners')[0]?.props.cards;
+        expect(cards?.find((card: { id: string }) => card.id === key))
+          .toMatchObject({ readiness: provider === 'vercel' ? 'needsSetup' : 'ready',
+            status: { label: provider === 'vercel' ? 'Needs setup' : 'Ready' }, action: { kind: 'choose' } });
+        const cloudTiles = screen.tree.findAll(node => node.props.testIdPrefix === 'managed-picker.provisioners.cloud')[0];
+        expect(cloudTiles?.props.options[0]?.id).toBe(key);
+      });
+      expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(0);
+    } finally { await screen.unmount(); }
+  });
+
   it('projects the same browser handoff on a directly opened configurator instead of asking for a hidden account (R8-9)', async () => {
     await installBundledMachinePlugins();
     const serverId = await harness.addHome({ name: 'Cloud', serverUrl: 'https://cloud-config.example.test',
