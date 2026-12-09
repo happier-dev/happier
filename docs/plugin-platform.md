@@ -4120,43 +4120,32 @@ entry under `./happier-plugin-ui/<artifactId>`; it must not import host internal
 See the [SDK author reference](../packages/plugin-sdk/README.md#portable-account-actions-03-development)
 and [separately authored fixture](../packages/plugin-sdk/fixtures/account-actions/src/index.ts).
 
-In unreleased 0.3 development source, that compiler and the app evaluator share
-Protocol's [exact host-runtime external list](../packages/protocol/src/plugins/ui/hostRuntimeExternals.ts).
+In unreleased 0.3 development source, the compiler externalizes exact specifiers
+through Protocol's [host module admission](../packages/protocol/src/plugins/ui/hostModuleAdmission.ts).
+It combines the [fixed runtime modules](../packages/protocol/src/plugins/ui/hostRuntimeExternals.ts)
+with the [generated Protocol specifiers](../packages/protocol/src/plugins/ui/hostProvidedProtocolSubpaths.generated.ts).
 The app's [same-realm module map](../apps/ui/sources/components/plugins/reactNative/hostModules.ts)
-provides the consumed portable public SDK entrypoints and Zod import forms in
-addition to the framework and Plugin UI modules. SDK namespaces resolve lazily
-through Metro's existing module owner, including its browser/native source
-conditions; this does not eagerly import the Protocol root at app startup.
-Plugin-authored schemas reach Protocol through the existing SDK domain facades,
-so each artifact keeps its own plugin code while sharing host schema identities.
-The map remains exact, with no prefix fallback or second registry. Unlisted
-dependencies and hosted-web artifacts retain their existing bundling behavior.
+provides those entries, including the Protocol root, portable public SDK entry
+points, framework and Plugin UI modules, and Zod. SDK namespaces resolve on
+demand through Metro's browser and native source conditions. An artifact shares
+host schema identities through the public SDK domain facades. The executable
+compiler bundles unlisted dependencies. Hosted-web artifacts have their own
+browser build and dependency graph.
 
-Hosts also provide every public `@happier-dev/protocol/<subpath>` whose import
-graph React Native can load. Before the change each Triage or voice artifact
-carried a private 6.5 MB copy of Protocol and cost 600–800 MB of native memory to
-evaluate on Android. The Protocol export generator
-(`packages/protocol/scripts/generate-exports.mjs` with `hostProvidedModules.mjs`)
-derives the set from the real import graph. It uses React Native resolution
-(`react-native`/`browser` fields and `browser` replacement maps), and a module
-whose graph reaches a Node built-in is not provided. The generator writes two
-files that nobody edits:
-`src/plugins/ui/hostProvidedProtocolSubpaths.generated.ts` (the specifier list)
-and `hostProvidedProtocolModules.generated.ts` (CLI ESM importers). The
-compiler externalizes exactly `isPluginUiHostRuntimeExternalSpecifierV1`
-(`hostModuleAdmission.ts`). The app and CLI resolve from the same generated
-subpath inventory across desktop, web, iOS, Android and the CLI.
+[Protocol's host module generator](../packages/protocol/scripts/hostProvidedModules.mjs)
+derives the admission list, Metro loaders, and CLI importers from public
+executable Protocol exports loadable under React Native resolution. It checks
+the Protocol imports required by the SDK and bundled plugin source against
+that set. A required module that reaches a Node-only import fails verification
+with its import chain. The December 7 ABI decision kept the export-derived
+inventory when a source-graph-only list missed `@happier-dev/protocol/scm/commitPublication`,
+which an existing compiled artifact requested. That change also restored
+`@happier-dev/protocol/registries` to the generated ABI.
+See the [Protocol host ABI change](https://github.com/happier-dev/happier/commit/0832c9915ba9efdb68ea8548eccd350fc521e40d).
 
-A new RN-loadable module joins the set when authoring preparation regenerates it.
-A Node-only one stays bundled into artifacts that import it. A required module
-that reaches a Node-only import fails the generator, which names the import chain.
-During 0.3 development, verifier revisions that also read ignored plugin
-`dist/happier-plugin-ui/ui-artifacts.json` files can report missing Protocol
-modules from a previous source tree on worker mirrors. Check which source built
-the descriptor before treating that error as a current source dependency. The
-source-only preparation fix removes that compiled input from Protocol export
-verification. Runtime admission still checks the descriptor of the artifact it
-actually loads.
+Before the host provided RN-loadable Protocol modules, each Triage or Voice
+artifact carried a private 6.5 MB copy of Protocol and used 600–800 MB of
+native memory to evaluate on Android.
 
 Each executable artifact records what it left external in
 `ui-artifacts.json` as `executable.hostModules`. Current-host admission
@@ -4165,8 +4154,8 @@ projections, and `generatedUiArtifactCompatibilityFailure` in the CLI) blocks an
 artifact with `generated_ui_host_api_mismatch` when this host does not provide a
 recorded module. Evaluation fails `unknown_host_module` and names the specifier.
 The CLI refuses an unprovided Protocol specifier instead of resolving another
-copy beside the artifact. Artifacts built before the field existed omit it and
-externalize only the fixed list.
+copy beside the artifact. Artifacts built before the field existed used the
+fixed list at build time.
 
 The CLI supplies the portable SDK/Zod/Protocol subset through its demand-loaded
 CommonJS adapter. Account activation forwards the admitted executable
