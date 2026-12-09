@@ -2544,21 +2544,27 @@ describe('Happier SDK client', () => {
   });
 
   it('forwards AbortSignal and close aborts pending work and rejects later calls', async () => {
-    let requestSignal: AbortSignal | undefined;
+    let markRequestStarted!: (signal: AbortSignal) => void;
+    const requestStarted = new Promise<AbortSignal>(resolve => { markRequestStarted = resolve; });
     const fetch = vi.fn((_url: string, init?: RequestInit) => {
-      requestSignal = init?.signal ?? undefined;
+      const signal = init?.signal;
+      if (!signal) throw new Error('SDK action HTTP request is missing its AbortSignal');
       return new Promise<Response>((_resolve, reject) => {
-        requestSignal?.addEventListener('abort', () => reject(requestSignal?.reason), { once: true });
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        markRequestStarted(signal);
       });
     });
     vi.stubGlobal('fetch', fetch);
 
     const client = connect({ endpoint: 'http://daemon', token: TEST_API_TOKEN });
     const pending = client.actions.execute('machines.list', {});
+    const pendingClosed = expect(pending).rejects.toBeInstanceOf(HappierClientClosedError);
+    const requestSignal = await requestStarted;
+    expect(requestSignal.aborted).toBe(false);
     await client.close();
 
-    await expect(pending).rejects.toBeInstanceOf(HappierClientClosedError);
-    expect(requestSignal?.aborted).toBe(true);
+    await pendingClosed;
+    expect(requestSignal.aborted).toBe(true);
     await expect(client.actions.execute('machines.list', {})).rejects.toBeInstanceOf(HappierClientClosedError);
   });
 
