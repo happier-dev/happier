@@ -262,8 +262,15 @@ describe('Cloudflare fixed native Responses conformance', () => {
   it('resolves the exact admitted family into the real Codex configuration without upstream auth or model rewriting', async () => {
     const provider = source();
     const endpoint = responses();
-    const effective = resolveEffectiveProviderEndpointV1({ connection: connection(), template: endpoint });
-    expect(effective).toMatchObject({ baseUrl, ready: true, publicHeaders: policies });
+    const existing = connection();
+    const aliasHeader = 'cf-aig-byok-alias';
+    expect(endpoint.publicHeaderHints?.[aliasHeader]).toBeDefined();
+    expect(resolveEffectiveProviderEndpointV1({ connection: existing, template: endpoint }).publicHeaders)
+      .not.toHaveProperty(aliasHeader);
+    const effective = resolveEffectiveProviderEndpointV1({ template: endpoint,
+      connection: { ...existing, endpointOverrides: [{ endpointTemplateId: endpoint.id, baseUrl,
+        publicHeaders: { [aliasHeader]: 'qa-key' } }] } });
+    expect(effective).toMatchObject({ baseUrl, ready: true, publicHeaders: { ...policies, [aliasHeader]: 'qa-key' } });
     const selected = compatibility();
     expect(selected.result).toMatchObject({ status: 'experimental', selectedProtocol: 'openai-responses' });
     const transport = selectProviderRuntimeCredentialTransportV1({ agent, protocol: endpoint.protocol,
@@ -283,7 +290,7 @@ describe('Cloudflare fixed native Responses conformance', () => {
     if (output.kind !== 'engineConfig') throw new Error('Expected Codex configuration');
     expect(output.engineConfig.config).toMatchObject({ [`model_providers.${input.prepared.adapterBindingKey}`]: {
       base_url: baseUrl, wire_api: 'responses', requires_openai_auth: false, supports_websockets: false,
-      http_headers: policies, env_http_headers: { 'cf-aig-authorization': 'HAPPIER_CODEX_PROVIDER_API_KEY' },
+      http_headers: { ...policies, [aliasHeader]: 'qa-key' }, env_http_headers: { 'cf-aig-authorization': 'HAPPIER_CODEX_PROVIDER_API_KEY' },
     } });
     expect(JSON.stringify(output.engineConfig)).not.toContain('cf-u2-synthetic-token');
     expect(output.env).toEqual(expect.arrayContaining([

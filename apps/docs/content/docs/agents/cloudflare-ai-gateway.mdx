@@ -59,6 +59,11 @@ model listing, streaming, a tool result and reasoning effort. Cloudflare tenant
 acceptance and model quality remain unverified. Supported effort choices come
 from the model metadata you declare, rather than guessed catalog facts.
 
+To use a non-default OpenAI key stored in Cloudflare, set
+`cf-aig-byok-alias` in the native Responses endpoint's public headers. Enter
+the public alias from Cloudflare. Leaving it blank keeps
+Cloudflare's default key selection. [Cloudflare stored key aliases](https://developers.cloudflare.com/ai-gateway/configuration/bring-your-own-keys/)
+
 ## Connect OpenCode with account Chat
 
 1. Set the Chat endpoint to `https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1`.

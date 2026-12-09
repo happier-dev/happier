@@ -78,7 +78,10 @@ export const CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION = {
     },
     modelIdPattern: '^(?!claude-)[^/\\s]+$',
     publicHeaders,
-    publicHeaderHints: nativeHeaderHints,
+    publicHeaderHints: {
+      ...nativeHeaderHints,
+      'cf-aig-byok-alias': 'Select a saved OpenAI key by its alias in your Cloudflare gateway.',
+    },
     capabilities: {
       streaming: 'supported',
       toolRoundTrips: 'unknown',

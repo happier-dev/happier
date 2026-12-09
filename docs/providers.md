@@ -525,6 +525,11 @@ key and refuses this gateway-only contract through the shared matcher, before
 native launch. Other Agents still
 need their declared credential/protocol intersection.
 
+To use a non-default OpenAI key stored in Cloudflare, set
+`cf-aig-byok-alias` in the native Responses endpoint's public headers. Enter
+the public alias from Cloudflare. Leaving it blank keeps
+Cloudflare's default key selection. [Cloudflare stored key aliases](https://developers.cloudflare.com/ai-gateway/configuration/bring-your-own-keys/)
+
 Account Chat is declared at
 `https://api.cloudflare.com/client/v4/accounts/<account>/ai/v1`, with an explicit
 `cf-aig-gateway-id` public header and Authorization bearer token. Its model id
