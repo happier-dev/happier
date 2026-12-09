@@ -154,6 +154,7 @@ describe('admitted plugin file download', () => {
   });
   it.each([
     { surface: 'plugin', dangerLevel: 'writesLocal', allowed: true },
+    { surface: 'ui', dangerLevel: 'writesLocal', approvalContextOwnsOperation: true, allowed: true },
     { surface: 'agent', dangerLevel: 'writesLocal', allowed: true },
     { surface: 'mcp', dangerLevel: 'writesLocal', allowed: true },
     { surface: 'plugin', dangerLevel: 'safe', allowed: false },
@@ -174,6 +175,8 @@ describe('admitted plugin file download', () => {
     let approvals = 0;
     let publicationSignal: AbortSignal | undefined;
     let accountCurrent = true;
+    const operationAcceptance = { operationId: 'approved-file-operation', accept: vi.fn() };
+    const operationOwnerUpdate = { update: vi.fn() };
     const registry = createTargetActionInvocationRegistry({ readMachineLocalDatabaseAgentLevel: async () => undefined,
       actions: [{ pluginId: 'external.download-fixture', pluginVersion: '1.0.0', occurrenceId: 'download-generation' as PluginRuntimeOccurrenceId,
         sourceCustody: createManagedPluginSourceCustody('download-fixture'), localId: 'download',
@@ -195,11 +198,18 @@ describe('admitted plugin file download', () => {
     });
     try {
       const preparation = await registry.prepare({ pluginId: 'external.download-fixture', localId: 'download', input: { destination }, surface,
-        invocationAuthority: surface === 'plugin' ? 'present_user' : 'account_automation',
+        invocationAuthority: surface === 'plugin' || surface === 'ui' ? 'present_user' : 'account_automation',
         approvalContext: { runtimeAccountId: 'account', actionRequestId: 'download-request',
-          prepareFileDownload: async (input, options) => await exports.prepareAcquiredFileDownload({ lifecycle, input,
-            sourceId: 'download-request', operationId: 'admitted-operation', requesterAccountId: 'account', retirementSignal: options.retirementSignal,
-            assertCurrentAuthority: async () => { if (!accountCurrent) throw new Error('Account authority retired'); } }) },
+          ...('approvalContextOwnsOperation' in scenario ? { operationAcceptance, operationOwnerUpdate } : {}),
+          prepareFileDownload: async (input, options) => {
+            if ('approvalContextOwnsOperation' in scenario && (!options.operationAcceptance || !options.operationOwnerUpdate)) {
+              return { success: false, status: 'failed', errorCode: 'filesystem_transfer_custody_required', error: 'File download custody is unavailable.' };
+            }
+            return await exports.prepareAcquiredFileDownload({ lifecycle, input,
+              sourceId: 'download-request', operationId: options.operationAcceptance?.operationId ?? 'admitted-operation',
+              requesterAccountId: 'account', retirementSignal: options.retirementSignal,
+              assertCurrentAuthority: async () => { if (!accountCurrent) throw new Error('Account authority retired'); } });
+          } },
         requestCurrentIntent: async ({ fingerprint }) => { approvals++; return { status: 'approved', fingerprint }; },
       });
       const operation = new AbortController();
@@ -216,11 +226,14 @@ describe('admitted plugin file download', () => {
         return;
       }
       expect(result, JSON.stringify(result)).toMatchObject({ status: 'executed', value: { success: true, status: 'accepted', destinationId: destination.destinationId } });
-      expect(approvals).toBe(surface === 'plugin' ? 0 : 1);
+      expect(approvals).toBe(surface === 'plugin' || surface === 'ui' ? 0 : 1);
       expect(publicationSignal?.aborted).toBe(true);
       expect(lifecycle.getState().publishedTransferCount).toBe(1);
       if (result.status !== 'executed') throw new Error('Expected accepted source');
       const receipt = FilesystemDownloadOutputSchema.parse(result.value);
+      if ('approvalContextOwnsOperation' in scenario) {
+        expect(receipt).toMatchObject({ operationId: operationAcceptance.operationId });
+      }
       expect(JSON.stringify(receipt)).not.toContain('137,80');
       if ('retire' in scenario) registry.dispose();
       if ('revoke' in scenario) accountCurrent = false;

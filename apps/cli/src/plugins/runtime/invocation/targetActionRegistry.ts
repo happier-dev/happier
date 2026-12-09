@@ -695,12 +695,13 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     : undefined;
                 const destination = isJsonObject(input)
                     ? FileDownloadDestinationV1Schema.safeParse(input.destination) : null;
+                const operationAcceptance = invocation.operationAcceptance ?? invocation.approvalContext?.operationAcceptance;
+                const operationOwnerUpdate = invocation.operationOwnerUpdate ?? invocation.approvalContext?.operationOwnerUpdate;
                 const fileDownload = invocation.approvalContext?.prepareFileDownload
                     && (registration.definition.dangerLevel === 'writesLocal' || registration.definition.dangerLevel === 'destructive')
                     && !isReadOnly
                     && destination?.success ? Object.freeze({ destinationId: destination.data.destinationId,
-                        retirementSignal: registryController.signal, operationAcceptance: invocation.operationAcceptance,
-                        operationOwnerUpdate: invocation.operationOwnerUpdate,
+                        retirementSignal: registryController.signal, operationAcceptance, operationOwnerUpdate,
                         publish: invocation.approvalContext.prepareFileDownload }) : undefined;
                 let observedAuthorityRetired = false;
                 const retireObservedRead = (error?: import('@happier-dev/protocol/plugins/errors').PluginErrorContract) => {
@@ -730,8 +731,6 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         input: { action: { pluginId: registration.pluginId, localId: registration.localId }, input },
                         context, reviewAdmitted: true,
                     }).parent : null);
-                const operationAcceptance = invocation.operationAcceptance ?? invocation.approvalContext?.operationAcceptance;
-                const operationOwnerUpdate = invocation.operationOwnerUpdate ?? invocation.approvalContext?.operationOwnerUpdate;
                 const seed = Object.freeze({
                     admittedRequesterAccountId: requesterAccountId ?? null,
                     ...(invocation.machineConnectorSecrets ? { machineConnectorSecrets: invocation.machineConnectorSecrets } : {}),
