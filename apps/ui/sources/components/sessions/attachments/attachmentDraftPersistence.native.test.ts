@@ -55,4 +55,23 @@ describe.skipIf(!process.env.HAPPIER_UI_TEST_NATIVE_PLATFORM)('native attachment
             status: 'error', errorCode: 'attachment_persistence_failed',
         });
     });
+
+    it('reclaims persisted native MMKV source records when clearing or overwriting a cold draft after release', async () => {
+        const owner = await import('./attachmentDraftPersistence');
+        const { getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
+        const records = getPersistenceStorage();
+        const second: AttachmentDraft = { id: 'native-picture-2', status: 'pending', source: {
+            kind: 'memory', name: 'second.png', mimeType: 'image/png', bytes: new Uint8Array([1, 2, 3, 4]),
+        } };
+        await owner.writeAttachmentDraftRecord('native-cold-test', scope, [draft, second]);
+        expect(records.getAllKeys().filter(k => k.includes('native-cold-test'))).toHaveLength(3);
+
+        owner.releaseAttachmentDraftRecordProjection('native-cold-test', scope);
+        await owner.writeAttachmentDraftRecord('native-cold-test', scope, [second]);
+        expect(records.getAllKeys().filter(k => k.includes('native-cold-test'))).toHaveLength(2);
+
+        owner.releaseAttachmentDraftRecordProjection('native-cold-test', scope);
+        await owner.writeAttachmentDraftRecord('native-cold-test', scope, []);
+        expect(records.getAllKeys().filter(k => k.includes('native-cold-test'))).toHaveLength(0);
+    });
 });

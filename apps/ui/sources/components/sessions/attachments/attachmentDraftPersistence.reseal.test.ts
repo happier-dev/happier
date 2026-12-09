@@ -102,4 +102,29 @@ describe('attachment source sealing cost', () => {
         await expect(owner.readAttachmentDraftRecord('two', scope)).rejects.toThrow();
         expect(await records.listBrowserRecords('')).toEqual(before);
     });
+
+    it('reclaims all persisted source records when clearing or overwriting a cold draft after release', async () => {
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: createDesktopSecureStorageBoundary().invoke });
+        const owner = await import('./attachmentDraftPersistence');
+        const records = await import('@/sync/domains/state/browserRecordStorage');
+
+        await owner.writeAttachmentDraftRecord('draft-a', scope, [image('a'), image('b')]);
+        await owner.writeAttachmentDraftRecord('draft-b', scope, [image('x')]);
+        expect((await records.listBrowserRecords('')).size).toBe(5);
+
+        // Simulate app restart / released projection, then overwrite draft-a with only image c.
+        owner.releaseAttachmentDraftRecordProjection('draft-a', scope);
+        await owner.writeAttachmentDraftRecord('draft-a', scope, [image('c')]);
+        const afterColdOverwrite = await records.listBrowserRecords('');
+        expect([...afterColdOverwrite.keys()].filter(k => k.includes(':draft-a'))).toHaveLength(2);
+        expect([...afterColdOverwrite.keys()].filter(k => k.includes(':draft-b'))).toHaveLength(2);
+
+        // Simulate app restart / released projection again, then clear draft-a without reading first.
+        owner.releaseAttachmentDraftRecordProjection('draft-a', scope);
+        await owner.writeAttachmentDraftRecord('draft-a', scope, []);
+        const afterColdClear = await records.listBrowserRecords('');
+        expect([...afterColdClear.keys()].filter(k => k.includes(':draft-a'))).toHaveLength(0);
+        // Sibling draft must remain completely untouched.
+        expect([...afterColdClear.keys()].filter(k => k.includes(':draft-b'))).toHaveLength(2);
+    });
 });

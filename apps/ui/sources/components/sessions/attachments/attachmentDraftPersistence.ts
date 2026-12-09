@@ -4,7 +4,7 @@ import { encodeBase64, decodeBase64 } from '@/encryption/base64';
 import { resolveDeviceLocalSettingsSecretsKey } from '@/auth/storage/deviceLocalSecretKey';
 import { encryptSecretString, decryptSecretString, EncryptedStringSchema } from '@/sync/encryption/secretSettings';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
-import { readBrowserRecord, writeBrowserRecord, deleteBrowserRecord } from '@/sync/domains/state/browserRecordStorage';
+import { listBrowserRecords, readBrowserRecord, updateBrowserRecords, writeBrowserRecord } from '@/sync/domains/state/browserRecordStorage';
 import { serverAccountScopedStorageKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { AttachmentsUploadFileSource, AttachmentUploadSource } from '@/sync/domains/attachments/attachmentsUploadFileSource';
 import type { AttachmentDraft } from './attachmentDraftModel';
@@ -80,8 +80,11 @@ async function restoreSource(source: SavedSource): Promise<AttachmentUploadSourc
 function recordKey(key: string, scope: ServerAccountScope): string {
     return `${serverAccountScopedStorageKey('composer-attachment-sources-v1', scope)}:${key}`;
 }
+function sourcePrefix(storageKey: string): string {
+    return `${storageKey}:source:`;
+}
 function sourceKey(storageKey: string, id: string): string {
-    return `${storageKey}:source:${encodeURIComponent(id)}`;
+    return `${sourcePrefix(storageKey)}${encodeURIComponent(id)}`;
 }
 
 /** Close the in-memory write index. The next open rebuilds it from the durable record. */
@@ -96,9 +99,45 @@ async function writeRecord(key: string, value: string): Promise<void> {
     if (Platform.OS === 'web') await writeBrowserRecord(key, value);
     else getPersistenceStorage().set(key, value);
 }
-async function deleteRecord(key: string): Promise<void> {
-    if (Platform.OS === 'web') await deleteBrowserRecord(key);
-    else getPersistenceStorage().delete(key);
+async function deleteDraftRecords(storageKey: string): Promise<void> {
+    const prefix = sourcePrefix(storageKey);
+    if (Platform.OS === 'web') {
+        await updateBrowserRecords([], () => ({
+            deletePrefix: prefix,
+            values: new Map([[storageKey, undefined]]),
+            result: undefined,
+        }));
+        return;
+    }
+    const storage = getPersistenceStorage();
+    storage.delete(storageKey);
+    for (const key of storage.getAllKeys()) {
+        if (key.startsWith(prefix)) storage.delete(key);
+    }
+}
+async function deleteStaleSourceRecords(
+    storageKey: string,
+    nextIds: ReadonlySet<string>,
+    warmPreviousIds: ReadonlySet<string> | null,
+): Promise<void> {
+    const prefix = sourcePrefix(storageKey);
+    const keepKeys = new Set([...nextIds].map(id => sourceKey(storageKey, id)));
+    if (Platform.OS === 'web') {
+        const staleKeys = warmPreviousIds !== null
+            ? [...warmPreviousIds].filter(id => !nextIds.has(id)).map(id => sourceKey(storageKey, id))
+            : [...(await listBrowserRecords(prefix)).keys()].filter(key => !keepKeys.has(key));
+        if (staleKeys.length === 0) return;
+        await updateBrowserRecords([], () => ({
+            values: new Map(staleKeys.map(key => [key, undefined] as const)),
+            result: undefined,
+        }));
+        return;
+    }
+    const storage = getPersistenceStorage();
+    const candidateKeys = warmPreviousIds !== null
+        ? [...warmPreviousIds].filter(id => !nextIds.has(id)).map(id => sourceKey(storageKey, id))
+        : storage.getAllKeys().filter(key => key.startsWith(prefix) && !keepKeys.has(key));
+    for (const key of candidateKeys) storage.delete(key);
 }
 function openRecord(raw: string, secret: Uint8Array): unknown {
     const opened = decryptSecretString(EncryptedStringSchema.parse(JSON.parse(raw)), secret);
@@ -144,10 +183,10 @@ export async function readAttachmentDraftRecord(key: string, scope: ServerAccoun
 }
 export async function writeAttachmentDraftRecord(key: string, scope: ServerAccountScope, drafts: readonly AttachmentDraft[]): Promise<void> {
     const storageKey = recordKey(key, scope);
+    const hasWarmProjection = persistedSources.has(storageKey);
     const previous = persistedSources.get(storageKey) ?? new Map<string, AttachmentUploadSource>();
     if (drafts.length === 0) {
-        await deleteRecord(storageKey);
-        await Promise.all([...previous.keys()].map(id => deleteRecord(sourceKey(storageKey, id))));
+        await deleteDraftRecords(storageKey);
         persistedSources.delete(storageKey);
         return;
     }
@@ -172,5 +211,5 @@ export async function writeAttachmentDraftRecord(key: string, scope: ServerAccou
     const sealed = JSON.stringify(encryptSecretString(JSON.stringify(record), secret));
     await writeRecord(storageKey, sealed);
     persistedSources.set(storageKey, next);
-    await Promise.all([...previous.keys()].filter(id => !next.has(id)).map(id => deleteRecord(sourceKey(storageKey, id))));
+    await deleteStaleSourceRecords(storageKey, new Set(next.keys()), hasWarmProjection ? new Set(previous.keys()) : null);
 }

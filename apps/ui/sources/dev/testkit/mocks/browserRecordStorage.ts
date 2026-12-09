@@ -1,10 +1,24 @@
 type BrowserRecordStorageModule = typeof import('@/sync/domains/state/browserRecordStorage');
 
+class MockBrowserRecordDatabaseOpenError extends Error {
+    readonly code = 'indexeddb_open_failed';
+
+    constructor(cause: unknown) {
+        super('Could not open the local records database.', { cause });
+        this.name = 'BrowserRecordDatabaseOpenError';
+    }
+}
+
 /** IndexedDB boundary fixture; keeps the synchronous transactional update contract. */
 export function createBrowserRecordStorageModuleMock(): BrowserRecordStorageModule {
     const records = new Map<string, string>();
     const updateBrowserRecords: BrowserRecordStorageModule['updateBrowserRecords'] = async (keys, update) => {
         const next = update(new Map(keys.map((key) => [key, records.get(key)])));
+        if (next.deletePrefix !== undefined) {
+            for (const key of [...records.keys()]) {
+                if (key.startsWith(next.deletePrefix)) records.delete(key);
+            }
+        }
         for (const [key, value] of next.values) {
             if (value === undefined) records.delete(key);
             else records.set(key, value);
@@ -18,6 +32,7 @@ export function createBrowserRecordStorageModuleMock(): BrowserRecordStorageModu
         });
     return {
         // This fixture substitutes record transactions; callers needing raw IndexedDB must install that OS boundary.
+        BrowserRecordDatabaseOpenError: MockBrowserRecordDatabaseOpenError,
         openBrowserRecordDatabase: async () => { throw new Error('Raw IndexedDB is not configured by the browser record fixture'); },
         readBrowserRecord: async (key) => records.get(key),
         readBrowserRecords: async (keys) => new Map(keys.flatMap((key) => {
@@ -28,6 +43,11 @@ export function createBrowserRecordStorageModuleMock(): BrowserRecordStorageModu
         updateBrowserRecords,
         writeBrowserRecord: (key, value) => updateBrowserRecord(key, () => ({ value, result: undefined })),
         deleteBrowserRecord: (key) => updateBrowserRecord(key, () => ({ value: undefined, result: undefined })),
+        deleteBrowserRecordsByPrefix: async (prefix) => {
+            for (const key of [...records.keys()]) {
+                if (key.startsWith(prefix)) records.delete(key);
+            }
+        },
         listBrowserRecords: async (prefix) => new Map([...records].filter(([key]) => key.startsWith(prefix))),
         clearBrowserRecords: async () => { records.clear(); },
         clearEmbedBrowserRecords: () => { records.clear(); },
