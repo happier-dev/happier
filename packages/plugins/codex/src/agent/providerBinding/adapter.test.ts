@@ -14,6 +14,17 @@ import {
 } from './adapter.js';
 
 const connectionId = ProviderConnectionIdSchema.parse('pc_openrouter_personal');
+const ambientAuthKeys = [
+  'OPENAI_API_KEY',
+  'CODEX_API_KEY',
+  'CODEX_ACCESS_TOKEN',
+  'OPENAI_FEDERATION_RULE_ID',
+  'OPENAI_IDENTITY_TOKEN_FILE',
+  'OPENAI_IDENTITY_TOKEN_SOURCE',
+  'OPENAI_SPIFFE_AUDIENCE',
+  'OPENAI_SPIFFE_ID',
+];
+const ambientAuthUnsets = ambientAuthKeys.map(name => ({ name, value: null, source: 'provider' }));
 
 function prepareInput(
   overrides: Partial<AgentProviderBindingPrepareInput> = {},
@@ -100,10 +111,11 @@ describe('Codex provider-binding adapter V1', () => {
       authIsolation: {
         suppressConnectedServiceIds: [
           'happier.agent.codex/openai-codex',
+          'happier.agent.codex/openai-codex-access-token',
           'happier.agent.kimi/kimi-code',
           'happier.voice.openai/openai',
         ],
-        ownedEnvKeys: ['HAPPIER_CODEX_PROVIDER_API_KEY', 'OPENAI_API_KEY', 'CODEX_API_KEY'],
+        ownedEnvKeys: ['HAPPIER_CODEX_PROVIDER_API_KEY', ...ambientAuthKeys],
       },
       materialization: 'engineConfig',
       applyPolicy: 'restart_session',
@@ -207,8 +219,7 @@ describe('Codex provider-binding adapter V1', () => {
       kind: 'engineConfig',
       env: [
         { name: 'HAPPIER_CODEX_PROVIDER_API_KEY', value: null, source: 'provider' },
-        { name: 'OPENAI_API_KEY', value: null, source: 'provider' },
-        { name: 'CODEX_API_KEY', value: null, source: 'provider' },
+        ...ambientAuthUnsets,
       ],
       engineConfig: {
         v: 1,
@@ -291,8 +302,7 @@ describe('Codex provider-binding adapter V1', () => {
     const provider = config[`model_providers.${input.prepared.adapterBindingKey}`];
     expect(output.env).toEqual([
       { name: 'HAPPIER_CODEX_PROVIDER_API_KEY', value: 'secret-value', source: 'provider' },
-      { name: 'OPENAI_API_KEY', value: null, source: 'provider' },
-      { name: 'CODEX_API_KEY', value: null, source: 'provider' },
+      ...ambientAuthUnsets,
     ]);
     expect(provider).toEqual({
       name: 'Happier provider',
