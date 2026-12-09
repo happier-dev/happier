@@ -313,17 +313,18 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
                 .map((pid) => classify(pid, daemonPid, after.get(pid)?.command ?? '')),
         };
 
+        const turnProxy = proxy;
         runTurns = async () => {
             // F1: steady Turns on Session 2 (the first Turn's birth metadata writes are measured too).
             for (let turn = 0; turn < TURNS; turn += 1) {
                 const resultsBefore = await turnResults();
-                proxy.clear();
+                turnProxy.clear();
                 const localId = randomUUID();
                 const ciphertext = encryptLegacyBase64({
                     role: 'user', content: { type: 'text', text: `p03redesign-f1-${turn}` }, localId, meta: { source: 'ui', sentFrom: 'e2e' },
                 }, auth.accountSigningSeed);
                 const enqueued = await enqueuePendingQueueV2({
-                    baseUrl: proxy.baseUrl, token: auth.token, sessionId, localId, ciphertext, messageRole: 'user',
+                    baseUrl: turnProxy.baseUrl, token: auth.token, sessionId, localId, ciphertext, messageRole: 'user',
                     requestedAction: { v: 1, kind: 'send_now' },
                 });
                 if (enqueued.status !== 200) throw new Error(`enqueue failed: ${enqueued.status}`);
@@ -333,7 +334,7 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
                     await sleep(200);
                 }
                 await quiesce(5_000, 120_000);
-                f1Turns.push(counted(proxy.entries()));
+                f1Turns.push(counted(turnProxy.entries()));
             }
 
         };
@@ -432,7 +433,7 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
     it('p03redesign.F4: limits settled idle timer fires by role', () => {
         const firesByRole = new Map<string, number>();
         for (const { role, fires } of f4Timers) firesByRole.set(role, (firesByRole.get(role) ?? 0) + fires);
-        console.info(`[p03redesign.F4.timers] window=${IDLE_WINDOW_MS}ms firesByRole=${JSON.stringify(Object.fromEntries(firesByRole))} sites=${JSON.stringify(f4Timers.toSorted((a, b) => b.fires - a.fires))}`);
+        console.info(`[p03redesign.F4.timers] window=${IDLE_WINDOW_MS}ms firesByRole=${JSON.stringify(Object.fromEntries(firesByRole))} sites=${JSON.stringify([...f4Timers].sort((a, b) => b.fires - a.fires))}`);
 
         expect(REQUIRED_TIMER_ROLES.filter(role => !f4ObservedRoles.has(role)), 'roles missing census snapshots').toEqual([]);
         expect([...firesByRole.keys()].filter(role => !Object.hasOwn(IDLE_TIMER_BUDGET, role)), 'unbudgeted timer roles').toEqual([]);
