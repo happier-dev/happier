@@ -12,7 +12,7 @@ import { loadUndici } from '@/utils/loadUndici';
 import { snapshotPluginHttpStreamRequest, wrapPluginHttpStream } from './stream';
 
 let httpDispatcher: import('undici').Agent | undefined;
-let plaintextGuardDispatcher: { guard: (address: string) => void; agent: import('undici').Agent } | undefined;
+const plaintextGuardDispatchers = new WeakMap<(address: string) => void, import('undici').Agent>();
 
 type FetchInit = NonNullable<Parameters<typeof globalThis.fetch>[1]>;
 type FetchBody = FetchInit['body'];
@@ -120,7 +120,7 @@ export function createGlobalFetchRuntime(runtimePolicy: Readonly<{
             }
             const guard = runtimePolicy.plaintextDestinationGuard;
             const guardsConnection = guard !== undefined && new URL(request.url).protocol === 'http:';
-            let guardDispatcher = guard && plaintextGuardDispatcher?.guard === guard ? plaintextGuardDispatcher.agent : undefined;
+            let guardDispatcher = guard && guardsConnection ? plaintextGuardDispatchers.get(guard) : undefined;
             if (guard && guardsConnection && !guardDispatcher) {
                 const connect = buildConnector({
                     lookup(hostname, lookupOptions, callback) {
@@ -142,7 +142,7 @@ export function createGlobalFetchRuntime(runtimePolicy: Readonly<{
                         connect(connectOptions, callback);
                     },
                 });
-                plaintextGuardDispatcher = { guard, agent: guardDispatcher };
+                plaintextGuardDispatchers.set(guard, guardDispatcher);
             }
             const dispatcher = observationDispatcher ?? (guardsConnection ? guardDispatcher : undefined) ?? (httpDispatcher ??= new Agent({ headersTimeout: 0, bodyTimeout: 0 }));
       // Both body modes retain the invocation's deadline; Node/Bun add no shorter cutoff.

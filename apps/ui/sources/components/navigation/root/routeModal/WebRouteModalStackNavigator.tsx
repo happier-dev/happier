@@ -29,6 +29,18 @@ type StackViewProps = React.ComponentProps<typeof NativeStackView>;
 type StackNavigation = StackViewProps['navigation'];
 type StackDescriptors = StackViewProps['descriptors'];
 
+const EMPTY_PRELOADED_ROUTES: StackState['preloadedRoutes'] = [];
+const MemoizedNativeStackView = React.memo(NativeStackView);
+
+function arraysShallowEqual<T>(left: readonly T[], right: readonly T[]): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
 /**
  * The web view of a stack: its pages in the native-stack view, and every route declared with a modal
  * presentation lifted over them into the route-modal presenter. Dismissing a presented route pops it,
@@ -51,21 +63,83 @@ export function WebRouteModalStackView(
     state,
     optionsOf,
   );
-  const pageState: StackState = {
-    ...state,
-    preloadedRoutes: state.preloadedRoutes ?? [],
-    routes: pageRoutes,
-    index: pageIndex,
-  };
+  const prevPageStateRef = React.useRef<StackState | null>(null);
+  const preloadedRoutes = state.preloadedRoutes ?? EMPTY_PRELOADED_ROUTES;
+  const prevPageState = prevPageStateRef.current;
+  let pageState: StackState;
+  if (
+    prevPageState !== null &&
+    prevPageState.key === state.key &&
+    prevPageState.type === state.type &&
+    prevPageState.stale === state.stale &&
+    prevPageState.index === pageIndex &&
+    arraysShallowEqual(prevPageState.routeNames, state.routeNames) &&
+    arraysShallowEqual(prevPageState.preloadedRoutes ?? EMPTY_PRELOADED_ROUTES, preloadedRoutes) &&
+    arraysShallowEqual(prevPageState.routes, pageRoutes)
+  ) {
+    pageState = prevPageState;
+  } else if (modalRoutes.length === 0 && state.preloadedRoutes !== undefined && state.index === pageIndex) {
+    pageState = state;
+  } else {
+    pageState = {
+      ...state,
+      preloadedRoutes,
+      routes: pageRoutes,
+      index: pageIndex,
+    };
+  }
+  prevPageStateRef.current = pageState;
+
+  const prevPageDescriptorsRef = React.useRef<StackDescriptors | null>(null);
+  const prevPageDescriptors = prevPageDescriptorsRef.current;
+  let pageDescriptors: StackDescriptors;
+  if (modalRoutes.length === 0 && prevPageDescriptors === null) {
+    pageDescriptors = descriptors;
+  } else {
+    const neededCount = pageState.routes.length + preloadedRoutes.length;
+    let reusable = prevPageDescriptors !== null && Object.keys(prevPageDescriptors).length === neededCount;
+    if (reusable && prevPageDescriptors) {
+      for (const route of pageState.routes) {
+        if (prevPageDescriptors[route.key] !== descriptors[route.key]) {
+          reusable = false;
+          break;
+        }
+      }
+      if (reusable) {
+        for (const route of preloadedRoutes) {
+          if (prevPageDescriptors[route.key] !== descriptors[route.key]) {
+            reusable = false;
+            break;
+          }
+        }
+      }
+    }
+    if (reusable && prevPageDescriptors) {
+      pageDescriptors = prevPageDescriptors;
+    } else if (modalRoutes.length === 0) {
+      pageDescriptors = descriptors;
+    } else {
+      const nextDescriptors: Record<string, StackDescriptors[string]> = {};
+      for (const route of pageState.routes) {
+        if (descriptors[route.key] !== undefined) nextDescriptors[route.key] = descriptors[route.key];
+      }
+      for (const route of preloadedRoutes) {
+        if (descriptors[route.key] !== undefined) nextDescriptors[route.key] = descriptors[route.key];
+      }
+      pageDescriptors = nextDescriptors as StackDescriptors;
+    }
+  }
+  prevPageDescriptorsRef.current = pageDescriptors;
+
   const dismiss = React.useCallback(() => {
     navigation.goBack();
   }, [navigation]);
   return (
     <div style={{ flex: 1, display: 'flex' }}>
-      <NativeStackView
+      <MemoizedNativeStackView
         state={pageState}
         navigation={navigation}
-        descriptors={descriptors}
+        descriptors={pageDescriptors}
         describe={props.describe}
       />
       {modalRoutes.map((route) => (
@@ -123,6 +197,8 @@ function WebRouteModalStackNavigator({
       UNSTABLE_router,
     });
 
+  const latestStateRef = React.useRef({ index: state.index, key: state.key });
+  latestStateRef.current = { index: state.index, key: state.key };
   // Pressing the focused tab again returns its stack to the top, as the native stack does.
   React.useEffect(
     () =>
@@ -135,16 +211,17 @@ function WebRouteModalStackNavigator({
         }
       ).addListener?.('tabPress', (event) => {
         const isFocused = navigation.isFocused();
+        const { index, key } = latestStateRef.current;
         requestAnimationFrame(() => {
-          if (state.index > 0 && isFocused && !event.defaultPrevented) {
+          if (index > 0 && isFocused && !event.defaultPrevented) {
             navigation.dispatch({
               ...StackActions.popToTop(),
-              target: state.key,
+              target: key,
             });
           }
         });
       }),
-    [navigation, state.index, state.key],
+    [navigation],
   );
 
   return (

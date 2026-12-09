@@ -181,4 +181,71 @@ describe('AgentInputChipPickerOptionSelector web DOM', () => {
             container.remove();
         }
     });
+
+    it('re-renders only the two rail option rows whose focus changes across a 20-option picker', async () => {
+        const { AgentInputChipPickerOptionSelector } = await import('./AgentInputChipPickerOptionSelector');
+        const container = document.createElement('div');
+        document.body.append(container);
+        const root = createRoot(container);
+        const onFocusOption = vi.fn();
+        const iconHelper = await import('./agentInputChipPickerOptionIcon');
+        const iconSpy = vi.spyOn(iconHelper, 'normalizeAgentInputChipPickerOptionIcon');
+        const sections = [
+            {
+                id: 'favorites',
+                label: 'Favorites',
+                options: Array.from({ length: 10 }, (_, index) => ({
+                    id: `opt-${index}`,
+                    label: `Option ${index}`,
+                    icon: React.createElement('span', { 'data-icon': `opt-${index}` }),
+                })),
+            },
+            {
+                id: 'all',
+                label: 'All',
+                options: Array.from({ length: 10 }, (_, index) => ({
+                    id: `opt-${index + 10}`,
+                    label: `Option ${index + 10}`,
+                    icon: React.createElement('span', { 'data-icon': `opt-${index + 10}` }),
+                })),
+            },
+        ];
+
+        try {
+            await act(async () => {
+                root.render(
+                    <AgentInputChipPickerOptionSelector
+                        sections={sections}
+                        focusedOptionId="opt-0"
+                        selectedOptionId="opt-0"
+                        onFocusOption={onFocusOption}
+                        variant="rail"
+                    />,
+                );
+            });
+            expect(iconSpy).toHaveBeenCalledTimes(20);
+            iconSpy.mockClear();
+
+            for (const nextId of ['opt-1', 'opt-2', 'opt-3', 'opt-4', 'opt-5']) {
+                await act(async () => {
+                    root.render(
+                        <AgentInputChipPickerOptionSelector
+                            sections={sections}
+                            focusedOptionId={nextId}
+                            selectedOptionId="opt-0"
+                            onFocusOption={onFocusOption}
+                            variant="rail"
+                        />,
+                    );
+                });
+            }
+
+            // 5 focus moves * 2 changed rows (old focused + new focused) = 10 renders, not 5 * 20 = 100.
+            expect(iconSpy).toHaveBeenCalledTimes(10);
+        } finally {
+            iconSpy.mockRestore();
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    });
 });

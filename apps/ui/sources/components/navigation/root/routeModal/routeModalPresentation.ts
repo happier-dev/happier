@@ -46,6 +46,8 @@ type StackRoute = Readonly<{ key: string }>;
  * staying on the same page, or the last page when a modal is focused), and every route above the last
  * page is presented over it.
  */
+const EMPTY_MODAL_ROUTES: readonly never[] = Object.freeze([]);
+
 export function splitWebRouteModalState<TRoute extends StackRoute>(
   state: Readonly<{ routes: readonly TRoute[]; index: number }>,
   optionsOf: (route: TRoute) => PresentationOptions,
@@ -54,6 +56,20 @@ export function splitWebRouteModalState<TRoute extends StackRoute>(
   pageIndex: number;
   modalRoutes: TRoute[];
 }> {
+  let hasModal = false;
+  for (let index = 0; index < state.routes.length; index += 1) {
+    if (isModalRoutePresentation(optionsOf(state.routes[index]))) {
+      hasModal = true;
+      break;
+    }
+  }
+  if (!hasModal) {
+    return {
+      pageRoutes: state.routes as TRoute[],
+      pageIndex: Math.min(Math.max(state.index, 0), Math.max(state.routes.length - 1, 0)),
+      modalRoutes: EMPTY_MODAL_ROUTES as TRoute[],
+    };
+  }
   const pageRoutes = state.routes.filter(
     (route) => !isModalRoutePresentation(optionsOf(route)),
   );

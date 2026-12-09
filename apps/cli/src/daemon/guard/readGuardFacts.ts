@@ -26,20 +26,43 @@ export function createReadGuardFacts(dependencies: ReadGuardFactsDependencies) {
     scope?: LiveWorkReadScopeV1 }>): Promise<GuardFacts> => {
     const { ownership, inventory: initialInventory } = input;
     if (ownership.status !== 'ok') return { ownership, inventory: initialInventory, targets: [] };
-    const tracked = [...dependencies.trackedSessions()];
-    const nativeByPid = new Map(ownership.snapshot.rows.map(row => [row.pid, row]));
-    const ownershipByPid = new Map(ownership.rows.map(row => [row.pid, row]));
-    const sessionRoots = ownership.roots.flatMap(root => {
-      if (root.owner.kind !== 'session' || !root.live) return [];
-      const sessionId = root.owner.sessionId;
-      const session = tracked.find(item => {
-        const identity = readTrackedSessionProcessIdentity(item);
-        return item.happySessionId === sessionId && identity.pid === root.pid
-          && identity.processStartTimeMs === root.start.startTimeMs;
-      });
-      const native = nativeByPid.get(root.pid);
-      return session && native && equalProcessStart(root.start, native.start) ? [{ root, session, sessionId }] : [];
-    });
+    const nativeByPid = new Map<number, (typeof ownership.snapshot.rows)[number]>();
+    for (const row of ownership.snapshot.rows) nativeByPid.set(row.pid, row);
+    const ownershipByPid = new Map<number, (typeof ownership.rows)[number]>();
+    for (const row of ownership.rows) ownershipByPid.set(row.pid, row);
+    const trackedBySessionId = new Map<string, Array<{
+      session: TrackedSession;
+      identity: ReturnType<typeof readTrackedSessionProcessIdentity>;
+    }>>();
+    for (const item of dependencies.trackedSessions()) {
+      if (!item.happySessionId) continue;
+      const entry = { session: item, identity: readTrackedSessionProcessIdentity(item) };
+      const bucket = trackedBySessionId.get(item.happySessionId);
+      if (bucket) bucket.push(entry);
+      else trackedBySessionId.set(item.happySessionId, [entry]);
+    }
+    const sessionRoots: Array<{ root: HappierProcessRoot; session: TrackedSession; sessionId: string }> = [];
+    const serviceRoots: HappierProcessRoot[] = [];
+    const browserRootsByPid = new Map<number, HappierProcessRoot[]>();
+    for (const root of ownership.roots) {
+      if (root.owner.kind === 'session') {
+        if (!root.live) continue;
+        const sessionId = root.owner.sessionId;
+        const candidates = trackedBySessionId.get(sessionId);
+        const match = candidates?.find(({ identity }) => identity.pid === root.pid
+          && identity.processStartTimeMs === root.start.startTimeMs);
+        const native = nativeByPid.get(root.pid);
+        if (match && native && equalProcessStart(root.start, native.start)) {
+          sessionRoots.push({ root, session: match.session, sessionId });
+        }
+      } else if (root.owner.kind === 'service') {
+        if (!root.owner.sessionId && !root.owner.pluginId) serviceRoots.push(root);
+      } else if (root.owner.kind === 'browser_sidecar') {
+        const bucket = browserRootsByPid.get(root.pid);
+        if (bucket) bucket.push(root);
+        else browserRootsByPid.set(root.pid, [root]);
+      }
+    }
     const targets: GuardTarget[] = await Promise.all(sessionRoots.map(async ({ root, session, sessionId }) => ({
       kind: 'session' as const, root, tracked: session,
       eligibility: await dependencies.readSessionEligibility(session, initialInventory, input.signal),
@@ -55,25 +78,56 @@ export function createReadGuardFacts(dependencies: ReadGuardFactsDependencies) {
     ]);
     const services = await dependencies.readServices(input.signal);
     const serviceTargets = dependencies.readServiceTargets?.() ?? [];
+    const serviceTargetsByPid = new Map<number, Array<{ target: ManagedServiceResourceTarget; ownerKey: string }>>();
+    for (const target of serviceTargets) {
+      const entry = { target, ownerKey: processOwnerKey(target.root.owner) };
+      const bucket = serviceTargetsByPid.get(target.root.pid);
+      if (bucket) bucket.push(entry);
+      else serviceTargetsByPid.set(target.root.pid, [entry]);
+    }
     const sessionsById = new Map<string, TrackedSession | undefined>();
     for (const { session, sessionId } of sessionRoots) {
       // A Session-only origin cannot select between multiple currently tracked runners.
       sessionsById.set(sessionId, sessionsById.has(sessionId) ? undefined : session);
     }
-    for (const root of ownership.roots) {
-      if (root.owner.kind !== 'service' || root.owner.sessionId || root.owner.pluginId) continue;
-      const original = serviceTargets.find(target => target.root.pid === root.pid
-        && processOwnerKey(target.root.owner) === processOwnerKey(root.owner)
+    const serviceRootPids = new Set<number>();
+    for (const root of serviceRoots) serviceRootPids.add(root.pid);
+    const listenerEntriesByRootPid = new Map<number, (typeof services.entries)[number][]>();
+    if (serviceRootPids.size > 0 && services.entries.length > 0) {
+      for (const entry of services.entries) {
+        const process = entry.provenance?.process;
+        if (!process) continue;
+        const matchedRootPids = new Set<number>();
+        const member = ownershipByPid.get(process.pid);
+        if (member?.owner) {
+          for (const link of member.chain) {
+            if (serviceRootPids.has(link.pid)) matchedRootPids.add(link.pid);
+          }
+        }
+        for (const ancestorPid of process.lineagePids) {
+          if (serviceRootPids.has(ancestorPid)) matchedRootPids.add(ancestorPid);
+        }
+        for (const rootPid of matchedRootPids) {
+          const bucket = listenerEntriesByRootPid.get(rootPid);
+          if (bucket) bucket.push(entry);
+          else listenerEntriesByRootPid.set(rootPid, [entry]);
+        }
+      }
+    }
+    for (const root of serviceRoots) {
+      const rootOwnerKey = processOwnerKey(root.owner);
+      const original = serviceTargetsByPid.get(root.pid)?.find(({ target, ownerKey }) => ownerKey === rootOwnerKey
         && (!target.root.start || equalProcessStart(target.root.start, root.start))
-        && (target.root.processStartTimeMs === undefined || target.root.processStartTimeMs === root.start.startTimeMs));
+        && (target.root.processStartTimeMs === undefined || target.root.processStartTimeMs === root.start.startTimeMs))?.target;
       if (!original?.project || original.lifecyclePurpose !== 'development') continue;
       const project = original.project;
       const isOwnedListenerMember = (pid: number): boolean => {
         const member = ownershipByPid.get(pid);
-        return Boolean(member?.owner && processOwnerKey(member.owner) === processOwnerKey(root.owner)
+        return Boolean(member?.owner && processOwnerKey(member.owner) === rootOwnerKey
           && member.chain.some(link => link.pid === root.pid));
       };
-      const listenerEntries = services.entries.filter(entry => {
+      const candidateEntries = listenerEntriesByRootPid.get(root.pid) ?? [];
+      const listenerEntries = candidateEntries.filter(entry => {
         const process = entry.provenance?.process;
         if (!process) return false;
         // A late child outside the supplied census can only contribute unknown, never ownership or zero.
@@ -103,8 +157,7 @@ export function createReadGuardFacts(dependencies: ReadGuardFactsDependencies) {
     }
     // No await follows these real input/control facts, so no network read can stale them.
     for (const browser of dependencies.readBrowsers()) {
-      const canonical = ownership.roots.find(root => root.pid === browser.root.pid
-        && root.owner.kind === 'browser_sidecar' && equalProcessStart(root.start, browser.root.start));
+      const canonical = browserRootsByPid.get(browser.root.pid)?.find(root => equalProcessStart(root.start, browser.root.start));
       if (!canonical) continue;
       const root: HappierProcessRoot = { ...canonical, stop: browser.root.stop };
       targets.push({ ...browser, kind: 'browser', root,

@@ -289,4 +289,119 @@ describe('Guard canonical owner fact projection', () => {
       roots: f.ownership.roots.filter(root => root.owner.kind !== 'browser_sidecar') } });
     expect(facts.targets.some(target => target.kind === 'browser')).toBe(false);
   });
+
+  it('indexes tracked sessions, service targets, and browser roots linearly instead of quadratic rescans', async () => {
+    const sessionCount = 40;
+    const serviceCount = 20;
+    const browserCount = 12;
+    const sessionRoots: HappierProcessRoot[] = Array.from({ length: sessionCount }, (_, index) => ({
+      owner: { kind: 'session' as const, sessionId: `s-${index}` },
+      pid: 3000 + index,
+      start: { startTimeMs: 100 + index, native: `s-${index}` },
+      live: true,
+      ownerCreatedAtMs: 1,
+    }));
+    const serviceRoots: HappierProcessRoot[] = Array.from({ length: serviceCount }, (_, index) => ({
+      owner: { kind: 'service' as const, serviceId: `svc-${index}`, workspaceId: `ws-${index}` },
+      pid: 4000 + index,
+      start: { startTimeMs: 200 + index, native: `svc-${index}` },
+      live: true,
+      ownerCreatedAtMs: 1,
+      workspacePath: `/project/${index}`,
+      stop: async () => undefined,
+    }));
+    const browserRoots: HappierProcessRoot[] = Array.from({ length: browserCount }, (_, index) => ({
+      owner: { kind: 'browser_sidecar' as const },
+      pid: 5000 + index,
+      start: { startTimeMs: 300 + index, native: `b-${index}` },
+      live: true,
+      ownerCreatedAtMs: 1,
+      stop: async () => undefined,
+    }));
+    const rawRoots = [...sessionRoots, ...serviceRoots, ...browserRoots];
+    const snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }> = {
+      status: 'ok',
+      capturedAtMs: 100,
+      logicalCpus: 1,
+      rows: rawRoots.map((root) => ({
+        pid: root.pid,
+        ppid: null,
+        start: root.start,
+        principal: { kind: 'uid' as const, value: '1' },
+        name: root.owner.kind,
+        memory: { bytes: 100, kind: 'rss' as const },
+        cpuTimeUs: 0,
+      })),
+    };
+    const ownership = await createProcessOwnershipRuntime({
+      listRoots: () => rawRoots,
+      selfPid: 9999,
+      daemonScopeKey: 'scope',
+      platform: 'darwin',
+    }).resolveSnapshot(snapshot);
+    if (ownership.status !== 'ok') throw new Error('Expected ok ownership');
+
+    const rawTracked: TrackedSession[] = sessionRoots.map((root, index) => ({
+      trackingKey: legacyPidSessionTrackingKey(root.pid),
+      pid: root.pid,
+      happySessionId: `s-${index}`,
+      processStartTimeMs: root.start.startTimeMs,
+      startedBy: 'daemon',
+    }));
+    const rawServiceTargets = serviceRoots.map((root, index) => ({
+      root,
+      lifecyclePurpose: 'development' as const,
+      project: {
+        workspace: { id: `ws-${index}`, rootPath: `/project/${index}`, serverId: 'server', machineId: 'm', createdAtMs: 1 },
+        cwd: `/project/${index}`,
+        requester: { serverId: 'server', accountId: 'account', machineId: 'm', installationId: 'inst' },
+      },
+    }));
+    const browsers = browserRoots.map((root, index) => ({
+      root,
+      ownerRef: `s-${index}`,
+      idle: true,
+      settledAt: 5,
+      label: `Browser ${index}`,
+      attribution: { kind: 'unknown' as const },
+    }));
+
+    let trackedReads = 0;
+    let serviceTargetReads = 0;
+    let rootReads = 0;
+    const countReads = <T>(items: T[], bump: () => void) => new Proxy(items, {
+      get(targetObj, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) bump();
+        return Reflect.get(targetObj, prop, receiver);
+      },
+    });
+    const inventory: LiveWorkInventoryV1 = { coverage: 'complete', items: [] };
+    const services = normalizeLocalServiceScan({
+      machineId: 'm',
+      now: 100,
+      previous: null,
+      workspaces: [],
+      ownership: ownership.rows,
+      socketOwnerReadFailures: [],
+      listeners: [],
+      processes: new Map(),
+    });
+    const reader = createReadGuardFacts({
+      trackedSessions: () => countReads(rawTracked, () => { trackedReads += 1; }),
+      readBrowsers: () => browsers,
+      readServices: async () => services,
+      readServiceTargets: () => countReads(rawServiceTargets, () => { serviceTargetReads += 1; }),
+      readInventory: async () => inventory,
+      readSessionEligibility: async () => ({ eligible: false, reasons: ['active'] }) as unknown as Awaited<ReturnType<typeof evaluateSessionEligibility>>,
+    });
+    const facts = await reader({
+      ownership: { ...ownership, roots: countReads([...ownership.roots], () => { rootReads += 1; }) },
+      inventory,
+    });
+    expect(facts.targets).toHaveLength(sessionCount + serviceCount + browserCount);
+    // Linear indexing: each collection is indexed once rather than rescanned quadratically.
+    expect(trackedReads).toBeLessThanOrEqual(sessionCount * 2);
+    expect(serviceTargetReads).toBeLessThanOrEqual(serviceCount * 2);
+    expect(rootReads).toBeLessThanOrEqual(rawRoots.length * 2);
+  });
 });

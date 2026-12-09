@@ -19,11 +19,16 @@ export async function admitNativeActionCompletion(host: NativeActionCompletionHo
   if (!declaration?.completionOutcome || !declaration.completesActionIds?.length) return [];
   const admit = host.port.admitOccurrence;
   if (!admit) throw new Error('automation_action_admission_unavailable');
-  const selections = new Map<string, ActionAutomationSelectionV1>();
+  const uniqueActionIds = [...new Set(declaration.completesActionIds)];
+  const selections = new Map<(typeof uniqueActionIds)[number], ActionAutomationSelectionV1>();
   const notices: ActionAutomationNoticeV1[] = [];
-  for (const actionId of new Set(declaration.completesActionIds)) {
-    const selection = await host.port.select({ actionId, input: {}, context,
-      subjects: observation.subjectContexts, signal: context.signal, deferPrivateMatching: true, includeBefore: false });
+  const selectedResults = await Promise.all(uniqueActionIds.map((actionId) => host.port.select({
+    actionId, input: {}, context,
+    subjects: observation.subjectContexts, signal: context.signal, deferPrivateMatching: true, includeBefore: false,
+  })));
+  for (let index = 0; index < uniqueActionIds.length; index += 1) {
+    const actionId = uniqueActionIds[index]!;
+    const selection = selectedResults[index]!;
     if (selection.status !== 'ready') throw new Error('automation_action_index_unavailable');
     notices.push(...selection.notices ?? []);
     selections.set(actionId, selection);
@@ -52,8 +57,12 @@ export async function admitNativeActionCompletion(host: NativeActionCompletionHo
   const privateMatching = await host.port.prepareMatching?.(combined, context);
   const admitted: { row: ActionAutomationSelectedTriggerV1; trigger: ActionAutomationTriggerReferenceV1;
     evidence: AutomationActionOccurrenceEvidenceV1 }[] = [];
-  for (const { selection, evidence, items } of candidatesByAction) {
-    const privateMatch = await matchActionAutomationTriggersV1({ ...selection, privateMatching }, evidence, items.map(item => item.row));
+  const privateMatches = await Promise.all(candidatesByAction.map(({ selection, evidence, items }) =>
+    matchActionAutomationTriggersV1({ ...selection, privateMatching }, evidence, items.map(item => item.row)),
+  ));
+  for (let index = 0; index < candidatesByAction.length; index += 1) {
+    const { evidence, items } = candidatesByAction[index]!;
+    const privateMatch = privateMatches[index]!;
     notices.push(...privateMatch.notices);
     const matchedRows = new Set(privateMatch.matched);
     for (const item of items) {

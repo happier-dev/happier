@@ -836,4 +836,53 @@ describe('web shell Docked composer', () => {
     await screen.unmount();
   });
 
+
+  it('does not re-render the retained hidden docked composer on route pathname changes', async () => {
+    const { CurrentRouteLocationProvider, readCurrentRouteLocation } = await import('@/components/appShell/workspace/currentRouteLocation');
+    const { NewSessionScreenEntry } = await import('../NewSessionScreenEntry');
+    let setLocation!: React.Dispatch<React.SetStateAction<ReturnType<typeof readCurrentRouteLocation> | null>>;
+    const MemoJourney = React.memo(Journey);
+    function RouteHarness() {
+      const [location, setLoc] = React.useState(() => readCurrentRouteLocation('/', {}));
+      setLocation = setLoc;
+      return (
+        <CurrentRouteLocationProvider value={location}>
+          <MemoJourney />
+        </CurrentRouteLocationProvider>
+      );
+    }
+    await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });
+    const screen = await renderScreen(<RouteHarness />);
+    // Open once so the retained composer mounts, then close it so it stays retained & hidden.
+    await screen.pressByTestIdAsync('open-dock');
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(screen.findAllHostsByTestId('new-session-docked-host')).toHaveLength(1);
+    });
+    await screen.pressByTestIdAsync('close-dock');
+    await act(async () => {});
+    expect(screen.tree.root.findByType('DockState' as never).props.visible).toBe(false);
+
+    // Count how often the retained DockedComposer / NewSessionDockedRuntime re-renders
+    // when route pathname changes while the dock is closed.
+    const { resolveOverlayPointerEvents } = await import('@/components/ui/overlays/resolveOverlayPointerEvents');
+    const overlaySpy = vi.spyOn(
+      await import('@/components/ui/overlays/resolveOverlayPointerEvents'),
+      'resolveOverlayPointerEvents',
+    );
+    expect(typeof resolveOverlayPointerEvents).toBe('function');
+    expect(NewSessionScreenEntry).toBeDefined();
+    overlaySpy.mockClear();
+
+    for (const nextPath of ['/session/s1', '/session/s2', '/settings', '/machines', '/projects', '/session/s3']) {
+      await act(async () => {
+        setLocation(readCurrentRouteLocation(nextPath, {}));
+      });
+    }
+
+    // Neither NewSessionDockedRuntime nor hidden DockedComposer should re-render on route changes.
+    expect(overlaySpy).toHaveBeenCalledTimes(0);
+    overlaySpy.mockRestore();
+    await screen.unmount();
+  });
 });

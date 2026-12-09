@@ -105,6 +105,7 @@ function AgentInputChipPickerRail(props: AgentInputChipPickerOptionSelectorProps
     currentOptionId: props.focusedOptionId ?? props.selectedOptionId ?? null,
   });
 
+  let nextRovingIndex = 0;
   return (
     <View
       testID="agent-input-chip-picker.option-rail"
@@ -120,23 +121,26 @@ function AgentInputChipPickerRail(props: AgentInputChipPickerOptionSelectorProps
             <AgentInputChipPickerSectionLabel label={section.label} inset={MENU_ROW_METRICS.paddingHorizontalPx} />
           ) : null}
           <View style={styles.railOptionsColumn}>
-            {section.options.map((option) => (
-              <AgentInputChipPickerOptionButton
-                key={option.id}
-                option={option}
-                rovingIndex={railOptions.indexOf(option)}
-                roving={roving}
-                focusRingColor={theme.colors.border.focus}
-                focused={props.focusedOptionId === option.id}
-                selected={props.selectedOptionId === option.id}
-                compact={false}
-                onPress={() => {
-                  props.onFocusOption(option.id);
-                }}
-                checkColor={selectedIndicatorColor}
-                transientStyles={transientStyles}
-              />
-            ))}
+            {section.options.map((option) => {
+              const rovingIndex = nextRovingIndex++;
+              return (
+                <AgentInputChipPickerOptionButton
+                  key={option.id}
+                  option={option}
+                  rovingIndex={rovingIndex}
+                  tabIndex={roving.tabIndexFor(rovingIndex)}
+                  registerTarget={roving.registerTarget}
+                  onRovingKeyDown={roving.onKeyDown}
+                  focusRingColor={theme.colors.border.focus}
+                  focused={props.focusedOptionId === option.id}
+                  selected={props.selectedOptionId === option.id}
+                  compact={false}
+                  onFocusOption={props.onFocusOption}
+                  checkColor={selectedIndicatorColor}
+                  transientStyles={transientStyles}
+                />
+              );
+            })}
           </View>
         </View>
       ))}
@@ -152,9 +156,11 @@ type AgentInputChipPickerOptionButtonProps = Readonly<{
   checkColor: string;
   transientStyles: AgentInputChipPickerOptionSelectorTransientStyles;
   rovingIndex: number;
-  roving: AgentInputChipPickerRovingFocus;
+  tabIndex: -1 | 0;
+  registerTarget: AgentInputChipPickerRovingFocus['registerTarget'];
+  onRovingKeyDown: AgentInputChipPickerRovingFocus['onKeyDown'];
   focusRingColor: string;
-  onPress: () => void;
+  onFocusOption: (optionId: string) => void;
 }>;
 
 type AgentInputChipPickerOptionSelectorTransientStyles = Readonly<{
@@ -164,7 +170,7 @@ type AgentInputChipPickerOptionSelectorTransientStyles = Readonly<{
   }>;
 }> & AgentInputChipPickerOptionTransientStyles;
 
-function AgentInputChipPickerOptionButton(
+const AgentInputChipPickerOptionButton = React.memo(function AgentInputChipPickerOptionButton(
   props: AgentInputChipPickerOptionButtonProps,
 ) {
   const styles = stylesheet;
@@ -188,12 +194,22 @@ function AgentInputChipPickerOptionButton(
     || disabled
     || props.option.muted === true
     || props.option.railAction?.disabled === true;
-  const { roving, rovingIndex } = props;
+  const {
+    onFocusOption,
+    onRovingKeyDown: handleRovingKeyDown,
+    option,
+    registerTarget: registerRovingTarget,
+    rovingIndex,
+  } = props;
+  const handlePress = React.useCallback(() => onFocusOption(option.id), [onFocusOption, option.id]);
   const registerTarget = React.useCallback(
-    (target: HappierFocusable | null) => roving.registerTarget(rovingIndex, target),
-    [roving, rovingIndex],
+    (target: HappierFocusable | null) => registerRovingTarget(rovingIndex, target),
+    [registerRovingTarget, rovingIndex],
   );
-  const onRovingKeyDown = React.useCallback((key: string) => roving.onKeyDown(rovingIndex, key), [roving, rovingIndex]);
+  const onRovingKeyDown = React.useCallback(
+    (key: string) => handleRovingKeyDown(rovingIndex, key),
+    [handleRovingKeyDown, rovingIndex],
+  );
   const buildOptionRowStyle = (state: WebHoverablePressableState) => {
     const { pressed } = state;
     const rowHovered = hovered || state.hovered === true;
@@ -225,7 +241,7 @@ function AgentInputChipPickerOptionButton(
       onPress={(event) => {
         event?.stopPropagation?.();
         action.onPress();
-        if (!disabled) props.onPress();
+        if (!disabled) handlePress();
       }}
       style={[styles.statusAction, overlay ? styles.statusActionOverlay : null]}
     >
@@ -276,12 +292,12 @@ function AgentInputChipPickerOptionButton(
       accessibilityLabel={resolveAgentInputChipPickerOptionAccessibilityLabel(props.option, props.selected)}
       selected={props.selected}
       disabled={disabled}
-      tabIndex={roving.tabIndexFor(rovingIndex)}
+      tabIndex={props.tabIndex}
       controlRef={registerTarget}
       onKeyDown={onRovingKeyDown}
       onPress={() => {
         if (disabled) return;
-        props.onPress();
+        handlePress();
       }}
       style={(state) => buildOptionRowStyle(state)}
     >
@@ -335,7 +351,7 @@ function AgentInputChipPickerOptionButton(
   }
 
   return row;
-}
+});
 
 const stylesheet = StyleSheet.create((theme) => ({
   // The Agent rail is a list picker: its rows take the menu's edge-to-edge highlight like every menu.

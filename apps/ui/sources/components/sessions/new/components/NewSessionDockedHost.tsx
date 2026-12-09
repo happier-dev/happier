@@ -59,11 +59,18 @@ type DockPane = Readonly<{ left: number; width: number; bottom: number }>;
  * Where the page column sits, measured from the shell the page draws (web desktop; it follows the window,
  * the navigation column, a side panel and the page shown). Elsewhere the window is the column.
  */
-function useDockPane(enabled: boolean, windowWidth: number, windowHeight: number, origin: unknown): DockPane {
+/**
+ * Subscribes to route pathname + ResizeObserver only while a desktop web dock is actually presented,
+ * keeping hidden/folded/native hosts completely insulated from route-change re-renders.
+ */
+const DockPaneObserver = React.memo(function DockPaneObserver(props: Readonly<{
+    origin: unknown;
+    onMeasure: React.Dispatch<React.SetStateAction<DockPane | null>>;
+}>) {
+    const { origin, onMeasure } = props;
     const pathname = usePathname();
-    const [measured, setMeasured] = React.useState<DockPane | null>(null);
     React.useEffect(() => {
-        if (!enabled || typeof document === 'undefined' || typeof ResizeObserver === 'undefined') return undefined;
+        if (typeof document === 'undefined' || typeof ResizeObserver === 'undefined') return undefined;
         let observed: Element | null = null;
         const update = () => {
             const element = resolveNewSessionDockPaneElement(origin);
@@ -75,7 +82,7 @@ function useDockPane(enabled: boolean, windowWidth: number, windowHeight: number
             if (!element) return;
             const rect = element.getBoundingClientRect();
             const next = { left: Math.round(rect.left), width: Math.round(rect.width), bottom: Math.round(rect.bottom) };
-            setMeasured((previous) => previous && previous.left === next.left && previous.width === next.width
+            onMeasure((previous) => previous && previous.left === next.left && previous.width === next.width
                 && previous.bottom === next.bottom ? previous : next);
         };
         const observer = new ResizeObserver(update);
@@ -88,8 +95,15 @@ function useDockPane(enabled: boolean, windowWidth: number, windowHeight: number
             window.removeEventListener('resize', update);
             observer.disconnect();
         };
-    }, [enabled, pathname, origin]);
-    return enabled && measured ? measured : { left: 0, width: windowWidth, bottom: windowHeight };
+    }, [origin, onMeasure, pathname]);
+    return null;
+});
+
+function useDockPane(enabled: boolean, windowWidth: number, windowHeight: number, origin: unknown) {
+    const [measured, setMeasured] = React.useState<DockPane | null>(null);
+    const pane: DockPane = enabled && measured ? measured : { left: 0, width: windowWidth, bottom: windowHeight };
+    const observer = enabled ? <DockPaneObserver origin={origin} onMeasure={setMeasured} /> : null;
+    return { pane, observer };
 }
 
 /**
@@ -102,7 +116,7 @@ function useDockSeat(presented = true) {
     const { width, height } = useWindowDimensions();
     const phone = isMobileLayoutWidth(width);
     const origin = useNewSessionShellHost()?.origin ?? null;
-    const pane = useDockPane(presented && Platform.OS === 'web' && !phone, width, height, origin);
+    const { pane, observer } = useDockPane(presented && Platform.OS === 'web' && !phone, width, height, origin);
     const sessionComposerGap = useSessionViewContentBottomSpacing(pane.width);
     // The card keeps half the margin a Session composer keeps under it (its gap and its own bottom padding): a
     // floating card reads as hovering too high at the full margin (owner 11-08). The pill keeps the Session's band.
@@ -122,13 +136,13 @@ function useDockSeat(presented = true) {
     const pillBottom = height - pane.bottom + Math.max(0, (bandBelowComposer - OVERLAY_CAPSULE_BUTTON_SIZE) / 2);
     // What stands above the dock (a Session composer) ends this far above it: its own gap and bottom padding.
     const clearanceAbove = sessionComposerGap + SESSION_VIEW_AGENT_INPUT_OUTER_BOTTOM_PADDING_PX;
-    return { phone, pane, reach, pillBottom, clearedChrome, clearanceAbove, composerWidth, columnWidth };
+    return { phone, pane, observer, reach, pillBottom, clearedChrome, clearanceAbove, composerWidth, columnWidth };
 }
 
 /** The folded dock: a capsule in the card's seat that names it and marks a draft with text. Pressing it is New again. */
 function DockedPill() {
     const shell = useNewSessionShellHost()!;
-    const { pane, pillBottom } = useDockSeat();
+    const { pane, observer, pillBottom } = useDockSeat();
     const scope = useActiveServerAccountScope() ?? null;
     const draftId = typeof shell.host.params.draftId === 'string' ? shell.host.params.draftId : null;
     const { hasText, isBot, name } = useNewSessionDraftDockPresentation(scope, draftId);
@@ -137,6 +151,7 @@ function DockedPill() {
     const { open } = shell;
     const restore = React.useCallback(() => open(), [open]);
     return <View pointerEvents="box-none" style={[styles.pillSeat, { left: pane.left, width: pane.width, bottom: pillBottom }]}>
+        {observer}
         <OverlayCapsuleButton testID="new-session-docked-pill" icon="caret-up" label={label} dot={hasText}
             accessibilityLabel={label} accessibilityValue={hasText ? { text: t('sessionDrafts.badge') } : undefined}
             onPress={restore} />
@@ -168,7 +183,7 @@ export function NewSessionDockedHost(props: React.PropsWithChildren<{ enabled?: 
     </View>;
 }
 
-function NewSessionDockedRuntime() {
+const NewSessionDockedRuntime = React.memo(function NewSessionDockedRuntime() {
     const curtain = useLaunchCurtainState();
     React.useEffect(() => {
         if (curtain !== 'gone') return;
@@ -184,26 +199,6 @@ function NewSessionDockedRuntime() {
     const pointer = resolveOverlayPointerEvents('box-none');
     const shown = shell?.visible === true && !shell.collapsed;
     const active = shell?.interactive === true;
-    const pathname = usePathname();
-    const executeKeyboardCommand = useKeyboardCommand();
-    const presentation = { active, pathname, origin: shell?.origin, executeKeyboardCommand };
-    const current = React.useRef(presentation);
-    current.current = presentation;
-    React.useLayoutEffect(() => {
-        if (!active) return;
-        const web = Platform.OS === 'web' && typeof document !== 'undefined';
-        const returnTarget = readFocusReturnTarget(current.current.origin) ?? (web
-            ? readDocumentFocusReturnTarget(document)
-            : TextInput.State?.currentlyFocusedInput?.());
-        return () => queueMicrotask(() => {
-            // Let the retained input blur and React finish restoring selection before returning focus.
-            if (current.current.active || current.current.pathname !== pathname) return;
-            if (restoreFocusToBestTarget({ current: returnTarget })) return;
-            if (current.current.executeKeyboardCommand('composer.focus')
-                && (!web || isEligibleFocusTarget(readDocumentFocusReturnTarget(document)))) return;
-            if (!focusNamedPaneRegion('sessionList', 'first')) focusNamedPaneRegion('main');
-        });
-    }, [active, pathname]);
     const setRetainedView = React.useCallback((view: View | null) => {
         // React Native Web does not forward the HTML inert attribute.
         if (Platform.OS === 'web' && typeof HTMLElement !== 'undefined' && view instanceof HTMLElement) {
@@ -211,6 +206,7 @@ function NewSessionDockedRuntime() {
         }
     }, [active]);
     return <>
+        <DockedFocusReturnObserver active={active} origin={shell?.origin} />
         {/* Keep one mounted editor after the first open. Its exact document remains readable while
             navigating to a picker, and close releases document authority separately. */}
         {shell?.composerMounted ?
@@ -228,12 +224,39 @@ function NewSessionDockedRuntime() {
         : null}
         {shell?.visible && shell.collapsed ? <DockedPill /> : null}
     </>;
-}
+});
 
-function DockedComposer({ shown }: Readonly<{ shown: boolean }>) {
+const DockedFocusReturnObserver = React.memo(function DockedFocusReturnObserver(props: Readonly<{
+    active: boolean;
+    origin: unknown;
+}>) {
+    const { active, origin } = props;
+    const pathname = usePathname();
+    const executeKeyboardCommand = useKeyboardCommand();
+    const current = React.useRef({ active, pathname, origin, executeKeyboardCommand });
+    current.current = { active, pathname, origin, executeKeyboardCommand };
+    React.useLayoutEffect(() => {
+        if (!active) return;
+        const web = Platform.OS === 'web' && typeof document !== 'undefined';
+        const returnTarget = readFocusReturnTarget(current.current.origin) ?? (web
+            ? readDocumentFocusReturnTarget(document)
+            : TextInput.State?.currentlyFocusedInput?.());
+        return () => queueMicrotask(() => {
+            // Let the retained input blur and React finish restoring selection before returning focus.
+            if (current.current.active || current.current.pathname !== pathname) return;
+            if (restoreFocusToBestTarget({ current: returnTarget })) return;
+            if (current.current.executeKeyboardCommand('composer.focus')
+                && (!web || isEligibleFocusTarget(readDocumentFocusReturnTarget(document)))) return;
+            if (!focusNamedPaneRegion('sessionList', 'first')) focusNamedPaneRegion('main');
+        });
+    }, [active, pathname]);
+    return null;
+});
+
+const DockedComposer = React.memo(function DockedComposer({ shown }: Readonly<{ shown: boolean }>) {
     const shell = useNewSessionShellHost()!;
     const router = useRouter();
-    const { phone, pane, reach, clearedChrome, clearanceAbove, composerWidth, columnWidth } = useDockSeat(shown);
+    const { phone, pane, observer, reach, clearedChrome, clearanceAbove, composerWidth, columnWidth } = useDockSeat(shown);
     const composerRef = React.useRef<View | null>(null);
     // Native Back belongs to the expanded card while its input has focus.
     const [nativeFocused, setNativeFocused] = React.useState(false);
@@ -362,6 +385,7 @@ function DockedComposer({ shown }: Readonly<{ shown: boolean }>) {
         {dock}
     </View>;
     return <EscapeLayerProvider layer={layer}>
+        {observer}
         <NativeBackLayerBoundary active={active && nativeFocused} onRequestClose={dismiss} forwardInputBack>
         <View pointerEvents={pointer.nativePointerEvents} style={[{ flex: 1 }, pointer.webStyle]}>
             <ComposerKeyboardScaffold composerTestID="new-session-docked-composer-layer" mode="newSession" surface="transparent" reportPageComposerChrome={false} layoutBottomInset={clearedChrome} composer={composer} composerPointerEvents="box-none" pointerEvents="box-none"
@@ -372,7 +396,7 @@ function DockedComposer({ shown }: Readonly<{ shown: boolean }>) {
         </View>
         </NativeBackLayerBoundary>
     </EscapeLayerProvider>;
-}
+});
 
 const styles = StyleSheet.create((theme) => ({
     layer: { zIndex: SCREEN_OVERLAY_Z_INDEX },

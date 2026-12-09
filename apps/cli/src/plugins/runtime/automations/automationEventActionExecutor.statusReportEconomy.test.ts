@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createAutomationEventActionExecutor } from './automationEventActionExecutor';
+import { admitNativeActionCompletion } from './automationActionCompletion';
 import type { AutomationEventAdoptedDefinitionSetV1 } from './automationEventAdoptedDefinitionSet';
 
 const credentials = { token: 'test-token', encryption: null };
@@ -311,5 +312,54 @@ describe('createAutomationEventActionExecutor status report economy', () => {
       input: baseSourceInput,
     });
     expect(execute).toHaveBeenCalledTimes(5);
+  });
+
+  it('selects unique completesActionIds concurrently in admitNativeActionCompletion while preserving declaration notice order', async () => {
+    const actionIds = ['action.one', 'action.two', 'action.three', 'action.four', 'action.five'];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const gates = new Map(actionIds.map((id) => [id, deferred<void>()]));
+    const selectOrder: string[] = [];
+
+    const pending = admitNativeActionCompletion({
+      resolveDeclaration: (async () => ({
+        completesActionIds: [...actionIds, 'action.one'],
+        completionOutcome: 'succeeded',
+      })) as unknown as Parameters<typeof admitNativeActionCompletion>[0]['resolveDeclaration'],
+      port: {
+        select: async (input: Readonly<{ actionId: string }>) => {
+          selectOrder.push(input.actionId);
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          if (selectOrder.length === actionIds.length) {
+            // Resolve in reverse order to prove output notices keep declaration order.
+            for (const id of [...actionIds].reverse()) gates.get(id)!.resolve();
+          }
+          await gates.get(input.actionId)!.promise;
+          inFlight -= 1;
+          return {
+            status: 'ready' as const,
+            subjects: [],
+            before: [],
+            after: [],
+            notices: [{ code: `notice:${input.actionId}`, kind: 'degraded' as const }],
+          };
+        },
+        admitOccurrence: async () => ({ results: [] }),
+      } as unknown as Parameters<typeof admitNativeActionCompletion>[0]['port'],
+    }, {
+      eventRef: { pluginId: 'happier.test', localId: 'done' },
+      outcome: 'succeeded',
+      occurredAt: 1_700_000_000_000,
+    } as unknown as Parameters<typeof admitNativeActionCompletion>[1], {
+      signal: undefined,
+    } as unknown as Parameters<typeof admitNativeActionCompletion>[2]);
+
+    const notices = await Promise.race([
+      pending,
+      new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('select ran serially and deadlocked on concurrent barrier')), 500)),
+    ]);
+    expect(maxInFlight).toBe(actionIds.length);
+    expect(notices.map((notice) => notice.code)).toEqual(actionIds.map((id) => `notice:${id}`));
   });
 });

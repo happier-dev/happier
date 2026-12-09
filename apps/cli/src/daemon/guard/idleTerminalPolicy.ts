@@ -29,18 +29,90 @@ export function planIdleTerminals(input: Readonly<{
   policy: MachineGuardPolicyV1['idleTerminals']; now: number;
   target: ReturnType<IdleTerminalPolicyInput['readTarget']>;
 }>): readonly TerminalPlan[] {
-  return input.terminals.filter(terminal => !terminal.ended).map(terminal => {
+  const activeTerminals = input.terminals.filter(terminal => !terminal.ended);
+  if (activeTerminals.length === 0) return [];
+  type OkOwnership = Extract<GuardOwnership, { status: 'ok' }>;
+  const nativeByPid = new Map<number, OkOwnership['snapshot']['rows'][number]>();
+  const foregroundOwnerByPid = new Map<number, OkOwnership['rows'][number]>();
+  const terminalRootByKey = new Map<string, OkOwnership['roots'][number]>();
+  if (input.ownership.status === 'ok') {
+    if (activeTerminals.length === 1) {
+      const terminal = activeTerminals[0]!;
+      const fgPid = typeof terminal.foregroundPid === 'number' ? terminal.foregroundPid : undefined;
+      const needBoth = fgPid !== undefined && fgPid !== terminal.pid;
+      let foundNative = false;
+      let foundFg = !needBoth;
+      for (const row of input.ownership.snapshot.rows) {
+        if (!foundNative && row.pid === terminal.pid) {
+          nativeByPid.set(row.pid, row);
+          foundNative = true;
+          if (foundFg) break;
+        }
+        if (!foundFg && row.pid === fgPid) {
+          nativeByPid.set(row.pid, row);
+          foundFg = true;
+          if (foundNative) break;
+        }
+      }
+      if (fgPid !== undefined) {
+        for (const row of input.ownership.rows) {
+          if (row.pid === fgPid) {
+            foregroundOwnerByPid.set(row.pid, row);
+            break;
+          }
+        }
+      }
+      for (const root of input.ownership.roots) {
+        if (root.live && root.owner.kind === 'terminal' && root.pid === terminal.pid && root.owner.terminalId === terminal.terminalId) {
+          terminalRootByKey.set(`${root.pid}:${root.owner.terminalId}`, root);
+          break;
+        }
+      }
+    } else {
+      const neededSnapshotPids = new Set<number>();
+      const neededForegroundPids = new Set<number>();
+      const neededTerminalKeys = new Set<string>();
+      for (const terminal of activeTerminals) {
+        neededSnapshotPids.add(terminal.pid);
+        if (typeof terminal.foregroundPid === 'number') {
+          neededSnapshotPids.add(terminal.foregroundPid);
+          neededForegroundPids.add(terminal.foregroundPid);
+        }
+        neededTerminalKeys.add(`${terminal.pid}:${terminal.terminalId}`);
+      }
+      for (const row of input.ownership.snapshot.rows) {
+        if (neededSnapshotPids.has(row.pid) && !nativeByPid.has(row.pid)) {
+          nativeByPid.set(row.pid, row);
+          if (nativeByPid.size === neededSnapshotPids.size) break;
+        }
+      }
+      if (neededForegroundPids.size > 0) {
+        for (const row of input.ownership.rows) {
+          if (neededForegroundPids.has(row.pid) && !foregroundOwnerByPid.has(row.pid)) {
+            foregroundOwnerByPid.set(row.pid, row);
+            if (foregroundOwnerByPid.size === neededForegroundPids.size) break;
+          }
+        }
+      }
+      for (const root of input.ownership.roots) {
+        if (!root.live || root.owner.kind !== 'terminal') continue;
+        const key = `${root.pid}:${root.owner.terminalId}`;
+        if (neededTerminalKeys.has(key) && !terminalRootByKey.has(key)) {
+          terminalRootByKey.set(key, root);
+          if (terminalRootByKey.size === neededTerminalKeys.size) break;
+        }
+      }
+    }
+  }
+  return activeTerminals.map(terminal => {
     const reasons: GuardTerminalPreview['reasons'][number][] = [];
     if (terminal.custody && (terminal.custody.serverId !== input.target.serverId
       || terminal.custody.machineId !== input.target.machineId || terminal.custody.installationId !== input.target.installationId)) reasons.push('wrong_target');
-    const root = input.ownership.status === 'ok' ? input.ownership.roots.find(root => root.live && root.pid === terminal.pid
-      && root.owner.kind === 'terminal' && root.owner.terminalId === terminal.terminalId) : undefined;
-    const native = input.ownership.status === 'ok' ? input.ownership.snapshot.rows.find(row => row.pid === terminal.pid) : undefined;
+    const root = terminalRootByKey.get(`${terminal.pid}:${terminal.terminalId}`);
+    const native = nativeByPid.get(terminal.pid);
     const owned = root !== undefined && native !== undefined && equalProcessStart(root.start, native.start);
-    const foreground = input.ownership.status === 'ok'
-      ? input.ownership.snapshot.rows.find(row => row.pid === terminal.foregroundPid) : undefined;
-    const foregroundOwner = input.ownership.status === 'ok'
-      ? input.ownership.rows.find(row => row.pid === terminal.foregroundPid) : undefined;
+    const foreground = typeof terminal.foregroundPid === 'number' ? nativeByPid.get(terminal.foregroundPid) : undefined;
+    const foregroundOwner = typeof terminal.foregroundPid === 'number' ? foregroundOwnerByPid.get(terminal.foregroundPid) : undefined;
     const foregroundOwned = foreground && (terminal.foregroundPid === terminal.pid || foregroundOwner?.level === 'proven'
       && foregroundOwner.owner?.kind === 'terminal' && foregroundOwner.owner.terminalId === terminal.terminalId
       && !foregroundOwner.ownerEnded && equalProcessStart(foregroundOwner.start, foreground.start));

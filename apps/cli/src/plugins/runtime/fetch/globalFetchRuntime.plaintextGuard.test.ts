@@ -72,4 +72,30 @@ describe('plaintext Voice transport destination', () => {
         const response = await guarded().request(get(`http://speech.lan.test:${port}/redirect`));
         expect(response.status).toBe(302);
     });
+
+    it('reuses pooled keep-alive agents across alternating distinct plaintextDestinationGuard functions without leaking connections', async () => {
+        let connections = 0;
+        const server = createServer((_request, response) => {
+            received += 1;
+            response.writeHead(200, { connection: 'keep-alive' }).end('ok');
+        });
+        server.on('connection', () => { connections += 1; });
+        servers.push(server);
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const port = (server.address() as AddressInfo).port;
+
+        const guardA = (address: string) => assertVoiceSpeechPlaintextDestinationLocal(address);
+        const guardB = (address: string) => assertVoiceSpeechPlaintextDestinationLocal(address);
+        const runtimeA = createGlobalFetchRuntime({ plaintextDestinationGuard: guardA });
+        const runtimeB = createGlobalFetchRuntime({ plaintextDestinationGuard: guardB });
+
+        for (let round = 0; round < 3; round += 1) {
+            expect((await runtimeA.request(get(`http://127.0.0.1:${port}/a-${round}`))).status).toBe(200);
+            expect((await runtimeB.request(get(`http://127.0.0.1:${port}/b-${round}`))).status).toBe(200);
+        }
+
+        expect(received).toBe(6);
+        // Each guard keeps its own pooled Undici Agent (<= 2 connections total, never 6 fresh Agents).
+        expect(connections).toBeLessThanOrEqual(2);
+    });
 });

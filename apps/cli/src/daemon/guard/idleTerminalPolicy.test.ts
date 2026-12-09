@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createIdleTerminalPolicyFixture } from './idleTerminalPolicy.testkit';
 import { terminalClose } from './actuators/terminalClose';
+import { planIdleTerminals } from './idleTerminalPolicy';
 const releases: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const release of releases.splice(0).reverse()) await release(); });
 const target = { serverId: 'home', machineId: 'machine', installationId: 'installation' };
@@ -152,5 +153,87 @@ describe('Idle terminal policy at the actual PTY owner', () => {
     } finally {
       readOwnersSpy.mockRestore();
     }
+  });
+
+  it('plans many active terminals against a large process table in a single targeted pass', () => {
+    const processCount = 2000;
+    const terminalCount = 40;
+    const rawSnapshotRows = Array.from({ length: processCount }, (_, index) => ({
+      pid: 10_000 + index,
+      ppid: 1,
+      start: { startTimeMs: 1_000 + index, native: `proc-${index}` },
+      principal: { kind: 'uid' as const, value: '1000' },
+      name: 'bash',
+      memory: { bytes: 1024, kind: 'rss' as const },
+      cpuTimeUs: 0,
+      pgid: 10_000 + index,
+      tpgid: index % 2 === 0 ? 10_000 + index : 20_000 + index,
+    }));
+    const rawRoots = Array.from({ length: terminalCount }, (_, index) => {
+      const pid = 10_000 + processCount - 1 - index * 2;
+      return {
+        owner: { kind: 'terminal' as const, terminalId: `term-${index}` },
+        pid,
+        start: { startTimeMs: 1_000 + processCount - 1 - index * 2, native: `proc-${processCount - 1 - index * 2}` },
+        live: true,
+        ownerCreatedAtMs: 1,
+      };
+    });
+    const rawOwnedRows = rawRoots.map((root) => ({
+      pid: root.pid,
+      ppid: 1,
+      start: root.start,
+      level: 'proven' as const,
+      owner: root.owner,
+      ownerEnded: false,
+      chain: [{ pid: root.pid, start: root.start }],
+    }));
+    const terminals = rawRoots.map((root, index) => ({
+      terminalId: `term-${index}`,
+      terminalKey: `key-${index}`,
+      cwd: '/project',
+      pid: root.pid,
+      foregroundPid: root.pid,
+      ended: false,
+      lastActivityAtMs: epoch,
+      finiteHold: false,
+      stopPending: false,
+      stopUnconfirmed: false,
+    }));
+
+    let snapshotReads = 0;
+    let ownedRowReads = 0;
+    let rootReads = 0;
+    const countReads = <T>(items: T[], bump: () => void) => new Proxy(items, {
+      get(targetObj, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) bump();
+        return Reflect.get(targetObj, prop, receiver);
+      },
+    });
+
+    const planned = planIdleTerminals({
+      terminals: terminals as unknown as Parameters<typeof planIdleTerminals>[0]['terminals'],
+      ownership: {
+        status: 'ok',
+        snapshot: {
+          status: 'ok',
+          capturedAtMs: epoch,
+          logicalCpus: 4,
+          rows: countReads(rawSnapshotRows, () => { snapshotReads += 1; }),
+        },
+        roots: countReads(rawRoots, () => { rootReads += 1; }),
+        rows: countReads(rawOwnedRows, () => { ownedRowReads += 1; }),
+      } as unknown as Parameters<typeof planIdleTerminals>[0]['ownership'],
+      policy: { enabled: true, afterMs: 120_000, warnBeforeMs: 30_000 },
+      now: epoch + 120_000,
+      target,
+    });
+
+    expect(planned).toHaveLength(terminalCount);
+    expect(planned.every((item) => item.due === 'warning' || item.due === 'close')).toBe(true);
+    // Single pass (at most 1 read per row) instead of O(T * P) per-terminal linear scans.
+    expect(snapshotReads).toBeLessThanOrEqual(processCount);
+    expect(ownedRowReads).toBeLessThanOrEqual(rawOwnedRows.length);
+    expect(rootReads).toBeLessThanOrEqual(rawRoots.length);
   });
 });
