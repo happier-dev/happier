@@ -308,7 +308,7 @@ describe('ReviewFindingsMessageCard', () => {
     function commitFollowUpMessage(message: Extract<Message, { kind: 'agent-text' }>) {
         getStorage().getState().applyMessages('sess_1', [{
             id: message.id, localId: null, createdAt: message.createdAt, role: 'agent', isSidechain: false,
-            content: [{ type: 'text', text: 'Review follow-up' }], meta: message.meta,
+            content: [{ type: 'text', text: 'Review follow-up', uuid: message.id, parentUUID: null }], meta: message.meta,
         }]);
     }
 
