@@ -1369,7 +1369,8 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         enabled: acceptedSessionId !== '',
     });
     const workSummary = useStableWorkSummary(sessionWorkSources.projection.summary);
-    const shouldShowSubagentsButton = subagentCounts.total > 0 || sessionExecutionRunsSupported || hasSessionSubagentLaunchCards(session);
+    const shouldShowSubagentsButton = subagentCounts.total > 0 || sessionExecutionRunsSupported
+        || hasSessionSubagentLaunchCards(session, sessionAccountBinding?.scope ?? null);
 
     const sessionAutomationsEnabledCount = useEnabledAutomationsCountForSession(sessionId, {
         enabled: showAutomations && acceptedSessionId !== '',

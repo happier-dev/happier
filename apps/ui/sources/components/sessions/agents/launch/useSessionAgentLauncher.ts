@@ -11,7 +11,10 @@ import {
     EXECUTION_RUN_LAUNCH_INTENTS,
     type ExecutionRunIntent,
 } from '@/components/sessions/runs/launcher/executionRunLauncherModel';
-import { createSessionSubagentLaunchDetailsTab } from '@/agents/registry/sessionSubagentUiBehavior';
+import {
+    createSessionSubagentLaunchDetailsTab,
+    useSessionSubagentPluginTranslation,
+} from '@/agents/registry/sessionSubagentUiBehavior';
 import {
     useSessionExecutionRunLaunchability,
     type SessionExecutionRunLaunchUnavailableReason,
@@ -71,6 +74,7 @@ export function useSessionAgentLauncher(params: Readonly<{
     );
     const { sessionId, serverId } = params;
     const lifetime = useSessionViewerSourceAccountLifetime();
+    const resolvePluginTranslation = useSessionSubagentPluginTranslation(params.session, lifetime?.scope ?? null);
 
     const intents = React.useMemo(() => {
         const available = executionRunsBackends ? resolveExecutionRunLauncherIntents(executionRunsBackends) : [];
@@ -101,8 +105,13 @@ export function useSessionAgentLauncher(params: Readonly<{
     const startCatalogWorkflow = useSessionBuiltinWorkflowStart({ sessionId, serverId, scopeId: params.scopeId });
 
     const providerTab = React.useMemo(
-        () => createSessionSubagentLaunchDetailsTab({ session: params.session, subagents: params.subagents }),
-        [params.session, params.subagents],
+        () => createSessionSubagentLaunchDetailsTab({
+            session: params.session,
+            subagents: params.subagents,
+            accountScope: lifetime?.scope ?? null,
+            resolvePluginTranslation,
+        }),
+        [lifetime?.scope, params.session, params.subagents, resolvePluginTranslation],
     );
     const providerLaunch = React.useMemo(() => (providerTab
         ? { title: providerTab.title, subtitle: providerTab.subtitle ?? null, open: () => openDetails(providerTab) }

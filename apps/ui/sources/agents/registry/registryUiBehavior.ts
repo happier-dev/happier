@@ -35,7 +35,9 @@ import {
     CANONICAL_AGENTS_UI_BEHAVIOR,
     mergeAgentUiBehavior,
     resolveProjectedAgentUiBehaviorEntry,
+    resolveProjectedAgentUiBehaviorTranslationSource,
     type ProjectedAgentUiBehaviorEntry,
+    type ProjectedAgentUiBehaviorTranslationSource,
 } from './agentUiBehaviorProjection';
 import { LEGACY_COMPAT_PRIMARY_AGENT_ID } from '@/agents/backendCatalog/legacyCompatAgents';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -386,6 +388,7 @@ export type AgentUiBehavior = Readonly<{
         createTeammateLauncherDetailsTab?: (ctx: {
             session: Session;
             teamId: string;
+            resolvePluginTranslation?: (pluginId: string, key: string) => string | null;
         }) => DetailsTab | null;
         /**
          * A Details tab that presents the Agent's launch surface (the same one `renderLaunchCards`
@@ -394,6 +397,7 @@ export type AgentUiBehavior = Readonly<{
         createLaunchDetailsTab?: (ctx: {
             session: Session;
             subagents: readonly SessionSubagent[];
+            resolvePluginTranslation?: (pluginId: string, key: string) => string | null;
         }) => DetailsTab | null;
     }>;
 }>;
@@ -566,6 +570,17 @@ export function resolveAgentUiBehaviorFromSessionMetadata(
     // The Session's own metadata already carries the machine that runs it, so
     // the machine-scoped read costs no call-site change anywhere.
     return agentId ? resolveAgentUiBehavior(agentId, resolveSessionMachineId(metadata), accountScope) : null;
+}
+
+/** The descriptor's own qualified copy source for a mounted Session presentation. */
+export function resolveAgentUiBehaviorTranslationSourceFromSessionMetadata(
+    metadata: unknown,
+    accountScope?: ServerAccountScope | null,
+): ProjectedAgentUiBehaviorTranslationSource | null {
+    const agentId = resolveAgentIdFromSessionMetadata(metadata);
+    return agentId
+        ? resolveProjectedAgentUiBehaviorTranslationSource(agentId, resolveSessionMachineId(metadata), accountScope)
+        : null;
 }
 
 /**

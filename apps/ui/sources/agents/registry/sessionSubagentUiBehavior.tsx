@@ -2,8 +2,13 @@ import * as React from 'react';
 import { ScrollView } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { resolveAgentUiBehaviorFromSessionMetadata } from '@/agents/registry/registryUiBehavior';
+import {
+    resolveAgentUiBehaviorFromSessionMetadata,
+    resolveAgentUiBehaviorTranslationSourceFromSessionMetadata,
+} from '@/agents/registry/registryUiBehavior';
 import type { DetailsTab } from '@/components/appShell/panes/model/appPaneReducer';
+import { usePluginUiTranslationBundle } from '@/sync/domains/plugins/ui/i18n';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -47,27 +52,55 @@ function readStringList(value: unknown): readonly string[] {
 /** The launch surface a Details tab presents instead of the teammate launcher (`mode: 'launch'`). */
 const LAUNCH_DETAILS_MODE = 'launch';
 
-function resolveAgentUiBehaviorFromSession(session: Session) {
-    return resolveAgentUiBehaviorFromSessionMetadata(readSessionOwnerMetadataView(session));
+function resolveAgentUiBehaviorFromSession(session: Session, accountScope?: ServerAccountScope | null) {
+    return resolveAgentUiBehaviorFromSessionMetadata(readSessionOwnerMetadataView(session), accountScope);
 }
 
-export function hasSessionSubagentLaunchCards(session: Session | null): boolean {
+/**
+ * Demands the mounted Session Agent's copy through the existing translation
+ * runtime, while the descriptor projection continues to own Account/Machine
+ * selection. The null result preserves transitional inline-copy fallbacks.
+ */
+export function useSessionSubagentPluginTranslation(
+    session: Session | null,
+    accountScope?: ServerAccountScope | null,
+): (pluginId: string, key: string) => string | null {
+    const source = React.useMemo(() => session
+        ? resolveAgentUiBehaviorTranslationSourceFromSessionMetadata(readSessionOwnerMetadataView(session), accountScope)
+        : null, [session, accountScope]);
+    const bundle = usePluginUiTranslationBundle({
+        projection: source?.projection,
+        pluginId: source?.pluginId ?? '',
+        locale: source?.locale,
+        enabled: source !== null,
+    });
+    return React.useCallback((pluginId, key) => pluginId === source?.pluginId ? bundle[key] ?? null : null,
+        [bundle, source?.pluginId]);
+}
+
+export function hasSessionSubagentLaunchCards(
+    session: Session | null,
+    accountScope?: ServerAccountScope | null,
+): boolean {
     if (!session) return false;
-    const behavior = resolveAgentUiBehaviorFromSession(session);
+    const behavior = resolveAgentUiBehaviorFromSession(session, accountScope);
     return typeof behavior?.sessionSubagents?.renderLaunchCards === 'function';
 }
 
 export function createSessionTeammateLauncherDetailsTab(params: Readonly<{
     session: Session | null;
     teamId: string;
+    accountScope?: ServerAccountScope | null;
+    resolvePluginTranslation?: (pluginId: string, key: string) => string | null;
 }>): DetailsTab | null {
     if (!params.session) return null;
-    const behavior = resolveAgentUiBehaviorFromSession(params.session);
+    const behavior = resolveAgentUiBehaviorFromSession(params.session, params.accountScope);
     const createTab = behavior?.sessionSubagents?.createTeammateLauncherDetailsTab;
     if (!createTab) return null;
     return createTab({
         session: params.session,
         teamId: params.teamId,
+        resolvePluginTranslation: params.resolvePluginTranslation,
     });
 }
 
@@ -78,17 +111,26 @@ export function createSessionTeammateLauncherDetailsTab(params: Readonly<{
 export function createSessionSubagentLaunchDetailsTab(params: Readonly<{
     session: Session | null;
     subagents: readonly SessionSubagent[];
+    accountScope?: ServerAccountScope | null;
+    resolvePluginTranslation?: (pluginId: string, key: string) => string | null;
 }>): DetailsTab | null {
     if (!params.session) return null;
-    const behavior = resolveAgentUiBehaviorFromSession(params.session);
+    const behavior = resolveAgentUiBehaviorFromSession(params.session, params.accountScope);
     const createTab = behavior?.sessionSubagents?.createLaunchDetailsTab;
     if (!createTab) return null;
-    return createTab({ session: params.session, subagents: params.subagents });
+    return createTab({
+        session: params.session,
+        subagents: params.subagents,
+        resolvePluginTranslation: params.resolvePluginTranslation,
+    });
 }
 
-export function hasSessionTeammateLauncher(session: Session | null): boolean {
+export function hasSessionTeammateLauncher(
+    session: Session | null,
+    accountScope?: ServerAccountScope | null,
+): boolean {
     if (!session) return false;
-    const behavior = resolveAgentUiBehaviorFromSession(session);
+    const behavior = resolveAgentUiBehaviorFromSession(session, accountScope);
     return typeof behavior?.sessionSubagents?.createTeammateLauncherDetailsTab === 'function';
 }
 

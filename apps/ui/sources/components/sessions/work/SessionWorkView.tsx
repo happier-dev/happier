@@ -27,6 +27,7 @@ import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAg
 import {
     createSessionTeammateLauncherDetailsTab,
     hasSessionTeammateLauncher,
+    useSessionSubagentPluginTranslation,
 } from '@/agents/registry/sessionSubagentUiBehavior';
 import { useSessionAgentRowOriginLabels } from '@/components/sessions/agents/presentation/useSessionAgentRowOriginLabels';
 import { useSessionMachineName } from '@/components/sessions/agents/presentation/useSessionMachineName';
@@ -34,6 +35,7 @@ import { useSessionMachineReachability } from '@/components/sessions/model/useSe
 import { retryMachineReachability } from '@/components/workspaces/reachability/checkoutReachability';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
+import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -197,6 +199,8 @@ export const SessionWorkView = React.memo((props: Readonly<{
     const columnMaxWidth = useLayoutMaxWidth(usePageColumn());
     const session = useSessionViewShellSession(props.sessionId, props.serverId);
     const sessionServerId = props.serverId ?? session?.serverId ?? null;
+    const lifetime = useSessionViewerSourceAccountLifetime();
+    const resolvePluginTranslation = useSessionSubagentPluginTranslation(session, lifetime?.scope ?? null);
     const router = useRouter();
     const sources = useSessionWorkSources();
     const presentationRef = React.useContext(SessionWorkPresentationContext);
@@ -258,10 +262,15 @@ export const SessionWorkView = React.memo((props: Readonly<{
     // A Claude team group offers "Launch teammate" through the Agent's own launcher (native only).
     const openLauncherDetails = launcher.openDetails;
     const launchTeammate = React.useCallback((teamId: string) => {
-        const tab = createSessionTeammateLauncherDetailsTab({ session, teamId });
+        const tab = createSessionTeammateLauncherDetailsTab({
+            session,
+            teamId,
+            accountScope: lifetime?.scope ?? null,
+            resolvePluginTranslation,
+        });
         if (tab) openLauncherDetails(tab);
-    }, [openLauncherDetails, session]);
-    const onLaunchTeammate = hasSessionTeammateLauncher(session) ? launchTeammate : null;
+    }, [lifetime?.scope, openLauncherDetails, resolvePluginTranslation, session]);
+    const onLaunchTeammate = hasSessionTeammateLauncher(session, lifetime?.scope ?? null) ? launchTeammate : null;
 
     // List | Map is a view of the same work, remembered only while the pane lives.
     const [preferredView, setView] = React.useState<'list' | 'map'>('list');

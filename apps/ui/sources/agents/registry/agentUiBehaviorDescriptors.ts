@@ -1301,7 +1301,7 @@ function createSessionSubagentsBehaviorFromComponents(
             : {}),
         ...(detailsTabSlots.length > 0 && launchCardSlots.length > 0
             ? {
-                createLaunchDetailsTab: ({ subagents }) => {
+                createLaunchDetailsTab: ({ subagents, resolvePluginTranslation: localized }) => {
                     for (const detailsSlot of detailsTabSlots) {
                         for (const launchSlot of launchCardSlots) {
                             const tab = createLaunchDetailsTab(
@@ -1310,7 +1310,7 @@ function createSessionSubagentsBehaviorFromComponents(
                                 subagents,
                                 pluginId,
                                 agentId,
-                                resolvePluginTranslation,
+                                localized ?? resolvePluginTranslation,
                             );
                             if (tab) return tab;
                         }
@@ -1321,14 +1321,14 @@ function createSessionSubagentsBehaviorFromComponents(
             : {}),
         ...(detailsTabSlots.length > 0
             ? {
-                createTeammateLauncherDetailsTab: ({ teamId, session }) => {
+                createTeammateLauncherDetailsTab: ({ teamId, session, resolvePluginTranslation: localized }) => {
                     for (const slot of detailsTabSlots) {
                         const tab = createTeammateLauncherDetailsTab(
                             slot,
                             teamId,
                             pluginId,
                             agentId,
-                            resolvePluginTranslation,
+                            localized ?? resolvePluginTranslation,
                         );
                         if (tab) return tab;
                     }

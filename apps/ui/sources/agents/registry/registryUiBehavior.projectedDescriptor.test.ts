@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // Localization is a platform boundary; the descriptor interpreter remains real.
@@ -14,6 +15,11 @@ import {
     resolveAgentUiBehaviorFromSessionMetadata,
 } from './registryUiBehavior';
 import {
+    createSessionSubagentLaunchDetailsTab,
+    createSessionTeammateLauncherDetailsTab,
+    useSessionSubagentPluginTranslation,
+} from './sessionSubagentUiBehavior';
+import {
     clearProjectedAgentUiBehaviorDescriptors,
     publishProjectedAgentUiBehaviorDescriptors,
     readProjectedAgentUiBehaviorDiagnostics,
@@ -21,7 +27,10 @@ import {
 import { makeSettings } from './registryUiBehavior.testHelpers';
 import { attachAgentPluginSettings } from './agentUiSettingLookup';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
-import { createSessionFixture } from '@/dev/testkit';
+import { createPluginUiTranslationRuntime, PluginUiTranslationRuntimeProvider } from '@/sync/domains/plugins/ui/i18n';
+import { createSessionFixture, renderHook } from '@/dev/testkit';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
@@ -367,6 +376,90 @@ describe('daemon-projected agent UI behavior descriptors', () => {
                 session: createSessionFixture(),
                 teamId: 'team-1',
             })?.title).toBe('Iniciar compañero');
+    });
+
+    it('uses Resource copy from the Session Home for teammate launcher chrome', async () => {
+        const activeHome = await activateServerAccount('https://agent-copy-a.example.test', 'account-a');
+        const homeA: ServerAccountScope = { serverId: activeHome.id, accountId: 'account-a' };
+        const homeB: ServerAccountScope = { serverId: 'home-b', accountId: 'account-b' };
+        const descriptor = {
+            kind: 'plugin.ui.v1',
+            pluginId: 'acme',
+            agentId: EXTERNAL_AGENT_ID,
+            version: 1,
+            components: {
+                slots: [{
+                    id: 'acme.details',
+                    slot: 'sessionSubagents.teammateDetailsTab',
+                    surfaceId: 'subagent-details',
+                    resourceKind: 'acmeSubagentLauncher',
+                    iconName: 'users',
+                    tab: {
+                        keyPrefix: 'acme-subagent-launcher',
+                        titleKey: 'acme.subagents.launch.title',
+                    },
+                }, {
+                    id: 'acme.launch',
+                    slot: 'sessionSubagents.launchCards',
+                    surfaceId: 'subagent-launch',
+                }],
+            },
+        };
+        const projectionA = {
+            ...EMPTY_PLUGIN_UI_PROJECTION,
+            translationsByPluginId: {
+                acme: {
+                    id: 'translations:acme', pluginId: 'acme', contributionKind: 'translations' as const,
+                    locales: ['en', 'es'], resourceIdsByLocale: { en: 'copy-en', es: 'copy-es' },
+                },
+            },
+        };
+        const projectionB = {
+            ...EMPTY_PLUGIN_UI_PROJECTION,
+            translationsByPluginId: {
+                acme: {
+                    id: 'translations:acme', pluginId: 'acme', contributionKind: 'translations' as const,
+                    locales: ['en', 'es'], resourceIdsByLocale: { en: 'copy-en', es: 'copy-es' },
+                },
+            },
+        };
+        publishProjectedAgentUiBehaviorDescriptors({
+            accountScope: homeA, machineId: 'shared-machine', locale: 'es', pluginUiProjection: projectionA,
+            descriptorsByAgentId: { [EXTERNAL_AGENT_ID]: descriptor },
+        });
+        publishProjectedAgentUiBehaviorDescriptors({
+            accountScope: homeB, machineId: 'shared-machine', locale: 'es', pluginUiProjection: projectionB,
+            descriptorsByAgentId: { [EXTERNAL_AGENT_ID]: descriptor },
+        });
+        const runtime = createPluginUiTranslationRuntime({
+            projection: projectionB,
+            readResourceBytes: async (_source, _pluginId, resourceId) => new TextEncoder().encode(JSON.stringify(
+                resourceId === 'copy-es' ? { 'acme.subagents.launch.title': 'Iniciar desde Home B' } : {},
+            )),
+        });
+        const session = createSessionFixture({
+            metadata: {
+                path: '/Users/tester/project', host: 'tester.local', homeDir: '/Users/tester', machineId: 'shared-machine',
+                runtimeDescriptorV1: { v: 1, agentId: EXTERNAL_AGENT_ID, agent: {} },
+            } as Session['metadata'],
+        });
+        const hook = await renderHook(() => {
+            const resolvePluginTranslation = useSessionSubagentPluginTranslation(session, homeB);
+            const shared = { session, accountScope: homeB, resolvePluginTranslation };
+            return {
+                teammate: createSessionTeammateLauncherDetailsTab({ ...shared, teamId: 'team-1' }),
+                launch: createSessionSubagentLaunchDetailsTab({ ...shared, subagents: [] }),
+            };
+        }, { wrapper: ({ children }) => React.createElement(PluginUiTranslationRuntimeProvider, { runtime }, children) });
+        try {
+            await vi.waitFor(() => {
+                expect(hook.getCurrent().teammate?.title).toBe('Iniciar desde Home B');
+                expect(hook.getCurrent().launch?.title).toBe('Iniciar desde Home B');
+            });
+        } finally {
+            await hook.unmount();
+            runtime.dispose();
+        }
     });
 
     it('keeps the unknown fallback for an external Agent that ships no descriptor', () => {

@@ -207,6 +207,13 @@ export type ProjectedAgentUiBehaviorEntry = Readonly<{
     diagnostics: readonly UiProjectionDiagnostic[];
 }>;
 
+/** The published source a mounted Agent chrome uses to demand its own copy. */
+export type ProjectedAgentUiBehaviorTranslationSource = Readonly<{
+    pluginId: string;
+    projection: PluginUiProjectionModel;
+    locale: string | null;
+}>;
+
 /** One published descriptor, interpreted at most once while it stays published. */
 type PublishedDescriptor = {
     readonly descriptor: ProjectedAgentUiBehaviorDescriptor;
@@ -383,6 +390,26 @@ export function resolveProjectedAgentUiBehaviorEntry(
     if (scopeKey === null) return null;
     const published = readPublishedDescriptor(normalizedAgentId, normalizeId(machineId) || null, scopeKey);
     return published ? interpret(normalizedAgentId, published) : null;
+}
+
+/**
+ * Reads the exact published copy source for a dynamic Agent descriptor. Rendering
+ * owns demand through the plugin translation runtime; this lookup owns only the
+ * Account and Machine selection shared with descriptor interpretation.
+ */
+export function resolveProjectedAgentUiBehaviorTranslationSource(
+    agentId: string | null | undefined,
+    machineId?: string | null,
+    accountScope?: ServerAccountScope | null,
+): ProjectedAgentUiBehaviorTranslationSource | null {
+    const normalizedAgentId = normalizeId(agentId);
+    if (!normalizedAgentId) return null;
+    const scopeKey = accountScopeKey(accountScope);
+    if (scopeKey === null) return null;
+    const published = readPublishedDescriptor(normalizedAgentId, normalizeId(machineId) || null, scopeKey);
+    const pluginId = normalizeId(published?.descriptor.pluginId);
+    if (!published?.pluginUiProjection || !pluginId) return null;
+    return { pluginId, projection: published.pluginUiProjection, locale: published.locale };
 }
 
 export type ProjectedAgentUiBehaviorDiagnostic = UiProjectionDiagnostic & Readonly<{
