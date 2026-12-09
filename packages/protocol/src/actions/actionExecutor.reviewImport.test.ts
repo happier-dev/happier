@@ -51,6 +51,27 @@ it.each([
   expect(inventory).not.toHaveBeenCalled();
 });
 
+it.each([
+  { surface: 'cli', authority: 'present_user' },
+  { surface: 'agent', authority: 'account_automation', defaultSessionId: 'requester-session',
+    defaultSessionMachineId: selectedMachine.machineId,
+    actionCaller: { kind: 'session', sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 } },
+] as const)('refuses a foreign Home with the same Machine id before Review import on $surface', async caller => {
+  const records = createInMemoryReviewRecordPortV1();
+  const inventory = vi.fn<NonNullable<ActionExecutorDeps['reviewEnginesList']>>(async () => ({ items: [] }));
+  const executionRunStart = vi.fn<NonNullable<ActionExecutorDeps['executionRunStart']>>(async () => {
+    throw new Error('A foreign Home must not start a Review Run');
+  });
+  const executor = createActionExecutor({ reviewRecords: () => records, reviewEnginesList: inventory, executionRunStart });
+  const foreignMachine = { ...selectedMachine, serverId: 'foreign-home' };
+  expect(await executor.execute(REVIEW_IMPORT_ACTION_ID_V1, { ...standaloneImport, machine: foreignMachine }, {
+    ...standaloneContext, ...caller, externalActionTarget: { kind: 'machine', machineId: selectedMachine.machineId },
+  })).toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
+  expect(inventory).not.toHaveBeenCalled();
+  expect(executionRunStart).not.toHaveBeenCalled();
+  expect(records.readTransportCounts()).toMatchObject({ creates: 0 });
+});
+
 it('refuses a saved Review import before starting a Run if the selected reviewer does not support imports', async () => {
   const records = createInMemoryReviewRecordPortV1();
   const launch = vi.fn<NonNullable<ActionExecutorDeps['executionRunStart']>>(async () => {
