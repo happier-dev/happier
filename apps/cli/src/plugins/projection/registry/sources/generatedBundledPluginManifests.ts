@@ -2271,6 +2271,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
   "account": {
     "hasRootCommand": false,
     "secondWords": [
+      "machine-drive-reach",
       "profile",
       "name",
       "avatar",
@@ -2580,6 +2581,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
     "secondWords": [
       "always-on",
       "maintenance",
+      "drive-reach",
       "security",
       "doctor",
       "activity",

@@ -62,6 +62,13 @@ export type HostedPresetSandboxProvisioner = (input: Readonly<{
 const hostedLifecyclePageSize = 32;
 const DEFAULT_HOSTED_SANDBOX_MAX_LEASE_SECONDS = 3600;
 
+function isHostedSandboxLeaseUsable(
+    lease: Readonly<{ status: string; expiresAt: Date }>,
+    nowMs: number,
+): boolean {
+    return (lease.status === 'reserved' || lease.status === 'running') && lease.expiresAt.getTime() > nowMs;
+}
+
 function resolveHostedSandboxProviderId(pluginId: string): string {
     return pluginId.startsWith('happier.machine.') ? pluginId.slice('happier.machine.'.length) : pluginId;
 }
@@ -354,17 +361,14 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 let leaseWakeAt: number | undefined;
                 const lease = leaseByManagedId?.get(row.id);
                 if (lease && decision.kind !== 'delete') {
-                    const isActiveLease = lease.status === 'reserved' || lease.status === 'running';
-                    const leaseExpiresAt = lease.expiresAt.getTime();
                     if (
                         row.desired === 'stop'
                         || decision.kind === 'stop'
-                        || !isActiveLease
-                        || leaseNow >= leaseExpiresAt
+                        || !isHostedSandboxLeaseUsable(lease, leaseNow)
                     ) {
                         decision = { kind: 'delete' as const };
                     } else {
-                        leaseWakeAt = now + (leaseExpiresAt - leaseNow);
+                        leaseWakeAt = now + (lease.expiresAt.getTime() - leaseNow);
                     }
                 }
                 plans.push({ row, decision, leaseWakeAt });
@@ -891,11 +895,7 @@ export function startHostedPresetWorker(options: Readonly<{
                     where: { managedMachineId: admitted.machine.id },
                     select: { status: true, expiresAt: true },
                 });
-                if (
-                    existingLease
-                    && ((existingLease.status !== 'running' && existingLease.status !== 'reserved')
-                        || existingLease.expiresAt.getTime() <= clockNow().getTime())
-                ) {
+                if (existingLease && !isHostedSandboxLeaseUsable(existingLease, clockNow().getTime())) {
                     throw new SandboxCreditError('lease_unavailable');
                 }
                 await wakeStoppedHostedMachine({
