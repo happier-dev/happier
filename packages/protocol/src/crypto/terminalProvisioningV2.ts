@@ -1,7 +1,7 @@
 import tweetnacl from 'tweetnacl';
 
 import type { AccountEncryptionCurrentnessResponse } from '../account/encryptionMode.js';
-import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '../account/encryptionKeyFingerprintV1.js';
+import { computeAccountEncryptionMigrateKeyFingerprintV1, isRotatedAccountContentRootV1 } from '../account/encryptionKeyFingerprintV1.js';
 import {
   inspectPairingProvisioningPayload,
   claimPairingProvisioningResponse,
@@ -67,10 +67,7 @@ export async function matchesRotatedTerminalProvisioningCurrentness(
   const { recoveryLocator, contentRoot } = material;
   if (recoveryLocator.length !== 32 || contentRoot.length !== 32 || !currentness.rotatedContentKeyFingerprint
     || currentness.signingKeyFingerprint !== computeAccountEncryptionMigrateKeyFingerprintV1(recoveryLocator)) return false;
-  const { deriveAccountXWingDraft11PublicKey } = await import('./xWingDraft11.js');
-  return currentness.rotatedContentKeyFingerprint === computeAccountEncryptionMigrateKeyFingerprintV1(
-    await deriveAccountXWingDraft11PublicKey(contentRoot),
-  );
+  return await isRotatedAccountContentRootV1(contentRoot, currentness.rotatedContentKeyFingerprint);
 }
 
 export function sealTerminalProvisioningV3Response(

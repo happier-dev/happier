@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { openAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -51,7 +51,8 @@ describe('claimed Automation Action execution', () => {
     await executeClaimedRun({ machineId: 'machine-1', claimed, heartbeatMs: 60_000, leaseDurationMs: 120_000,
       actionExecutor: createPluginActionExecutor({ base: createActionExecutor({}), requestPluginActionExecution: daemon }),
       claimClient: { heartbeatRun: vi.fn(), startRun: async () => encryptedWitness, succeedRun, failRun: vi.fn() },
-      resolveAutomationAccountEncryption: async () => ({ kind: 'available', witness: encryptedWitness, material }) });
+      resolveAutomationAccountEncryption: async () => ({ kind: 'available', witness: encryptedWitness, material,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }) }) });
     expect(daemon).toHaveBeenCalledWith(expect.objectContaining({ input: { action, input: { private: 'input' } } }),
       expect.anything(), expect.anything());
     expect(succeedRun).toHaveBeenCalledOnce();

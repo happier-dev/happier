@@ -6,6 +6,12 @@ import {
   resolveValidatedAutomationAccountEncryptionV1,
   sameAutomationAccountContentIdentityV1,
 } from './automationAccountCurrentnessV1.js';
+import { computeAccountEncryptionMigrateKeyFingerprintV1,
+  convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '../account/encryptionKeyFingerprintV1.js';
+import { createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedCryptoMaterial,
+  type AccountScopedCryptoMaterialSnapshotV1 } from '../crypto/accountScopedCipher.js';
+import { deriveAccountContentRootV2 } from '../crypto/keyDerivation.js';
+import { deriveAccountXWingDraft11PublicKey } from '../crypto/xWingDraft11.js';
 
 const E2EE_FINGERPRINT = 'aemk1_content_key_fingerprint';
 
@@ -57,6 +63,35 @@ describe('automations/automationAccountCurrentnessV1', () => {
       version: -1,
       contentKeyFingerprint: null,
     })).toBeNull();
+  });
+
+  it('publishes the Home-admitted write policy and admits current writes only with the current root', async () => {
+    const secret = new Uint8Array(32).fill(5);
+    const root = deriveAccountContentRootV2(secret);
+    const snapshot = (material: AccountScopedCryptoMaterial) => createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material });
+    const withRoot = snapshot({ type: 'legacy', secret, contentRoot: root });
+    const fingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(withRoot.contentPublicKeyFingerprint);
+    const rotatedFingerprint = async (contentRoot: Uint8Array) =>
+      computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(contentRoot));
+    const resolve = (fact: Readonly<{ accountScopedWriteV2At?: number; rotatedContentKeyFingerprint?: string }>,
+      material: AccountScopedCryptoMaterialSnapshotV1) => resolveValidatedAutomationAccountEncryptionV1({
+      signal: new AbortController().signal,
+      resolveAccountEncryptionCurrentness: async () => ({ mode: 'e2ee', version: 4, updatedAt: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: fingerprint, ...fact }),
+      resolveAccountEncryptionMaterial: async () => material,
+    });
+
+    await expect(resolve({}, withRoot)).resolves.toMatchObject({ kind: 'available', writePolicy: { writeRule: 'predecessor' } });
+    await expect(resolve({ accountScopedWriteV2At: 9 }, withRoot))
+      .resolves.toMatchObject({ kind: 'available', writePolicy: { writeRule: 'current' }, material: withRoot });
+    // A current-rule Account cannot be written from material that lacks the root its frames derive from.
+    await expect(resolve({ accountScopedWriteV2At: 9 }, snapshot({ type: 'legacy', secret })))
+      .resolves.toMatchObject({ kind: 'retry' });
+    // After rotation the root must be the one the Home witnesses, not a predecessor root.
+    await expect(resolve({ accountScopedWriteV2At: 9, rotatedContentKeyFingerprint: await rotatedFingerprint(new Uint8Array(32).fill(6)) }, withRoot))
+      .resolves.toMatchObject({ kind: 'retry' });
+    await expect(resolve({ accountScopedWriteV2At: 9, rotatedContentKeyFingerprint: await rotatedFingerprint(root) }, withRoot))
+      .resolves.toMatchObject({ kind: 'available', writePolicy: { writeRule: 'current' } });
   });
 
   it('ignores unrelated Account sequence changes but refuses changed mode or content key', () => {

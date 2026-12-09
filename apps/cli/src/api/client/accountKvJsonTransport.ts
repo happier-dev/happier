@@ -2,8 +2,7 @@ import axios from '@/api/client/credentialAxios';
 import { z } from 'zod/mini';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createAccountScopedCryptoMaterialSnapshotV1, usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1, isRotatedAccountContentRootV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { AccountKvReadUnavailableError, createAccountKvCipher, openAccountKvJsonRow } from '@happier-dev/protocol/crypto/accountKvCipher';
 import type { ScmReviewedMarksJsonTransport } from '@happier-dev/protocol/scm';
 import type { AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
@@ -92,7 +91,7 @@ export async function resolveCliAccountContentStorageForIdentity(params: Readonl
   const contentRoot = usesAccountScopedV2Writes(writePolicy) && readAccountE2eeCustody(params.credentials) === 'active'
     ? candidateRoot : undefined;
   if (currentness.rotatedContentKeyFingerprint) {
-    const matches = contentRoot && await matchesRotatedContentRoot(contentRoot, currentness.rotatedContentKeyFingerprint);
+    const matches = contentRoot && await isRotatedAccountContentRootV1(contentRoot, currentness.rotatedContentKeyFingerprint);
     requireCurrent();
     if (!contentRoot || !matches) throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Current Account content root is unavailable');
     const admittedMaterial = material.type === 'dataKey' && material.predecessorReadOnly
@@ -117,23 +116,6 @@ export async function resolveCliAccountContentStorageForIdentity(params: Readonl
     material: contentRoot ? { ...material, contentRoot } : material, writePolicy, ...recipientReadiness };
 }
 
-async function matchesRotatedContentRoot(
-  contentRoot: Uint8Array,
-  rotatedContentKeyFingerprint: string,
-): Promise<boolean> {
-  const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
-  const seed = deriveAccountXWingSeedV1(contentRoot);
-  try {
-    const recipient = await createXWingDraft11Recipient(seed);
-    try {
-      return computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey) === rotatedContentKeyFingerprint;
-    } finally {
-      recipient.secretKey.fill(0);
-    }
-  } finally {
-    seed.fill(0);
-  }
-}
 export function createCliAccountKvCipher(admitted: Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>) {
   return createAccountKvCipher({ mode: admitted.mode, material: admitted.material,
     ...(admitted.mode === 'e2ee' ? admitted.writePolicy : {}),

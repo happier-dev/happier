@@ -6,8 +6,10 @@ import {
   AccountEncryptionCurrentnessResponseSchema,
   type AccountEncryptionCurrentnessResponse,
 } from '../account/encryptionMode.js';
-import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '../account/encryptionKeyFingerprintV1.js';
-import type { AccountScopedCryptoMaterialSnapshotV1 } from '../crypto/accountScopedCipher.js';
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
+  isRotatedAccountContentRootV1 } from '../account/encryptionKeyFingerprintV1.js';
+import { admitAccountWritePolicy, type AccountScopedCryptoMaterialSnapshotV1,
+  type AdmittedAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 
 import { AutomationNonnegativeSafeIntegerV1Schema } from './automationResultDeliveryV1.js';
 
@@ -60,12 +62,18 @@ export type AvailableE2eeAutomationAccountEncryptionV1 = Readonly<{
   material: AccountScopedCryptoMaterialSnapshotV1;
 }>;
 
+/** The resolver's form: a writer seals under this Home-admitted rule; under 'current' the material holds the current root. */
+export type AdmittedE2eeAutomationAccountEncryptionV1 = AvailableE2eeAutomationAccountEncryptionV1 & Readonly<{
+  writePolicy: AdmittedAccountWritePolicy;
+}>;
+
 export type AvailableAutomationAccountEncryptionV1 =
   | AvailablePlainAutomationAccountEncryptionV1
   | AvailableE2eeAutomationAccountEncryptionV1;
 
 export type ValidatedAutomationAccountEncryptionV1 =
-  | AvailableAutomationAccountEncryptionV1
+  | AvailablePlainAutomationAccountEncryptionV1
+  | AdmittedE2eeAutomationAccountEncryptionV1
   | Readonly<{
     /** Currentness/material may recover after credential refresh or rekey. */
     kind: 'retry';
@@ -148,9 +156,22 @@ export async function resolveValidatedAutomationAccountEncryptionV1(params: Read
     version: witness.version,
     contentKeyFingerprint: currentness.contentKeyFingerprint,
   };
-  return localFingerprint === currentness.contentKeyFingerprint
-    ? { kind: 'available', witness: e2eeWitness, material: snapshot }
-    : { kind: 'retry', witness: e2eeWitness };
+  if (localFingerprint !== currentness.contentKeyFingerprint) return { kind: 'retry', witness: e2eeWitness };
+  const writePolicy = admitAccountWritePolicy(currentness);
+  if (writePolicy.writeRule === 'current' && !await holdsCurrentContentRoot(snapshot, currentness.rotatedContentKeyFingerprint)) {
+    return { kind: 'retry', witness: e2eeWitness };
+  }
+  return { kind: 'available', witness: e2eeWitness, material: snapshot, writePolicy };
+}
+
+/**
+ * Current-rule frames derive from the content root. After a rotation the Home witnesses the current root by
+ * its hybrid recipient fingerprint, so a retained predecessor root does not qualify.
+ */
+async function holdsCurrentContentRoot(snapshot: AccountScopedCryptoMaterialSnapshotV1, rotatedContentKeyFingerprint: string | undefined) {
+  const root = snapshot.material.contentRoot;
+  if (!root) return false;
+  return rotatedContentKeyFingerprint === undefined || await isRotatedAccountContentRootV1(root, rotatedContentKeyFingerprint);
 }
 
 /**
