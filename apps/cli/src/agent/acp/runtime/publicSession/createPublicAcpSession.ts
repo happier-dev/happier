@@ -45,6 +45,7 @@ import type { JsonValue, PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { ContentBlock, PromptRequest } from '@agentclientprotocol/sdk';
 import {
+  publishAgentSessionInputCustody,
   type AgentSessionPreAdmissionBuffer,
   type AgentSessionPreAdmissionBufferResult,
 } from '@happier-dev/agents/runtime/session/preAdmissionBuffer';
@@ -816,6 +817,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   let disposed = false;
   let runtimeEnded = false;
   let activeTurn: ActiveTurn | null = null;
+  const nativeSteerReceipts = new WeakMap<ActiveTurn, Set<Promise<void>>>();
   type ProjectedBackendMessage = (AgentMessage & Readonly<{
     sessionUpdateProjection?: ReturnType<typeof projectAcpSessionUpdate>;
   }>);
@@ -1342,6 +1344,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   /** Settle the captured turn only after its projected output and publications drain, preserving the barrier before successor admission. */
   function observeTurnCompletion(turn: ActiveTurn): void {
       void backend.waitForResponseComplete().then(async () => {
+        await Promise.all(nativeSteerReceipts.get(turn) ?? []);
         await drainPendingPublications();
         const outcome = backend.getLastTurnOutcome();
         const current = activeTurn;
@@ -1401,6 +1404,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         activeTurn = null;
         await backend.catchUpProviderTurns();
       }).catch(async (error) => {
+        await Promise.all(nativeSteerReceipts.get(turn) ?? []);
         await drainPendingPublications();
         const current = activeTurn;
         if (!current || current.turnId !== turn.turnId || disposed || runtimeEnded) return;
@@ -2492,7 +2496,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             retryable: false,
           };
         }
-        if (activeTurn !== turn || providerSessionId !== steerProviderSessionId) {
+        if (activeTurn !== turn || providerSessionId !== steerProviderSessionId
+          || (providerSteer && backend.getLastTurnOutcome() !== null)) {
           return {
             status: 'rejected' as const,
             diagnostic: diagnostic('acp_steer_requires_active_turn'),
@@ -2508,8 +2513,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             retryable: true,
           };
         }
-        let extensionParams: JsonValue = null;
         if (providerSteer) {
+          let extensionParams: JsonValue;
           try {
             extensionParams = prepareAcpSteer(providerSteer, {
               providerSessionId: steerProviderSessionId,
@@ -2523,6 +2528,36 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           if (extensionParams === null) {
             return { status: 'unsupported' as const, diagnostic: diagnostic('acp_steer_input_unsupported'), retryable: false };
           }
+          const receipts = nativeSteerReceipts.get(turn) ?? new Set<Promise<void>>();
+          nativeSteerReceipts.set(turn, receipts);
+          // Admission may be acknowledged after the vendor's original prompt has returned.
+          // Publish custody before exposing that original prompt's terminal event.
+          const receipt = Promise.resolve().then(async () => {
+            try {
+              const signal = sendOptions?.signal
+                ? AbortSignal.any([dependencies.signal, sendOptions.signal])
+                : dependencies.signal;
+              const disposition = await deliverAcpSteer(backend, providerSteer, extensionParams, signal);
+              publishAgentSessionInputCustody(sendRequest, disposition === 'accepted'
+                ? { kind: 'accepted' }
+                : { kind: 'rejected', diagnostic: diagnostic('acp_steer_rejected'), retryable: true }, publish);
+            } catch (error) {
+              publishAgentSessionInputCustody(sendRequest, {
+                kind: 'unknown',
+                diagnostic: diagnostic('acp_steer_custody_unknown',
+                  error instanceof Error ? error.message : undefined, error),
+              }, publish);
+            }
+          });
+          receipts.add(receipt);
+          // Install the input's authority before the vendor can request permission during delivery.
+          turn.causalPermissionAuthority = sendRequest.causalPermissionAuthority;
+          try {
+            await receipt;
+          } finally {
+            receipts.delete(receipt);
+          }
+          return { status: 'admitted' as const };
         }
         // A steer is a new admitted input. Install its exact carrier before the
         // transport call, because ACP may request permission while that call is
@@ -2530,16 +2565,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         // hold their own copied context at the permission owner.
         turn.causalPermissionAuthority = sendRequest.causalPermissionAuthority;
         try {
-          if (providerSteer) {
-            const disposition = await deliverAcpSteer(backend, providerSteer, extensionParams!);
-            if (disposition === 'rejected') {
-              publish({ kind: 'input-rejected', inputIds: sendRequest.inputIds,
-                diagnostic: diagnostic('acp_steer_rejected'), retryable: true });
-              return { status: 'admitted' as const };
-            }
-          } else {
-            await backend.sendSteerPrompt(steerProviderSessionId, promptContent);
-          }
+          await backend.sendSteerPrompt(steerProviderSessionId, promptContent);
         } catch (error) {
           publish({
             kind: 'input-custody-unknown',

@@ -13,16 +13,21 @@ import { createPublicAcpSession } from './createPublicAcpSession';
 it.each([
   { engine: 'kiro', advertise: true },
   { engine: 'kiro', advertise: false },
+  { engine: 'kiro', advertise: true, disconnect: true },
   { engine: 'grok', advertise: true },
   { engine: 'ohmypi', advertise: true },
   { engine: 'ohmypi', advertise: false },
-] as const)('uses the $engine ACP steer codec with advertisement $advertise', async ({ engine, advertise }) => {
+] as const)('uses the negotiated $engine ACP steer codec ($advertise) and settles on vendor exit', async (scenario) => {
+  const { engine, advertise } = scenario;
+  const disconnect = 'disconnect' in scenario;
   await withTempDir('acp-native-steering-', async cwd => {
     const marker = `steer-${engine}-applied-to-incumbent`;
     const script = writeAcpTestAgentScript({ dir: cwd, fileName: 'agent.mjs', source: String.raw`
       import { createInterface } from 'node:readline';
+      import { setTimeout } from 'node:timers/promises';
       const engine = ${JSON.stringify(engine)};
       const advertise = ${advertise};
+      const disconnect = ${disconnect};
       const sessionId = 'vendor-session';
       const send = frame => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n');
       const chunk = text => send({ method: 'session/update', params: {
@@ -49,11 +54,13 @@ it.each([
             params.content?.[0]?.type === 'text' && params.content[0].text === params.text) ||
           (engine === 'ohmypi' && method === '_session/steering' && params.prompt?.[0]?.type === 'text')
         )) {
+          if (disconnect) process.exit(1);
           const result = engine === 'kiro' ? { queued: true } : engine === 'grok' ? { status: 'queued' }
             : { outcome: 'injected', queue: 'steering' };
-          send({ id, result });
           chunk(params.message ?? params.text ?? params.prompt[0].text);
           send({ id: original, result: { stopReason: 'end_turn' } });
+          await setTimeout(50);
+          send({ id, result });
         } else if (id !== undefined) {
           send({ id, error: { code: -32601, message: 'Unexpected vendor method or request shape' } });
         }
@@ -100,8 +107,19 @@ it.each([
         return;
       }
       expect(result).toEqual({ status: 'admitted' });
+      if (disconnect) {
+        await expect.poll(() => events.find(event => event.kind === 'runtime-ended')).toBeDefined();
+        const receipt = events.findIndex(event => event.kind === 'input-custody-unknown' && event.inputIds.includes('input-steer'));
+        const terminal = events.findIndex(event => event.kind === 'turn-failed' && event.turnId === 'incumbent');
+        expect(receipt).toBeGreaterThanOrEqual(0);
+        expect(receipt).toBeLessThan(terminal);
+        expect(events.at(-1)).toMatchObject({ kind: 'runtime-ended' });
+        return;
+      }
       await expect.poll(() => events.find(event => event.kind === 'turn-complete')).toMatchObject({ turnId: 'incumbent' });
       expect(events).toContainEqual(expect.objectContaining({ kind: 'input-accepted', inputIds: ['input-steer'], delivery }));
+      expect(events.findIndex(event => event.kind === 'input-accepted' && event.inputIds.includes('input-steer')))
+        .toBeLessThan(events.findIndex(event => event.kind === 'turn-complete'));
       expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: marker, turnId: 'incumbent' }));
       expect(events.filter(event => event.kind === 'turn-start' || event.kind === 'turn-cancelled')).toEqual([
         expect.objectContaining({ kind: 'turn-start', turnId: 'incumbent' }),
