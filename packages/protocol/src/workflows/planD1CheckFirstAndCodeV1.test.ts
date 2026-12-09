@@ -387,4 +387,73 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
     expect(invalidResult.issues.some((issue) => issue.path === '/observationFingerprint/producer/blockId' && issue.blockId === undefined)).toBe(true);
     expect(invalidResult.issues.some((issue) => issue.path === '/blocks/1/summary/producer/blockId' && issue.blockId === 'done-early')).toBe(true);
   });
+
+  it('STARTERS-01: triage-session-questions avoids undeclared inputs and all 5 check-first templates inspect trigger/source facts', async () => {
+    const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor as new (
+      ...args: string[]
+    ) => (input: unknown, steps: Record<string, unknown>, trigger: unknown) => Promise<Record<string, unknown>>;
+
+    const triage = WORKFLOW_STARTER_EXAMPLES_V1.find((ex) => ex.key === 'triage-session-questions');
+    expect(triage).toBeDefined();
+    const triageCheck = triage!.definition.blocks[0];
+    expect(triageCheck?.kind).toBe('code');
+    if (triageCheck?.kind !== 'code') throw new Error('expected code block');
+    expect(triageCheck.code).not.toMatch(/\binputs\./);
+    const runTriageCheck = new AsyncFunction('input', 'steps', 'trigger', '"use strict";\n' + triageCheck.code);
+    await expect(runTriageCheck(['sess-1', 'req-1'], {}, null)).resolves.toMatchObject({ outcome: 'continue' });
+    await expect(runTriageCheck(['', ''], {}, null)).resolves.toMatchObject({ outcome: 'no_work' });
+
+    const cases: ReadonlyArray<Readonly<{
+      key: string;
+      healthy: Readonly<{ input: unknown; trigger: unknown }>;
+      actionable: Readonly<{ input: unknown; trigger: unknown }>;
+      dataField: string;
+    }>> = [
+      {
+        key: 'check-first-ci-failure',
+        healthy: { input: [], trigger: { checks: { headSha: 'abc', failedJobs: [] } } },
+        actionable: { input: [], trigger: { checks: { headSha: 'abc', failedJobs: ['test-unit'] } } },
+        dataField: 'failedJobs',
+      },
+      {
+        key: 'check-first-sentry-regression',
+        healthy: { input: ['resolved', null], trigger: { phase: 'resolved', issueRef: null } },
+        actionable: { input: ['open', { id: 'SENTRY-42' }], trigger: { phase: 'open', issueRef: { id: 'SENTRY-42' } } },
+        dataField: 'issue',
+      },
+      {
+        key: 'check-first-deployment-health',
+        healthy: { input: [], trigger: { health: { status: 'healthy', findings: [] } } },
+        actionable: { input: [], trigger: { health: { status: 'degraded', findings: ['5xx spike'] } } },
+        dataField: 'findings',
+      },
+      {
+        key: 'check-first-dependency-advisory',
+        healthy: { input: [], trigger: { advisories: [] } },
+        actionable: { input: [], trigger: { advisories: [{ id: 'GHSA-1234', package: 'lodash' }] } },
+        dataField: 'advisories',
+      },
+      {
+        key: 'check-first-flaky-test-evidence',
+        healthy: { input: [], trigger: { flakes: [] } },
+        actionable: { input: [], trigger: { flakes: [{ name: 'auth.spec.ts' }] } },
+        dataField: 'flakes',
+      },
+    ];
+
+    for (const c of cases) {
+      const template = WORKFLOW_STARTER_EXAMPLES_V1.find((ex) => ex.key === c.key);
+      expect(template, `Missing ${c.key}`).toBeDefined();
+      const checkBlock = template!.definition.blocks[0];
+      expect(checkBlock?.kind, `${c.key} first block must be code`).toBe('code');
+      if (checkBlock?.kind !== 'code') continue;
+      const runCheck = new AsyncFunction('input', 'steps', 'trigger', '"use strict";\n' + checkBlock.code);
+      const healthyResult = await runCheck(c.healthy.input, {}, c.healthy.trigger);
+      expect(healthyResult.outcome, `${c.key} healthy`).toBe('no_work');
+      const actionableResult = await runCheck(c.actionable.input, {}, c.actionable.trigger);
+      expect(actionableResult.outcome, `${c.key} actionable`).toBe('continue');
+      expect(String(actionableResult[c.dataField] ?? '').length, `${c.key} ${c.dataField}`).toBeGreaterThan(0);
+      expect(actionableResult.fingerprint, `${c.key} distinct fingerprint`).not.toBe(healthyResult.fingerprint);
+    }
+  });
 });

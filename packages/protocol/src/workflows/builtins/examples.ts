@@ -158,7 +158,7 @@ const triageSessionQuestions: WorkflowDefinitionV1 = {
       kind: 'code',
       id: 'check',
       name: 'Check whether the decision ask needs triage',
-      code: 'const ready = Boolean(inputs.sourceSessionId && inputs.requestId); return { outcome: ready ? "continue" : "no_work", summary: ready ? "Decision ask ready for triage" : "Missing session or request context" };',
+      code: 'const sourceSessionId = (Array.isArray(input) ? input[0] : undefined) ?? trigger?.sourceSessionId ?? trigger?.sessionId ?? ""; const requestId = (Array.isArray(input) ? input[1] : undefined) ?? trigger?.requestId ?? ""; const ready = Boolean(sourceSessionId && requestId); return { outcome: ready ? "continue" : "no_work", summary: ready ? "Decision ask ready for triage" : "Missing session or request context" };',
       timeoutMs: 30_000,
       input: [input('sourceSessionId'), input('requestId')],
       output: {
@@ -440,6 +440,9 @@ const dailySelfRepair: WorkflowDefinitionV1 = {
 function createCheckFirstStarterWorkflowV1(params: Readonly<{
   checkName: string;
   checkCode: string;
+  checkInput?: WorkflowDefinitionV1['blocks'][number] extends infer B
+    ? B extends { kind: 'code'; input: infer I } ? I : never
+    : never;
   dataField: string;
   agentId: string;
   agentName: string;
@@ -457,7 +460,7 @@ function createCheckFirstStarterWorkflowV1(params: Readonly<{
         name: params.checkName,
         code: params.checkCode,
         timeoutMs: 30_000,
-        input: [],
+        input: params.checkInput ?? [],
         output: {
           kind: 'json',
           schema: {
@@ -510,7 +513,7 @@ function createCheckFirstStarterWorkflowV1(params: Readonly<{
 
 const checkFirstCiFailure = createCheckFirstStarterWorkflowV1({
   checkName: 'Check CI status',
-  checkCode: 'return { outcome: "no_work", fingerprint: "ci-green", summary: "All CI checks green", failedJobs: "" };',
+  checkCode: 'const checks = trigger?.checks ?? (Array.isArray(input) ? input[0] : input) ?? null; const failed = Array.isArray(checks?.failedJobs) ? checks.failedJobs : (checks?.conclusion === "failure" ? [checks.headSha || checks.name || "failed-check"] : []); if (failed.length === 0) return { outcome: "no_work", fingerprint: String(checks?.headSha || "ci-green"), summary: "All CI checks green", failedJobs: "" }; return { outcome: "continue", fingerprint: `${checks?.headSha || "ci"}:${failed.map(String).sort().join(",")}`, summary: `Failing CI checks (${failed.length})`, failedJobs: JSON.stringify(failed) };',
   dataField: 'failedJobs',
   agentId: 'investigate-ci',
   agentName: 'Investigate failing CI checks',
@@ -519,7 +522,11 @@ const checkFirstCiFailure = createCheckFirstStarterWorkflowV1({
 
 const checkFirstSentryRegression = createCheckFirstStarterWorkflowV1({
   checkName: 'Check Sentry regressions',
-  checkCode: 'return { outcome: "no_work", fingerprint: "sentry-clear", summary: "No new Sentry regressions", issue: "" };',
+  checkInput: [
+    { kind: 'trigger_event', event: sentryIssueTransition.eventRef, path: ['phase'] },
+    { kind: 'trigger_event', event: sentryIssueTransition.eventRef, path: ['issueRef'] },
+  ],
+  checkCode: 'const phase = (Array.isArray(input) ? input[0] : undefined) ?? trigger?.phase ?? ""; const issueRef = (Array.isArray(input) ? input[1] : undefined) ?? trigger?.issueRef ?? null; if (phase !== "open" || !issueRef) return { outcome: "no_work", fingerprint: "sentry-clear", summary: "No new Sentry regressions", issue: "" }; const issueId = typeof issueRef === "string" ? issueRef : String(issueRef.id ?? issueRef.shortId ?? JSON.stringify(issueRef)); return { outcome: "continue", fingerprint: `sentry:${issueId}:${phase}`, summary: `Open Sentry regression ${issueId}`, issue: JSON.stringify(issueRef) };',
   dataField: 'issue',
   agentId: 'investigate-sentry',
   agentName: 'Triage Sentry regression',
@@ -528,7 +535,7 @@ const checkFirstSentryRegression = createCheckFirstStarterWorkflowV1({
 
 const checkFirstDeploymentHealth = createCheckFirstStarterWorkflowV1({
   checkName: 'Check deployment health',
-  checkCode: 'return { outcome: "no_work", fingerprint: "deploy-healthy", summary: "Deployment healthy", findings: "" };',
+  checkCode: 'const report = trigger?.health ?? trigger?.deployment ?? (Array.isArray(input) ? input[0] : input) ?? null; const findings = Array.isArray(report?.findings) ? report.findings : (report?.status && report.status !== "healthy" ? [report] : []); if (findings.length === 0) return { outcome: "no_work", fingerprint: String(report?.revision ?? "deploy-healthy"), summary: "Deployment healthy", findings: "" }; return { outcome: "continue", fingerprint: `deploy:${report?.revision ?? "unknown"}:${findings.length}`, summary: `Deployment health findings (${findings.length})`, findings: JSON.stringify(findings) };',
   dataField: 'findings',
   agentId: 'diagnose-deploy',
   agentName: 'Diagnose deployment health issue',
@@ -537,7 +544,7 @@ const checkFirstDeploymentHealth = createCheckFirstStarterWorkflowV1({
 
 const checkFirstDependencyAdvisory = createCheckFirstStarterWorkflowV1({
   checkName: 'Check dependency advisories',
-  checkCode: 'return { outcome: "no_work", fingerprint: "advisories-clear", summary: "No new actionable advisories", advisories: "" };',
+  checkCode: 'const source = trigger?.advisories ?? (Array.isArray(input) ? input[0] : input) ?? null; const advisories = Array.isArray(source) ? source : (Array.isArray(source?.items) ? source.items : []); if (advisories.length === 0) return { outcome: "no_work", fingerprint: "advisories-clear", summary: "No new actionable advisories", advisories: "" }; const ids = advisories.map((a) => String(a?.id ?? a?.ghsaId ?? a?.package ?? a)).sort(); return { outcome: "continue", fingerprint: `advisories:${ids.join(",")}`, summary: `${advisories.length} dependency advisories found`, advisories: JSON.stringify(advisories) };',
   dataField: 'advisories',
   agentId: 'assess-advisories',
   agentName: 'Assess dependency advisories',
@@ -546,7 +553,7 @@ const checkFirstDependencyAdvisory = createCheckFirstStarterWorkflowV1({
 
 const checkFirstFlakyTestEvidence = createCheckFirstStarterWorkflowV1({
   checkName: 'Check flaky test runs',
-  checkCode: 'return { outcome: "no_work", fingerprint: "tests-stable", summary: "No repeated flaky tests", flakes: "" };',
+  checkCode: 'const source = trigger?.flakes ?? trigger?.testRuns ?? (Array.isArray(input) ? input[0] : input) ?? null; const flakes = Array.isArray(source) ? source : (Array.isArray(source?.flakes) ? source.flakes : []); if (flakes.length === 0) return { outcome: "no_work", fingerprint: "tests-stable", summary: "No repeated flaky tests", flakes: "" }; const names = flakes.map((f) => String(f?.name ?? f?.testId ?? f)).sort(); return { outcome: "continue", fingerprint: `flakes:${names.join(",")}`, summary: `${flakes.length} flaky test(s) detected`, flakes: JSON.stringify(flakes) };',
   dataField: 'flakes',
   agentId: 'collect-flake-evidence',
   agentName: 'Collect flaky-test evidence',

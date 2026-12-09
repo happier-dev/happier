@@ -1,6 +1,7 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionOperationDomainRefV1 } from '@happier-dev/protocol';
 import { ACTION_OPERATION_PROGRESS_LABEL_MAX_LENGTH_V1, type FiniteCommandFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { isAcceptedCommandExitCodeV1 } from '@happier-dev/protocol/workflows/commandOutputV1';
 import type { TerminalPtyCustody, TerminalPtyEnsureInput, TerminalPtySessionManager } from './sessions';
 
 export type HostFiniteTerminalOperation = Pick<ActionExecutorContext,
@@ -26,6 +27,7 @@ export async function executeHostFiniteTerminalProcess(input: Readonly<{
   progress: Readonly<{ phase: string; label: string; current?: number; total?: number }>;
   failureCode: string;
   failureStep?: number;
+  successExitCodes?: readonly number[];
   attachment(observation: Readonly<{ terminalId: string; exitCode?: number }>): ActionOperationDomainRefV1;
 }>): Promise<HostFiniteTerminalOutcome> {
   const signal = input.signal ?? input.operation.signal;
@@ -90,7 +92,9 @@ export async function executeHostFiniteTerminalProcess(input: Readonly<{
   input.operation.operationOwnerUpdate?.update({ domainRef: input.attachment({ terminalId: terminal.terminalId,
     ...(observation.exit.exitCode !== null ? { exitCode: observation.exit.exitCode } : {}) }) });
   if (signal.aborted || observation.terminationCause === 'stop_requested') return failure('process_settled', 'cancelled', terminal.terminalId);
-  if (observation.exit.exitCode !== 0 || observation.exit.signal !== null && observation.exit.signal !== 0) {
+  const exitCodeAccepted = observation.exit.exitCode !== null
+    && isAcceptedCommandExitCodeV1(observation.exit.exitCode, input.successExitCodes);
+  if (!exitCodeAccepted || (observation.exit.signal !== null && observation.exit.signal !== 0)) {
     const details: FiniteCommandFailureDetailsV1 = { kind: 'finiteCommand', phase: input.progress.phase,
       ...(input.failureStep === undefined ? {} : { step: input.failureStep }),
       exitCode: observation.exit.exitCode, signal: observation.exit.signal };

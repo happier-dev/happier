@@ -4114,4 +4114,62 @@ describe('workflow Session step executor', () => {
       }],
     }]);
   });
+
+  it('enforces an empty tool inventory (allowedTools: [], unlistedTools: deny) on fresh session launches for tool-free decisionMode steps', async () => {
+    const createFreshConversation = vi.fn(async () => ({
+      sessionId: 'sess-decision-1',
+      machineId: 'machine-1',
+      directory: '/repo',
+    }));
+    const owner = createProductionWorkflowConversationOwner({
+      machineId: 'machine-1',
+      createFreshConversation,
+      resolveSharedRunConversation: async () => null,
+      resolveProducerConversation: async () => null,
+      resolveExistingSessionConversation: async () => null,
+    });
+    const params = {
+      runId: 'run-decision-1',
+      step: {
+        kind: 'step' as const,
+        id: 'decide',
+        document: { text: 'Decide yes or no.', references: [], attachments: [] },
+        input: [],
+        decisionMode: { kind: 'yesno' as const },
+        result: { kind: 'text' as const },
+      },
+      invocation: {
+        kind: 'happier.workflow-progress.v1' as const,
+        blockKind: 'step' as const,
+        invocationPath: { blockId: 'decide', scope: [] },
+        attempt: '0',
+        logicalInvocationRecordId: 'inv-decision-1',
+      },
+      input: { text: 'Decide yes or no.', values: [], references: [], attachments: [] },
+      tools: [] as const,
+      execution: {
+        agentTarget: {
+          kind: 'agent' as const,
+          identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
+        },
+        conversation: { kind: 'fresh' as const },
+        allowedTools: ['Read', 'Bash'],
+        unlistedTools: 'ask' as const,
+      },
+      executionTarget: { kind: 'session' as const },
+      workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
+      authorization: { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } },
+      onInputAccepted: async () => undefined,
+      beforeInputAdmission: async () => undefined,
+    };
+    const prepared = await owner.prepare(params as never);
+    await owner.materialize(prepared, params as never);
+
+    expect(createFreshConversation).toHaveBeenCalledWith(expect.objectContaining({
+      selection: expect.objectContaining({
+        allowedTools: [],
+        unlistedTools: 'deny',
+      }),
+    }));
+  });
 });

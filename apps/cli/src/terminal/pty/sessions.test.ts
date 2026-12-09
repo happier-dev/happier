@@ -825,6 +825,50 @@ describe('TerminalPtySessionManager', () => {
     } finally { manager.dispose(); }
   });
 
+  it('settles a configured nonzero exit code as success when successExitCodes opts in', async () => {
+    const provider = new FakePtyProvider();
+    const manager = createTerminalPtySessionManager({ ptyProvider: provider, config: defaultConfig(), env: BASH_ENV });
+    try {
+      const accepted = executeHostFiniteTerminalProcess({
+        operation: { signal: new AbortController().signal },
+        terminalSessions: manager,
+        requesterAccountId: 'alice',
+        terminalKey: 'nonzero-accepted',
+        launch: { command: '/bin/bash', args: ['-c', 'exit 1'], cwd: '/project', env: {} },
+        progress: { phase: 'script', label: 'Running check' },
+        failureCode: 'project_command_step_failed',
+        successExitCodes: [0, 1],
+        attachment: ({ terminalId }) => ({ kind: 'projectCommand', purpose: 'script', serverId: 'home',
+          machineId: 'machine', workspaceRefId: 'workspace', cwd: '/project', terminalId }),
+      });
+      await vi.waitFor(() => expect(provider.spawned).toHaveLength(1));
+      provider.spawned[0]!.pty.emitExit({ exitCode: 1, signal: 0 });
+      expect(await accepted).toMatchObject({
+        kind: 'process_settled',
+        result: { ok: true, result: { kind: 'success' } },
+      });
+
+      const rejected = executeHostFiniteTerminalProcess({
+        operation: { signal: new AbortController().signal },
+        terminalSessions: manager,
+        requesterAccountId: 'alice',
+        terminalKey: 'nonzero-rejected',
+        launch: { command: '/bin/bash', args: ['-c', 'exit 2'], cwd: '/project', env: {} },
+        progress: { phase: 'script', label: 'Running check' },
+        failureCode: 'project_command_step_failed',
+        successExitCodes: [0, 1],
+        attachment: ({ terminalId }) => ({ kind: 'projectCommand', purpose: 'script', serverId: 'home',
+          machineId: 'machine', workspaceRefId: 'workspace', cwd: '/project', terminalId }),
+      });
+      await vi.waitFor(() => expect(provider.spawned).toHaveLength(2));
+      provider.spawned[1]!.pty.emitExit({ exitCode: 2, signal: 0 });
+      expect(await rejected).toMatchObject({
+        kind: 'process_settled',
+        result: { ok: false, errorCode: 'project_command_step_failed', details: { exitCode: 2 } },
+      });
+    } finally { manager.dispose(); }
+  });
+
   it('retains a finite direct process and its observer independently of another shell admission', async () => {
     const provider = new FakePtyProvider();
     let clock = 0;

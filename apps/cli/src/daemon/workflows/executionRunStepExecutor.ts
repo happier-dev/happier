@@ -405,6 +405,9 @@ function buildNativeAgentRunStartInput(params: Readonly<{
   const runModelSelection = modelSelection
     ? projectActionWorkflowSelectionInputV1('execution.run.start', {}, { modelSelection })
     : undefined;
+  const toolFree = executionParams.tools !== undefined || executionParams.step.decisionMode !== undefined;
+  const allowedTools = toolFree ? [...(executionParams.tools ?? [])] : selection.allowedTools;
+  const unlistedTools = toolFree ? ('deny' as const) : selection.unlistedTools;
   return {
     sessionId,
     intent: 'agent',
@@ -418,8 +421,8 @@ function buildNativeAgentRunStartInput(params: Readonly<{
     ...(selection.profileId ? { launchProfileId: selection.profileId } : {}),
     ...(selection.secretReferenceOverlay ? { secretReferenceOverlay: selection.secretReferenceOverlay } : {}),
     permissionMode: params.permissionMode,
-    ...(selection.allowedTools !== undefined ? { allowedTools: selection.allowedTools } : {}),
-    ...(selection.unlistedTools !== undefined ? { unlistedTools: selection.unlistedTools } : {}),
+    ...(allowedTools !== undefined ? { allowedTools } : {}),
+    ...(unlistedTools !== undefined ? { unlistedTools } : {}),
     retentionPolicy: 'resumable',
     runClass: 'long_lived',
     ioMode: 'request_response',
@@ -553,9 +556,11 @@ export async function prepareWorkflowDetachedExecutionRunStep(
   if (!permission.ok) {
     throw new WorkflowExecutionRunCompositionError('workflow_permission_escalation_denied');
   }
+  const toolFree = ('tools' in params && params.tools !== undefined) || params.step.decisionMode !== undefined;
   const runtimeSelection = projectWorkflowRetainedRuntimeSelectionV1({
     ...params.execution,
     permissionMode: permission.normalizedMode,
+    ...(toolFree ? { allowedTools: [], unlistedTools: 'deny' as const } : {}),
   });
   return {
     kind: 'workflow_detached_execution_run',

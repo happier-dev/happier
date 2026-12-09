@@ -156,6 +156,8 @@ export type CreateFreshWorkflowSessionConversation = (params: Readonly<{
   retainedInvitationApproval?: Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'action' }>;
   onInvitationApproval?: (execution: Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'action' }>) => Promise<void>;
   onStartupObservation?: (operation: ActionOperationSnapshotV1, serverId: string) => Promise<void>;
+  /** Explicit empty tool list enforced for tool-free decisionMode steps. */
+  tools?: readonly [];
   signal?: AbortSignal;
 }>) => Promise<WorkflowSessionConversation>;
 
@@ -209,7 +211,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
   /** The Run's canonical Action policy and approval/replay owner. */
   action?: WorkflowActionExecutor;
 }>): CreateFreshWorkflowSessionConversation {
-  return async ({ selection: authoredSelection, launch, workspace, creationKey, initialTitle, frozenRole, observationOnly, retainedStartupOperation, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, retainedInvitationApproval, onInvitationApproval, onStartupObservation, signal }) => {
+  return async ({ selection: authoredSelection, launch, workspace, creationKey, initialTitle, frozenRole, observationOnly, retainedStartupOperation, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
     signal?.throwIfAborted();
     if (workspace.machineId !== deps.machineId) {
       throw new WorkflowSessionCompositionError('target_unavailable');
@@ -268,11 +270,17 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       ...(launch.capabilitySelection ? { capabilitySelection: launch.capabilitySelection } : {}),
       ...(launch.transcriptStorage ? { transcriptStorage: launch.transcriptStorage } : {}),
       ...(launch.terminal ? { terminal: launch.terminal } : {}),
-      ...(launch.allowedTools ?? launchConfiguration?.allowedTools
-        ? { allowedTools: launch.allowedTools ?? launchConfiguration?.allowedTools } : {}),
-      ...(launch.unlistedTools ?? launchConfiguration?.unlistedTools
-        ? { unlistedTools: launch.unlistedTools ?? launchConfiguration?.unlistedTools } : {}),
-    } : authoredSelection;
+      ...(tools !== undefined
+        ? { allowedTools: [...tools], unlistedTools: 'deny' as const }
+        : {
+            ...(launch.allowedTools ?? launchConfiguration?.allowedTools
+              ? { allowedTools: launch.allowedTools ?? launchConfiguration?.allowedTools } : {}),
+            ...(launch.unlistedTools ?? launchConfiguration?.unlistedTools
+              ? { unlistedTools: launch.unlistedTools ?? launchConfiguration?.unlistedTools } : {}),
+          }),
+    } : tools !== undefined
+      ? { ...authoredSelection, allowedTools: [...tools], unlistedTools: 'deny' as const }
+      : authoredSelection;
     const discussionParticipant = deps.discussionOrigin && launch
       ? { discussionId: deps.discussionOrigin.discussion.discussionId, participantSlotId: creationKey }
       : undefined;
@@ -574,6 +582,8 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
           key in SessionSpawnNewInputV2BaseSchema.shape && value !== undefined
           && (value !== null || key === 'approvalProfileId'))),
         ...launch,
+        ...(request.allowedTools !== undefined ? { allowedTools: request.allowedTools } : {}),
+        ...(request.unlistedTools !== undefined ? { unlistedTools: request.unlistedTools } : {}),
         ...(selection.projectContext ? { projectContext: selection.projectContext } : {}),
         executionTarget: { serverId: deps.serverId, machineId: deps.machineId },
         directory: { kind: 'path', path: workspace.directory }, creationKey, agentTarget: selection.agentTarget,
@@ -1320,6 +1330,9 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
           params.originSessionId ? { kind: 'session', ids: [params.originSessionId] } : { kind: 'available' },
           existing ? { kind: 'session', ids: [existing.sessionId] } : { kind: 'unavailable' });
       }
+      const effectiveSelection = ('tools' in params && params.tools !== undefined) || params.step.decisionMode !== undefined
+        ? { ...params.execution, allowedTools: [] as string[], unlistedTools: 'deny' as const }
+        : params.execution;
       if (existing && selection?.kind !== 'existing_session' && !isOrigin) {
         const actual = resolution.kind === 'retained' ? existing : await readExisting({
           sessionId: existing.sessionId, machineId: existing.machineId,
@@ -1327,9 +1340,9 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
         });
         if (!actual) throw workflowConversationUnavailable('session_unavailable', { kind: 'session', ids: [existing.sessionId] });
         existing = actual;
-        assertWorkflowSessionReuseCompatible(params.execution, actual);
+        assertWorkflowSessionReuseCompatible(effectiveSelection, actual);
       } else if (existing && selection?.kind === 'existing_session') {
-        assertWorkflowSessionReuseCompatible(params.execution, existing, true);
+        assertWorkflowSessionReuseCompatible(effectiveSelection, existing, true);
       }
       params.signal?.throwIfAborted();
       return {
@@ -1417,7 +1430,11 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
       }
       params.signal?.throwIfAborted();
       if (!params.execution.agentTarget) throw new WorkflowSessionCompositionError('target_unavailable');
-      const { conversation: _conversation, workspace: _workspace, ...selection } = params.execution;
+      const { conversation: _conversation, workspace: _workspace, ...authoredSelection } = params.execution;
+      const toolFree = params.tools !== undefined || params.step.decisionMode !== undefined;
+      const selection = toolFree
+        ? { ...authoredSelection, allowedTools: [...(params.tools ?? [])], unlistedTools: 'deny' as const }
+        : authoredSelection;
       const frozenRole = deps.resolveFrozenRole?.(params);
       const initialTitle = params.stepOrdinal === undefined ? null : formatWorkflowStepSessionTitle({
         step: params.step, stepOrdinal: params.stepOrdinal,
@@ -1425,6 +1442,7 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
       });
       const conversation = await deps.createFreshConversation({
         selection,
+        ...(toolFree ? { tools: params.tools ?? ([] as const) } : {}),
         ...(params.participant?.kind === 'model' ? { launch: params.participant.launch } : {}),
         ...(frozenRole ? { frozenRole } : {}),
         ...(initialTitle === null ? {} : { initialTitle }),

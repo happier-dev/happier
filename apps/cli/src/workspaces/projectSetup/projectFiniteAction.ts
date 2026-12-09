@@ -1343,6 +1343,8 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                                 ...(nativePreparation?.memberIdentity ? { nativeExecutionIdentity: nativePreparation.memberIdentity } : {}),
                                 ...(lastCleanSyncAtMs !== undefined ? { lastCleanSyncAtMs } : {}),
                                 ...(executionInput().terminalCustody ? { terminalCustody: executionInput().terminalCustody } : {}),
+                                ...(request.actionId === 'projects.script.run' && request.input.successExitCodes !== undefined
+                                    ? { successExitCodes: request.input.successExitCodes } : {}),
                                 operation, terminalSessions: runtime.terminalSessions, launch, signal: operationSignal, ...(originRun ? { originRun } : {}) });
                             kind = outcome.kind;
                             if (outcome.kind === 'outcome_uncertain') throw coded(outcome.result.ok ? 'outcome_uncertain' : outcome.result.errorCode);

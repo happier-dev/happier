@@ -1825,6 +1825,51 @@ describe('workflow detached Execution Run step executor', () => {
     });
     expect(actionExecutor.execute).toHaveBeenCalledOnce();
   });
+
+  it('enforces an empty tool inventory (allowedTools: [], unlistedTools: deny) when decisionMode/tools: [] is set', async () => {
+    let localInputId = '';
+    const actionExecutor = {
+      execute: vi.fn(async (actionId: string, input: unknown) => {
+        if (actionId === 'execution.run.start') {
+          localInputId = String((input as { localInputId?: unknown }).localInputId ?? '');
+          return { ok: true as const, result: { runId: 'run-decision-1', callId: 'call-decision-1', sidechainId: 'sidechain-decision-1' } };
+        }
+        if (actionId === 'execution.run.get') {
+          return { ok: true as const, result: completedRun('run-decision-1', localInputId, '{"value":true}') };
+        }
+        throw new Error(`unexpected action ${actionId}`);
+      }),
+    };
+    const execute = createWorkflowDetachedExecutionRunStepExecutor({
+      actionExecutor,
+      workDepth: 0,
+      buildActionContext,
+      resolveSharedRunConversation: async () => null,
+      resolveProducerConversation: async () => null,
+    });
+    const params = baseParams({
+      step: {
+        ...baseParams().step,
+        decisionMode: { kind: 'yesno' as const },
+      },
+      tools: [] as const,
+      execution: {
+        ...baseParams().execution,
+        conversation: { kind: 'fresh' as const },
+        allowedTools: ['Read', 'Bash'],
+        unlistedTools: 'ask' as const,
+      },
+    });
+
+    await expect(execute(params as never)).resolves.toMatchObject({
+      kind: 'completed',
+      result: '{"value":true}',
+    });
+    expect(actionExecutor.execute).toHaveBeenNthCalledWith(1, 'execution.run.start', expect.objectContaining({
+      allowedTools: [],
+      unlistedTools: 'deny',
+    }), expect.anything());
+  });
 });
 
 describe('workflow step executor target dispatch', () => {

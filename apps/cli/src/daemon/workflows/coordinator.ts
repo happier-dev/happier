@@ -13,7 +13,7 @@ import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protoco
 import { resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
 import { logger } from '@/ui/logger';
-import type { WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowBlock, WorkflowAcceptedAuthorizationV1, WorkflowCheckpointEnvelopeV1, WorkflowDefinitionV1, WorkflowMaterializedLeafV1, WorkflowFinalResultV1, WorkflowInvocationLifecycleV1, WorkflowRunInvocationIndexV1, WorkflowContainerProgressV1, WorkflowContainerResultSelectorV1, WorkflowInvocationFrameV1, WorkflowLoopSourceSelectionV1, WorkflowLoopOutcomeV1, WorkflowRunExecutionTargetV1, WorkflowProgressEnvelopeV1, WorkflowUsageV1, WorkflowStep, WorkflowWaitLeafV1, WorkflowActionLeafV1, WorkflowNestedLeafV1, WorkflowStepExecutionSelection, WorkflowValueReference, WorkflowWorkspaceDescriptorV1, WorkflowWorkspaceProgressV1, WorkflowWorkspaceResolutionV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowBlock, WorkflowAcceptedAuthorizationV1, WorkflowCheckpointEnvelopeV1, WorkflowCodeLeafV1, WorkflowDefinitionV1, WorkflowMaterializedLeafV1, WorkflowFinalResultV1, WorkflowInvocationLifecycleV1, WorkflowRunInvocationIndexV1, WorkflowContainerProgressV1, WorkflowContainerResultSelectorV1, WorkflowInvocationFrameV1, WorkflowLoopSourceSelectionV1, WorkflowLoopOutcomeV1, WorkflowRunExecutionTargetV1, WorkflowProgressEnvelopeV1, WorkflowUsageV1, WorkflowStep, WorkflowWaitLeafV1, WorkflowActionLeafV1, WorkflowNestedLeafV1, WorkflowStepExecutionSelection, WorkflowValueReference, WorkflowWorkspaceDescriptorV1, WorkflowWorkspaceProgressV1, WorkflowWorkspaceResolutionV1 } from '@happier-dev/protocol/workflows';
 import { workflowBlockOrdinalV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
@@ -1798,7 +1798,7 @@ async function unwindCancelledWorkflow(frame: Frame, context: ExecutionContext):
 }
 
 async function executeLeafWithFailureHandler(
-  block: WorkflowStep | WorkflowActionLeafV1 | WorkflowWaitLeafV1 | WorkflowNestedLeafV1,
+  block: WorkflowStep | WorkflowActionLeafV1 | WorkflowWaitLeafV1 | WorkflowNestedLeafV1 | WorkflowCodeLeafV1,
   scope: WorkflowInvocationPath['scope'], frame: Frame, context: ExecutionContext,
   parentKey: string | undefined, memberOrdinal: string, body: () => Promise<void>,
 ): Promise<boolean> {
@@ -1987,6 +1987,13 @@ async function executeBlock(
     }
   }
   if (block.kind === 'finish') {
+    if (current?.lifecycle === 'completed') {
+      const persistedSummary = typeof current.reasonMessage === 'string' && current.reasonMessage.length > 0
+        ? current.reasonMessage
+        : undefined;
+      throw new WorkflowFinishNoWorkTermination(block.outcome, persistedSummary);
+    }
+    assertWorkflowAbortSignal(context);
     let summaryText: string | undefined;
     if (block.summary !== undefined) {
       const resolvedSummary = await resolveWorkflowValueReference(block.summary, runtime);
@@ -1994,14 +2001,44 @@ async function executeBlock(
         summaryText = resolvedSummary.trim();
       }
     }
-    await skipWorkflowBlock(block, scope, context, parentKey, memberOrdinal, 'no_work');
-    throw new WorkflowFinishNoWorkTermination(block.outcome, summaryText);
+    const key = workflowInvocationKey({ runId: context.runId, blockId: block.id, scope, attempt: 0 });
+    const admitted = await context.deps.store.ensureIntent({
+      key,
+      recordId: context.deps.allocateInvocationRecordId(),
+      acceptedAtMs: Date.now(),
+      runId: context.runId,
+      blockId: block.id,
+      blockKind: 'finish',
+      memberOrdinal,
+      ...(parentKey ? { parentKey } : {}),
+      path: { blockId: block.id, scope },
+      attempt: 0,
+      lifecycle: 'pending',
+    });
+    if (admitted.lifecycle !== 'completed') {
+      await context.deps.store.commitFact({
+        key: admitted.key,
+        lifecycle: 'completed',
+        reason: block.outcome,
+        ...(summaryText !== undefined ? { reasonMessage: summaryText } : {}),
+      });
+    }
+    const persistedSummary = admitted.lifecycle === 'completed'
+      && typeof admitted.reasonMessage === 'string' && admitted.reasonMessage.length > 0
+      ? admitted.reasonMessage
+      : summaryText;
+    throw new WorkflowFinishNoWorkTermination(block.outcome, persistedSummary);
   }
   if (block.kind === 'code') {
     await executeLeafWithFailureHandler(block, scope, frame, context, parentKey, memberOrdinal, async () => {
+      assertWorkflowAbortSignal(context);
       const key = workflowInvocationKey({ runId: context.runId, blockId: block.id, scope, attempt: 0 });
-      const admitted = await context.deps.store.admit({
+      const admitted = await context.deps.store.ensureIntent({
         key,
+        recordId: context.deps.allocateInvocationRecordId(),
+        acceptedAtMs: Date.now(),
+        runId: context.runId,
+        blockId: block.id,
         blockKind: 'code',
         path: { blockId: block.id, scope },
         attempt: 0,
@@ -2010,6 +2047,8 @@ async function executeBlock(
         memberOrdinal,
       });
       if (admitted.lifecycle === 'completed') return;
+      const priorFailure = persistedFailure(admitted, context.automationCause);
+      if (priorFailure) throw priorFailure;
       const resolvedInputs = await Promise.all(
         block.input.map((ref) => resolveWorkflowValueReference(ref, runtime)),
       );

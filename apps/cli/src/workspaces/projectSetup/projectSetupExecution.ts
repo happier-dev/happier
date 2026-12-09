@@ -195,6 +195,7 @@ export type ProjectFiniteProcessInput = ProjectFiniteAdmissionInput & Readonly<{
     signal?: AbortSignal;
     step?: number;
     totalSteps?: number;
+    successExitCodes?: readonly number[];
     onObservation?: (observation: Readonly<{ terminalId: string; exitCode?: number }>) => ProjectCommandAttachmentV1['steps'];
 }>;
 
@@ -215,6 +216,7 @@ export async function executeProjectFiniteProcess(input: ProjectFiniteProcessInp
         progress: { phase: input.purpose, label: 'Running project command',
             ...(input.totalSteps ? { current: input.step ?? 0, total: input.totalSteps } : {}) },
         failureCode: 'project_command_step_failed', failureStep: input.step ?? 0,
+        ...(input.successExitCodes !== undefined ? { successExitCodes: input.successExitCodes } : {}),
         attachment: observation => {
             const steps = input.onObservation?.(observation) ?? input.steps;
             return { ...attachment, ...(steps ? { steps } : {}), cwd: input.launch.cwd ?? attachment.cwd, ...observation };
