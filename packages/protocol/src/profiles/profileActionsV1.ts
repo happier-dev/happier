@@ -6,7 +6,7 @@ import { LaunchProfileV2Schema } from './v2/schema.js';
 import { EnvVarRequirementSchema } from './environmentVariables.js';
 import { ProfileRecordIdV1Schema, ProfileRecordV1Schema, ProfileReferenceGuardRevisionV1Schema, ProfileRowRevisionV1Schema,
   ProfileSecretBindingOverridesV1Schema, ProfileLegacyCloneSourceV1Schema } from './profileRecordSchemaV1.js';
-import { ArtifactRevisionV1Schema } from '../artifacts/artifactActionsV1.js';
+import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { ArtifactCallerAccessV1Schema } from '../artifacts/artifactAccessV1.js';
 import type { ProfileOperations } from './profileOperations.js';
 import { LaunchProfileListItemV1Schema } from './listProjection.js';

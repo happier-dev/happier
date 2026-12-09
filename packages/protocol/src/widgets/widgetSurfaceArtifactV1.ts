@@ -18,7 +18,7 @@ import {
   ArtifactCallerAccessV1Schema,
   type ArtifactCallerAccessV1,
 } from '../artifacts/artifactAccessV1.js';
-import { ArtifactRevisionV1Schema } from '../artifacts/artifactActionsV1.js';
+import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import type { QualifiedProjectKeyV1 } from '../workspaces/workspaceRefV1.js';
 import {
   AnchoredListPositionV1Schema,

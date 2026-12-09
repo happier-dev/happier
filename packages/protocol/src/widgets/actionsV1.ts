@@ -4,7 +4,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { InputFieldHintSchema, InputPathSchema } from '../inputs/inputFields.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { PluginJsonSchemaV2Schema } from '../plugins/contributions/jsonSchema.js';
-import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '../artifacts/artifactActionsV1.js';
+import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '../artifacts/artifactRevisionV1.js';
 import { ArtifactCallerAccessV1Schema } from '../artifacts/artifactAccessV1.js';
 import { AnchoredListPositionV1Schema } from '../actions/anchoredListOrderV1.js';
 import { WidgetAreaLayoutSummaryV1Schema as LayoutSummarySchema, type WidgetAreaLayoutSummaryV1 } from './widgetSurfaceArtifactV1.js';

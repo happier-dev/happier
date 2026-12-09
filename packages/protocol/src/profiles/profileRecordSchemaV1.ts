@@ -14,7 +14,7 @@ import { EnvVarRequirementSchema } from './environmentVariables.js';
 import { isCanonicalProviderSavedSecretIdV1 } from '../providers/settings/v1.js';
 import { ProfileTransferContentV1Schema, ProfileTransferRowReadResponseV1Schema } from './profileTransferSchemaV1.js';
 import { isAccountScopedBlobCiphertextForKind } from '../crypto/accountScopedCipherEnvelope.js';
-import { ArtifactRevisionV1Schema } from '../artifacts/artifactActionsV1.js';
+import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import type { ArtifactSharingResourceV1 } from '../artifacts/artifactSharingV1.js';
 import { readLaunchProfileArtifactV1 } from '../launchProfiles/launchProfileArtifactV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
