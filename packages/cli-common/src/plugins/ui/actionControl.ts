@@ -3,18 +3,18 @@ import type {
     PluginUiActionControlPreparationV1,
     PluginUiActionControlPresentationV1,
     PluginUiActionControlRequestV1,
-} from '@happier-dev/protocol/plugins/ui/client';
-import { isPluginError, PluginError } from '../errors.js';
+} from '@happier-dev/protocol/plugins/ui/actionControl';
+import { isPluginError, PluginError, readPluginErrorRequestIdV1 } from '../errors.js';
 import { mergeAbortSignals } from '../http/service.js';
 import type { Disposable } from '../registration/contracts.js';
 
-type PluginUiClientModule = typeof import('@happier-dev/protocol/plugins/ui/client');
+type PluginUiActionControlModule = typeof import('@happier-dev/protocol/plugins/ui/actionControl');
 type ActionExecutionResultModule = typeof import('@happier-dev/protocol/actions/actionExecutionResult');
 
-let pluginUiClientPromise: Promise<PluginUiClientModule> | undefined;
-function loadPluginUiClient(): Promise<PluginUiClientModule> {
-    return (pluginUiClientPromise ??= import('@happier-dev/protocol/plugins/ui/client').catch(error => {
-        pluginUiClientPromise = undefined;
+let pluginUiActionControlPromise: Promise<PluginUiActionControlModule> | undefined;
+function loadPluginUiActionControl(): Promise<PluginUiActionControlModule> {
+    return (pluginUiActionControlPromise ??= import('@happier-dev/protocol/plugins/ui/actionControl').catch(error => {
+        pluginUiActionControlPromise = undefined;
         throw error;
     }));
 }
@@ -81,7 +81,7 @@ export async function createPluginUiActionControlBinding(params: Readonly<{
             PluginUiActionControlExecutionV1Schema,
             PluginUiActionControlPreparationV1Schema,
             PluginUiActionControlPresentationV1Schema,
-        } = await loadPluginUiClient();
+        } = await loadPluginUiActionControl();
         assertActive();
         subscription = await params.subscribe((value, subscriptionId) => {
             if (lifetime.signal.aborted) return;
@@ -116,7 +116,19 @@ export async function createPluginUiActionControlBinding(params: Readonly<{
                     // Null relinquishes this exact host preparation. Its acknowledgement
                     // cannot turn local validation failure into an automatic retry.
                     void params.request({ kind: 'prepared', subscriptionId, requestId: event.requestId, preparation: null }, lifetime.signal).catch(() => undefined);
-                    settle({ ok: false, errorCode: 'preparation_failed', error: error instanceof Error ? error.message || 'preparation_failed' : 'preparation_failed' });
+                    settle(isPluginError(error) ? {
+                        ok: false,
+                        errorCode: error.code,
+                        error: error.message,
+                        requestId: readPluginErrorRequestIdV1(error),
+                        details: error.details,
+                        failureCause: error.data.failureCause,
+                        effectAttempted: error.data.effectAttempted,
+                    } : {
+                        ok: false,
+                        errorCode: 'preparation_failed',
+                        error: error instanceof Error ? error.message || 'preparation_failed' : 'preparation_failed',
+                    });
                     return;
                 }
                 if (!current()) return;
