@@ -6,6 +6,7 @@ import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protoc
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { resolveManagedIdentityNetworkPolicy } from "@/app/auth/providers/managed/managedIdentityNetworkPolicy";
 import { publishHomeGovernanceChangedInTx } from "./governanceChanges";
 
@@ -119,12 +120,19 @@ describe("Home governance policy singleton", () => {
             },
         });
 
+        let accountCredentialScans = 0;
+        const stopObserving = observeSqliteRequests({ after: ({ model }, result) => {
+            if (model === "Account" && Array.isArray(result)
+                && result.some(row => row && typeof row === "object" && "AccountIdentity" in row)) {
+                accountCredentialScans += 1;
+            }
+        } });
         const narrowed = await inTx(async (tx) => await setHomeGovernancePolicyInTx(tx, {
             emailDeliveryReady: false,
             actorAccountId: owner,
             env: POLICY_ENV,
             patch: { expectedRevision: 1, authenticationPolicy: { v: 1, admission: "invitation_only" } },
-        }));
+        })).finally(stopObserving);
         expect(narrowed).toEqual({
             status: "applied",
             policy: {
@@ -136,6 +144,7 @@ describe("Home governance policy singleton", () => {
                 identityNetwork: { status: "inherited" },
             },
         });
+        expect(accountCredentialScans).toBe(0);
     });
 
     it("keeps the Home policy revision, audit and publication quiet on an equivalent save", async () => {
@@ -618,6 +627,9 @@ describe("Home governance policy singleton", () => {
 
     it("rejects a policy that strands an active member even while the owner keeps a route", async () => {
         const owner = await createAccount("owner");
+        await db.account.createMany({ data: Array.from({ length: 1_000 }, (_, index) => ({
+            publicKey: `retained-key-challenge-${index}`, status: "active", homeRole: "member",
+        })) });
         sequence += 1;
         const member = await db.account.create({
             data: {
@@ -641,6 +653,12 @@ describe("Home governance policy singleton", () => {
             select: { id: true },
         });
 
+        let accountCredentialRows = 0;
+        const stopObserving = observeSqliteRequests({ after: ({ model }, result) => {
+            if (model === "Account" && Array.isArray(result)) {
+                accountCredentialRows += result.filter(row => row && typeof row === "object" && "AccountIdentity" in row).length;
+            }
+        } });
         const result = await inTx(async (tx) => await setHomeGovernancePolicyInTx(tx, {
             emailDeliveryReady: false,
             actorAccountId: owner,
@@ -654,9 +672,10 @@ describe("Home governance policy singleton", () => {
                 expectedRevision: 0,
                 authenticationPolicy: { v: 1, enabledMethodIds: ["key_challenge"] },
             },
-        }));
+        })).finally(stopObserving);
 
         expect(result).toEqual({ status: "invalid_policy" });
+        expect(accountCredentialRows).toBe(1);
         await expect(db.account.findUnique({ where: { id: member.id } })).resolves.not.toBeNull();
         await expect(db.homeGovernancePolicy.count()).resolves.toBe(0);
     });

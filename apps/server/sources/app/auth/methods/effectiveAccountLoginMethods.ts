@@ -3,7 +3,7 @@ import {
     resolveAuthMethodIdForAccountIdentityProvider,
 } from "@/app/auth/methods/registry";
 import type { Tx } from "@/storage/inTx";
-import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import type { TeamAuthenticationReadCapture } from '@/app/auth/entry/teamAuthenticationReadCapture';
 
 import type { EffectiveAuthMethodDecision } from "@/app/auth/methods/effectiveAuthMethods";
@@ -167,57 +167,6 @@ export async function readAccountLoginViabilityFactsByAccountIdAfterProviderRemo
     return result;
 }
 
-type HomeAccountLoginViabilityFact = Readonly<{
-    homeRole: "owner" | "admin" | "member";
-    facts: AccountLoginViabilityFacts;
-}>;
-
-/**
- * Reads the complete active-Account input for a prospective Home authentication
- * policy in one transaction query. The Home governance writer consumes this
- * auth-domain projection rather than reconstructing password, identity, method,
- * or recovery viability itself.
- */
-async function readHomeAccountLoginViabilityFactsInTx(
-    tx: Tx,
-    input: Readonly<{ env: NodeJS.ProcessEnv }>,
-): Promise<readonly HomeAccountLoginViabilityFact[]> {
-    const accounts = await tx.account.findMany({
-        where: { status: "active" },
-        select: {
-            homeRole: true,
-            status: true,
-            publicKey: true,
-            encryptionMode: true,
-            AccountPasswordCredential: { select: { accountId: true } },
-            AccountIdentity: {
-                select: { provider: true, eligibilityStatus: true },
-            },
-        },
-    });
-    const activeAdministratorCount = accounts.filter(({ homeRole }) =>
-        homeRole === "owner" || homeRole === "admin").length;
-
-    return Object.freeze(accounts.map((account) => Object.freeze({
-        homeRole: account.homeRole,
-        facts: Object.freeze({
-            ...buildAccountLoginViabilityFactsAfterProviderRemoval({
-                status: account.status,
-                publicKey: account.publicKey,
-                encryptionMode: account.encryptionMode,
-                hasPasswordCredential: account.AccountPasswordCredential !== null,
-                identities: account.AccountIdentity,
-            }, {
-                env: input.env,
-                excludedProviderId: null,
-                identityEligibility: "current",
-            }),
-            isLastHomeAdministrator: activeAdministratorCount === 1
-                && (account.homeRole === "owner" || account.homeRole === "admin"),
-        }),
-    })));
-}
-
 export type AccountLoginViability = Readonly<{
     routes: readonly AccountLoginRoute[];
     viable: boolean;
@@ -305,6 +254,13 @@ export function resolveEffectiveAccountLoginMethodsForDecisions(
         action.id === "login" && action.enabled);
 }
 
+function matchesAccountEncryptionMode(
+    action: EffectiveAuthMethodDecision["actions"][number],
+    mode: AccountLoginViabilityFacts["encryptionMode"],
+): boolean {
+    return action.mode === "either" || action.mode === (mode === "e2ee" ? "keyed" : "keyless");
+}
+
 function resolveAccountAuthenticationRoutesForDecisions(
     decisions: readonly EffectiveAuthMethodDecision[],
     facts: AccountLoginViabilityFacts,
@@ -315,8 +271,7 @@ function resolveAccountAuthenticationRoutesForDecisions(
     const methodAvailable = (methodId: string): boolean => decisions.some((decision) =>
         decision.id === methodId.trim().toLowerCase()
         && decision.actions.some((action) => actionIsAvailable(action)
-            && (action.mode === "either"
-                || action.mode === (facts.encryptionMode === "e2ee" ? "keyed" : "keyless"))));
+            && matchesAccountEncryptionMode(action, facts.encryptionMode)));
 
     if (!facts.accountActive) {
         return Object.freeze({
@@ -409,25 +364,63 @@ export async function checkHomeAuthenticationPolicyRetainsLoginRoutesInTx(
         prospectiveDecisions: readonly EffectiveAuthMethodDecision[];
     }>,
 ): Promise<LoginStrandingVerdict> {
-    const accounts = await readHomeAccountLoginViabilityFactsInTx(tx, { env: input.env });
-    for (const account of accounts) {
-        const options = {
-            requireLastAdministratorProof: account.homeRole === "owner" || account.homeRole === "admin",
-        } as const;
-        const current = checkAccountRetainsLoginRouteForDecisions(
-            input.currentDecisions,
-            account.facts,
-            options,
-        );
-        if (!current.ok) continue;
-        const verdict = checkAccountRetainsLoginRouteForDecisions(
-            input.prospectiveDecisions,
-            account.facts,
-            options,
-        );
-        if (!verdict.ok) return verdict;
+    const candidates = (["plain", "e2ee"] as const).flatMap(mode => {
+        const loginMethods = (decisions: readonly EffectiveAuthMethodDecision[]) => decisions
+            .filter(decision => decision.actions.some(action => action.id === "login"
+                && action.enabled && matchesAccountEncryptionMode(action, mode)))
+            .map(decision => decision.id);
+        const prospective = new Set(loginMethods(input.prospectiveDecisions));
+        const removed = loginMethods(input.currentDecisions).filter(methodId => !prospective.has(methodId));
+        if (removed.length === 0) return [];
+
+        return [{
+            ...(mode === "plain" ? { encryptionMode: "plain" } : {}),
+            OR: [
+                ...(removed.includes("email_password") ? [{ AccountPasswordCredential: { isNot: null } }] : []),
+                ...(removed.includes("key_challenge") ? [{ publicKey: { not: null } }] : []),
+                // Providers can have retained aliases. Read possible identity
+                // holders and leave provider normalization to the route owner.
+                ...(removed.some(methodId => methodId !== "email_password")
+                    ? [{ AccountIdentity: { some: { eligibilityStatus: { not: "ineligible" as const } } } }]
+                    : []),
+            ],
+        }];
+    });
+    if (candidates.length === 0) return Object.freeze({ ok: true });
+
+    // Relation hydration binds Account IDs. Page by the existing portable bind
+    // budget so broad route removals can stop at the first stranded Account.
+    const batchSize = portableQueryMaxChunkSize({ bindingsPerValue: 1 });
+    let afterId: string | undefined;
+    for (;;) {
+        const accounts = await tx.account.findMany({
+            where: { status: "active", OR: candidates, ...(afterId === undefined ? {} : { id: { gt: afterId } }) },
+            orderBy: { id: "asc" },
+            take: batchSize,
+            select: {
+                id: true,
+                publicKey: true,
+                encryptionMode: true,
+                AccountPasswordCredential: { select: { accountId: true } },
+                AccountIdentity: { select: { provider: true, eligibilityStatus: true } },
+            },
+        });
+        for (const account of accounts) {
+            const facts = buildAccountLoginViabilityFactsAfterProviderRemoval({
+                status: "active",
+                publicKey: account.publicKey,
+                encryptionMode: account.encryptionMode,
+                hasPasswordCredential: account.AccountPasswordCredential !== null,
+                identities: account.AccountIdentity,
+            }, { env: input.env, excludedProviderId: null, identityEligibility: "current" });
+            if (resolveEffectiveAccountLoginMethodsForDecisions(input.currentDecisions, facts).viable
+                && !resolveEffectiveAccountLoginMethodsForDecisions(input.prospectiveDecisions, facts).viable) {
+                return Object.freeze({ ok: false, reason: "account_would_lose_all_login_routes" });
+            }
+        }
+        if (accounts.length < batchSize) return Object.freeze({ ok: true });
+        afterId = accounts[accounts.length - 1]!.id;
     }
-    return Object.freeze({ ok: true });
 }
 
 /**
