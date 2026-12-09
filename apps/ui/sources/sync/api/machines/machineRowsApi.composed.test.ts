@@ -6,6 +6,10 @@ import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } f
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { readMachineRows } from './machineRowsApi';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -213,5 +217,27 @@ describe('Machine rows through captured Home readers', () => {
             await context.release?.();
             await home.dispose();
         }
+    });
+
+    it('asks a Home for Machine access classes only once it advertises the read', async () => {
+        const asked: Array<string | null> = [];
+        const home = await serveAccountHomes({ homes: [{ key: 'resource', serverUrl: 'https://machine-access-class.test',
+            accountId: 'owner' }], route: request => {
+            if (request.path !== '/v1/machines/read-batch') return undefined;
+            asked.push(request.headers.get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1));
+            return createMachineReadBatchResponseFixture(request.body, id => createPlainMachineRowFixture({ id, accountId: 'owner' }));
+        } });
+        const account = await captureLazyActionAccountContext(home.homes.resource!.id);
+        try {
+            const readTransport = account.readTransport;
+            if (!readTransport?.serverId) throw new Error('Captured Machine transport unavailable');
+            const read = () => readMachineRows({ readTransport, machineIds: ['access-machine'], fresh: true });
+            await read();
+            const features = createRootLayoutFeaturesResponse();
+            expect(tryWriteServerEnabledBitInPlace(features, 'machines.accessClassRead', true)).toBe(true);
+            primeServerFeaturesSnapshot({ serverId: readTransport.serverId, snapshot: { status: 'ready', features } });
+            await read();
+            expect(asked).toEqual([null, '1']);
+        } finally { account.dispose(); await home.dispose(); }
     });
 });

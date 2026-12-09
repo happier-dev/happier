@@ -3,6 +3,9 @@ import type { ServerFetchOptions } from '@/sync/http/client';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MACHINE_PREPARED_BIRTH_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { MachinePublishedRowWireV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1, MachinePresenceTransitionsV1Schema } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
+import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { z } from 'zod/mini';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { requestHomeDomain, type HomeDomainResult } from '@/sync/api/home/homeServerActionTransport';
@@ -21,6 +24,16 @@ const selectedReads = createScopedBatchResolutionSingleFlight<MachinePublishedRo
 type MachineCensus = Readonly<{ rows: readonly FetchedMachineRow[] | null; validator: string | null }>;
 const censusReads = createScopedResolutionSingleFlight<MachineCensus>();
 const explicitReads = createScopedResolutionSingleFlight<unknown>();
+
+/**
+ * Machine reads opt into the access class only for a Home that advertises `machines.accessClassRead` (its CORS
+ * allowance and projection). The last known answer is used, so a refresh never drops a class already shown.
+ */
+function readMachineAccessClassHeaders(serverId: string | undefined): Record<string, string> {
+    const features = serverId ? getCachedServerFeaturesSnapshot({ serverId }) : null;
+    return features?.status === 'ready' && readServerEnabledBit(features.features, 'machines.accessClassRead') === true
+        ? { [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1' } : {};
+}
 
 function machineRowTimeoutError() {
     return createRpcCallError({ error: 'Machine row request timed out', errorCode: 'MACHINE_RPC_TIMEOUT' });
@@ -150,7 +163,8 @@ async function readMachineRowsBatch(source: MachineRowsSource, ids: readonly str
     for (const machineIds of batches) {
         const input = MachineReadBatchRequestV1Schema.parse({ machineIds });
         const init = {
-            method: 'POST', headers: { 'Content-Type': 'application/json', Accept: source.projection ?? MACHINE_PRESENCE_EVENTS_PROJECTION_V1 },
+            method: 'POST', headers: { 'Content-Type': 'application/json', Accept: source.projection ?? MACHINE_PRESENCE_EVENTS_PROJECTION_V1,
+                ...readMachineAccessClassHeaders(source.readTransport?.serverId) },
             body: JSON.stringify(input), signal,
         };
         const consume = async (response: Response) => {
@@ -209,6 +223,7 @@ export async function readMachineCensus(params: Readonly<{
     };
     const headers = new Headers(params.headers);
     headers.set('Accept', MACHINE_PRESENCE_EVENTS_PROJECTION_V1);
+    for (const [name, value] of Object.entries(readMachineAccessClassHeaders(params.readTransport?.serverId))) headers.set(name, value);
     if (params.validator) headers.set('If-None-Match', params.validator);
     if (!params.readTransport) return consume(await params.request(path, { headers, signal: params.signal }));
     headers.delete('Authorization');
