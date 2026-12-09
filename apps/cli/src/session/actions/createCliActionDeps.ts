@@ -464,6 +464,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const homeCredentials = params.credentials;
   const roleArtifactStore = homeCredentials
     ? createCredentialedAccountArtifactStore(homeCredentials, {
+      ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
       ...(params.resolveServerFeaturesSnapshot ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot } : {}),
       ...(params.admittedAccountEncryptionMode !== undefined
         ? { getAccountEncryptionMode: async () => params.admittedAccountEncryptionMode! } : {}),
@@ -1036,7 +1037,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         admittedAccountEncryptionMode: requester.accountEncryptionCurrentness.mode,
         savedSecretOperationContext: requester.savedSecretOperationContext,
         isCredentialCurrent: requester.isCurrent, workflowRequesterCustody: undefined, workflowAction: undefined,
-      }, { ...workflowFamilyHost, roleArtifactStore: createCredentialedAccountArtifactStore(requester.credentials),
+      }, { ...workflowFamilyHost, roleArtifactStore: createCredentialedAccountArtifactStore(requester.credentials, { serverIdentityId: requester.authorization.binding.serverIdentityId }),
         nativeAccount: { accountId: requester.authorization.binding.accountId, serverId: projectHomeId,
           isCurrent: requester.isCurrent },
       }, workflowRunStorageHost) : workflowFamily;
@@ -1235,7 +1236,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       resolveRequesterHost: context => {
         const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
         if (!requester) return null;
-        const requesterArtifactStore = createCredentialedAccountArtifactStore(requester.credentials);
+        const requesterArtifactStore = createCredentialedAccountArtifactStore(requester.credentials, { serverIdentityId: requester.authorization.binding.serverIdentityId });
         const requesterWidgetDefinitionArtifacts = createCliWidgetDefinitionActionDepsV1({
           transport: requesterArtifactStore, accountId: requester.authorization.binding.accountId,
           serverHttpBaseUrl: requester.serverHttpBaseUrl, getDeps: () => readEffectiveDeps?.() ?? actionDeps,

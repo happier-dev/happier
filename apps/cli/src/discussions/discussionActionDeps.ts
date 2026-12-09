@@ -1,3 +1,7 @@
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { AccountRecipientKeyUnavailableError, requireVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import axios from '@/api/client/credentialAxios';
 import { type Method } from 'axios';
@@ -349,6 +353,7 @@ export function createDiscussionActionDeps(options: Readonly<{
       const path = (template: string) => template.replace(':discussionId', encodeURIComponent(discussion.id));
       await runResourceRecipientKeyPreparationV1({
         purpose: 'discussion',
+        homeId: pqcWriterActivationEnabled ? options.serverIdentityId ?? await resolveServerProfileHomeIdentityId(serverId) ?? undefined : undefined,
         dataKey: key?.dataKey ?? null, openedDataEncryptionKey: key?.dataEncryptionKey ?? null, randomBytes: getRandomBytes, signal,
         readCensus: async () => DiscussionAccessRecipientCensusResponseV1Schema.parse(await request({
           method: 'GET', path: path(DISCUSSION_HTTP_PATHS_V1.recipientCensus), body: undefined,
@@ -454,14 +459,14 @@ export function createDiscussionActionDeps(options: Readonly<{
         const internalTask = args.anchor?.kind === 'task' && isInternalTaskReferenceV1(args.anchor.entry) ? args.anchor.entry : null;
         const currentness = !internalTask ? await fetchAccountEncryptionCurrentness({
           credentials: options.credentials, token: options.credentials.token, serverBaseUrl: serverUrl, allowCredentialRecovery: false, signal,
-          request: () => rawRequest('GET', '/v1/account/encryption/currentness'),
+          request: () => rawRequest('GET', ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1),
         }) : null;
         const existing = signedBinding?.discussionTask === undefined
           && (args.creationLocalId || context.approvedActionReplay) && (currentness?.mode === 'e2ee' || internalTask)
           ? await recoverCreation(creationLocalId) : null;
-        if (currentness?.mode === 'e2ee' && !currentness.contentKeyFingerprint) throw new DiscussionRequestError('recipient_key_unavailable');
+        if (!pqcWriterActivationEnabled && currentness?.mode === 'e2ee' && !currentness.contentKeyFingerprint) throw new DiscussionRequestError('recipient_key_unavailable');
         let ownerContentPublicKeyFingerprint: string | undefined;
-        if (currentness?.mode === 'e2ee') {
+        if (!pqcWriterActivationEnabled && currentness?.mode === 'e2ee') {
           const encryption = options.credentials.encryption;
           if (!encryption) throw new ResourceDataKeyUnavailableError();
           let material;
@@ -489,10 +494,26 @@ export function createDiscussionActionDeps(options: Readonly<{
           taskKey = prepared.taskKey;
           key = prepared.mode === 'plain' ? { mode: 'plain', dataKey: null, dataEncryptionKey: null }
             : { mode: 'e2ee', dataKey: prepared.dataKey, dataEncryptionKey: prepared.taskKey.wrappedDiscussionKey };
-        } else key = await createResourceDataKey({
-          credentials: options.credentials, mode: currentness!.mode, suite: 'legacy', purpose: 'discussion',
-          ...(ownerContentPublicKeyFingerprint ? { expectedContentPublicKeyFingerprint: ownerContentPublicKeyFingerprint } : {}),
-        });
+        } else {
+          let accountRecipient;
+          if (pqcWriterActivationEnabled && currentness!.mode === 'e2ee') {
+            const homeId = options.serverIdentityId ?? await resolveServerProfileHomeIdentityId(serverId);
+            const accountId = signedBinding?.accountId ?? readAccountIdFromToken(options.credentials.token);
+            if (!homeId || !accountId) throw new DiscussionRequestError('recipient_key_unavailable');
+            try {
+              accountRecipient = await requireVerifiedResourceRecipientV1({ ...currentness, homeId, accountId });
+            } catch (error) {
+              if (error instanceof AccountRecipientKeyUnavailableError) throw new DiscussionRequestError(error.code);
+              throw error;
+            }
+            signal?.throwIfAborted();
+          }
+          key = await createResourceDataKey({ credentials: options.credentials, mode: currentness!.mode, suite: 'legacy', purpose: 'discussion',
+            ...(accountRecipient ? { accountRecipient } : {}),
+            ...(ownerContentPublicKeyFingerprint ? { expectedContentPublicKeyFingerprint: ownerContentPublicKeyFingerprint } : {}),
+          });
+          if (key.mode === 'e2ee' && key.recipientFingerprint) ownerContentPublicKeyFingerprint = key.recipientFingerprint;
+        }
         const title = DiscussionTitleV1Schema.parse({ v: 1, title: args.title });
         const mentions = readDiscussionMentionedParticipantIdsV1(args.firstMessage.content);
         const firstMessage = { localId, content: args.firstMessage.content, mentionedAccountIds: args.firstMessage.mentionedAccountIds ?? mentions.mentionedAccountIds,
@@ -507,7 +528,7 @@ export function createDiscussionActionDeps(options: Readonly<{
           creationEqualityEvidenceV1: equality(serializeDiscussionMutationEqualityIntentV1({ kind: 'create', title, firstMessage, anchor: args.anchor, participants })),
           ...(args.anchor === undefined ? {} : { anchor: args.anchor }),
           ...(participants === undefined ? {} : { participants }),
-          ...(taskKey ? { taskKey } : key.mode === 'e2ee' ? { dataEncryptionKey: key.dataEncryptionKey,
+          ...(taskKey ? { taskKey } : key.mode === 'e2ee' && ownerContentPublicKeyFingerprint ? { dataEncryptionKey: key.dataEncryptionKey,
             expectedOwnerContentPublicKeyFingerprint: ownerContentPublicKeyFingerprint } : {}),
           firstMessage: { ...firstMessage, authoredContent: firstMessage.content, content: sealSessionStoredContent({ ...crypto, payload: firstMessage.content }),
             requestEqualityEvidenceV1: equality(serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...firstMessage })) },

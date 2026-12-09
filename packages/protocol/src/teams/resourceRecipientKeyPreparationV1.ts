@@ -43,6 +43,13 @@ export async function resolveVerifiedResourceRecipientV1(input: Readonly<Partial
   return proof ? projectVerifiedOtherResourceRecipientV1(proof.binding) : null;
 }
 
+/** Admit the authenticated currentness recipient against the caller's captured address. */
+export async function requireVerifiedResourceRecipientV1(input: Parameters<typeof resolveVerifiedResourceRecipientV1>[0]) {
+  const recipient = await resolveVerifiedResourceRecipientV1(input);
+  if (!recipient) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+  return { kind: 'other' as const, recipient };
+}
+
 /** Only explicitly admitted recipients can produce a protected resource tuple. */
 export function prepareVerifiedOtherResourceRecipientEnvelopeV1(params: Readonly<{
   recipient: VerifiedOtherResourceRecipientV1;

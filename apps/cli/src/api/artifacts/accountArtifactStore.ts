@@ -1,3 +1,8 @@
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { AccountRecipientKeyUnavailableError, requireVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { configuration } from '@/configuration';
+import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import type { ReviewArtifactTransportV1, ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import tweetnacl from 'tweetnacl';
 import axios from '@/api/client/credentialAxios';
@@ -31,7 +36,7 @@ import { isHostedDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifact
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { createResourceDataKey, openResourceDataKey, ResourceDataKeyUnavailableError } from '@/api/encryption/resourceDataKey';
 import { ArtifactAccessGrantsListResponseV1Schema, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactStoredSizeBytesV1Schema, type ArtifactLockedAvailabilityV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { completeArtifactAccessMutationPreparationV1, runArtifactRecipientKeyPreparationV1, prepareArtifactRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
+import { completeArtifactAccessMutationPreparationV1, runArtifactRecipientKeyPreparationV1, sealArtifactRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import type { ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
 import type { ArtifactCallerAccessV1, ArtifactAccessGrantSetInputV1, ArtifactAccessGrantRemoveInputV1, ArtifactPublicLinkActionIdV1, ArtifactPublicLinkIssuedV1, ArtifactSavedByV1, ArtifactWorkspaceSourceV1, ArtifactRevisionProvenanceV1, ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactListSelectionOptionsV1 } from '@happier-dev/protocol';
 import { ArtifactJsonUpdateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
@@ -204,6 +209,7 @@ type StoredArtifact = StoredArtifactHeader & Readonly<{ body: string; bodyVersio
 type Codec = Readonly<{
   mode: 'plain' | 'e2ee'; dataEncryptionKey: string;
   dataKey: Uint8Array | null;
+  recipientFingerprint?: string;
   encode(value: unknown): string; decode(value: string): unknown | null;
 }>;
 
@@ -296,6 +302,7 @@ function accountModeRefusal(code: 'artifact_account_mode_mismatch' | 'account_en
 
 async function createCodec(params: Readonly<{
   credentials: ContentEncryption; mode: ConnectedServiceAccountEncryptionMode; purpose: 'artifact' | 'artifact-provenance';
+  readAccountRecipient: () => Promise<Awaited<ReturnType<typeof requireVerifiedResourceRecipientV1>>>;
 }>): Promise<Codec> {
   if (params.mode === 'plain') {
     return { mode: 'plain', dataKey: null, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -303,19 +310,22 @@ async function createCodec(params: Readonly<{
   }
   if (params.mode === 'unknown') throw accountModeRefusal('account_encryption_mode_unavailable');
   requireCredentials(params.credentials);
-  const resource = await createResourceDataKey({ credentials: params.credentials, mode: 'e2ee', suite: 'legacy', purpose: params.purpose });
+  const resource = await createResourceDataKey({ credentials: params.credentials, mode: 'e2ee', suite: 'legacy', purpose: params.purpose,
+    ...(pqcWriterActivationEnabled ? { accountRecipient: await params.readAccountRecipient() } : {}) });
   if (resource.mode !== 'e2ee') throw new ArtifactEncryptionMaterialUnavailableError();
   const key = resource.dataKey;
   return {
     mode: 'e2ee',
     dataKey: key,
     dataEncryptionKey: resource.dataEncryptionKey,
+    recipientFingerprint: resource.recipientFingerprint,
     encode: (value) => encodeBase64(encryptWithDataKey(value, key), 'base64'),
     decode: (value) => decryptWithDataKey(decodeBase64(value), key),
   };
 }
 
-async function openCodec(credentialsInput: ContentEncryption, dataEncryptionKey: string, mode: ConnectedServiceAccountEncryptionMode): Promise<Codec> {
+async function openCodec(credentialsInput: ContentEncryption, dataEncryptionKey: string, mode: ConnectedServiceAccountEncryptionMode,
+  purpose: 'artifact' | 'artifact-provenance' = 'artifact'): Promise<Codec> {
   if (mode === 'unknown') throw accountModeRefusal('account_encryption_mode_unavailable');
   if ((mode === 'plain') !== isPlainArtifactDataKeyMarker(dataEncryptionKey)) {
     throw accountModeRefusal('artifact_account_mode_mismatch');
@@ -327,7 +337,7 @@ async function openCodec(credentialsInput: ContentEncryption, dataEncryptionKey:
   requireCredentials(credentialsInput);
   let key: Uint8Array;
   try {
-    const resource = await openResourceDataKey({ credentials: credentialsInput, mode: 'e2ee', dataEncryptionKey });
+    const resource = await openResourceDataKey({ credentials: credentialsInput, mode: 'e2ee', dataEncryptionKey, purpose });
     if (resource.mode !== 'e2ee') throw new ArtifactEncryptionMaterialUnavailableError();
     key = resource.dataKey;
   } catch (error) {
@@ -477,12 +487,27 @@ export function createAccountArtifactStore(params: Readonly<{
   readOnlyAccountEncryptionMode?: (signal?: AbortSignal) => Promise<ConnectedServiceAccountEncryptionMode>;
   savedBy?: ArtifactSavedByV1;
   resolveServerFeaturesSnapshot?: ArtifactQueryHintFeatures;
+  serverIdentityId?: string;
 }> & (Readonly<{ credentials: StoredCredentials; accountContent?: never }>
   | Readonly<{ credentials?: never; accountContent: Readonly<{ accountId: string; encryption: StoredCredentials['encryption'] }> }>)) {
   // An admitted signed-request owner may supply content-only custody. It cannot
   // manufacture or fall back to an Account/daemon Authorization credential.
   const contentCredentials: ContentEncryption = params.accountContent ?? params.credentials;
   const contentAccountId = params.accountContent?.accountId ?? readAccountIdFromToken(params.credentials!.token);
+  const resolveHomeId = async () => params.serverIdentityId ?? await resolveServerProfileHomeIdentityId(configuration.activeServerId);
+  const readOwnerSealRecipient = async (signal?: AbortSignal, authorizationHeaders?: ArtifactRequestAuthorizationHeaders) => {
+    const homeId = await resolveHomeId();
+    if (!homeId || !contentAccountId) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+    const url = `${resolveServerHttpBaseUrl()}${ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1}`;
+    const response = await axios.get<unknown>(url, await authorizedArtifactRequestConfig(url, 'GET', signal, authorizationHeaders));
+    signal?.throwIfAborted();
+    if (response.status !== 200) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+    const currentness = AccountEncryptionCurrentnessResponseSchema.safeParse(response.data);
+    if (!currentness.success || currentness.data.mode !== 'e2ee') throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+    const recipient = await requireVerifiedResourceRecipientV1({ ...currentness.data, homeId, accountId: contentAccountId });
+    signal?.throwIfAborted();
+    return recipient;
+  };
   const supportsQueryHints = async () => {
     try {
       const snapshot = await params.resolveServerFeaturesSnapshot?.();
@@ -656,14 +681,15 @@ export function createAccountArtifactStore(params: Readonly<{
     authorizationHeaders?: ArtifactRequestAuthorizationHeaders, publication?: ProjectSourceArtifactReadOptionsV1) => {
     if (codec.mode === 'plain') return;
     const provenanceCodec = stored.provenanceDataEncryptionKey
-      ? await openCodec(contentCredentials, stored.provenanceDataEncryptionKey, stored.encryptionMode) : null;
+      ? await openCodec(contentCredentials, stored.provenanceDataEncryptionKey, stored.encryptionMode, 'artifact-provenance') : null;
     const sourceQuery = new URLSearchParams();
     if (publication?.projectSourceId) {
       sourceQuery.set('projectSourceId', publication.projectSourceId);
       if (publication.projectSourcePatch) sourceQuery.set('projectSourcePatch', JSON.stringify(publication.projectSourcePatch));
     }
     const recipientsLeaf = `recipients${sourceQuery.size ? `?${sourceQuery}` : ''}`;
-    await runArtifactRecipientKeyPreparationV1({ artifactId: stored.id, dataKey: codec.dataKey,
+    await runArtifactRecipientKeyPreparationV1({
+      homeId: pqcWriterActivationEnabled ? await resolveHomeId() ?? undefined : undefined, artifactId: stored.id, dataKey: codec.dataKey,
       provenanceDataKey: provenanceCodec?.dataKey, openedProvenanceDataEncryptionKey: stored.provenanceDataEncryptionKey,
       openedDataEncryptionKey: stored.dataEncryptionKey, randomBytes: getRandomBytes, ...(signal ? { signal } : {}),
       readCensus: async () => ArtifactAccessRecipientCensusResponseV1Schema.parse(requireAccessResponse(
@@ -737,7 +763,7 @@ export function createAccountArtifactStore(params: Readonly<{
   const openProvenanceCodec = async (stored: Pick<StoredArtifact, 'encryptionMode' | 'provenanceDataEncryptionKey'>): Promise<Codec | null> => {
     if (stored.encryptionMode === 'plain') return openCodec(contentCredentials, ARTIFACT_PLAIN_DATA_KEY_MARKER, 'plain');
     return stored.provenanceDataEncryptionKey
-      ? openCodec(contentCredentials, stored.provenanceDataEncryptionKey, 'e2ee') : null;
+      ? openCodec(contentCredentials, stored.provenanceDataEncryptionKey, 'e2ee', 'artifact-provenance') : null;
   };
   const readProvenance = (codec: Codec | null, value: string | null | undefined, artifactId: string, bodyVersion: number) => {
     if (value == null) return undefined;
@@ -749,7 +775,7 @@ export function createAccountArtifactStore(params: Readonly<{
     return parsed.data.provenance;
   };
   const writeProvenance = async (input: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; bodyVersion: number; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; restoredFromBodyVersion?: number; signal?: AbortSignal; mutationAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders; authorizationHeaders?: ArtifactRequestAuthorizationHeaders }>, stored: StoredArtifact | undefined, contentCodec: Codec): Promise<Readonly<{
-    wire: Readonly<{ provenance?: string; provenanceDataEncryptionKey?: string }>;
+    wire: Readonly<{ provenance?: string; provenanceDataEncryptionKey?: string; expectedOwnerContentPublicKeyFingerprint?: string }>;
     decoded?: ArtifactRevisionProvenanceV1;
     prepareRecipients?: () => Promise<void>;
   }>> => {
@@ -760,11 +786,15 @@ export function createAccountArtifactStore(params: Readonly<{
       provenance: savedBy ? { savedBy, ...(input.source ? { source: input.source } : {}),
         ...(input.restoredFromBodyVersion === undefined ? {} : { restoredFromBodyVersion: input.restoredFromBodyVersion }) } : undefined });
     if (!provenance) return { wire: {} };
-    const codec = existing ?? await createCodec({ credentials: contentCredentials,
-      mode: contentCodec.mode, purpose: 'artifact-provenance' });
+    const initializeGrantedRecipient = pqcWriterActivationEnabled && stored && stored.access !== 'owner' && contentCodec.mode === 'e2ee';
+    const codec = existing ?? (initializeGrantedRecipient
+      ? codecForArtifactDataKey(getRandomBytes(32), '')
+      : await createCodec({ credentials: contentCredentials, mode: contentCodec.mode, purpose: 'artifact-provenance',
+        readAccountRecipient: () => readOwnerSealRecipient(input.signal, input.authorizationHeaders) }));
     const metadata = ArtifactPrivateRevisionMetadataV1Schema.parse({ v: 1, artifactId: input.artifactId, bodyVersion: input.bodyVersion,
       provenance });
     let ownerEnvelope = codec.dataEncryptionKey;
+    let ownerFingerprint = codec.recipientFingerprint;
     let prepareRecipients: (() => Promise<void>) | undefined;
     if (!existing && codec.mode === 'e2ee' && stored) {
       const contentDataKey = contentCodec?.dataKey;
@@ -776,11 +806,12 @@ export function createAccountArtifactStore(params: Readonly<{
         throw new ArtifactEncryptionMaterialUnavailableError();
       }
       if (stored.access !== 'owner') {
-        const owner = prepareArtifactRecipientKeyEnvelopesV1({ dataKey: contentDataKey, provenanceDataKey: codec.dataKey,
+        const owner = (await sealArtifactRecipientKeyEnvelopesV1({ homeId: pqcWriterActivationEnabled ? await resolveHomeId() ?? undefined : undefined, dataKey: contentDataKey, provenanceDataKey: codec.dataKey,
           recipients: census.recipients.filter(recipient => recipient.recipientAccountId === stored.ownerAccountId), randomBytes: getRandomBytes,
-          replaceExisting: true })[0];
+          replaceExisting: true }))[0];
         if (!owner?.encryptedProvenanceDataKey) throw new ArtifactEncryptionMaterialUnavailableError();
         ownerEnvelope = owner.encryptedProvenanceDataKey;
+        if (pqcWriterActivationEnabled) ownerFingerprint = owner.recipientContentPublicKeyFingerprint;
       }
       const expectedOwnerEnvelope = ownerEnvelope;
       prepareRecipients = async () => {
@@ -790,7 +821,7 @@ export function createAccountArtifactStore(params: Readonly<{
           || current.provenanceDataEncryptionKey !== expectedOwnerEnvelope || !current.dataEncryptionKey) {
           throw new ArtifactEncryptionMaterialUnavailableError();
         }
-        const recipientKeyEnvelopes = prepareArtifactRecipientKeyEnvelopesV1({ dataKey: contentDataKey, provenanceDataKey: codec.dataKey,
+        const recipientKeyEnvelopes = await sealArtifactRecipientKeyEnvelopesV1({ homeId: pqcWriterActivationEnabled ? await resolveHomeId() ?? undefined : undefined, dataKey: contentDataKey, provenanceDataKey: codec.dataKey,
           recipients: current.recipients.filter(recipient => recipient.recipientAccountId !== current.ownerAccountId), randomBytes: getRandomBytes });
         if (!recipientKeyEnvelopes.length) return;
         ArtifactRecipientKeyEnvelopeCommitResponseV1Schema.parse(requireAccessResponse(await axios.post(accessUrl(stored.id, 'key-envelopes'), {
@@ -803,7 +834,8 @@ export function createAccountArtifactStore(params: Readonly<{
       };
     }
     return { wire: { provenance: codec.encode(metadata),
-      ...(!existing && codec.mode === 'e2ee' ? { provenanceDataEncryptionKey: ownerEnvelope } : {}) },
+      ...(!existing && codec.mode === 'e2ee' ? { provenanceDataEncryptionKey: ownerEnvelope } : {}),
+      ...(!existing && ownerFingerprint ? { expectedOwnerContentPublicKeyFingerprint: ownerFingerprint } : {}) },
       decoded: provenance,
       ...(prepareRecipients ? { prepareRecipients } : {}) };
   };
@@ -1389,6 +1421,8 @@ export function createAccountArtifactStore(params: Readonly<{
           provenance: res.prepared.provenance.wire.provenance ?? null,
           ...(res.prepared.provenance.wire.provenanceDataEncryptionKey !== undefined
             ? { provenanceDataEncryptionKey: res.prepared.provenance.wire.provenanceDataEncryptionKey } : {}),
+          ...(res.prepared.provenance.wire.expectedOwnerContentPublicKeyFingerprint
+            ? { expectedOwnerContentPublicKeyFingerprint: res.prepared.provenance.wire.expectedOwnerContentPublicKeyFingerprint } : {}),
         };
         const { provenance: _prevProvenance, ...artifactBase } = artifact;
         const nextArtifact: AccountArtifact = {
@@ -1448,10 +1482,12 @@ export function createAccountArtifactStore(params: Readonly<{
     }>) => {
       content.signal?.throwIfAborted();
       const codec = await createCodec({ credentials: contentCredentials,
-        mode: await readAccountMode({ signal: content.signal }), purpose: 'artifact' });
+        mode: await readAccountMode({ signal: content.signal }), purpose: 'artifact',
+        readAccountRecipient: () => readOwnerSealRecipient(content.signal) });
       content.signal?.throwIfAborted();
       return { header: codec.encode(content.header), body: codec.encode({ body: content.body }),
-        dataEncryptionKey: codec.dataEncryptionKey };
+        dataEncryptionKey: codec.dataEncryptionKey,
+        ...(codec.recipientFingerprint ? { expectedOwnerContentPublicKeyFingerprint: codec.recipientFingerprint } : {}) };
     },
     openStoredEnvelope: async (envelope: Readonly<{ header: string; body: string; dataEncryptionKey: string }>,
       options?: Readonly<{ signal?: AbortSignal }>): Promise<Readonly<{ header: Readonly<Record<string, unknown>>; body: ArtifactBodyV1 | null }>> => {
@@ -1529,6 +1565,8 @@ export function createAccountArtifactStore(params: Readonly<{
           const mode = await params.getAccountEncryptionMode({ signal, usage: 'identity', throwOnTransportError: true });
           if (!contentAccountId || mode !== 'plain' && mode !== 'e2ee') throw new ArtifactEncryptionMaterialUnavailableError();
           if (mode === 'plain') return { accountId: contentAccountId, mode, contentPublicKey: null };
+          if (pqcWriterActivationEnabled) return { accountId: contentAccountId, mode, contentPublicKey: null,
+            homeId: await resolveHomeId() };
           const encryption = requireCredentials(contentCredentials).encryption;
           const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(resolveAccountContentSecretKey(encryption)).publicKey;
           return { accountId: contentAccountId, mode, contentPublicKey };
@@ -1549,6 +1587,7 @@ export function createAccountArtifactStore(params: Readonly<{
           },
           resolveReviewLinkMaterial: resolveReviewLinkMaterialWithFallback(resolveReviewLinkMaterial, reviewLinkMaterial),
           shareableServerUrl: resolveServerHttpBaseUrl(),
+          resolveOwnerSealRecipient: signal => readOwnerSealRecipient(signal, authorizationHeaders),
           resolveOwnerContentPublicKey: async () => tweetnacl.box.keyPair.fromSecretKey(
             resolveAccountContentSecretKey(requireCredentials(contentCredentials).encryption),
           ).publicKey,
@@ -1750,7 +1789,8 @@ export function createAccountArtifactStore(params: Readonly<{
       if (input.memoryDecisionSource && typeof input.body !== 'string')
         throw Object.assign(new Error('memory_decision_source_unsupported'), { code: 'memory_decision_source_unsupported' });
       const mode = await readAccountMode({ signal: input.signal, authorizationHeaders: input.authorizationHeaders });
-      const codec = await createCodec({ credentials: contentCredentials, mode, purpose: 'artifact' });
+      const codec = await createCodec({ credentials: contentCredentials, mode, purpose: 'artifact',
+        readAccountRecipient: () => readOwnerSealRecipient(input.signal, input.authorizationHeaders) });
       let artifactId: string;
       let idScope = input.idScope;
       if (input.header.kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1 || input.noticeAccountId !== undefined) {
@@ -1781,7 +1821,7 @@ export function createAccountArtifactStore(params: Readonly<{
       const header = codec.encode(nextHeader);
       const kind = await writeKind(nextHeader);
       const body = codec.encode({ body: content.body });
-      const provenance = (await writeProvenance({ artifactId, header: nextHeader, bodyVersion: 1, savedBy: input.savedBy, source: input.source, signal: input.signal }, undefined, codec)).wire;
+      const provenance = (await writeProvenance({ artifactId, header: nextHeader, bodyVersion: 1, savedBy: input.savedBy, source: input.source, signal: input.signal, authorizationHeaders: input.authorizationHeaders }, undefined, codec)).wire;
       // Host-owned admission is rechecked after preparation's last await and
       // immediately before the first HTTP write. It is never a persisted field.
       if (input.beforeWrite) await input.beforeWrite();
@@ -1790,9 +1830,11 @@ export function createAccountArtifactStore(params: Readonly<{
         : `/v1/artifacts${input.memoryDecisionSource ? '/memory-decision/create' : content.blob ? '/content/binary' : ''}`;
       const requestBody = content.blob?.content ? Buffer.from(encodeArtifactUploadFrameV1({
           kind: 'create', artifactId, blobId: content.blob.blobId, header, body, dataEncryptionKey: codec.dataEncryptionKey, ...provenance,
+          ...(codec.recipientFingerprint ? { expectedOwnerContentPublicKeyFingerprint: codec.recipientFingerprint } : {}),
           ...(kind === undefined ? {} : { artifactKind: kind }),
         }, content.blob.content)) : {
         id: artifactId, header, body, dataEncryptionKey: codec.dataEncryptionKey, ...provenance,
+        ...(codec.recipientFingerprint ? { expectedOwnerContentPublicKeyFingerprint: codec.recipientFingerprint } : {}),
         ...(input.reviewMetadata ? { reviewMetadata: input.reviewMetadata } : {}),
         ...(idScope === undefined ? {} : { idScope }),
         ...(kind === undefined ? {} : { kind, ...(artifactKindCarriesApprovalSessionHintV1(nextHeader.kind)
@@ -2266,12 +2308,14 @@ export function createAccountArtifactStore(params: Readonly<{
 export function createCredentialedAccountArtifactStore(credentials: StoredCredentials,
   options: Readonly<{
     resolveServerFeaturesSnapshot?: ArtifactQueryHintFeatures;
+    serverIdentityId?: string;
     getAccountEncryptionMode?: (options?: AccountEncryptionModeReadOptions) => Promise<ConnectedServiceAccountEncryptionMode>;
   }> = {}) {
   const accountModeApi = options.getAccountEncryptionMode ? null : createConnectedServiceCredentialApi(credentials);
   const accountId = readAccountIdFromToken(credentials.token);
   return createAccountArtifactStore({
     credentials,
+    serverIdentityId: options.serverIdentityId,
     resolveServerFeaturesSnapshot: options.resolveServerFeaturesSnapshot
       ?? (() => fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl() })),
     getAccountEncryptionMode: options.getAccountEncryptionMode ?? (modeOptions => accountModeApi!.getAccountEncryptionMode(modeOptions)),

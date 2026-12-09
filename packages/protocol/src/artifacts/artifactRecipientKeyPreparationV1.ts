@@ -1,4 +1,5 @@
-import { isResourceRecipientEnvelopeOwedV1, prepareOwedResourceRecipientKeysV1, prepareVerifiedResourceRecipientEnvelopesV1, runResourceRecipientKeyPreparationV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
+import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
+import { AccountRecipientKeyUnavailableError, resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey, isResourceRecipientEnvelopeOwedV1, prepareOwedResourceRecipientKeysV1, prepareVerifiedResourceRecipientEnvelopesV1, runResourceRecipientKeyPreparationV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import type {
   ArtifactAccessRecipientCensusResponseV1,
   ArtifactAccessGrantMutationResponseV1,
@@ -43,6 +44,33 @@ export function prepareArtifactRecipientKeyEnvelopesV1(params: Readonly<{
   });
 }
 
+/** Prepare both Artifact channels from one verified, admitted recipient. */
+export async function sealArtifactRecipientKeyEnvelopesV1(params: Parameters<typeof prepareArtifactRecipientKeyEnvelopesV1>[0]
+  & Readonly<{ homeId?: string }>): Promise<ArtifactRecipientKeyEnvelopeInputV1[]> {
+  if (!pqcWriterActivationEnabled) return prepareArtifactRecipientKeyEnvelopesV1(params);
+  const prepared: ArtifactRecipientKeyEnvelopeInputV1[] = [];
+  for (const row of params.recipients) {
+    if (row.contentKey.status === 'unavailable' && !row.signedXWingRecipient) continue;
+    if (!params.homeId || !row.signedXWingRecipient || !row.recipientEd25519Pk) {
+      throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
+    }
+    const recipient = await resolveVerifiedResourceRecipientV1({ ...row, homeId: params.homeId, accountId: row.recipientAccountId });
+    if (!recipient || recipient.bindingFingerprint !== row.contentPublicKeyFingerprint) {
+      throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+    }
+    if (!params.replaceExisting && !isResourceRecipientEnvelopeOwedV1(row, { provenance: !!params.provenanceDataKey })) continue;
+    const seal = (dataKey: Uint8Array, purpose: 'artifact' | 'artifact-provenance') =>
+      sealAccountRecipientDataKey({ dataKey, purpose, randomBytes: params.randomBytes, recipient: { kind: 'other', recipient } });
+    const current = !params.replaceExisting && row.recipientContentPublicKeyFingerprint === recipient.bindingFingerprint;
+    const encryptedDataKey = current && row.encryptedDataKey ? row.encryptedDataKey : (await seal(params.dataKey, 'artifact')).encryptedDataKey;
+    prepared.push({ recipientAccountId: recipient.recipientAccountId, recipientContentPublicKeyFingerprint: recipient.bindingFingerprint, encryptedDataKey,
+      ...(params.provenanceDataKey ? { encryptedProvenanceDataKey: current && row.encryptedProvenanceDataKey
+        ? row.encryptedProvenanceDataKey : (await seal(params.provenanceDataKey, 'artifact-provenance')).encryptedDataKey } : {}),
+    });
+  }
+  return prepared;
+}
+
 /** Process-local census → verified seal → fenced commit, shared by key-holding hosts. */
 export async function runArtifactRecipientKeyPreparationV1(params: Readonly<{
   artifactId: string;
@@ -51,6 +79,7 @@ export async function runArtifactRecipientKeyPreparationV1(params: Readonly<{
   provenanceDataKey?: Uint8Array | null;
   openedProvenanceDataEncryptionKey?: string | null;
   randomBytes: (length: number) => Uint8Array;
+  homeId?: string;
   readCensus: () => Promise<ArtifactAccessRecipientCensusResponseV1>;
   commit: (input: ArtifactRecipientKeyEnvelopeCommitInputV1) => Promise<ArtifactRecipientKeyEnvelopeCommitResponseV1>;
   signal?: AbortSignal;
@@ -65,7 +94,7 @@ export async function runArtifactRecipientKeyPreparationV1(params: Readonly<{
         || census.callerProvenanceDataEncryptionKey !== params.openedProvenanceDataEncryptionKey)) {
         throw Object.assign(new Error('artifact_data_key_changed'), { code: 'artifact_data_key_changed' });
       }
-      return prepareArtifactRecipientKeyEnvelopesV1({ ...input, provenanceDataKey: params.provenanceDataKey, randomBytes: params.randomBytes });
+      return sealArtifactRecipientKeyEnvelopesV1({ ...input, provenanceDataKey: params.provenanceDataKey, randomBytes: params.randomBytes, homeId: params.homeId });
     },
     commit: (input, census) => params.commit({ artifactId: params.artifactId, ...input,
       ...(census.provenanceDataEncryptionKey ? { expectedProvenanceDataEncryptionKey: census.provenanceDataEncryptionKey } : {}) }),
@@ -80,6 +109,7 @@ export async function runArtifactRecipientKeyPreparationV1(params: Readonly<{
  * expected-key fence stays the currentness check. Content is never opened.
  */
 export async function prepareOwedArtifactRecipientKeysV1(params: Readonly<{
+  homeId?: string;
   readOwedPage: (cursor: string | null) => Promise<ArtifactOwedRecipientCensusPageV1>;
   openKeys: (census: ArtifactAccessRecipientCensusResponseV1) => Promise<Readonly<{ dataKey: Uint8Array; provenanceDataKey: Uint8Array | null }> | null>;
   randomBytes: (length: number) => Uint8Array;
@@ -93,6 +123,6 @@ export async function prepareOwedArtifactRecipientKeysV1(params: Readonly<{
       await runArtifactRecipientKeyPreparationV1({ artifactId: census.artifactId, dataKey: keys.dataKey,
         openedDataEncryptionKey: census.callerDataEncryptionKey, provenanceDataKey: keys.provenanceDataKey,
         openedProvenanceDataEncryptionKey: census.callerProvenanceDataEncryptionKey ?? null,
-        randomBytes: params.randomBytes, readCensus: async () => census, commit: params.commit, signal: params.signal });
+        randomBytes: params.randomBytes, homeId: params.homeId, readCensus: async () => census, commit: params.commit, signal: params.signal });
     } });
 }

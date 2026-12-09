@@ -38,7 +38,7 @@ export async function repairTeamResourceEnvelopes(params: Readonly<{
             if (candidates?.artifacts === false) return;
             if (!isCurrent()) return;
             await prepareOwedArtifactRecipientKeys({
-                credentials, encryption, artifactDataKeys, request: createServerFetchForActiveServer(undefined, { credentials, isCurrent }),
+                credentials, encryption, artifactDataKeys, serverId: scope.serverId, request: createServerFetchForActiveServer(undefined, { credentials, isCurrent }),
             }).catch((error: unknown) => log.log(`Artifact key repair deferred: ${error instanceof Error ? error.message : 'unavailable'}`));
         })(),
         (async () => {

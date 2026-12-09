@@ -1,10 +1,12 @@
+import { sealAccountRecipientDataKey, type AdmittedAccountSealRecipient } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import type { EncryptedDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 
 export type ResourceDataKey =
     | Readonly<{ mode: 'plain'; dataKey: null; dataEncryptionKey: null }>
-    | Readonly<{ mode: 'e2ee'; dataKey: Uint8Array; dataEncryptionKey: string }>;
+    | Readonly<{ mode: 'e2ee'; dataKey: Uint8Array; dataEncryptionKey: string; recipientFingerprint?: string }>;
 
 export type ResourceDataKeySealer = (dataKey: Uint8Array) => Promise<Uint8Array | null>;
 export type ResourceDataKeyOpener = (encryptedDataKey: string) => Promise<Uint8Array | null>;
@@ -13,8 +15,20 @@ export type ResourceDataKeyOpener = (encryptedDataKey: string) => Promise<Uint8A
 export async function createResourceDataKey(input: Readonly<{
     mode: 'plain' | 'e2ee';
     encryptDataEncryptionKey?: ResourceDataKeySealer;
+    sealToAccount?: Readonly<{ recipient: AdmittedAccountSealRecipient; purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'> }>;
 }>): Promise<ResourceDataKey | null> {
     if (input.mode === 'plain') return { mode: 'plain', dataKey: null, dataEncryptionKey: null };
+    if (input.sealToAccount) {
+        const dataKey = getRandomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
+        try {
+            const envelope = await sealAccountRecipientDataKey({ ...input.sealToAccount, dataKey, randomBytes: getRandomBytes });
+            return { mode: 'e2ee', dataKey, dataEncryptionKey: envelope.encryptedDataKey,
+                recipientFingerprint: envelope.recipientContentPublicKeyFingerprint };
+        } catch (error) {
+            dataKey.fill(0);
+            throw error;
+        }
+    }
     if (!input.encryptDataEncryptionKey) return null;
     const dataKey = getRandomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
     const envelope = await input.encryptDataEncryptionKey(dataKey);

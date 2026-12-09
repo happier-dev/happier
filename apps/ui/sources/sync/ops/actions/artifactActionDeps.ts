@@ -1,3 +1,4 @@
+import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactDocumentV1Schema, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { artifactSavedByFromActionContextV1, artifactWriteAuthorityCeilingFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
@@ -168,6 +169,8 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
         read: account.readArtifactPublicLinkResource, randomBytes: getRandomBytes,
         shareableServerUrl: resolvePreferredShareableServerUrl({ preferredShareableServerUrl: account.shareableServerUrl,
             canonicalServerUrl: account.endpointUrl, activeServerUrl: account.endpointUrl }),
+        resolveOwnerSealRecipient: signal => readAccountResourceSealRecipient({ request: account.request,
+            homeId: account.serverIdentityId, accountId: account.accountId, signal, assertCurrent: () => account.assertCurrent() }),
         resolveOwnerContentPublicKey: async signal => {
             const { encryption } = await account.resolveAccountEncryption(signal);
             account.assertCurrent();
@@ -199,7 +202,8 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
             resolveRecipient: async signal => {
                 const { accountMode, encryption } = await account.resolveAccountEncryption(signal);
                 account.assertCurrent(); signal?.throwIfAborted();
-                return { accountId: account.accountId, mode: accountMode, contentPublicKey: encryption?.contentDataKey ?? null };
+                return { accountId: account.accountId, mode: accountMode, contentPublicKey: encryption?.contentDataKey ?? null,
+                    homeId: account.serverIdentityId };
             },
             openContent: async ({ read, dataKey }) => {
                 if (read.content.kind !== 'artifact') throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });

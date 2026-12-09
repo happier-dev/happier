@@ -174,6 +174,7 @@ export interface ArtifactCreateRequest {
     dataEncryptionKey: string;  // Base64 encoded encryption key (encrypted with user key)
     provenance?: string | null;
     provenanceDataEncryptionKey?: string | null;
+    expectedOwnerContentPublicKeyFingerprint?: string;
     blob?: ArtifactBlobWriteV1;
 }
 
@@ -191,6 +192,7 @@ export interface ArtifactUpdateRequest {
     memoryDecisionSource?: CoordinationMessageRefV1;
     provenance?: string | null;
     provenanceDataEncryptionKey?: string | null;
+    expectedOwnerContentPublicKeyFingerprint?: string;
     /** Explicit null deliberately clears an existing binary head; omission is an ordinary write. */
     blob?: ArtifactBlobWriteV1 | null;
     header?: string;  // Base64 encoded encrypted header

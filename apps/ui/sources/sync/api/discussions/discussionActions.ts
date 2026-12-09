@@ -1,3 +1,6 @@
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import type { z } from 'zod/mini';
 import type { DiscussionCreateResultV1, DiscussionReadResultV1 } from '@happier-dev/protocol/discussions/actions';
 import { DocCollaborationActionOutputSchemasV1, deriveDocCommentDiscussionCreationLocalIdV1,
@@ -150,7 +153,9 @@ async function resourceKey(options: AdapterOptions, row: Pick<DiscussionSummaryV
             } finally { taskDataKey.fill(0); }
         }
         return await openResourceDataKey({ mode: row.encryptionMode, dataEncryptionKey: row.dataEncryptionKey,
-            ...(encryption ? { decryptDataEncryptionKey: envelope => encryption.decryptEncryptionKey(envelope, { ...options.scope, workClass }) } : {}) });
+            ...(encryption ? { decryptDataEncryptionKey: envelope => encryption.decryptEncryptionKey(envelope, { ...options.scope, workClass,
+                ...(readEncryptedDataKeyEnvelopeV1Base64Tag(envelope) === ENCRYPTED_DATA_KEY_OTHER_TAG ? { dataKeyPurpose: 'discussion' as const } : {}),
+            }) } : {}) });
     } catch (error) {
         // A cancelled opening is not an unreadable (locked) Discussion.
         if (isDataKeyOpeningCancelled(error)) throw error;
@@ -163,7 +168,7 @@ async function prepareDiscussionRecipients(options: AdapterOptions, row: Discuss
     const key = openedKey === undefined ? await resourceKey(options, row) : openedKey;
     const path = (template: string) => template.replace(':discussionId', encodeURIComponent(row.id));
     await runResourceRecipientKeyPreparationV1({ purpose: 'discussion', dataKey: key?.dataKey ?? null, openedDataEncryptionKey: key?.dataEncryptionKey ?? null,
-        randomBytes: getRandomBytes, signal,
+        randomBytes: getRandomBytes, signal, homeId: options.serverIdentityId,
         readCensus: async () => DiscussionAccessRecipientCensusResponseV1Schema.parse(await readTransportJson(options,
             path(DISCUSSION_HTTP_PATHS_V1.recipientCensus), 'GET', undefined, signal)),
         validateIdentity: census => { if (census.discussionId !== row.id) throw refusal('discussion_not_found'); },
@@ -364,9 +369,14 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     taskKey = prepared.taskKey;
                     key = prepared.mode === 'plain' ? { mode: 'plain', dataKey: null, dataEncryptionKey: null }
                         : { mode: 'e2ee', dataKey: prepared.dataKey, dataEncryptionKey: prepared.taskKey.wrappedDiscussionKey };
+                } else if (pqcWriterActivationEnabled && account?.accountMode === 'e2ee') {
+                    const recipient = await readAccountResourceSealRecipient({ request: options.request,
+                        homeId: options.serverIdentityId, accountId: options.scope.accountId, signal, assertCurrent });
+                    key = await createResourceDataKey({ mode: 'e2ee', sealToAccount: { recipient, purpose: 'discussion' } });
                 } else key = await createResourceDataKey({ mode: account!.accountMode!,
                     ...(account?.encryption ? { encryptDataEncryptionKey: value => account.encryption!.encryptEncryptionKey(value, { suite: 'legacy', purpose: 'discussion' }) } : {}) });
-                if (!key || (key.mode === 'e2ee' && !taskKey && !account?.ownerContentPublicKeyFingerprint)) return failure('discussion_encryption_mode_mismatch');
+                const ownerFingerprint = key?.mode === 'e2ee' ? key.recipientFingerprint ?? account?.ownerContentPublicKeyFingerprint : undefined;
+                if (!key || (key.mode === 'e2ee' && !taskKey && !retained && !ownerFingerprint)) return failure('discussion_encryption_mode_mismatch');
                 mutationKey = key;
                 const title = DiscussionTitleV1Schema.parse({ v: 1, title: args.title });
                 const content = DiscussionMessageContentV1Schema.parse(args.firstMessage.content);
@@ -382,8 +392,8 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                         anchor: args.anchor, participants,
                         firstMessage: { localId: messageLocalId, content, ...bindings, mentionedAccountIds, mentionedSessionIds, replyTarget: args.firstMessage.replyTarget } })),
                     anchor: args.anchor, participants,
-                    ...(taskKey ? { taskKey } : key.mode === 'e2ee' ? { dataEncryptionKey: key.dataEncryptionKey,
-                        expectedOwnerContentPublicKeyFingerprint: account?.ownerContentPublicKeyFingerprint } : {}),
+                    ...(taskKey ? { taskKey } : key.mode === 'e2ee' && ownerFingerprint ? { dataEncryptionKey: key.dataEncryptionKey,
+                        expectedOwnerContentPublicKeyFingerprint: ownerFingerprint } : {}),
                     firstMessage: { localId: messageLocalId, content: messageContent.content, authoredContent: content, mentionedAccountIds, mentionedSessionIds,
                         replyTarget: args.firstMessage.replyTarget,
                         requestEqualityEvidenceV1: equality(key, serializeDiscussionMutationEqualityIntentV1({ kind: 'post', content, ...bindings, mentionedAccountIds, mentionedSessionIds, replyTarget: args.firstMessage.replyTarget })) } });
@@ -542,7 +552,7 @@ export async function executeDiscussionActionInAccountContext(account: LazyActio
         resolveCreationCrypto: async () => {
             const { accountMode, encryption } = await account.resolveAccountEncryption();
             let ownerContentPublicKeyFingerprint: string | undefined;
-            if (accountMode === 'e2ee') {
+            if (accountMode === 'e2ee' && !pqcWriterActivationEnabled) {
                 const { createAccountScopedCryptoMaterialSnapshotV1 } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
                 const { resolveAccountScopedCryptoMaterialFromCredentials } = await import('@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials');
                 const { decodeBase64 } = await import('@/encryption/base64');

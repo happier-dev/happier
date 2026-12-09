@@ -16,7 +16,11 @@ import { bytesToHex } from '@noble/hashes/utils';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
 import { SessionInputSourceSessionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -36,6 +40,13 @@ import { readDiscussionMessagePreview } from '@/components/discussions/discussio
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
 const scope = { serverId: 'home-a', accountId: 'account-a' };
+const recipientHome = 'srv_discussion_test';
+const ownerSecret = new Uint8Array(32).fill(7);
+let recipientResponse: Promise<unknown> | undefined;
+
+async function signOwnerRecipient() {
+    return (await makeSignedAccountResourceRecipient({ homeId: recipientHome, accountId: scope.accountId, recoverySecret: ownerSecret })).projection;
+}
 const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Ready?' }] };
 const input = { creationLocalId: 'create-local', title: 'Release readiness', firstMessage: { localId: 'message-local', content } };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
@@ -48,6 +59,10 @@ function http(mode: 'plain' | 'e2ee', loseCreate = false, losePost = false) {
     const messages: DiscussionCreateResponseV1['firstMessage'][] = [];
     const request = async (path: string, init?: RequestInit): Promise<Response> => {
         const url = new URL(path, 'https://home.invalid');
+        if (url.pathname === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 && mode === 'e2ee' && pqcWriterActivationEnabled) {
+            return json({ mode, version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
+                ...(await (recipientResponse ??= signOwnerRecipient())) });
+        }
         if (url.pathname === '/v1/discussions' && init?.method === 'GET') {
             const creationId = url.searchParams.get('creationLocalId');
             if ((url.searchParams.has('anchorDocArtifactId') || url.searchParams.has('anchorCanvasArtifactId')) && stored) {
@@ -112,8 +127,8 @@ function http(mode: 'plain' | 'e2ee', loseCreate = false, losePost = false) {
         replaceStored: (value: DiscussionCreateResponseV1) => { stored = value; } };
 }
 
-async function adapter(mode: 'plain' | 'e2ee', transport: ReturnType<typeof http>, serverId = scope.serverId, serverIdentityId?: string) {
-    const secret = new Uint8Array(32).fill(7);
+async function adapter(mode: 'plain' | 'e2ee', transport: ReturnType<typeof http>, serverId = scope.serverId, serverIdentityId = recipientHome) {
+    const secret = ownerSecret;
     const encryption = mode === 'e2ee' ? await Encryption.create(secret) : null;
     const ownerContentPublicKeyFingerprint = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
         accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint : undefined;
@@ -1040,6 +1055,8 @@ describe('Discussion UI Action adapter', () => {
         const transport = http('e2ee', true, true);
         const first = await adapter('e2ee', transport);
         expect(await first({ actionId: 'discussion.create', input, context })).toMatchObject({ errorCode: 'outcome_unknown' });
+        expect(readEncryptedDataKeyEnvelopeV1Base64Tag(transport.creates[0]?.dataEncryptionKey ?? ''))
+            .toBe(pqcWriterActivationEnabled ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG);
         const second = await adapter('e2ee', transport);
         const created = await second({ actionId: 'discussion.create', input, context });
         expect(created).toMatchObject({ discussion: { id: 'discussion-a', title: input.title }, firstMessage: { content } });

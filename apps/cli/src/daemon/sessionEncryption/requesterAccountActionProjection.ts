@@ -398,7 +398,7 @@ async function projectAdmittedAccountCustody(
     // Loaded only when a real admitted invocation asks for private Account ports.
     phase = 'requester_projection_ports';
     const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
-    const artifacts = createCredentialedAccountArtifactStore(bootstrap.credentials);
+    const artifacts = createCredentialedAccountArtifactStore(bootstrap.credentials, { serverIdentityId: input.serverIdentityId });
     const { createAuthoringMemoryRowCipher } = await import('@/settings/authoringMemory/createAuthoringMemoryClient');
     const { projectAccountArtifactToPromptLibraryStoredArtifact } = await import('@/session/actions/approvals/artifactStore');
     const projection: ExternalActionRequesterAccountProjectionV1 = {

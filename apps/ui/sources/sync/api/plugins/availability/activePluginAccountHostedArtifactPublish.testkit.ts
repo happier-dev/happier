@@ -1,3 +1,4 @@
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { vi } from 'vitest';
 
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
@@ -35,7 +36,7 @@ export function createPublisher(params: Readonly<{
     currentness?: Readonly<{
         mode: 'plain' | 'e2ee';
         contentKeyFingerprint: string | null;
-    }>;
+    } & Pick<AccountEncryptionCurrentnessResponse, 'signedXWingRecipient' | 'recipientEd25519Pk'>>;
     credentials?: AuthCredentials;
 }>) {
     const captureRequestAuthority = vi.fn(async () => Object.freeze({
@@ -58,6 +59,7 @@ export function createPublisher(params: Readonly<{
                 signingKeyFingerprint: null,
                 updatedAt: 0,
                 contentKeyFingerprint: params.currentness?.contentKeyFingerprint ?? null,
+                ...params.currentness,
             }),
             resolveStoredContentCompatibility: () => Object.freeze({
                 status: 'available' as const,

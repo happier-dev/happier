@@ -944,11 +944,11 @@ export class Encryption {
 
     /** Same outcomes as `decryptEncryptionKeys`: null is a refusal, cancellation rejects. */
     async decryptEncryptionKey(encrypted: string, scope: EncryptionScopeInput = {}) {
-        const exactSuite = scope.dataKeyPurpose && scope.workClass === 'interactive'
+        const exactSuite = scope.dataKeyPurpose
             ? decodeEncryptedDataKeyEnvelopeV1Base64(encrypted)?.[0]
             : undefined;
         const otherPurpose = exactSuite === ENCRYPTED_DATA_KEY_OTHER_TAG ? scope.dataKeyPurpose : undefined;
-        if (exactSuite === ENCRYPTED_DATA_KEY_SELF_TAG && this.useDataKeyFallback && !this.pairedContentRoot) {
+        if (exactSuite === ENCRYPTED_DATA_KEY_SELF_TAG && scope.workClass === 'interactive' && this.useDataKeyFallback && !this.pairedContentRoot) {
             if (this.accountMaterialLifetime.signal.aborted || scope.signal?.aborted || scope.shouldContinue?.() === false) {
                 throw new DataKeyOpeningCancelledError();
             }
@@ -1043,7 +1043,10 @@ export class Encryption {
      * refusal; any other rejection is a runtime failure.
      */
     async decryptEncryptionKeys(encryptedValues: readonly string[], scopeInput: EncryptionScopeInput = {}): Promise<Array<Uint8Array | null>> {
-        return await this.borrowDataKeyOpenings(encryptedValues, scopeInput);
+        const otherPurpose = scopeInput.dataKeyPurpose && encryptedValues.length > 0
+            && encryptedValues.every(value => decodeEncryptedDataKeyEnvelopeV1Base64(value)?.[0] === ENCRYPTED_DATA_KEY_OTHER_TAG)
+            ? scopeInput.dataKeyPurpose : undefined;
+        return await this.borrowDataKeyOpenings(encryptedValues, scopeInput, otherPurpose);
     }
 
     private async borrowDataKeyOpenings(

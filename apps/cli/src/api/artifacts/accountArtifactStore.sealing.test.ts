@@ -1,4 +1,15 @@
 import fastify from 'fastify';
+import {
+  ENCRYPTED_DATA_KEY_LEGACY_TAG,
+  ENCRYPTED_DATA_KEY_OTHER_TAG,
+  readEncryptedDataKeyEnvelopeV1Base64Tag,
+} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import tweetnacl from 'tweetnacl';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 import { expect, it, onTestFinished } from 'vitest';
 import { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -14,6 +25,21 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'plain') {
   const app = fastify();
   const channel = await createRequesterCurrentnessSocketHarness();
   const accountId = 'artifact-sealing-owner';
+  const homeId = 'srv_artifact_sealing_home';
+  const accountSecret = new Uint8Array(32).fill(17);
+  let currentRecipient;
+  if (pqcWriterActivationEnabled && initialMode === 'e2ee') {
+    const signingSeed = new Uint8Array(32).fill(27);
+    const identity = tweetnacl.sign.keyPair.fromSeed(accountSecret);
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(accountSecret)));
+    const encodeBytes = (value: Uint8Array) => Buffer.from(value).toString('base64url');
+    const binding = { v: 1 as const, homeId, accountId, ed25519Pk: encodeBytes(identity.publicKey), predecessorInstallations: [],
+      mlDsa65Pk: encodeBytes(await deriveAccountMlDsa65PublicKey(signingSeed)), xWingDraft11Pk: encodeBytes(recipient.publicKey) };
+    currentRecipient = { recipientEd25519Pk: binding.ed25519Pk, signedXWingRecipient: { binding,
+      incumbentSignature: encodeBytes(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), identity.secretKey)),
+      possessionSignature: encodeBytes(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signingSeed, tweetnacl.randomBytes)),
+    } };
+  }
   const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
   let mode = initialMode;
   let revoked = false;
@@ -21,6 +47,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'plain') {
   let identityReads = 0;
   let writes = 0;
   let storedWrites = 0;
+  let created: { id: string; dataEncryptionKey: string; provenanceDataEncryptionKey?: string } | undefined;
   app.addHook('onRequest', async request => { if (request.method === 'POST') writes++; });
   // The genuine HTTP boundary mirrors the server's terminal transaction refusal;
   // server owner suites separately prove the Account-mode storage decision.
@@ -32,7 +59,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'plain') {
   app.addContentTypeParser(ARTIFACT_UPLOAD_CONTENT_TYPE_V1, { parseAs: 'buffer' }, (_request, body, done) => done(null, body));
   let afterHistory = () => {};
   const credentials = { token, encryption: initialMode === 'plain' ? null
-    : { type: 'legacy' as const, secret: new Uint8Array(32).fill(17) } };
+    : { type: 'legacy' as const, secret: accountSecret } };
   const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: initialMode });
   const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
     : encodeBase64(encryptWithDataKey(value, resource.dataKey));
@@ -43,7 +70,9 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'plain') {
     seq: 1, createdAt: 1, updatedAt: 1 };
   app.get('/v1/account/encryption/currentness', async () => {
     identityReads++;
-    return createAccountEncryptionCurrentnessFixture({ mode });
+    return { ...createAccountEncryptionCurrentnessFixture({ mode, ...(pqcWriterActivationEnabled
+      ? { pqEnrollmentAvailable: true, accountScopedWriteV2At: mode === 'e2ee' ? 1 : null } : {}) }),
+      ...(mode === 'e2ee' ? currentRecipient : undefined) };
   });
   app.get('/v1/account/encryption', async (_request, reply) => {
     modeReads++;
@@ -56,8 +85,8 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'plain') {
   });
   app.post('/v1/artifacts', async request => {
     storedWrites++;
-    const body = request.body as { id: string };
-    return { id: body.id, headerVersion: 1, bodyVersion: 1 };
+    created = request.body as NonNullable<typeof created>;
+    return { id: created.id, headerVersion: 1, bodyVersion: 1 };
   });
   const acknowledge = async () => { storedWrites++; return { success: true, headerVersion: 2, bodyVersion: 2 }; };
   app.post('/v1/artifacts/document', acknowledge);
@@ -67,7 +96,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'plain') {
   const holder = acquireRequesterAccountEncryptionCurrentness({ accountId, token, serverBaseUrl });
   onTestFinished(async () => { await holder.dispose(); await channel.close(); await app.close(); });
   await holder.read();
-  const store = createCredentialedAccountArtifactStore(credentials);
+  const store = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: homeId });
   return {
     store, stored, header, serverBaseUrl, channel,
     run: <T>(action: () => T) => runWithServerHttpBaseUrl(serverBaseUrl, action),
@@ -75,6 +104,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'plain') {
     afterHistory(action: () => void) { afterHistory = action; },
     counts: () => ({ modeReads, identityReads, writes }),
     storedWrites: () => storedWrites,
+    created: () => created,
   };
 }
 
@@ -136,4 +166,28 @@ it('settles server credential revocation on the next Artifact write without retr
   }))).resolves.toMatchObject({ ok: false, errorCode: 'update_failed' });
   expect(f.counts()).toEqual({ identityReads: 1, modeReads: 0, writes: 1 });
   expect(f.storedWrites()).toBe(0);
+});
+
+it('seals Artifact content and private provenance to the admitted Account profile on CLI create', async () => {
+  const f = await fixture('e2ee');
+  await f.run(() => f.store.create({
+    artifactId: '00000000-0000-4000-8000-000000000012', header: f.header, body: 'private document',
+    savedBy: { kind: 'person', accountId: f.stored.ownerAccountId },
+  }));
+  const created = f.created();
+  expect(created).toBeDefined();
+  const expectedTag = pqcWriterActivationEnabled ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG;
+  expect([
+    readEncryptedDataKeyEnvelopeV1Base64Tag(created?.dataEncryptionKey ?? ''),
+    readEncryptedDataKeyEnvelopeV1Base64Tag(created?.provenanceDataEncryptionKey ?? ''),
+  ]).toEqual([expectedTag, expectedTag]);
+});
+
+it('seals a hosted archive through the same admitted Account Artifact codec', async () => {
+  const f = await fixture('e2ee');
+  const content = { header: f.header, body: 'private hosted archive' };
+  const envelope = await f.run(() => f.store.prepareStoredEnvelope(content));
+  expect(readEncryptedDataKeyEnvelopeV1Base64Tag(envelope.dataEncryptionKey))
+    .toBe(pqcWriterActivationEnabled ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG);
+  await expect(f.run(() => f.store.openStoredEnvelope(envelope))).resolves.toEqual(content);
 });

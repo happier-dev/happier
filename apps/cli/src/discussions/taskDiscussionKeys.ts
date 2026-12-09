@@ -32,7 +32,7 @@ export async function openCliDiscussionKey(credentials: StoredCredentials,
     if (row.encryptionMode !== 'e2ee' || row.dataEncryptionKey !== null) throw new ResourceDataKeyUnavailableError();
     return openCliDiscussionTaskKey(credentials, row.taskKey.wrappedDiscussionKey, row.taskKey.encryptedTaskKey);
   }
-  return openResourceDataKey({ credentials, mode: row.encryptionMode, dataEncryptionKey: row.dataEncryptionKey });
+  return openResourceDataKey({ credentials, mode: row.encryptionMode, dataEncryptionKey: row.dataEncryptionKey, purpose: 'discussion' });
 }
 
 /** The admitted Session publisher verifies the supplied ciphertext before relaying it. */
@@ -41,7 +41,7 @@ export async function openCliDiscussionCreationKey({ credentials, serverUrl, req
 }>): Promise<ResourceDataKey> {
   const { anchor, taskKey, dataEncryptionKey } = request;
   if (!taskKey) return openResourceDataKey({ credentials, mode: request.titleContent.t === 'plain' ? 'plain' : 'e2ee',
-    dataEncryptionKey: dataEncryptionKey ?? null });
+    dataEncryptionKey: dataEncryptionKey ?? null, purpose: 'discussion' });
   if (anchor?.kind !== 'task' || !isInternalTaskReferenceV1(anchor.entry)) throw new ResourceDataKeyUnavailableError();
   const accountId = readAccountIdFromToken(credentials.token);
   const ownerAccountId = accountId && internalTaskOwnerAccountIdV1(anchor.entry, accountId);

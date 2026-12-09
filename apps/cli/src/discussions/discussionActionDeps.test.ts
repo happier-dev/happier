@@ -1,3 +1,14 @@
+import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import {
+  ENCRYPTED_DATA_KEY_LEGACY_TAG,
+  ENCRYPTED_DATA_KEY_OTHER_TAG,
+  readEncryptedDataKeyEnvelopeV1Base64Tag,
+} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -93,6 +104,27 @@ const currentness = (mode: 'plain' | 'e2ee') => ({
   contentKeyFingerprint: mode === 'e2ee' ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(ownerFingerprint) : null, updatedAt: 1,
   recipientEnvelopeReadiness: mode === 'plain' ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' },
 });
+
+async function discussionCreateFixture(mode: 'plain' | 'e2ee') {
+  const homeId = 'srv_discussion_test';
+  const accountId = 'account-1';
+  const caller = mode === 'plain' ? keyless : { ...credentials,
+    token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` };
+  let selfRecipient;
+  if (mode === 'e2ee' && pqcWriterActivationEnabled) {
+    const identity = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(52));
+    const pqSeed = new Uint8Array(32).fill(53);
+    const xWing = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(credentials.encryption.secret)));
+    const encode = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+    const binding = { v: 1 as const, homeId, accountId, ed25519Pk: encode(identity.publicKey), predecessorInstallations: [],
+      mlDsa65Pk: encode(await deriveAccountMlDsa65PublicKey(pqSeed)), xWingDraft11Pk: encode(xWing.publicKey) };
+    selfRecipient = { recipientEd25519Pk: binding.ed25519Pk, signedXWingRecipient: { binding,
+      incumbentSignature: encode(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), identity.secretKey)),
+      possessionSignature: encode(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), pqSeed, tweetnacl.randomBytes)) } };
+  }
+  const currentnessResponse = AccountEncryptionCurrentnessResponseSchema.parse({ ...currentness(mode), ...selfRecipient });
+  return { caller, homeId, currentnessResponse };
+}
 
 function wireMessage(crypto: SessionStoredContentCryptoContext = plain) {
   return {
@@ -1361,10 +1393,11 @@ describe('Home Discussion resource transport', () => {
     const attached = { v: 1 as const, parts: [{ t: 'attachment' as const,
       attachment: { kind: 'file' as const, id: reference.blobId, name: 'evidence.bin', file: reference } }] };
     const captured: { key: ResourceDataKey | null; bytes: Uint8Array[] } = { key: null, bytes: [] };
-    const caller = mode === 'plain' ? keyless : credentials;
+    const written: string[] = [];
+    const { caller, homeId, currentnessResponse } = await discussionCreateFixture(mode);
     axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: unknown; headers?: Record<string, string> }) => {
       const path = new URL(request.url).pathname;
-      if (path.endsWith('/encryption/currentness')) return { status: 200, data: currentness(mode) };
+      if (path.endsWith('/encryption/currentness')) return { status: 200, data: currentnessResponse };
       if (request.method === 'GET') return { status: 200, data: { discussions: [], nextCursor: null } };
       expect(path).toBe(DISCUSSION_UPLOAD_PATH_V1);
       expect(request.headers?.['Content-Type']).toBe(DISCUSSION_UPLOAD_CONTENT_TYPE_V1);
@@ -1374,7 +1407,8 @@ describe('Home Discussion resource transport', () => {
         metadataMaxBytes: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1, decodeMetadata: decodeDiscussionUploadMetadataV1,
         onMetadata: async metadata => {
           if (metadata.operation !== 'create') throw new Error('Expected create');
-          captured.key = await openResourceDataKey({ credentials: caller, mode, dataEncryptionKey: metadata.input.dataEncryptionKey ?? null });
+          if (metadata.input.dataEncryptionKey) written.push(metadata.input.dataEncryptionKey);
+          captured.key = await openResourceDataKey({ credentials: caller, mode, dataEncryptionKey: metadata.input.dataEncryptionKey ?? null, purpose: 'discussion' });
           if (captured.key.mode === 'e2ee') {
             const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: captured.key.dataKey, encryptionVariant: 'dataKey' as const } };
             const opened = openSessionStoredContent({ ...crypto, content: metadata.input.firstMessage.content });
@@ -1404,12 +1438,17 @@ describe('Home Discussion resource transport', () => {
         firstMessage: { ...wireMessage(crypto), content: metadata.input.firstMessage.content },
       } };
     });
-    const result = await action({ credentials: caller, readAttachmentSource: async blobId => {
+    const result = await action({ credentials: caller, serverIdentityId: homeId, readAttachmentSource: async blobId => {
       expect(blobId).toBe(reference.blobId); return bytes;
     } })({ actionId: 'discussion.create', input: { ...createInput, firstMessage: { ...createInput.firstMessage, content: attached } }, context });
     expect(result).toMatchObject({ firstMessage: { content: attached } });
     expect(captured.bytes.map(file => Buffer.from(file))).toEqual([bytes]);
     expect(axiosRequest.mock.calls.filter(([request]) => request.method === 'POST')).toHaveLength(1);
+    if (mode === 'e2ee') {
+      expect(written.map(readEncryptedDataKeyEnvelopeV1Base64Tag)).toEqual([
+        pqcWriterActivationEnabled ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG,
+      ]);
+    }
   });
 
   it('previews only source routing and actual audiences without sending quote or question plaintext', async () => {
@@ -1811,8 +1850,9 @@ describe('Home Discussion resource transport', () => {
   });
 
   it.each(['plain', 'e2ee'] as const)('atomically seals an admitted MCP Agent create through its sole trusted %s publisher', async mode => {
+    const { caller, homeId, currentnessResponse } = await discussionCreateFixture(mode);
     axiosRequest.mockImplementation(async (request: { url: string; method: string }) => {
-      if (request.url.endsWith('/encryption/currentness')) return { status: 200, data: currentness(mode) };
+      if (request.url.endsWith('/encryption/currentness')) return { status: 200, data: currentnessResponse };
       if (request.method === 'GET') return { status: 200, data: { discussions: [], nextCursor: null } };
       throw new Error('An Agent create must never fall back to human HTTP');
     });
@@ -1820,7 +1860,7 @@ describe('Home Discussion resource transport', () => {
       const request = DiscussionAgentCreateRequestV1Schema.parse(raw);
       expect(request).toMatchObject({ operation: 'create', sessionId: 'participant-session', toolCallId: 'create-tool',
         request: { creationLocalId: createInput.creationLocalId, firstMessage: { localId: createInput.firstMessage.localId } } });
-      const key = await openResourceDataKey({ credentials: mode === 'plain' ? keyless : credentials, mode,
+      const key = await openResourceDataKey({ credentials: caller, mode, purpose: 'discussion',
         dataEncryptionKey: request.request.dataEncryptionKey ?? null });
       const crypto: SessionStoredContentCryptoContext = key.mode === 'plain' ? plain
         : { mode: 'e2ee', ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' } };
@@ -1829,7 +1869,7 @@ describe('Home Discussion resource transport', () => {
         firstMessage: { ...wireMessage(crypto), content: request.request.firstMessage.content,
           producerV1: { v: 1, kind: 'agent', sessionId: request.sessionId, toolCallId: request.toolCallId } } } };
     });
-    const result = await action({ credentials: mode === 'plain' ? keyless : credentials, postAgentMessage })({
+    const result = await action({ credentials: caller, serverIdentityId: homeId, postAgentMessage })({
       actionId: 'discussion.create', input: createInput, context: { ...context, surface: 'mcp', authority: 'present_user',
         defaultSessionId: 'participant-session', actionRequestId: 'create-tool',
         actionCaller: { kind: 'session', sessionId: 'participant-session', starterDepth: 0, turnDepth: 0 } },

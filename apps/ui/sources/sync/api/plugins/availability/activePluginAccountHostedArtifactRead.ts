@@ -1,3 +1,9 @@
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import { requireVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { randomUUID } from '@/platform/randomUUID';
@@ -301,7 +307,12 @@ async function resolveCurrentE2eeArtifactEnvelopeKeySealer(input: Readonly<{
     authority: AccountHostedArtifactRequestAuthority;
     currentness: AccountEncryptionCurrentnessResponse;
     serverId: string;
-}>): Promise<AccountArtifactEnvelopeKeySealer | null> {
+    accountId: string;
+    signal: AbortSignal;
+}>): Promise<Readonly<{
+    encryptDataEncryptionKey: AccountArtifactEnvelopeKeySealer;
+    expectedOwnerContentPublicKeyFingerprint?: string;
+}> | null> {
     if (
         input.currentness.mode !== 'e2ee'
         || !input.currentness.contentKeyFingerprint
@@ -311,11 +322,22 @@ async function resolveCurrentE2eeArtifactEnvelopeKeySealer(input: Readonly<{
     }
     try {
         const credentials = input.authority.credentials;
+        if (pqcWriterActivationEnabled) {
+            const homeId = resolvePortableServerIdentityForRoutingId(input.serverId);
+            if (!homeId) return null;
+            const recipient = await requireVerifiedResourceRecipientV1({ ...input.currentness, homeId, accountId: input.accountId });
+            input.signal.throwIfAborted();
+            return {
+                encryptDataEncryptionKey: async dataKey => decodeBase64((await sealAccountRecipientDataKey({ dataKey, purpose: 'artifact',
+                    randomBytes: getRandomBytes, recipient })).encryptedDataKey, 'base64'),
+                expectedOwnerContentPublicKeyFingerprint: recipient.recipient.bindingFingerprint,
+            };
+        }
         if (!resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials, accountCurrentness: input.currentness, serverId: input.serverId })) {
             return null;
         }
         const encryption = await createEncryptionFromAuthCredentials(credentials);
-        return async (dataKey) => await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' });
+        return { encryptDataEncryptionKey: dataKey => encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }) };
     } catch {
         return null;
     }
@@ -347,7 +369,7 @@ function defaultDependencies(): ActivePluginAccountHostedArtifactReaderDependenc
                 ...(authority.context.encryption
                     ? {
                         decryptDataEncryptionKey: (value: string) =>
-                            authority.context.encryption!.decryptEncryptionKey(value),
+                            authority.context.encryption!.decryptEncryptionKey(value, { ...scope, workClass: 'interactive', dataKeyPurpose: 'artifact' }),
                     }
                     : {}),
             });
@@ -705,11 +727,11 @@ export function createActivePluginAccountHostedArtifactPublisher(
                 return unavailable(input.signal?.aborted ? 'operation_cancelled' : 'account_scope_changed');
             }
 
-            const encryptDataEncryptionKey = accountCurrentness.mode === 'e2ee'
+            const keySealer = accountCurrentness.mode === 'e2ee'
                 ? await resolveCurrentE2eeArtifactEnvelopeKeySealer({
                     authority,
                     currentness: accountCurrentness,
-                    serverId: input.accountLifetime.scope.serverId,
+                    serverId: input.accountLifetime.scope.serverId, accountId: input.accountLifetime.scope.accountId, signal: controller.signal,
                 })
                 : undefined;
             const currentnessAfterKeyResolution = readCurrentnessCode({
@@ -722,7 +744,7 @@ export function createActivePluginAccountHostedArtifactPublisher(
             if (controller.signal.aborted) {
                 return unavailable(input.signal?.aborted ? 'operation_cancelled' : 'account_scope_changed');
             }
-            if (accountCurrentness.mode === 'e2ee' && !encryptDataEncryptionKey) {
+            if (accountCurrentness.mode === 'e2ee' && !keySealer) {
                 return unavailable('account_encryption_material_unavailable');
             }
 
@@ -730,7 +752,7 @@ export function createActivePluginAccountHostedArtifactPublisher(
                 mode: accountCurrentness.mode,
                 header: archive.header,
                 body: { body: archive.body },
-                ...(encryptDataEncryptionKey ? { encryptDataEncryptionKey } : {}),
+                ...(keySealer ? { encryptDataEncryptionKey: keySealer.encryptDataEncryptionKey } : {}),
             });
             const currentnessAfterEnvelope = readCurrentnessCode({
                 requestedLifetime: input.accountLifetime,
@@ -745,17 +767,19 @@ export function createActivePluginAccountHostedArtifactPublisher(
             if (!envelope) return unavailable('artifact_envelope_unavailable');
 
             const artifactId = randomUUID();
+            const expectedOwnerContentPublicKeyFingerprint = keySealer?.expectedOwnerContentPublicKeyFingerprint;
+            const artifact = { ...envelope, ...(expectedOwnerContentPublicKeyFingerprint ? { expectedOwnerContentPublicKeyFingerprint } : {}) };
             const request = 'archive' in input
                 ? PluginAvailabilityPackageAssetPublishActionInputV1Schema.safeParse({
                     release: input.release,
                     artifactId,
-                    artifact: envelope,
+                    artifact,
                 })
                 : PluginAvailabilityUiArtifactPublishActionInputV1Schema.safeParse({
                     release: input.release,
                     slot: input.slot,
                     accountArtifactId: artifactId,
-                    artifact: envelope,
+                    artifact,
                 });
             if (!request.success) return unavailable('source_archive_invalid');
 

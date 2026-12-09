@@ -1,3 +1,4 @@
+import { sealAccountRecipientDataKey, type AdmittedAccountSealRecipient } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createHash, createHmac } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -13,7 +14,7 @@ import { decodeBase64, encodeBase64, getRandomBytes } from '@/api/encryption';
 
 export type ResourceDataKey =
   | Readonly<{ mode: 'plain'; dataKey: null; dataEncryptionKey: null }>
-  | Readonly<{ mode: 'e2ee'; dataKey: Uint8Array; dataEncryptionKey: string }>;
+  | Readonly<{ mode: 'e2ee'; dataKey: Uint8Array; dataEncryptionKey: string; recipientFingerprint?: string }>;
 
 export class ResourceDataKeyUnavailableError extends Error {
   readonly code = 'resource_encryption_material_unavailable';
@@ -48,10 +49,23 @@ export async function createResourceDataKey(params: Readonly<{
   credentials: ContentEncryption;
   mode: 'plain' | 'e2ee';
   expectedContentPublicKeyFingerprint?: string;
+  accountRecipient?: AdmittedAccountSealRecipient;
   suite: 'legacy' | 'self';
   purpose: ResourceSelfPurpose;
 }>): Promise<ResourceDataKey> {
   if (params.mode === 'plain') return { mode: 'plain', dataKey: null, dataEncryptionKey: null };
+  if (params.accountRecipient) {
+    const dataKey = getRandomBytes(32);
+    try {
+      const envelope = await sealAccountRecipientDataKey({ recipient: params.accountRecipient, purpose: params.purpose,
+        dataKey, randomBytes: getRandomBytes });
+      return { mode: 'e2ee', dataKey, dataEncryptionKey: envelope.encryptedDataKey,
+        recipientFingerprint: envelope.recipientContentPublicKeyFingerprint };
+    } catch (error) {
+      dataKey.fill(0);
+      throw error;
+    }
+  }
   const { encryption } = requireEncryption(params.credentials);
   const { suite, purpose, expectedContentPublicKeyFingerprint } = params;
   const lacksLegacyKey = encryption.type === 'rotatedContent' || encryption.type === 'legacy' && encryption.recoveryLocator !== undefined;

@@ -1,3 +1,4 @@
+import { makeSignedAccountResourceRecipient, saveAccountResourceRecipientTestHome } from '@/dev/testkit/harness/accountResourceRecipient';
 import { describe, expect, it, vi } from 'vitest';
 
 // The publisher's HTTP transport is injected below; do not initialize a live socket client.
@@ -5,6 +6,8 @@ vi.mock('@/sync/api/session/apiSocket', () => ({ apiSocket: { request: vi.fn() }
 
 import {
     createAccountScopedCryptoMaterialSnapshotV1} from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import {
     convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -81,6 +84,14 @@ const e2eeContentKeyFingerprint =
         }).contentPublicKeyFingerprint,
     );
 
+async function prepareHostedRecipient() {
+    if (!pqcWriterActivationEnabled) return { lifetime: createLifetime().lifetime };
+    const homeId = 'srv_hosted_artifact_test';
+    const serverId = await saveAccountResourceRecipientTestHome(homeId);
+    const { projection } = await makeSignedAccountResourceRecipient({ homeId, accountId: scope.accountId, recoverySecret: e2eeSecret });
+    return { lifetime: createScopedLifetime({ serverId, accountId: scope.accountId }).lifetime, projection };
+}
+
 function createLifetime() {
     return createScopedLifetime(scope);
 }
@@ -110,7 +121,7 @@ function packageArchive() {
 
 describe('active Account package Asset publisher', () => {
     it.each(['plain', 'e2ee'] as const)('publishes exact package bytes through the protected %s Artifact envelope', async (mode) => {
-        const { lifetime } = createLifetime();
+        const { lifetime, projection } = await prepareHostedRecipient();
         const archive = packageArchive();
         const request = vi.fn(async (_path: string, init?: RequestInit) => {
             const body = JSON.parse(String(init?.body));
@@ -119,15 +130,19 @@ describe('active Account package Asset publisher', () => {
             } }), { status: 200 });
         });
         const { publisher } = createPublisher({ lifetime, request, ...(mode === 'e2ee' ? {
-            credentials: e2eeCredentials, currentness: { mode, contentKeyFingerprint: e2eeContentKeyFingerprint },
+            credentials: e2eeCredentials, currentness: { mode, contentKeyFingerprint: e2eeContentKeyFingerprint, ...projection },
         } : {}) });
         await expect(publisher.publishPackageAssets({ accountLifetime: lifetime, release, archive })).resolves.toMatchObject({ kind: 'published' });
         const [path, init] = request.mock.calls[0]!;
         expect(path).toBe(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.packageAsset.publish']);
         const body = JSON.parse(String(init?.body));
+        if (mode === 'e2ee') {
+            expect(readEncryptedDataKeyEnvelopeV1Base64Tag(body.artifact.dataEncryptionKey))
+                .toBe(pqcWriterActivationEnabled ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG);
+        }
         const encryption = mode === 'e2ee' ? await createEncryptionFromAuthCredentials(e2eeCredentials) : null;
         const envelope = await openAccountArtifactStoredEnvelope({ mode, envelope: body.artifact,
-            ...(encryption ? { decryptDataEncryptionKey: (key: string) => encryption.decryptEncryptionKey(key) } : {}),
+            ...(encryption ? { decryptDataEncryptionKey: (key: string) => encryption.decryptEncryptionKey(key, { dataKeyPurpose: 'artifact' }) } : {}),
         });
         expect(envelope).not.toBeNull();
         expect(await openAccountArtifactStoredEnvelope({ mode: mode === 'plain' ? 'e2ee' : 'plain', envelope: body.artifact })).toBeNull();
@@ -380,7 +395,7 @@ describe('active Account-hosted plugin Artifact publisher', () => {
     });
 
     it('seals one verified archive with the current Account E2EE material before publication', async () => {
-        const { lifetime } = createLifetime();
+        const { lifetime, projection } = await prepareHostedRecipient();
         const request = vi.fn(async (_path: string, init?: RequestInit) => {
             const body = JSON.parse(String(init?.body));
             return new Response(JSON.stringify({
@@ -406,7 +421,7 @@ describe('active Account-hosted plugin Artifact publisher', () => {
             credentials: e2eeCredentials,
             currentness: {
                 mode: 'e2ee',
-                contentKeyFingerprint: e2eeContentKeyFingerprint,
+                contentKeyFingerprint: e2eeContentKeyFingerprint, ...projection,
             },
         });
 
@@ -416,12 +431,14 @@ describe('active Account-hosted plugin Artifact publisher', () => {
         });
         const [, init] = request.mock.calls[0]!;
         const requestBody = JSON.parse(String(init?.body));
+        expect(readEncryptedDataKeyEnvelopeV1Base64Tag(requestBody.artifact.dataEncryptionKey))
+            .toBe(pqcWriterActivationEnabled ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG);
         const encryption = await createEncryptionFromAuthCredentials(e2eeCredentials);
         const openedEnvelope = await openAccountArtifactStoredEnvelope({
             mode: 'e2ee',
             envelope: requestBody.artifact,
             decryptDataEncryptionKey: async (encryptedDataKey) => (
-                await encryption.decryptEncryptionKey(encryptedDataKey)
+                await encryption.decryptEncryptionKey(encryptedDataKey, { dataKeyPurpose: 'artifact' })
             ),
         });
         const archiveBody = typeof openedEnvelope?.body.body === 'string'

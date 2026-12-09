@@ -456,7 +456,7 @@ export async function fetchStorageInventory(credentials: AuthCredentials,
 export async function restoreArtifactRevision(credentials: AuthCredentials, input: Readonly<{
     kind?: string;
     artifactId: string; bodyVersion: number; header: string; body?: string; expectedRevision: ArtifactRevisionV1;
-    provenance?: string | null; provenanceDataEncryptionKey?: string | null;
+    provenance?: string | null; provenanceDataEncryptionKey?: string | null; expectedOwnerContentPublicKeyFingerprint?: string;
 }>, opts: Pick<ArtifactApiOptions, 'request' | 'signal' | 'serverId' | 'readTransport'> = {}) {
     throwIfAborted(opts.signal);
     const active = opts.request ? undefined : getActiveServerSnapshot();
@@ -468,7 +468,9 @@ export async function restoreArtifactRevision(credentials: AuthCredentials, inpu
             body: JSON.stringify({ header: input.header, ...(input.kind ? { kind: input.kind } : {}), expectedHeaderVersion: input.expectedRevision.headerVersion,
                 expectedBodyVersion: input.expectedRevision.bodyVersion, ...(input.body === undefined ? {} : { body: input.body }),
                 ...(input.provenance === undefined ? {} : { provenance: input.provenance }),
-                ...(input.provenanceDataEncryptionKey === undefined ? {} : { provenanceDataEncryptionKey: input.provenanceDataEncryptionKey }) }),
+                ...(input.provenanceDataEncryptionKey === undefined ? {} : { provenanceDataEncryptionKey: input.provenanceDataEncryptionKey }),
+                ...(input.expectedOwnerContentPublicKeyFingerprint === undefined ? {}
+                    : { expectedOwnerContentPublicKeyFingerprint: input.expectedOwnerContentPublicKeyFingerprint }) }),
             ...(opts.signal ? { signal: opts.signal } : {}),
         }, { includeAuth: false, retry: 'none' });
         throwIfAborted(opts.signal);
@@ -701,7 +703,8 @@ export async function createArtifact(
             ? await uploadArtifactContent(credentials, { kind: 'create', artifactId: request.id, blobId: request.blob.blobId,
                 ...(request.kind ? { artifactKind: request.kind } : {}),
                 header: request.header, body: request.body, dataEncryptionKey: request.dataEncryptionKey,
-                provenance: request.provenance, provenanceDataEncryptionKey: request.provenanceDataEncryptionKey }, request.blob.content, scopedOptions)
+                provenance: request.provenance, provenanceDataEncryptionKey: request.provenanceDataEncryptionKey,
+                expectedOwnerContentPublicKeyFingerprint: request.expectedOwnerContentPublicKeyFingerprint }, request.blob.content, scopedOptions)
             : await artifactRequest(path, {
             method: 'POST',
             ...(opts.signal ? { signal: opts.signal } : {}),
@@ -776,7 +779,8 @@ export async function updateArtifact(
                 ...(request.kind ? { artifactKind: request.kind } : {}),
                 header: request.header, expectedHeaderVersion: request.expectedHeaderVersion,
                 body: request.body, expectedBodyVersion: request.expectedBodyVersion,
-                provenance: request.provenance, provenanceDataEncryptionKey: request.provenanceDataEncryptionKey }, request.blob.content, scopedOptions)
+                provenance: request.provenance, provenanceDataEncryptionKey: request.provenanceDataEncryptionKey,
+                expectedOwnerContentPublicKeyFingerprint: request.expectedOwnerContentPublicKeyFingerprint }, request.blob.content, scopedOptions)
             : await artifactRequest(path, {
             method: 'POST',
             ...(opts.signal ? { signal: opts.signal } : {}),

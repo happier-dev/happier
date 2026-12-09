@@ -1,6 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
+import {
+  ENCRYPTED_DATA_KEY_LEGACY_TAG,
+  ENCRYPTED_DATA_KEY_OTHER_TAG,
+  readEncryptedDataKeyEnvelopeV1Base64Tag,
+} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 
+import { makeSignedAccountResourceRecipient, saveAccountResourceRecipientTestHome } from '@/dev/testkit/harness/accountResourceRecipient';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { Encryption } from '@/sync/encryption/encryption';
 import type { ArtifactDataKeyCache } from './syncArtifacts';
 import type { Artifact, ArtifactCreateRequest, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -157,16 +166,28 @@ describe('createArtifactWithHeaderViaApi', () => {
     const seed = new Uint8Array(32).fill(9);
     const encryption = mode === 'e2ee' ? await Encryption.create(seed) : null;
     const artifactDataKeys: ArtifactDataKeyCache = new Map();
+    const homeId = 'srv_artifact_owner_test';
+    const accountId = 'owner';
+    const recipient = mode === 'e2ee' && pqcWriterActivationEnabled
+      ? await makeSignedAccountResourceRecipient({ homeId, accountId, recoverySecret: seed }) : null;
+    const serverId = recipient ? await saveAccountResourceRecipientTestHome(homeId) : undefined;
+    if (serverId) captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId } });
     let stored: Artifact | undefined;
+    const writtenKeys: string[] = [];
     const calls: string[] = [];
     // Only HTTP is substituted. These are the ordinary create, full-read and
     // recipient-census route projections; real writer/openers and crypto run below it.
     const request = async (path: string, init?: RequestInit) => {
       calls.push(`${init?.method ?? 'GET'} ${path}`);
+      if (path === '/v1/account/encryption/currentness' && recipient) {
+        return Response.json({ mode, version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, ...recipient.projection });
+      }
       if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 0 });
       if (path === '/v1/artifacts' && init?.method === 'POST') {
         const input = JSON.parse(String(init.body)) as ArtifactCreateRequest;
-        stored = { ...input, ...projectArtifactStoredKind(input.kind), ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
+        writtenKeys.push(input.dataEncryptionKey, input.provenanceDataEncryptionKey ?? '');
+        const { expectedOwnerContentPublicKeyFingerprint: _expectedFingerprint, ...persisted } = input;
+        stored = { ...persisted, ...projectArtifactStoredKind(input.kind), ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
           headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
         return Response.json(stored);
       }
@@ -186,7 +207,7 @@ describe('createArtifactWithHeaderViaApi', () => {
     const { createArtifactWithHeaderViaApi, fetchArtifactWithBodyFromApi, decryptArtifactListItem } = await import('./syncArtifacts');
     const added: DecryptedArtifact[] = [];
     const provenance = { savedBy: { kind: 'person' as const, accountId: 'owner' } };
-    const id = await createArtifactWithHeaderViaApi({ credentials: { token: 't' }, header: { kind: 'text', title: 'Saved document' },
+    const id = await createArtifactWithHeaderViaApi({ credentials: { token: 't' }, serverId, header: { kind: 'text', title: 'Saved document' },
       body: 'Exact saved body: 😀\nsecond line', ...provenance, encryption, artifactDataKeys, request,
       addArtifact: artifact => added.push(artifact) });
     expect(added).toMatchObject([{ id, isDecrypted: true, body: 'Exact saved body: 😀\nsecond line', provenance }]);
@@ -199,6 +220,10 @@ describe('createArtifactWithHeaderViaApi', () => {
       const listed = await decryptArtifactListItem({ artifact: headerOnly, ...client });
       expect(listed).toMatchObject({ id, isDecrypted: true, title: 'Saved document', provenance });
       expect(listed?.body).toBeUndefined();
+    }
+    if (mode === 'e2ee') {
+      const expectedTag = pqcWriterActivationEnabled ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG;
+      expect(writtenKeys.map(readEncryptedDataKeyEnvelopeV1Base64Tag)).toEqual([expectedTag, expectedTag]);
     }
     expect(calls.filter(call => call === `GET /v1/artifacts/${id}`)).toHaveLength(mode === 'e2ee' ? 0 : 2);
     expect(calls.filter(call => call === 'POST /v1/artifacts/read')).toHaveLength(mode === 'e2ee' ? 2 : 0);
