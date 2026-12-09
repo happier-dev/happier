@@ -14,26 +14,30 @@ const encodeCursor = (row: Readonly<{ artifactId: string }>) => row.artifactId;
 const completeKindCoverage = { status: 'complete', unclassifiedCount: 0 } as const;
 
 describe('Artifact coarse selection', () => {
-  it('lists both exact-kind Analytics Views for their requester only and keeps them out of the general browser', async () => {
+  it.each(['plaintext', 'opaque'] as const)('lists both %s exact-kind Analytics Views for their requester only and keeps them out of the general browser', async visibility => {
     const views = ['view-first', 'view-second'].map((artifactId, index) => ({
       artifactId, ownerAccountId: 'owner', header: { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1 },
       createdAt: 1, updatedAt: 3 - index,
     }));
     const ownerPrompt = { ...prompt, ownerAccountId: 'owner' };
     const inventory = [...views, ownerPrompt];
+    const project = (item: typeof inventory[number]) => visibility === 'opaque' && item.header.kind === ANALYTICS_VIEW_ARTIFACT_KIND_V1
+      ? { ...item, header: {}, availability: { kind: 'locked', reason: 'encryption_material_unavailable' } as const }
+      : item;
     const list = (requesterAccountId: string, input: unknown) => listArtifactHeadersV1({
       options: artifactActionListSelectionV1(ArtifactListInputV1Schema.parse(input)),
       encodeCursor,
       // The Home inventory boundary only returns rows admitted for this requester.
       readPage: async request => ({
         items: inventory.filter(item => item.ownerAccountId === requesterAccountId
-          && (request?.kinds === undefined || request.kinds.includes(item.header.kind))),
+          && (request?.kinds === undefined || request.kinds.includes(item.header.kind))
+          && (!request?.browserListed || item.header.kind !== ANALYTICS_VIEW_ARTIFACT_KIND_V1)).map(project),
         kindCoverage: completeKindCoverage,
       }),
     });
 
     const exact = { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1 };
-    expect((await list('owner', exact)).items).toEqual(views);
+    expect((await list('owner', exact)).items).toEqual(views.map(project));
     expect((await list('another-account', exact)).items).toEqual([]);
     expect((await list('owner', {})).items).toEqual([ownerPrompt]);
   });

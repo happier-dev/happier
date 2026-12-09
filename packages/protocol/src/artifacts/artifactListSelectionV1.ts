@@ -4,6 +4,7 @@ import { deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1, type Appr
 import { throwIfAborted } from '../abortSignal.js';
 import { getArtifactKindPolicyV1 } from './artifactSharingV1.js';
 import type { ArtifactActionInputV1 } from './artifactActionsV1.js';
+import type { ArtifactLockedAvailabilityV1 } from './artifactAccessV1.js';
 import { BOT_TEMPLATE_ARTIFACT_KIND_V1 } from '../bots/templates/botTemplateV1.js';
 
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, compareArtifactStoredSizeV1, type ArtifactListSortV1 } from './artifactListPageV1.js';
@@ -51,7 +52,7 @@ export function artifactActionListSelectionV1(input: ArtifactActionInputV1<'arti
 
 type ArtifactListHeader = Readonly<{
   artifactId: string; header: Readonly<Record<string, unknown>>; createdAt: number; updatedAt: number;
-  storedSizeBytes?: number;
+  storedSizeBytes?: number; availability?: ArtifactLockedAvailabilityV1;
 }>;
 type ArtifactListPage<T> = Readonly<{ items: readonly T[]; nextCursor?: string; coverage?: 'complete' | 'partial';
   kindCoverage?: ArtifactKindCoverageV1; hasUnclassified?: boolean }>;
@@ -91,7 +92,7 @@ function artifactHeaderSelection(options: ArtifactListSelectionOptionsV1 = {}) {
       && (approvalStateSet === undefined || !isApprovalArtifactKindV1(header.kind)
         || (hints.approvalState === null ? includeUnknownState : approvalStateSet.has(hints.approvalState)));
   };
-  const matchesSelection = (item: ArtifactListHeader, includeUnknownState: boolean) => {
+  const matchesKind = (item: ArtifactListHeader, includeUnknownState: boolean) => {
     const header = item.header;
     if (options.kind && header.kind !== options.kind) return false;
     let derivedKindHint: string | null | undefined;
@@ -104,11 +105,18 @@ function artifactHeaderSelection(options: ArtifactListSelectionOptionsV1 = {}) {
       && !indexedKinds.has(readKindHint() ?? '')) return false;
     return matchesApproval(header, includeUnknownState)
       && (!options.browserListed || getArtifactKindPolicyV1(header.kind).browserListed)
-      && (!options.headerFilter || options.headerFilter(header))
-      && (!options.coarseKind || deriveArtifactCoarseKindV1(header) === options.coarseKind)
+      && (!options.coarseKind || deriveArtifactCoarseKindV1(header) === options.coarseKind);
+  };
+  const matchesSelection = (item: ArtifactListHeader, includeUnknownState: boolean, indexedPage = false) => {
+    // The indexed page already applied structural selectors to opaque rows.
+    // Legacy pages and fresh body reads still need their own header evidence.
+    const opaqueIndexedHeader = indexedPage && item.availability?.kind === 'locked' && typeof item.header.kind !== 'string';
+    return (opaqueIndexedHeader || matchesKind(item, includeUnknownState))
+      && (!options.headerFilter || options.headerFilter(item.header))
       && (!search || title(item).toLocaleLowerCase().includes(search));
   };
   const matches = (item: ArtifactListHeader) => matchesSelection(item, false);
+  const matchesIndexedPage = (item: ArtifactListHeader) => matchesSelection(item, false, true);
   const unknownApprovalStateMatches = (item: ArtifactListHeader) => approvalSelection
     && isApprovalArtifactKindV1(item.header.kind) && deriveApprovalArtifactQueryHintsV1(item.header).approvalState === null
     && matchesSelection(item, true);
@@ -118,7 +126,7 @@ function artifactHeaderSelection(options: ArtifactListSelectionOptionsV1 = {}) {
       : options.sort === 'created_desc' ? right.createdAt - left.createdAt : right.updatedAt - left.updatedAt;
     return primary || (updatedOrder ? defaultStringCompare(right.artifactId, left.artifactId) : defaultStringCompare(left.artifactId, right.artifactId));
   };
-  return { kinds, updatedOrder, matches, compare, approvalSelection, unknownApprovalStateMatches };
+  return { kinds, updatedOrder, matches, matchesIndexedPage, compare, approvalSelection, unknownApprovalStateMatches };
 }
 
 type ArtifactHeaderPageInput<T> = Readonly<{
@@ -156,12 +164,12 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
   if (options?.headerAdmission && options.includeBody && !params.readBodies) {
     throw new TypeError('Header admission requires separate body reads');
   }
-  const { kinds, updatedOrder, matches, compare, approvalSelection, unknownApprovalStateMatches } = artifactHeaderSelection(options);
+  const { kinds, updatedOrder, matches, matchesIndexedPage, compare, approvalSelection, unknownApprovalStateMatches } = artifactHeaderSelection(options);
   const received = options?.audience === 'received';
   const sizeSelection = options?.sort === 'size_desc' ? { includeStoredSize: true as const } : {};
   if (kinds?.length === 0 || options?.approvalSessionIds?.length === 0) return { items: [], coverage: 'complete' };
-  const admittedHeaders = async (items: readonly T[]): Promise<T[]> => {
-    const selected = items.filter(matches);
+  const admittedHeaders = async (items: readonly T[], select = matches): Promise<T[]> => {
+    const selected = items.filter(select);
     if (!options?.headerAdmission || selected.length === 0) return selected;
     throwIfAborted(options.signal);
     const decisions = await Promise.all(selected.map(item => options.headerAdmission!(item.header)));
@@ -187,7 +195,7 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
       ...(options.approvalSessionIds === undefined ? {} : { approvalSessionIds: options.approvalSessionIds }),
       ...(options.includeBody ? { includeBody: !params.readBodies } : {}),
       ...(options.signal ? { signal: options.signal } : {}) });
-    const items = await admittedHeaders(page.items);
+    const items = await admittedHeaders(page.items, matchesIndexedPage);
     const selected = options.includeBody && params.readBodies ? await params.readBodies(items) : items;
     throwIfAborted(options.signal);
     return { ...page, items: selected, coverage: page.coverage ?? 'complete' };
@@ -207,7 +215,7 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
       ...(options.signal ? { signal: options.signal } : {}) });
     throwIfAborted(options.signal);
     const kindCoverage = requireArtifactKindCoverageV1(page.kindCoverage);
-    const items = await admittedHeaders(page.items);
+    const items = await admittedHeaders(page.items, matchesIndexedPage);
     throwIfAborted(options.signal);
     return { items, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}), kindCoverage,
       coverage: page.coverage === 'partial' || kindCoverage.status === 'partial' ? 'partial' : 'complete' };
@@ -256,7 +264,7 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
       if (received && kindCoverage.status === 'partial') coverage = 'partial';
       if (kindCoverage.status === 'partial' && kinds === undefined && !options.browserListed && !approvalSelection && !coarseSelection) coverage = 'partial';
     }
-    all.push(...await admittedHeaders(page.items));
+    all.push(...await admittedHeaders(page.items, matchesIndexedPage));
     cursor = page.nextCursor;
     hasMorePhysicalRows = cursor !== undefined;
     if (updatedOrder && options.limit !== undefined && all.length >= options.limit) break;
