@@ -4269,6 +4269,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         signInWithKeySubmit: '登入',
         enterSecretKey: '請輸入復原金鑰',
         secretKeyInputLabel: '復原金鑰',
+        createAccountWithKeyInstead: "改為建立新帳號",
         recoveryKeyHomeRequired: "請選擇或新增一個 Home，再使用復原金鑰登入。",
         invalidSecretKey: '無效的復原金鑰，請檢查後重試。',
         enterUrlManually: '手動輸入 URL',
@@ -7155,6 +7156,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         machineOperationUnsupported: "所選機器不支援此操作。請選擇其他機器。",
         signupDisabled: '此Home已停用新帳號註冊。請使用現有帳號登入，或聯絡Home管理員開啟註冊。',
         accountDisabled: ({ home }: { home: string }) => `此帳號在 ${home} 上已停用。請聯絡 Home 管理員。`,
+        recoveryKeyAccountNotFound: ({ home }: { home: string }) => `${home} 上沒有使用此復原金鑰的帳號。請檢查金鑰，或確認這是正確的 Home。`,
         homeIdentityMismatch: ({ home }: { home: string }) =>
             `${home} 以另一個 Home 的身分回應，與這裡儲存的 Home 不同。尚未登入。請檢查位址，或將該 Home 新增為新的 Home。`,
         homeAddressMismatchTitle: '這是正確的 Home 嗎？',

@@ -3958,6 +3958,7 @@ export const zhHans: TranslationStructure = {
     secretKeyInputLabel: "恢复密钥",
     pasteFromClipboard: "从剪贴板粘贴",
     lostYourKey: "密钥丢了？",
+    createAccountWithKeyInstead: "改为创建新账户",
     linkNewDeviceTitle: "链接新设备",
     linkNewDeviceSubtitle: "扫描新设备上显示的二维码以将其链接到此账户",
     pairingConnectionWarningTitle: "Home已断开连接",
@@ -8127,6 +8128,7 @@ export const zhHans: TranslationStructure = {
       machineOperationUnsupported: "所选机器不支持此操作。请选择其他机器。",
       signupDisabled: "该Home已禁用新账户注册。请使用现有账户登录，或联系Home管理员开启注册。",
       accountDisabled: ({ home }: { home: string }) => `此账户在 ${home} 上已被禁用。请联系 Home 管理员。`,
+      recoveryKeyAccountNotFound: ({ home }: { home: string }) => `${home} 上没有使用此恢复密钥的账户。请检查密钥，或确认这是正确的 Home。`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} 以另一个 Home 的身份作出响应，与此处保存的 Home 不同。未进行登录。请检查地址，或将该 Home 添加为新的 Home。`,
       homeAddressMismatchTitle: '这是正确的 Home 吗？',

@@ -29,7 +29,8 @@ export type SecretKeyEntryFormProps = Readonly<{
     /** One line under the key saying what it is for, when the host's heading does not already say it. */
     description?: string;
     submitTitle: string;
-    onSubmit: (input: Readonly<{ normalizedKey: string; secret: Uint8Array; locator?: Uint8Array }>) => Promise<SecretKeyEntrySubmitResult>;
+    /** `createAccount` is set only when the person chose to create an Account with a key this Home does not know. */
+    onSubmit: (input: Readonly<{ normalizedKey: string; secret: Uint8Array; locator?: Uint8Array; createAccount?: true }>) => Promise<SecretKeyEntrySubmitResult>;
     onBack?: () => void;
     /** A quieter way on, under the actions (Lost your key?, scanning instead). */
     secondaryAction?: Readonly<{ label: string; onPress: () => void; testID?: string }>;
@@ -54,6 +55,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     help: {
         alignItems: 'center',
+        gap: theme.space.s8,
     },
     actions: {
         width: '100%',
@@ -86,6 +88,8 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
     const [secretKey, setSecretKey] = React.useState('');
     const [revealed, setRevealed] = React.useState(false);
     const [error, setError] = React.useState<string | null>(null);
+    // The Home knows no Account for this key: the person may create one with it instead, never implicitly.
+    const [offerCreateAccount, setOfferCreateAccount] = React.useState(false);
     const [submitPending, setSubmitPending] = React.useState(false);
     const onBack = useEventCallback(() => props.onBack?.());
     useStepBackOverride(props.onBack ? onBack : undefined);
@@ -100,6 +104,7 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
     const changeKey = React.useCallback((value: string) => {
         setSecretKey(value);
         setError(null);
+        setOfferCreateAccount(false);
     }, []);
 
     const pasteFromClipboard = React.useCallback(async () => {
@@ -108,7 +113,7 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
         changeKey(pasted);
     }, [changeKey]);
 
-    const submit = React.useCallback(async () => {
+    const submitKey = React.useCallback(async (createAccount: boolean) => {
         if (submitInFlightRef.current) return;
         submitInFlightRef.current = true;
         setSubmitPending(true);
@@ -130,9 +135,12 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
             const normalizedKey = encodeBase64(secret, 'base64url');
 
             setError(null);
+            setOfferCreateAccount(false);
             let result: SecretKeyEntrySubmitResult;
             try {
-                result = await props.onSubmit({ normalizedKey, secret, ...(locator ? { locator } : {}) });
+                result = await props.onSubmit({
+                    normalizedKey, secret, ...(locator ? { locator } : {}), ...(createAccount ? { createAccount: true as const } : {}),
+                });
             } finally {
                 secret.fill(0);
             }
@@ -147,6 +155,8 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
                 setError(t('connect.recoveryKeyHomeRequired'));
             } else if (result.error instanceof HappyError && result.error.kind === 'auth') {
                 setError(authenticationErrorMessage(result.error, result.home));
+                // A rotated key always belongs to an existing Account, so it never offers a new one.
+                setOfferCreateAccount(result.error.code === 'account-not-found' && !locator);
             } else {
                 setError(result.error instanceof TypeError
                     || result.error instanceof HappyError && (result.error.kind === 'network' || result.error.kind === 'server')
@@ -158,6 +168,8 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
             if (mountedRef.current) setSubmitPending(false);
         }
     }, [props, secretKey]);
+    const submit = React.useCallback(() => submitKey(false), [submitKey]);
+    const createAccountInstead = React.useCallback(() => { void submitKey(true); }, [submitKey]);
 
     // A host's footer draws Sign in: publish what it shows; its press reads the latest submit.
     const { onPrimaryChange, submitTitle } = props;
@@ -174,6 +186,10 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
         : props.description
             ? <StepFieldHelp nativeID={DESCRIPTION_ID}>{props.description}</StepFieldHelp>
             : null;
+    const createAccountAction = error && offerCreateAccount ? (
+        <TextLinkButton testID="restore-manual-create-account" size="meta"
+            label={t('connect.createAccountWithKeyInstead')} onPress={createAccountInstead} />
+    ) : null;
 
     const keyCells = (
         <RecoveryKeyCells
@@ -204,6 +220,7 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
                 {keyCells}
                 {helpLine}
                 <View style={styles.hostedLinks}>
+                    {createAccountAction}
                     <TextLinkButton testID={clipboardOrReveal.testID} size="meta" icon={clipboardOrReveal.icon}
                         label={clipboardOrReveal.label} onPress={clipboardOrReveal.onPress} />
                     {props.secondaryAction ? (
@@ -219,7 +236,7 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
         <View style={styles.root}>
             {/* The key stands in the step's field column, like every other signed-out field, and lays itself out by it. */}
             <StepForm>{keyCells}</StepForm>
-            {helpLine ? <View style={styles.help}>{helpLine}</View> : null}
+            {helpLine ? <View style={styles.help}>{helpLine}{createAccountAction}</View> : null}
             <View style={styles.actions}>
                 <WelcomeActionCard
                     testID={clipboardOrReveal.testID}

@@ -4516,6 +4516,7 @@ export const ja: TranslationStructure = {
     secretKeyInputLabel: "復旧キー",
     pasteFromClipboard: "クリップボードから貼り付け",
     lostYourKey: "キーをなくしましたか？",
+    createAccountWithKeyInstead: "新しいアカウントを作成する",
     linkNewDeviceTitle: "新しいデバイスをリンク",
     linkNewDeviceSubtitle: "新しいデバイスに表示されているQRコードをスキャンしてこのアカウントにリンクしてください",
     pairingConnectionWarningTitle: "Home未接続",
@@ -8719,6 +8720,7 @@ localTailscale: {
       machineOperationUnsupported: "選択したマシンではこの操作に対応していません。別のマシンを選んでください。",
       signupDisabled: "このHomeでは新規アカウントの作成が無効になっています。既存のアカウントでサインインするか、Home管理者に登録の有効化を依頼してください。",
       accountDisabled: ({ home }: { home: string }) => `このアカウントは ${home} で無効になっています。Home の管理者にお問い合わせください。`,
+      recoveryKeyAccountNotFound: ({ home }: { home: string }) => `${home} にこの復元キーを使うアカウントはありません。キーと、正しい Home かどうかを確認してください。`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} は、ここに保存されている Home とは別の Home として応答しました。サインインは行われていません。アドレスを確認するか、その Home を新しく追加してください。`,
       homeAddressMismatchTitle: 'これは正しい Home ですか？',

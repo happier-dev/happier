@@ -15,6 +15,9 @@ export function authenticationErrorMessage(
     if (error.code === 'account-disabled' && error.status === 403 && home) {
         return t('errors.accountDisabled', { home });
     }
+    if (error.code === 'account-not-found' && error.status === 401 && home) {
+        return t('errors.recoveryKeyAccountNotFound', { home });
+    }
     if (error.code === HOME_IDENTITY_MISMATCH_AUTH_CODE && home) {
         return t('errors.homeIdentityMismatch', { home });
     }

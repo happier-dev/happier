@@ -3640,6 +3640,7 @@ const enConnect = {
   secretKeyInputLabel: 'Recovery key',
   pasteFromClipboard: "Paste from clipboard",
   lostYourKey: "Lost your key?",
+  createAccountWithKeyInstead: "Create a new Account instead",
   linkNewDeviceTitle: 'Link new device',
   linkNewDeviceSubtitle:
     'Scan the QR code shown on your new device to link it to this account',
@@ -8986,6 +8987,7 @@ const enErrors = {
     'This Home has new account sign-ups disabled. Sign in with an existing account, or ask the Home admin to enable sign-ups.',
   accountDisabled: ({ home }: { home: string }) =>
     `This account is disabled on ${home}. Contact a Home administrator.`,
+  recoveryKeyAccountNotFound: ({ home }: { home: string }) => `No Account on ${home} uses this recovery key. Check the key, or that this is the right Home.`,
   homeIdentityMismatch: ({ home }: { home: string }) =>
     `${home} answered as a different Home than the one saved here. Nothing was signed in. Check the address, or add that Home as a new one.`,
   homeAddressMismatchTitle: 'Is this the right Home?',

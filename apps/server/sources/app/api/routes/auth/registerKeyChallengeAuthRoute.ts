@@ -325,7 +325,9 @@ function registerKeyChallengeAuthRoutesForPurpose(
             && !authRequest.expectedAccountId
             && !requiredExistingAccount
         ) {
-            return reply.code(401).send({ error: "Invalid token" });
+            // Restore and refresh carry the existing-Account intent: a proven key that matches
+            // no Account here is refused with its typed cause and never provisions one.
+            return reply.code(401).send({ error: "account-not-found" });
         }
 
         // Defensive: /v1/auth is often the first route hit on a fresh server, and some

@@ -105,6 +105,7 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
         normalizedKey: string;
         secret: Uint8Array;
         locator?: Uint8Array;
+        createAccount?: true;
     }>): Promise<SecretKeyEntrySubmitResult> => {
         let home = props.target?.canonicalServerUrl;
         const controller = new AbortController();
@@ -143,6 +144,9 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
             let rotatedHomeId: string | undefined;
             const authenticated = await authGetTokenAtEndpoint({
                 ...target, secret: input.secret, locator: input.locator, proofSuite: 'discover', signal: cancellation.signal, isCurrent,
+                // Restore never provisions: an unknown key comes back as account-not-found, and only the
+                // person's explicit "Create a new Account instead" resubmits through the sign-up path.
+                ...(input.createAccount ? {} : { requireExistingAccount: true as const }),
                 onRedeemedKeyProof: proof => {
                     if (proof.suite === 'ed25519') incumbentHomeId = proof.homeId;
                     if (input.locator && proof.suite === 'ml-dsa-65') rotatedHomeId = proof.homeId;

@@ -1,7 +1,8 @@
 import { createKeyChallengeProofSigningInputV3 } from "@happier-dev/protocol/auth/keyChallenge";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import type { ZodTypeProvider } from "fastify-type-provider-zod";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import crypto from "node:crypto";
@@ -30,8 +31,8 @@ function ownedBytes(
 
 function createTestApp() {
     const app = Fastify({ logger: false });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    // The production API admission: native Zod request parsing and admitted response encoding.
+    enableSchemaValidation(app);
     return app.withTypeProvider<ZodTypeProvider>() as any;
 }
 
@@ -1168,7 +1169,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         harness.resetEnv();
     });
 
-    it("binds the v2 existing-Account constraint and rejects an unknown signing identity without side effects", async () => {
+    it("binds the v2 existing-Account constraint and refuses an unknown signing identity as account-not-found without side effects", async () => {
         harness.resetEnv({
             HAPPIER_PUBLIC_SERVER_URL: "https://server-a.example.test/api",
             HAPPIER_SERVER_IDENTITY_ID: "srv_challenge_a",
@@ -1221,7 +1222,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             },
         });
         expect(malformedContentBindingResponse.statusCode).toBe(401);
-        expect(malformedContentBindingResponse.json()).toEqual({ error: "Invalid token" });
+        expect(malformedContentBindingResponse.json()).toEqual({ error: "account-not-found" });
 
         const retryIssued = await app.inject({
             method: "POST",
@@ -1240,8 +1241,9 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             }),
         });
 
+        // Restore on a signup-enabled Home: an unknown key is a typed refusal, never a new Account.
         expect(response.statusCode).toBe(401);
-        expect(response.json()).toEqual({ error: "Invalid token" });
+        expect(response.json()).toEqual({ error: "account-not-found" });
         await expect(db.account.findUnique({ where: { publicKey } })).resolves.toBeNull();
         await expect(Promise.all([
             db.account.count(),

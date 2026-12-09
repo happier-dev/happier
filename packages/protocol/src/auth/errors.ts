@@ -11,6 +11,8 @@ export const AUTH_ERROR_CODES = [
   'signup-provider-disabled',
   'signup-disabled',
   'account-disabled',
+  // Restore proved a key that matches no Account on this Home; nothing was provisioned.
+  'account-not-found',
   'provider-required',
   'not-eligible',
   AUTH_KEY_CHALLENGE_V2_ERROR_CODES.required,

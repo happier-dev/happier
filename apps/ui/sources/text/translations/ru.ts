@@ -3886,6 +3886,7 @@ export const ru: TranslationStructure = {
     secretKeyInputLabel: "Ключ восстановления",
     pasteFromClipboard: "Вставить из буфера обмена",
     lostYourKey: "Потеряли ключ?",
+    createAccountWithKeyInstead: "Создать новый аккаунт",
     linkNewDeviceTitle: "Привязать новое устройство",
     linkNewDeviceSubtitle: "Отсканируйте QR-код, отображаемый на новом устройстве, чтобы привязать его к этой учетной записи",
     pairingConnectionWarningTitle: "Нет подключения к Home",
@@ -8158,6 +8159,7 @@ export const ru: TranslationStructure = {
       machineOperationUnsupported: "Выбранная машина не поддерживает это действие. Выберите другую машину.",
       signupDisabled: "На этом Home отключено создание новых аккаунтов. Войдите в существующий аккаунт или попросите администратора Home включить регистрацию.",
       accountDisabled: ({ home }: { home: string }) => `Этот аккаунт отключён в ${home}. Обратитесь к администратору Home.`,
+      recoveryKeyAccountNotFound: ({ home }: { home: string }) => `В ${home} нет аккаунта с этим ключом восстановления. Проверьте ключ или что это нужный Home.`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} ответил как другой Home, а не тот, что сохранён здесь. Вход не выполнен. Проверьте адрес или добавьте этот Home как новый.`,
       homeAddressMismatchTitle: 'Это нужный Home?',

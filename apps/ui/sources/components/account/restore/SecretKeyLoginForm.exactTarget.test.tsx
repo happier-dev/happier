@@ -291,6 +291,54 @@ it.each([
     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: fixture.home.homeServerIdentityId })).toEqual(previous);
 });
 
+it('refuses an unknown recovery key on a signup-enabled Home and creates an Account only when the person chooses to', async () => {
+    const fixture = createDirectoryHttpFixture();
+    const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
+        source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+    const homeId = fixture.home.homeServerIdentityId;
+    const features = createRootLayoutFeaturesResponse({ capabilities: { auth: { keyChallenge: { v2: true } },
+        serverIdentity: { serverIdentityId: homeId }, server: { canonicalServerUrl: home.serverUrl } } });
+    const provisioned: string[] = [];
+    // The Home boundary mirrors the key-challenge route for a key it has never seen on a
+    // signup-enabled Home: an ML-DSA proof has no enrolled verifier, an Ed25519 restore proof is
+    // refused with the typed cause, and only an Ed25519 proof without the restore intent provisions.
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (path === '/v1/auth/ping') return Response.json({});
+        expect(endpoint).toBe(home.serverUrl);
+        if (path === '/v1/features') return Response.json(features);
+        if (path === '/v1/auth/challenge') return Response.json({ challengeId: `challenge-${boundary.request.mock.calls.length}`,
+            nonce: 'nonce', issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            audience: { origin: home.serverUrl, serverIdentityId: homeId } });
+        if (path === '/v1/auth') {
+            const body = JSON.parse(String(init?.body)) as { proofSuite?: string; requireExistingAccount?: true; publicKey: string };
+            if (body.proofSuite === 'ml-dsa-65') return Response.json({ error: 'Invalid signature' }, { status: 401 });
+            if (body.requireExistingAccount) return Response.json({ error: 'account-not-found' }, { status: 401 });
+            provisioned.push(body.publicKey);
+            return Response.json({ success: true, token: fixture.token });
+        }
+        if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+        throw new Error(`Unexpected request: ${path}`);
+    });
+    const onAuthenticated = vi.fn();
+    const previous = await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: homeId });
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><SecretKeyLoginForm
+        target={{ endpointUrl: home.serverUrl, canonicalServerUrl: home.serverUrl, serverId: homeId,
+            serverIdentityId: homeId, requireKeyChallengeV2: true }}
+        onAuthenticated={onAuthenticated} /></AuthProvider>);
+    await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', 'A'.repeat(43)); });
+    await screen.pressByTestIdAsync('restore-manual-submit');
+    await vi.waitFor(() => expect(screen!.findByTestId('restore-manual-secret-error')?.props.children)
+        .toBe(t('errors.recoveryKeyAccountNotFound', { home: home.serverUrl })));
+    expect(provisioned).toEqual([]);
+    expect(onAuthenticated).not.toHaveBeenCalled();
+    expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: homeId })).toEqual(previous);
+    expect(screen.findByTestId('restore-manual-secret-input')?.props.value).toBe('A'.repeat(43));
+
+    await screen.pressByTestIdAsync('restore-manual-create-account');
+    await vi.waitFor(() => expect(onAuthenticated).toHaveBeenCalledWith({ token: fixture.token, secret: 'A'.repeat(43), custody: 'historical' }));
+    expect(provisioned).toHaveLength(1);
+});
+
 it.each([
     { label: 'standalone', wizard: false },
     { label: 'root-owned onboarding', wizard: true },
