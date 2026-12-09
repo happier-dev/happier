@@ -78,6 +78,7 @@ export type PluginRuntimeHookOperations = RuntimeTurnOperations & Readonly<{
     interruptPendingInputAndRun?: PluginRuntimeInterruptPendingInputAndRun;
     rollbackConversation?: SessionRollbackRuntimeFacet['rollbackConversation'];
     readExecutionRunRolePolicy?: SessionRuntimeControls['readExecutionRunRolePolicy'];
+    controlNativeSubagent?: SessionRuntimeControls['controlNativeSubagent'];
     refreshGoal?: SessionRuntimeControls['refreshGoal'];
     refreshSkills?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionRuntime['refreshSkills'];
     setGoal?: SessionRuntimeControls['setGoal'];

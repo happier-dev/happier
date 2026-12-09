@@ -4,7 +4,8 @@ import type { Message, ToolCallMessage } from '../../messages/index.js';
 import { buildToolCallMessageRouteId } from '../../messages/index.js';
 
 import type { SessionSubagent } from './subagentTypes.js';
-import { isAsyncSubAgentLaunchToolResult, isGenericSubAgentToolName, readSubAgentToolResultStatus, readSubAgentToolSidechainId } from '@happier-dev/protocol/tools/v2';
+import { NativeSubagentControlCapabilitiesV1Schema } from '@happier-dev/protocol/sessions/subagents';
+import { isAsyncSubAgentLaunchToolResult, isGenericSubAgentToolName, readSubAgentToolResultRecord, readSubAgentToolResultStatus, readSubAgentToolSidechainId } from '@happier-dev/protocol/tools/v2';
 import { resolvePendingPermissionRouteForSubAgentTool } from './resolvePendingPermissionRouteForSubAgentTool.js';
 
 function readNonEmptyString(value: unknown): string | null {
@@ -92,10 +93,14 @@ export function deriveSubAgentSidechainSubagents(params: Readonly<{
         const updatedAtMs = readToolCallObservedAtMs(toolMessage);
         const finishedAtMs = readToolCallFinishedAtMs(toolMessage);
         const model = readSubAgentResultModel(toolMessage);
+        const status = deriveSubAgentStatus(toolMessage);
+        const control = toolId && status === 'running'
+            ? NativeSubagentControlCapabilitiesV1Schema.safeParse(readSubAgentToolResultRecord(toolMessage.tool.input)?.nativeChildControl)
+            : null;
         subagents.set(id, { message: toolMessage, subagent: {
             id,
             kind: 'subagent_sidechain',
-            status: deriveSubAgentStatus(toolMessage),
+            status,
             display: {
                 title: readSubAgentDisplayTitle(toolMessage),
                 ...(model ? { subtitle: model } : {}),
@@ -110,7 +115,7 @@ export function deriveSubAgentSidechainSubagents(params: Readonly<{
             capabilities: {
                 canOpen: true,
                 canSend: false,
-                canStop: false,
+                canStop: control?.success === true && control.data.stop === true,
                 canLaunchChild: false,
                 canDelete: false,
                 canOpenAdvancedRun: false,

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { SESSION_SUBAGENTS_CONTROL_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 
 import type { ContextMenuItem } from '@/components/ui/forms/dropdown/ContextMenu';
 import { Modal } from '@/modal';
@@ -33,11 +34,12 @@ export function useSessionSubagentActions(params: Readonly<{
     const { subagent, sessionId } = params;
     const exactServerId = params.serverId?.trim() || null;
     const runId = subagent.runRef?.runId?.trim() || null;
+    const nativeToolId = subagent.kind === 'subagent_sidechain' ? subagent.transcript?.toolId ?? null : null;
     const teammate = subagent.recipient?.kind === 'agent_team_member' ? subagent.recipient : null;
     const pendingRef = React.useRef(false);
     const actionExecution = useMountedActionExecution(exactServerId);
 
-    const canStop = exactServerId !== null && subagent.capabilities.canStop && runId !== null;
+    const canStop = exactServerId !== null && subagent.capabilities.canStop && (runId !== null || nativeToolId !== null);
     const canDelete = exactServerId !== null && subagent.capabilities.canDelete && teammate !== null;
 
     const items = React.useMemo((): readonly ContextMenuItem[] => {
@@ -62,12 +64,18 @@ export function useSessionSubagentActions(params: Readonly<{
         return result;
     }, [canDelete, canStop, params.onOpenAdvanced, params.onOpenFull, subagent.id]);
 
-    const stopRun = React.useCallback(() => {
-        if (!runId || !exactServerId || pendingRef.current) return;
+    const stop = React.useCallback(() => {
+        if (!canStop || pendingRef.current) return;
+        const target = runId
+            ? { actionId: 'execution.run.stop' as const, input: { sessionId, runId } }
+            : nativeToolId
+                ? { actionId: SESSION_SUBAGENTS_CONTROL_ACTION_ID, input: { sessionId, toolId: nativeToolId, command: { kind: 'stop' } } }
+                : null;
+        if (!target) return;
         pendingRef.current = true;
         fireAndForget((async () => {
             try {
-                const result = await actionExecution.execute('execution.run.stop', { sessionId, runId });
+                const result = await actionExecution.execute(target.actionId, target.input);
                 if (!result.ok && actionExecution.isCurrent()) {
                     Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(result, t('runs.stop.failedToStopRun')));
                 }
@@ -78,8 +86,8 @@ export function useSessionSubagentActions(params: Readonly<{
             } finally {
                 pendingRef.current = false;
             }
-        })(), { tag: 'useSessionSubagentActions.stopRun' });
-    }, [exactServerId, runId, sessionId, actionExecution.execute, actionExecution.isCurrent]);
+        })(), { tag: 'useSessionSubagentActions.stop' });
+    }, [canStop, nativeToolId, runId, sessionId, actionExecution.execute, actionExecution.isCurrent]);
 
     const deleteTeammate = React.useCallback(() => {
         if (!teammate || !exactServerId || pendingRef.current) return;
@@ -114,9 +122,9 @@ export function useSessionSubagentActions(params: Readonly<{
         const id = itemId as SessionSubagentActionId;
         if (id === 'open-full') onOpenFull?.();
         else if (id === 'advanced') onOpenAdvanced?.();
-        else if (id === 'stop') stopRun();
+        else if (id === 'stop') stop();
         else if (id === 'delete') deleteTeammate();
-    }, [deleteTeammate, onOpenAdvanced, onOpenFull, stopRun]);
+    }, [deleteTeammate, onOpenAdvanced, onOpenFull, stop]);
 
     return { items, select, approval: actionExecution.approval };
 }

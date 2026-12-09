@@ -624,6 +624,7 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "sessions_spawn_connected_services_list",
   "sessions_spawn_mcp_servers_preview",
   "sessions_spawn_profiles_list",
+  "sessions_subagents_control",
   "settings_get",
   "settings_invoke",
   "settings_list",

@@ -464,12 +464,13 @@ async function requestCodexTurnInterrupt(params: Readonly<{
   threadId: string;
   turnId: string;
   waitForProviderTerminal?: () => Promise<boolean>;
+  signal?: AbortSignal;
 }>): Promise<'requested' | 'providerTerminal'> {
   try {
     await params.client.request('turn/interrupt', {
       threadId: params.threadId,
       turnId: params.turnId,
-    });
+    }, params.signal ? { signal: params.signal } : undefined);
     return 'requested';
   } catch (error) {
     // Native start acknowledges an installed task. A refused interrupt may
@@ -3834,6 +3835,22 @@ export function createCodexAppServerRuntime(
   };
 
   const runtime: CodexAppServerRuntime = {
+    async controlNativeSubagent(request, options) {
+      options?.signal?.throwIfAborted();
+      // Codex permits an exact interrupt but restricts direct input to these threads.
+      if (request.command.kind !== 'stop') return { status: 'unsupported' };
+      const child = nativeChildren.readRunningChild(request.toolId);
+      if (!child) return { status: 'not_running' };
+      if (!client) return { status: 'unavailable' };
+      try {
+        await requestCodexTurnInterrupt({ client, threadId: child.threadId, turnId: child.turnId, signal: options?.signal });
+        return { status: 'requested' };
+      } catch (error) {
+        options?.signal?.throwIfAborted();
+        const rejection = readJsonRpcApplicationRejection(error);
+        return { status: rejection ? 'rejected' : 'unavailable' };
+      }
+    },
     goals: createCodexGoalControl(params.goalProjection ?? createCodexGoalProjection(), async (context, run) => {
       context.signal.throwIfAborted();
       return await run(await ensureClient());

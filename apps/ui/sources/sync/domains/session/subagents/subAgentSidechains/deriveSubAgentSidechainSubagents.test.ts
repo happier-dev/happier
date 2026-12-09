@@ -24,6 +24,7 @@ function subAgentToolMessage(params: Readonly<{
     name?: string;
     state: 'running' | 'completed' | 'error';
     result?: unknown;
+    nativeChildControl?: { stop: true };
 }>): ToolCallMessage {
     return {
         kind: 'tool-call',
@@ -34,7 +35,7 @@ function subAgentToolMessage(params: Readonly<{
             id: 'toolu_01HuJR8jRr2sKnGNb1T4ReD4',
             name: params.name ?? 'Agent',
             state: params.state,
-            input: { name: 'Reviewer' },
+            input: { name: 'Reviewer', ...(params.nativeChildControl ? { nativeChildControl: params.nativeChildControl } : {}) },
             createdAt: LAUNCHED_AT,
             startedAt: LAUNCHED_AT,
             completedAt: params.state === 'running' ? null : LAUNCHED_AT + 3,
@@ -99,4 +100,13 @@ describe('deriveSubAgentSidechainSubagents — model attribution', () => {
         const message = subAgentToolMessage({ name: 'SubAgent', state: 'completed', result: { status: 'completed', content: 'Done.' } });
         expect(deriveSingle([message]).display.subtitle).toBeUndefined();
     });
+});
+
+it('offers Stop only for an active sidechain with native Stop support', () => {
+    const running = deriveSingle([subAgentToolMessage({ name: 'SubAgent', state: 'running', nativeChildControl: { stop: true } })]);
+    const completed = deriveSingle([subAgentToolMessage({ name: 'SubAgent', state: 'completed', nativeChildControl: { stop: true } })]);
+    const unsupported = deriveSingle([subAgentToolMessage({ name: 'SubAgent', state: 'running' })]);
+    expect(running.capabilities.canStop).toBe(true);
+    expect(completed.capabilities.canStop).toBe(false);
+    expect(unsupported.capabilities.canStop).toBe(false);
 });

@@ -44,6 +44,7 @@ export {
   canonicalizeGenericSubAgentToolName,
   isAsyncSubAgentLaunchToolResult,
   readSubAgentToolResultStatus,
+  readSubAgentToolResultRecord,
   isGenericSubAgentToolName,
   isSubAgentTranscriptToolName,
   readSubAgentToolRunId,

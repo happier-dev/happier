@@ -21,6 +21,7 @@ export function createCodexNativeChildObserver(params: Readonly<{
   readFailureMessage(notificationParams: unknown): string;
 }>) {
   // Provider lineage admits a child. Foreign threads observed on a shared server do not.
+  const nativeChildControl = { stop: true } as const;
   const nativeChildren = new Map<string, { parentThreadId: string; nickname?: string | null }>();
   type NativeChildTurn = {
     key: string;
@@ -41,7 +42,7 @@ export function createCodexNativeChildObserver(params: Readonly<{
       const nickname = provenance?.nickname;
       if (provenance) provenance.nickname = null;
       params.publish({ kind: 'tool-call', toolCallId, toolName: 'SubAgent',
-        toolInput: { ...transcript, parentThreadId: child.parentThreadId, ...(nickname ? { nickname } : {}) },
+        toolInput: { ...transcript, parentThreadId: child.parentThreadId, nativeChildControl, ...(nickname ? { nickname } : {}) },
       });
     } else {
       params.publish({ kind: 'tool-result', toolCallId,
@@ -161,5 +162,15 @@ export function createCodexNativeChildObserver(params: Readonly<{
     return;
   };
 
-  return { registerProvenance, observe };
+  const readRunningChild = (toolId: string): Readonly<{ threadId: string; turnId: string }> | undefined => {
+    // The existing vendor turn map is authoritative for identities and terminal receipts.
+    for (const turns of nativeChildTurns.values()) {
+      for (const child of turns.values()) {
+        if (child.key === toolId && !child.terminal) return child;
+      }
+    }
+    return undefined;
+  };
+
+  return { registerProvenance, observe, readRunningChild };
 }

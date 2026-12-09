@@ -40,11 +40,51 @@ function fixture(codeModePreference?: CodexCodeModePreference) {
     host: { baseProcessEnv: {}, logger: { debug: vi.fn(), warn: vi.fn() }, createClient: async () => client, subagents },
   });
   runtime.events.subscribe((event) => events.push(event));
-  createCodexNativeAppServerSessionRuntime(runtime, 'session').watch((event) => nativeEvents.push(AgentSessionRuntimeEventSchema.parse(event)));
-  return { runtime, events, nativeEvents, observations, requests, async notify(method: string, params: unknown) { nativeReceipts.publish(method, params); await handlers.get(method)?.(params); } };
+  const session = createCodexNativeAppServerSessionRuntime(runtime, 'session');
+  session.watch((event) => nativeEvents.push(AgentSessionRuntimeEventSchema.parse(event)));
+  return { runtime, session, events, nativeEvents, observations, requests, async notify(method: string, params: unknown) { nativeReceipts.publish(method, params); await handlers.get(method)?.(params); } };
 }
 
 describe('managed Codex native children', () => {
+  it('stops the selected live child without interrupting its sibling or parent', async () => {
+    const f = fixture();
+    try {
+      await startCodexAppServerRuntime(f.runtime);
+      await f.runtime.send({ text: 'Delegate' }, { turnId: 'host-turn' });
+      for (const [id, parentThreadId] of [['child', 'parent'], ['sibling', 'parent'], ['foreign', 'other']]) {
+        await f.notify('thread/started', { thread: { id, parentThreadId } });
+        await f.notify('turn/started', { threadId: id, turn: { id: 'work' } });
+      }
+      await f.notify('item/agentMessage/delta', { threadId: 'child', turnId: 'work', itemId: 'live', delta: 'Visible progress' });
+      const child = f.nativeEvents.find(event => event.kind === 'tool-call' && event.toolName === 'SubAgent');
+      if (child?.kind !== 'tool-call') throw new Error('Missing child transcript anchor');
+      expect(f.nativeEvents).toContainEqual(expect.objectContaining({ kind: 'message-delta', sidechainId: 'child', text: 'Visible progress' }));
+      const stop = f.session.controlNativeSubagent;
+      expect(stop).toBeTypeOf('function');
+      if (!stop) throw new Error('Missing native child control');
+      await expect(stop({ toolId: JSON.stringify(['foreign', 'work']), command: { kind: 'stop' } }))
+        .resolves.toEqual({ status: 'not_running' });
+      await expect(stop({ toolId: child.toolCallId, command: { kind: 'steer', text: 'Change direction' } }))
+        .resolves.toEqual({ status: 'unsupported' });
+      await expect(stop({ toolId: child.toolCallId, command: { kind: 'stop' } }))
+        .resolves.toEqual({ status: 'requested' });
+      expect(f.requests.filter(request => request.method === 'turn/interrupt')).toEqual([
+        { method: 'turn/interrupt', params: { threadId: 'child', turnId: 'work' } },
+      ]);
+      await f.notify('turn/completed', { threadId: 'child', turn: { id: 'work', status: 'interrupted' } });
+      await expect(stop({ toolId: child.toolCallId, command: { kind: 'stop' } }))
+        .resolves.toEqual({ status: 'not_running' });
+      await f.notify('turn/completed', { threadId: 'sibling', turn: { id: 'work', status: 'completed' } });
+      await f.notify('turn/completed', { threadId: 'parent', turn: { id: 'parent-turn', status: 'completed' } });
+      await waitForCodexAppServerRuntimeTurnCompletion(f.runtime);
+      expect(f.observations.filter(observation => observation.status !== 'running')).toMatchObject([
+        { groupId: 'child', status: 'aborted' },
+        { groupId: 'sibling', status: 'completed' },
+      ]);
+      expect(f.nativeEvents).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'host-turn' }));
+    } finally { await f.runtime.dispose(); }
+  });
+
   it.each([true, false])('binds the Code Mode override to the native thread when the feature is %s', async enabled => {
     const f = fixture({ codexCodeModeEnabled: 'on', sessionsCodeModeEnabled: enabled });
     try {

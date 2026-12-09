@@ -3645,6 +3645,12 @@ export function createNativeAgentSessionOperations(
         : undefined;
     const operations: PluginRuntimeHookOperations = Object.freeze({
         ...directHostControls,
+        ...(session.controlNativeSubagent ? {
+            controlNativeSubagent: async (request, options) => {
+                if (activeControlUnavailable()) return { status: 'unavailable' as const };
+                return await session.controlNativeSubagent!(request, options);
+            },
+        } : {}),
         ...(session.runtimeAuth ? { runtimeAuth: session.runtimeAuth } : {}),
         admitAgentSessionRealtimeInput(input) {
             const caller = AgentStartSessionCallerV1Schema.safeParse(input.agentStartCaller);

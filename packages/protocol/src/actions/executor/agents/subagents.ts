@@ -6,12 +6,12 @@ import { EXECUTION_RUN_ACTION_PERMISSION_MODES, defaultExecutionRunPermissionMod
 import { resolveRunStartModelAndConfig } from '../agentStartAdmission.js';
 import { normalizeId } from '../inputReading.js';
 import { completeActionResult, completeExecutionRunServiceActionResult } from '../resultProjection.js';
-import type { SubagentRefInputV1, SubagentStatusV1, SubagentLifecycleDetailV1 } from '../../../sessions/subagents/subagentRefV1.js';
+import { NativeSubagentControlResultV1Schema, type SubagentRefInputV1, type SubagentStatusV1, type SubagentLifecycleDetailV1 } from '../../../sessions/subagents/subagentRefV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import type { ActionExecuteResult } from '../types.js';
-import { SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID, SIDE_QUESTION_START_ACTION_ID } from '../../actionIds.js';
-import type { SubagentReadOperand } from '../../specs/session/subagents.js';
+import { SESSION_SUBAGENTS_CONTROL_ACTION_ID, SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID, SIDE_QUESTION_START_ACTION_ID } from '../../actionIds.js';
+import type { SubagentControlInput, SubagentReadOperand } from '../../specs/session/subagents.js';
 import { readLlmTaskPermissionModeV1, resolveLlmTaskRunnerV1 } from '../../../llm/tasks/llmTaskRunnerSelection.js';
 import { parseBackendTargetKeyV2 } from '../../../backends/targets/backendTargetRefV2.js';
 
@@ -243,6 +243,19 @@ export async function dispatchAgentsSubagents2(inv: Pick<CoreInvocation, 'action
             ...(typeof data.beforeSeq === 'number' ? { beforeSeq: data.beforeSeq } : {}),
           }, ctx);
           return completeActionResult(res);
+        }
+
+        if (actionId === SESSION_SUBAGENTS_CONTROL_ACTION_ID) {
+          if (!deps.subagentsControl) {
+            return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+          }
+          const outcome = await deps.subagentsControl(parsed.data as SubagentControlInput, ctx);
+          const receipt = NativeSubagentControlResultV1Schema.safeParse(outcome);
+          if (receipt.success && receipt.data.status !== 'requested') {
+            const errorCode = `native_subagent_${receipt.data.status}`;
+            return { ok: false, errorCode, error: errorCode };
+          }
+          return completeActionResult(outcome);
         }
 
         if (actionId === SESSION_SUBAGENTS_GET_ACTION_ID) {

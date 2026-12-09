@@ -415,6 +415,7 @@ export function listActionSpecRpcRegistrations(): readonly ActionSpecRpcRegistra
     ["action.invoke",{"voiceClientToolName":"invokeAction","rpcMethod":"action.invoke"}],
     ["sessions.subagents.list",{"rpcMethod":"sessions.subagents.list"}],
     ["sessions.subagents.get",{"rpcMethod":"sessions.subagents.get"}],
+    ["sessions.subagents.control",{"mcpToolName":"sessions_subagents_control","rpcMethod":"session.nativeSubagent.control"}],
     ["sessions.subagents.watch",{"rpcMethod":"sessions.subagents.watch"}],
     ["sessions.subagents.upsert",{"rpcMethod":"sessions.subagents.upsert"}],
     ["sessions.subagents.updateStatus",{"rpcMethod":"sessions.subagents.updateStatus"}],

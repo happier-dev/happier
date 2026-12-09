@@ -7,11 +7,12 @@ import { z } from '../../../zodRuntimePolicy.js';
 import { delegateStartCompletion, planStartCompletion } from '../executionRunCompletion.js';
 import { EXECUTION_RUN_ACTION_PERMISSION_INPUTS, EXECUTION_RUN_ACTION_PERMISSION_MODE_DESCRIPTION } from '../../executionRunActionPermissionMode.js';
 import { SubagentLifecycleDetailV1Schema, SubagentRefInputV1Schema, SubagentRefV1Schema, SubagentStatusV1Schema } from '../../../sessions/subagents/subagentRefV1.js';
-import { RPC_METHODS } from '../../../rpc/methods.js';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '../../../rpc/methods.js';
+import { NativeSubagentControlRequestV1Schema, NativeSubagentControlResultV1Schema } from '../../../sessions/subagents/subagentRefV1.js';
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
-import { resolveExecutionRunMachineRuntimeDemand } from '../../executor/sessionScope.js';
-import { SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID, SIDE_QUESTION_START_ACTION_ID } from '../../actionIds.js';
+import { resolveExecutionRunMachineRuntimeDemand, resolveSessionDriveMachineRuntimeDemandV1 } from '../../executor/sessionScope.js';
+import { SESSION_SUBAGENTS_CONTROL_ACTION_ID, SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID, SIDE_QUESTION_START_ACTION_ID } from '../../actionIds.js';
 import { ExecutionRunStartResponseSchema } from '../../../execution/runs/responseSchemas.js';
 import { AgentActivityStatusV1Schema } from '../../../sessions/work/agentActivity/agentActivityStatusV1.js';
 
@@ -32,6 +33,10 @@ export const SubagentListInputSchema = lazyZodSchema(() => z.looseObject({
 }));
 
 export const SubagentGetInputSchema = SubagentReadOperandSchema;
+const SubagentControlInputSchema = lazyZodSchema(() => z.extend(NativeSubagentControlRequestV1Schema, {
+  sessionId: subagentId(),
+}));
+export type SubagentControlInput = z.infer<typeof SubagentControlInputSchema>;
 
 const SubagentRosterRowSchema = lazyZodSchema(() => z.object({
   id: subagentId(),
@@ -410,6 +415,26 @@ function createSubagentActionSpecs() {
         { path: 'beforeSeq', title: 'Roster cursor', widget: 'text' },
       ],
     },
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: SESSION_SUBAGENTS_CONTROL_ACTION_ID,
+    executionPlacement: 'session',
+    approval: { result: 'none' },
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
+    originalExecution: { daemonIngressSurfaces: [] },
+    title: 'Control a session subagent',
+    description: 'Stop or steer an active native child using its tool id from the parent Session. Available commands depend on the Agent.',
+    safety: 'safe',
+    sideEffectClass: 'write',
+    placements: [],
+    sessionTarget: { field: 'sessionId', cardinality: 'one' },
+    bindings: {
+      mcpToolName: 'sessions_subagents_control',
+      rpcMethod: SESSION_RPC_METHODS.SESSION_NATIVE_SUBAGENT_CONTROL,
+    },
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
+    inputSchema: SubagentControlInputSchema,
+    outputSchema: NativeSubagentControlResultV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
     id: 'sessions.subagents.watch', executionPlacement: 'session', approval: {result: 'required'},

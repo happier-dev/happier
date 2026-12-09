@@ -11,6 +11,16 @@ export type SubagentRegistryActionInputById = {
         beforeSeq?: number | undefined;
     };
     readonly "sessions.subagents.get": ActionDtoShape_c0f24743413aee41;
+    readonly "sessions.subagents.control": {
+        toolId: string;
+        command: {
+            kind: 'steer';
+            text: string;
+        } | {
+            kind: 'stop';
+        };
+        sessionId: string;
+    };
     readonly "sessions.subagents.watch": {
         [x: string]: unknown;
         parentSessionId?: string | undefined;
@@ -48,6 +58,9 @@ export type SubagentRegistryActionResultById = {
             messages: JsonValue[];
             nextBeforeSeq: null | number;
         };
+    };
+    readonly "sessions.subagents.control": {
+        status: 'not_running' | 'rejected' | 'requested' | 'unavailable' | 'unsupported';
     };
     readonly "sessions.subagents.watch": {
         [x: string]: unknown;

@@ -203,6 +203,7 @@ export type CodexAppServerSession = Readonly<{
     options?: CodexAppServerSendOptions,
   ): Promise<CodexAppServerSendResult>;
   cancel?(expectedTurnId?: string): Promise<CodexAppServerCancelResult>;
+  controlNativeSubagent?: AgentSessionRuntime['controlNativeSubagent'];
   compact(request: AgentSessionCompactRequest): Promise<AgentSessionCompactResult>;
   permissions?: Readonly<{ capability: 'inline' }>;
   updateConfig?(update: Readonly<{

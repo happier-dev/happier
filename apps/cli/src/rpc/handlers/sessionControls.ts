@@ -19,6 +19,7 @@ import type { SessionUsageLimitRecoveryResumePromptModeV1, SessionConnectedServi
 import { SessionWorkStateV1Schema, readDisplayableSessionWorkStateV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { SessionMediaMessageMetaV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { NativeSubagentControlRequestV1Schema } from '@happier-dev/protocol/sessions/subagents';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import type { Metadata } from '@/api/types';
@@ -41,6 +42,7 @@ import {
 } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult';
 
 export type SessionRuntimeControls = {
+  controlNativeSubagent?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionRuntime['controlNativeSubagent'];
   openAgentTerminalPresentation?: import('@/agent/runtime/session/loop/terminalRemoteModeRuntime').HostSessionTerminalRemoteModeLoop['openAgentTerminalPresentation'];
   readExecutionRunRolePolicy?: (request: import('@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc').SessionExecutionRunRolePolicyRequestV1) =>
     import('@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc').SessionGoalRolePolicyDecisionV1;
@@ -296,6 +298,13 @@ export function registerSessionControlHandlers(
     }>) => Promise<unknown> | unknown) | null;
   }>,
 ): void {
+  rpc.registerHandler(SESSION_RPC_METHODS.SESSION_NATIVE_SUBAGENT_CONTROL, async (raw: unknown, context) => {
+    const parsed = NativeSubagentControlRequestV1Schema.safeParse(raw);
+    if (!parsed.success) return invalidInput();
+    const control = opts.sessionRuntimeControls?.controlNativeSubagent;
+    return control ? await control(parsed.data, { signal: context?.signal }) : { status: 'unsupported' };
+  });
+
   rpc.registerHandler(SESSION_RPC_METHODS.SESSION_WORKFLOW_STEP_WITHDRAW, async (raw: unknown) => {
     const parsed = workflowStepWithdrawRequestSchema.safeParse(raw);
     if (!parsed.success) return invalidInput();

@@ -5,6 +5,7 @@ import type {
   TerminalHostHandle,
 } from '@happier-dev/agents';
 import type { AgentTerminalLaunchPlan, AgentTerminalLaunchRequest } from './surfaces.js';
+import type { NativeSubagentControlRequestV1, NativeSubagentControlResultV1 } from '@happier-dev/protocol/sessions/subagents';
 import type { AgentSessionCatalogChangedEventV1, AgentSessionIdleCompactionPreferenceV1, AgentUsageObservedPayloadV1, AssistantMessagePhaseV1 } from './sessionProtocolTypes.js';
 export type { AgentSessionIdleCompactionPreferenceV1 } from './sessionProtocolTypes.js';
 
@@ -955,6 +956,11 @@ export interface AgentSessionRuntime extends Disposable {
     request: AgentSessionSendRequest,
     options?: Readonly<{ signal?: AbortSignal }>,
   ): Promise<AgentSessionSendResult>;
+  /** Targets an observed child tool invocation of this live Session. */
+  controlNativeSubagent?(
+    request: NativeSubagentControlRequestV1,
+    options?: Readonly<{ signal?: AbortSignal }>,
+  ): Promise<NativeSubagentControlResultV1>;
   cancel?(
     request: Readonly<{
       turnId: string;

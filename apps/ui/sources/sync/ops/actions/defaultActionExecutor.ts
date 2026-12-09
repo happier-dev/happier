@@ -3516,6 +3516,11 @@ function deferActionPort<T>(create: () => T): () => T {
     sessionTurnCancel: ({ sessionId, serverId, signal }) =>
       withAccountLifetime(signal, ownedSignal => sessionAbort(sessionId, { serverId: serverId ?? undefined, signal: ownedSignal })),
 
+    subagentsControl: ({ sessionId, ...request }, context) => actionSessionRpc({
+      sessionId, serverId: accountContext?.serverId ?? context.serverId, signal: context.signal,
+      method: SESSION_RPC_METHODS.SESSION_NATIVE_SUBAGENT_CONTROL, payload: request,
+    }, accountContext?.accountLifetime.scope),
+
     sessionTerminalComposerClear: async ({ sessionId, expectedStateAtMs, serverId }) =>
       await actionSessionRpc({
         sessionId,

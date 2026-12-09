@@ -11,6 +11,27 @@ import { SubagentGroupRefV1Schema } from './subagentGroupRefV1.js';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
 import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.js';
 
+export const NativeSubagentControlCapabilitiesV1Schema = lazyZodSchema(() => z.strictObject({
+  stop: z.optional(z.literal(true)),
+  steer: z.optional(z.literal(true)),
+}));
+export type NativeSubagentControlCapabilitiesV1 = z.infer<typeof NativeSubagentControlCapabilitiesV1Schema>;
+
+export const NativeSubagentControlCommandV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('stop') }),
+  z.strictObject({ kind: z.literal('steer'), text: z.string().check(z.refine(value => value.trim().length > 0)) }),
+]));
+export const NativeSubagentControlRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  toolId: NonBlankOpaqueIdentifierSchema,
+  command: NativeSubagentControlCommandV1Schema,
+}));
+export type NativeSubagentControlRequestV1 = z.infer<typeof NativeSubagentControlRequestV1Schema>;
+
+export const NativeSubagentControlResultV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.enum(['requested', 'not_running', 'unsupported', 'unavailable', 'rejected']),
+}));
+export type NativeSubagentControlResultV1 = z.infer<typeof NativeSubagentControlResultV1Schema>;
+
 export const SubagentKindV1Schema = lazyZodSchema(() => z.enum(['execution-run', 'native', 'custom']));
 export type SubagentKindV1 = z.infer<typeof SubagentKindV1Schema>;
 

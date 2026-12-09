@@ -628,6 +628,7 @@ export const SESSION_RPC_METHODS = {
   SESSION_STRUCTURED_QUESTION_RESPOND_V1: 'session.structuredQuestion.respond.v1',
   /** FIN coordinator control for an exact prepared Session workflow-step input. */
   SESSION_WORKFLOW_STEP_WITHDRAW: 'session.workflowStep.withdraw',
+  SESSION_NATIVE_SUBAGENT_CONTROL: 'session.nativeSubagent.control',
   SESSION_USER_MESSAGE_SEND: 'session.userMessage.send',
   /** Host-private native Agent tool transport; the live Session stamps all authority. */
   SESSION_AGENT_TOOL_CALL_V1: 'session.agentTool.call.v1',

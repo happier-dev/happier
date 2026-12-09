@@ -6,6 +6,12 @@ export {
 } from './subagentGroupRefV1.js';
 
 export {
+  NativeSubagentControlCapabilitiesV1Schema,
+  NativeSubagentControlRequestV1Schema,
+  NativeSubagentControlResultV1Schema,
+  type NativeSubagentControlCapabilitiesV1,
+  type NativeSubagentControlRequestV1,
+  type NativeSubagentControlResultV1,
   SubagentDisplayV1Schema,
   SubagentKindV1Schema,
   SubagentLifecycleDetailV1Schema,
