@@ -104,7 +104,10 @@ const STATE_VARIANT: Readonly<Record<ReviewCommentStateV1, StatusPillVariant>> =
     dismissed: 'neutral',
 };
 
-export function ReviewCommentCard(props: ReviewCommentCardProps) {
+const EMPTY_MORE_DROPDOWN_ITEMS: ReadonlyArray<{ id: string; title: string; destructive?: boolean; testID: string }> = Object.freeze([]);
+const DELEGATABLE_STATES: ReadonlySet<ReviewCommentStateV1> = new Set(['proposed', 'open', 'pending_review', 'delegated']);
+
+export const ReviewCommentCard = React.memo(function ReviewCommentCard(props: ReviewCommentCardProps) {
     const { theme } = useUnistyles();
     const [localExpanded, setLocalExpanded] = React.useState(false);
     const expanded = props.expanded ?? localExpanded;
@@ -144,19 +147,25 @@ export function ReviewCommentCard(props: ReviewCommentCardProps) {
         ? reviewCommentTransitionTargetsV1(props.comment.state).filter((state) => state !== 'delegated' && state !== 'pending_review')
         : [];
     const onRow = (state: ReviewCommentStateV1) => state === 'dismissed' || isForwardTransition(state, props.comment.state);
-    const moreItems: ReadonlyArray<Readonly<{ id: string; title: string; destructive?: boolean; run: () => void }>> = [
-        ...(props.actions?.onEdit ? [{ id: 'edit', title: props.labels.edit, run: () => props.actions?.onEdit?.(props.comment) }] : []),
-        ...(props.actions?.onDelegate && ['proposed', 'open', 'pending_review', 'delegated'].includes(props.comment.state)
+    const hasEdit = Boolean(props.actions?.onEdit);
+    const hasDelegate = Boolean(props.actions?.onDelegate) && DELEGATABLE_STATES.has(props.comment.state);
+    const hasRedact = Boolean(props.actions?.onRedact);
+    const hasOverflowTransition = targets.some((state) => !onRow(state));
+    const hasMoreItems = hasEdit || hasDelegate || hasOverflowTransition || hasRedact;
+    // Build overflow menu items lazily when opened so closed comment rows allocate no menu closures.
+    const moreItems: ReadonlyArray<Readonly<{ id: string; title: string; destructive?: boolean; run: () => void }>> = moreOpen && hasMoreItems ? [
+        ...(hasEdit ? [{ id: 'edit', title: props.labels.edit, run: () => props.actions?.onEdit?.(props.comment) }] : []),
+        ...(hasDelegate
             ? [{ id: 'delegate', title: props.labels.delegate ?? props.labels.states.delegated, run: () => props.actions?.onDelegate?.(props.comment) }] : []),
         ...targets.filter((state) => !onRow(state)).map((toState) => ({
             id: transitionTestId(toState, props.comment.state),
             title: transitionLabel(props.labels, toState, props.comment.state),
             run: () => props.actions?.onTransition?.({ comment: props.comment, toState }),
         })),
-        ...(props.actions?.onRedact ? [{ id: 'redact', title: props.labels.redact, destructive: true, run: () => props.actions?.onRedact?.(props.comment) }] : []),
-    ];
+        ...(hasRedact ? [{ id: 'redact', title: props.labels.redact, destructive: true, run: () => props.actions?.onRedact?.(props.comment) }] : []),
+    ] : [];
     const replyUnavailable = isReplyUnavailable(props.comment);
-    const hasActions = targets.some(onRow) || Boolean(props.actions?.onReply) || moreItems.length > 0;
+    const hasActions = targets.some(onRow) || Boolean(props.actions?.onReply) || hasMoreItems;
 
     return (
         <View testID={props.testID} style={styles.card}>
@@ -209,13 +218,13 @@ export function ReviewCommentCard(props: ReviewCommentCardProps) {
                             testID={`${testID}-reply`}
                         />
                     ) : null}
-                    {moreItems.length > 0 ? (
+                    {hasMoreItems ? (
                         <>
                             <View style={styles.grow} />
                             <DropdownMenu
                                 open={moreOpen}
                                 onOpenChange={setMoreOpen}
-                                items={moreItems.map((item) => ({ id: item.id, title: item.title, destructive: item.destructive, testID: `${testID}-${item.id}` }))}
+                                items={moreOpen ? moreItems.map((item) => ({ id: item.id, title: item.title, destructive: item.destructive, testID: `${testID}-${item.id}` })) : EMPTY_MORE_DROPDOWN_ITEMS}
                                 onSelect={(id) => moreItems.find((item) => item.id === id)?.run()}
                                 placement="auto"
                                 matchTriggerWidth={false}
@@ -241,7 +250,7 @@ export function ReviewCommentCard(props: ReviewCommentCardProps) {
             {notice}
         </View>
     );
-}
+});
 
 const styles = StyleSheet.create((theme) => ({
     card: { gap: theme.space.s6, paddingVertical: theme.space.s12 },

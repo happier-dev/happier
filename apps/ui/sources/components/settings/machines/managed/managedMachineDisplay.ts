@@ -173,11 +173,39 @@ export type ManagedReceiptCost =
  * A country's name in the reader's language, from its ISO 3166-1 alpha-2 code. Nothing for an absent or
  * unknown code, or where the platform cannot name regions: a country is never guessed from a label.
  */
+const MAX_CACHED_REGION_DISPLAY_NAMES = 32;
+let cachedRegionDisplayNamesCtor: typeof Intl.DisplayNames | undefined;
+const regionDisplayNamesCache = new Map<string, Intl.DisplayNames>();
+
+function getRegionDisplayNames(locale: string): Intl.DisplayNames | null {
+  const Ctor = typeof Intl !== 'undefined' ? Intl.DisplayNames : undefined;
+  if (typeof Ctor !== 'function') {
+    if (cachedRegionDisplayNamesCtor !== undefined) {
+      cachedRegionDisplayNamesCtor = undefined;
+      regionDisplayNamesCache.clear();
+    }
+    return null;
+  }
+  if (cachedRegionDisplayNamesCtor !== Ctor) {
+    cachedRegionDisplayNamesCtor = Ctor;
+    regionDisplayNamesCache.clear();
+  }
+  let formatter = regionDisplayNamesCache.get(locale);
+  if (!formatter) {
+    formatter = new Ctor([locale], { type: 'region' });
+    if (regionDisplayNamesCache.size >= MAX_CACHED_REGION_DISPLAY_NAMES) {
+      regionDisplayNamesCache.clear();
+    }
+    regionDisplayNamesCache.set(locale, formatter);
+  }
+  return formatter;
+}
+
 export function countryName(countryCode: string | undefined, locale: string): string {
   const code = countryCode?.trim().toUpperCase() ?? '';
   if (!/^[A-Z]{2}$/.test(code)) return '';
   try {
-    const name = new Intl.DisplayNames([locale], { type: 'region' }).of(code);
+    const name = getRegionDisplayNames(locale)?.of(code);
     return name && name !== code ? name : '';
   } catch {
     return '';

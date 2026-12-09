@@ -28,6 +28,7 @@ import {
 } from '@/sync/domains/capabilities/reach/useReachProjection';
 import { useReachRules } from '@/sync/domains/capabilities/reach/useReachRules';
 import { t } from '@/text';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import {
   mcpServerMachineStatuses,
@@ -49,17 +50,14 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { refreshMcpServerCatalog } from '@/sync/engine/settings/mcpServerCatalogEngine';
 import { useMcpAgentTakes } from '../add/useMcpAddPlaces';
 
+const MCP_DETAIL_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ hour: '2-digit', minute: '2-digit' });
+const MCP_DETAIL_DAY_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ month: 'short', day: 'numeric' });
+
 function formatTime(ms: number): string {
-  return new Intl.DateTimeFormat(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(ms);
+  return formatWithCachedDateTimeFormatter(ms, undefined, MCP_DETAIL_TIME_OPTIONS);
 }
 function formatDay(ms: number): string {
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-  }).format(ms);
+  return formatWithCachedDateTimeFormatter(ms, undefined, MCP_DETAIL_DAY_OPTIONS);
 }
 
 /**

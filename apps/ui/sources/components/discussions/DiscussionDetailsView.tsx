@@ -1188,14 +1188,23 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const workflowRunsById = React.useMemo(() => new Map(managedRuns.runs.map(run => [run.id, run])), [managedRuns.runs]);
     const previousWorkflowRoundsRef = React.useRef<readonly ReturnType<typeof projectDiscussionWorkflowRounds>[number][]>([]);
     const workflowRounds = React.useMemo(() => {
+        const previous = previousWorkflowRoundsRef.current;
         if (managedRuns.runs.length === 0) {
-            if (previousWorkflowRoundsRef.current.length === 0) return previousWorkflowRoundsRef.current;
+            if (previous.length === 0) return previous;
             previousWorkflowRoundsRef.current = [];
             return previousWorkflowRoundsRef.current;
         }
-        const next = managedRuns.runs.flatMap(run => projectDiscussionWorkflowRounds({
-            run, messages: displayMessages, invocations: workflowInvocations.byRunId.get(run.id) ?? [],
-        }));
+        const next = managedRuns.runs.flatMap(run => {
+            const invocations = workflowInvocations.byRunId.get(run.id);
+            if (!invocations || invocations.length === 0) return [];
+            return projectDiscussionWorkflowRounds(
+                { run, messages: displayMessages, invocations },
+                previous,
+            );
+        });
+        if (next.length === previous.length && next.every((round, index) => round === previous[index])) {
+            return previous;
+        }
         previousWorkflowRoundsRef.current = next;
         return next;
     }, [displayMessages, managedRuns.runs, workflowInvocations.byRunId]);

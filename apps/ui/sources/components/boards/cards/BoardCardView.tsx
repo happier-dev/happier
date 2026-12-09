@@ -15,6 +15,7 @@ import { Typography } from '@/constants/Typography';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { useStorage } from '@/sync/domains/state/storage';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { areServerProfileIdentifiersEquivalent, listServerProfiles, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { getSessionName, getSessionWorkContext } from '@/utils/sessions/sessionUtils';
@@ -58,14 +59,33 @@ function readBodyRefreshAtMs(body: BoardCardBody, nowMs: number): number | null 
     return deadlines.length === 0 ? null : Math.min(...deadlines);
 }
 
-const NO_SESSION_ADDRESSES: readonly SessionAddress[] = [];
+const NO_SESSION_ADDRESSES: readonly SessionAddress[] = Object.freeze([]);
+const EMPTY_STORAGE_SCOPE = Object.freeze({});
+
+function buildServerSessionListScope(serverId: string) {
+    if (!serverId) return EMPTY_STORAGE_SCOPE;
+    const keys = new Set<string>([serverId]);
+    const canonical = resolveServerProfileScopeIdForIdentifier(serverId);
+    if (canonical) keys.add(canonical);
+    for (const profile of listServerProfiles()) {
+        if (areServerProfileIdentifiersEquivalent(profile.id, serverId)) {
+            keys.add(profile.id);
+            if (profile.serverIdentityId) keys.add(profile.serverIdentityId);
+            for (const legacyId of profile.legacyServerIds ?? []) {
+                if (legacyId) keys.add(legacyId);
+            }
+        }
+    }
+    return { sessionListRowsByServerId: [...keys] };
+}
 
 /** The session's context line, read from its own row by this card only. */
 const SessionContext = React.memo(function SessionContext(props: Readonly<{ serverId: string; sessionId: string }>) {
+    const scope = React.useMemo(() => buildServerSessionListScope(props.serverId), [props.serverId]);
     const subtitle = useStorage((state) => {
         const row = readSessionListRowForServerId(state.sessionListRowsByServerId, props.serverId, props.sessionId);
         return row ? getSessionWorkContext(row, props.serverId) : null;
-    });
+    }, scope);
     return <Text numberOfLines={1} style={styles.kind}>{t('boards.kinds.session')}
         {subtitle ? <Text style={styles.context}>{' · '}{subtitle}</Text> : null}
     </Text>;
@@ -169,9 +189,15 @@ export const BoardCardBodyContent = React.memo(function BoardCardBodyContent(pro
     const { theme } = useUnistyles();
     const { card } = props;
     // A Session card names itself from encrypted content: it demands that content like a visible list row.
-    const sessionAddress = card.ref.kind === 'session' && card.availability !== 'home_unavailable'
-        ? normalizeSessionAddress(card.ref.qualifiedId.serverId, card.ref.qualifiedId.id) : null;
-    useSessionContentDemand(sessionAddress ? [sessionAddress] : NO_SESSION_ADDRESSES, { tag: 'board.hydrateSessionCard', hydrate: 'unsettled' });
+    const demandServerId = card.ref.kind === 'session' && card.availability !== 'home_unavailable'
+        ? card.ref.qualifiedId.serverId : null;
+    const demandSessionId = demandServerId !== null ? card.ref.qualifiedId.id : null;
+    const demandedSessions = React.useMemo(() => {
+        if (!demandServerId || !demandSessionId) return NO_SESSION_ADDRESSES;
+        const normalized = normalizeSessionAddress(demandServerId, demandSessionId);
+        return normalized ? [normalized] : NO_SESSION_ADDRESSES;
+    }, [demandServerId, demandSessionId]);
+    useSessionContentDemand(demandedSessions, { tag: 'board.hydrateSessionCard', hydrate: 'unsettled' });
     const unavailable = card.availability !== 'ready';
     // The semantic title stays available while its content is still arriving.
     const loading = card.availability === 'not_loaded';
@@ -220,11 +246,12 @@ export function BoardCardActionButton(props: Readonly<{
 
 function BoardTaskSessionButton(props: Readonly<{ cardKey: string; serverId: string; sessionId: string; onOpen: () => void; disabled?: boolean }>) {
     const isSessionVisible = useSessionRecordingVisibility();
+    const scope = React.useMemo(() => buildServerSessionListScope(props.serverId), [props.serverId]);
     const name = useStorage(state => {
         if (!isSessionVisible(props)) return t('boards.kinds.session');
         const row = readSessionListRowForServerId(state.sessionListRowsByServerId, props.serverId, props.sessionId);
         return row ? getSessionName(row) : props.sessionId;
-    });
+    }, scope);
     return <RoundButton testID={`board-card:${props.cardKey}:session:${props.serverId}:${props.sessionId}`} size="small" display="secondary"
         disabled={props.disabled} title={t('inbox.openSession', { session: name })}
         onPress={props.onOpen} />;
@@ -275,7 +302,7 @@ function BoardTaskCardActions(props: Readonly<{ card: BoardCard; onAction?: (car
         }
     };
     return <View style={styles.action}>
-        {item.linkedSessions.map(link => <BoardTaskSessionButton key={JSON.stringify([link.serverId, link.sessionId])}
+        {item.linkedSessions.map(link => <BoardTaskSessionButton key={`${link.serverId.length}:${link.serverId}:${link.sessionId}`}
             cardKey={props.card.key} {...link} disabled={props.disabled}
             onOpen={() => props.onAction?.(props.card, { session: { serverId: link.serverId, sessionId: link.sessionId } })} />)}
         {transitions.map(option => <RoundButton key={option.id} testID={`board-card:${props.card.key}:transition:${option.id}`}

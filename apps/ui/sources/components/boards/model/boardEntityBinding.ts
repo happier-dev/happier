@@ -9,7 +9,7 @@ import type { WorkflowRunWindow } from '@/components/workflows/library/workflowL
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { SessionListRenderableDelta } from '@/sync/store/domains/sessionListIndexFinalization';
 import { readSessionStatusNextRefreshAtMs } from '@/utils/sessions/sessionUtils';
-import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { resolveServerProfileScopeIdForIdentifier, type ProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 
 type BoardEntitySourceState = 'ready' | 'loading' | 'settled' | 'retired' | 'failed';
 
@@ -141,15 +141,30 @@ export function createBoardSessionSourceProjection() {
     };
 }
 
+const boardMachineIdsByInventory = new WeakMap<readonly Machine[], ReadonlySet<string>>();
+
+function getBoardMachineIdSet(machines: readonly Machine[]): ReadonlySet<string> {
+    let ids = boardMachineIdsByInventory.get(machines);
+    if (!ids) {
+        const next = new Set<string>();
+        for (let i = 0; i < machines.length; i += 1) {
+            next.add(machines[i]!.id);
+        }
+        boardMachineIdsByInventory.set(machines, next);
+        ids = next;
+    }
+    return ids;
+}
+
 export function readBoardMachineSourceState(state: Readonly<{
     machineListByServerId: Readonly<Record<string, readonly Machine[] | null | undefined>>;
     machineListStatusByServerId: Readonly<Record<string, 'idle' | 'loading' | 'signedOut' | 'error' | undefined>>;
-}>, ref: BoardItemRefV1): BoardEntitySourceState {
+}>, ref: BoardItemRefV1, resolveScopeId?: ProfileScopeResolver): BoardEntitySourceState {
     const inventory = resolveServerScopedMachineInventory<Machine>({
         serverId: ref.qualifiedId.serverId, activeServerId: '', activeMachines: [],
         machineListByServerId: state.machineListByServerId, machineListStatusByServerId: state.machineListStatusByServerId,
-    });
-    if (inventory.machines?.some(machine => machine.id === ref.qualifiedId.id)) return 'ready';
+    }, resolveScopeId);
+    if (inventory.machines && getBoardMachineIdSet(inventory.machines).has(ref.qualifiedId.id)) return 'ready';
     return inventory.status === 'error' || inventory.status === 'signedOut'
         || inventory.status === 'idle' && inventory.machines !== null ? 'settled' : 'loading';
 }

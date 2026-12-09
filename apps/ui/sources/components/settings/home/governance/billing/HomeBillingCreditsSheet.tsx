@@ -19,6 +19,7 @@ import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { randomUUID } from '@/platform/randomUUID';
 import { adjustHomeBillingCredits } from '@/sync/ops/home/homeBillingOperations';
 import { getPreferredLanguage, t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { formatHomeBillingCreditAmount } from './homeBillingPresentation';
 import {
@@ -49,14 +50,20 @@ function meterTitle(meter: PrepaidCreditMeter): string {
     : t('homeGovernance.billing.sheets.sandboxHours');
 }
 
+const BILLING_CREDIT_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({
+  maximumFractionDigits: 1,
+});
+
 function meterAmount(
   meter: PrepaidCreditMeter,
   count: number,
   locale: string,
 ): string {
-  const words = new Intl.NumberFormat(locale, {
-    maximumFractionDigits: 1,
-  }).format(Math.abs(count));
+  const words = formatWithCachedNumberFormatter(
+    Math.abs(count),
+    locale,
+    BILLING_CREDIT_NUMBER_OPTIONS,
+  );
   return meter === 'voice_seconds'
     ? t('homeGovernance.billing.sheets.voiceAmount', { count: words })
     : t('homeGovernance.billing.sheets.sandboxAmount', { count: words });

@@ -56,6 +56,13 @@ import { presentFailure, readActionOperationOutputAttachment } from './actionOpe
 import { useManagedMachineName } from '@/components/approvals/approvalReferenceReading';
 
 const SECTION_ORDER: readonly ActionOperationSection[] = ['inProgress', 'needsAttention', 'recent'];
+const EMPTY_STORAGE_SCOPE = Object.freeze({});
+
+function dismissActionOperation(operation: ActionOperationProjection): void {
+    actionOperationStore.dismissOperation(
+        actionOperationAddress(operation.serverId, operation.snapshot.operationId),
+    );
+}
 
 function translateSection(section: ActionOperationSection): string {
     switch (section) {
@@ -96,11 +103,16 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
     // Row-local, like this row's Session and Machine reads, so a Home observation change repaints
     // only the rows bound to that Home rather than subscribing to every Home's session list cache.
     const scopeServerId = serverId ? resolveServerProfileScopeIdForIdentifier(serverId) : null;
+    const homeObservationScope = React.useMemo(() => {
+        if (!serverId) return EMPTY_STORAGE_SCOPE;
+        const keys = scopeServerId && scopeServerId !== serverId ? [serverId, scopeServerId] : [serverId];
+        return { concurrentSessionListCacheByServerId: keys };
+    }, [serverId, scopeServerId]);
     const homeObservation = useStorage((state) => !serverId
         ? null
         : state.concurrentSessionListCacheByServerId[serverId]?.listObservation
             ?? (scopeServerId ? state.concurrentSessionListCacheByServerId[scopeServerId]?.listObservation : null)
-            ?? null);
+            ?? null, homeObservationScope);
     const managedMachineName = useManagedMachineName(serverId, snapshot.domainRef?.kind === 'managedMachine' ? snapshot.domainRef.id : null);
     const status = resolveActionOperationStatus(snapshot, observation);
     const statusLabel = describeActionOperationStatusLabel(status.label);
@@ -415,9 +427,7 @@ export const ActionOperationLedger = React.memo(function ActionOperationLedger(p
             preferredSessionAddress={props.preferredSessionAddress}
             onOpenOperation={openActionOperation}
             onCancelOperation={stopOperation}
-            onDismissOperation={(operation) => actionOperationStore.dismissOperation(
-                actionOperationAddress(operation.serverId, operation.snapshot.operationId),
-            )}
+            onDismissOperation={dismissActionOperation}
             onClearRecent={actionOperationStore.dismissRecentSucceeded}
         />
     );

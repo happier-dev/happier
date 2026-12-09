@@ -12,6 +12,9 @@ import { deleteSavedScmDiffSummaryResults } from '@/sync/ops/scmDiffSummary/gene
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+
+const WALKTHROUGH_USD_OPTIONS: Intl.NumberFormatOptions = Object.freeze({ style: 'currency', currency: 'USD' });
 import type { MachineAdministrationTargetStateV1 } from '@/sync/domains/machines/administration/targetSelection';
 
 /** A live projection of the owning machine's saved store and retained run records, never a second store. */
@@ -59,7 +62,7 @@ export function WalkthroughSavedSettings(props: Readonly<{
     const cleanupFailures = cleanup?.key === key ? cleanup.failures : [];
     const cost = available?.sevenDayCost;
     const costText = cost && cost.status !== 'unavailable' && typeof cost.estimatedUsd === 'number'
-        ? t('walkthroughSettings.cost', { amount: new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD' }).format(cost.estimatedUsd), partial: cost.status === 'partial' })
+        ? t('walkthroughSettings.cost', { amount: formatWithCachedNumberFormatter(cost.estimatedUsd, undefined, WALKTHROUGH_USD_OPTIONS), partial: cost.status === 'partial' })
         : available ? t('walkthroughSettings.costUnavailable') : null;
     const retry = async () => {
         const captured = operation.current;

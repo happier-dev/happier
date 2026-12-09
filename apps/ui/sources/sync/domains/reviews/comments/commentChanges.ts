@@ -37,8 +37,14 @@ export function observeReviewCommentChanges(params: Readonly<{
     return subscribeHomeAccountChange(event => {
         const held = params.readComments();
         if (event.reviewCommentChanges !== undefined) {
+            const heldByKey = new Map<string, ReviewCommentV1>();
+            for (let i = 0; i < held.length; i += 1) {
+                const comment = held[i]!;
+                const key = `${comment.reviewId ?? ''}\u0000${comment.id}`;
+                if (!heldByKey.has(key)) heldByKey.set(key, comment);
+            }
             const changes = event.reviewCommentChanges.filter(change => params.reviewId === change.reviewId
-                || held.some(comment => comment.id === change.commentId && comment.reviewId === change.reviewId));
+                || heldByKey.has(`${change.reviewId ?? ''}\u0000${change.commentId}`));
             // Once a wave exceeds one list page, the canonical page read is cheaper than
             // opening each record separately. Decide before issuing any targeted reads.
             if (changes.length > REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1) {
@@ -46,7 +52,7 @@ export function observeReviewCommentChanges(params: Readonly<{
                 return;
             }
             for (const change of changes) {
-                const comment = held.find(item => item.id === change.commentId && item.reviewId === change.reviewId);
+                const comment = heldByKey.get(`${change.reviewId ?? ''}\u0000${change.commentId}`);
                 if (comment && comment.serverRevision >= change.serverRevision
                     && (change.appearanceCount === undefined || (comment.appearances?.length ?? 0) >= change.appearanceCount)) continue;
                 void readChangedComment(params.scope, change.commentId, change.reviewId, change.serverRevision, params.execute,
@@ -55,7 +61,18 @@ export function observeReviewCommentChanges(params: Readonly<{
             return;
         }
         // Legacy/coarse repair has no comment ids; re-read only the demanded Review slice.
-        const reviewIds = params.reviewId ? [params.reviewId] : held.flatMap(comment => comment.reviewId ? [comment.reviewId] : []);
-        if (!event.entityIds || event.entityIds.some(id => reviewIds.includes(id))) void params.reload().catch(error => params.onReadFailed?.(error));
+        if (!event.entityIds) {
+            void params.reload().catch(error => params.onReadFailed?.(error));
+            return;
+        }
+        const reviewIdSet = new Set<string>();
+        if (params.reviewId) reviewIdSet.add(params.reviewId);
+        else {
+            for (let i = 0; i < held.length; i += 1) {
+                const revId = held[i]!.reviewId;
+                if (revId) reviewIdSet.add(revId);
+            }
+        }
+        if (event.entityIds.some(id => reviewIdSet.has(id))) void params.reload().catch(error => params.onReadFailed?.(error));
     }, { serverIds: [params.scope.serverId], artifactKinds: [REVIEW_ARTIFACT_KIND_V1], includeCatchUpPending: 'recovery' });
 }

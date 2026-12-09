@@ -36,6 +36,9 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useMachineListForServer } from '@/sync/store/hooks';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { getPreferredLanguage, t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+
+const SAMPLING_PERCENT_FORMAT_OPTIONS: Intl.NumberFormatOptions = Object.freeze({ style: 'percent', maximumFractionDigits: 2 });
 import type { DeploymentUiBindingsInput, DeploymentUiTelemetryInput, DeploymentUiTelemetryResult } from './deploymentActions';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readDeploymentRefusalRecovery } from './deploymentPresentation';
@@ -257,7 +260,7 @@ export function DeploymentTelemetrySheet(
     : ratio === null
       ? t('deploymentTelemetry.sheet.samplingUnset')
       : t('deploymentTelemetry.sheet.samplingSet', {
-          percent: new Intl.NumberFormat(getPreferredLanguage(), { style: 'percent', maximumFractionDigits: 2 }).format(ratio),
+          percent: formatWithCachedNumberFormatter(ratio, getPreferredLanguage(), SAMPLING_PERCENT_FORMAT_OPTIONS),
         });
   const appliedSampling = props.appAuthoredSampling ? t('deploymentTelemetry.sheet.samplingAuthored') : null;
   const samplingSubtitle = appliedSampling && (samplingInVariables || ratio !== null)

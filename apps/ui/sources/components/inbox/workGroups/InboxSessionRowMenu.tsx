@@ -21,6 +21,7 @@ import { t } from '@/text';
 import { parseActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 const INBOX_SETTLE_MENU_ID = 'inbox.settle';
+const EMPTY_MENU_ITEMS: DropdownMenuItem[] = [];
 
 /**
  * The Inbox row's ⋯ menu: snooze through the session menus' own "Remind me" submenu and handler,
@@ -38,7 +39,14 @@ export const InboxSessionRowMenu = React.memo(function InboxSessionRowMenu(props
     const [reminderPresets] = useSettingMutable('sessionReminderPresetsV1');
     const applyReminderPresetIntent = useApplySessionReminderPresetIntent();
     const standingKey = buildSessionOrganizationSessionKey(props.presentationSource?.serverId ?? props.session.serverId ?? '', props.session.id);
-    const standing = useStorage((state) => state.sessionOrganizationAttentionStandingsBySessionKey?.[standingKey]);
+    const standingScope = React.useMemo(
+        () => ({ sessionOrganizationAttentionStandingsBySessionKey: [standingKey] as const }),
+        [standingKey],
+    );
+    const standing = useStorage(
+        (state) => state.sessionOrganizationAttentionStandingsBySessionKey?.[standingKey],
+        standingScope,
+    );
     const { session, settle, setReminder } = props;
     // Closed menus need only identity. Materialize the full control input only on an intent.
     const readControlSession = () => readSessionPresentationControl({ record: session,
@@ -46,7 +54,7 @@ export const InboxSessionRowMenu = React.memo(function InboxSessionRowMenu(props
         baseSession: props.presentationSource?.baseSession });
 
     const items = React.useMemo<DropdownMenuItem[]>(() => {
-        if (!open) return [];
+        if (!open) return EMPTY_MENU_ITEMS;
         const nowMs = Date.now();
         const reminder = standing ? resolveSessionReminderPresentation(standing, nowMs) : null;
         return [

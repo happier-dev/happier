@@ -22,6 +22,7 @@ import {
   issueHomeBillingResetToken,
 } from '@/sync/ops/home/homeBillingOperations';
 import { getPreferredLanguage, t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 
 import {
@@ -42,6 +43,10 @@ import {
   useHomeBillingWrite,
   type HomeBillingSheetProps,
 } from './HomeBillingSheetParts';
+
+const BILLING_RESET_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({
+  maximumFractionDigits: 1,
+});
 
 type How = 'grant' | 'token';
 type Done =
@@ -212,9 +217,11 @@ export function HomeBillingResetSheet(
             options={meters.map(({ meter, amount }) => {
               const copy = metricCopy(meter.metric);
               const format = (value: number) =>
-                new Intl.NumberFormat(locale, {
-                  maximumFractionDigits: 1,
-                }).format(toDisplayUnits(meter.metric, value));
+                formatWithCachedNumberFormatter(
+                  toDisplayUnits(meter.metric, value),
+                  locale,
+                  BILLING_RESET_NUMBER_OPTIONS,
+                );
               const used = format(meter.used);
               const of = meter.limit === null ? '' : format(meter.limit);
               return {

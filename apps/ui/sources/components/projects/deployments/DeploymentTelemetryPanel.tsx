@@ -60,6 +60,7 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerScopedMachine, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { getPreferredLanguage, t } from '@/text';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { readDeploymentActionError } from './deploymentActionOutcome';
 import { alertActionFailure, formatActionFailureDetails, showActionFailureDetails } from '@/utils/errors/alertActionFailure';
@@ -86,6 +87,9 @@ import {
 } from './telemetryCaptureReads';
 
 const ALL_LLM_CALLS: TelemetryAppLlmCallSelection = {};
+const DEPLOY_TIME_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ dateStyle: 'medium', timeStyle: 'short' });
+const RECEIVING_TIME_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ hour: 'numeric', minute: '2-digit' });
+const REQUEST_TIME_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ hour: 'numeric', minute: '2-digit', second: '2-digit' });
 
 /**
  * An Environment's Telemetry tab (P7 J1, P6 F14d). Not set up, it says what telemetry is for and opens the one setup
@@ -596,9 +600,11 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
   const keptOn = t('deploymentTelemetry.recording.keptOn', { machine });
   const firstDataLabel = () => {
     const lastDeploy = props.lastDeployAtMs === undefined ? undefined :
-      `${t('projects.deployments.services.columnLastDeploy')} ${new Intl.DateTimeFormat(locale, {
-        dateStyle: 'medium', timeStyle: 'short',
-      }).format(props.lastDeployAtMs)}`;
+      `${t('projects.deployments.services.columnLastDeploy')} ${formatWithCachedDateTimeFormatter(
+        props.lastDeployAtMs,
+        locale,
+        DEPLOY_TIME_FORMAT_OPTIONS,
+      )}`;
     // This panel mounts for the saved Requests collector.
     const savedPreference = `${t('deploymentTelemetry.sheet.requests')} ${t('deploymentTelemetry.state.on')}`;
     return [t('deploymentTelemetry.recording.waiting'), lastDeploy, savedPreference].filter(Boolean).join(' · ');
@@ -617,7 +623,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
     : capabilitySample !== undefined ? formatTelemetryCapabilityStatus(capabilitySample)
     : !hosted && status?.lastReceivedAt === null ? firstDataLabel()
     : (!hosted || readiness === 'receiving') && typeof status?.lastReceivedAt === 'number' ? t('deploymentTelemetry.recording.receiving', {
-      time: new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }).format(status.lastReceivedAt),
+      time: formatWithCachedDateTimeFormatter(status.lastReceivedAt, locale, RECEIVING_TIME_FORMAT_OPTIONS),
     }) : keptOn;
   const body = failed && data === null ? (
     <SurfaceStateCard
@@ -970,7 +976,7 @@ export function TelemetryRequestDetail(props: Readonly<{
     request.serviceName ?? null,
     status,
     request.durationMs === null || request.durationMs === undefined ? null : formatHappierDuration(request.durationMs, locale),
-    new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', second: '2-digit' }).format(request.at),
+    formatWithCachedDateTimeFormatter(request.at, locale, REQUEST_TIME_FORMAT_OPTIONS),
   ].filter((part): part is string => part !== null && part.length > 0);
   return (
     <HappierColumnEdgeContext.Provider value={columnEdgePx + detailInsetPx}>

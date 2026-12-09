@@ -36,6 +36,7 @@ import {
   type HomePlansEditorPreviewV1,
 } from '@/sync/ops/home/homePlansEditorOperations';
 import { t, usePreferredLanguage } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import {
   buildHomePlansFields,
@@ -418,7 +419,7 @@ export function HomePlansReviewSheet(
   );
   const reachOf = (planId: string) =>
     counted?.plans.find((plan) => plan.planId === planId) ?? null;
-  const number = (value: number) => new Intl.NumberFormat(locale).format(value);
+  const number = (value: number) => formatWithCachedNumberFormatter(value, locale);
   // The sentence that names the deployment key, in the words around it: the key itself is drawn as a chip.
   const lockedBefore = t('homeGovernance.plansEditor.locked.leadBeforeKey', {
     home: props.homeName,

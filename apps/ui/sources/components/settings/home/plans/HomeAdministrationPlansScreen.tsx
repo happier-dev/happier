@@ -40,6 +40,7 @@ import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { homePlansEditorRead } from '@/sync/engine/home/governance/homePlansEditorRead';
 import { t, usePreferredLanguage } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import {
@@ -567,10 +568,7 @@ function WaitingGlyph() {
 }
 
 function formatList(parts: readonly string[], locale: string): string {
-  return new Intl.ListFormat(locale, {
-    style: 'long',
-    type: 'conjunction',
-  }).format(parts);
+  return joinList(parts, locale);
 }
 
 /** The narrowest label column a plan's fields may stand beside; under it the page shows one plan at a time. */

@@ -15,17 +15,17 @@ import { Typography } from '@/constants/Typography';
 import type { SavedSecretName } from '@/sync/domains/settings/savedSecretTypes';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { t } from '@/text';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import type { useMcpServerUpdate } from './useMcpServerUpdate';
 
 type Update = ReturnType<typeof useMcpServerUpdate>;
 type Ready = Extract<Update['review'], { status: 'ready' }>;
 
+const MCP_UPDATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ hour: '2-digit', minute: '2-digit' });
+
 function formatTime(ms: number): string {
-  return new Intl.DateTimeFormat(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(ms);
+  return formatWithCachedDateTimeFormatter(ms, undefined, MCP_UPDATE_TIME_OPTIONS);
 }
 
 /** How the entry starts or is reached, as one line the person can compare. */

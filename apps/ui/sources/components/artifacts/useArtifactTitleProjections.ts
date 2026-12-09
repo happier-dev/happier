@@ -15,6 +15,8 @@ export function useArtifactTitleProjections(scope: ServerAccountScope | null, ar
     const presentedSignal = useLayoutPresentationSignal();
     const current = useStorage(state => areServerAccountScopesEqual(state.profileScope, scope));
     const artifactIdsKey = artifactIds.join('\u0000');
+    const artifactIdsRef = React.useRef(artifactIds);
+    artifactIdsRef.current = artifactIds;
     const titleStorageScope = React.useMemo(
         () => (artifactIds.length > 0 ? { profileScope: true as const, artifacts: artifactIds } : EMPTY_ARTIFACT_TITLES_SCOPE),
         [artifactIdsKey],
@@ -33,7 +35,7 @@ export function useArtifactTitleProjections(scope: ServerAccountScope | null, ar
         // Presentation only starts and stops this work: a subscription, so a show/hide renders nothing here.
         const start = (presented: boolean): (() => void) | void => {
             if (!active || !presented || !scope || !current) return;
-            const missingIds = artifactIds.filter(id => id !== openedArtifactId && !storage.getState().artifacts[id]?.isDecrypted);
+            const missingIds = artifactIdsRef.current.filter(id => id !== openedArtifactId && !storage.getState().artifacts[id]?.isDecrypted);
             if (missingIds.length === 0) return;
             const controller = new AbortController();
             fireAndForget(sync.refreshArtifactsByIds(missingIds, { signal: controller.signal }), { tag: 'artifacts.hydrateTitles' });
@@ -48,6 +50,6 @@ export function useArtifactTitleProjections(scope: ServerAccountScope | null, ar
             stop = start(presented);
         });
         return () => { unsubscribe(); stop?.(); };
-    }, [active, scope?.serverId, scope?.accountId, current, artifactIds, openedArtifactId, presentedSignal]);
+    }, [active, scope?.serverId, scope?.accountId, current, artifactIdsKey, openedArtifactId, presentedSignal]);
     return titles;
 }

@@ -10,7 +10,6 @@ import { getPreferredLanguage, t } from '@/text';
 import {
   formatWithCachedDateTimeFormatter,
   formatWithCachedNumberFormatter,
-  getCachedNumberFormatter,
 } from '@/utils/datetime/cachedIntlFormatters';
 
 import { formatRetentionChange, formatRetentionPeriod, formatStorageBytes } from './planSurfaceCopy';
@@ -201,10 +200,9 @@ export function buildMonthRow(
   expiresAtIso: string,
   locale = getPreferredLanguage(),
 ): PlanLimitRowModel {
-  const number = getCachedNumberFormatter(locale);
   const copy = metricCopy(meter.metric);
   const units = (value: number) =>
-    number.format(toDisplayUnits(meter.metric, value));
+    formatWithCachedNumberFormatter(toDisplayUnits(meter.metric, value), locale);
   const unit = metricUnit(meter.metric);
   const raised =
     meter.granted > 0 &&
@@ -248,19 +246,18 @@ function countRow(
   limit: number | null | undefined,
   locale: string,
 ): PlanLimitRowModel {
-  const number = getCachedNumberFormatter(locale);
   const state = resolvePlanLimitState(used, limit ?? null, 'full');
   return {
     id,
     label,
     sub,
-    value: number.format(used),
+    value: formatWithCachedNumberFormatter(used, locale),
     tail:
       limit === undefined
         ? ''
         : limit === null
           ? ` · ${t('planSurface.quota.noLimit')}`
-          : ` ${t('planSurface.quota.of', { limit: number.format(limit) })}`,
+          : ` ${t('planSurface.quota.of', { limit: formatWithCachedNumberFormatter(limit, locale) })}`,
     fillPct: share(used, limit ?? null),
     state,
     ...(state === 'full' ? { note: t('planSurface.quota.allInUse') } : {}),
@@ -270,6 +267,23 @@ function countRow(
 /** Whether a month meter belongs to this plan: one it neither includes nor raised, and nobody used, is left out. */
 function isIncluded(meter: AccountPlanQuotaV1['meters'][number]): boolean {
   return meter.limit === null || meter.limit > 0 || meter.used > 0;
+}
+
+/** Included month meter kinds in the plan's order, without formatting display rows. */
+export function selectIncludedQuotaMonthMetrics(
+  quota: AccountPlanQuotaV1 | null,
+): PlanQuotaMetric[] {
+  if (!quota) return [...PLAN_QUOTA_MONTH_METRICS];
+  const byMetric = new Map<PlanQuotaMetric, AccountPlanQuotaV1['meters'][number]>();
+  for (const meter of quota.meters) {
+    if (!byMetric.has(meter.metric)) byMetric.set(meter.metric, meter);
+  }
+  const metrics: PlanQuotaMetric[] = [];
+  for (const metric of PLAN_QUOTA_MONTH_METRICS) {
+    const meter = byMetric.get(metric);
+    if (meter && isIncluded(meter)) metrics.push(metric);
+  }
+  return metrics;
 }
 
 /**
@@ -446,17 +460,17 @@ export function buildPlanQuotaGroups(
 ): PlanQuotaGroupModel[] {
   const { limits, usage, quota } = data;
   const live = quota?.live;
-  const number = getCachedNumberFormatter(locale);
+  const formatNumber = (value: number) => formatWithCachedNumberFormatter(value, locale);
   const lowering = readPlanLowering(data.upcomingChange, locale);
   /** A count lowered to `to`. */
   const count = (limit: number | null | undefined) => (to: number) => ({
-    to: number.format(to),
+    to: formatNumber(to),
     ...loweredShare(to, limit),
   });
   /** A limit made of what the plan includes plus what was bought: the plan's part drops, the bought part stays. */
   const included = (limit: number, planPart: number | null | undefined) => (to: number) => {
     const next = to + (typeof planPart === 'number' ? Math.max(0, limit - planPart) : 0);
-    return { to: number.format(next), ...loweredShare(next, limit) };
+    return { to: formatNumber(next), ...loweredShare(next, limit) };
   };
   const running: PlanLimitRowModel[] = [];
   // What runs right now, counted by the server for this read; it keeps its places while the quota arrives.
@@ -568,7 +582,7 @@ export function buildPlanQuotaGroups(
     const metric = row.metric;
     if (!metric) return row;
     return lowered(row, lowering, MONTH_METRIC_LIMIT_KEY[metric], (to) => ({
-      to: `${number.format(to)}${metricUnit(metric)}`,
+      to: `${formatNumber(to)}${metricUnit(metric)}`,
       ...loweredShare(
         fromDisplayUnits(metric, to),
         quota?.meters.find((entry) => entry.metric === metric)?.limit,
@@ -644,10 +658,10 @@ export function buildPlanQuotaGroups(
       sub:
         limits.includedManagedServers
           ? t('planSurface.quotaLive.extraServersSub', {
-              count: number.format(limits.includedManagedServers),
+              count: formatNumber(limits.includedManagedServers),
             })
           : t('planSurface.quotaLive.extraServersSubNone'),
-      value: number.format(live.extraAlwaysOnServers),
+      value: formatNumber(live.extraAlwaysOnServers),
       tail: '',
       fillPct: 0,
       state: 'ok',

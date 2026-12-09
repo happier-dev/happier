@@ -4,13 +4,14 @@ import type { TeamSeatsV1 } from '@happier-dev/protocol/teams';
 import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 import { showsHostedPrices } from '@/sync/domains/purchases/purchaseFlow';
 import {
-  buildQuotaMonthRows,
   formatQuotaResetDay,
   metricCopy,
+  selectIncludedQuotaMonthMetrics,
   toDisplayUnits,
   type PlanQuotaMetric,
 } from '@/components/plans/planQuotaRows';
 import { t, type SupportedLanguage } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 /** Past this share of its limit, a pooled meter is named on the Team page (lab `ts2Overview-A`). */
 const NEAR_LIMIT = 0.8;
@@ -66,11 +67,12 @@ export function teamUsageOverviewSummary(
 type TeamUsageMember = TeamUsageResponseV1['members'][number];
 
 /** The pooled meters someone used this month, in the pool's order: what "By member" compares people on. */
-export function teamUsageMemberMetrics(usage: TeamUsageResponseV1, locale: string): PlanQuotaMetric[] {
-  const used = new Set(usage.members.flatMap((member) => member.meters.map((meter) => meter.metric)));
-  return buildQuotaMonthRows(usage.quota, locale).flatMap((row) =>
-    row.metric && used.has(row.metric) ? [row.metric] : [],
-  );
+export function teamUsageMemberMetrics(usage: TeamUsageResponseV1, _locale: string): PlanQuotaMetric[] {
+  const used = new Set<string>();
+  for (const member of usage.members) {
+    for (const meter of member.meters) used.add(meter.metric);
+  }
+  return selectIncludedQuotaMonthMetrics(usage.quota).filter((metric) => used.has(metric));
 }
 
 /** One member's use of a pooled meter (held and settled), as the plan counts it: voice in whole minutes. */
@@ -82,12 +84,11 @@ export function teamMemberMeterUse(member: TeamUsageMember, metric: PlanQuotaMet
 /** Member detail › This month: this member's figures from the by-member table, or that they used none of the pool. */
 export function teamMemberUsageLine(usage: TeamUsageResponseV1, accountId: string, locale: string): string {
   const member = usage.members.find((entry) => entry.accountId === accountId);
-  const number = new Intl.NumberFormat(locale);
   const parts = member
     ? teamUsageMemberMetrics(usage, locale).flatMap((metric) => {
         const value = teamMemberMeterUse(member, metric);
         return value > 0
-          ? [t('teams.billing.memberMeter', { label: metricCopy(metric).label, value: number.format(value) })]
+          ? [t('teams.billing.memberMeter', { label: metricCopy(metric).label, value: formatWithCachedNumberFormatter(value, locale) })]
           : [];
       })
     : [];

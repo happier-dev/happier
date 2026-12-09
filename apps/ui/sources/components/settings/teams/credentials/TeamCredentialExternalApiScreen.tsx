@@ -38,6 +38,7 @@ import {
 } from '@/sync/ops/teams/teamCredentialOperations';
 import { teamCredentialExternalApiKeyObservations, teamCredentialExternalKeyObservationKey } from '@/sync/store/teams/teamsSnapshots';
 import { t, type TranslationKey } from '@/text';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 import { promptUnsavedChangesAlert } from '@/utils/ui/promptUnsavedChangesAlert';
 import {
@@ -100,8 +101,10 @@ function keyStatusLine(key: TeamCredentialExternalApiKeySummaryV1, now: number):
     return parts.join(' · ');
 }
 
+const EXTERNAL_API_DATE_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ dateStyle: 'medium' });
+
 function formatInstant(at: number): string {
-    return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(at));
+    return formatWithCachedDateTimeFormatter(at, undefined, EXTERNAL_API_DATE_OPTIONS);
 }
 
 const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonly<{

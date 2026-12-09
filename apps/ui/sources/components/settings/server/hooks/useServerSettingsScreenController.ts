@@ -28,6 +28,7 @@ import type { ServerSelectionGroup } from '@/sync/domains/server/selection/serve
 import { useShallow } from 'zustand/react/shallow';
 import { useAuth } from '@/auth/context/AuthContext';
 import { useStorage } from '@/sync/domains/state/storage';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import { useHomeViewSelectionSettingsMutable } from '@/hooks/server/useHomeViewSelectionSettings';
 import { parseServerSettingsRouteParams } from '@/components/settings/server/navigation/serverSettingsRouteParams';
 import { useServerAuthStatusByServerId } from '@/components/settings/server/hooks/useServerAuthStatusByServerId';
@@ -211,6 +212,18 @@ export function useServerSettingsScreenController(): ServerSettingsController {
 
     const authStatusByServerId = useServerAuthStatusByServerId(servers);
     const activeHomeConnectionHealth = useActiveHomeConnectionHealth();
+    const inactiveServerStatusScope = React.useMemo<StorageSubscriptionScope>(() => {
+        const keys = new Set<string>();
+        for (const profile of servers) {
+            const id = resolveServerProfileScopeId(profile);
+            if (id === activeServerIdValue || profile.id === activeServerIdValue) continue;
+            keys.add(id);
+            keys.add(profile.id);
+        }
+        return {
+            machineListStatusByServerId: Array.from(keys),
+        };
+    }, [activeServerIdValue, servers]);
     const inactiveServerProjectionStatusByServerId = useStorage(useShallow((state) => {
         const statusMap = state.machineListStatusByServerId;
         const selected: Record<string, 'idle' | 'loading' | 'signedOut' | 'error' | undefined> = {};
@@ -221,7 +234,7 @@ export function useServerSettingsScreenController(): ServerSettingsController {
             selected[id] = statusMap[id] ?? statusMap[profile.id];
         }
         return selected;
-    }));
+    }), inactiveServerStatusScope);
     const homeConnectionSummaryByServerId = React.useMemo(() => {
         const result: Record<string, HomeConnectionSummary> = {};
         for (const profile of servers) {

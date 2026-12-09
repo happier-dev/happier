@@ -94,16 +94,33 @@ export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefine
  */
 export function reviewRosterOf(rounds: readonly Pick<ReviewRound, 'reviewerIds' | 'reviewerDisplayNames' | 'reviewerAgentIds' | 'reviewerOutcomes'>[]): NamedRound {
   const reviewerIds: string[] = [];
+  const seenIds = new Set<string>();
   const reviewerDisplayNames: Record<string, string> = {};
   const reviewerAgentIds: Record<string, string> = {};
   for (const round of rounds) {
-    for (const id of [...round.reviewerIds, ...(round.reviewerOutcomes ?? []).map(outcome => outcome.reviewerId)]) {
-      if (!reviewerIds.includes(id)) reviewerIds.push(id);
+    for (const id of round.reviewerIds) {
+      if (!seenIds.has(id)) {
+        seenIds.add(id);
+        reviewerIds.push(id);
+      }
     }
-    Object.assign(reviewerDisplayNames, round.reviewerDisplayNames,
-      Object.fromEntries((round.reviewerOutcomes ?? []).flatMap(outcome => outcome.displayName ? [[outcome.reviewerId, outcome.displayName]] : [])));
-    Object.assign(reviewerAgentIds, round.reviewerAgentIds,
-      Object.fromEntries((round.reviewerOutcomes ?? []).flatMap(outcome => outcome.agentId ? [[outcome.reviewerId, outcome.agentId]] : [])));
+    const outcomes = round.reviewerOutcomes;
+    if (outcomes) {
+      for (const outcome of outcomes) {
+        if (!seenIds.has(outcome.reviewerId)) {
+          seenIds.add(outcome.reviewerId);
+          reviewerIds.push(outcome.reviewerId);
+        }
+      }
+    }
+    if (round.reviewerDisplayNames) Object.assign(reviewerDisplayNames, round.reviewerDisplayNames);
+    if (round.reviewerAgentIds) Object.assign(reviewerAgentIds, round.reviewerAgentIds);
+    if (outcomes) {
+      for (const outcome of outcomes) {
+        if (outcome.displayName) reviewerDisplayNames[outcome.reviewerId] = outcome.displayName;
+        if (outcome.agentId) reviewerAgentIds[outcome.reviewerId] = outcome.agentId;
+      }
+    }
   }
   return { reviewerIds, reviewerDisplayNames, reviewerAgentIds };
 }
@@ -118,6 +135,80 @@ function recordedReviewer(round: NamedRound, reviewerId: string): Readonly<{ bas
   return { base: titled ? recorded : agentId ? resolveAgentCatalogTitle(agentId) : recorded, agentId };
 }
 
+type RosterNamesakeGroup = Readonly<{
+  positions: ReadonlyMap<string, number>;
+  steps: readonly (number | undefined)[];
+  byStep: boolean;
+}>;
+type RosterIndex = Readonly<{
+  reviewerIds: NamedRound['reviewerIds'];
+  reviewerIdsLength: number;
+  reviewerDisplayNames: NamedRound['reviewerDisplayNames'];
+  reviewerAgentIds: NamedRound['reviewerAgentIds'];
+  recordedById: ReadonlyMap<string, Readonly<{ base: string | null; agentId: AgentId | null }>>;
+  namesakeGroupsByBase: ReadonlyMap<string, RosterNamesakeGroup>;
+}>;
+const rosterIndexCache = new WeakMap<NamedRound, RosterIndex>();
+
+function getRosterIndex(roster: NamedRound): RosterIndex {
+  const cached = rosterIndexCache.get(roster);
+  if (
+    cached
+    && cached.reviewerIds === roster.reviewerIds
+    && cached.reviewerIdsLength === roster.reviewerIds.length
+    && cached.reviewerDisplayNames === roster.reviewerDisplayNames
+    && cached.reviewerAgentIds === roster.reviewerAgentIds
+  ) {
+    return cached;
+  }
+  const recordedById = new Map<string, Readonly<{ base: string | null; agentId: AgentId | null }>>();
+  const namesakesByBase = new Map<string, string[]>();
+  for (let i = 0; i < roster.reviewerIds.length; i += 1) {
+    const id = roster.reviewerIds[i]!;
+    const entry = recordedReviewer(roster, id);
+    recordedById.set(id, entry);
+    if (entry.base) {
+      let bucket = namesakesByBase.get(entry.base);
+      if (!bucket) {
+        bucket = [];
+        namesakesByBase.set(entry.base, bucket);
+      }
+      bucket.push(id);
+    }
+  }
+  const namesakeGroupsByBase = new Map<string, RosterNamesakeGroup>();
+  for (const [base, ids] of namesakesByBase) {
+    if (ids.length < 2) continue;
+    const positions = new Map<string, number>();
+    const steps: Array<number | undefined> = new Array(ids.length);
+    const distinctSteps = new Set<number>();
+    let allStepsDefined = true;
+    for (let i = 0; i < ids.length; i += 1) {
+      const id = ids[i]!;
+      if (!positions.has(id)) positions.set(id, i);
+      const step = readReviewReviewerSlotV1(id)?.stepIndex;
+      steps[i] = step;
+      if (step === undefined) allStepsDefined = false;
+      else distinctSteps.add(step);
+    }
+    namesakeGroupsByBase.set(base, {
+      positions,
+      steps,
+      byStep: allStepsDefined && distinctSteps.size === ids.length,
+    });
+  }
+  const built: RosterIndex = {
+    reviewerIds: roster.reviewerIds,
+    reviewerIdsLength: roster.reviewerIds.length,
+    reviewerDisplayNames: roster.reviewerDisplayNames,
+    reviewerAgentIds: roster.reviewerAgentIds,
+    recordedById,
+    namesakeGroupsByBase,
+  };
+  rosterIndexCache.set(roster, built);
+  return built;
+}
+
 /**
  * A round's reviewer by name and Agent: the Agent's catalog title (or the name the round recorded), else "Reviewer N"
  * by its place in the round. Reviewers that read the same ("Claude" twice) are told apart by their step when the round
@@ -126,20 +217,23 @@ function recordedReviewer(round: NamedRound, reviewerId: string): Readonly<{ bas
  */
 export function reviewRoundReviewerIdentity(round: NamedRound, reviewerId: string,
   roster: NamedRound = round): Readonly<{ name: string; named: boolean; agentId: AgentId | null }> {
-  const own = recordedReviewer(round, reviewerId);
-  const { base, agentId } = own.base ? own : recordedReviewer(roster, reviewerId);
+  const rosterIndex = getRosterIndex(roster);
+  const own = round === roster
+    ? (rosterIndex.recordedById.get(reviewerId) ?? recordedReviewer(round, reviewerId))
+    : recordedReviewer(round, reviewerId);
+  const { base, agentId } = own.base
+    ? own
+    : (rosterIndex.recordedById.get(reviewerId) ?? recordedReviewer(roster, reviewerId));
   if (!base) {
     const index = round.reviewerIds.indexOf(reviewerId);
     return { name: t('reviewWalkthrough.detail.reviewerRun', { count: index >= 0 ? index + 1 : 1 }), named: false, agentId };
   }
   // Namesakes across the whole Review, so a reviewer retried alone in a later round keeps its step.
-  const namesakes = roster.reviewerIds.filter(id => recordedReviewer(roster, id).base === base);
-  const position = namesakes.indexOf(reviewerId);
-  if (namesakes.length < 2 || position < 0) return { name: base, named: true, agentId };
-  const steps = namesakes.map(id => readReviewReviewerSlotV1(id)?.stepIndex);
-  const byStep = steps.every(step => step !== undefined) && new Set(steps).size === steps.length;
-  return { agentId, named: true, name: byStep
-    ? t('reviewWalkthrough.detail.reviewerInStep', { name: base, step: steps[position]! + 1 })
+  const group = rosterIndex.namesakeGroupsByBase.get(base);
+  const position = group?.positions.get(reviewerId);
+  if (!group || position === undefined) return { name: base, named: true, agentId };
+  return { agentId, named: true, name: group.byStep
+    ? t('reviewWalkthrough.detail.reviewerInStep', { name: base, step: group.steps[position]! + 1 })
     : t('reviewWalkthrough.detail.reviewerOrdinal', { name: base, count: position + 1 }) };
 }
 

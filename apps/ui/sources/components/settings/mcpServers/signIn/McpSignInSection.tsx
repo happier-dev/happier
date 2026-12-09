@@ -21,6 +21,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { t } from '@/text';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
 
@@ -39,11 +40,10 @@ type Props = Readonly<{
   onUseApiKey?: () => void;
 }>;
 
+const MCP_SIGN_IN_DAY_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ month: 'short', day: 'numeric' });
+
 function formatDay(ms: number): string {
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-  }).format(ms);
+  return formatWithCachedDateTimeFormatter(ms, undefined, MCP_SIGN_IN_DAY_OPTIONS);
 }
 
 function formatLeft(ms: number): string {

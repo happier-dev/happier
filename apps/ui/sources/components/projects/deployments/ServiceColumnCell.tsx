@@ -6,6 +6,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { Typography } from '@/constants/Typography';
 import { getPreferredLanguage, t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatMomentRange } from '@/utils/datetime/formatMoment';
 import type { DeploymentEnvironmentBylineFact, DeploymentEnvironmentResourceColumn } from './deploymentEnvironmentColumns';
 import { useServiceColumnValue, type ServiceColumnValue } from './ServiceColumnResources';
@@ -13,17 +14,14 @@ import { formatServiceCheckLatency, formatServiceCheckShare } from './serviceChe
 import { ServiceTrendChart } from './ServiceTrendChart';
 
 const numberOptions = {
-  exact: { maximumSignificantDigits: 21 },
-  percent: { style: 'percent', maximumSignificantDigits: 21 },
+  exact: Object.freeze({ maximumSignificantDigits: 21 } satisfies Intl.NumberFormatOptions),
+  percent: Object.freeze({ style: 'percent', maximumSignificantDigits: 21 } satisfies Intl.NumberFormatOptions),
   compact: undefined,
-} satisfies Record<string, Intl.NumberFormatOptions | undefined>;
+} as const satisfies Record<string, Intl.NumberFormatOptions | undefined>;
 type ServiceNumberStyle = keyof typeof numberOptions;
-let serviceNumberFormats: { locale: string; formats: Partial<Record<ServiceNumberStyle, Intl.NumberFormat>> } | undefined;
 
 function formatServiceNumber(value: number, locale: string, style: ServiceNumberStyle): string {
-  if (serviceNumberFormats?.locale !== locale) serviceNumberFormats = { locale, formats: {} };
-  const formatter = serviceNumberFormats.formats[style] ??= new Intl.NumberFormat(locale, numberOptions[style]);
-  return formatter.format(value);
+  return formatWithCachedNumberFormatter(value, locale, numberOptions[style]);
 }
 
 /**

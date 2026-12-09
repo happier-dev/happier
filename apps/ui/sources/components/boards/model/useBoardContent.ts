@@ -19,7 +19,7 @@ import { useWorkflowDefinitionLibrary, useWorkflowRunWindow, type WorkflowLibrar
 import { buildWorkflowRunListFilter, exactWorkflowRunWindowId, filterValidWorkflowRunIds } from '@/sync/domains/workflows/workflowRunListActions';
 import { useWorkflowLibrarySummaries, type WorkflowLibraryRunSummary } from '@/components/workflows/library/useWorkflowLibrarySummaries';
 import { formatWorkflowDefinitionContentUnavailableReason, formatWorkflowDefinitionLibraryTitle } from '@/components/workflows/presentation/workflowProblemPresentation';
-import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolver, listServerProfiles, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { readSessionListRowForServerId, readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { SessionListRenderableDelta } from '@/sync/store/domains/sessionListIndexFinalization';
@@ -72,6 +72,18 @@ export type BoardHomes = Readonly<{
 
 const NO_IDS: readonly string[] = Object.freeze([]);
 const NO_MACHINES: Readonly<Record<string, Machine[] | null>> = Object.freeze({});
+const EMPTY_STORAGE_SCOPE = Object.freeze({});
+
+function areBoardUndeterminedEqual(left: BoardUndeterminedMembership, right: BoardUndeterminedMembership): boolean {
+    if (left === right) return true;
+    if (left.count !== right.count || left.reasons.length !== right.reasons.length) return false;
+    for (let i = 0; i < left.reasons.length; i += 1) {
+        const a = left.reasons[i]!;
+        const b = right.reasons[i]!;
+        if (a.kind !== b.kind || a.reason !== b.reason || a.count !== b.count) return false;
+    }
+    return true;
+}
 
 /** The open Add surface consumes each library's real lifecycle, independently of its current rows. */
 export function useBoardAddSources(homes: BoardHomes): {
@@ -324,7 +336,7 @@ function projectBoardSessionFilter(input: Readonly<{
         const stableRefs = answer && answer.refs.length === refs.length && refs.every((ref, index) =>
             buildWorkBoardItemKeyV1(ref) === buildWorkBoardItemKeyV1(answer!.refs[index]!)) ? answer.refs : refs;
         const next = filterAnswer(stableRefs, [...counts].map(([reason, count]) => ({ kind: 'session', reason, count })));
-        if (!answer || answer.refs !== next.refs || JSON.stringify(answer.undetermined) !== JSON.stringify(next.undetermined)) answer = next;
+        if (!answer || answer.refs !== next.refs || !areBoardUndeterminedEqual(answer.undetermined, next.undetermined)) answer = next;
     }
     return { addresses, rows, context, delta, candidates, withheld: input.withheld, answer };
 }
@@ -568,8 +580,21 @@ const NO_CARDS: readonly BoardCard[] = Object.freeze([]);
 /** Widget content is already in the Board document; it never enters work-status classification. */
 export function useBoardWidgets(board: WorkBoardV1): WorkBoardWidgetPlacementV1[] {
     return React.useMemo(() => {
+        const widgets = board.widgets;
+        if (!widgets || widgets.length === 0) return [];
         const order = resolveWorkBoardItemOrderV1(board);
-        return (board.widgets ?? []).slice().sort((a, b) => order.indexOf(buildWorkBoardWidgetKeyV1(a.ref)) - order.indexOf(buildWorkBoardWidgetKeyV1(b.ref)));
+        const orderIndex = new Map<string, number>();
+        for (let i = 0; i < order.length; i += 1) {
+            const key = order[i]!;
+            if (!orderIndex.has(key)) orderIndex.set(key, i);
+        }
+        const ranked = widgets.map((widget, index) => ({
+            widget,
+            index,
+            rank: orderIndex.get(buildWorkBoardWidgetKeyV1(widget.ref)) ?? -1,
+        }));
+        ranked.sort((a, b) => (a.rank - b.rank) || (a.index - b.index));
+        return ranked.map(entry => entry.widget);
     }, [board.widgets, board.itemOrder, board.source.picked]);
 }
 
@@ -643,18 +668,57 @@ function useBoardFacts(membership: BoardMembership, homes: BoardHomes, enabled =
         });
         return groups;
     }, [machineMembers]);
+    const machineStorageScope = React.useMemo(() => {
+        if (machineMembers.length === 0) return EMPTY_STORAGE_SCOPE;
+        const serverKeys = new Set<string>();
+        const profiles = listServerProfiles();
+        for (const member of machineMembers) {
+            const raw = member.ref.qualifiedId.serverId;
+            if (raw) serverKeys.add(raw);
+            const canonical = resolveServerProfileScopeIdForIdentifier(raw);
+            if (canonical) serverKeys.add(canonical);
+            for (const profile of profiles) {
+                if (areServerProfileIdentifiersEquivalent(profile.id, raw)) {
+                    serverKeys.add(profile.id);
+                    if (profile.serverIdentityId) serverKeys.add(profile.serverIdentityId);
+                    for (const legacyId of profile.legacyServerIds ?? []) {
+                        if (legacyId) serverKeys.add(legacyId);
+                    }
+                }
+            }
+        }
+        if (serverKeys.size === 0) return EMPTY_STORAGE_SCOPE;
+        const keys = [...serverKeys];
+        return { machineListByServerId: keys, machineListStatusByServerId: keys };
+    }, [machineMembers]);
     const machines = useStorage(useShallow(state => {
         const rows: Array<Machine | null> = Array(machineMembers.length).fill(null);
+        const resolveScopeId = captureServerProfileScopeResolver();
         for (const [serverId, group] of machineGroups) {
             const inventory = resolveServerScopedMachineInventory<Machine>({ serverId, activeServerId: '', activeMachines: [],
-                machineListByServerId: state.machineListByServerId, machineListStatusByServerId: state.machineListStatusByServerId });
+                machineListByServerId: state.machineListByServerId, machineListStatusByServerId: state.machineListStatusByServerId }, resolveScopeId);
             const selected = selectMachineInventoryRowsById(inventory.machines, group.map(target => target.id));
             group.forEach((target, index) => { rows[target.index] = selected[index] ?? null; });
         }
         return rows;
-    }));
-    const machineSourceStates = useStorage(useShallow(state => machineMembers.map(member => readBoardMachineSourceState(state, member.ref))));
-    const missingRun = runIds.some(id => !runRows.some(row => row.id === id && row.summary !== null));
+    }), machineStorageScope);
+    const machineSourceStates = useStorage(
+        useShallow(state => {
+            if (machineMembers.length === 0) return [];
+            const resolveScopeId = captureServerProfileScopeResolver();
+            return machineMembers.map(member => readBoardMachineSourceState(state, member.ref, resolveScopeId));
+        }),
+        machineStorageScope,
+    );
+    const readyRunIds = React.useMemo(() => {
+        const ready = new Set<string>();
+        for (let i = 0; i < runRows.length; i += 1) {
+            const row = runRows[i]!;
+            if (row.summary !== null) ready.add(row.id);
+        }
+        return ready;
+    }, [runRows]);
+    const missingRun = runIds.some(id => !readyRunIds.has(id));
     const exactRunWindowId = React.useMemo(() => exactWorkflowRunWindowId(runIds), [runIds]);
     const runWindow = useWorkflowRunWindow(exactRunWindowId, { enabled: missingRun });
     const library = useWorkflowDefinitionLibrary({ enabled: workflowIds.length > 0, definitionIds: workflowIds });

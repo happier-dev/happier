@@ -29,6 +29,7 @@ import {
   previewHomeBillingBulk,
 } from '@/sync/ops/home/homeBillingOperations';
 import { getPreferredLanguage, t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { homeGovernanceFailureNotice } from '../governance/homeGovernanceLabels';
 import {
@@ -262,8 +263,9 @@ export function HomeBillingDistributeResetsSheet(
 
   if (done) {
     // The receipt of what every match got; the head says until when and where to see who.
-    const added = `+${new Intl.NumberFormat(getPreferredLanguage()).format(
+    const added = `+${formatWithCachedNumberFormatter(
       Number(amount.trim()),
+      getPreferredLanguage(),
     )}${metric === 'voice_seconds' ? ` ${t('planSurface.quota.minutesUnit')}` : ''}`;
     return (
       <CorePluginUiPresentationScope>
