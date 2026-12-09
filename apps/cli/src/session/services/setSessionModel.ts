@@ -4,6 +4,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { ProviderBoundModelRefSchema, SessionActiveModelSelectionV1Schema, SessionModelSelectionResolutionError } from '@happier-dev/protocol/providers/model-selection';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { SessionModelTransitionResultV1Schema, projectSessionModelTransitionRequestedSelectionV1, type SessionModelMutationExpectedV1, type SessionModelMutationReversalV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SessionModelSelectionV2Schema, type ConnectedAccountSessionModelRefV2, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { isModelRefGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { CallerInputConstraintsV1, ProviderConnectionId, ProviderBoundModelRef, SessionModelSelectionV2, SessionModelTransitionResultV1 } from '@happier-dev/protocol';
@@ -219,7 +220,7 @@ async function invokeActiveModelTransition(params: Readonly<{
       activeSelection: null,
       requestedSelection: projectSessionModelTransitionRequestedSelectionV1(params.selection),
       reason: projectPluginFailureText(error),
-      failureCause: MODEL_TRANSITION_OWNER_UNAVAILABLE_CAUSE,
+      failureCause: readSessionRuntimeFailureCause(error, 'turn_start') ?? MODEL_TRANSITION_OWNER_UNAVAILABLE_CAUSE,
     };
   }
 }

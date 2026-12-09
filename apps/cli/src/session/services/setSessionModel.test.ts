@@ -4,6 +4,7 @@ import {
   SessionOwnerMetadataV1Schema,
   type SessionOwnerMetadataEnvelopeV1,
 } from '@happier-dev/protocol';
+import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 const {
   callSessionRpc,
@@ -215,6 +216,26 @@ describe('setSessionModel', () => {
         modelId: 'next-model',
       },
     });
+    expect(updateSessionMetadataWithRetry).not.toHaveBeenCalled();
+  });
+
+  it('preserves the deciding predicate from a typed active RPC admission refusal', async () => {
+    resolveSessionTransportContext.mockResolvedValue(transport(true));
+    const cause = {
+      phase: 'rpc.admission.execution',
+      errorClass: 'Error',
+      errorCode: RPC_ERROR_CODES.FORBIDDEN,
+      httpStatus: 403,
+      nativeErrorReason: 'verification_purpose',
+    } as const;
+    callSessionRpc.mockRejectedValue(new RpcError('Forbidden', RPC_ERROR_CODES.FORBIDDEN, cause));
+
+    await expect(setSessionModel({ credentials, idOrPrefix: 'sess-1', modelId: 'next-model' }))
+      .resolves.toMatchObject({
+        ok: false,
+        status: 'owner_unavailable',
+        failureCause: { phase: 'turn_start', actionCause: cause },
+      });
     expect(updateSessionMetadataWithRetry).not.toHaveBeenCalled();
   });
 
