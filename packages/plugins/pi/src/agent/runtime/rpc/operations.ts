@@ -203,6 +203,7 @@ type PiRuntimeOperationsParams = Readonly<{
   nativeLaunch?: NonNullable<Parameters<PluginServices['exec']['clients']['spawn']>[1]>['nativeLaunch'];
   resumeSessionSelector?: string | null;
   resumeProviderSessionId?: string | null;
+  forkSourceProviderSessionId?: string;
   sessionId: string;
   eagerStart?: boolean;
   sessionOpenLifecycle?: PiSessionOpenLifecycle;
@@ -498,7 +499,7 @@ function createPiExecSpec(
         permissionMode: params.permissionMode,
         thinkingLevel,
         sessionDirectory,
-        resumeSessionId: params.resumeSessionSelector,
+        resumeSessionId: params.forkSourceProviderSessionId ?? params.resumeSessionSelector,
         connectedServiceId: readPiConnectedServiceIdFromEnv(params.env),
         providerModelId: params.providerModelId,
         env: params.env,
@@ -533,6 +534,7 @@ function createRuntimeOperations(params: Readonly<{
   rpc: PiJsonStreamRpcClient;
   logger: PluginLoggerService;
   initialSessionId: string | null;
+  forkSourceProviderSessionId?: string;
   providerModelId?: string;
   subscribeRuntimeEvents: (handler: PiConversationEventHandler, replayStartupEvents?: boolean) => () => void;
   publishRuntimeEvent: RuntimeEventPublisher;
@@ -989,7 +991,30 @@ function createRuntimeOperations(params: Readonly<{
         ), 'provider session state');
         let openedState = stateBefore.data;
         sessionId = readSessionIdFromState(openedState);
-        if (!sessionId && !requestedResumeSelector) {
+        const forkSourceId = params.forkSourceProviderSessionId;
+        if (forkSourceId) {
+          // Pi also accepts prefixes on --session. Verify the opened native
+          // identity before invoking the mutating clone command.
+          if (sessionId !== forkSourceId) {
+            throw new Error('Pi session mismatch: the native fork source could not be verified');
+          }
+          const fork = await ownedLifecycle.waitFor(params.rpc.send(
+            { type: 'clone' },
+            ownedLifecycle.remainingMs('native session fork'),
+          ), 'native session fork');
+          if (isRecord(fork.data) && fork.data.cancelled === true) {
+            throw new Error('Pi cancelled the native fork');
+          }
+          const stateAfter = await ownedLifecycle.waitFor(params.rpc.send(
+            { type: 'get_state' },
+            ownedLifecycle.remainingMs('provider session state'),
+          ), 'provider session state');
+          openedState = stateAfter.data;
+          sessionId = readSessionIdFromState(openedState);
+          if (!sessionId || sessionId === forkSourceId) {
+            throw new Error('Pi did not open a distinct native fork child');
+          }
+        } else if (!sessionId && !requestedResumeSelector) {
           await ownedLifecycle.waitFor(params.rpc.send(
             { type: 'new_session' },
             ownedLifecycle.remainingMs('provider session creation'),
@@ -1008,7 +1033,7 @@ function createRuntimeOperations(params: Readonly<{
           throw new Error('Pi did not return a session id');
         }
         publishResumeIdentity({
-          isExistingResume: requestedResumeSelector !== null,
+          isExistingResume: requestedResumeSelector !== null || forkSourceId !== undefined,
           hasResumeEvidence: isRecord(openedState) && typeof openedState.messageCount === 'number' && openedState.messageCount > 0,
         });
         params.refreshCommands?.();
@@ -1883,6 +1908,7 @@ async function createPiConversationRuntimeOperations(
     rpc,
     logger: params.logger,
     initialSessionId: params.initialSessionId ?? null,
+    forkSourceProviderSessionId: params.forkSourceProviderSessionId,
     adoptsHeldAgent: params.adoptsHeldAgent === true,
     providerModelId: params.providerModelId,
     mcpServerNames: params.mcpServerNames,

@@ -83,12 +83,13 @@ async function openPiSession(
   request: AgentSessionOpenRequest,
   context: AgentSessionRuntimeContext,
 ): Promise<AgentSessionRuntime> {
-  if (request.kind === 'fork') {
-    throw new Error('Pi does not support native session fork');
+  if (request.kind === 'fork' && request.source.target) {
+    throw new Error('Pi does not support native session fork at a historical turn');
   }
   assertPiToolPolicySupported(request.configuration);
   const permissionMode = resolvePiConfiguredPermissionMode(request.configuration);
-  if (request.startupInstructions && !context.session.services.happierTools) {
+  const startupInstructions = request.kind === 'fork' ? undefined : request.startupInstructions;
+  if (startupInstructions && !context.session.services.happierTools) {
     throw new PluginError({
       code: 'agent_session_startup_instructions_unsupported',
       retryable: false,
@@ -120,7 +121,7 @@ async function openPiSession(
       const { models, happierTools } = context.session.services;
       if (happierTools || Object.keys(request.mcpServers ?? {}).length > 0) {
         const nativeBridgeResolution = happierTools?.resolveNativeBridge({
-          systemPrompt: request.startupInstructions?.instructions,
+          systemPrompt: startupInstructions?.instructions,
         }, { signal: lifecycle.signal });
         const config = nativeBridgeResolution ? await lifecycle.waitFor(
           nativeBridgeResolution, 'Happier tools bridge resolution',
@@ -152,6 +153,7 @@ async function openPiSession(
           permissionMode,
           resumeSessionSelector: resolvePiResumeSessionSelector(request),
           resumeProviderSessionId: request.kind === 'resume' ? request.providerSessionId : null,
+          ...(request.kind === 'fork' ? { forkSourceProviderSessionId: request.source.providerSessionId } : {}),
           sessionId: request.sessionId,
           adoptsHeldAgent: context.session.services.adoptsHeldAgent === true,
           ...(context.session.services.nativeLaunch ? { nativeLaunch: context.session.services.nativeLaunch } : {}),

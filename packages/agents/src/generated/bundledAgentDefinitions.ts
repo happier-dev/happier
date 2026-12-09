@@ -4350,7 +4350,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
         "manual": true
       },
       "sessionFork": {
-        "conversation": "unsupported",
+        "conversation": "supported",
         "fromMessage": "unsupported"
       },
       "sessionListing": "unsupported",

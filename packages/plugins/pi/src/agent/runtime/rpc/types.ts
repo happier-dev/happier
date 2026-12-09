@@ -6,6 +6,7 @@ export type PiRpcCommand =
   | { id: string; type: 'steer'; message: string }
   | { id: string; type: 'abort' }
   | { id: string; type: 'new_session' }
+  | { id: string; type: 'clone' }
   | { id: string; type: 'get_state' }
   | { id: string; type: 'get_session_stats' }
   | { id: string; type: 'get_available_models' }

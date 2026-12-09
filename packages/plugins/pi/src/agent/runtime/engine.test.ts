@@ -393,6 +393,58 @@ Fatal startup marker: ${launchKey}
     expect(events).toContainEqual(expect.objectContaining({ kind: 'provider-session-id', providerSessionId: 'pi-shared' }));
   });
 
+  it.each(['forked', 'wrong source', 'cancelled'] as const)('opens a latest native Pi fork (%s)', async (result) => {
+    const sourceId = 'pi-parent';
+    const childId = 'pi-child';
+    const state = { sessionId: result === 'wrong source' ? 'different-session' : sourceId, messageCount: 2 };
+    const boundary = hostBoundaries(undefined, state);
+    const vendorWrite = boundary.write.getMockImplementation()!;
+    boundary.write.mockImplementation(async (record) => {
+      if (record && typeof record === 'object' && !Array.isArray(record)) {
+        if (record.type === 'clone') {
+          expect(state.sessionId).toBe(sourceId);
+          const cancelled = result === 'cancelled';
+          if (!cancelled) state.sessionId = childId;
+          await boundary.emit({ type: 'response', id: record.id, command: 'clone', success: true, data: { cancelled } });
+          return;
+        }
+        if (record.type === 'prompt') {
+          expect(state.sessionId).toBe(childId);
+          expect(record.message).toBe('What was the retained marker?');
+          await vendorWrite(record);
+          await boundary.emit({ type: 'message_update',
+            assistantMessageEvent: { type: 'text_delta', delta: 'retained-marker' } });
+          await boundary.emit({ type: 'agent_end', willRetry: false });
+          return;
+        }
+      }
+      await vendorWrite(record);
+    });
+    const open = createPiAgentRuntime().sessions.open({
+      kind: 'fork', sessionId: 'happier-child', cwd: '/workspace',
+      source: { sessionId: 'happier-parent', providerSessionId: sourceId, cwd: '/workspace' },
+    }, boundary.context);
+    if (result === 'wrong source') {
+      await expect(open).rejects.toThrow(/Pi session mismatch/);
+      expect(boundary.write).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'clone' }));
+      return;
+    }
+    if (result === 'cancelled') {
+      await expect(open).rejects.toThrow(/Pi cancelled the native fork/);
+      return;
+    }
+    const session = await open;
+    openedSessions.push(session);
+    const args = boundary.spawn.mock.calls[0]?.[0].launch.args ?? [];
+    expect(args.slice(args.indexOf('--session'), args.indexOf('--session') + 2)).toEqual(['--session', sourceId]);
+    const events: unknown[] = [];
+    session.watch((event) => events.push(event));
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'provider-session-id', providerSessionId: childId }));
+    await expect(session.send({ inputIds: ['fork-first'], input: { text: 'What was the retained marker?' },
+      delivery: { kind: 'newTurn', turnId: 'fork-first' } })).resolves.toMatchObject({ status: 'admitted' });
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'retained-marker' }));
+  });
+
   it('applies the host-resolved configuration when opening a Session', async () => {
     const boundary = hostBoundaries();
     const boundModels: { source?: AgentSessionModelsSource } = {};
