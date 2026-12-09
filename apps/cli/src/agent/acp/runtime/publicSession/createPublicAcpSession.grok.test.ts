@@ -14,6 +14,89 @@ import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/se
 import { createPublicAcpSession, type PublicAcpComposerDependencies } from './createPublicAcpSession';
 import { createManagedSessionHookControl } from '@/session/actions/externalSessions/pluginSessionHookManagementHost';
 
+it.each([
+  { version: null, supportsModes: false, modes: [] },
+  { version: '2.0.15', supportsModes: false, modes: [] },
+  { version: '2.0.15', supportsModes: true, modes: ['default', 'plan', 'ask'] },
+])('uses the Grok peer’s workflow contract ($version, set mode: $supportsModes)', async ({ version, supportsModes, modes }) => {
+  await withTempDir('grok-session-workflow-', async directory => {
+    const script = writeAcpTestAgentScript({ dir: directory, fileName: 'grok-workflow.mjs', source: `
+      import { createInterface } from 'node:readline';
+      let activeMode = 'default';
+      const send = (message) => process.stdout.write(JSON.stringify({jsonrpc:'2.0',...message})+'\\n');
+      for await (const line of createInterface({ input: process.stdin })) {
+        const {id, method, params} = JSON.parse(line);
+        if (id === undefined) continue;
+        let result = {};
+        if (method === 'initialize') result = {protocolVersion:1, agentCapabilities:{}, authMethods:[{id:'cached_token',name:'Subscription'}],
+          _meta:{grokShell:true, agentVersion:${JSON.stringify(version)}}};
+        if (method === 'session/new') result = {sessionId:'native-grok-workflow'};
+        if (method === 'session/set_mode') {
+          if (!${JSON.stringify(supportsModes)} || params.sessionId !== 'native-grok-workflow'
+              || !['default','plan','ask'].includes(params.modeId)) {
+            send({id,error:{code:-32601,message:'Mode not supported'}});
+            continue;
+          }
+          activeMode = params.modeId;
+        }
+        if (method === 'session/prompt') {
+          send({method:'session/update',params:{sessionId:params.sessionId,update:{sessionUpdate:'agent_message_chunk',
+            content:{type:'text',text:activeMode}}}});
+          result = {stopReason:'end_turn'};
+        }
+        send({id,result});
+      }
+    ` });
+    const signal = new AbortController().signal;
+    const sessionId = 'grok-workflow-session';
+    const publications = createNativeAgentSessionPublications({ agentId: 'grok', session: null,
+      signal, isCurrent: () => true, supportsInFlightSteer: false });
+    const dependencies: PublicAcpComposerDependencies = {
+      pluginId: PLUGIN_MANIFEST.id, agentId: 'grok', signal, isCurrent: () => true,
+      systemTools: { resolve: async () => ({ toolId: 'grok-cli', launch: { kind: 'binary', executablePath: process.execPath, args: [script] } }) },
+      interactions: { async request() { throw new Error('Unexpected interaction'); } },
+      media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
+      models: publications.services.models, modes: publications.services.modes,
+    };
+    const agent = PluginAgentContributionV2Schema.parse(PLUGIN_MANIFEST.contributes.agents?.find(value => value.id === 'grok'));
+    const context = createAcpSessionRuntimeContextFixture({ agent, pluginId: PLUGIN_MANIFEST.id, sessionId, directory, signal, publications,
+      protocols: { acp: { open: (request, options) => createPublicAcpSession(request, options, dependencies),
+        async openExecutionRunV1() { throw new Error('Unexpected finite request'); } } } });
+    const configuration = { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
+      permissionIntent: { value: 'default' as const, updatedAtMs: 1 }, options: {} };
+    try {
+      const factory = await createGrokAgentRuntime({ plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version }, agent: { id: 'grok' }, signal });
+      const session = await factory.sessions!.open({ kind: 'create', sessionId, cwd: directory, configuration,
+        launchEnvironment: { values: { GROK_CONNECTED_ACCOUNT_MODE: 'subscription' }, unset: [] } }, context.context);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => events.push(event));
+      const observePrompt = async (id: string, expectedMode: string) => {
+        events.length = 0;
+        await session.send({ inputIds: [id], input: { text: 'Observe native mode' }, delivery: { kind: 'newTurn', turnId: id } });
+        await expect.poll(() => events.find(event => event.kind === 'turn-complete')).toBeDefined();
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: expectedMode }));
+      };
+      try {
+        expect(publications.modesSource.read().modes?.map(mode => mode.id) ?? []).toEqual(modes);
+        const plan = { ...configuration, mode: { value: 'plan', updatedAtMs: 2 } };
+        if (!supportsModes) {
+          await expect(session.updateConfiguration(plan)).resolves.toMatchObject({ status: 'rejected' });
+          await observePrompt('build-without-catalog', 'default');
+          return;
+        }
+        await expect(session.updateConfiguration(plan)).resolves.toMatchObject({ status: 'applied' });
+        await observePrompt('in-plan', 'plan');
+        const ask = { ...plan, mode: { value: 'ask', updatedAtMs: 3 } };
+        await expect(session.updateConfiguration(ask)).resolves.toMatchObject({ status: 'applied' });
+        await observePrompt('in-ask', 'ask');
+        await expect(session.updateConfiguration({ ...ask, mode: { value: null, updatedAtMs: 4 } }))
+          .resolves.toMatchObject({ status: 'applied' });
+        await observePrompt('back-in-build', 'default');
+      } finally { subscription.dispose(); await session.dispose(); }
+    } finally { await context.dispose(); }
+  });
+});
+
 it('lists and toggles only the hooks of the opened Grok Session over vendor ACP', async () => {
   await withTempDir('grok-session-hooks-', async directory => {
     const script = writeAcpTestAgentScript({ dir: directory, fileName: 'grok-hooks.mjs', source: `

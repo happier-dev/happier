@@ -56,6 +56,10 @@ the selected endpoint and model through a private Grok config for the launch.
 You can also configure custom models in Grok itself and use the models it
 advertises over ACP. [Grok custom models](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/11-custom-models.md)
 
+## Session modes
+
+In Happier 0.3 development, choose **Plan** to prepare a plan, **Ask** to ask a question without editing the project, or **Build** to return to the ordinary coding workflow. Happier uses the same Grok Session for the next prompt. The mode picker depends on support from the running Grok CLI. [Grok Build modes](https://docs.grok.com/build/modes-and-commands)
+
 ## Questions, permissions, and tools
 
 - Grok structured questions use Happier's native question UI. Zero-option questions accept freeform text; additional freeform text is translated to Grok's `Other` answer and notes annotation without flattening commas or newlines.
@@ -84,7 +88,7 @@ Standard ACP prompt completion remains primary. Happier can also accept a correl
 
 - Session listing, output media, and vendor-state handoff are not currently supported.
 - Resume, steering, fork, rollback, activity notifications, MCP, structured questions, images, completion extensions, and model controls still depend on the installed Grok Build version and the capabilities it exposes.
-- Happier does not guess a minimum Grok version or emulate capabilities the provider does not expose.
+- Plan and Ask are available when the running Grok Build reports its standard mode catalog or identifies itself as a compatible Grok Shell. For current releases, Happier confirms the initial mode with Grok before publishing the running Session’s choices.
 
 Use a current Grok Build release. If an older CLI silently drops ACP requests, update it and retry.
 

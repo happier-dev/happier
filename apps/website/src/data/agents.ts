@@ -1098,6 +1098,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         ],
         whatItDoes: [
             'Grok Build is xAI’s coding CLI. `happier grok` runs the `grok` binary in your repository over the Agent Client Protocol, under whichever xAI credentials that computer already has.',
+            'Happier 0.3 development supports changing a compatible Grok Build session between Build, Plan, and Ask for the next prompt.',
             'This integration is experimental, and these are the limits: session listing, forking, rewind and vendor-state handoff are not supported for Grok today. The Happier docs page linked below is the one to read before you plan a workflow around it.',
         ],
         faq: [

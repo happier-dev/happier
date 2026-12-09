@@ -1,3 +1,7 @@
+import { RequestError } from '@agentclientprotocol/sdk';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 
 export type SessionConfigOptionValueId = string;
@@ -155,6 +159,28 @@ export function normalizeSessionConfigOptions(
   }
 
   return out;
+}
+
+export async function observeDeclaredSessionModesWhenOmitted(params: Readonly<{
+  sessionResponse: unknown;
+  declaration: AgentAcpRuntimeOptions['sessionModesWhenOmitted'];
+  initializeMetadata: JsonValue;
+  modeId: string | undefined;
+  setMode: (modeId: string) => Promise<unknown>;
+}>): Promise<SessionModeState | null> {
+  const { declaration, modeId } = params;
+  const response = asRecord(params.sessionResponse);
+  if (!response || response.modes !== undefined || !modeId || !declaration?.supports(params.initializeMetadata)
+    || !declaration.availableModes.some(mode => mode.id === modeId)) return null;
+  try {
+    await params.setMode(modeId);
+  } catch (error) {
+    const rejection = readJsonRpcApplicationRejection(error);
+    if ((error instanceof RequestError && error.code === -32601)
+      || (rejection?.method === 'session/set_mode' && rejection.providerErrorCode === -32601)) return null;
+    throw error;
+  }
+  return { currentModeId: modeId, availableModes: [...declaration.availableModes] };
 }
 
 export function readSessionModeStateFromSessionResponse(sessionResponse: unknown, allowedModeIds?: readonly string[]): SessionModeState | null {

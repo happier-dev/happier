@@ -2,7 +2,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeOptions, AgentPreflightJsonRpcRequestClientV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentModelsProbeObservation, ProbedCatalogOptionValue } from '@happier-dev/protocol/capabilities';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { normalizeSessionConfigOptionValue, readSessionConfigOptionsFromSessionResponse, readSessionModelStateFromConfigOptions, readSessionModelStateFromSessionResponse, readSessionModeStateFromSessionResponse, resolveSessionModelConfigOption, composeDeclaredSelectorModelState, type SessionConfigOption, type SessionModelState } from '@/agent/acp/sessionSettings/sessionSettingsState';
+import { normalizeSessionConfigOptionValue, observeDeclaredSessionModesWhenOmitted, readSessionConfigOptionsFromSessionResponse, readSessionModelStateFromConfigOptions, readSessionModelStateFromSessionResponse, readSessionModeStateFromSessionResponse, resolveSessionModelConfigOption, composeDeclaredSelectorModelState, type SessionConfigOption, type SessionModelState } from '@/agent/acp/sessionSettings/sessionSettingsState';
 import { logger } from '@/ui/logger';
 import type { AcpProbeBackend } from '@/agent/acp/runtime/acpRuntimeBackendContract';
 import { startAcpProbeSession } from './startAcpProbeSession';
@@ -38,6 +38,7 @@ type AcpPreflightSessionParams = Readonly<{
   modelConfigOptionId?: string;
   configOptionOverrides?: Readonly<Record<string, ProbedCatalogOptionValue>>;
   resolveSessionModeIds?: AgentAcpRuntimeOptions['resolveSessionModeIds'];
+  sessionModesWhenOmitted?: AgentAcpRuntimeOptions['sessionModesWhenOmitted'];
   /** Declared by an Agent that reports model-scoped options only for its selected model. */
   modelScopedOptionsDiscovery?: 'select_each_model';
   /**
@@ -50,7 +51,10 @@ type AcpPreflightSessionParams = Readonly<{
 
 async function withAcpPreflightSession<TResult>(
   params: AcpPreflightSessionParams,
-  inspect: (session: Readonly<Record<string, unknown>>, readCommands: () => Promise<unknown[]>, agentVersion: string | undefined) => Promise<TResult> | TResult,
+  inspect: (
+    session: Readonly<Record<string, unknown>>, readCommands: () => Promise<unknown[]>,
+    agentVersion: string | undefined, initializeResult: JsonValue,
+  ) => Promise<TResult> | TResult,
 ): Promise<TResult> {
   params.signal.throwIfAborted();
   let nativeSessionId: string | null = null;
@@ -104,7 +108,7 @@ async function withAcpPreflightSession<TResult>(
       if (snapshot !== undefined) resolveCommands(snapshot);
       snapshots.clear();
       const version = asRecord(initialized?.agentInfo)?.version;
-      return await inspect(session, () => commandsUpdate, typeof version === 'string' ? version : undefined);
+      return await inspect(session, () => commandsUpdate, typeof version === 'string' ? version : undefined, initializeResult);
     };
     return await Promise.race([discover(), cancelled]);
   } finally {
@@ -269,9 +273,15 @@ async function observeEachModelScopedOptions(params: Readonly<{
 
 /** Session controls require no command update; draft scopes reuse this temporary session. */
 export async function probeAcpSessionControls(params: AcpPreflightSessionParams): Promise<AcpSessionControlsProbeResult> {
-  return await withAcpPreflightSession(params, async (session, _readCommands, agentVersion) => {
+  return await withAcpPreflightSession(params, async (session, _readCommands, agentVersion, initializeResult) => {
     const allowedModeIds = params.resolveSessionModeIds?.(agentVersion);
-    const hideModeOptions = allowedModeIds !== undefined;
+    const initializeMetadata = (asRecord(initializeResult)?._meta ?? null) as JsonValue;
+    const fallback = await observeDeclaredSessionModesWhenOmitted({
+      sessionResponse: session, declaration: params.sessionModesWhenOmitted, initializeMetadata,
+      modeId: params.sessionModesWhenOmitted?.buildModeId,
+      setMode: modeId => params.client.request('session/set_mode', { sessionId: session.sessionId as string, modeId }),
+    });
+    const hideModeOptions = allowedModeIds !== undefined || params.sessionModesWhenOmitted !== undefined;
     const initialConfigOptions = readSessionConfigOptionsFromSessionResponse(session, hideModeOptions);
     const legacyModelState = readSessionModelStateFromSessionResponse(session);
     const configModelState = readSessionModelStateFromConfigOptions({ configOptions: initialConfigOptions }, params.modelConfigOptionId);
@@ -307,7 +317,7 @@ export async function probeAcpSessionControls(params: AcpPreflightSessionParams)
         : eachModel) ?? (applied || declaredSelectorState ? models : asRecord(session.models)?.availableModels ?? null),
       modes: allowedModeIds
         ? readSessionModeStateFromSessionResponse(session, allowedModeIds)?.availableModes ?? []
-        : asRecord(session.modes)?.availableModes ?? null,
+        : asRecord(session.modes)?.availableModes ?? fallback?.availableModes ?? (hideModeOptions ? [] : null),
       configOptions,
       ...(typeof currentModelId === 'string' ? { currentModelId } : {}),
       ...(modelConfigOptionId === undefined ? {} : { modelConfigOptionId }),

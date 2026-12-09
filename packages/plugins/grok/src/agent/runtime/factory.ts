@@ -3,6 +3,7 @@ import type { AgentRuntimeFactory, AgentSessionSkillDelivery } from '@happier-de
 export { grokExternalSessionsContribution } from '../externalSessions/contribution.js';
 
 import { GROK_ACP_COMMAND } from '../preflight/models.js';
+import { GROK_SESSION_MODES_WHEN_OMITTED } from '../acp/sessionModes.js';
 
 import {
   buildGrokAcpRuntimeDefinition,
@@ -25,6 +26,7 @@ export const createGrokAgentRuntime: AgentRuntimeFactory = () => ({
           args: buildGrokSkillArgs(request.skills),
         },
         definition: buildGrokAcpRuntimeDefinition(request.launchEnvironment?.values ?? {}, request.providerBinding),
+        sessionModesWhenOmitted: GROK_SESSION_MODES_WHEN_OMITTED,
         extensions: createGrokAcpRuntimeExtensions(context),
       });
     },
@@ -36,6 +38,7 @@ export const createGrokAgentRuntime: AgentRuntimeFactory = () => ({
             executable: { kind: 'systemTool', id: GROK_ACP_COMMAND.toolId },
             args: buildGrokSkillArgs(request.skills),
           },
+          sessionModesWhenOmitted: GROK_SESSION_MODES_WHEN_OMITTED,
           definition: buildGrokAcpRuntimeDefinition(request.launchEnvironment?.values ?? {}, request.providerBinding),
         });
       },

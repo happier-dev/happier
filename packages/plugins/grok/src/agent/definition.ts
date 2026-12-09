@@ -1,5 +1,9 @@
 const GROK_AGENT_ID = 'grok';
 
+export const GROK_BUILD_MODE = { id: 'default', name: 'Build' } as const;
+export const GROK_PLAN_MODE = { id: 'plan', name: 'Plan' } as const;
+export const GROK_ASK_MODE = { id: 'ask', name: 'Ask' } as const;
+
 // IMPORTANT: this must stay JSON-serializable (data-only).
 export const AGENT_DEFINITION = Object.freeze({
   id: GROK_AGENT_ID,
@@ -21,8 +25,12 @@ export const AGENT_DEFINITION = Object.freeze({
     handoff: { vendorStateTransfer: 'unsupported' },
     tools: { delivery: 'native_mcp', support: 'experimental' },
   },
-  sessionModeDescriptor: { source: 'none', semantics: 'none', runtimeSwitch: 'none' } as const,
-  sessionModesKind: 'none',
+  sessionModeDescriptor: {
+    source: 'acp', semantics: 'agent-modes', runtimeSwitch: 'acp-setSessionMode',
+    agentModeIds: [GROK_PLAN_MODE.id, GROK_ASK_MODE.id],
+    planModeId: GROK_PLAN_MODE.id,
+  } as const,
+  sessionModesKind: 'acpAgentModes',
   modelConfig: {
     supportsSelection: true,
     nonAcpApplyScope: 'next_prompt',

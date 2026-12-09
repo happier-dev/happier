@@ -3250,11 +3250,16 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "supportsSelection": true
   },
   "sessionModeDescriptor": {
-    "runtimeSwitch": "none",
-    "semantics": "none",
-    "source": "none"
+    "agentModeIds": [
+      "plan",
+      "ask"
+    ],
+    "planModeId": "plan",
+    "runtimeSwitch": "acp-setSessionMode",
+    "semantics": "agent-modes",
+    "source": "acp"
   },
-  "sessionModesKind": "none"
+  "sessionModesKind": "acpAgentModes"
 }) as const),
   "kilo": Object.freeze(({
   "acpRegistryIds": [

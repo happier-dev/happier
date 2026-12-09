@@ -115,6 +115,12 @@ export type AgentAcpRuntimeOptions = Readonly<{
   preferSessionResume?: boolean;
   /** Expose only advertised modes in this provider's negotiated workflow. An empty list disables controls. */
   resolveSessionModeIds?: (agentVersion: string | undefined) => readonly string[];
+  /** A known peer implements session/set_mode but omits the standard modes catalog. */
+  sessionModesWhenOmitted?: Readonly<{
+    buildModeId: string;
+    availableModes: ReadonlyArray<Readonly<{ id: string; name: string; description?: string }>>;
+    supports: (initializeMetadata: JsonValue) => boolean;
+  }>;
 }>;
 
 export type AgentAcpAuthenticationContext = Readonly<{

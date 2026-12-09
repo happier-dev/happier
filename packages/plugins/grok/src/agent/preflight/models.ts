@@ -1,6 +1,7 @@
 import type { AgentPreflightSessionControlsContributionV1, AgentPreflightSessionControlsProbeInputV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { selectGrokAuthenticationFromFacts } from '../acp/auth.js';
+import { GROK_SESSION_MODES_WHEN_OMITTED } from '../acp/sessionModes.js';
 import { GROK_CONNECTED_ACCOUNT_MODE_ENV, GROK_OAUTH2_ISSUER_ENV, type GrokConnectedAccountMode } from '../connectedAccount.js';
 
 export const GROK_ACP_COMMAND = Object.freeze({ toolId: 'grok-cli', args: Object.freeze(['--no-auto-update', 'agent', 'stdio']) });
@@ -61,6 +62,7 @@ export const GROK_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
   catalogs: Object.freeze({
     kind: 'acp' as const,
     command: GROK_ACP_COMMAND,
+    sessionModesWhenOmitted: GROK_SESSION_MODES_WHEN_OMITTED,
     selectAuthentication({ initializeResult, probe }) {
       const initialized = isRecord(initializeResult) ? initializeResult : {};
       const methods = Array.isArray(initialized.authMethods) ? initialized.authMethods : [];

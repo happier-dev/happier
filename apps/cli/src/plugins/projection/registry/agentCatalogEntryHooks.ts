@@ -1359,7 +1359,8 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                 ? catalogs : null;
             const authentication = request.authenticationMethodId ? { authenticationMethodId: request.authenticationMethodId }
                 : declaration ? declaredAcpAuthentication(declaration, (await acquireNativeContext()).input) : {};
-            return { ...authentication, resolveSessionModeIds: declaration?.resolveSessionModeIds };
+            return { ...authentication, resolveSessionModeIds: declaration?.resolveSessionModeIds,
+                sessionModesWhenOmitted: declaration?.sessionModesWhenOmitted };
         };
         const probeDeclaredAcpCatalogs: AgentPreflightSessionControlsProbeContextV1['probeDeclaredAcpCatalogs'] =
             async (request) => await withDeclaredJsonRpcClient(request, async (client, scopedSignal) => (
@@ -1439,6 +1440,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                 client, signal, cwd: context.cwd,
                 configOptionOverrides: context.configOptionOverrides,
                 resolveSessionModeIds: catalogs.resolveSessionModeIds,
+                sessionModesWhenOmitted: catalogs.sessionModesWhenOmitted,
                 ...(modelConfigOptionId === undefined ? {} : { modelConfigOptionId }),
                 ...declaredAcpAuthentication(catalogs, await context.acquireNativeInput()),
             }),

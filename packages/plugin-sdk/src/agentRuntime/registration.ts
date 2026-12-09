@@ -777,6 +777,7 @@ export type AgentPreflightSessionControlsContributionV1 = Readonly<{
     authenticationMethodId?: string;
     /** Reuse the native Session mode policy when inspecting a temporary ACP Session. */
     resolveSessionModeIds?: AgentAcpRuntimeOptions['resolveSessionModeIds'];
+    sessionModesWhenOmitted?: AgentAcpRuntimeOptions['sessionModesWhenOmitted'];
     /**
      * `select_each_model`: the Agent reports model-scoped options (such as effort) only for the
      * selected model, so the models preflight selects each listed model in its temporary Session,

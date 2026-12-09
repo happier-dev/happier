@@ -21,6 +21,7 @@ import { CODEX_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugin
 import { OPENCODE_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/opencode/src/agent/preflight/models';
 import { COPILOT_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/copilot/src/agent/acp/preflight';
 import { KIMI_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/kimi/src/agent/acp/preflight';
+import { GROK_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/grok/src/agent/preflight/models';
 import { ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/antigravity/src/agent/runtime/preflight';
 
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
@@ -70,7 +71,7 @@ it.each(['controlsWithoutCatalog', 'emptyControls'] as const)('reads the Codex A
 
 afterEach(() => vi.unstubAllEnvs());
 
-function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'absent' | 'auth' | 'authMissing' | 'exit' | 'ohmypi' | 'cursor' | 'antigravity' | 'authRequired' | 'cursorModels' | 'copilotModels' | 'controlsWithoutCatalog' | 'emptyControls' | 'configControls' | 'declaredConfigControls' | 'fxControls' | 'fxScopeSwitch' | 'fxScopeAuthError' | 'fxCustomScopeSwitch' | 'scopeWithdraw' | 'scopeWithdrawThenError' | 'scopeLegacy' | 'scopeUnobserved' | 'scopeUnobservedError' | 'kimiWorkflow' | 'antigravityModels', agentVersion?: string) {
+function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'absent' | 'auth' | 'authMissing' | 'exit' | 'ohmypi' | 'cursor' | 'antigravity' | 'authRequired' | 'cursorModels' | 'copilotModels' | 'controlsWithoutCatalog' | 'emptyControls' | 'configControls' | 'declaredConfigControls' | 'fxControls' | 'fxScopeSwitch' | 'fxScopeAuthError' | 'fxCustomScopeSwitch' | 'scopeWithdraw' | 'scopeWithdrawThenError' | 'scopeLegacy' | 'scopeUnobserved' | 'scopeUnobservedError' | 'kimiWorkflow' | 'grokWorkflow' | 'grokWithoutSetter' | 'antigravityModels', agentVersion?: string) {
   const evidencePath = join(dir, 'requests.jsonl');
   const script = writeAcpTestAgentScript({ dir, fileName: 'catalog-agent.mjs', source: `
     import { appendFileSync } from 'node:fs';
@@ -108,6 +109,7 @@ function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'abs
         if (request.id === 'permission') { record('permission-result', request.result); continue; }
         if (request.method === 'initialize') send({ id: request.id, result: {
           protocolVersion: 1, agentCapabilities: { sessionCapabilities: { close: {} } },
+          ...(scenario.startsWith('grok') ? { _meta: { grokShell: true, agentVersion: '2.0.15' } } : {}),
           ${agentVersion === undefined ? '' : `agentInfo: ${JSON.stringify({ name: 'Kimi Code', version: agentVersion })},`}
           authMethods: (scenario === 'antigravity' || scenario === 'authRequired') ? [{ id: 'oauth-personal', name: 'Antigravity cached login' }] : scenario === 'auth' ? [{ id: 'fixture-native', name: 'Fixture native auth' }] : scenario === 'cursor' ? [{ id: 'cursor_login', name: 'Cursor cached login' }] : [],
         } });
@@ -166,6 +168,11 @@ function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'abs
           } : {}) } });
           if (scenario === 'after') setTimeout(() => { publish('different-session', []); publish('native-session', ${JSON.stringify(commands)}); }, 100);
           if (scenario === 'exit') setTimeout(() => process.exit(7), 25);
+        }
+        else if (request.method === 'session/set_mode' && scenario.startsWith('grok')) {
+          if (scenario === 'grokWithoutSetter' || request.params.sessionId !== 'native-session' || request.params.modeId !== 'default') {
+            send({ id: request.id, error: { code: -32601, message: 'Method not found' } });
+          } else send({ id: request.id, result: {} });
         }
         else if (request.method === 'session/set_config_option' && scenario === 'antigravityModels') {
           if (request.params.configId === 'model') antigravityModel = request.params.value;
@@ -228,7 +235,8 @@ async function runProbe(dir: string, scenario: Parameters<typeof writeFixture>[1
   }, { signal: controller.signal });
   try {
     if (configOptionOverrides) return await probeAcpSessionControls({ client: handle.client, cwd: dir,
-      signal: controller.signal, modelConfigOptionId: 'model', configOptionOverrides });
+      signal: controller.signal, modelConfigOptionId: 'model', configOptionOverrides,
+      ...(scenario.startsWith('grok') ? { sessionModesWhenOmitted: GROK_PREFLIGHT_SESSION_CONTROLS.catalogs.sessionModesWhenOmitted } : {}) });
     return await probeAcpCatalogs({
       client: handle.client, cwd: dir, signal: controller.signal,
       ...((scenario === 'auth' || scenario === 'authMissing') ? { authenticationMethodId: 'fixture-native' } : {}),
@@ -240,6 +248,16 @@ async function runProbe(dir: string, scenario: Parameters<typeof writeFixture>[1
 }
 
 describe('ACP preflight catalogs through the host JSON-RPC process owner', () => {
+  it.each([
+    { scenario: 'grokWorkflow', ids: ['default', 'plan', 'ask'] },
+    { scenario: 'grokWithoutSetter', ids: [] },
+  ] as const)('only offers Grok workflow modes after the preflight peer acknowledges its mode ($scenario)', async ({ scenario, ids }) => {
+    await withTempDir('acp-preflight-workflow-', async dir => {
+      const observed = await runProbe(dir, scenario, {});
+      expect('modes' in observed && Array.isArray(observed.modes) && observed.modes.map(mode => mode.id)).toEqual(ids);
+    });
+  });
+
   it.each(['before', 'after'] as const)('observes the matching native session update %s session/new resolves', async (scenario) => {
     await withTempDir('acp-preflight-catalog-', async (dir) => {
       await expect(runProbe(dir, scenario)).resolves.toEqual({ commands, skills: null });

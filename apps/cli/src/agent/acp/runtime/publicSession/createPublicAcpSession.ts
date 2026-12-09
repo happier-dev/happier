@@ -1469,7 +1469,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const authSelector = readAuthSelector(options);
   const parameterizedModelPicker = readParameterizedModelPicker(options);
   const permissionMapping = options.definition?.permissionModeMapping;
-  const workflowDefaultMode = options.resolveSessionModeIds ? options.initialSessionModeId : undefined;
+  const workflowDefaultMode = options.resolveSessionModeIds
+    ? options.initialSessionModeId
+    : options.sessionModesWhenOmitted?.buildModeId;
   const permissionSessionModeIds = workflowDefaultMode && permissionMapping
     ? Object.values(permissionMapping).flatMap(mode => mode ?? [])
     : undefined;
@@ -1673,6 +1675,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     disableSessionModeUpdates: options.disableSessionModeUpdates,
     preferSessionResume: options.preferSessionResume,
     resolveSessionModeIds: options.resolveSessionModeIds,
+    sessionModesWhenOmitted: options.sessionModesWhenOmitted,
+    configuredOmittedSessionModeId: initialConfiguration?.mode.value ?? undefined,
     permissionSessionModeIds,
     agentName: dependencies.agentId,
     cwd: launch.kind === 'stdio' ? launch.cwd ?? request.cwd : request.cwd,
