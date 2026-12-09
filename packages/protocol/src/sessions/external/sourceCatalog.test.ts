@@ -95,6 +95,7 @@ describe('sourceCatalog', () => {
       codebuddyHome: ['codebuddy'],
       grokHome: ['grok'],
       cursorApp: ['cursor'],
+      cursorCloud: ['cursor'],
       cursorHome: ['cursor'],
       kiroAcpLocal: ['kiro'],
       kiroChatStore: ['kiro'],
