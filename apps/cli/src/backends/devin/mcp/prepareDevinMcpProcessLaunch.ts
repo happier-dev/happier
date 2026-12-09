@@ -14,6 +14,13 @@ import { expandHomeDirPath, resolveHomeDirFromEnvironment } from '@/utils/path/e
 type EnvLike = Readonly<Record<string, string | undefined>>;
 type DevinConfigEnvironmentKey = 'APPDATA' | 'XDG_CONFIG_HOME';
 
+function readConfigEnvironmentValue(env: EnvLike, name: string, platform: NodeJS.Platform): string | undefined {
+  if (platform !== 'win32' || env[name] !== undefined) return env[name];
+  // Node forwards the first case-equivalent Windows key in lexical order.
+  const key = Object.keys(env).sort().find((key) => key.toUpperCase() === name && env[key] !== undefined);
+  return key === undefined ? undefined : env[key];
+}
+
 function resolveDevinConfigEnvironmentKey(platform: NodeJS.Platform): DevinConfigEnvironmentKey {
   return platform === 'win32' ? 'APPDATA' : 'XDG_CONFIG_HOME';
 }
@@ -28,7 +35,7 @@ export function resolveDevinConfigPaths(
   mcpConfigPath: string;
 }> {
   const configEnvironmentKey = resolveDevinConfigEnvironmentKey(platform);
-  const configuredRoot = env[configEnvironmentKey]?.trim() ?? '';
+  const configuredRoot = readConfigEnvironmentValue(env, configEnvironmentKey, platform)?.trim() ?? '';
   const configRoot = expandHomeDirPath(configuredRoot, env, platform)
     || (platform === 'win32'
       ? join(resolveHomeDirFromEnvironment(env, platform), 'AppData', 'Roaming')
@@ -250,13 +257,15 @@ export async function prepareDevinMcpProcessLaunch(params: Readonly<{
     );
 
     const env: Record<string, string> = { [configEnvironmentKey]: overlayRoot };
-    const { GH_CONFIG_DIR, XDG_CONFIG_HOME, APPDATA } = params.processEnv;
+    const ghConfigDir = readConfigEnvironmentValue(params.processEnv, 'GH_CONFIG_DIR', platform);
+    const xdgConfigHome = readConfigEnvironmentValue(params.processEnv, 'XDG_CONFIG_HOME', platform);
+    const appData = readConfigEnvironmentValue(params.processEnv, 'APPDATA', platform);
     // Keep gh's original config path when the overlay changes its native default.
-    if (!GH_CONFIG_DIR && (platform !== 'win32' || !XDG_CONFIG_HOME)) {
-      if (platform === 'win32' && APPDATA) {
-        env.GH_CONFIG_DIR = join(APPDATA, 'GitHub CLI');
+    if (!ghConfigDir && (platform !== 'win32' || !xdgConfigHome)) {
+      if (platform === 'win32' && appData) {
+        env.GH_CONFIG_DIR = join(appData, 'GitHub CLI');
       } else {
-        const ghConfigRoot = XDG_CONFIG_HOME || join(resolveHomeDirFromEnvironment(params.processEnv, platform), '.config');
+        const ghConfigRoot = xdgConfigHome || join(resolveHomeDirFromEnvironment(params.processEnv, platform), '.config');
         env.GH_CONFIG_DIR = join(ghConfigRoot, 'gh');
       }
     }

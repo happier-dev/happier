@@ -189,6 +189,8 @@ describe('prepareDevinMcpProcessLaunch', () => {
         [processEnv, join(processEnv.APPDATA, 'GitHub CLI')],
         [{ ...processEnv, APPDATA: '' }, join(root, '.config', 'gh')],
         [{ ...processEnv, XDG_CONFIG_HOME: join(root, 'xdg') }, undefined],
+        [{ ...processEnv, Xdg_Config_Home: join(root, 'xdg') }, undefined],
+        [{ ...processEnv, Gh_Config_Dir: join(root, 'selected-gh') }, undefined],
       ] as const) {
         const prepared = await prepareDevinMcpProcessLaunch({ cwd: root, platform: 'win32', processEnv: env, mcpServers });
         try {
