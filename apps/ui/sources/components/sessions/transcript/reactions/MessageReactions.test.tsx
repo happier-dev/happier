@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { OpenedMessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
@@ -179,9 +180,13 @@ describe('MessageReactions', () => {
     );
     expect(customPill).toBeTruthy();
     const image = customPill?.findAll(
-      (node) => node.props?.uri === 'data:image/png;base64,iVBORw0KGgo=' || node.props?.source?.uri === 'data:image/png;base64,iVBORw0KGgo=',
+      (node) => typeof node.type === 'string' && node.props.accessibilityRole === 'image'
+        && node.props.source?.uri === 'data:image/png;base64,iVBORw0KGgo=',
     );
-    expect(image?.length).toBeGreaterThan(0);
+    expect(image?.length).toBe(1);
+    const imageStyle = StyleSheet.flatten(image?.[0]?.props.style);
+    expect(imageStyle).toMatchObject({ width: 18, height: 18 });
+    expect(imageStyle?.opacity).not.toBe(0);
     expect(screen.getTextContent()).not.toContain(':acme-ship-it:');
   });
 

@@ -178,6 +178,8 @@ function useResolvedReactionAssetUris(
   }, [override, resolved]);
 }
 
+const packGlyphSize = { width: 18, height: 18 };
+
 /** A reaction's face: Unicode as itself; an authorized pack emoji as its image, falling back to `:label:` (Owner Q1). */
 export function MessageReactionGlyph(
   props: Readonly<{ reaction: MessageReactionV1; assetUri?: string | null }>,
@@ -192,9 +194,10 @@ export function MessageReactionGlyph(
   if (props.assetUri) {
     return (
       <MediaPicture
+        kind="image"
         uri={props.assetUri}
+        size={packGlyphSize}
         accessibilityLabel={formatExpressionFallbackV1(props.reaction)}
-        style={styles.packGlyph}
       />
     );
   }
@@ -360,7 +363,6 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: StyleSheet.hairlineWidth,
   },
   emoji: { color: theme.colors.text.primary },
-  packGlyph: { width: 18, height: 18 },
   packLabel: { color: theme.colors.text.secondary, flexShrink: 1 },
   count: { fontVariant: ['tabular-nums'] },
 }));
