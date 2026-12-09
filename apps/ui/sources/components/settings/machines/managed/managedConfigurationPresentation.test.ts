@@ -97,7 +97,7 @@ describe('selected credential presentation', () => {
         const selected = ValidatedLaunchSnapshotV1Schema.parse({ ...launch, credentials: [{ purpose, account }] });
         const input = { target: { kind: 'account' as const, account }, accounts: [{ ref: account, displayName }], groups: [], labelsByKey: {} };
         const offered = presentQualifiedConnectedAccountTarget({ ...input, serviceTitle: 'Cloud' });
-        const retained = presentQualifiedConnectedAccountTarget(input);
+        const retained = presentQualifiedConnectedAccountTarget({ ...input, serviceTitle: undefined });
         const result = managedCredentialPresentations({ credentialPurposes: [{ purpose, options: [{ value: account, label: displayName }] }],
             credentials: selected.credentials, personal: { [`credential-choice:${actionInputOptionValueKey(account)}`]: offered, 'credential:0': retained } });
         expect(result['credential:0']).toEqual(offered);
