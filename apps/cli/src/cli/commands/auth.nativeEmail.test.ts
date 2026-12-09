@@ -308,6 +308,39 @@ describe('native email and recovery CLI commands', () => {
     }
   });
 
+  it('stores the refresh credential before a plain password CLI sign-in completes', async () => {
+    const app = fastify();
+    const initialToken = `header.${Buffer.from(JSON.stringify({ sub: 'account-1', sid: 'signin-1',
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+    })).toString('base64url')}.signature`;
+    const renewedToken = `header.${Buffer.from(JSON.stringify({ sub: 'account-1', sid: 'signin-1', exp: Math.floor(Date.now() / 1000) + 86400,
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+    })).toString('base64url')}.signature`;
+    app.post('/v1/auth/email/prelogin', async () => ({ v: 1, kind: 'plain_password' }));
+    app.post('/v1/auth/email/login', async () => ({ token: initialToken }));
+    const restore = installNativeAuthTransport(app);
+    const featureFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn(async (...args: Parameters<typeof fetch>) => {
+      const input = args[0];
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+      if (url.pathname === '/v1/auth/refresh/bootstrap') {
+        expect(args[1]?.headers).toMatchObject({ Authorization: `Bearer ${initialToken}` });
+        return Response.json({ token: renewedToken, refreshCredential: 'hpr1.signin-1.first' });
+      }
+      return await featureFetch(...args);
+    }));
+    const output = captureConsoleJsonOutput<unknown>();
+    try {
+      await handleAuthCommand(['email', 'login', '--email', 'person@example.test', '--password', 'pw', '--json']);
+      expect(output.json()).toMatchObject({ ok: true });
+      expect(await readStoredCredentials()).toMatchObject({ token: renewedToken, refreshCredential: 'hpr1.signin-1.first' });
+    } finally {
+      output.restore();
+      restore();
+      await app.close();
+    }
+  });
+
   it.each([
     { canonicalUrl: 'http://account.test', audienceOrigin: 'http://account.test', identity: 'srv_home', succeeds: true },
     { canonicalUrl: 'https://public.account.test', audienceOrigin: 'https://public.account.test', identity: 'srv_home', succeeds: true },

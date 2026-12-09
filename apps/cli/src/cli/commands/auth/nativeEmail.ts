@@ -1,5 +1,6 @@
 import { NATIVE_EMAIL_USAGE } from './nativeEmailHelp';
 export { NATIVE_EMAIL_USAGE } from './nativeEmailHelp';
+import { renewStoredCredentialsForActiveHome } from '@/auth/refreshStoredCredentials';
 import * as z from 'zod/mini';
 import axios from '@/api/client/credentialAxios';
 import { randomBytes } from 'node:crypto';
@@ -535,6 +536,7 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
     signal?.throwIfAborted();
     assertStillCaptured(captured);
     await writeCredentialsTokenOnly({ token });
+    await renewStoredCredentialsForActiveHome();
     const data = {
       accountId,
       serverId: captured.serverId,
@@ -743,7 +745,10 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
     signal?.throwIfAborted();
     assertStillCaptured(captured);
     if (recoverySecret) await writeCredentialsLegacy({ token: created.token, secret: recoverySecret });
-    else await writeCredentialsTokenOnly({ token: created.token });
+    else {
+      await writeCredentialsTokenOnly({ token: created.token });
+      await renewStoredCredentialsForActiveHome();
+    }
     const data = {
       accountId: created.accountId,
       teamId: created.teamId,
