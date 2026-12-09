@@ -245,6 +245,17 @@ function createTelegramPluginDefinition() {
             visibleWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
             requiredWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
           },
+          {
+            // Webhooks reach the Home while your machine may be off. The Home reads this one saved token, with the
+            // Saved Secret owner's channel_status_notice consent, only to tell the chat it is waking that machine.
+            path: 'telegramStatusNoticeSecret',
+            title: 'Telegram bot token',
+            placeholder: 'Paste the token from @BotFather',
+            widget: 'select',
+            inputType: { hostType: 'hostedWorkerSecret', consent: { service: 'always_on', purpose: 'channel_status_notice' } },
+            visibleWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
+            requiredWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
+          },
         ],
       },
       run: poller.setup,

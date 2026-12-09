@@ -6,6 +6,7 @@ import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { describe, expect, it, vi } from 'vitest';
 
+import { resolveEffectiveInputFields } from '@happier-dev/plugin-sdk/actions/input-hints';
 import { activate } from './activate.js';
 import { TELEGRAM_REMEDIATE_INPUT_PROTOCOL_SCHEMA, TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA } from './channelActions.js';
 import {
@@ -224,9 +225,26 @@ describe('Telegram Channel plugin activation', () => {
               visibleWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
               requiredWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
             },
+            {
+              path: 'telegramStatusNoticeSecret',
+              inputType: { hostType: 'hostedWorkerSecret', consent: { service: 'always_on', purpose: 'channel_status_notice' } },
+              visibleWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
+              requiredWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
+            },
           ],
         },
       });
+      // Webhook setup cannot submit without the status notice consent, and its pin is exactly the field the setup
+      // Action accepts.
+      const setupHints = setup?.inputHints as Parameters<typeof resolveEffectiveInputFields>[0]['inputHints'];
+      const noticeField = resolveEffectiveInputFields({ inputHints: setupHints }, { transport: 'durablePush' })
+        .find(({ path }) => path === 'telegramStatusNoticeSecret');
+      expect(noticeField).toMatchObject({ visible: true, required: true });
+      expect(TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA.parse({ ...telegramSetupInput, transport: 'durablePush', directChatId: '4242',
+        telegramStatusNoticeSecret: { resourceId: 'notice-secret', resourceRevision: 3 } }))
+        .toMatchObject({ telegramStatusNoticeSecret: { resourceId: 'notice-secret', resourceRevision: 3 } });
+      expect(resolveEffectiveInputFields({ inputHints: setupHints }, { transport: 'checkpointedPull' })
+        .some(({ path }) => path === 'telegramStatusNoticeSecret')).toBe(false);
       // The cold Action projection widens `inputHints` to an opaque object, so
       // the declared field list is read through its published hint shape.
       const setupInputHintFields = (setup?.inputHints as

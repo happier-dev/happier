@@ -1,34 +1,22 @@
 import * as React from 'react';
-import { HomeTokenInformation, type AlwaysOnOffer } from '@happier-dev/plugin-ui/components';
-import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { HomeTokenInformation } from '@happier-dev/plugin-ui/components';
 import type { HostedWorkerSecretConsentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 
-import { readHomeName, useActiveHomeAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useMountedShouldContinue } from '@/hooks/ui/useMountedShouldContinue';
-import { readHostedWorkerSecretChoices, type HostedWorkerSecretChoice } from '@/sync/api/account/apiSavedSecretCatalog';
-import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { createSavedSecretResource } from '@/sync/ops/settings/savedSecretResourceOperations';
-import { t, tLoose } from '@/text';
-import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
+import { t } from '@/text';
+import { useHostedWorkerSecretChoice } from '@/components/secrets/useHostedWorkerSecretChoice';
 
 import type { DeploymentHostedCredentialPin } from './platformTargetLink';
 
 /** The one consent a platform deploy from the Home reads: the Home's always-on worker deploying through the provider API. */
 export const HOME_DEPLOY_TOKEN_CONSENT = { service: 'always_on', purpose: 'api_deploy' } as const satisfies HostedWorkerSecretConsentV1;
 const NEW_TOKEN = 'new-token';
-
-type ChoicesRead =
-  | Readonly<{ status: 'loading' }>
-  | Readonly<{ status: 'ready'; choices: readonly HostedWorkerSecretChoice[] }>
-  | Readonly<{ status: 'failed'; code: string }>;
 
 /**
  * The token a Home deploy uses, in place of a Machine's connected account: one of the person's saved tokens they let
@@ -44,71 +32,20 @@ export function DeploymentHostedCredentialField(props: Readonly<{
   onChange: (next: DeploymentHostedCredentialPin) => void;
   disabled?: boolean;
 }>) {
-  const { lifetime, onChange, value } = props;
-  const shouldContinue = useMountedShouldContinue();
-  const [read, setRead] = React.useState<ChoicesRead>({ status: 'loading' });
-  const [readCount, setReadCount] = React.useState(0);
+  const { lifetime } = props;
   const [menuOpen, setMenuOpen] = React.useState(false);
   const [adding, setAdding] = React.useState(false);
   const [token, setToken] = React.useState('');
-  const [saving, setSaving] = React.useState(false);
-  const [saveFailed, setSaveFailed] = React.useState<string | null>(null);
-  React.useEffect(() => {
-    const controller = new AbortController();
-    setRead({ status: 'loading' });
-    readHostedWorkerSecretChoices(lifetime.scope, HOME_DEPLOY_TOKEN_CONSENT, controller.signal).then(result => {
-      if (controller.signal.aborted || !lifetime.isCurrent()) return;
-      setRead(result.ok ? { status: 'ready', choices: result.choices } : { status: 'failed', code: homeDomainFailureCode(result.failure) });
-    }, (error: unknown) => {
-      if (controller.signal.aborted || !lifetime.isCurrent()) return;
-      const code = (error as { code?: unknown } | null)?.code;
-      setRead({ status: 'failed', code: typeof code === 'string' && code ? code : 'unknown_error' });
-    });
-    return () => controller.abort();
-  }, [lifetime, readCount]);
-  const choices = read.status === 'ready' ? read.choices : null;
-  // The only consented token is chosen for the person, as the connection chooser does for its only account.
-  const sole = choices?.length === 1 ? choices[0]! : null;
-  React.useEffect(() => {
-    if (value === null && sole) onChange({ resourceId: sole.resourceId, resourceRevision: sole.revision });
-  }, [value, sole, onChange]);
-
-  const serverId = lifetime.scope.serverId;
-  const activeOffer = useActiveHomeAlwaysOnOffer(serverId);
-  const offer = React.useMemo<AlwaysOnOffer>(() => activeOffer.kind === 'unavailable'
-    ? { kind: 'selfHosted', homeName: readHomeName(serverId) } : activeOffer, [activeOffer, serverId]);
+  const { read, retry, choose, save: saveToken, saving, saveFailed, offer } = useHostedWorkerSecretChoice({
+    lifetime, consent: HOME_DEPLOY_TOKEN_CONSENT, value: props.value, onChange: props.onChange,
+  });
+  const value = props.value;
 
   const save = async () => {
-    const secret = token.trim();
-    if (!secret || saving) return;
-    setSaving(true);
-    setSaveFailed(null);
-    let failure: string | null = null;
-    let saved: DeploymentHostedCredentialPin | null = null;
-    try {
-      const create = (termsAcceptance?: { version: typeof HAPPIER_CLOUD_TERMS_VERSION }) => createSavedSecretResource({ scope: lifetime.scope,
-        name: t('projects.deployments.platformLink.homeTokenName', { platform: props.platform }), kind: 'token', value: secret,
-        accountGrants: [], teamGrants: [], groupGrants: [], hostedWorkerConsents: [HOME_DEPLOY_TOKEN_CONSENT],
-        ...(termsAcceptance ? { termsAcceptance } : {}) });
-      let result = await create();
-      if (!result.ok && ('failure' in result ? result.failure?.code : result.reason) === 'terms_acceptance_required') {
-        const accepted = await requestHostedTermsAcceptance(undefined, tLoose('settingsAccount.nativePassword.cloudHostedSecretTermsConsent'));
-        if (accepted && shouldContinue() && lifetime.isCurrent()) result = await create({ version: HAPPIER_CLOUD_TERMS_VERSION });
-      }
-      const ref = result.ok ? parseSavedSecretRefV1(result.resourceRef) : null;
-      if (result.ok && ref?.kind === 'shared_resource') saved = { resourceId: ref.resourceId, resourceRevision: result.revision };
-      else failure = result.ok ? 'invalid_action_output' : ('failure' in result ? result.failure?.code : undefined) ?? result.reason;
-    } catch (error) {
-      const code = (error as { code?: unknown } | null)?.code;
-      failure = typeof code === 'string' && code ? code : 'unknown_error';
+    if (await saveToken(token, t('projects.deployments.platformLink.homeTokenName', { platform: props.platform }))) {
+      setToken('');
+      setAdding(false);
     }
-    if (!shouldContinue() || !lifetime.isCurrent()) return;
-    setSaving(false);
-    if (!saved) { setSaveFailed(failure); return; }
-    setToken('');
-    setAdding(false);
-    onChange(saved);
-    setReadCount(count => count + 1);
   };
 
   if (read.status === 'loading') {
@@ -118,7 +55,7 @@ export function DeploymentHostedCredentialField(props: Readonly<{
   if (read.status === 'failed') {
     return <SurfaceStateCard testID="project-deployments.platform.homeToken.failed" size="line" kind="error"
       title={t('projects.deployments.platformLink.homeTokensFailed')} diagnosticCode={read.code}
-      action={{ label: t('common.retry'), onPress: () => setReadCount(count => count + 1),
+      action={{ label: t('common.retry'), onPress: retry,
         testID: 'project-deployments.platform.homeToken.retry' }} />;
   }
   const showForm = adding || read.choices.length === 0;
@@ -142,7 +79,7 @@ export function DeploymentHostedCredentialField(props: Readonly<{
           const choice = read.choices.find(entry => entry.resourceId === id);
           if (!choice) return;
           setAdding(false);
-          onChange({ resourceId: choice.resourceId, resourceRevision: choice.revision });
+          choose(choice);
         }}
         itemTrigger={{
           title: t('projects.deployments.platformLink.homeToken'),

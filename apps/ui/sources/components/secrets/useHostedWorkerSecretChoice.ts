@@ -1,0 +1,171 @@
+import * as React from 'react';
+import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import type {
+  HostedWorkerSecretConsentV1,
+  HostedWorkerSecretPinV1,
+} from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+
+import type { AlwaysOnOffer } from '@happier-dev/plugin-ui/components';
+
+import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
+import { readHomeName, useActiveHomeAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
+import { useMountedShouldContinue } from '@/hooks/ui/useMountedShouldContinue';
+import {
+  readHostedWorkerSecretChoices,
+  type HostedWorkerSecretChoice,
+} from '@/sync/api/account/apiSavedSecretCatalog';
+import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { createSavedSecretResource } from '@/sync/ops/settings/savedSecretResourceOperations';
+import { tLoose } from '@/text';
+
+export type HostedWorkerSecretChoicesRead =
+  | Readonly<{ status: 'loading' }>
+  | Readonly<{ status: 'ready'; choices: readonly HostedWorkerSecretChoice[] }>
+  | Readonly<{ status: 'failed'; code: string }>;
+
+function readErrorCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && code ? code : 'unknown_error';
+}
+
+/**
+ * The one owner of choosing a saved secret the Home may read for one consented purpose: it lists only the person's
+ * own tokens carrying exactly that consent, picks the only one, and saves a new token with that consent after the
+ * person pressed Save beside the Home token disclosure. The consent is the one the Saved Secret owner enforces;
+ * nothing here adds another. An end-to-end encrypted secret is never offered or converted.
+ */
+export function useHostedWorkerSecretChoice(
+  props: Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    consent: HostedWorkerSecretConsentV1;
+    value: HostedWorkerSecretPinV1 | null;
+    onChange: (next: HostedWorkerSecretPinV1) => void;
+  }>,
+) {
+  const { lifetime, onChange, value } = props;
+  const { service, purpose } = props.consent;
+  const shouldContinue = useMountedShouldContinue();
+  const [read, setRead] = React.useState<HostedWorkerSecretChoicesRead>({
+    status: 'loading',
+  });
+  const [readCount, setReadCount] = React.useState(0);
+  const [saving, setSaving] = React.useState(false);
+  const [saveFailed, setSaveFailed] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    const controller = new AbortController();
+    setRead({ status: 'loading' });
+    readHostedWorkerSecretChoices(
+      lifetime.scope,
+      { service, purpose },
+      controller.signal,
+    ).then(
+      (result) => {
+        if (controller.signal.aborted || !lifetime.isCurrent()) return;
+        setRead(
+          result.ok
+            ? { status: 'ready', choices: result.choices }
+            : { status: 'failed', code: homeDomainFailureCode(result.failure) },
+        );
+      },
+      (error: unknown) => {
+        if (controller.signal.aborted || !lifetime.isCurrent()) return;
+        setRead({ status: 'failed', code: readErrorCode(error) });
+      },
+    );
+    return () => controller.abort();
+  }, [lifetime, purpose, readCount, service]);
+  const choices = read.status === 'ready' ? read.choices : null;
+  // The only consented token is chosen for the person, as the connection chooser does for its only account.
+  const sole = choices?.length === 1 ? choices[0]! : null;
+  React.useEffect(() => {
+    if (value === null && sole)
+      onChange({
+        resourceId: sole.resourceId,
+        resourceRevision: sole.revision,
+      });
+  }, [value, sole, onChange]);
+
+  // The disclosure names the Home that reads the token; a Home without a hosted offer is the person's own server.
+  const serverId = lifetime.scope.serverId;
+  const activeOffer = useActiveHomeAlwaysOnOffer(serverId);
+  const offer = React.useMemo<AlwaysOnOffer>(() => activeOffer.kind === 'unavailable'
+    ? { kind: 'selfHosted', homeName: readHomeName(serverId) } : activeOffer, [activeOffer, serverId]);
+
+  const retry = React.useCallback(() => setReadCount((count) => count + 1), []);
+  const choose = React.useCallback(
+    (choice: HostedWorkerSecretChoice) => {
+      onChange({
+        resourceId: choice.resourceId,
+        resourceRevision: choice.revision,
+      });
+    },
+    [onChange],
+  );
+
+  /** Saves `token` readable by the Home with this one consent and chooses it; resolves true once chosen. */
+  const save = async (token: string, name: string): Promise<boolean> => {
+    const secret = token.trim();
+    if (!secret || saving) return false;
+    setSaving(true);
+    setSaveFailed(null);
+    let failure: string | null = null;
+    let saved: HostedWorkerSecretPinV1 | null = null;
+    try {
+      const create = (termsAcceptance?: {
+        version: typeof HAPPIER_CLOUD_TERMS_VERSION;
+      }) =>
+        createSavedSecretResource({
+          scope: lifetime.scope,
+          name,
+          kind: 'token',
+          value: secret,
+          accountGrants: [],
+          teamGrants: [],
+          groupGrants: [],
+          hostedWorkerConsents: [{ service, purpose }],
+          ...(termsAcceptance ? { termsAcceptance } : {}),
+        });
+      let result = await create();
+      if (
+        !result.ok &&
+        ('failure' in result ? result.failure?.code : result.reason) ===
+          'terms_acceptance_required'
+      ) {
+        const accepted = await requestHostedTermsAcceptance(
+          undefined,
+          tLoose(
+            'settingsAccount.nativePassword.cloudHostedSecretTermsConsent',
+          ),
+        );
+        if (accepted && shouldContinue() && lifetime.isCurrent())
+          result = await create({ version: HAPPIER_CLOUD_TERMS_VERSION });
+      }
+      const ref = result.ok ? parseSavedSecretRefV1(result.resourceRef) : null;
+      if (result.ok && ref?.kind === 'shared_resource')
+        saved = {
+          resourceId: ref.resourceId,
+          resourceRevision: result.revision,
+        };
+      else
+        failure = result.ok
+          ? 'invalid_action_output'
+          : (('failure' in result ? result.failure?.code : undefined) ??
+            result.reason);
+    } catch (error) {
+      failure = readErrorCode(error);
+    }
+    if (!shouldContinue() || !lifetime.isCurrent()) return false;
+    setSaving(false);
+    if (!saved) {
+      setSaveFailed(failure);
+      return false;
+    }
+    onChange(saved);
+    retry();
+    return true;
+  };
+
+  return { read, retry, choose, save, saving, saveFailed, offer };
+}

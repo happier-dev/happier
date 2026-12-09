@@ -162,6 +162,20 @@ describe('typed inputs across consumer domains', () => {
     expect(await resolveInputTypeOptions({ identity: { hostType: 'workspace' }, deps: {}, ctx: {}, readFailure: () => null }))
       .toEqual({ ok: true, result: [], optionsSourceId: null });
   });
+  it('admits a Home-readable saved secret pin for one consented purpose, read by its own field rather than an inventory', () => {
+    const inputType = { hostType: 'hostedWorkerSecret' as const, consent: { service: 'always_on' as const, purpose: 'channel_status_notice' as const } };
+    const field = InputFieldHintSchema.parse({ path: 'notices', title: 'Bot token', widget: 'select', inputType });
+    expect(field.inputType).toEqual(inputType);
+    expect(readInputFieldOptionsSourceId({ inputType })).toBeUndefined();
+    const pin = { resourceId: 'secret-1', resourceRevision: 2 };
+    expect(validateHostInputTypeValue(inputType, pin)).toEqual({ status: 'valid', value: pin });
+    for (const invalid of [{ resourceId: 'secret-1' }, { resourceId: 'secret-1', resourceRevision: 0 }, 'secret-1',
+      { ...pin, value: 'token' }]) {
+      expect(validateHostInputTypeValue(inputType, invalid).status).toBe('invalid');
+    }
+    expect(InputFieldHintSchema.safeParse({ ...field, inputType: { hostType: 'hostedWorkerSecret' } }).success).toBe(false);
+    expect(InputFieldHintSchema.safeParse({ ...field, inputType: { ...inputType, consent: { service: 'always_on', purpose: 'any' } } }).success).toBe(false);
+  });
   it('admits a host UsageQuery reference without granting a plugin occurrence', () => {
     expect(InputFieldHintSchema.safeParse({ path: 'query', title: 'Usage', widget: 'json', inputType: { hostType: 'usageQuery' } }).success).toBe(true);
     expect(InputFieldHintSchema.safeParse({ path: 'query', title: 'Usage', widget: 'json', inputType: { hostType: 'usageQuery', pluginId: 'forged' } }).success).toBe(false);

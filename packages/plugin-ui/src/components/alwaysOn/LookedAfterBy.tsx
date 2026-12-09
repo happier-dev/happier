@@ -343,20 +343,28 @@ export function LookedAfterByChoiceRows(
 
 export type HomeTokenInformationProps = Readonly<{
   offer: AlwaysOnOffer;
-  /** The provider whose token the Home keeps ("Hetzner"). */
-  providerName: string;
   testID?: string;
 } & (
-  | {
-      purpose?: 'server';
-      /** The server it is kept for ("vps-1"). */
-      machineName: string;
-      canControlPower: boolean;
-    }
-  /** A one-off machine the Home creates, wakes and stops for a Session (lab machine-pick-1204 o-2cloud). */
-  | { purpose: 'oneOffMachine'; machineName: string }
-  /** A platform deploy token: the Home reads it to deploy, so the block says it is not end-to-end encrypted. */
-  | { purpose: 'deploy' }
+  | ({
+      /** The provider whose token the Home keeps ("Hetzner"). */
+      providerName: string;
+    } & (
+      | {
+          purpose?: 'server';
+          /** The server it is kept for ("vps-1"). */
+          machineName: string;
+          canControlPower: boolean;
+        }
+      /** A one-off machine the Home creates, wakes and stops for a Session (lab machine-pick-1204 o-2cloud). */
+      | { purpose: 'oneOffMachine'; machineName: string }
+      /** A platform deploy token: the Home reads it to deploy, so the block says it is not end-to-end encrypted. */
+      | { purpose: 'deploy' }
+    ))
+  /**
+   * A chat bot token the Home reads only to tell that chat it is waking the person's stopped machine, or that it could
+   * not. The field above it already names the bot, so the block names no provider.
+   */
+  | { purpose: 'statusNotice' }
 )>;
 
 /**
@@ -372,7 +380,9 @@ export function HomeTokenInformation(
   const T = 'happier.plugin-ui.alwaysOn.token';
   const glyph = (name: IconName) => <LeaderGlyph name={name} />;
   const home = props.offer.homeName;
-  const usedFor = props.purpose === 'deploy'
+  const usedFor = props.purpose === 'statusNotice'
+    ? t(`${T}.usedFor.statusNotice`, 'tells your chat when {home} wakes your machine or can’t start it', { home })
+    : props.purpose === 'deploy'
     ? t(`${T}.usedFor.deploy`, 'deploys to {provider}, even when your devices are off', { provider: props.providerName })
     : props.purpose === 'oneOffMachine'
       ? t(`${T}.usedFor.oneOff`, 'create, wake and stop {machine}', { machine: props.machineName })
@@ -384,10 +394,12 @@ export function HomeTokenInformation(
       frame="quiet"
       theme={theme}
       testID={props.testID ?? 'home-token-information'}
-      title={t(`${T}.title`, 'How {home} protects this {provider} token', {
-        home,
-        provider: props.providerName,
-      })}
+      title={props.purpose === 'statusNotice'
+        ? t(`${T}.title.unnamed`, 'How {home} protects this token', { home })
+        : t(`${T}.title`, 'How {home} protects this {provider} token', {
+          home,
+          provider: props.providerName,
+        })}
     >
       <HappierMetadata
         presentation="leaders"
@@ -404,7 +416,9 @@ export function HomeTokenInformation(
             glyph: glyph('locked'),
             value: props.purpose === 'deploy'
               ? t(`${T}.readable.value`, '{home} can read it to deploy; it is not end-to-end encrypted', { home })
-              : t(`${T}.readable.act`, '{home} can read it to act for you; it is not end-to-end encrypted', { home }),
+              : props.purpose === 'statusNotice'
+                ? t(`${T}.readable.statusNotice`, '{home} can read it to send only those messages; it is not end-to-end encrypted', { home })
+                : t(`${T}.readable.act`, '{home} can read it to act for you; it is not end-to-end encrypted', { home }),
           },
           {
             label: t(`${T}.sessions`, 'your sessions'),

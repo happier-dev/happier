@@ -17,6 +17,7 @@ import { WorkspaceRefV1Schema } from '../workspaces/workspaceRefV1.js';
 import { MachineTargetV1Schema } from '../machines/machineAccessV1.js';
 import { normalizeExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import { SharedSavedSecretReferenceSelectionV1Schema } from '../account/settings/savedSecretReferenceV1.js';
+import { HostedWorkerSecretPinV1Schema } from '../account/settings/savedSecretResourceContentSchemaV1.js';
 
 function isInputOptionAvailable(value: unknown, options: readonly Pick<InputOption, 'value' | 'disabled'>[]): boolean {
   return options.some(option => !option.disabled && pluginJsonValuesEqual(option.value, value));
@@ -26,6 +27,11 @@ function isInputOptionAvailable(value: unknown, options: readonly Pick<InputOpti
 export function validateHostInputTypeValue(reference: HostInputTypeReferenceV1, value: unknown, options?: readonly InputOption[]): ReturnType<typeof validateInputTypeValue> {
   if (options && !isInputOptionAvailable(value, options)) {
     return { status: 'invalid', reasonCode: 'input_type_option_invalid' };
+  }
+  if (reference.hostType === 'hostedWorkerSecret') {
+    const pinned = HostedWorkerSecretPinV1Schema.safeParse(value);
+    return pinned.success ? { status: 'valid', value: pinned.data }
+      : { status: 'invalid', reasonCode: 'input_type_value_invalid' };
   }
   if (reference.hostType === 'savedSecretReference') {
     const selected = SharedSavedSecretReferenceSelectionV1Schema.safeParse(value);
@@ -76,7 +82,7 @@ export function readInputFieldOptionsSourceId(field: Pick<InputFieldHint, 'input
   // Explicit field constraints still take precedence over the type's default.
   const type = field.inputType;
   if (!field.optionsSourceId && type && 'hostType' in type
-    && (type.hostType === 'agentParticipant' || type.hostType === 'savedSecretReference'
+    && (type.hostType === 'agentParticipant' || type.hostType === 'savedSecretReference' || type.hostType === 'hostedWorkerSecret'
       || type.hostType === 'usageQuery' && type.field === undefined)) return undefined;
   return field.optionsSourceId ?? (field.inputType ? inputTypeOptionsSourceId(field.inputType) : undefined);
 }

@@ -36,6 +36,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { Modal } from '@/modal';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { InputFieldOptionsState } from './inputFieldOptionsStore';
@@ -48,9 +49,13 @@ import { InputTypePickerHostProvider } from './InputTypePickerHostProvider';
 export type ActionFieldOption = ActionInputOption;
 
 const FIELD_STYLE = { marginTop: 10 } as const;
+// The Home-readable token field brings the saved-secret owner with it, so it loads only when a form declares one.
+const LazyHostedWorkerSecretActionField = retryableLazy(async () => ({
+    default: (await import('./HostedWorkerSecretActionField')).HostedWorkerSecretActionField,
+}));
 /** A framed marked choice's press spans its field; the drawn box inside carries the focus ring. */
 const FIELD_TRIGGER_STYLE = { alignSelf: 'stretch', ...HAPPIER_FOCUS_RING_DELEGATED_STYLE } as const;
-const CHOICE_ACTION_VALUE = { kind: 'choice-action' } as const;
+export const CHOICE_ACTION_VALUE = { kind: 'choice-action' } as const;
 
 /** Compatibility names for existing core callers; algorithms live in plugin-ui presentation. */
 export const getValueAtPath = readHappierActionInputPath;
@@ -188,6 +193,19 @@ export function ActionInputFields(props: Readonly<{
                 if (!path || !widget) return null;
                 const label = typeof field?.title === 'string' ? field.title : path;
                 const value = readHappierActionInputPath(props.input, path);
+                if (field.inputType && 'hostType' in field.inputType && field.inputType.hostType === 'hostedWorkerSecret') {
+                    const waiting = <MarkedActionChoice label={label} frame={props.frame} theme={presentationTheme} value={undefined}
+                        options={[]} placeholder={t('common.loading')} disabled testID={props.resolveFieldTestID?.(field)} onChange={() => {}} />;
+                    return <View key={path} style={props.frame !== undefined && index === 0 ? undefined : FIELD_STYLE}>
+                        <React.Suspense fallback={waiting}>
+                            <LazyHostedWorkerSecretActionField field={field} consent={field.inputType.consent} value={value}
+                                lifetime={props.resolveFieldOptions.pickerContext?.accountLifetime}
+                                onChange={next => props.onPatch(patchHappierActionInputPath(props.input, path, next))}
+                                disabled={!props.editable || field.disabled === true || props.busy === true} frame={props.frame}
+                                issue={props.resolveFieldIssue?.(field)} testID={props.resolveFieldTestID?.(field)} theme={presentationTheme} />
+                        </React.Suspense>
+                    </View>;
+                }
                 const selection = readActionInputSelectionForPresentation(field, value);
                 const choices = widget === 'select' || widget === 'multiselect';
                 const optionState = choices ? props.resolveFieldOptions.state?.(field) : undefined;
@@ -289,7 +307,7 @@ export function ActionInputFields(props: Readonly<{
  * `field` (a flow step): a field like its siblings, its label over the drawn box on the grid's own edge, the menu
  * hanging from that box (lab machine-pick-1204 o-2 / o-2acc). Otherwise a page field row; `none` inside its host's row.
  */
-function MarkedActionChoice(props: Readonly<{
+export function MarkedActionChoice(props: Readonly<{
     label: string;
     frame: 'field' | 'none' | undefined;
     theme: React.ComponentProps<typeof HappierField>['theme'];

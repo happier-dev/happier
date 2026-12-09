@@ -8,9 +8,11 @@ export {
   HostedWorkerSecretServiceV1Schema,
   HostedWorkerSecretPurposeV1Schema,
   HostedWorkerSecretConsentV1Schema,
+  HostedWorkerSecretPinV1Schema,
   type HostedWorkerSecretServiceV1,
   type HostedWorkerSecretPurposeV1,
   type HostedWorkerSecretConsentV1,
+  type HostedWorkerSecretPinV1,
 } from './savedSecretResourceContentSchemaV1.js';
 
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';

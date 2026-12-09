@@ -23,6 +23,7 @@ import {
 } from './catalog/accountSettingBounds.js';
 import {
   SAVED_SECRET_REF_MAX_LENGTH_V1,
+  SavedSecretResourceIdV1Schema,
   SHARED_SAVED_SECRET_REF_V1_PREFIX,
 } from './savedSecretReferenceV1.js';
 
@@ -112,6 +113,13 @@ export const HostedWorkerSecretConsentV1Schema = lazyZodSchema(() => z.strictObj
   purpose: HostedWorkerSecretPurposeV1Schema,
 }));
 export type HostedWorkerSecretConsentV1 = Readonly<z.infer<typeof HostedWorkerSecretConsentV1Schema>>;
+
+/** One consented saved secret, pinned to the revision whose consent the person saw. */
+export const HostedWorkerSecretPinV1Schema = lazyZodSchema(() => z.strictObject({
+  resourceId: SavedSecretResourceIdV1Schema,
+  resourceRevision: z.number().check(z.int(), z.minimum(1), z.maximum(Number.MAX_SAFE_INTEGER)),
+}));
+export type HostedWorkerSecretPinV1 = Readonly<z.infer<typeof HostedWorkerSecretPinV1Schema>>;
 
 const InlineSavedSecretResourceContentV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),

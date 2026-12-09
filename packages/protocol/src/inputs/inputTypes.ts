@@ -4,10 +4,13 @@ import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdent
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { HostedWorkerSecretConsentV1Schema } from '../account/settings/savedSecretResourceContentSchemaV1.js';
 
 export const HostInputTypeReferenceV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ hostType: z.literal('usageQuery'), field: z.optional(z.enum(['period', 'session'])) }),
   z.strictObject({ hostType: z.enum(['session', 'workspace', 'machine', 'agentParticipant', 'savedSecretReference', 'homeId', 'savedHealthSourceId']) }),
+  /** A pin of one of the person's saved secrets they let their Home read for exactly this consent; its field reads its own choices. */
+  z.strictObject({ hostType: z.literal('hostedWorkerSecret'), consent: HostedWorkerSecretConsentV1Schema }),
 ]));
 export type HostInputTypeReferenceV1 = z.infer<typeof HostInputTypeReferenceV1Schema>;
 export const InputTypeReferenceV1Schema = lazyZodSchema(() => z.union([HostInputTypeReferenceV1Schema, asProtocolZod(PluginContributionIdentityV1Schema)]));
