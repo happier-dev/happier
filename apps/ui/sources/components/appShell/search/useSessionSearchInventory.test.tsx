@@ -57,8 +57,6 @@ describe('useSessionSearchInventory', () => {
                     bindings: props.bindings,
                     discover: props.discover,
                     discoverHydrated: props.discoverHydrated,
-                    sourceScoped: false,
-                    sessionId: null,
                 }),
             { initialProps: { bindings: [], discover: false, discoverHydrated: false } },
         );
@@ -93,8 +91,6 @@ describe('useSessionSearchInventory', () => {
                     bindings: props.bindings,
                     discover: props.discover,
                     discoverHydrated: props.discoverHydrated,
-                    sourceScoped: false,
-                    sessionId: null,
                 }),
             { initialProps: { bindings: [bindingB], discover: true, discoverHydrated: false } },
         );

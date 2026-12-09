@@ -19,6 +19,8 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { getReviewListSnapshot, retireReviewList, reviewListKey } from '@/sync/store/domains/reviews/list';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { createNearViewportTracker } from '@/components/widgets/nearViewport';
+import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetrics';
 import { AppShellColumnContext } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { WorkspaceRouteBody } from '@/app/(app)/reviews';
 import { ReviewsListHost } from './ReviewsListHost';
@@ -180,8 +182,12 @@ describe('/reviews live host', () => {
             body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: [] }) }) });
         const connection = await restoreServerAccountForTest({ serverUrl: 'https://home-reviews.example', accountId: 'alice', request: homes.request });
         await sync.awaitBootstrapForegroundAcquisition();
+        const viewport = createNearViewportTracker({ quantum: PAGE_ROW_TOUCH_MIN_HEIGHT_PX, initialViewportHeight: Dimensions.get('window').height });
+        // Test Renderer has no native coordinates; only the physical span measurement is stubbed.
+        vi.spyOn(viewport, 'measureSpan').mockResolvedValue({ top: 0 });
         const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active presentationActive>
-            {section!.render({ menu: <React.Fragment />, placeholder: '', frameStyle: 'plain', composerSuggestions: 'none' })}
+            {section!.render({ menu: <React.Fragment />, placeholder: '', frameStyle: 'plain', composerSuggestions: 'none',
+                viewport })}
         </PluginSurfaceFocusEligibilityProvider>);
         let withdrawHome: (() => void) | undefined;
         try {

@@ -1973,7 +1973,7 @@ describe('scoped Account workflow Artifact operations', () => {
             releaseRead!();
             await rejected;
             const dispatched = runtimeFetch.mock.calls.length;
-            await expect(context.workflowArtifacts.delete('held')).rejects.toMatchObject({ code: 'action_account_scope_changed' });
+            await expect(context.workflowArtifacts.delete('held', undefined)).rejects.toMatchObject({ code: 'action_account_scope_changed' });
             expect(runtimeFetch.mock.calls).toHaveLength(dispatched);
         } finally { context.dispose(); }
     });
@@ -2072,7 +2072,7 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(await port.update({ artifactId, expectedRevision: header.revision, header: nextHeader, body: workflowBody('Overwrite') })).toMatchObject({ ok: false, errorCode: 'version_mismatch' });
             await expect(port.read('transport-error')).rejects.toMatchObject({ status: 403 });
             await expect(port.read('locked')).rejects.toMatchObject({ code: mode === 'e2ee' ? 'artifact_content_unavailable' : 'content_unavailable' });
-            expect(await port.delete(artifactId)).toEqual({ ok: true });
+            expect(await port.delete(artifactId, undefined)).toEqual({ ok: true });
             expect(await port.read(artifactId)).toBeNull();
         } finally { context.dispose(); }
     });

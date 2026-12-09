@@ -45,6 +45,7 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { log } from '@/log';
 import { t } from '@/text';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { settlePluginSurfaceHostApiRequest } from './createPluginSurfaceHostApi';
 import { registerShellColumnActionOwner } from '@/sync/ops/actions/scopeActionFamily';
 import { WidgetFrameBodyNoticeContext, type WidgetFrameBodyNoticeSource } from '@/components/widgets/frame/widgetFrameBodyCaption';
@@ -695,7 +696,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: FACTS.pluginId,
             version: '1.0.0', displayName: 'Browser', runtime: { apiVersion: 1 }, contributes: {} });
         const restoreBundle = installBundledPluginUiDeclarationsForTests([{ pluginId: manifest.id,
-            pluginVersion: manifest.version, displayName: manifest.displayName, packageName: '@happier-dev/plugins-browser',
+            pluginVersion: manifest.version, displayName: resolvePluginLocalizedStringV2Text(manifest.displayName), packageName: '@happier-dev/plugins-browser',
             normalizedManifest: manifest, entriesById: {} }]);
         replacePluginAccountAvailabilityProjection({ scope, snapshot: {
             availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [],
@@ -707,9 +708,9 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             accountExecutionOrigin: { ...scope, custodyId: custody.custodyId, sourceCustody: custody.sourceCustody } };
         const offline = { ...live, machineId: null, daemonOccurrenceId: undefined, executionOrigin: null,
             daemonInteractionEnabled: false };
-        const hook = await renderHook((facts: import('./boundPluginSurfaceController').BoundPluginSurfaceFacts & {
+        const hook = await renderHook<ReturnType<typeof useBoundPluginSurfaceController>, import('./boundPluginSurfaceController').BoundPluginSurfaceFacts & {
             actionInputSelectionFactsKey: typeof FACTS.actionInputSelectionFactsKey;
-        }) => useBoundPluginSurfaceController({ facts }), { initialProps: live });
+        }>(facts => useBoundPluginSurfaceController({ facts }), { initialProps: live });
         try {
             const mounted = hook.getCurrent();
             expect(mounted.readAdmittedMachineBinding?.()).toMatchObject({ machineId: FACTS.machineId,

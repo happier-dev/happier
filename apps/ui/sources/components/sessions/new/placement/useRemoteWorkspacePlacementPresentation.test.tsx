@@ -83,10 +83,12 @@ function createPlacement(): ManagedProjectPlacementModel {
             controller: { machineId: 'controller-1', installationId: 'install-1' },
         },
         selected: 'in_place',
+        agent: 'workspace',
         copyOptionId: null,
         projectFiles: undefined,
         select: vi.fn(),
         selectCopyOption: vi.fn(),
+        selectAgent: vi.fn(),
     };
 }
 

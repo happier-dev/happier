@@ -145,7 +145,7 @@ describe(':shortcode: suggestions', () => {
       suggestion: customEmoji!,
       inputText: 'hello :shi',
       selection: { start: 10, end: 10 },
-      activeWord: { activeWord: ':shi', word: ':shi', offset: 6, length: 4, endOffset: 10 },
+      activeWord: { offset: 6, endOffset: 10 },
       onExpressionAttachment: (attachment, delivery) => {
         attached.push({ attachment, delivery });
       },

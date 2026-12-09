@@ -20,6 +20,7 @@ import {
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { normalizePlainMachineRow } from '@/sync/domains/machines/normalizePlainMachineRow';
 import { createLockedEncryptedSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { renderScreen as renderUiScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup, createRootLayoutFeaturesResponse, createDeferred } from '@/dev/testkit';
@@ -998,12 +999,10 @@ function clientExecutionEffects() {
 }
 
 function exactApprovalMachine(accountId = 'account-1') {
-  const { operationProtocolCapabilities: _unpublishedCapabilities, ...publishedRow } =
-    createPlainMachineRowFixture({ id: 'machine-exact', accountId });
+  const publishedRow = createPlainMachineRowFixture({ id: 'machine-exact', accountId });
   const published = { ...publishedRow,
     installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29)).publicKey, 'base64') };
-  return createMachineFixture({ ...published,
-    metadata: createMachineFixture().metadata, daemonState: null });
+  return normalizePlainMachineRow(published);
 }
 
 async function prepareApprovalFixture(features?: NonNullable<Parameters<typeof account.restore>[0]>['features']) {
@@ -2813,10 +2812,7 @@ describe('ApprovalDetailScreen', () => {
         return { status: decision === 'approve' ? 'executed' : 'rejected' };
       },
     });
-    // The wire row's capabilities are unparsed (`unknown`); this boundary publishes none.
-    const { operationProtocolCapabilities: _unparsedCapabilities, ...boundaryRow } = boundary.machine;
-    await account.publishMachines(account.serverId, [createMachineFixture({ ...boundaryRow,
-      metadata: createMachineFixture().metadata, daemonState: null })]);
+    await account.publishMachines(account.serverId, [normalizePlainMachineRow(boundary.machine)]);
     const request = TargetActionApprovalRequestV1Schema.parse(JSON.parse(currentArtifact.body));
     const settled = TargetActionApprovalRequestV1Schema.parse({ ...request,
       status: decision === 'approve' ? 'executed' : 'rejected', updatedAtMs: 3,

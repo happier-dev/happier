@@ -146,7 +146,6 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             workspaceName: 'qa-rws-workspace',
             controllerName: 'NLDW3-5-36-33',
             placement: 'copy',
-            agent: 'workspace',
             copyOptionId: 'copy_once',
         })).toBe('NLDW3-5-36-33 · copy once');
 
@@ -154,7 +153,6 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             workspaceName: 'qa-rws-workspace',
             controllerName: 'NLDW3-5-36-33',
             placement: 'copy',
-            agent: 'workspace',
             copyOptionId: 'git_clone',
         })).toBe('NLDW3-5-36-33 · git clone');
 
@@ -162,7 +160,6 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             workspaceName: 'qa-rws-workspace',
             controllerName: 'NLDW3-5-36-33',
             placement: 'copy',
-            agent: 'workspace',
             copyOptionId: 'keep_synced',
         })).toBe('NLDW3-5-36-33 · one-way sync');
 
@@ -170,7 +167,6 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             workspaceName: 'qa-rws-workspace',
             controllerName: 'NLDW3-5-36-33',
             placement: 'copy',
-            agent: 'workspace',
             copyOptionId: 'keep_both_in_sync',
         })).toBe('NLDW3-5-36-33 · two-way sync');
 

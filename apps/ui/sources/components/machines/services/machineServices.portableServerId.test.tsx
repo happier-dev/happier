@@ -257,7 +257,9 @@ describe('Machine Services portable Home identity (profile ID !== serverIdentity
 
       let watched = false;
       await act(async () => {
-        watched = await hook.getCurrent().watch([{ candidateId, revision: 'rev-1', name: 'owned-qa-unit.service' }]);
+        const { machineServiceWatchChoices } = await import('./machineServicesPresentation');
+        if (discoverySnapshot.kind !== 'snapshot') throw new Error('Expected discovery snapshot');
+        watched = await hook.getCurrent().watch(machineServiceWatchChoices(discoverySnapshot.candidates, []));
       });
       expect(watched).toBe(true);
       expect(hook.getCurrent().outcome).toBeNull();

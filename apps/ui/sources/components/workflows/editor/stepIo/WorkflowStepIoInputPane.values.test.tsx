@@ -53,10 +53,7 @@ beforeEach(async () => {
   });
   home.answer(serverId, '/v3/automations', { body: { automations: [], nextCursor: null } });
   home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
-  publishHomeAccountChange({
-    scope: { serverId, accountId: 'input-values-account' },
-    encryption: createPlainAccountEncryptionCurrentnessFixture(),
-  });
+  publishHomeAccountChange(serverId);
 });
 
 afterEach(async () => {

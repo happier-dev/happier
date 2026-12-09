@@ -318,6 +318,7 @@ describe('session isolation outcome line', () => {
             isSsh: false,
             providerGlyph: 'terminal' as const,
             placement: 'in_place' as const,
+            agent: 'workspace' as const,
             copyOptionId: null,
         };
         const outcome = proposeMachineIsolationOutcome(stored, 'sessions') ?? undefined;

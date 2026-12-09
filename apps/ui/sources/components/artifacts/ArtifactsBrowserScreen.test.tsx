@@ -1058,7 +1058,7 @@ describe('Artifacts browser recovery', () => {
         try {
             await expect(account.workflowArtifacts.create({ artifactId: 'another', header: { title: 'Another document' }, body: 'Content' }))
                 .rejects.toBeInstanceOf(ArtifactQuotaExceededError);
-            await act(async () => { expect(await account.workflowArtifacts.delete(artifact.id)).toEqual({ ok: true }); });
+            await act(async () => { expect(await account.workflowArtifacts.delete(artifact.id, undefined)).toEqual({ ok: true }); });
             await flushHookEffects();
             expect(getStorage().getState().artifacts[artifact.id]).toBeUndefined();
             expect(screen.findHostByTestId('artifacts:quota')).toBeNull();

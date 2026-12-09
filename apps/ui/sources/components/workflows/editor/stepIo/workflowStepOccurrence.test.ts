@@ -183,7 +183,8 @@ describe('filterWorkflowTestStepMockOutputs (D-R4)', () => {
       {
         kind: 'loop',
         id: 'files',
-        repetition: { kind: 'items', items: { kind: 'literal', value: ['Alpha', 'Beta'] } },
+        repetition: { kind: 'items', items: { kind: 'literal', value: ['Alpha', 'Beta'] },
+          execution: 'sequential', failurePolicy: 'collect_outcomes' },
         body: [step('producer'), step('consumer')],
       },
     ]);
