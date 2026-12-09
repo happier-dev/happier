@@ -484,7 +484,7 @@ async function requestAtEndpoint<T>(
 
     const requestedCompatibilityDeclaration =
         readAccountStoredContentCompatibilityRequestDeclaration(init);
-    const compatibility = normalizedPath === '/v1/features'
+    const compatibility = isCrossOrigin || normalizedPath === '/v1/features'
         ? null
         : resolveAccountStoredContentCompatibilityHeaders(
             init?.headers,

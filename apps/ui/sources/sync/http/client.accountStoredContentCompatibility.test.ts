@@ -2,6 +2,7 @@ import {
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -14,6 +15,46 @@ describe('serverFetch account-stored-content compatibility', () => {
         await resetServerReachabilitySupervisors();
         resetRuntimeFetch();
         vi.restoreAllMocks();
+    });
+
+    it('loads the public Supporters wall without sending Home headers', async () => {
+        const wall = { schemaVersion: 1, generatedAt: '2026-12-09', total: 1, entries: [{ number: 1 }] };
+        const runtimeFetch = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+            Response.json(wall));
+        await upsertAndActivateServer({ serverUrl: 'https://server.example', name: 'Compatibility Home' });
+        setRuntimeFetch(runtimeFetch);
+        const { fetchSupportersWall, SUPPORTERS_WALL_URL } = await import('@/sync/api/supporters/fetchSupportersWall');
+
+        await expect(fetchSupportersWall()).resolves.toEqual(wall);
+
+        const request = runtimeFetch.mock.calls.find(([url]) => url === SUPPORTERS_WALL_URL);
+        expect(request).toBeDefined();
+        const headers = new Headers(request?.[1]?.headers);
+        expect(Array.from(headers.keys()).filter((name) => name.startsWith('x-happier-'))).toEqual([]);
+        expect(headers.has('authorization')).toBe(false);
+    });
+
+    it('strips Home headers while preserving public request headers on another origin', async () => {
+        const url = 'https://public.example/doc.json';
+        const runtimeFetch = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+            Response.json({}));
+        await upsertAndActivateServer({ serverUrl: 'https://server.example', name: 'Compatibility Home' });
+        setRuntimeFetch(runtimeFetch);
+        const { serverFetch } = await import('./client');
+
+        await serverFetch(url, {
+            headers: {
+                accept: 'application/json',
+                'x-happier-account-stored-content-protocol': '3',
+                [REQUEST_ORIGIN_HEADER]: 'caller-supplied-home-origin',
+            },
+        }, { includeAuth: false, retry: 'none' });
+
+        const request = runtimeFetch.mock.calls.find(([input]) => input === url);
+        expect(request).toBeDefined();
+        const headers = new Headers(request?.[1]?.headers);
+        expect(Array.from(headers.keys()).filter((name) => name.startsWith('x-happier-'))).toEqual([]);
+        expect(headers.get('accept')).toBe('application/json');
     });
 
     it('keeps the feature bootstrap header-free and advertises cumulative V4 before and after discovery', async () => {
