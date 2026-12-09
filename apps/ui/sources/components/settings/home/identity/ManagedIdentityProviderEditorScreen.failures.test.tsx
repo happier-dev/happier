@@ -105,7 +105,8 @@ describe('managed provider failures through the real Action client', () => {
         const screen = await renderEditor();
         await act(async () => screen.changeTextByTestId('identity-provider-name', 'Edited OIDC'));
         await screen.pressByTestIdAsync('identity-provider-save');
-        expect(screen.getTextContent()).toContain('identityAdministration.error');
+        // An issued write without a response reads as outcome-unknown, the typed cause, not a generic error.
+        expect(screen.getTextContent()).toContain('homeGovernance.errorOutcomeUnknown');
         expect(screen.findByTestId('identity-provider-name')?.props.value).toBe('Edited OIDC');
         expect(harness.requestsFor(updatePath)).toHaveLength(1);
     });
