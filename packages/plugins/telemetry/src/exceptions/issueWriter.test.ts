@@ -83,10 +83,11 @@ async function fixture(
 ) {
   const sqlite = createCaptureSqliteFixture();
   for (const migration of captureMigrations) await migration.up(sqlite.db);
+  const capturePublications: string[] = [];
   const runtime = await createCaptureRuntime({
     database: sqlite.db,
     normalizeStatement: createPostgresqlObservationNormalizer(),
-    publish: () => {},
+    publish: (partitions) => { capturePublications.push(...partitions); },
   });
   // The Account Collection is the persistent-store boundary; the SDK's schema-backed adapter keeps CAS revisions.
   const account = createInMemoryAccountCollection({
@@ -196,6 +197,7 @@ async function fixture(
     exportBody,
     waitForPublication,
     issueWrites: () => issueWrites,
+    capturePublications,
     identityReads: () => identityReads,
     rows,
     account,
@@ -228,8 +230,8 @@ describe('native exception issue writer on the collector', () => {
       }
       release.resolve();
       await f.waitForPublication();
-      expect(await f.rows()).toMatchObject([{ value: { count: 9, lastSeenAtMs: clock + 8 } }]);
-      expect(f.issueWrites()).toBe(2);
+      expect(await f.rows()).toMatchObject([{ value: { count: 1, lastSeenAtMs: clock } }]);
+      expect(f.issueWrites()).toBe(1);
       expect(f.identityReads()).toBe(1);
       expect(f.published.map(({ phase }) => phase)).toEqual(['open']);
     } finally {
@@ -250,7 +252,7 @@ describe('native exception issue writer on the collector', () => {
       await f.post(failure('00000000000000c3', 'build-1', clock));
       expect(f.issueReads()).toBe(2);
       const [row] = await f.rows();
-      expect(row?.value.count).toBe(3);
+      expect(row?.value.count).toBe(1);
       expect(f.published.map(({ phase }) => phase)).toEqual(['open']);
     } finally {
       await f.close();
@@ -286,25 +288,37 @@ describe('native exception issue writer on the collector', () => {
       first.resourceSpans[1]!.scopeSpans[0]!.spans[0]!.spanId = '00000000000000d4';
       await f.post(first);
       expect(f.issueReads() + f.issueQueries.length).toBe(2);
-      expect((await f.rows()).map(row => row.value.count)).toEqual([2, 2]);
+      expect((await f.rows()).map(row => row.value.count)).toEqual([1, 1]);
       expect(f.published.map(({ phase }) => phase)).toEqual(['open', 'open']);
     } finally {
       await f.close();
     }
   });
-  it('keeps the issue count in sync when retained occurrences do not advance last seen', async () => {
+  it('publishes live occurrence changes and saves the Account summary only on demand', async () => {
     const f = await fixture();
     try {
       await f.post(failure('00000000000000d1', 'build-1', clock));
-      expect((await f.rows())[0]?.value.count).toBe(1);
+      const [opened] = await f.rows();
+      expect(opened!.value.count).toBe(1);
+      expect(f.issueWrites()).toBe(1);
+      f.capturePublications.length = 0;
+
       await f.post(failure('00000000000000d2', 'build-1', clock));
       await f.post(failure('00000000000000d3', 'build-1', clock - 100));
-      const [issue] = await f.rows();
-      const { items: occurrences } = await f.runtime.store.exceptionOccurrences({
-        worktree: environment.partition, fingerprint: issue!.value.fingerprint, limit: 10,
+      await f.post(failure('00000000000000d4', 'build-1', clock + 100));
+      expect(f.capturePublications).toEqual(Array(3).fill(environment.partition));
+      const [live] = await f.runtime.store.exceptionGroups({
+        worktree: environment.partition, fingerprints: [opened!.value.fingerprint], limit: 1,
       });
-      expect(occurrences).toHaveLength(3);
-      expect(issue!.value).toMatchObject({ count: occurrences.length, lastSeenAtMs: clock });
+      expect(live).toMatchObject({ count: 4, lastAt: clock + 100 });
+      expect(f.issueWrites() - 1).toBe(0);
+      expect((await f.rows())[0]).toEqual(opened);
+      expect(f.published).toHaveLength(1);
+
+      expect(await f.writer.refresh({ environment, rowId: opened!.rowId })).toMatchObject({
+        value: { count: 4, lastSeenAtMs: clock + 100 },
+      });
+      expect(f.issueWrites() - 1).toBe(1);
       expect(f.published).toHaveLength(1);
     } finally { await f.close(); }
   });
@@ -336,9 +350,9 @@ describe('native exception issue writer on the collector', () => {
       await f.post(payload('app.backend.errors', clock + 2), 'logs');
       const [group] = await f.runtime.store.exceptionGroups({ worktree: environment.partition, limit: 10 });
       expect(group).toMatchObject({ count: 3, applicationOrigin: 'browser' });
-      const [settled] = await f.rows();
+      expect((await f.rows())[0]!.revision).toBe(browser!.revision);
       expect(await f.writer.refresh({ environment, rowId: browser!.rowId }))
-        .toMatchObject({ revision: settled!.revision, value: { count: 3, applicationOrigin: 'browser' } });
+        .toMatchObject({ value: { count: 3, applicationOrigin: 'browser' } });
       expect(f.published).toHaveLength(1); // A provenance update is not a new issue transition.
       const context = {
         signal: new AbortController().signal,
@@ -383,15 +397,20 @@ describe('native exception issue writer on the collector', () => {
       ]);
 
       await f.post(failure('00000000000000a2', 'build-1', clock - 4_000));
-      const [seenAgain] = await f.rows();
-      expect(seenAgain!.value).toMatchObject({
+      expect((await f.rows())[0]!.revision).toBe(created!.revision);
+      const writesBeforeReplay = f.issueWrites();
+      await f.writer.replay(environment, 10);
+      const [replayed] = await f.rows();
+      expect(replayed!.value).toMatchObject({
         status: 'open',
+        count: 2,
         firstSeenAtMs: clock - 5_000,
         lastSeenAtMs: clock - 4_000,
       });
+      expect(f.issueWrites() - writesBeforeReplay).toBe(1);
       expect(f.published).toHaveLength(1);
       await f.writer.replay(environment, 10);
-      expect((await f.rows())[0]!.revision).toBe(seenAgain!.revision);
+      expect((await f.rows())[0]!.revision).toBe(replayed!.revision);
 
       clock += 1_000;
       const readsBeforeResolve = f.issueReads();
@@ -416,7 +435,7 @@ describe('native exception issue writer on the collector', () => {
       // Late traffic from the release already seen before the fix does not reopen.
       clock += 1_000;
       await f.post(failure('00000000000000a3', 'build-1', clock));
-      expect((await f.rows())[0]!.value).toMatchObject({ status: 'resolved', lastSeenAtMs: clock });
+      expect((await f.rows())[0]!.value).toMatchObject({ status: 'resolved', lastSeenAtMs: clock - 6_000 });
       expect(f.published).toHaveLength(2);
 
       // The fixed release recurring reopens the same issue as regressed (phase open).
@@ -476,7 +495,7 @@ describe('native exception issue writer on the collector', () => {
       await f.post(failure('00000000000000d1', 'build-1', clock));
       const reads = f.issueReads();
       await f.post(failure('00000000000000d2', 'build-1', clock + 1));
-      expect(await f.rows()).toMatchObject([{ value: { count: 2 } }]);
+      expect(await f.rows()).toMatchObject([{ value: { count: 1 } }]);
       expect(f.issueReads() - reads).toBe(0);
     } finally { await f.close(); }
   });

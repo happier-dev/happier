@@ -151,6 +151,7 @@ export function createExceptionIssueWriter(
   async function observeGroups(
     environment: ExceptionIssueEnvironment,
     groups: readonly CaptureExceptionGroup[],
+    refreshSummary: boolean,
   ): Promise<void> {
     const publish = options.publicationBatch();
     const projection = known.get(environment.environmentId);
@@ -230,10 +231,10 @@ export function createExceptionIssueWriter(
           return regressExceptionIssue(existing.value, group, now());
         }
         const value = existing.value;
-        if (group.count !== value.count
+        const browserOriginChanged = group.applicationOrigin === 'browser' && value.applicationOrigin !== 'browser';
+        if (browserOriginChanged || (refreshSummary && (group.count !== value.count
           || group.firstAt !== value.firstSeenAtMs
-          || group.lastAt > value.lastSeenAtMs
-          || (group.applicationOrigin === 'browser' && value.applicationOrigin !== 'browser')) {
+          || group.lastAt > value.lastSeenAtMs))) {
           return refreshExceptionIssue(value, group, now());
         }
         return null;
@@ -267,7 +268,7 @@ export function createExceptionIssueWriter(
         batch.delete(environment.environmentId);
         await observeGroups(environment, await options.store.exceptionGroups({
           worktree: environment.partition, fingerprints: [...pending], limit: pending.size,
-        }));
+        }), false);
       });
       batch.set(environment.environmentId, { fingerprints: pending, result });
       return result;
@@ -357,7 +358,7 @@ export function createExceptionIssueWriter(
         let after: Readonly<{ lastAt: number; fingerprint: string }> | undefined;
         for (;;) {
           const page = await options.store.exceptionGroups({ worktree: environment.partition, limit: pageSize, ...(after ? { after } : {}) });
-          await observeGroups(environment, page);
+          await observeGroups(environment, page, true);
           const last = page.at(-1);
           if (!last || page.length < pageSize) return;
           after = { lastAt: last.lastAt, fingerprint: last.fingerprint };

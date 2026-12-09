@@ -552,10 +552,13 @@ describe('capture demanded Resource through real public Actions', () => {
                 await lease.runtime.store.write([occurrence('app', 5), occurrence('app', 6)]);
                 expect(invalidations).toBe(1);
                 expect(await read()).toMatchObject({ view: 'status', result: { capabilityLastSampleAt: { exceptions: 6 } } });
+                await lease.runtime.store.write([occurrence('app', 7)]);
+                expect(invalidations).toBe(2);
+                expect(await read()).toMatchObject({ view: 'status', result: { capabilityLastSampleAt: { exceptions: 7 } } });
                 expect(admitTelemetryRead).toHaveBeenCalledTimes(1);
             } finally { await watch.dispose(); await producer.dispose(); }
-            await lease.runtime.store.write([occurrence('app', 7)]);
-            expect(invalidations).toBe(1);
+            await lease.runtime.store.write([occurrence('app', 8)]);
+            expect(invalidations).toBe(2);
         } finally { lifetime.abort(); await host.dispose(); await lease.release(); fixture.close(); }
     });
 
