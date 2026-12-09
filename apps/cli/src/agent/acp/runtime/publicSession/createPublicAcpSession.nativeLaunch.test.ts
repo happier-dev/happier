@@ -27,11 +27,17 @@ vi.mock('@/daemon/controlClient', async importOriginal => ({
 }));
 // The OS substitute receives the real launch frame and ACP stream, without
 // simulating sudo's UID switch or filesystem permission enforcement.
-// The Agent starts inside the real Session holder; only the holder's final
-// `sudo …` argv (the OS RunAs boundary) is substituted on its command line.
+// The cwd probe and the final Agent share the same OS RunAs boundary.
+// Keep the real Session holder and substitute its inner command only.
 vi.mock('node:child_process', async importOriginal => {
   const actual = await importOriginal<typeof import('node:child_process')>();
-  return { ...actual, spawn: (...args: Parameters<typeof actual.spawn>) => {
+  return { ...actual, execFile: (...args: unknown[]) => {
+    const [command, argv] = args;
+    if (command !== 'sudo' || !Array.isArray(argv) || argv.at(-2) !== '/fixture/happier-private-cwd') {
+      return Reflect.apply(actual.execFile, undefined, args);
+    }
+    return Reflect.apply(actual.execFile, undefined, [process.execPath, [runAsBoundary.script], ...args.slice(2)]);
+  }, spawn: (...args: Parameters<typeof actual.spawn>) => {
     const [command, argv, options] = args as unknown as [string, readonly string[] | undefined, Parameters<typeof actual.spawn>[2]];
     const separator = argv?.indexOf('--') ?? -1;
     if (!argv || separator < 0 || argv[0] !== 'serve' || argv[separator + 1] !== 'sudo'
@@ -47,7 +53,7 @@ it.skipIf(process.platform !== 'linux')('retains the logical ACP cwd while spawn
     const cwd = await realpath(home);
     const capture = join(dir, 'launch.json');
     runAsBoundary.script = writeAcpTestAgentScript({ dir, fileName: 'runas.mjs', source: `
-      import { writeFileSync } from 'node:fs';
+      import { realpathSync, writeFileSync } from 'node:fs';
       let pending = Buffer.alloc(0), frame, lines = '';
       for await (const chunk of process.stdin) {
         pending = Buffer.concat([pending, chunk]);
@@ -55,6 +61,12 @@ it.skipIf(process.platform !== 'linux')('retains the logical ACP cwd while spawn
           if (pending.length < 12) continue;
           const length = 12 + pending.readUInt32BE(8);
           if (pending.length < length) continue;
+          const request = JSON.parse(pending.subarray(12, length));
+          if (request.action === 'resolve_cwd') {
+            process.stdout.write(JSON.stringify({ status: 'resolved', cwd: realpathSync(request.cwd),
+              workspaceRoots: request.workspaceRoots.map(root => realpathSync(root)) }));
+            break;
+          }
           frame = pending.subarray(0, length).toString('base64');
           pending = pending.subarray(length);
         }
