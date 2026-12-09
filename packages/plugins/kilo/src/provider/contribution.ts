@@ -33,14 +33,17 @@ export const KILO_GATEWAY_PROVIDER_CONTRIBUTION = {
     transports: [{
       id: 'kilo-gateway-http-bearer',
       protocols: ['openai-chat'],
-      uses: ['runtime'],
+      uses: ['runtime', 'probe'],
       destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
     }],
   },
   catalog: {
     source: 'probe',
     manualModelPolicy: 'allowed',
-    probes: [{ endpointTemplateId: 'kilo-gateway-chat', path: '/api/v1/models', parser: 'openai-models' }],
+    probes: [{
+      endpointTemplateId: 'kilo-gateway-chat', path: '/api/v1/models', parser: 'openai-models',
+      pathWhenPublicHeader: { header: 'x-kilocode-organizationid', prefix: '/api/v1/organizations', suffix: '/models' },
+    }],
   },
   quotaTelemetry: { errorFields: { '402': ['message', 'code'], '429': ['message', 'code'] } },
 } satisfies ProviderContribution;

@@ -1,7 +1,7 @@
 import type { NativeCatalogTarget } from './nativeCatalogCredential';
 import type { ContributedProviderCatalogParserBinding } from './catalog';
 import { applyProviderCatalogRefreshV1 } from '@happier-dev/protocol/providers/catalog/merge';
-import { resolveProviderCatalogProbePathV1 } from '@happier-dev/protocol/providers/catalog/descriptorV1';
+import { providerCatalogProbeRequiresExternalEndpointV1, resolveProviderCatalogProbePathV1 } from '@happier-dev/protocol/providers/catalog/descriptorV1';
 import { projectAgentCatalogObservationSnapshot } from './agentCatalogSnapshot';
 import { createProviderProbeRequestFingerprintV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
@@ -188,13 +188,14 @@ export function createAgentProviderCatalogObservationService(dependencies: Reado
       if (!endpoint) throw new TypeError('agent_catalog_observation_endpoint_missing');
       const endpointUrl = nativeTarget?.endpointUrl ?? endpoint.baseUrl;
       if (!endpointUrl) return staticResult(catalog);
-      const probePath = nativeTarget && probe.pathBase === undefined ? (() => {
+      const publicHeaders = endpoint.publicHeaders ?? Object.freeze({});
+      const probePath = nativeTarget && !providerCatalogProbeRequiresExternalEndpointV1(probe) ? (() => {
         const base = new URL(endpointUrl);
         if (!base.pathname.endsWith('/')) base.pathname += '/';
         const request = new URL(probe.path.replace(/^\/+/, ''), base);
         return request.pathname + request.search;
-      })() : resolveProviderCatalogProbePathV1(probe, endpointUrl);
-      const publicHeaders = endpoint.publicHeaders ?? Object.freeze({});
+      })() : resolveProviderCatalogProbePathV1(probe, endpointUrl, publicHeaders);
+      if (probePath === null) return staticResult(catalog);
       let observationReady = false;
       const activateLease = (isCurrent: () => boolean) => runtimeDependencies.activatePurposeBindings({
         subject: {

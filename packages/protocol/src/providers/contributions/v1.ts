@@ -10,6 +10,7 @@ import {
 import {
   ProviderCatalogDeclarationV1Schema,
   providerCatalogProbeReportsModelLoadStateV1,
+  providerCatalogProbeRequiresExternalEndpointV1,
 } from '../catalog/descriptorV1.js';
 import { ProviderApiKeyCredentialRequirementV1Schema, ProviderCredentialDestinationV1Schema } from '../credentials/v1.js';
 import { createProviderFingerprintV1 } from '../fingerprints.js';
@@ -708,8 +709,8 @@ export const ProviderContributionV1Schema = lazyZodSchema(() => z.strictObject({
   if ('probes' in value.catalog) {
     value.catalog.probes.forEach((probe, index) => {
       if (!endpointIds.has(probe.endpointTemplateId)) ctx.addIssue({ code: 'custom', path: ['catalog', 'probes', index, 'endpointTemplateId'], message: 'Catalog probe endpoint is not declared' });
-      if (probe.pathBase !== undefined && value.managedRuntime?.endpointTemplateIds.includes(probe.endpointTemplateId)) {
-        ctx.addIssue({ code: 'custom', path: ['catalog', 'probes', index, 'pathBase'], message: 'Endpoint-relative catalog probes require an external endpoint' });
+      if (providerCatalogProbeRequiresExternalEndpointV1(probe) && value.managedRuntime?.endpointTemplateIds.includes(probe.endpointTemplateId)) {
+        ctx.addIssue({ code: 'custom', path: ['catalog', 'probes', index], message: 'Endpoint-scoped catalog probes require an external endpoint' });
       }
     });
   }

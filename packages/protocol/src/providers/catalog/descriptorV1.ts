@@ -4,6 +4,8 @@ import { z } from '../../zodRuntimePolicy.js';
 import { ProviderLocalIdSchema } from '../ids.js';
 import { ProviderOriginRelativePathSchema } from '../originRelativePathSchema.js';
 import { ProviderModelDescriptorV1Schema } from '../../models/descriptor.js';
+import { normalizeProviderPublicHeaders } from '../safety/headers.js';
+import { normalizeProviderOriginRelativePathSyntax } from '../safety/url.js';
 
 /**
  * The catalog wire formats Happier bundles an implementation for. This list
@@ -77,14 +79,52 @@ const originCatalogProbeFields = () => ({
 export const ProviderCatalogProbeV1Schema = lazyZodSchema(() => z.strictObject(originCatalogProbeFields()));
 export type ProviderCatalogProbeV1 = z.infer<typeof ProviderCatalogProbeV1Schema>;
 
+const CatalogPublicHeaderPathSchema = lazyZodSchema(() => z.strictObject({
+  header: z.pipe(z.string(), z.transform((value, ctx) => {
+    try {
+      return Object.keys(normalizeProviderPublicHeaders({ [value]: '' }))[0]!;
+    } catch (error) {
+      ctx.issues.push({ code: 'custom', message: error instanceof Error ? error.message : 'Invalid public header name', input: value });
+      return z.NEVER;
+    }
+  })),
+  prefix: ProviderOriginRelativePathSchema,
+  suffix: ProviderOriginRelativePathSchema,
+}).check(z.superRefine(({ prefix, suffix }, ctx) => {
+  if (prefix.includes('?') || suffix.includes('?')) {
+    ctx.addIssue({ code: 'custom', message: 'The header-scoped catalog path must consist of path segments' });
+  }
+})));
+
 const ContributedCatalogProbeSchema = lazyZodSchema(() => z.strictObject({
   ...originCatalogProbeFields(),
   /** Resolve the declared suffix beside an external endpoint's final path segment. */
   pathBase: z.optional(z.literal('endpoint-parent')),
+  /** Substitute an admitted public header as one path segment. The default path applies only when absent. */
+  pathWhenPublicHeader: z.optional(CatalogPublicHeaderPathSchema),
 }));
 
+export function providerCatalogProbeRequiresExternalEndpointV1(probe: z.infer<typeof ContributedCatalogProbeSchema>): boolean {
+  return probe.pathBase !== undefined || probe.pathWhenPublicHeader !== undefined;
+}
+
 /** Materialize an external probe path before authorizing or fingerprinting its request. */
-export function resolveProviderCatalogProbePathV1(probe: z.infer<typeof ContributedCatalogProbeSchema>, endpointUrl: string): string {
+export function resolveProviderCatalogProbePathV1(
+  probe: z.infer<typeof ContributedCatalogProbeSchema>,
+  endpointUrl: string,
+  publicHeaders: Readonly<Record<string, string>> = {},
+): string | null {
+  const scopedPath = probe.pathWhenPublicHeader;
+  if (scopedPath && Object.hasOwn(publicHeaders, scopedPath.header)) {
+    const segment = publicHeaders[scopedPath.header]!;
+    if (segment === '' || segment === '.' || segment === '..') return null;
+    try {
+      const path = `${scopedPath.prefix.replace(/\/$/u, '')}/${encodeURIComponent(segment)}${scopedPath.suffix}`;
+      return normalizeProviderOriginRelativePathSyntax(path);
+    } catch {
+      return null;
+    }
+  }
   if (probe.pathBase === undefined) return probe.path;
   const { pathname } = new URL(endpointUrl);
   const endpointPath = pathname.replace(/\/$/u, '');

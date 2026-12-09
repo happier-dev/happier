@@ -35,7 +35,7 @@ For unreleased [Team credential pairings](/accounts/team-credentials#experimenta
 
 In Happier 0.3 development builds, the **Z.AI** connection lists GLM-5.4, GLM-5.3, and GLM-5.3-Flash from the [Coding Plan](https://docs.z.ai/devpack/overview). The catalog shows the published one-million-token context window for each model. Coding Plan Chat exposes Low, High and Max thinking on compatible Agents. Z.AI defaults these models to Max and keeps thinking enabled. [Chat Completion API](https://docs.z.ai/api-reference/llm/chat-completion)
 
-The **Kilo Gateway** connection offers the [hosted Kilo catalog](https://kilo.ai/docs/gateway/models-and-providers), including automatic routing tiers and published model context windows, to Agents compatible with its Chat Completions endpoint.
+The **Kilo Gateway** connection offers automatic routing tiers and published model context windows to Agents compatible with Chat Completions. Set `x-kilocode-organizationid` in the connection headers and save a key with access to that organization to see its allowed models. Without an organization header, catalog refresh uses the public model list. [Hosted catalog](https://kilo.ai/docs/gateway/models-and-providers), [organization authentication](https://kilo.ai/docs/gateway/authentication)
 
 ## Local routers and model servers
 

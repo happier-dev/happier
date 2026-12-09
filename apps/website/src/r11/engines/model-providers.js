@@ -63,7 +63,7 @@ export const PROVIDERS = [
     mark: 'cliproxyapi',
     kind: 'aggregator',
   },
-  { id: 'kilo-gateway', name: 'Kilo Gateway', mark: 'kilo', kind: 'aggregator' },
+  { id: 'kilo-gateway', name: 'Kilo Gateway', note: 'Organization model lists', mark: 'kilo', kind: 'aggregator' },
   { id: 'ollama', name: 'Ollama', mark: 'ollama', kind: 'local' },
   { id: 'lmstudio', name: 'LM Studio', mark: 'lmstudio', kind: 'local' },
 ];

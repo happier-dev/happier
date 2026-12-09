@@ -1,5 +1,5 @@
 import { ProviderEndpointTemplateV1Schema } from '@happier-dev/protocol/providers/contributions';
-import { resolveProviderCatalogProbePathV1 } from '@happier-dev/protocol/providers/catalog/descriptorV1';
+import { providerCatalogProbeRequiresExternalEndpointV1, resolveProviderCatalogProbePathV1 } from '@happier-dev/protocol/providers/catalog/descriptorV1';
 
 import type { ResolvedProviderConnectionRecord } from './types';
 
@@ -43,13 +43,13 @@ export function projectProviderModelLoadCapability(record: ResolvedProviderConne
 export function resolveProviderSourceCatalog(record: ResolvedProviderConnectionRecord): ResolvedProviderSourceFacts['catalog'] {
   const catalog = record.source.kind === 'contribution' ? record.source.definition.catalog : record.source.template.catalog;
   if (record.deployment.kind !== 'managedLocal') {
-    if (!('probes' in catalog) || !catalog.probes.some(probe => probe.pathBase !== undefined)) return catalog;
+    if (!('probes' in catalog) || !catalog.probes.some(providerCatalogProbeRequiresExternalEndpointV1)) return catalog;
     const probes = catalog.probes.flatMap(probe => {
-      if (probe.pathBase === undefined) return [probe];
+      if (!providerCatalogProbeRequiresExternalEndpointV1(probe)) return [probe];
       const endpoint = record.endpoints.find(endpoint => endpoint.endpointTemplateId === probe.endpointTemplateId);
       if (!endpoint) return [];
-      const path = resolveProviderCatalogProbePathV1(probe, endpoint.normalizedUrl);
-      return [{ ...probe, path, pathBase: undefined }];
+      const path = resolveProviderCatalogProbePathV1(probe, endpoint.normalizedUrl, endpoint.publicHeaders);
+      return path === null ? [] : [{ ...probe, path, pathBase: undefined, pathWhenPublicHeader: undefined }];
     });
     return { ...catalog, probes };
   }

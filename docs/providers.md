@@ -484,9 +484,11 @@ including Kilo's automatic routing model IDs. Model entries preserve context
 windows when the catalog reports a valid `context_length`. Chat Completions
 uses the same origin. The optional Kilo key enables paid models, and eligible free models
 can run anonymously. A connection can pass `x-kilocode-mode` for automatic
-routing and `x-kilocode-organizationid` for requests billed to an organization
-the token can use. See the [Gateway API](https://kilo.ai/docs/gateway/api-reference)
-and [routing tiers](https://kilo.ai/docs/gateway/models-and-providers).
+routing. Setting `x-kilocode-organizationid` uses that organization's model
+list at `/api/v1/organizations/<id>/models` and bills requests to that
+organization. The catalog uses the connection key and needs organization
+membership. The public catalog applies when the organization header is absent.
+[Gateway API](https://kilo.ai/docs/gateway/api-reference), [routing tiers](https://kilo.ai/docs/gateway/models-and-providers), [Kilo catalog client](https://github.com/Kilo-Org/kilocode/blob/v7.8.40/packages/kilo-gateway/src/api/models.ts#L191)
 
 ### Cloudflare AI Gateway (0.3 development)
 

@@ -1,5 +1,5 @@
 import type { ProviderContributionV1 } from '../contributions/v1.js';
-import { isBundledProviderCatalogParserV1 } from '../catalog/descriptorV1.js';
+import { isBundledProviderCatalogParserV1, providerCatalogProbeRequiresExternalEndpointV1 } from '../catalog/descriptorV1.js';
 import { createProviderErrorV1 } from '../errors.js';
 import { CustomProviderTemplateV1Schema, type CustomProviderTemplateV1 } from './customTemplateV1.js';
 import type { ProviderConnectionV1 } from './v1.js';
@@ -35,7 +35,7 @@ export function createProviderCustomCopyTemplateV1(input: Readonly<{
   });
   const probes = 'probes' in definition.catalog ? definition.catalog.probes : [];
   const bundledProbes = probes.filter(probe =>
-    isBundledProviderCatalogParserV1(probe.parser) && !('pathBase' in probe && probe.pathBase !== undefined));
+    isBundledProviderCatalogParserV1(probe.parser) && !providerCatalogProbeRequiresExternalEndpointV1(probe));
   if (bundledProbes.length !== probes.length && definition.catalog.manualModelPolicy !== 'allowed') {
     throw createProviderErrorV1('provider_connection_invalid', context);
   }

@@ -262,13 +262,16 @@ describe('shared Provider Account Action producer', () => {
     })] } });
   });
 
-  it('can make a manual custom copy of a Provider with a plugin-only catalog', async () => {
+  it.each([
+    { path: '/models', parser: 'acme-catalog' },
+    { path: '/models', parser: 'openai-models', pathWhenPublicHeader: { header: 'x-organization', prefix: '/organizations', suffix: '/models' } },
+  ])('can make a manual custom copy of a contribution-specific catalog ($parser)', async probe => {
     const contributionKey = 'acme.provider/gateway';
     const endpoint = customTemplate.endpointTemplates[0]!;
     const definition = ProviderContributionV1Schema.parse({ ...customTemplate,
       id: 'gateway', name: 'Gateway', kind: 'aggregator',
       catalog: { source: 'probe', manualModelPolicy: 'allowed', probes: [
-        { endpointTemplateId: endpoint.id, path: '/models', parser: 'acme-catalog' },
+        { endpointTemplateId: endpoint.id, ...probe },
       ] },
     });
     const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_plugin_catalog',

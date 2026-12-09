@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import { DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnectionIdSchema, ProviderContributionV1Schema } from '@happier-dev/protocol';
+import {
+  AccountSettingsSchema,
+  createProviderProbeRequestFingerprintV1,
+  DEFAULT_PROVIDER_SETTINGS_V1,
+  encryptSecretStringV1,
+  ProviderConnectionIdSchema,
+  ProviderContributionV1Schema,
+  ProviderSettingsV1Schema,
+} from '@happier-dev/protocol';
+import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { PLUGIN_MANIFEST as cloudflareManifest, activate as activateCloudflare } from '../../../../../packages/plugins/cloudflare-ai-gateway/src/manifest';
 import { PLUGIN_MANIFEST as vercelManifest, activate as activateVercel } from '../../../../../packages/plugins/vercel-ai-gateway/src/manifest';
@@ -15,6 +24,7 @@ import { parseProviderCatalogResponse } from './parsers';
 import { createProviderLocalCatalogFallbackRunner } from './localCommand';
 import { resolveProviderConnectionForMachine } from '../registry/resolve';
 import { resolveProviderSourceCatalog } from '../registry/sourceFacts';
+import { createRuntimeProviderProbeAuthorizationPort } from '../spawn/probePort';
 
 import {
   createProviderProbeHttpClient,
@@ -142,6 +152,71 @@ describe('externally contributed Provider catalog format', () => {
     ]);
     expect(catalog.models.find(model => model.id === 'kilo-auto/free')?.contextWindowTokens).toBeUndefined();
     expect(catalog.models.find(model => model.id === 'anthropic/claude-sonnet-4.6')?.contextWindowTokens).toBe(1_000_000);
+  });
+
+  it('uses the saved Kilo key only for its configured organization catalog', async () => {
+    const provider = ProviderContributionV1Schema.parse(kiloManifest.contributes?.providers?.[0]);
+    const endpoint = provider.endpointTemplates[0]!;
+    const endpointUrl = endpoint.baseUrl!;
+    const contributionKey = `${kiloManifest.id}/${provider.id}`;
+    const connectionId = ProviderConnectionIdSchema.parse('pc_kilo');
+    const registry = { providersByContributionKey: new Map([[contributionKey, { definition: provider, pluginId: kiloManifest.id,
+      identity: { pluginId: kiloManifest.id, localId: provider.id }, provenance: 'first_party' as const, source: { kind: 'bundled' as const },
+    }]]) };
+    const connectionFor = (organization: string | undefined) => {
+      const settings = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [{
+        v: 1, id: connectionId, source: { kind: 'contribution', contributionKey }, deployment: { kind: 'external' }, role: 'named',
+        displayName: 'Kilo Gateway', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1,
+        ...(organization === undefined ? {} : { endpointOverrides: [{ endpointTemplateId: endpoint.id, baseUrl: endpointUrl,
+          publicHeaders: { 'x-kilocode-organizationid': organization } }] }),
+      }] });
+      const connection = resolveProviderConnectionForMachine({
+        connectionId, machineId: 'machine-a', providerSettings: settings, registry,
+        dnsEvidenceByEndpointUrl: new Map([[endpointUrl, ['93.184.216.34']]]),
+      });
+      if (connection.status !== 'resolved') throw new Error('Expected the Kilo Gateway connection');
+      const source = resolveProviderSourceCatalog(connection.record);
+      return { settings, record: connection.record, paths: source.source === 'probe' ? source.probes.map(probe => probe.path) : [] };
+    };
+    expect(connectionFor(undefined).paths).toEqual(['/api/v1/models']);
+    expect(connectionFor('.').paths).toEqual([]);
+    const organization = connectionFor('12345678-4321-4321-4321-123456789abc');
+    expect(organization.paths).toEqual([
+      '/api/v1/organizations/12345678-4321-4321-4321-123456789abc/models',
+    ]);
+
+    const key = new Uint8Array(32).fill(1);
+    const accountSettings = AccountSettingsSchema.parse({ secrets: [{
+      id: 'kilo-test-secret', name: 'Kilo', kind: 'apiKey', createdAt: 1, updatedAt: 1,
+      encryptedValue: {
+        _isSecretValue: true,
+        encryptedValue: encryptSecretStringV1('catalog-fixture', key, length => new Uint8Array(length)),
+      },
+    }] });
+    const granted = ProviderSettingsV1Schema.parse({ ...organization.settings,
+      accountGrants: [{ v: 1, connectionId, confirmedAt: 1,
+        connectionSecurityFingerprint: organization.record.connectionSecurityFingerprint }],
+      secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: 'kilo-test-secret' } } },
+    });
+    const authorization = createRuntimeProviderProbeAuthorizationPort({ registry,
+      getAccountSettingsSnapshot: () => ({ source: 'network', settings: accountSettings, settingsVersion: 1,
+        loadedAtMs: 1, settingsSecretsReadKeys: [key], scopeKey: 'kilo-catalog-fixture',
+        providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(granted).catalog } }),
+      resolveAddresses: async () => ['93.184.216.34'],
+    });
+    const request = (path: string) => ({ connectionId, machineId: 'machine-a', endpointTemplateId: endpoint.id,
+      endpointUrl, protocol: endpoint.protocol, path, parser: 'openai-models' as const,
+      probeRequestFingerprint: createProviderProbeRequestFingerprintV1({ method: 'GET', endpointUrl, path,
+        parser: 'openai-models', publicHeaders: organization.record.endpoints[0]!.publicHeaders }),
+    });
+    expect(await authorization.authorize(request('/api/v1/models'))).toMatchObject({
+      ok: false, error: { code: 'provider_probe_authorization_invalid' },
+    });
+    const admitted = await authorization.authorize(request(organization.paths[0]!));
+    if (!admitted.ok || !admitted.credentialRef) throw new Error('Expected the organization catalog secret reference');
+    const opened = await authorization.resolveCredential(admitted.credentialRef);
+    try { expect(opened).toMatchObject({ ok: true, lease: { credential: { value: 'Bearer catalog-fixture' } } }); }
+    finally { if (opened.ok) opened.lease.close(); }
   });
 
   it('normalizes Claude catalog labels and preserves advertised reasoning through its declared parser (01E)', async () => {
