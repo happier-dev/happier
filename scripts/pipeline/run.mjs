@@ -3295,7 +3295,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
                 '--path',
                 rel,
                 '--wait',
-                p === 'ios' || productionStoreSubmit && p === 'android' ? 'true' : 'false',
+                productionStoreSubmit && p === 'android' ? 'true' : 'false',
                 '--android-release-status',
                 androidReleaseStatus,
                 ...storeBindingArgs,

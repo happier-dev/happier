@@ -199,7 +199,7 @@ test('local iOS submission cannot publish a baseline before App Store processing
   });
   assert.equal(fs.existsSync(path.join(dir, 'native-fingerprint-ios-publicdev.json')), false);
   const commands = fs.readFileSync(log, 'utf8');
-  assert.match(commands, /submit .*--path .*--wait/);
+  assert.match(commands, /submit .*--path .*--no-wait/);
   assert.doesNotMatch(commands, /release (upload|create)/);
 });
 
