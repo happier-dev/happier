@@ -10,6 +10,16 @@ import { isSessionActionChildCreationRootV1 } from './sessionCreationActionIdsV1
 import { deriveActionChildRequestIdV1 } from '../../workflows/workflowInvocationIdentityV1.js';
 import { deriveSessionCreationTagV1, deriveWorkflowSessionCreationTag } from './sessionCreationIdentityV1.js';
 
+/** The foreign spawn and its first installed reads share one Home-owned Session birth identity. */
+export function deriveRestrictedSpawnSessionCreationTagV1(binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
+  'serverIdentityId' | 'accountId' | 'machineId' | 'installationId' | 'requestId' | 'requestEnvelopeDigest'>): string {
+  return deriveSessionCreationTagV1({
+    callerCreationNamespace: JSON.stringify(['restricted-spawn', binding.serverIdentityId, binding.accountId,
+      binding.machineId, binding.installationId]),
+    creationKey: JSON.stringify([binding.requestId, binding.requestEnvelopeDigest]),
+  });
+}
+
 /** The admitted root reserves one Prepare child, retaining signed callers' existing creation namespaces. */
 export function deriveDeploymentPrepareSessionCreationIdentityV1(binding: ExternalActionExecutionAuthorizationBindingV1): Readonly<{
   requestId: string; creationKey: string; sessionCreationTag: string;

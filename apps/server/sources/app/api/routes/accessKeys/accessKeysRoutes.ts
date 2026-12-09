@@ -8,7 +8,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import {
     createSessionMachineAccessKeyInTx,
     readSessionMachineAccessKeyInTx,
-    readSessionMachineBindingStateInTx,
+    readSessionMachineBindingAdmissionInTx,
     setSessionMachineEnvelopeInTx,
     updateSessionMachineAccessKeyDataInTx,
 } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
@@ -21,13 +21,11 @@ export function accessKeysRoutes(app: Fastify) {
             params: SessionMachineAccessKeyParamsSchema,
             response: {
                 200: z.object({
-                    accessKey: z.nullable(z.object({
-                        data: z.string(),
-                        dataVersion: z.number(),
-                        machineEnvelope: z.nullable(z.string()),
-                        createdAt: z.number(),
-                        updatedAt: z.number()
-                    }))
+                    accessKey: z.nullable(z.union([
+                        z.strictObject({ data: z.string(), dataVersion: z.number(),
+                            machineEnvelope: z.nullable(z.string()), createdAt: z.number(), updatedAt: z.number() }),
+                        z.strictObject({ machineEnvelope: z.nullable(z.string()) }),
+                    ]))
                 }),
                 404: z.object({
                     error: z.literal('Session or machine not found')
@@ -41,10 +39,16 @@ export function accessKeysRoutes(app: Fastify) {
         const userId = request.userId;
         const { sessionId, machineId } = request.params;
         const binding = { accountId: userId, machineId, sessionId };
+        const restricted = request.restrictedMachineSessionAdmission;
 
         try {
             const resolved = await inReadSnapshot(async tx => {
-                if (await readSessionMachineBindingStateInTx(tx, binding) !== "available") return { available: false as const, accessKey: null };
+                const admission = await readSessionMachineBindingAdmissionInTx(tx, binding);
+                if (admission.state !== "available" || restricted?.kind === "envelope"
+                    && (admission.receipt?.installationId !== restricted.installationId
+                        || admission.receipt?.custodianAccountId !== restricted.custodianAccountId)) {
+                    return { available: false as const, accessKey: null };
+                }
                 return { available: true as const, accessKey: await readSessionMachineAccessKeyInTx(tx, binding) };
             });
             if (!resolved.available) {
@@ -56,11 +60,13 @@ export function accessKeysRoutes(app: Fastify) {
                 return reply.send({ accessKey: null });
             }
 
+            const machineEnvelope = accessKey.machineEnvelope ? encodeBase64(accessKey.machineEnvelope) : null;
+            if (restricted?.kind === "envelope") return reply.send({ accessKey: { machineEnvelope } });
             return reply.send({
                 accessKey: {
                     data: accessKey.data,
                     dataVersion: accessKey.dataVersion,
-                    machineEnvelope: accessKey.machineEnvelope ? encodeBase64(accessKey.machineEnvelope) : null,
+                    machineEnvelope,
                     createdAt: accessKey.createdAt.getTime(),
                     updatedAt: accessKey.updatedAt.getTime()
                 }

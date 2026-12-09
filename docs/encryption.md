@@ -2012,18 +2012,13 @@ The stored Environment reader keeps bindings without an opaque reference intact.
 The normal binding save assigns an opaque reference before re-sealing that
 binding. `MachineSecretGrant` uses the subject digest as its primary key.
 
-Session grants for Restricted Machines reserve a separate subject family on the
-same table in 0.3 development. Home leaves the Session grant and Account refresh
-routes unmounted until Session start has a trusted issuer, the runtime can open
-its grants, and a trusted device can import refreshes into the connected-service
-owner. Grant issuance currently refuses requests at the storage owner.
-
-The planned flow binds each grant to the Session's admitted installation and an
-exact Saved Secret revision or qualified connected-service Account. The Machine
-proves its installation for reads and refreshes. It returns a rotated credential
-sealed to the Account X-Wing key for trusted import and compare-and-clear.
-Archive, Session deletion and Machine revoke retire the grants. Idle and runtime
-exit preserve them for wake and resume.
+Session grants for Restricted Machines use a separate subject family on the
+same table. A trusted non-Machine Account sign-in can issue grants to a current
+Session placement when Home has a signed installation recipient. Each grant
+names the exact installation and Saved Secret revision or qualified connected
+service. Archive, Session deletion and Machine revoke retire the grants. Idle
+and runtime exit preserve them for wake and resume. Restricted refresh writes
+and the trusted Account importer remain pending.
 
 Template reviews (including catalog Create and Machine Setup) and Adopt Apply
 inputs carry authored variable bindings, so `grantRef` may be absent there.
@@ -4418,6 +4413,17 @@ signed relay receives `credential_scope_denied`. The bare installation bearer
 still has enrollment authority only. The existing signed currentness check for
 the exact Action returns status. Live use requires a Restricted daemon consumer
 that presents the installation bearer alongside the signed Action proof.
+
+For the first foreign native Session, the same signed spawn authorizes one
+originless layout-1 birth. The Session's creation tag is derived from the exact
+signed spawn. Home uses that tag and the requester Account to bind the
+Home-assigned Session ID to the invocation. A replay returns the same active
+Session. The trusted requester writes the placement and issues any selected
+grants. The enrolled installation can then read only that Session's placement
+key envelope or selected grants. The grant read also proves the exact request
+body under the installation key. The Home checks current placement for both
+reads. The installed transport exposes neither the Account's AccessKey data
+nor grant writes. The daemon must present both authorities for all three calls.
 
 ### Account signing enrollment storage (unreleased 0.3)
 

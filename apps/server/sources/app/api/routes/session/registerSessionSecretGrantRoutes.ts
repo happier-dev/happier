@@ -30,7 +30,9 @@ export function registerSessionSecretGrantRoutes(app: Fastify) {
         if (request.body.operation === "refresh") {
             return reply.code(403).send({ ok: false, error: "machine_unavailable" });
         }
-        const actor = { accountId: request.userId, presentUserIssuer: isNonMachinePresentUserSignIn(request) };
+        const restricted = request.restrictedMachineSessionAdmission;
+        const actor = { accountId: request.userId, presentUserIssuer: isNonMachinePresentUserSignIn(request),
+            ...(restricted?.kind === "selected_grants" ? { installedReaderAccountId: restricted.custodianAccountId } : {}) };
         const access = (tx: Parameters<typeof accessSessionSecretGrantsInTx>[0]) =>
             accessSessionSecretGrantsInTx(tx, actor, request.body);
         const value = request.body.operation === "read" ? await inReadSnapshot(access) : await inTx(access);

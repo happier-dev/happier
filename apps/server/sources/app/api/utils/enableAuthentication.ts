@@ -16,7 +16,8 @@ import { redactHttpRequestUrlForLog } from "@/utils/logging/redactHttpRequestUrl
 import {
     isLegacyHomeCredentialDeniedForRoute,
     isRestrictedAuthTokenDeniedForRoute,
-    isRestrictedMachineActionRouteDenied,
+    admitRestrictedMachineActionRoute,
+    readRestrictedMachineSessionRoute,
     isApiTokenSessionRouteGranted,
     readRestrictedCredentialRouteSessionIds,
     resolveApiTokenSessionActionForRoute,
@@ -229,7 +230,9 @@ export function enableAuthentication(app: Fastify) {
                 return refuseExecution('verification_purpose');
             }
             const [routeSessionId, ...additionalSessionIds] = routeSessionIds ?? [];
+            const restrictedMachineSessionRoute = readRestrictedMachineSessionRoute(request);
             const proof = {
+                ...(restrictedMachineSessionRoute ? { restrictedMachineSessionRoute: true as const } : {}),
                 onRefusal: (phase: ExternalActionAuthorizationRefusalPhase, failure?: ActionExecuteFailure) => {
                     // The innermost owner refuses first; an enclosing carrier refusal must not mask its cause.
                     authorizationRefusal ??= phase;
@@ -272,9 +275,11 @@ export function enableAuthentication(app: Fastify) {
                 })
                 : await verifyExternalActionDomainExecutionRequest({ ...proof, resolveCurrentSessionMachine: app.resolveCurrentSessionMachine });
             if (!verified) return refuseExecution();
-            if (isRestrictedMachineActionRouteDenied(installedRestrictedPrincipal, verified)) {
-                return reply.code(403).send({ error: "credential_scope_denied" });
-            }
+            const restrictedAdmission = await admitRestrictedMachineActionRoute(
+                installedRestrictedPrincipal, verified, request, restrictedMachineSessionRoute,
+            );
+            if (restrictedAdmission === false) return reply.code(403).send({ error: "credential_scope_denied" });
+            if (restrictedAdmission !== true) request.restrictedMachineSessionAdmission = restrictedAdmission;
             // A sessionless broker open carries its exact verifier-owned admission.
             if (routeSessionIds === null && !verified.actionBrokerAdmission && !verified.quotaBrokerAdmission) {
                 return refuseExecution('verification_purpose');

@@ -19,24 +19,87 @@ import { isExternalActionApprovalReplyPurpose } from '@/app/auth/externalActionA
 import type { ExternalActionApprovalDecisionAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { VerifiedExternalActionExecutionRequest } from "@/app/auth/externalActionExecutionAuthorization";
 import type { VerifiedRequestPrincipal } from "./verifyRequestPrincipal";
+import { db } from "@/storage/db";
+import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { MANAGED_SESSION_BIRTH_HEADER_V1, readSessionLaunchHeaderV1,
+    SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { SESSION_BIRTH_PROJECT_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
+import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
-/** A foreign Restricted spawn spends its signed relay only from the enrolled installation. */
-export function isRestrictedMachineActionRouteDenied(
+export type RestrictedMachineSessionAdmission =
+    | Readonly<{ kind: "birth" }>
+    | Readonly<{ kind: "envelope" | "selected_grants"; custodianAccountId: string; installationId: string }>;
+
+type RestrictedMachineSessionRoute = RestrictedMachineSessionAdmission["kind"];
+
+/** Identify the installed Session transports for the signed proof adapter. Scope is checked after verification. */
+export function readRestrictedMachineSessionRoute(request: AuthenticatedRouteRequest): RestrictedMachineSessionRoute | undefined {
+    const path = request.routeOptions?.url;
+    if (path === "/v1/sessions" && request.method === "POST") return "birth";
+    if (path === "/v1/access-keys/:sessionId/:machineId" && request.method === "GET") return "envelope";
+    if (path === "/v1/sessions/:sessionId/machine-secret-grants" && request.method === "POST") return "selected_grants";
+    return undefined;
+}
+
+// A fresh originless birth can write its own content. Relation, placement and
+// reserved-ID fields require their separately authorized birth paths.
+const restrictedBirthFields = new Set(["tag", "metadataLayoutVersion", "sharedMetadata", "ownerMetadata",
+    "displayProjectionV1", "agentState", "dataEncryptionKey", "encryptionMode", "usageTimingV1", "originKind", "workDepth"]);
+
+/** Admit one exact foreign spawn relay, its native birth, and the newly born Session's first reads. */
+export async function admitRestrictedMachineActionRoute(
     installation: VerifiedRequestPrincipal | undefined,
     action: Pick<VerifiedExternalActionExecutionRequest, "binding" | "restrictedMachineSpawn" | "admittedRootRelay"
         | "boundMachineSigned" | "currentnessResponse" | "effectActionId" | "target">,
-): boolean {
-    if (!installation && action.restrictedMachineSpawn !== true) return false;
-    if (action.restrictedMachineSpawn !== true || action.boundMachineSigned !== true) return true;
+    request: AuthenticatedRouteRequest,
+    sessionRoute: RestrictedMachineSessionRoute | undefined,
+): Promise<true | false | RestrictedMachineSessionAdmission> {
+    if (!installation && action.restrictedMachineSpawn !== true) return true;
+    if (action.restrictedMachineSpawn !== true || action.boundMachineSigned !== true) return false;
     const binding = action.binding;
-    // The executing daemon verifies this same root before running it. The verification route returns status only.
-    if (!installation && action.currentnessResponse && action.effectActionId === binding.actionId
-        && action.target.kind === "machine" && action.target.machineId === binding.machineId) return false;
+    const exactMachineEffect = action.effectActionId === binding.actionId
+        && action.target.kind === "machine" && action.target.machineId === binding.machineId;
+    // The executing daemon's exact root verification returns status only.
+    if (!installation && action.currentnessResponse && exactMachineEffect) return true;
     const scope = installation?.restrictedMachine;
-    return action.admittedRootRelay !== true || !installation || !scope
-        || installation.signIn?.machineId !== scope.machineId || installation.accountId !== binding.custodianAccountId
-        || scope.homeId !== binding.serverIdentityId || scope.machineId !== binding.machineId
-        || scope.installationId !== binding.installationId;
+    if (!installation || !scope || installation.signIn?.machineId !== scope.machineId
+        || installation.accountId !== binding.custodianAccountId || scope.homeId !== binding.serverIdentityId
+        || scope.machineId !== binding.machineId || scope.installationId !== binding.installationId) return false;
+    if (action.admittedRootRelay === true) return true;
+    if (!sessionRoute || !exactMachineEffect || binding.target.kind !== "machine" || binding.target.machineId !== scope.machineId
+        || binding.sessionActionOrigin || binding.workflowActionOrigin || binding.handoffContinuation || binding.managedContinuation) return false;
+
+    const tag = deriveRestrictedSpawnSessionCreationTagV1(binding);
+    const body = readRecord(request.body);
+    if (sessionRoute === "birth") {
+        const launchHeader = request.headers?.[SESSION_LAUNCH_HEADER_V1];
+        const launch = readSessionLaunchHeaderV1(launchHeader);
+        if (request.url !== "/v1/sessions" || !body || body.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1
+            || body.tag !== tag || !Object.keys(body).every(field => restrictedBirthFields.has(field))
+            || body.originKind !== undefined && body.originKind !== "none"
+            || body.workDepth !== undefined && body.workDepth !== 0
+            || request.headers?.[SESSION_BIRTH_PROJECT_HEADER_V1] !== undefined
+            || request.headers?.[MANAGED_SESSION_BIRTH_HEADER_V1] !== undefined
+            || launchHeader !== undefined && (launch?.machineId !== scope.machineId || launch?.installationId !== scope.installationId)) return false;
+        return { kind: "birth" };
+    }
+
+    const params = readRecord(request.params);
+    if (!params) return false;
+    const sessionId = params.sessionId;
+    if (typeof sessionId !== "string") return false;
+    const encodedSessionId = encodeURIComponent(sessionId);
+    if (sessionRoute === "envelope") {
+        if (request.body !== undefined || params.machineId !== scope.machineId
+            || request.url !== `/v1/access-keys/${encodedSessionId}/${encodeURIComponent(scope.machineId)}`) return false;
+    } else if (request.url !== `/v1/sessions/${encodedSessionId}/machine-secret-grants`
+        || body?.operation !== "read" || body.sessionId !== sessionId || body.machineId !== scope.machineId
+        || body.installationId !== scope.installationId) return false;
+
+    const session = await db.session.findFirst({ where: { id: sessionId, accountId: binding.accountId, tag, archivedAt: null },
+        select: { id: true } });
+    return session === null ? false : { kind: sessionRoute, custodianAccountId: binding.custodianAccountId,
+        installationId: scope.installationId };
 }
 
 export const PRESENT_USER_REQUIRED_ERROR = "present_user_required" as const;
@@ -145,6 +208,7 @@ export function resolveOptionalPublicAuthDisposition(
 type AuthenticatedRouteRequest = Readonly<{
     method?: string;
     url?: string;
+    headers?: Readonly<Record<string, unknown>>;
     authTokenKind?: unknown;
     authTokenLegacy?: unknown;
     authRestrictedMachine?: VerifiedAuthToken["restrictedMachine"];

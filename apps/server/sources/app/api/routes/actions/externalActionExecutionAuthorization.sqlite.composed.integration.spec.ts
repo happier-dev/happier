@@ -403,6 +403,12 @@ type TestAdmittedRequester = Readonly<{
     isCurrent(): Promise<boolean>;
 }>;
 
+const restrictedGrantWriter = vi.hoisted(() => ({ enabled: false }));
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', async importOriginal => {
+    const build = await importOriginal<typeof import('@happier-dev/protocol/crypto/pqcWriterActivation')>();
+    return { get pqcWriterActivationEnabled() { return restrictedGrantWriter.enabled || build.pqcWriterActivationEnabled; } };
+});
+
 describe("external Action execution authorization", () => {
     let harness: LightSqliteHarness;
 
@@ -2967,7 +2973,23 @@ describe("external Action execution authorization", () => {
         const requesterBearer = await auth.createToken(requester.id, undefined, {
             signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
         });
-        const { app, dispatchedPrincipals } = await createApp(fixture.team.id);
+        const { accessKeysRoutes } = await import('@/app/api/routes/accessKeys/accessKeysRoutes');
+        const { registerSessionSecretGrantRoutes } = await import('@/app/api/routes/session/registerSessionSecretGrantRoutes');
+        const { deriveRestrictedSpawnSessionCreationTagV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
+        const { computeSessionSecretGrantRequestDigestV1, openMachineSessionSecretGrantV1, sealMachineSessionSecretGrantV1,
+            SessionSecretGrantResultV1Schema } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');
+        const { createSavedSecretResourceInTx } = await import('@/app/account/savedSecrets/savedSecretResourceService');
+        const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+        const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+        const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+        const { sealMachineInstallationDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1');
+        const { signMachineInstallationProof } = await import('@happier-dev/protocol');
+        const { app, dispatchedPrincipals } = await createApp(fixture.team.id, false, undefined, undefined, false, routes => {
+            registerSessionCreateOrLoadRoute(routes);
+            accessKeysRoutes(routes);
+            registerSessionSecretGrantRoutes(routes);
+        });
         try {
             const actionId = 'session.spawn_new';
             const path = EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 + actionId;
@@ -3045,12 +3067,130 @@ describe("external Action execution authorization", () => {
             } });
             expect(accountProfile.statusCode, accountProfile.body).toBe(403);
             expect(accountProfile.json()).toMatchObject({ error: 'present_user_required' });
+
+            const birth = {
+                tag: deriveRestrictedSpawnSessionCreationTagV1(executionAuthorization.binding),
+                metadataLayoutVersion: 1,
+                sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) }, ownerMetadata: { t: 'plain', v: { v: 1 } },
+                dataEncryptionKey: null, encryptionMode: 'plain',
+            };
+            const installed = (method: 'GET' | 'POST', url: string, body?: unknown, bearer = installedBearer) => app.inject({
+                method, url, ...(body === undefined ? {} : { payload: body as Record<string, unknown> }), headers: {
+                    ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
+                    ...machineHeaders({ authorizationToken: executionAuthorization.token, effectActionId: actionId,
+                        method, path: url, body, privateKey: fixture.keyPair.secretKey }),
+                },
+            });
+            const born = await installed('POST', '/v1/sessions', birth);
+            expect(born.statusCode, born.body).toBe(200);
+            expect(born.json()).toMatchObject({ created: true });
+            const sessionId: string = born.json().session.id;
+            const replay = await installed('POST', '/v1/sessions', birth);
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(replay.json()).toMatchObject({ created: false, session: { id: sessionId } });
+
+            // The writer is build-gated. Exercise the real selected issuer with that gate active in this case.
+            restrictedGrantWriter.enabled = true;
+            const installationXWingSeed = randomBytes(32);
+            const installationXWingPublicKey = (await createXWingDraft11Recipient(installationXWingSeed)).publicKey;
+            const recoverySecret = randomBytes(32);
+            const accountMlDsa65Pk = Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)))
+                .toString('base64url');
+            const installation = { v: 1 as const, homeId, accountId: fixture.account.id, machineId, installationId,
+                installationEd25519Pk: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
+                installationXWingPk: Buffer.from(installationXWingPublicKey).toString('base64url') };
+            const installationBinding = await signMachineInstallationBindingV1({ payload: installation, recoverySecret, accountMlDsa65Pk, randomBytes });
+            await db.machine.update({ where: { id: machineId }, data: {
+                installationBinding, installationXWingPublicKey: Buffer.from(installationXWingPublicKey),
+            } });
+            const sealedKey = await sealMachineInstallationDataKeyEnvelopeV1({ dataKey: randomBytes(32),
+                binding: installationBinding, expected: installation, accountMlDsa65Pk, scope: { purpose: 'session', sessionId }, randomBytes });
+            if (!sealedKey) throw new Error('Expected the signed installation to accept the Session envelope');
+            const machineEnvelope = Buffer.from(sealedKey).toString('base64');
+            const sibling = await db.session.create({ data: { accountId: requester.id, tag: crypto.randomUUID(),
+                encryptionMode: 'plain', metadata: '{}' } });
+            for (const id of [sessionId, sibling.id]) {
+                const bind = await app.inject({ method: 'POST', url: `/v1/access-keys/${id}/${machineId}`,
+                    headers: { authorization: `Bearer ${requesterBearer}` }, payload: { data: 'requester-only-access-key',
+                        ...(id === sessionId ? { machineEnvelope } : {}) } });
+                expect(bind.statusCode, bind.body).toBe(200);
+            }
+            const envelopePath = `/v1/access-keys/${sessionId}/${machineId}`;
+            const key = await installed('GET', envelopePath);
+            expect(key.statusCode, key.body).toBe(200);
+            expect(key.json()).toEqual({ accessKey: { machineEnvelope } });
+            const trustedKey = await app.inject({ method: 'GET', url: envelopePath, headers: { authorization: `Bearer ${requesterBearer}` } });
+            expect(trustedKey.json()).toMatchObject({ accessKey: { data: 'requester-only-access-key', machineEnvelope } });
+
+            const issuer = { homeId, accountId: requester.id };
+            const resourceId = crypto.randomUUID();
+            const selectedValue = 'selected-session-test-value';
+            expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
+                accountId: requester.id, resourceId, displayName: 'Token', kind: 'token', encryptionMode: 'plain',
+                storedContent: { t: 'plain', v: { v: 1, name: 'Token', kind: 'token', value: selectedValue } },
+            }))).toEqual({ ok: true, value: { resourceId, revision: 1 } });
+            const target = { sessionId, machineId, installationId };
+            const grant = await sealMachineSessionSecretGrantV1({ issuer, installationXWingPublicKey, randomBytes,
+                subject: { v: 1, kind: 'session', ...target,
+                    credential: { kind: 'savedSecret', resourceId, resourceRevision: 1 } },
+                content: { kind: 'savedSecret', value: selectedValue },
+            });
+            const issuerBearer = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+            const grantPath = `/v1/sessions/${sessionId}/machine-secret-grants`;
+            const setGrant = { operation: 'set' as const, ...target, grants: [grant] };
+            const issued = await app.inject({ method: 'POST', url: grantPath, payload: setGrant,
+                headers: { authorization: `Bearer ${issuerBearer}` } });
+            expect(issued.statusCode, issued.body).toBe(200);
+            expect(SessionSecretGrantResultV1Schema.parse(issued.json())).toEqual({ ok: true, grants: [grant] });
+
+            const grantRead = (id: string, signingAccountId = fixture.account.id) => {
+                const body = { operation: 'read' as const, sessionId: id, machineId, installationId };
+                return { ...body, proof: signMachineInstallationProof({
+                    payload: { version: 1, accountId: signingAccountId, machineId, installationId,
+                        sessionSecretGrant: { requestBodyDigest: computeSessionSecretGrantRequestDigestV1(body) } },
+                    privateKey: fixture.keyPair.secretKey,
+                }) };
+            };
+            const grants = await installed('POST', grantPath, grantRead(sessionId));
+            expect(grants.statusCode, grants.body).toBe(200);
+            const decoded = SessionSecretGrantResultV1Schema.parse(grants.json());
+            expect(decoded).toEqual({ ok: true, grants: [grant] });
+            if (!decoded.ok || !decoded.grants[0]) throw new Error('Expected one selected grant');
+            expect(await openMachineSessionSecretGrantV1({ issuer, ...target, grant: decoded.grants[0], installationXWingSeed }))
+                .toEqual({ kind: 'savedSecret', value: selectedValue });
+            const wrongGrantSigner = await installed('POST', grantPath, grantRead(sessionId, requester.id));
+            expect(wrongGrantSigner.statusCode, wrongGrantSigner.body).toBe(403);
+            expect(wrongGrantSigner.json()).toEqual({ ok: false, error: 'machine_unavailable' });
+            for (const refused of [
+                await installed('POST', '/v1/sessions', { ...birth, tag: sibling.tag }),
+                await installed('POST', '/v1/sessions', { ...birth, manager: { sessionId: sibling.id } }),
+                await installed('GET', `/v1/access-keys/${sibling.id}/${machineId}`),
+                await installed('GET', `/v1/access-keys/${sessionId}/${otherMachine.id}`),
+                await installed('POST', `/v1/sessions/${sibling.id}/machine-secret-grants`, grantRead(sibling.id)),
+                await installed('POST', grantPath, grantRead(sibling.id)),
+                await installed('POST', grantPath, setGrant),
+                await installed('GET', envelopePath, undefined, ''),
+            ]) {
+                expect(refused.statusCode, refused.body).toBe(403);
+                expect(refused.json()).toMatchObject({ error: 'credential_scope_denied' });
+            }
+            const archivedAt = new Date();
+            await db.session.update({ where: { id: sessionId }, data: { archivedAt } });
+            for (const refused of [await installed('POST', '/v1/sessions', birth), await installed('GET', envelopePath),
+                await installed('POST', grantPath, grantRead(sessionId))]) {
+                expect(refused.statusCode, refused.body).toBe(403);
+                expect(refused.json()).toMatchObject({ error: 'credential_scope_denied' });
+            }
+            expect(await db.session.findUnique({ where: { id: sessionId }, select: { archivedAt: true } })).toEqual({ archivedAt });
             await db.machine.update({ where: { id: machineId }, data: { revokedAt: new Date() } });
             const revoked = await send();
             expect(revoked.statusCode, revoked.body).toBe(401);
             expect(revoked.json()).toMatchObject({ error: 'invalid_token' });
             expect(dispatchedPrincipals).toHaveLength(1);
-        } finally { await app.close(); }
+        } finally {
+            restrictedGrantWriter.enabled = false;
+            await app.close();
+        }
     });
 
     it('admits Review start for a Machine Use guest without exposing another guest’s Session', async () => {

@@ -75,6 +75,9 @@ async function resolveExistingLayout1SessionInTx(
         },
     }).then(decodeSessionStoredContent);
     if (!existing) return null;
+    if (prepared.restrictedSpawnBirth && existing.archivedAt) {
+        return { kind: "rejected", rejection: { reason: "credential_scope_denied" } };
+    }
     if (prepared.recordAssociationKey !== undefined && prepared.recordAssociationKey !== existing.recordAssociationKey) {
         return { kind: "rejected", rejection: { reason: SESSION_RECORD_ASSOCIATION_CONFLICT } };
     }
@@ -138,7 +141,8 @@ async function resolveExistingLayout1SessionInTx(
     }
 
     // The first link carries source dates. An explicit rejoin omits them.
-    const restored = await restoreSessionTagRejoinInTx(tx, existing, prepared.externalSourceDates !== undefined);
+    const restored = prepared.restrictedSpawnBirth ? null
+        : await restoreSessionTagRejoinInTx(tx, existing, prepared.externalSourceDates !== undefined);
     if (prepared.discussionParticipant && prepared.discussionParticipantLaunch && authentication) {
         const bound = await bindDiscussionParticipantSessionInTx(tx, {
             accountId: prepared.accountId, discussionParticipant: prepared.discussionParticipant,
@@ -152,10 +156,10 @@ async function resolveExistingLayout1SessionInTx(
     });
     return transactionResult<Layout1SessionCreateOutcome>(() => ({
         kind: "rejoined",
-        session: restored.session,
+        session: restored?.session ?? existing,
         ownerAccountMode: accountEncryptionMode,
         organizationPlacement,
-        publication: restored.resolveResult().publication,
+        publication: restored?.resolveResult().publication ?? null,
     }));
 }
 

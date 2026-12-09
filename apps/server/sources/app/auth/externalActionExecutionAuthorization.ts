@@ -1602,7 +1602,7 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
     setupReceiverMachineId?: string;
     /** The bound Machine's own (or custody) key signed this request, not a captured Session or handoff source. */
     boundMachineSigned?: true;
-    /** The first Restricted Action cut uses the foreign spawn relay only. */
+    /** The verified root is a foreign spawn on a Restricted Machine. */
     restrictedMachineSpawn?: true;
     /** This request presented the exact Home-signed relay envelope. */
     admittedRootRelay?: true;
@@ -1619,6 +1619,8 @@ type ExternalActionExecutionRequestProof = Readonly<{
     deploymentChildExecution?: DeploymentChildExecutionProofV1;
     reviewedChild?: ReviewedActionChildHttpProofV1;
     idempotencyKey?: string;
+    /** Recognized transport. The HTTP route owner admits its scope after proof verification. */
+    restrictedMachineSessionRoute?: true;
     /** Validated HTTP route operands, used only to compare with the canonical Action binding. */
     routeInput?: unknown;
     /** Session selected by the HTTP route's incumbent operation/target policy, never by a header. */
@@ -5499,6 +5501,8 @@ export async function verifyExternalActionDomainExecutionRequest(
             || proof.reviewedChild.actionId !== verified.binding.actionId || verified.effectActionId !== verified.binding.actionId
             || !isRequesterOwnMachineRequest(verified) || proof.method !== 'POST'
             || proof.path !== `${PROJECT_TRUST_ROUTE_V1}/read`) return refuse('verification_purpose');
+    } else if (verified.restrictedMachineSpawn === true && proof.restrictedMachineSessionRoute) {
+        // The signed proof carries the root. HTTP route admission binds its installed Session operand.
     } else if (isExternalActionApprovalArtifactPurpose({ binding: verified.binding, effectActionId: verified.effectActionId,
         method: proof.method, path: proof.path, body: proof.body })) {
         // The Action's deterministic Ask is its own output. Artifact ownership,

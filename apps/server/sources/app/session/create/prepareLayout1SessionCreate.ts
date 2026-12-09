@@ -52,6 +52,7 @@ export type SessionOrganizationPlacementInput = Readonly<{
 export type Layout1SessionCreateRejection =
     | Readonly<{ reason: "invalid-params" }>
     | Readonly<{ reason: "session-origin-forbidden" }>
+    | Readonly<{ reason: "credential_scope_denied" }>
     | Readonly<{ reason: "session-manager-invalid"; result: Extract<SessionManagerSetResultV1, { ok: false }> }>
     | Readonly<{ reason: "account-disabled" }>
     | Readonly<{ reason: "encryption-mode-not-allowed"; code: EncryptionPolicyRejectionCode }>
@@ -107,6 +108,7 @@ export type Layout1SessionCreateRequest = Readonly<SessionCreateOriginFieldsV1 &
 }>;
 
 export type PreparedLayout1SessionCreate = Readonly<SessionCreateOriginFieldsV1 & {
+    restrictedSpawnBirth?: true;
     managedCreation?: Layout1SessionCreateRequest['managedCreation'];
     enrolledManagedBirth?: Layout1SessionCreateRequest['enrolledManagedBirth'];
     launch?: Layout1SessionCreateRequest['launch'];

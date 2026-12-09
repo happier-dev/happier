@@ -170,7 +170,8 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
                     return reply.code(rejection.result.error === "manager_cycle" ? 400
                         : rejection.result.error === "manager_cas_conflict" ? 409 : 403).send(rejection.result);
                 case "session-origin-forbidden":
-                    return reply.code(403).send({ error: "session-origin-forbidden" });
+                case "credential_scope_denied":
+                    return reply.code(403).send({ error: rejection.reason });
                 case 'session-managed-target-busy':
                     return reply.code(409).send({ error: 'session-managed-target-busy' });
                 case 'session-content-root-upgrade-pending':
@@ -320,7 +321,9 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
             }
 
             const outcome = await createOrRejoinLayout1SessionByTag(
-                preparation.prepared,
+                request.restrictedMachineSessionAdmission?.kind === "birth"
+                    ? { ...preparation.prepared, restrictedSpawnBirth: true }
+                    : preparation.prepared,
                 readSessionAccessAuthenticationFromRequest(request),
                 sessionCreationAuthorization,
             ).catch((error: unknown) => {
