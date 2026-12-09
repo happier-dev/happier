@@ -106,7 +106,7 @@ describe('Session Follow Blueprint B & R3-5 concurrency contracts (SQLite)', () 
         else process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = previousStoragePolicy;
     });
 
-    it('R3-5: readPendingFollowReceiversInTx overlaps edge/stalled scans and observes pending candidates concurrently', async () => {
+    it('R3-5: readPendingFollowReceiversInTx overlaps edge/stalled scans and batch-admits placed candidates without per-destination session.findUnique fanout', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const machineId = randomUUID();
         const installationId = randomUUID();
@@ -160,8 +160,8 @@ describe('Session Follow Blueprint B & R3-5 concurrency contracts (SQLite)', () 
             v: 1,
             sessionIds: destinations.map(d => d.id).sort(),
         });
-        expect(stats.overlapped('sessionFollowEdge', 'account')).toBe(true);
-        expect(stats.maxFor('session.findUnique')).toBeGreaterThanOrEqual(3);
+        expect(stats.overlapped('sessionFollowEdge', 'userKVStore')).toBe(true);
+        expect(stats.maxFor('session.findUnique')).toBe(0);
     });
 
     it('Blueprint B2: admitSessionFollowSourceForRunnerInTx overlaps independent admission reads in parallel waves', async () => {

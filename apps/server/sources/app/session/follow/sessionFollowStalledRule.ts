@@ -2,7 +2,7 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { isDeepStrictEqual } from 'node:util';
 import { SESSION_FOLLOW_ZERO_FRONTIER_V1, isSessionFollowTurnEqualV1, type SessionFollowFrontierV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
 import { isSessionFollowStalledOccurrenceCurrentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
-import { parseSessionFollowRulePhysicalKeyV1, buildSessionFollowRulePhysicalKeyV1, type SessionFollowPersonalProgressRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
+import { parseSessionFollowRulePhysicalKeyV1, buildSessionFollowRulePhysicalKeyV1, SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1, type SessionFollowPersonalProgressRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { mergeSessionFollowSelectedDeliveriesV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import type { SessionFollowSessionPendingObservationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { ReadyAccountEncryptionTransitionFence } from '@/app/encryption/accountEncryptionTransition';
@@ -126,10 +126,72 @@ function collectStalledRuleCandidates(listed: Awaited<ReturnType<typeof listAcco
     return candidates;
 }
 
+const STALLED_JSON_MARKER_BYTES = Buffer.from('"stalled"', 'utf8');
+const UNICODE_ESCAPE_MARKER_BYTES = Buffer.from('\\u00', 'utf8');
+
+function bufferMayContainStalledEntry(value: Uint8Array | null): boolean {
+    if (value === null || value.byteLength === 0) return false;
+    const view = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+    return view.includes(STALLED_JSON_MARKER_BYTES) || view.includes(UNICODE_ESCAPE_MARKER_BYTES);
+}
+
+/**
+ * Short-circuits full Account encryption validation and JSON/Zod envelope
+ * decoding across all private Follow rules when zero stored rule rows contain a
+ * `stalled` marker. Because `collectStalledRuleCandidates` already returns `[]`
+ * on any `listAccountFollowRuleRowsInTx` failure, skipping decode when no row
+ * can carry a stalled entry preserves exact fail-closed semantics.
+ */
+async function hasPotentialStalledFollowRulesInTx(tx: Tx, accountId: string): Promise<boolean> {
+    if (!tx.userKVStore || typeof tx.userKVStore.findMany !== 'function') return true;
+    const rows = await tx.userKVStore.findMany({
+        where: {
+            accountId,
+            key: { startsWith: SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1 },
+            value: { not: null },
+        },
+        select: { value: true },
+    });
+    return rows.some(row => bufferMayContainStalledEntry(row.value));
+}
+
 /** Account recovery consumes the same unrepresented stalled selections as receiver observation. */
 export async function readPendingStalledSessionFollowReceiverIdsInTx(tx: Tx, input: Readonly<{ accountId: string }>): Promise<string[]> {
+    if (!await hasPotentialStalledFollowRulesInTx(tx, input.accountId)) return [];
     const listed = await listAccountFollowRuleRowsInTx(tx, input);
     return [...new Set(collectStalledRuleCandidates(listed, input).map(candidate => candidate.progress.destinationSessionId))];
+}
+
+/**
+ * Batch-reads live, unrepresented stalled rule candidates across the Account
+ * once for reconnect discovery, avoiding per-destination UserKVStore scans.
+ */
+export async function readPendingStalledSessionFollowSourcesByDestinationInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+}>): Promise<ReadonlyMap<string, readonly Readonly<{ sourceSessionId: string; ruleId: string }>[]>> {
+    const byDestination = new Map<string, Array<Readonly<{ sourceSessionId: string; ruleId: string }>>>();
+    if (!await hasPotentialStalledFollowRulesInTx(tx, input.accountId)) return byDestination;
+    const candidates = collectStalledRuleCandidates(await listAccountFollowRuleRowsInTx(tx, input), input);
+    if (candidates.length === 0) return byDestination;
+    const sources = new Map<string, SessionFollowSourceFrontierRow & { id: string; lastActiveAt: Date; archivedAt: Date | null }>();
+    for (const ids of portableQueryChunks({ values: [...new Set(candidates.map(entry => entry.progress.sourceSessionId))],
+        bindingsPerValue: 1, fixedBindings: 0 })) {
+        for (const source of await tx.session.findMany({ where: { id: { in: [...ids] } }, select: withSessionContentSelect(sourceSelect) }).then(decodeSessionStoredContent)) {
+            sources.set(source.id, source);
+        }
+    }
+    for (const { progress, stalled } of candidates) {
+        const source = sources.get(progress.sourceSessionId);
+        if (!source || !hasSessionTranscriptPublicationLiveFacts(source)
+            || !isSessionFollowStalledOccurrenceCurrentV1(stalled.presence, { ...source, activeAt: source.lastActiveAt.getTime() })) {
+            continue;
+        }
+        const list = byDestination.get(progress.destinationSessionId);
+        const entry = { sourceSessionId: source.id, ruleId: progress.rule.ruleId };
+        if (list) list.push(entry);
+        else byDestination.set(progress.destinationSessionId, [entry]);
+    }
+    return byDestination;
 }
 
 /** Private progress stays here; runtime readers receive only an aggregate vote. */
@@ -137,7 +199,9 @@ export async function readStalledSessionFollowRulesInTx(tx: Tx, input: Readonly<
     accountId: string; destinationSessionId: string; sourceSessionId?: string; includeRepresented?: true;
     readMuted?: ReturnType<typeof createDeliveryMuteReaderInTx>;
 }>) {
+    if (!await hasPotentialStalledFollowRulesInTx(tx, input.accountId)) return [];
     const candidates = collectStalledRuleCandidates(await listAccountFollowRuleRowsInTx(tx, input), input);
+    if (candidates.length === 0) return [];
     const sources = new Map<string, SessionFollowSourceFrontierRow & { id: string; lastActiveAt: Date; archivedAt: Date | null }>();
     for (const ids of portableQueryChunks({ values: [...new Set(candidates.map(entry => entry.progress.sourceSessionId))],
         bindingsPerValue: 1, fixedBindings: 0 })) {

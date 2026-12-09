@@ -4,7 +4,12 @@ import { DiscussionMessageAddressingV1Schema, type DiscussionAddressingV1 } from
 import { DiscussionProducerV1Schema } from '@happier-dev/protocol/discussions/content';
 import { deriveDiscussionFollowInputLocalIdV1, type SessionFollowDiscussionPendingObservationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { createSessionInputReplyProgressInTx, hasDiscussionInputAdmissionReceipt } from '@/app/session/messages/sessionMessageReply';
+import {
+    createPreparedDiscussionInputReplyProgress,
+    hasDiscussionInputAdmissionReceipt,
+    prepareDiscussionReplyDestinationsInTx,
+    type PreparedDiscussionReplyDestinations,
+} from '@/app/session/messages/sessionMessageReply';
 import { invalidateSessionRelationProjectionsInTx } from '@/app/session/relations/sessionRelationChanges';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -145,6 +150,43 @@ export async function readDiscussionFollowFrontierPendingInTx(tx: Tx, addresses:
  * Routing carries the persisted relation policy and committed addressing/author
  * classification; current creation defaults never reinterpret an attachment.
  */
+const DISCUSSION_FOLLOW_BATCH_MAX_EXPECTED_ROWS = 600;
+
+type DiscussionMessageObservationRow = Readonly<{
+    id: string;
+    discussionId: string;
+    seq: number;
+    addressingV1: unknown;
+    producerV1: unknown;
+}>;
+
+function extractDiscussionFollowCandidates(
+    rows: readonly DiscussionMessageObservationRow[],
+    discussionId: string,
+    destinationSessionId: string,
+) {
+    return rows.flatMap(row => {
+        const snapshot = STORED_DISCUSSION_ADDRESSING_SCHEMA.safeParse(row.addressingV1);
+        if (!snapshot.success || snapshot.data.throughSeq !== row.seq
+            || !snapshot.data.participantSessionIds.includes(destinationSessionId)) return [];
+        const producer = row.producerV1 === null ? null : STORED_DISCUSSION_PRODUCER_SCHEMA.safeParse(row.producerV1);
+        if (producer && !producer.success) return [];
+        const event: FollowEventV1 = snapshot.data.watcherSessionIds?.includes(destinationSessionId)
+            ? { kind: producer?.success ? 'message' : 'person_wrote' }
+            : { kind: 'needs_you', type: 'decision', mode: 'wait' };
+        const addressing = { discussionId, messageId: row.id, throughSeq: row.seq, participantSessionId: destinationSessionId };
+        return [{
+            addressing,
+            localId: deriveDiscussionFollowInputLocalIdV1(addressing),
+            event,
+            row,
+            original: { id: row.id, discussionId: row.discussionId, seq: row.seq, addressingV1: snapshot.data },
+            sourceSession: producer?.success && producer.data.kind === 'agent' ? producer.data.sourceSession : undefined,
+            senderSessionId: producer?.success && producer.data.kind === 'agent' ? producer.data.sessionId : undefined,
+        }];
+    });
+}
+
 export async function observeDiscussionFollowSourcesInTx(tx: Tx, input: Readonly<{
     destinationSessionId: string; destinationRuntimeAccountId: string; sourceDiscussionId?: string;
 }>, readDeliveryMuted = createDeliveryMuteReaderInTx(tx, {
@@ -154,11 +196,19 @@ export async function observeDiscussionFollowSourcesInTx(tx: Tx, input: Readonly
     const edges = await tx.sessionFollowEdge.findMany({ where: { destinationSessionId: input.destinationSessionId,
         sourceDiscussionId: input.sourceDiscussionId ?? { not: null }, relation: 'follower' },
         select: { sourceDiscussionId: true, deliveredTranscriptSeq: true, policyJson: true,
-            sourceDiscussion: { select: { messageSeq: true } } }, orderBy: { sourceDiscussionId: 'asc' } });
-    const observations: SessionFollowDiscussionPendingObservationV1[] = [];
+            sourceDiscussion: { select: { messageSeq: true, archivedAt: true } } }, orderBy: { sourceDiscussionId: 'asc' } });
+
+    type ParsedAheadEdge = Readonly<{
+        discussionId: string;
+        deliveredTranscriptSeq: number;
+        unreadDelta: number | null;
+        policy: FollowPolicyV1;
+    }>;
+    const aheadEdges: ParsedAheadEdge[] = [];
     for (const edge of edges) {
         const discussionId = edge.sourceDiscussionId;
         if (!discussionId) continue;
+        if (edge.sourceDiscussion?.archivedAt != null) continue;
         if (edge.sourceDiscussion && edge.sourceDiscussion.messageSeq <= edge.deliveredTranscriptSeq) continue;
         let policy: FollowPolicyV1;
         try {
@@ -166,33 +216,111 @@ export async function observeDiscussionFollowSourcesInTx(tx: Tx, input: Readonly
         } catch {
             continue;
         }
-        let afterSeq = edge.deliveredTranscriptSeq;
-        let matched = false;
-        for (;;) {
-            const rows = await tx.discussionMessage.findMany({ where: { discussionId, seq: { gt: afterSeq } },
-                select: { id: true, discussionId: true, seq: true, addressingV1: true, producerV1: true }, orderBy: { seq: 'asc' }, take: DISCUSSION_DEFAULT_PAGE_SIZE_V1 });
-            if (!rows.length) break;
-            const candidates = rows.flatMap(row => {
-                const snapshot = STORED_DISCUSSION_ADDRESSING_SCHEMA.safeParse(row.addressingV1);
-                if (!snapshot.success || snapshot.data.throughSeq !== row.seq
-                    || !snapshot.data.participantSessionIds.includes(input.destinationSessionId)) return [];
-                const producer = row.producerV1 === null ? null : STORED_DISCUSSION_PRODUCER_SCHEMA.safeParse(row.producerV1);
-                if (producer && !producer.success) return [];
-                const event: FollowEventV1 = snapshot.data.watcherSessionIds?.includes(input.destinationSessionId)
-                    ? { kind: producer?.success ? 'message' : 'person_wrote' }
-                    : { kind: 'needs_you', type: 'decision', mode: 'wait' };
-                const addressing = { discussionId, messageId: row.id, throughSeq: row.seq, participantSessionId: input.destinationSessionId };
-                return [{ addressing, localId: deriveDiscussionFollowInputLocalIdV1(addressing), event,
-                    original: { id: row.id, discussionId: row.discussionId, seq: row.seq, addressingV1: snapshot.data },
-                    sourceSession: producer?.success && producer.data.kind === 'agent' ? producer.data.sourceSession : undefined,
-                    senderSessionId: producer?.success && producer.data.kind === 'agent' ? producer.data.sessionId : undefined }];
+        aheadEdges.push({
+            discussionId,
+            deliveredTranscriptSeq: edge.deliveredTranscriptSeq,
+            unreadDelta: edge.sourceDiscussion ? edge.sourceDiscussion.messageSeq - edge.deliveredTranscriptSeq : null,
+            policy,
+        });
+    }
+    if (aheadEdges.length === 0) return [];
+
+    // Discussions whose entire unread suffix fits in one page are batch-fetched
+    // in bounded chunks so N followed discussions share O(1) message, custody,
+    // and reply-destination admission reads instead of per-message N+1 lookups.
+    const smallUnreadEdges = aheadEdges.filter(
+        edge => edge.unreadDelta !== null && edge.unreadDelta <= DISCUSSION_DEFAULT_PAGE_SIZE_V1,
+    );
+    const largeUnreadEdges = aheadEdges.filter(
+        edge => edge.unreadDelta === null || edge.unreadDelta > DISCUSSION_DEFAULT_PAGE_SIZE_V1,
+    );
+
+    const smallCandidatesByDiscussionId = new Map<string, ReturnType<typeof extractDiscussionFollowCandidates>>();
+    if (smallUnreadEdges.length > 0) {
+        const rowsByDiscussionId = new Map<string, DiscussionMessageObservationRow[]>();
+        for (const bindChunk of portableQueryChunks({ values: smallUnreadEdges, bindingsPerValue: 2, fixedBindings: 1 })) {
+            let batch: ParsedAheadEdge[] = [];
+            let expectedRows = 0;
+            const flushBatch = async (currentBatch: readonly ParsedAheadEdge[]) => {
+                if (currentBatch.length === 0) return;
+                const rows = await tx.discussionMessage.findMany({
+                    where: currentBatch.length === 1
+                        ? { discussionId: currentBatch[0]!.discussionId, seq: { gt: currentBatch[0]!.deliveredTranscriptSeq } }
+                        : { OR: currentBatch.map(edge => ({ discussionId: edge.discussionId, seq: { gt: edge.deliveredTranscriptSeq } })) },
+                    select: { id: true, discussionId: true, seq: true, addressingV1: true, producerV1: true },
+                    orderBy: [{ discussionId: 'asc' }, { seq: 'asc' }],
+                });
+                for (const row of rows) {
+                    const list = rowsByDiscussionId.get(row.discussionId);
+                    if (list) list.push(row);
+                    else rowsByDiscussionId.set(row.discussionId, [row]);
+                }
+            };
+            for (const edge of bindChunk) {
+                const edgeRows = Math.max(1, edge.unreadDelta ?? DISCUSSION_DEFAULT_PAGE_SIZE_V1);
+                if (batch.length > 0 && expectedRows + edgeRows > DISCUSSION_FOLLOW_BATCH_MAX_EXPECTED_ROWS) {
+                    await flushBatch(batch);
+                    batch = [];
+                    expectedRows = 0;
+                }
+                batch.push(edge);
+                expectedRows += edgeRows;
+            }
+            await flushBatch(batch);
+        }
+        for (const edge of smallUnreadEdges) {
+            const rows = rowsByDiscussionId.get(edge.discussionId);
+            if (!rows?.length) continue;
+            const candidates = extractDiscussionFollowCandidates(rows, edge.discussionId, input.destinationSessionId);
+            if (candidates.length > 0) smallCandidatesByDiscussionId.set(edge.discussionId, candidates);
+        }
+    }
+
+    const allSmallCandidates = [...smallCandidatesByDiscussionId.values()].flat();
+    const unacceptedSmall = allSmallCandidates.length > 0
+        ? await readUnacceptedDiscussionInputsInTx(tx, allSmallCandidates.map(candidate => candidate.addressing))
+        : new Set<string>();
+    const smallUnacceptedDiscussionIds = new Set<string>();
+    for (const [discussionId, candidates] of smallCandidatesByDiscussionId) {
+        if (candidates.some(candidate => unacceptedSmall.has(candidate.localId))) {
+            smallUnacceptedDiscussionIds.add(discussionId);
+        }
+    }
+
+    let preparedSmall: PreparedDiscussionReplyDestinations | null = null;
+    if (smallUnacceptedDiscussionIds.size > 0) {
+        preparedSmall = await prepareDiscussionReplyDestinationsInTx(tx, {
+            accountId: input.destinationRuntimeAccountId,
+            destinationSessionId: input.destinationSessionId,
+            discussionIds: [...smallUnacceptedDiscussionIds],
+        });
+    }
+
+    let preparedLarge: PreparedDiscussionReplyDestinations | null = null;
+    const ensurePreparedLarge = async () => {
+        if (preparedLarge === null) {
+            preparedLarge = await prepareDiscussionReplyDestinationsInTx(tx, {
+                accountId: input.destinationRuntimeAccountId,
+                destinationSessionId: input.destinationSessionId,
+                discussionIds: largeUnreadEdges.map(edge => edge.discussionId),
             });
-            const unaccepted = await readUnacceptedDiscussionInputsInTx(tx, candidates.map(candidate => candidate.addressing));
+        }
+        return preparedLarge;
+    };
+
+    const observations: SessionFollowDiscussionPendingObservationV1[] = [];
+    for (const edge of aheadEdges) {
+        const { discussionId, policy } = edge;
+        if (edge.unreadDelta !== null && edge.unreadDelta <= DISCUSSION_DEFAULT_PAGE_SIZE_V1) {
+            if (!preparedSmall || !smallUnacceptedDiscussionIds.has(discussionId)) continue;
+            const candidates = smallCandidatesByDiscussionId.get(discussionId) ?? [];
             for (const candidate of candidates) {
-                if (!unaccepted.has(candidate.localId)) continue;
-                const reply = await createSessionInputReplyProgressInTx(tx, { accountId: input.destinationRuntimeAccountId,
+                if (!unacceptedSmall.has(candidate.localId)) continue;
+                const reply = createPreparedDiscussionInputReplyProgress(preparedSmall, {
                     reply: { mode: 'return', discussion: candidate.addressing,
-                        ...(candidate.sourceSession ? { sourceSession: candidate.sourceSession } : {}) } });
+                        ...(candidate.sourceSession ? { sourceSession: candidate.sourceSession } : {}) },
+                    question: candidate.row,
+                });
                 if (!reply) continue;
                 // Confirmed mute still needs final Pending admission to retain
                 // discarded original custody. Unknown policy is a retryable
@@ -204,8 +332,38 @@ export async function observeDiscussionFollowSourcesInTx(tx: Tx, input: Readonly
                     discussionInput: { addressing: candidate.addressing, original: candidate.original, reply } }).selected) continue;
                 observations.push({ source: { kind: 'discussion', discussionId }, destinationSessionId: input.destinationSessionId,
                     addressing: candidate.addressing, policy, event: candidate.event });
-                matched = true;
                 break;
+            }
+            continue;
+        }
+        let afterSeq = edge.deliveredTranscriptSeq;
+        let matched = false;
+        for (;;) {
+            const rows = await tx.discussionMessage.findMany({ where: { discussionId, seq: { gt: afterSeq } },
+                select: { id: true, discussionId: true, seq: true, addressingV1: true, producerV1: true }, orderBy: { seq: 'asc' }, take: DISCUSSION_DEFAULT_PAGE_SIZE_V1 });
+            if (!rows.length) break;
+            const candidates = extractDiscussionFollowCandidates(rows, discussionId, input.destinationSessionId);
+            const unaccepted = await readUnacceptedDiscussionInputsInTx(tx, candidates.map(candidate => candidate.addressing));
+            if (unaccepted.size > 0) {
+                const prepared = await ensurePreparedLarge();
+                for (const candidate of candidates) {
+                    if (!unaccepted.has(candidate.localId)) continue;
+                    const reply = createPreparedDiscussionInputReplyProgress(prepared, {
+                        reply: { mode: 'return', discussion: candidate.addressing,
+                            ...(candidate.sourceSession ? { sourceSession: candidate.sourceSession } : {}) },
+                        question: candidate.row,
+                    });
+                    if (!reply) continue;
+                    if (await readDeliveryMuted({ source: { kind: 'discussion', discussionId },
+                        ...(candidate.senderSessionId ? { senderSessionId: candidate.senderSessionId } : {}),
+                    }) === null) continue;
+                    if (!resolveFollowDeliveryV1({ policies: [policy], event: candidate.event,
+                        discussionInput: { addressing: candidate.addressing, original: candidate.original, reply } }).selected) continue;
+                    observations.push({ source: { kind: 'discussion', discussionId }, destinationSessionId: input.destinationSessionId,
+                        addressing: candidate.addressing, policy, event: candidate.event });
+                    matched = true;
+                    break;
+                }
             }
             if (matched || rows.length < DISCUSSION_DEFAULT_PAGE_SIZE_V1) break;
             afterSeq = rows[rows.length - 1]!.seq;

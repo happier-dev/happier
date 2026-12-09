@@ -447,13 +447,33 @@ export async function readAdmittedSessionFollowInputInTx(tx: Tx, input: Readonly
     if (!('sourceSessionId' in delivery.original)) {
         if (input.sourceSessionId !== undefined || receipt.followSources?.length || !receipt.followRelations?.length) return null;
         if (nativeAccepted) {
-            const relations: SessionFollowInputRelation[] = [];
+            type SourcedFollowRelation = Extract<(typeof receipt.followRelations)[number], { source: unknown }>;
+            const sourcedReasons: SourcedFollowRelation[] = [];
             for (const reason of receipt.followRelations) {
                 if (!('source' in reason) || !isDeepStrictEqual(reason.source, delivery.original.source)) return null;
-                const edge = await tx.sessionFollowEdge.findUnique({ where: { destinationSessionId_sourceKey_relation: {
+                sourcedReasons.push(reason);
+            }
+            const sourceKeys = [...new Set(sourcedReasons.map(reason => sourceKeyForSessionFollowSourceV1(reason.source)))];
+            const edgeBySourceKey = new Map<string, Awaited<ReturnType<Tx['sessionFollowEdge']['findUnique']>>>();
+            if (sourceKeys.length === 1) {
+                const sourceKey = sourceKeys[0]!;
+                edgeBySourceKey.set(sourceKey, await tx.sessionFollowEdge.findUnique({ where: { destinationSessionId_sourceKey_relation: {
                     destinationSessionId: input.destinationSessionId,
-                    sourceKey: sourceKeyForSessionFollowSourceV1(reason.source), relation: 'follower',
-                } } });
+                    sourceKey, relation: 'follower',
+                } } }));
+            } else if (sourceKeys.length > 1) {
+                for (const chunk of portableQueryChunks({ values: sourceKeys, bindingsPerValue: 1, fixedBindings: 2 })) {
+                    const loaded = await tx.sessionFollowEdge.findMany({ where: {
+                        destinationSessionId: input.destinationSessionId,
+                        sourceKey: { in: [...chunk] },
+                        relation: 'follower',
+                    } });
+                    for (const edge of loaded) edgeBySourceKey.set(edge.sourceKey, edge);
+                }
+            }
+            const relations: SessionFollowInputRelation[] = [];
+            for (const reason of sourcedReasons) {
+                const edge = edgeBySourceKey.get(sourceKeyForSessionFollowSourceV1(reason.source));
                 if (edge && edge.attachedAt.getTime() === reason.attachedAt
                     && isDeepStrictEqual(sourceForSessionFollowEdgeV1(edge), reason.source)) relations.push(edge);
             }

@@ -265,6 +265,113 @@ export async function evaluateCurrentSessionContextPairInTx(
 }
 
 /**
+ * Batched sibling of `evaluateCurrentSessionContextPairInTx` for access-transition
+ * sweeps over many touching edges. Delegates custody, public-link, and audience
+ * checks to the exact same `evaluateSessionContextPair` decision owner.
+ */
+export async function evaluateCurrentSessionContextPairsInTx(
+    tx: Tx,
+    pairs: readonly Readonly<{
+        sourceSessionId: string;
+        destinationSessionId: string;
+    }>[],
+): Promise<readonly SessionContextInjectionDecision[]> {
+    if (pairs.length === 0) return [];
+    const uniqueSessionIds = [...new Set(pairs.flatMap(({ sourceSessionId, destinationSessionId }) => [sourceSessionId, destinationSessionId]))];
+    const sessionsById = new Map<string, DestinationSession>();
+    for (const chunk of portableQueryChunks({ values: uniqueSessionIds, bindingsPerValue: 1 })) {
+        const rows = await tx.session.findMany({
+            where: { id: { in: [...chunk] } },
+            select: { id: true, accountId: true, publicShare: { select: { expiresAt: true } } },
+        });
+        for (const row of rows) sessionsById.set(row.id, row);
+    }
+
+    const decisions: Array<SessionContextInjectionDecision | null> = Array(pairs.length).fill(null);
+    const pendingIndexes: number[] = [];
+    const candidateSourceIds = new Set<string>();
+    const candidateRuntimeAccountIds = new Set<string>();
+
+    for (let index = 0; index < pairs.length; index += 1) {
+        const pair = pairs[index]!;
+        if (pair.sourceSessionId === pair.destinationSessionId) {
+            decisions[index] = { ok: false, reason: "same_session" };
+            continue;
+        }
+        const source = sessionsById.get(pair.sourceSessionId);
+        const destination = sessionsById.get(pair.destinationSessionId);
+        if (!source || !destination) {
+            decisions[index] = { ok: false, reason: "unavailable" };
+            continue;
+        }
+        if (isPublicSessionShareActive(destination.publicShare)) {
+            decisions[index] = { ok: false, reason: "destination_public" };
+            continue;
+        }
+        pendingIndexes.push(index);
+        candidateSourceIds.add(source.id);
+        candidateRuntimeAccountIds.add(destination.accountId);
+    }
+
+    if (pendingIndexes.length === 0) {
+        return decisions as SessionContextInjectionDecision[];
+    }
+
+    const runtimeSourceAccess = await resolveStructuralSessionAccessForSessionsInTx(tx, {
+        sessionIds: [...candidateSourceIds],
+        accountIds: [...candidateRuntimeAccountIds],
+    });
+
+    const audienceCheckIndexes: number[] = [];
+    const survivingDestinationIds = new Set<string>();
+    const survivingSourceIds = new Set<string>();
+    for (const index of pendingIndexes) {
+        const pair = pairs[index]!;
+        const destination = sessionsById.get(pair.destinationSessionId)!;
+        const runtimeMayReadSource = runtimeSourceAccess.get(pair.sourceSessionId)?.get(destination.accountId)?.capabilities.readTranscript === true;
+        const custody = evaluateSessionContextPair(destination, {
+            runtimeMayReadSource,
+            audienceMayReadSource: true,
+        });
+        if (!custody.ok) {
+            decisions[index] = custody;
+            continue;
+        }
+        audienceCheckIndexes.push(index);
+        survivingDestinationIds.add(destination.id);
+        survivingSourceIds.add(pair.sourceSessionId);
+    }
+
+    if (audienceCheckIndexes.length > 0) {
+        const audienceByDestination = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, {
+            sessionIds: [...survivingDestinationIds],
+        });
+        const allAudienceAccountIds = new Set<string>();
+        for (const accounts of audienceByDestination.values()) {
+            for (const accountId of accounts) allAudienceAccountIds.add(accountId);
+        }
+        const audienceSourceAccess = allAudienceAccountIds.size > 0
+            ? await resolveStructuralSessionAccessForSessionsInTx(tx, {
+                sessionIds: [...survivingSourceIds],
+                accountIds: [...allAudienceAccountIds],
+            })
+            : new Map();
+        for (const index of audienceCheckIndexes) {
+            const pair = pairs[index]!;
+            const destination = sessionsById.get(pair.destinationSessionId)!;
+            const audience = audienceByDestination.get(destination.id) ?? [];
+            const sourceAccess = audienceSourceAccess.get(pair.sourceSessionId);
+            decisions[index] = evaluateSessionContextPair(destination, {
+                runtimeMayReadSource: true,
+                audienceMayReadSource: audience.every((accountId) => sourceAccess?.get(accountId)?.capabilities.readTranscript === true),
+            });
+        }
+    }
+
+    return decisions as SessionContextInjectionDecision[];
+}
+
+/**
  * Authorize one Follow source relation without writing grants, keys or the edge.
  * Both Sessions come from this Home's transaction; execution identity comes only
  * from destination custody. Source-key readiness is a separate runtime decision.

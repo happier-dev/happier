@@ -11,8 +11,11 @@ import { parseStoredSessionTurnTranscriptAnchors } from '@/app/session/turns/par
 import { resolveEffectiveSessionAccessForSessionsInTx, resolveSessionAccessForOperation, type EffectiveSessionAccess } from '@/app/session/access/sessionAccess';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { backgroundDeliveryAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { resolveDiscussionContextInTx, discussionContextStorageAdapter, resolveDiscussionAudienceInTx } from '@/app/discussions/access';
+import { resolveDiscussionContextInTx, resolveDiscussionContextsInTx, discussionContextStorageAdapter, resolveDiscussionAudienceInTx } from '@/app/discussions/access';
 import { mayInjectResourceContextInTx } from '@/app/session/access/sessionContextInjection';
+import { resolveCurrentSessionRecipientAccountIdsBySessionInTx } from '@/app/session/access/sessionRecipients';
+import { isPublicSessionShareActive } from '@/app/share/publicSessionSharePublication';
+import { resolveResourceGrantAccessFromFacts } from '@/app/teams/resourceGrantAccess';
 import { discussionParticipantCanAnswerV1, DiscussionMessageAddressingV1Schema, type DiscussionAddressingV1 } from '@happier-dev/protocol/discussions/participants';
 import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DiscussionProducerV1StoredSchema } from '@happier-dev/protocol/discussions/content';
@@ -338,9 +341,7 @@ export async function createSessionInputReplyProgressInTx(tx: Tx, params: Readon
         // message's producer is not that leaf's causal admission authority.
         if (params.reply.workflow) return { v: 1, ...params.reply, disposition: 'observing' };
         const question = await tx.discussionMessage.findUnique({ where: { id: params.reply.discussion.messageId }, select: { producerV1: true } });
-        const producer = question?.producerV1 == null ? null : DiscussionProducerV1StoredSchema.safeParse(question.producerV1);
-        if (producer && !producer.success || !isDeepStrictEqual(producer?.success && producer.data.kind === 'agent' ? producer.data.sourceSession : undefined,
-            params.reply.sourceSession)) return null;
+        if (!isDiscussionQuestionProducerMatchingSourceSession(question?.producerV1 ?? null, params.reply.sourceSession)) return null;
         return { v: 1, ...params.reply, disposition: 'return_pending' };
     }
     if (!params.reply.sourceSession) return params.reply.mode === 'wait' ? { v: 1, ...params.reply, disposition: 'observing' } : null;
@@ -413,6 +414,176 @@ async function readWorkflowReplyInvocationInTx(tx: Tx, accountId: string, workfl
         run: { accountId, workflowAcceptedSnapshotEnvelope: { not: null } } }, select: { attempt: true, lifecycle: true } });
 }
 
+/** Shared message-level admission check for single-item and batched Discussion reply checks. */
+function isDiscussionQuestionAddressedToParticipant(
+    question: Readonly<{ seq: number; addressingV1: unknown }>,
+    discussion: DiscussionAddressingV1,
+    answerPolicy: string,
+): boolean {
+    if (question.seq !== discussion.throughSeq) return false;
+    const snapshot = DiscussionMessageAddressingV1Schema.safeParse(question.addressingV1);
+    return snapshot.success
+        && snapshot.data.throughSeq === discussion.throughSeq
+        && snapshot.data.participantSessionIds.includes(discussion.participantSessionId)
+        && (!snapshot.data.watcherSessionIds?.includes(discussion.participantSessionId)
+            || answerPolicy === 'watches_and_speaks_up');
+}
+
+/** Shared producer attribution check for non-workflow Discussion return admission. */
+function isDiscussionQuestionProducerMatchingSourceSession(
+    producerV1: unknown,
+    sourceSession: SessionInputSourceSessionV1 | undefined,
+): boolean {
+    const producer = producerV1 == null ? null : DiscussionProducerV1StoredSchema.safeParse(producerV1);
+    return !(producer && !producer.success)
+        && isDeepStrictEqual(
+            producer?.success && producer.data.kind === 'agent' ? producer.data.sourceSession : undefined,
+            sourceSession,
+        );
+}
+
+/**
+ * Transaction-local Discussion reply destination admission prepared once for one
+ * `(accountId, destinationSessionId)` across a set of Discussions.
+ */
+export type PreparedDiscussionReplyDestinations = Readonly<{
+    accountId: string;
+    destinationSessionId: string;
+    participantAnswerPolicyByDiscussionId: ReadonlyMap<string, string>;
+}>;
+
+/**
+ * Batch-admits Discussion-level reply destinations for one `(accountId, destinationSessionId)`
+ * using the exact same participant, Discussion key readiness, and resource-context disclosure
+ * owners as `isDiscussionReplyDestinationCurrentInTx`.
+ */
+export async function prepareDiscussionReplyDestinationsInTx(tx: Tx, params: Readonly<{
+    accountId: string;
+    destinationSessionId: string;
+    discussionIds: readonly string[];
+    authentication?: SessionAccessAuthentication;
+}>): Promise<PreparedDiscussionReplyDestinations> {
+    const empty: PreparedDiscussionReplyDestinations = {
+        accountId: params.accountId,
+        destinationSessionId: params.destinationSessionId,
+        participantAnswerPolicyByDiscussionId: new Map(),
+    };
+    const uniqueDiscussionIds = [...new Set(params.discussionIds)];
+    if (uniqueDiscussionIds.length === 0) return empty;
+    const authentication = params.authentication ?? backgroundDeliveryAuthentication();
+
+    const candidatePolicyByDiscussionId = new Map<string, string>();
+    let destinationRuntimeAccountId: string | null = null;
+    for (const ids of portableQueryChunks({ values: uniqueDiscussionIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const participants = await tx.discussionParticipant.findMany({
+            where: { sessionId: params.destinationSessionId, discussionId: { in: [...ids] } },
+            select: {
+                discussionId: true,
+                answerPolicy: true,
+                removedAt: true,
+                discussion: { select: { archivedAt: true } },
+                session: {
+                    select: {
+                        id: true,
+                        accountId: true,
+                        archivedAt: true,
+                        publicShare: { select: { expiresAt: true } },
+                    },
+                },
+            },
+        });
+        for (const participant of participants) {
+            if (participant.removedAt !== null
+                || !discussionParticipantCanAnswerV1(participant.answerPolicy)
+                || participant.discussion.archivedAt !== null
+                || !participant.session
+                || participant.session.accountId !== params.accountId
+                || participant.session.archivedAt !== null
+                || isPublicSessionShareActive(participant.session.publicShare)) {
+                continue;
+            }
+            destinationRuntimeAccountId = participant.session.accountId;
+            candidatePolicyByDiscussionId.set(participant.discussionId, participant.answerPolicy);
+        }
+    }
+    const candidateDiscussionIds = [...candidatePolicyByDiscussionId.keys()];
+    if (candidateDiscussionIds.length === 0 || destinationRuntimeAccountId === null) return empty;
+
+    const [configuringSessionAccess, audienceBySession] = await Promise.all([
+        resolveEffectiveSessionAccessForSessionsInTx(tx, {
+            accountId: params.accountId,
+            sessionIds: [params.destinationSessionId],
+            authentication,
+        }),
+        resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, {
+            sessionIds: [params.destinationSessionId],
+        }),
+    ]);
+    if (configuringSessionAccess.get(params.destinationSessionId)?.capabilities.submitAgentInput !== true) {
+        return empty;
+    }
+
+    const writableDiscussionIds: string[] = [];
+    for (const ids of portableQueryChunks({ values: candidateDiscussionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        const contexts = await resolveDiscussionContextsInTx(tx, {
+            discussionIds: [...ids],
+            accountId: params.accountId,
+            authentication,
+        });
+        for (const discussionId of ids) {
+            const context = contexts.get(discussionId);
+            if (context?.keyReadiness && context.access.level !== 'view') {
+                writableDiscussionIds.push(discussionId);
+            }
+        }
+    }
+    if (writableDiscussionIds.length === 0) return empty;
+
+    const audience = audienceBySession.get(params.destinationSessionId) ?? [];
+    const sourceResources = await discussionContextStorageAdapter.readAccessFactsBatchInTx(tx, writableDiscussionIds);
+    const participantAnswerPolicyByDiscussionId = new Map<string, string>();
+    for (const discussionId of writableDiscussionIds) {
+        const sourceFacts = sourceResources.get(discussionId);
+        if (!sourceFacts) continue;
+        if (resolveResourceGrantAccessFromFacts(sourceFacts, destinationRuntimeAccountId) === null) continue;
+        if (!audience.every(memberAccountId => resolveResourceGrantAccessFromFacts(sourceFacts, memberAccountId) !== null)) continue;
+        participantAnswerPolicyByDiscussionId.set(discussionId, candidatePolicyByDiscussionId.get(discussionId)!);
+    }
+    return {
+        accountId: params.accountId,
+        destinationSessionId: params.destinationSessionId,
+        participantAnswerPolicyByDiscussionId,
+    };
+}
+
+/** Evaluates per-message Discussion return progress against a batch-admitted destination context. */
+export function createPreparedDiscussionInputReplyProgress(
+    prepared: PreparedDiscussionReplyDestinations,
+    params: Readonly<{
+        reply: Readonly<{
+            mode: 'return';
+            discussion: DiscussionAddressingV1;
+            sourceSession?: SessionInputSourceSessionV1;
+        }>;
+        question: Readonly<{
+            id: string;
+            discussionId: string;
+            seq: number;
+            addressingV1: unknown;
+            producerV1: unknown;
+        }>;
+    }>,
+): SessionMessageReplyProgressV1 | null {
+    const { discussion } = params.reply;
+    if (discussion.participantSessionId !== prepared.destinationSessionId) return null;
+    const answerPolicy = prepared.participantAnswerPolicyByDiscussionId.get(discussion.discussionId);
+    if (answerPolicy === undefined) return null;
+    if (params.question.id !== discussion.messageId || params.question.discussionId !== discussion.discussionId) return null;
+    if (!isDiscussionQuestionAddressedToParticipant(params.question, discussion, answerPolicy)) return null;
+    if (!isDiscussionQuestionProducerMatchingSourceSession(params.question.producerV1, params.reply.sourceSession)) return null;
+    return { v: 1, ...params.reply, disposition: 'return_pending' };
+}
+
 /** Ordinary asks consume the addressed snapshot; accepted Workflow leaves consume their existing invocation authority. */
 export async function isDiscussionReplyDestinationCurrentInTx(tx: Tx, params: Readonly<{
     accountId: string; discussion: DiscussionAddressingV1; authentication?: SessionAccessAuthentication; workflow?: SessionInputWorkflowV2;
@@ -435,14 +606,12 @@ async function isDiscussionReplyDestinationAdmittedInTx(tx: Tx, params: Readonly
         tx.discussion.findUnique({ where: { id: discussion.discussionId }, select: { archivedAt: true } }),
         resolveDiscussionContextInTx(tx, { discussionId: discussion.discussionId, accountId: params.accountId, authentication }),
     ]);
-    const snapshot = DiscussionMessageAddressingV1Schema.safeParse(question?.addressingV1);
     const workflowInvocation = params.workflow ? await readWorkflowReplyInvocationInTx(tx, params.accountId, params.workflow) : null;
     const session = participant?.session ?? (params.workflow ? await tx.session.findUnique({ where: { id: discussion.participantSessionId },
         select: { accountId: true, archivedAt: true, originKind: true, originRunId: true } }) : null);
     if (!question || question.seq !== discussion.throughSeq
-        || (params.workflow ? !workflowInvocation : !snapshot.success || snapshot.data.throughSeq !== discussion.throughSeq
-        || !snapshot.data.participantSessionIds.includes(discussion.participantSessionId)
-        || !participant || snapshot.data.watcherSessionIds?.includes(discussion.participantSessionId) && participant.answerPolicy !== 'watches_and_speaks_up')
+        || (params.workflow ? !workflowInvocation
+            : !participant || !isDiscussionQuestionAddressedToParticipant(question, discussion, participant.answerPolicy))
         || participant && (participant.removedAt !== null
             || !discussionParticipantCanAnswerV1(participant.answerPolicy))
         // A removed selected Session is not an implicit Workflow leaf. The
