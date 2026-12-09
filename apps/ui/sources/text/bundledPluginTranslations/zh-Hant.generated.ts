@@ -324,6 +324,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineServices.healthSetup.saved.heartbeat.late": "心跳已延遲",
   "machineServices.healthSetup.saved.heartbeat.waiting": "等待首次心跳",
   "machineServices.healthSetup.saving": "正在儲存檢查…",
+  "machineSsh.remoteHost.description": "「設定 → 遠端主機」中已儲存的 SSH 連線的 ID。",
+  "machineSsh.remoteHost.title": "遠端主機",
   "machineVercel.account": "Vercel 帳戶",
   "machineVercel.checkStatus": "帳戶已連線",
   "machineVercel.checkUnavailable": "Vercel 帳戶無法使用。請檢查權杖、團隊和專案。",

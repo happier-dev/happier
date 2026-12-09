@@ -324,6 +324,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineServices.healthSetup.saved.heartbeat.late": "Сигнал задерживается",
   "machineServices.healthSetup.saved.heartbeat.waiting": "Ожидание первого сигнала",
   "machineServices.healthSetup.saving": "Сохранение проверки…",
+  "machineSsh.remoteHost.description": "ID сохранённого SSH-подключения в разделе Настройки → Удалённые хосты.",
+  "machineSsh.remoteHost.title": "Удалённый хост",
   "machineVercel.account": "Аккаунт Vercel",
   "machineVercel.checkStatus": "Аккаунт подключён",
   "machineVercel.checkUnavailable": "Аккаунт Vercel недоступен. Проверьте токен, команду и проект.",

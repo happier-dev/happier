@@ -324,6 +324,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineServices.healthSetup.saved.heartbeat.late": "ハートビートが遅延しています",
   "machineServices.healthSetup.saved.heartbeat.waiting": "最初の ping を待機中",
   "machineServices.healthSetup.saving": "チェックを保存しています…",
+  "machineSsh.remoteHost.description": "設定 → リモートホストに保存した SSH 接続の ID。",
+  "machineSsh.remoteHost.title": "リモートホスト",
   "machineVercel.account": "Vercel アカウント",
   "machineVercel.checkStatus": "アカウント接続済み",
   "machineVercel.checkUnavailable": "Vercel アカウントを利用できません。トークン、チーム、プロジェクトを確認してください。",

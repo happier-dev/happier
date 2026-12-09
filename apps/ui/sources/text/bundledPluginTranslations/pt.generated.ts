@@ -324,6 +324,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineServices.healthSetup.saved.heartbeat.late": "Heartbeat atrasado",
   "machineServices.healthSetup.saved.heartbeat.waiting": "A aguardar o primeiro ping",
   "machineServices.healthSetup.saving": "A guardar a verificação…",
+  "machineSsh.remoteHost.description": "O ID de uma ligação SSH guardada em Definições → Hosts remotos.",
+  "machineSsh.remoteHost.title": "Host remoto",
   "machineVercel.account": "Conta Vercel",
   "machineVercel.checkStatus": "Conta conectada",
   "machineVercel.checkUnavailable": "Conta Vercel indisponível. Verifique o token, a equipe e o projeto.",

@@ -322,6 +322,8 @@ export type BundledPluginTranslationKey =
     | 'machineServices.healthSetup.saved.heartbeat.late'
     | 'machineServices.healthSetup.saved.heartbeat.waiting'
     | 'machineServices.healthSetup.saving'
+    | 'machineSsh.remoteHost.description'
+    | 'machineSsh.remoteHost.title'
     | 'machineVercel.account'
     | 'machineVercel.checkStatus'
     | 'machineVercel.checkUnavailable'
@@ -5660,6 +5662,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "machineServices.healthSetup.saved.heartbeat.late",
   "machineServices.healthSetup.saved.heartbeat.waiting",
   "machineServices.healthSetup.saving",
+  "machineSsh.remoteHost.description",
+  "machineSsh.remoteHost.title",
   "machineVercel.account",
   "machineVercel.checkStatus",
   "machineVercel.checkUnavailable",

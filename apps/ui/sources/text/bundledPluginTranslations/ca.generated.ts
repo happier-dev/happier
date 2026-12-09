@@ -324,6 +324,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineServices.healthSetup.saved.heartbeat.late": "Batec endarrerit",
   "machineServices.healthSetup.saved.heartbeat.waiting": "Esperant el primer ping",
   "machineServices.healthSetup.saving": "Desant la comprovació…",
+  "machineSsh.remoteHost.description": "L’ID d’una connexió SSH desada a Configuració → Amfitrions remots.",
+  "machineSsh.remoteHost.title": "Amfitrió remot",
   "machineVercel.account": "Compte de Vercel",
   "machineVercel.checkStatus": "Compte connectat",
   "machineVercel.checkUnavailable": "El compte de Vercel no està disponible. Comprova el token, l’equip i el projecte.",
