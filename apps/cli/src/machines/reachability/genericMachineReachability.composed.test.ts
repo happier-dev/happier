@@ -715,19 +715,13 @@ describe('independent Generic join', () => {
       }));
       api.setStatePublicationRejected(rejectPublication);
       const { result, request } = await executeReviewedReachabilityConfigure(fixture, api, review);
-      // The command may already have changed native state before EIO. The
-      // canonical host reports that uncertainty as a typed Configure result,
-      // not a known pre-effect Action refusal or a successful applied join.
-      if (rejectPublication) {
-        expect(result).toMatchObject({ ok: false, errorCode: 'native_effect_failed', effectAttempted: true,
-          failureCause: { phase: 'machines.reachability.publication', errorCode: 'ECONNRESET' } });
-        expect(request.execution).toMatchObject({ ok: false, errorCode: 'native_effect_failed' });
-      } else {
-        expect(parseCompletedReachabilityConfigure(result))
-          .toMatchObject({ status: 'outcome_unknown', errorCode: 'native_effect_failed' });
-        expect(request.execution).toMatchObject({ ok: true,
-          result: { status: 'outcome_unknown', errorCode: 'native_effect_failed' } });
-      }
+      // Join may already have changed native membership. Observation publication
+      // can fail independently of the retained native outcome and grant cleanup.
+      expect(api.statePublicationRejections.some(rejection => rejection.nativeMutations === 1)).toBe(rejectPublication);
+      expect(parseCompletedReachabilityConfigure(result))
+        .toMatchObject({ status: 'outcome_unknown', errorCode: 'native_effect_failed' });
+      expect(request.execution).toMatchObject({ ok: true,
+        result: { status: 'outcome_unknown', errorCode: 'native_effect_failed' } });
       expect(grantCountAtNativeFailure).toBe(1);
       const nativeFailures = fixture.elevation.diagnostics.flatMap(diagnostic => diagnostic.records)
         .filter(record => record.type === 'result' && record.stepId === 'network-join');
