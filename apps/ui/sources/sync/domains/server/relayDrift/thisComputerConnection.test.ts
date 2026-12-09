@@ -96,7 +96,7 @@ describe('resolveThisComputerConnection', () => {
         })).toBeNull();
     });
 
-    it('names the other Home when the daemon serves a different relay', () => {
+    it('uses generic Home labels for unknown profiles when the daemon serves a different relay', () => {
         expect(resolveThisComputerConnection({
             daemon: { ...healthyDaemon, daemonServerUrl: 'https://other-home.example.test', daemonAccountId: 'acct_other_home' },
             activeRelayUrl: 'http://127.0.0.1:3012',
@@ -105,8 +105,8 @@ describe('resolveThisComputerConnection', () => {
             appAccountLabel: 'Leeroy',
         })).toMatchObject({
             status: 'daemon_url_mismatch',
-            homeLabel: t('settingsAccount.thisHomeTitle'),
-            daemonHomeLabel: t('settingsAccount.thisHomeTitle'),
+            homeLabel: t('common.homeProductName'),
+            daemonHomeLabel: t('common.homeProductName'),
         });
     });
 });

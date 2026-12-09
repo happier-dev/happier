@@ -3,13 +3,19 @@ import { describe, expect, it } from 'vitest';
 import { getUiFeatureDefinition } from './uiFeatureRegistry';
 
 describe('provider feature registry', () => {
-    it('registers server-owned provider gates without creating competing local settings toggles', () => {
+    it('keeps provider gates server-owned and exposes the local discovery off switch', () => {
         for (const featureId of [
             'providers',
-            'providers.localDiscovery',
             'providers.localModelManagement',
         ] as const) {
             expect(getUiFeatureDefinition(featureId).settingsToggle).toBeUndefined();
         }
+        expect(getUiFeatureDefinition('providers.localDiscovery').settingsToggle).toEqual({
+            showInSettings: true,
+            isExperimental: false,
+            defaultEnabled: true,
+            titleKey: 'settingsFeatures.localDiscovery',
+            subtitleKey: 'settingsFeatures.featureOptOutSubtitle',
+        });
     });
 });
