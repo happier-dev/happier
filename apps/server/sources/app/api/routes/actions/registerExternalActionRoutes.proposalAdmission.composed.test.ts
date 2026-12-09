@@ -1516,9 +1516,18 @@ describe('installed Session proposal admission at the Home mint route', () => {
             : { ...content, patch: buildChanged ? { buildMachineId: 'future-builder' } : {} };
         try {
             const request = proposal(actionId, projectNativeJsonValueForTransport(input));
-            const envelope = version === 1 ? request.envelope : { v: 2 as const, requestId: request.envelope.requestId,
-                target: request.envelope.target, payload: { t: 'encrypted' as const, c: 'installation-sealed-command' },
-                deploymentMetadataEnvironmentId: projectExternalActionDeploymentMetadataEnvironmentIdV1(actionId, input) };
+            const envelope = version === 1 ? request.envelope : mode === 'e2ee'
+                ? sealExternalActionRequestV2({
+                    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                    binding: { serverIdentityId: serverId, accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
+                        actionId, requestId: request.envelope.requestId, target: request.envelope.target },
+                    writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: 1 }),
+                    material: { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(7) },
+                    input, randomBytes: tweetnacl.randomBytes,
+                })
+                : { v: 2 as const, requestId: request.envelope.requestId,
+                    target: request.envelope.target, payload: { t: 'encrypted' as const, c: 'installation-sealed-command' },
+                    deploymentMetadataEnvironmentId: projectExternalActionDeploymentMetadataEnvironmentIdV1(actionId, input) };
             const installationProof = signMachineInstallationProof({ privateKey: installation.secretKey,
                 payload: { version: 1, accountId: 'account', ...request.sessionActionSource, externalActionOrigin: {
                     homeId: 'srv_proposal_admission', actionId, requestId: envelope.requestId,
@@ -1532,6 +1541,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
             expect(minted.statusCode, minted.body).toBe(200);
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
             expect(authorization.binding.environmentId).toBe('staging');
+            expect(isExternalActionAuthorizationBoundToEnvelope(authorization.binding, { actionId, machineId: 'machine', envelope })).toBe(true);
             const body = { serverId, environmentId: 'staging', targetLinkId: 'runtime', machineId: 'machine',
                 installationId: 'installation', materialization: { kind: 'bindings' as const, expectedRevision: 1,
                     ...(buildChanged ? { buildMachineId: 'future-builder' } : {}) } };

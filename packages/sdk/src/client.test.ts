@@ -36,7 +36,10 @@ const undiciRequest = vi.hoisted(() => vi.fn(async (
   url: URL | RequestInfo,
   options?: MockUndiciRequestOptions,
 ): Promise<MockUndiciResponse> => {
-  const response = await fetch(url, options);
+  // These transport fixtures model a predecessor Home. Current and rotated
+  // Home responses run through the loopback HTTP suite in privacy.test.ts.
+  const response = new URL(String(url)).pathname === '/v1/account/encryption/currentness'
+    ? new Response(null, { status: 404 }) : await fetch(url, options);
   const headers: Record<string, string> = {};
   response.headers.forEach((value, name) => {
     headers[name] = value;
