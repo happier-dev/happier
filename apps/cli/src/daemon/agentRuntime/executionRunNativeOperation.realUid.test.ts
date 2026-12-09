@@ -24,17 +24,24 @@ it.skipIf(process.platform !== 'linux' || process.env.HAPPIER_RUN_REAL_UID_INTEG
     const sourceRoot = resolve(__dirname, '../../../../..');
     await mkdir(join(root, 'dist'));
     await mkdir(join(root, 'scripts'));
-    await copyFile(join(sourceRoot, 'apps/cli/scripts/process_tree.cjs'), join(root, 'scripts/process_tree.cjs'));
+    const processTree = join(root, 'scripts/process_tree.cjs');
+    await copyFile(join(sourceRoot, 'apps/cli/scripts/process_tree.cjs'), processTree);
+    await chmod(processTree, 0o644);
     const { SOURCE_RUNTIME_COMMONJS_BANNER, SOURCE_RUNTIME_COMMONJS_DEFINE, SOURCE_RUNTIME_OUTPUT_OPTIONS,
       createWorkspaceSourceResolver, readWorkspacePackages } = await import('@happier-dev/cli-common/sourceRuntimeEntries');
     // The fixed RunAs executable is the OS adapter: compile only its real material/Exec owner
     // into a fixture readable by nobody. Shared checkout/home permissions remain untouched.
     await build({ stdin: { contents: `try { process.env.HOME = ${JSON.stringify(home)};
 const { readAgentLaunchFrame } = await import('./apps/cli/src/daemon/agentIsolation/agentLaunchFrame.ts');
-const { executeAgentLaunchPayload } = await import('./apps/cli/src/daemon/agentIsolation/agentLaunchShim.ts');
+const { executeAgentLaunchPayload, resolveAgentLaunchCwd } = await import('./apps/cli/src/daemon/agentIsolation/agentLaunchShim.ts');
 const payload = await readAgentLaunchFrame(process.stdin, undefined, true);
-const result = await executeAgentLaunchPayload(payload, { agentHome: ${JSON.stringify(home)}, input: process.stdin,
-  stdout: process.stdout, stderr: process.stderr }); process.exitCode = result.code ?? 1;
+if ('action' in payload && payload.action === 'resolve_cwd') {
+  const resolved = await resolveAgentLaunchCwd(payload, new AbortController().signal);
+  process.stdout.write(JSON.stringify(resolved));
+} else {
+  const result = await executeAgentLaunchPayload(payload, { agentHome: ${JSON.stringify(home)}, input: process.stdin,
+    stdout: process.stdout, stderr: process.stderr }); process.exitCode = result.code ?? 1;
+}
 } catch (error) { process.stderr.write(String(error?.stack ?? error)); process.exitCode = 1; }`,
       resolveDir: sourceRoot, sourcefile: 'native-run-shim.ts' }, bundle: true, platform: 'node', format: 'esm',
       ...SOURCE_RUNTIME_OUTPUT_OPTIONS, banner: { js: `#!/usr/bin/node\n${SOURCE_RUNTIME_COMMONJS_BANNER}` },
