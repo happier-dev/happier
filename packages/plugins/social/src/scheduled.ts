@@ -16,7 +16,7 @@ import {
 import type { ProviderOperand } from './posting.js';
 import { provider, publish as publishImmediate, selectedAccount } from './posting.js';
 import { hashParts, localParts, requireMediaDigest, snapshotParts } from './media.js';
-import { lookupPublicationOutcome, publishThread, validateParts, type PublishOutcome } from './providers.js';
+import { publishThread, resumeRetainedPublication, validateParts, type PublishOutcome } from './providers.js';
 import { asObject, refusal, type Adapter, type Part, type Post } from './providers/contract.js';
 import type { StoredPart } from './postRecords.js';
 import { nativeProvider } from './providerRegistry.js';
@@ -337,13 +337,20 @@ async function sendSaved(
     try {
         if (resume) {
             const adapter = await execution.acquireProvider(row.account, signal, row);
-            const lookup = await lookupPublicationOutcome(adapter, resume, signal);
+            let retained = resume;
+            const lookup = await resumeRetainedPublication(adapter, resume, signal, async container => {
+                const checkpoint = await store.put({ ...row, outcome: {
+                    ...scheduledPublicationClaim, ...progress, container,
+                } }, revision, signal);
+                revision = checkpoint.revision;
+                retained = container;
+            });
             if (lookup.status === 'not_published') throw refusal('verified_unsent');
             const posts = [...previous];
             let recovered: PublishOutcome;
             if (lookup.status === 'outcome_unknown') {
                 recovered = { status: 'outcome_unknown', posts, failedIndex: posts.length,
-                    profileUrl: adapter.info.profileUrl, container: resume };
+                    profileUrl: adapter.info.profileUrl, container: retained };
             } else {
                 posts.push(lookup.post);
                 recovered = posts.length === row.parts.length ? { status: 'published', posts }

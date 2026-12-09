@@ -390,6 +390,74 @@ describe('Social scheduled publication', () => {
             ...(observed.status.video_status === 'processing' ? { container: { id: 'video-1' } } : {}) });
       }
     });
+    it('finalizes a ready retained Threads container after takeover without recreating it', async () => {
+        const selected = { ...account, service: { ...account.service, localId: 'threads' } };
+        const { collection } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id });
+        const scheduledPostId = 'ready-threads-post';
+        await collection.put({ id: scheduledPostId, account: selected, parts: [{ text: 'Ready' }], scheduledAt: 2000,
+            automationId: 'automation-1', siteId: 'site-1', outcome: { status: 'outcome_unknown',
+                code: 'publish_in_progress', container: { id: 'container-1', createdAt: 1000, expiresAt: Date.now() + 60_000 } } },
+        { expectedRevision: 'absent' });
+        const calls: HttpRequest[] = [];
+        const signal = new AbortController().signal;
+        const http = { async request(request: HttpRequest) {
+            calls.push(request);
+            const body = request.url.endsWith('/threads_publish') ? { id: 'post-1' }
+                : request.url.includes('fields=permalink') ? { permalink: 'https://threads.net/@alice/post/1' }
+                : { status: 'FINISHED' };
+            return { status: 200, headers: {}, finalUrl: request.url, body: Buffer.from(JSON.stringify(body)) };
+        } };
+        const execution = { signal, invokedAtMs: 3000,
+            store: { read: (id: string) => collection.get(id),
+                put: (value: ReturnType<typeof scheduledPosts.schema.parse>, revision: number) =>
+                    collection.put(value, { expectedRevision: revision }) },
+            prepareParts: async () => [{ text: 'Ready' }],
+            acquireProvider: async () => openNativeProvider('threads', JSON.stringify({ token: 'access',
+                identity: { id: 'alice', handle: 'alice', displayName: 'Alice', profileUrl: 'https://threads.net/@alice' } }),
+            { http, signal }),
+        };
+        await expect(executeHostedScheduledPost({ scheduledPostId, automationId: 'automation-1', siteId: 'site-1',
+            teamId: null, scheduledFor: 2000, occurrenceKey: scheduledCause.occurrenceKey, recoveryOnly: true }, execution))
+            .resolves.toMatchObject({ status: 'published', posts: [{ id: 'post-1' }] });
+        expect(calls.filter(call => call.method === 'POST')).toHaveLength(1);
+        expect((await collection.get(scheduledPostId))?.value.outcome).toMatchObject({ status: 'published' });
+    });
+    it('keeps a retained container lookup-only after finalize begins', async () => {
+        const selected = { ...account, service: { ...account.service, localId: 'threads' } };
+        const { collection } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id });
+        const scheduledPostId = 'uncertain-threads-post';
+        await collection.put({ id: scheduledPostId, account: selected, parts: [{ text: 'Ready' }], scheduledAt: 2000,
+            automationId: 'automation-1', siteId: 'site-1', outcome: { status: 'outcome_unknown',
+                code: 'publish_in_progress', container: { id: 'container-1', createdAt: 1000, expiresAt: Date.now() + 60_000 } } },
+        { expectedRevision: 'absent' });
+        const calls: HttpRequest[] = [];
+        const signal = new AbortController().signal;
+        const http = { async request(request: HttpRequest) {
+            calls.push(request);
+            return { status: request.method === 'POST' ? 503 : 200, headers: {}, finalUrl: request.url,
+                body: Buffer.from(JSON.stringify({ status: 'FINISHED' })) };
+        } };
+        const execution = { signal, invokedAtMs: 3000,
+            store: { read: (id: string) => collection.get(id),
+                put: (value: ReturnType<typeof scheduledPosts.schema.parse>, revision: number) =>
+                    collection.put(value, { expectedRevision: revision }) },
+            prepareParts: async () => [{ text: 'Ready' }],
+            acquireProvider: async () => openNativeProvider('threads', JSON.stringify({ token: 'access',
+                identity: { id: 'alice', handle: 'alice', displayName: 'Alice', profileUrl: 'https://threads.net/@alice' } }),
+            { http, signal }),
+        };
+        const due = { scheduledPostId, automationId: 'automation-1', siteId: 'site-1', teamId: null,
+            scheduledFor: 2000, occurrenceKey: scheduledCause.occurrenceKey, recoveryOnly: true as const };
+        await expect(executeHostedScheduledPost(due, execution)).resolves.toMatchObject({ status: 'outcome_unknown' });
+        expect((await collection.get(scheduledPostId))?.value.outcome).toMatchObject({
+            container: { id: 'container-1', finalizing: true },
+        });
+        await expect(executeHostedScheduledPost(due, execution)).resolves.toMatchObject({ status: 'outcome_unknown' });
+        expect(calls.filter(call => call.method === 'POST')).toHaveLength(1);
+        expect((await collection.get(scheduledPostId))?.value.outcome).toMatchObject({
+            container: { id: 'container-1', finalizing: true },
+        });
+    });
     it('binds per-network copy at approval and dispatches the account override', async () => {
         const fixture = harness();
         const host = await fixture.actionHost();

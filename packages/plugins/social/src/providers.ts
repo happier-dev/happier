@@ -56,6 +56,19 @@ export async function lookupPublicationOutcome(adapter: Adapter, container: Cont
     }
 }
 
+/** Continue a checkpoint before finalize; an already-started finalize remains lookup-only. */
+export async function resumeRetainedPublication(adapter: Adapter, container: Container, signal: AbortSignal,
+    checkpoint: (container: Container) => Promise<void>) {
+    if (container.finalizing || adapter.lookupOutcome || !adapter.inspectPublication || !adapter.finalizePublication) {
+        return lookupPublicationOutcome(adapter, container, signal);
+    }
+    const result = await finishContainer({ signal }, container, { checkpoint },
+        adapter.inspectPublication, adapter.finalizePublication);
+    return result.status === 'completed' ? { status: 'published' as const, post: result.post }
+        : result.status === 'failed' ? { status: 'not_published' as const }
+        : { status: 'outcome_unknown' as const };
+}
+
 export async function publishThread(acquire: () => Promise<Adapter>, parts: readonly Part[], previous: readonly Post[] = [], options: PublicationOptions = {}): Promise<PublishOutcome> {
     const adapter = await acquire();
     validateParts(adapter, parts);

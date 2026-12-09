@@ -53,7 +53,10 @@ export function retainedScheduledPublication(outcome: unknown): Container | unde
     const container = asObject(receipt.container);
     if (receipt.status !== 'outcome_unknown' || typeof container.id !== 'string' || !container.id
         || typeof container.createdAt !== 'number' || !Number.isFinite(container.createdAt)) return undefined;
-    return { id: container.id, createdAt: container.createdAt };
+    return { id: container.id, createdAt: container.createdAt,
+        ...(typeof container.expiresAt === 'number' && Number.isFinite(container.expiresAt) ? { expiresAt: container.expiresAt } : {}),
+        ...(container.finalizing === true ? { finalizing: true } : {}),
+    };
 }
 
 export function recordedPosts(outcome: Record<string, unknown>): readonly Post[] {
