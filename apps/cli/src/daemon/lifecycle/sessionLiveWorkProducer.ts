@@ -9,6 +9,22 @@ import { projectSessionLiveWorkItems } from '@/agent/runtime/session/input/sessi
 /** A runner's live work carried in its own `/session-activity-changed` push, ordered per runner process. */
 export type PushedSessionLiveWork = Readonly<{ runnerPid: number; revision: number; activity: SessionInputLiveWork }>;
 
+const UNKNOWN_ATTRIBUTION: LiveWorkItemV1['attribution'] = Object.freeze({ kind: 'unknown' } as const);
+const UNKNOWN_ACTIVITY: SessionInputLiveWork = Object.freeze({ session: 'unknown', input: 'unknown' } as const);
+
+type CachedProjectedSessionItems = Readonly<{
+  sessionId: string | undefined;
+  activity: SessionInputLiveWork;
+  attribution: LiveWorkItemV1['attribution'];
+  attributionMachineId: string | undefined;
+  metadata: TrackedSession['happySessionMetadataFromLocalWebhook'];
+  metadataPath: string | undefined;
+  metadataMachineId: string | undefined;
+  workspaceLocation: NonNullable<TrackedSession['happySessionMetadataFromLocalWebhook']>['sessionWorkspaceLocationV1'];
+  directory: string | undefined;
+  items: readonly LiveWorkItemV1[];
+}>;
+
 /** Queries the live host rather than deriving idle from a nullable turn marker or process presence. */
 export function createSessionLiveWorkProducer(params: Readonly<{
   readSessions: () => readonly TrackedSession[];
@@ -30,6 +46,9 @@ export function createSessionLiveWorkProducer(params: Readonly<{
   // pushes invalidate, and a passive refresh rereads only those runners; failed/unknown
   // observations are never retained.
   const retained = new WeakMap<TrackedSession, Readonly<{ sessionId: string; activity: SessionInputLiveWork; pushed?: true }>>();
+  // Retain per-session projected items keyed by the exact input references so unchanged
+  // sessions keep stable LiveWorkItemV1 identities across sibling activity pushes.
+  const projectedItemsBySession = new WeakMap<TrackedSession, CachedProjectedSessionItems>();
   // Not cleared by reads: a delayed older push never replaces a newer one from the same process,
   // and a read reply never replaces a push accepted after that read was issued.
   const pushedRevisions = new WeakMap<TrackedSession, Readonly<{
@@ -37,6 +56,53 @@ export function createSessionLiveWorkProducer(params: Readonly<{
   }>>();
   const invalidatedSessionIds = new Set<string>();
   let invalidatedAll = true;
+  const projectSessionItems = (tracked: TrackedSession, activity: SessionInputLiveWork): readonly LiveWorkItemV1[] => {
+    const sessionId = tracked.happySessionId;
+    const attribution = tracked.requesterWorkAttributionV1 ?? UNKNOWN_ATTRIBUTION;
+    const attributionMachineId = tracked.requesterWorkAttributionV1?.machineId;
+    const metadata = tracked.happySessionMetadataFromLocalWebhook;
+    const metadataPath = metadata?.path;
+    const metadataMachineId = metadata?.machineId;
+    const workspaceLocation = metadata?.sessionWorkspaceLocationV1;
+    const directory = tracked.spawnOptions?.directory;
+    const cached = projectedItemsBySession.get(tracked);
+    if (
+      cached
+      && cached.sessionId === sessionId
+      && cached.activity === activity
+      && cached.attribution === attribution
+      && cached.attributionMachineId === attributionMachineId
+      && cached.metadata === metadata
+      && cached.metadataPath === metadataPath
+      && cached.metadataMachineId === metadataMachineId
+      && cached.workspaceLocation === workspaceLocation
+      && cached.directory === directory
+    ) {
+      return cached.items;
+    }
+    const candidatePath = metadataPath ?? directory;
+    const machineId = attributionMachineId ?? metadataMachineId;
+    const workspacePath = candidatePath && machineId
+      ? resolveSessionWorkspaceRootForMachine({ metadata, machineId, candidatePath }).machinePath
+      : candidatePath;
+    const workspace = workspacePath ? { workspacePath } : {};
+    const items = projectSessionLiveWorkItems(activity).map(item => ({
+      ...item, ownerRef: tracked, attribution, ...workspace,
+    } satisfies LiveWorkItemV1));
+    projectedItemsBySession.set(tracked, {
+      sessionId,
+      activity,
+      attribution,
+      attributionMachineId,
+      metadata,
+      metadataPath,
+      metadataMachineId,
+      workspaceLocation,
+      directory,
+      items,
+    });
+    return items;
+  };
   const notifyListeners = (sessionId: string | null) => {
     for (const subscription of listeners) {
       if (sessionId === null || subscription.sessionId === undefined || subscription.sessionId === sessionId) {
@@ -54,17 +120,36 @@ export function createSessionLiveWorkProducer(params: Readonly<{
       const sessions = params.readSessions();
       // Explicit confirmations and unattributed (structural) changes read every runner.
       const rereadAll = scope !== 'changed' || invalidatedAll;
-      const invalidated = new Set(invalidatedSessionIds);
+      const invalidated = invalidatedSessionIds.size > 0 ? new Set(invalidatedSessionIds) : null;
       invalidatedAll = false;
       invalidatedSessionIds.clear();
-      const observations = await Promise.all(sessions.map(async tracked => {
+
+      type SessionObservation = Readonly<{ tracked: TrackedSession; sessionId: string | undefined; activity: SessionInputLiveWork }>;
+      const cachedObservations = new Map<TrackedSession, SessionObservation>();
+      const pendingTargets: Array<Readonly<{
+        tracked: TrackedSession;
+        sessionId: string;
+        previous: Readonly<{ sessionId: string; activity: SessionInputLiveWork; pushed?: true }> | undefined;
+      }>> = [];
+
+      for (const tracked of sessions) {
         const sessionId = tracked.happySessionId;
-        let activity: SessionInputLiveWork = { session: 'unknown', input: 'unknown' };
-        if (sessionId) {
-          const previous = retained.get(tracked);
-          if (!rereadAll && previous?.sessionId === sessionId && !invalidated.has(sessionId)) {
-            return { tracked, sessionId, activity: previous.activity };
-          }
+        if (!sessionId) {
+          cachedObservations.set(tracked, { tracked, sessionId, activity: UNKNOWN_ACTIVITY });
+          continue;
+        }
+        const previous = retained.get(tracked);
+        if (!rereadAll && previous?.sessionId === sessionId && !invalidated?.has(sessionId)) {
+          cachedObservations.set(tracked, { tracked, sessionId, activity: previous.activity });
+          continue;
+        }
+        pendingTargets.push({ tracked, sessionId, previous });
+      }
+
+      let currentSessions: readonly TrackedSession[] = sessions;
+      if (pendingTargets.length > 0) {
+        const freshObservations = await Promise.all(pendingTargets.map(async ({ tracked, sessionId, previous }) => {
+          let activity: SessionInputLiveWork = UNKNOWN_ACTIVITY;
           const pushedBeforeRead = pushedRevisions.get(tracked);
           retained.delete(tracked);
           try {
@@ -87,40 +172,42 @@ export function createSessionLiveWorkProducer(params: Readonly<{
             // that lost its authority (a withdrawn requester) must still see the runner
             // settle. A content-free change supersedes it; confirmations stay fresh.
             const latest = retained.get(tracked) ?? previous;
-            if (latest && latest.sessionId === sessionId && !invalidated.has(sessionId)) {
+            if (latest && latest.sessionId === sessionId && !invalidated?.has(sessionId)) {
               retained.set(tracked, latest);
               if (scope === 'changed') activity = latest.activity;
             }
           }
+          return { tracked, sessionId, activity };
+        }));
+        for (const observation of freshObservations) {
+          cachedObservations.set(observation.tracked, observation);
         }
-        return { tracked, sessionId, activity };
-      }));
-      const observationBySession = new Map(observations.map(observation => [observation.tracked, observation]));
-      // Reconcile the current process set after network reads: neither a retired
-      // occurrence's reply nor an omitted new process can prove the successor idle.
-      const sessionItems = params.readSessions().flatMap(tracked => {
-        const observed = observationBySession.get(tracked);
+        // Reconcile the current process set after network reads: neither a retired
+        // occurrence's reply nor an omitted new process can prove the successor idle.
+        currentSessions = params.readSessions();
+      }
+
+      const items: LiveWorkItemV1[] = [];
+      let hasUnknown = false;
+      const inFlightStartup = params.startup?.readInFlightRequests();
+      if (inFlightStartup?.length) {
+        for (const ownerRef of inFlightStartup) {
+          items.push({
+            category: 'setup' as const, ownerRef, attribution: UNKNOWN_ATTRIBUTION, state: 'active' as const,
+          });
+        }
+      }
+      for (const tracked of currentSessions) {
+        const observed = cachedObservations.get(tracked);
         const activity: SessionInputLiveWork = observed && observed.sessionId === tracked.happySessionId
-          ? observed.activity : { session: 'unknown' as const, input: 'unknown' as const };
-        const attribution = tracked.requesterWorkAttributionV1 ?? { kind: 'unknown' as const };
-        const metadata = tracked.happySessionMetadataFromLocalWebhook;
-        const candidatePath = metadata?.path ?? tracked.spawnOptions?.directory;
-        const machineId = tracked.requesterWorkAttributionV1?.machineId ?? metadata?.machineId;
-        const workspacePath = candidatePath && machineId
-          ? resolveSessionWorkspaceRootForMachine({ metadata, machineId, candidatePath }).machinePath
-          : candidatePath;
-        const workspace = workspacePath ? { workspacePath } : {};
-        return projectSessionLiveWorkItems(activity).map(item => ({
-          ...item, ownerRef: tracked, attribution, ...workspace,
-        } satisfies LiveWorkItemV1));
-      });
-      const items: LiveWorkItemV1[] = [
-        ...(params.startup?.readInFlightRequests() ?? []).map(ownerRef => ({
-          category: 'setup' as const, ownerRef, attribution: { kind: 'unknown' as const }, state: 'active' as const,
-        })),
-        ...sessionItems,
-      ];
-      return { items, coverage: items.some(item => item.state === 'unknown') ? 'unknown' as const : 'complete' as const };
+          ? observed.activity : UNKNOWN_ACTIVITY;
+        const projected = projectSessionItems(tracked, activity);
+        for (const item of projected) {
+          items.push(item);
+          if (item.state === 'unknown') hasUnknown = true;
+        }
+      }
+      return { items, coverage: hasUnknown ? 'unknown' as const : 'complete' as const };
     },
     subscribe(listener, sessionId?: string) {
       const subscription = { listener, sessionId };

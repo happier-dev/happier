@@ -194,6 +194,32 @@ export function projectManagedActivityDecision(inventory: LiveWorkInventoryV1): 
     return { kind: 'idle', since: inventory.idleSince };
 }
 
+function sameRequesterAttribution(
+    previous: LiveWorkItemV1['attribution'],
+    next: LiveWorkItemV1['attribution'],
+): boolean {
+    if (previous === next) return true;
+    if ('kind' in previous || 'kind' in next) {
+        return 'kind' in previous && 'kind' in next && previous.kind === next.kind;
+    }
+    return previous.serverId === next.serverId
+        && previous.accountId === next.accountId
+        && previous.machineId === next.machineId
+        && previous.installationId === next.installationId;
+}
+
+function sameActivityDecision(
+    previous: ActivityDecisionV1 | undefined,
+    next: ActivityDecisionV1,
+): boolean {
+    if (previous === next) return true;
+    if (!previous || previous.kind !== next.kind) return false;
+    if (previous.kind === 'idle' && next.kind === 'idle') return previous.since === next.since;
+    if (previous.kind === 'idle' || next.kind === 'idle') return false;
+    return previous.reasons.length === next.reasons.length
+        && previous.reasons.every((reason, index) => reason === next.reasons[index]);
+}
+
 /**
  * Passive publications refresh only their emitting owner. Peer projections stay
  * in this inventory lifetime; explicit confirmations still read every live owner.
@@ -280,6 +306,7 @@ export function createManagedActivityInventory(params: Readonly<{
                 || publishedFacts.items.length !== items.length
                 || items.some((item, index) => {
                     const previous = publishedFacts!.items[index];
+                    if (previous === item) return false;
                     return previous.ownerRef !== item.ownerRef || previous.category !== item.category
                         || previous.state !== item.state || previous.settledAt !== item.settledAt
                         || previous.activeCount !== item.activeCount || previous.associatedTerminal !== item.associatedTerminal
@@ -287,7 +314,7 @@ export function createManagedActivityInventory(params: Readonly<{
                         || previous.serviceIdentity !== item.serviceIdentity
                         || previous.lifecyclePurpose !== item.lifecyclePurpose || previous.serviceActivity !== item.serviceActivity
                         || previous.actionOperationId !== item.actionOperationId
-                        || JSON.stringify(previous.attribution) !== JSON.stringify(item.attribution);
+                        || !sameRequesterAttribution(previous.attribution, item.attribution);
                 }));
             if (factsChanged) {
                 publishedFacts = { items, coverage };
@@ -295,7 +322,7 @@ export function createManagedActivityInventory(params: Readonly<{
                     try { listener(inventory); } catch { /* Observation cannot change work custody. */ }
                 }
             }
-            const decisionChanged = JSON.stringify(decision) !== JSON.stringify(priorDecision);
+            const decisionChanged = !sameActivityDecision(priorDecision, decision);
             if (decisionChanged) {
                 priorDecision = decision;
                 if (!disposed) for (const listener of listeners) {

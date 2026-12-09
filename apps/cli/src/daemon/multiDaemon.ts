@@ -336,30 +336,39 @@ export async function listDaemonStatusesForAllKnownServers(): Promise<DaemonStat
     };
   }
   const serverIds = Object.keys(servers);
-  const results: DaemonStatusEntry[] = [];
   const activeComparableKey = resolveComparableKey(configuration.publicServerUrl || configuration.serverUrl);
   // The default-following service follows the persisted selection, never this invocation's `--server`.
   const persistedActiveServerId = sanitizeServerIdForFilesystem(settings.activeServerId ?? 'cloud', 'cloud');
-  const activeReadiness = activeServerId
-    ? await resolveActiveServerAuthReadiness().catch(() => null)
-    : null;
+  const activeReadinessPromise = activeServerId
+    ? resolveActiveServerAuthReadiness().catch(() => null)
+    : Promise.resolve(null);
 
-  for (const serverId of serverIds) {
+  return await Promise.all(serverIds.map(async (serverId): Promise<DaemonStatusEntry> => {
     const profile = servers[serverId];
     const name = profile?.name ?? serverId;
     const serverUrl =
       (profile?.serverUrl ?? '').toString().trim() ||
       (serverId === activeServerId ? (configuration.serverUrl ?? '').toString().trim() : '');
-    const { daemonStatePath, state, presence } = await resolveDaemonStateForServer(serverId);
+    const [{ daemonStatePath, state, presence }, token, { registration, activeReadiness }] = await Promise.all([
+      resolveDaemonStateForServer(serverId),
+      readAuthTokenForServerId(serverId),
+      serverId === activeServerId
+        ? activeReadinessPromise.then(async (readiness) => ({
+            registration: await readMachineRegistration(serverId),
+            activeReadiness: readiness,
+          }))
+        : readMachineRegistration(serverId).then((reg) => ({
+            registration: reg,
+            activeReadiness: null,
+          })),
+    ]);
     const running = presence?.status === 'running';
     const serviceManagedDaemonRunning = running
       && resolveDaemonStartupSourceServiceManagedState(state?.startupSource) === true;
     const staleStateFile = Boolean(state && presence?.status === 'not_running');
     const comparableKey = resolveComparableKey(serverUrl);
     const serviceInstallation = resolveServiceInstallationForServer({ serverId, serverUrl, persistedActiveServerId });
-    const token = await readAuthTokenForServerId(serverId);
     const accountId = token ? readAccountIdFromToken(token) : null;
-    const registration = await readMachineRegistration(serverId);
     const machineId = resolveRegisteredMachineId(registration, accountId);
     const credentialState: CredentialReadinessState = token == null
       ? 'missing'
@@ -375,7 +384,7 @@ export async function listDaemonStatusesForAllKnownServers(): Promise<DaemonStat
     const machineRegistered = machineRegistrationState === 'server-confirmed';
     const needsAuth = !authenticated || !machineRegistered;
     const matchesActiveRelay = activeComparableKey && comparableKey ? activeComparableKey === comparableKey : null;
-    results.push({
+    return {
       serverId,
       name,
       serverUrl,
@@ -405,10 +414,8 @@ export async function listDaemonStatusesForAllKnownServers(): Promise<DaemonStat
         presence: presence?.status ?? 'not_running',
         staleStateFile,
       },
-    });
-  }
-
-  return results;
+    };
+  }));
 }
 
 async function waitForProcessDeath(observation: PublishedDaemonOwnerObservation, timeoutMs: number): Promise<boolean> {

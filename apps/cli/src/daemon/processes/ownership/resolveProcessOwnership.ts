@@ -20,26 +20,98 @@ export function resolveProcessOwnership(input: Readonly<{
 }>): readonly ResolvedProcessOwnership[] {
     const platform = input.platform ?? process.platform;
     const index = indexCensus(input.snapshot.rows);
-    const rootsByOwner = new Map<string, HappierProcessRoot>();
-    const liveByPid = new Map<number, HappierProcessRoot[]>();
-    const ordinaryFenceRoots: HappierProcessRoot[] = [];
+    type IndexedRoot = Readonly<{ root: HappierProcessRoot; ownerKey: string; live: boolean; index: number }>;
+    type LinuxUnitFenceEntry = Readonly<{ root: HappierProcessRoot; index: number; exactPrefix: string; slashPrefix: string }>;
+    const rootsByOwner = new Map<string, IndexedRoot>();
+    const rootsByPid = new Map<number, IndexedRoot[]>();
+    const liveByPid = new Map<number, IndexedRoot[]>();
+    const endedByPid = new Map<number, IndexedRoot[]>();
+    const indexedByRoot = new Map<HappierProcessRoot, IndexedRoot>();
+    const linuxUnitPrefixes = new Map<string, LinuxUnitFenceEntry[]>();
+    const windowsJobRoots = new Map<string, Readonly<{ root: HappierProcessRoot; index: number }>>();
     const nativePrefixes = new Map<string, Readonly<{ root: HappierProcessRoot; prefix: string }> | null>();
-    for (const root of input.roots) {
-        if (root.owner.kind !== 'container') ordinaryFenceRoots.push(root);
-        const previous = rootsByOwner.get(processOwnerKey(root.owner));
-        if (!previous || root.live && !previous.live) rootsByOwner.set(processOwnerKey(root.owner), root);
+    for (let rootIndex = 0; rootIndex < input.roots.length; rootIndex += 1) {
+        const root = input.roots[rootIndex]!;
+        const ownerKey = processOwnerKey(root.owner);
+        const live = root.live;
+        const containment = root.containment;
+        const entry: IndexedRoot = { root, ownerKey, live, index: rootIndex };
+        indexedByRoot.set(root, entry);
+        const byPid = rootsByPid.get(root.pid);
+        if (byPid) byPid.push(entry);
+        else rootsByPid.set(root.pid, [entry]);
+        if (!live) {
+            const endedList = endedByPid.get(root.pid);
+            if (endedList) endedList.push(entry);
+            else endedByPid.set(root.pid, [entry]);
+        }
+        if (root.owner.kind !== 'container') {
+            if (containment?.kind === 'linux_unit') {
+                const normalized = containment.prefix.replace(/\/+$/u, '');
+                const fenceEntry: LinuxUnitFenceEntry = {
+                    root, index: rootIndex, exactPrefix: containment.prefix, slashPrefix: `${normalized}/`,
+                };
+                const bucket = linuxUnitPrefixes.get(normalized);
+                if (bucket) bucket.push(fenceEntry);
+                else linuxUnitPrefixes.set(normalized, [fenceEntry]);
+            } else if (containment?.kind === 'windows_job' && !windowsJobRoots.has(containment.name)) {
+                windowsJobRoots.set(containment.name, { root, index: rootIndex });
+            }
+        }
+        const previous = rootsByOwner.get(ownerKey);
+        if (!previous || live && !previous.live) rootsByOwner.set(ownerKey, entry);
         const current = index.byPid.get(root.pid);
-        if (root.live && current && equalProcessStart(current.start, root.start)) {
-            const roots = liveByPid.get(root.pid) ?? [];
-            roots.push(root); liveByPid.set(root.pid, roots);
-            const containment = root.containment;
+        if (live && current && equalProcessStart(current.start, root.start)) {
+            const liveList = liveByPid.get(root.pid);
+            if (liveList) liveList.push(entry);
+            else liveByPid.set(root.pid, [entry]);
             if (platform === 'linux' && root.owner.kind === 'container' && containment?.kind === 'linux_container') {
-                const previous = nativePrefixes.get(containment.prefix);
-                nativePrefixes.set(containment.prefix, previous === null
-                    || previous && processOwnerKey(previous.root.owner) !== processOwnerKey(root.owner) ? null : { root, prefix: containment.prefix });
+                const previousNative = nativePrefixes.get(containment.prefix);
+                nativePrefixes.set(containment.prefix, previousNative === null
+                    || previousNative && indexedByRoot.get(previousNative.root)?.ownerKey !== ownerKey ? null : { root, prefix: containment.prefix });
             }
         }
     }
+    const workspaceRoots: IndexedRoot[] = [];
+    for (const entry of rootsByOwner.values()) {
+        if (entry.root.owner.kind !== 'container' && entry.root.workspacePath) workspaceRoots.push(entry);
+    }
+    const findOrdinaryFence = (cgroup: string | undefined, jobs: readonly string[] | undefined): HappierProcessRoot | undefined => {
+        let bestRoot: HappierProcessRoot | undefined;
+        let bestIndex = Number.POSITIVE_INFINITY;
+        if (linuxUnitPrefixes.size > 0 && cgroup) {
+            const checkBucket = (key: string) => {
+                const bucket = linuxUnitPrefixes.get(key);
+                if (!bucket) return;
+                for (const candidate of bucket) {
+                    if (candidate.index >= bestIndex) break;
+                    if (cgroup === candidate.exactPrefix || cgroup.startsWith(candidate.slashPrefix)) {
+                        bestIndex = candidate.index;
+                        bestRoot = candidate.root;
+                        break;
+                    }
+                }
+            };
+            let path = cgroup.replace(/\/+$/u, '');
+            for (;;) {
+                checkBucket(path);
+                if (!path) break;
+                const slash = path.lastIndexOf('/');
+                if (slash < 0) break;
+                path = path.slice(0, slash);
+            }
+        }
+        if (windowsJobRoots.size > 0 && jobs) {
+            for (const job of jobs) {
+                const candidate = windowsJobRoots.get(job);
+                if (candidate && candidate.index < bestIndex) {
+                    bestIndex = candidate.index;
+                    bestRoot = candidate.root;
+                }
+            }
+        }
+        return bestRoot;
+    };
     const listening = new Set(input.listeners?.flatMap(item => item.pid === undefined ? [] : [item.pid]) ?? []);
     const captured = new Map(input.capturedOwnership?.map(item => [item.pid, item]) ?? []);
     const partial = new Map(input.snapshot.partial?.map(item => [item.pid, item.missing]) ?? []);
@@ -70,9 +142,7 @@ export function resolveProcessOwnership(input: Readonly<{
         let marker: HappierProcessRoot | undefined;
         let markerUnknown = nativeConflict;
         if (principal === 'self' && nativeFence === undefined) {
-            fence = ordinaryFenceRoots.find(root => root.containment?.kind === 'linux_unit'
-                ? row.cgroup === root.containment.prefix || row.cgroup?.startsWith(`${root.containment.prefix.replace(/\/+$/u, '')}/`)
-                : root.containment?.kind === 'windows_job' && row.jobs?.includes(root.containment.name));
+            fence = findOrdinaryFence(row.cgroup, row.jobs);
             // A native fence survives its spawning root. Decode only the canonical
             // platform name and join it to a known lifecycle owner in this home.
             const fenceTags = platform === 'linux'
@@ -81,7 +151,7 @@ export function resolveProcessOwnership(input: Readonly<{
             for (const tag of fence ? [] : fenceTags) {
                 if (!tag || tag.daemonScopeKey !== input.daemonScopeKey) continue;
                 const candidate = rootsByOwner.get(processOwnerKey(tag.owner));
-                if (candidate) { fence = candidate; break; }
+                if (candidate) { fence = candidate.root; break; }
                 markerUnknown = true;
             }
             if (fence) evidence[0] = { kind: 'fence', state: 'met', reason: platform === 'win32' ? 'windows_job' : 'linux_scope' };
@@ -90,10 +160,13 @@ export function resolveProcessOwnership(input: Readonly<{
             // Session, so it is no single Session's chain: its own tag and each Agent's
             // tag or fence decide instead, never an arbitrary first hosted Session.
             for (const item of lineage) {
-                const candidates = (liveByPid.get(item.pid) ?? []).filter(root => root.owner.kind !== 'container' && row.start.startTimeMs >= root.start.startTimeMs);
+                const liveEntries = liveByPid.get(item.pid);
+                if (!liveEntries) continue;
+                const candidates = liveEntries.filter(entry => entry.root.owner.kind !== 'container' && row.start.startTimeMs >= entry.root.start.startTimeMs);
                 if (!candidates.length) continue;
-                if (new Set(candidates.map(root => processOwnerKey(root.owner))).size === 1) parent = candidates[0];
-                else if (candidates.some(root => root.owner.kind === 'session')) sharedHostPid = item.pid;
+                const firstOwnerKey = candidates[0]!.ownerKey;
+                if (candidates.every(entry => entry.ownerKey === firstOwnerKey)) parent = candidates[0]!.root;
+                else if (candidates.some(entry => entry.root.owner.kind === 'session')) sharedHostPid = item.pid;
                 break;
             }
             if (parent) evidence[1] = { kind: 'parent_chain', state: 'met', reason: 'live_root_chain' };
@@ -105,10 +178,18 @@ export function resolveProcessOwnership(input: Readonly<{
                     else {
                         // Named components reuse a fixed tag across generations. The
                         // nearest exact native root wins over another live incarnation.
+                        const parsedOwnerKey = processOwnerKey(parsed.owner);
                         const fixedDomain = parsed.owner.kind === 'happier' || parsed.owner.kind === 'browser_sidecar' || parsed.owner.kind === 'workspace_sync';
-                        const candidate = (fixedDomain ? lineage.flatMap(item => input.roots.filter(root => root.pid === item.pid
-                            && equalProcessStart(root.start, item.start) && processOwnerKey(root.owner) === processOwnerKey(parsed.owner)))[0] : undefined)
-                            ?? rootsByOwner.get(processOwnerKey(parsed.owner));
+                        let fixedCandidate: HappierProcessRoot | undefined;
+                        if (fixedDomain) {
+                            for (const item of lineage) {
+                                const pidRoots = rootsByPid.get(item.pid);
+                                if (!pidRoots) continue;
+                                const matched = pidRoots.find(entry => equalProcessStart(entry.root.start, item.start) && entry.ownerKey === parsedOwnerKey);
+                                if (matched) { fixedCandidate = matched.root; break; }
+                            }
+                        }
+                        const candidate = fixedCandidate ?? rootsByOwner.get(parsedOwnerKey)?.root;
                         if (!candidate) {
                             markerUnknown = true;
                             evidence[2] = { kind: 'marker', state: 'not_available', reason: 'marker_owner_unknown' };
@@ -131,14 +212,16 @@ export function resolveProcessOwnership(input: Readonly<{
         // The daemon's Linux unit contains every provider in a shared host.
         // Match a descendant to the live hosted Session's own birth-checked marker.
         if (platform === 'linux' && fence?.owner.kind === 'happier'
-            && marker?.owner.kind === 'session' && marker.live
+            && marker?.owner.kind === 'session' && indexedByRoot.get(marker)?.live
             && marker.pid === sharedHostPid && row.pid !== sharedHostPid) selected = marker;
         // A lifecycle owner can end one captured subtree while its daemon owner
         // remains live. Only the exact native generation is ended; a shared tag
         // or another member of the same process group does not inherit that fact.
-        const exactEnded = principal === 'self' && !liveByPid.has(row.pid)
-            ? input.roots.find(root => !root.live && root.pid === row.pid && equalProcessStart(root.start, row.start)
-                && (!selected || processOwnerKey(root.owner) === processOwnerKey(selected.owner))) : undefined;
+        const selectedOwnerKey = selected ? indexedByRoot.get(selected)?.ownerKey : undefined;
+        const endedCandidates = principal === 'self' && !liveByPid.has(row.pid) ? endedByPid.get(row.pid) : undefined;
+        const exactEnded = endedCandidates
+            ? endedCandidates.find(entry => equalProcessStart(entry.root.start, row.start)
+                && (!selectedOwnerKey || entry.ownerKey === selectedOwnerKey))?.root : undefined;
         if (exactEnded) {
             selected = exactEnded;
             evidence[1] = { kind: 'parent_chain', state: 'met', reason: 'chain_broken_at_exit',
@@ -147,7 +230,8 @@ export function resolveProcessOwnership(input: Readonly<{
         // A session swap keeps the physical launch fence but transfers this exact
         // runner generation. Do not let the ended launch owner reclaim its live
         // replacement (or descendants) merely because that fence cannot be renamed.
-        if (fence && !fence.live && parent && processOwnerKey(parent.owner) !== processOwnerKey(fence.owner)
+        if (fence && !indexedByRoot.get(fence)?.live && parent
+            && indexedByRoot.get(parent)?.ownerKey !== indexedByRoot.get(fence)?.ownerKey
             && parent.pid === fence.pid && equalProcessStart(parent.start, fence.start)) selected = parent;
         // Runs have their own invoking runtime inside a Session's hosting process/fence.
         if (marker?.owner.kind === 'run' && (!selected || selected.owner.kind === 'session'
@@ -157,47 +241,48 @@ export function resolveProcessOwnership(input: Readonly<{
             && prior.evidence.some(item => item.kind === 'parent_chain' && item.state === 'met')) {
             const ended = rootsByOwner.get(processOwnerKey(prior.owner));
             if (ended && !ended.live) {
-                selected = ended;
+                selected = ended.root;
                 evidence[1] = { kind: 'parent_chain', state: 'met', reason: 'chain_broken_at_exit',
-                    at: { pid: ended.pid, ...(ended.endedAtMs === undefined ? {} : { exitedAtMs: ended.endedAtMs }) } };
+                    at: { pid: ended.root.pid, ...(ended.root.endedAtMs === undefined ? {} : { exitedAtMs: ended.root.endedAtMs }) } };
             }
         }
-        const ownerEnded = selected ? !selected.live : false;
+        const ownerEnded = selected ? !(indexedByRoot.get(selected)?.live ?? false) : false;
         const missing = partial.get(row.pid) ?? [];
         const observationsIncomplete = markerUnknown || missing.some(field => ['principal', 'start', 'ownerTag', 'environ', 'argv', 'cmdline', 'commandLine', 'ppid', 'cgroup'].includes(field));
         const result: ResolvedProcessOwnership = { pid: row.pid, start: row.start, owner: selected?.owner ?? null, ownerEnded,
             level: resolveProcessOwnershipLevel({ samePrincipal: nativeConflict ? undefined
                 : principal === undefined ? undefined : principal === 'self', ownerEnded, evidence, observationsIncomplete }),
-            evidence, chain: prior && selected && !selected.live && equalProcessStart(prior.start, row.start) ? prior.chain : chain,
+            evidence, chain: prior && selected && ownerEnded && equalProcessStart(prior.start, row.start) ? prior.chain : chain,
             ...(selected?.workspacePath ? { workspacePath: selected.workspacePath } : {}) };
         return result;
     });
     // Weak group/port evidence may only borrow a proven member's owner, never another weak claim.
-    const provenGroupOwners = new Map<number, HappierProcessRoot | null>();
+    const provenGroupOwners = new Map<number, IndexedRoot | null>();
     for (const item of baseResults) {
         const row = index.byPid.get(item.pid);
-        const root = item.owner ? rootsByOwner.get(processOwnerKey(item.owner)) : undefined;
-        if (item.level === 'proven' && row?.pgid !== undefined && root && root.owner.kind !== 'container') {
+        const indexedRoot = item.owner ? rootsByOwner.get(processOwnerKey(item.owner)) : undefined;
+        if (item.level === 'proven' && row?.pgid !== undefined && indexedRoot && indexedRoot.root.owner.kind !== 'container') {
             const previous = provenGroupOwners.get(row.pgid);
-            if (!provenGroupOwners.has(row.pgid)) provenGroupOwners.set(row.pgid, root);
-            else if (previous && processOwnerKey(previous.owner) !== processOwnerKey(root.owner)) provenGroupOwners.set(row.pgid, null);
+            if (!provenGroupOwners.has(row.pgid)) provenGroupOwners.set(row.pgid, indexedRoot);
+            else if (previous && previous.ownerKey !== indexedRoot.ownerKey) provenGroupOwners.set(row.pgid, null);
         }
     }
     return baseResults.map(item => {
         if (item.owner || item.level === 'unknown'
             || compareProcessPrincipals(index.byPid.get(item.pid)?.principal ?? null, input.daemonPrincipal) !== 'self') return item;
         const row = index.byPid.get(item.pid)!;
-        const workspaceCandidates = listening.has(row.pid) && row.cwd ? [...rootsByOwner.values()].flatMap(root => {
+        const workspaceCandidates = listening.has(row.pid) && row.cwd ? workspaceRoots.flatMap(entry => {
+            const root = entry.root;
             const remainder = root.workspacePath ? getPathRemainderWithinBase(row.cwd!, root.workspacePath) : null;
-            return root.owner.kind !== 'container' && remainder !== null
+            return remainder !== null
                 && row.start.startTimeMs >= (platform === 'linux' ? root.ownerCreatedStartTimeMs ?? Number.POSITIVE_INFINITY : root.ownerCreatedAtMs)
                 && (root.endedAtMs === undefined || (platform === 'linux'
                     ? root.ownerCreatedAtMs + row.start.startTimeMs - (root.ownerCreatedStartTimeMs ?? Number.POSITIVE_INFINITY)
                     : row.start.startTimeMs) <= root.endedAtMs)
-                ? [{ root, remainder }] : [];
+                ? [{ entry, remainder }] : [];
         }).sort((left, right) => left.remainder.length - right.remainder.length) : [];
         const deepest = workspaceCandidates.filter(candidate => candidate.remainder.length === workspaceCandidates[0]?.remainder.length);
-        const workspaceOwner = deepest.length === 1 ? deepest[0]?.root : undefined;
+        const workspaceOwner = deepest.length === 1 ? deepest[0]?.entry : undefined;
         const groupOwner = row.pgid === undefined ? undefined : provenGroupOwners.get(row.pgid);
         const likely = groupOwner ?? workspaceOwner;
         if (!likely && (deepest.length > 1 || groupOwner === null)) return { ...item, level: 'unknown' as const,
@@ -206,8 +291,8 @@ export function resolveProcessOwnership(input: Readonly<{
         if (!likely) return item;
         const evidence = item.evidence.map(fact => fact.kind === 'group_and_port'
             ? { kind: fact.kind, state: 'met' as const, reason: 'same_group_port_opened_while_running' as const } : fact);
-        return { ...item, owner: likely.owner, ownerEnded: !likely.live, evidence,
+        return { ...item, owner: likely.root.owner, ownerEnded: !likely.live, evidence,
             level: resolveProcessOwnershipLevel({ samePrincipal: true, ownerEnded: !likely.live, evidence, observationsIncomplete: false }),
-            ...(likely.workspacePath ? { workspacePath: likely.workspacePath } : {}) };
+            ...(likely.root.workspacePath ? { workspacePath: likely.root.workspacePath } : {}) };
     });
 }
