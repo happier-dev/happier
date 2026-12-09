@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
+import { ManagedRestrictedRunDeliveryV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import {
     readReleasedMachineRegistrations, readStoredMachineRegistration, resolveMachineRegistrationPath,
     resolveRegisteredMachineId, type MachineRegistration, type MachineReplacementCandidate,
@@ -128,6 +129,26 @@ export async function readMachineRegistration(serverId = activeMachineRegistrati
     const released = (await readReleasedMachineRegistrations(configuration.settingsFile)).get(serverId);
     if (!released) return {};
     return updateRegistrationFile(path, current => current, async () => released);
+}
+
+/** The private first-claim input is tied to the active registration and exact admitted Run. */
+export async function readInstalledRestrictedRunGrant(input: Readonly<{
+    serverId: string;
+    homeId: string;
+    accountId: string;
+    machineId: string;
+    installationId: string;
+    runId: string;
+    automationRunId: string;
+}>) {
+    const registration = await readMachineRegistration(input.serverId);
+    if (!registration.confirmedByServer || registration.machineId !== input.machineId || registration.accountId !== input.accountId) return null;
+    const parsed = ManagedRestrictedRunDeliveryV1Schema.safeParse(registration.restrictedRunGrant);
+    if (!parsed.success) return null;
+    const grant = parsed.data;
+    return grant.homeId === input.homeId && grant.accountId === input.accountId && grant.machineId === input.machineId
+        && grant.installationId === input.installationId && grant.runId === input.runId && grant.automationRunId === input.automationRunId
+        ? grant : null;
 }
 
 export function updateMachineRegistration(

@@ -26,6 +26,8 @@ const MachineRegistrationSchema = z.object({
     installationBindingByMachineId: z.optional(z.record(z.string(), z.unknown())),
     /** Authenticated pairing pins, kept and retired with the corresponding installation binding. */
     accountMlDsa65PkByMachineId: z.optional(z.record(z.string(), z.string())),
+    /** Ciphertext and Account proof for the one Run admitted at provisioning. */
+    restrictedRunGrant: z.optional(z.unknown()),
 });
 export type MachineRegistration = z.infer<typeof MachineRegistrationSchema>;
 

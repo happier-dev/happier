@@ -3,7 +3,7 @@ import type { DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machin
 import { createHash, randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
-import { MachineEnrollmentCorrelationV1Schema, type MachineEnrollmentCorrelationV1, type ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import { MachineEnrollmentCorrelationV1Schema, type ManagedRestrictedEnrollmentRegistrationV1, type MachineEnrollmentCorrelationV1, type ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
 import { decodeBase64, encodeBase64 } from '@/api/encryption';
@@ -21,6 +21,7 @@ import {
   verifyTerminalAuthEnrollmentRuntime,
 } from '@/auth/terminalAuthEnrollmentClient';
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
+import { registerAndPersistRestrictedBootstrapEnrollment, verifyRestrictedBootstrapEnrollment } from '@/auth/restrictedBootstrapEnrollment';
 import {
   persistTerminalEnrollmentCredential,
   registerAndPersistManagedTerminalEnrollmentCredential,
@@ -61,7 +62,7 @@ export type RemoteTerminalEnrollmentResult = Readonly<{
   homeServerIdentityId: string;
   machineId: string;
   encryptionType: 'dataKey' | 'tokenOnly';
-  pairingAuthentication: 'v3';
+  pairingAuthentication: 'v3' | 'restrictedBootstrap';
   remoteProfileId: string;
 }>;
 
@@ -129,6 +130,7 @@ async function selectRemoteUrlEnrollmentProfile(target: ResolvedHomeTarget, home
 export async function runRemoteTerminalEnrollment(params: Readonly<{
   target: ResolvedHomeTarget;
   managedEnrollment?: MachineEnrollmentCorrelationV1;
+  bootstrapRegistration?: ManagedRestrictedEnrollmentRegistrationV1;
   machineDisplayName?: string;
   initialMachineMetadata?: ManagedEnrollmentMachineMetadataV1;
   deploymentAppBinding?: DeploymentAppMachineBindingV1;
@@ -146,6 +148,12 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
   if (managedEnrollment && params.target.homeServerIdentityId !== managedEnrollment.homeId) {
     throw enrollmentError('AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH', 'Managed enrollment does not match the selected Home.');
   }
+  const restricted = params.bootstrapRegistration ? await (async () => {
+    if (!params.target.descriptor || !managedEnrollment || !('managedId' in managedEnrollment)) {
+      throw enrollmentError('AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH', 'Restricted enrollment requires the admitted managed Home.');
+    }
+    return await verifyRestrictedBootstrapEnrollment({ registration: params.bootstrapRegistration, enrollment: managedEnrollment });
+  })() : undefined;
   if (!params.target.descriptor) {
     assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', params.target.canonicalAuthUrl);
   }
@@ -173,6 +181,19 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
       snapshot: initialSnapshot,
       phase: 'first_contact',
     });
+
+    if (restricted) {
+      const remoteProfileId = configuration.activeServerId;
+      const completion = await registerAndPersistRestrictedBootstrapEnrollment({ verified: restricted,
+        runtimeOrigin: acquired.runtime.runtimeOrigin, serverId: remoteProfileId,
+        machineDisplayName: params.machineDisplayName, initialMachineMetadata: params.initialMachineMetadata,
+        timeoutMs: () => {
+          throwIfStopped(params.signal, deadlineMs);
+          return remainingMs(deadlineMs);
+        }, signal: params.signal });
+      return { success: true, homeServerIdentityId: verified.homeServerIdentityId, ...completion,
+        pairingAuthentication: 'restrictedBootstrap', remoteProfileId };
+    }
 
     const secretKey = new Uint8Array(randomBytes(32));
     const keypair = tweetnacl.box.keyPair.fromSecretKey(secretKey);

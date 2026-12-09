@@ -34,6 +34,85 @@ describe('managed remote terminal enrollment', () => {
     expect(post).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('admits a Restricted bootstrap only for its installed guest (matches=%s)', async (matches) => {
+    await withTempDir('happier-restricted-enrollment-', async homeDir => {
+      env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: descriptor.canonicalServerUrl, HAPPIER_API_TOKEN: undefined });
+      vi.resetModules();
+      const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+      const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+      const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+      const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+      const { signHostedRestrictedRunGrantOriginV1, sealMachineSecretGrantBoxV1 } = await import('@happier-dev/protocol/deployments/machineSecretGrantV1');
+      const secret = randomBytes(32);
+      const key = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+      const accountMlDsa65Pk = key(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(secret)));
+      const recipient = await createXWingDraft11Recipient(randomBytes(32));
+      const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
+      const { readInstallationXWingPublicKey } = await import('@/daemon/identity/readInstallationXWingPublicKey');
+      const local = await readOrCreateInstallationIdentity();
+      const installation = { installationId: local.installationId, installationEd25519Pk: local.publicKey,
+        installationXWingPk: matches ? await readInstallationXWingPublicKey(local) : key(recipient.publicKey) };
+      recipient.secretKey.fill(0);
+      const payload = { homeId: correlation.homeId, accountId: 'account', machineId: 'machine', ...installation };
+      const installationBinding = await signMachineInstallationBindingV1({ payload: { v: 1, ...payload },
+        accountMlDsa65Pk, recoverySecret: secret, randomBytes });
+      const { installationEd25519Pk: _ed25519, installationXWingPk: _xWing, ...base } = payload;
+      const scope = { ...base, managedId: correlation.managedId, runId: correlation.requestId, automationRunId: correlation.requestId,
+        automationId: 'workflow', templateVersion: 1, armingGrantId: 'arm' };
+      const sealedContent = await sealMachineSecretGrantBoxV1({ plaintext: new Uint8Array([5]), recipientXWingPublicKey: Buffer.from(installation.installationXWingPk, 'base64url'),
+        context: new Uint8Array(0), randomBytes });
+      const originProof = await signHostedRestrictedRunGrantOriginV1({ scope: { ...scope, ...installation },
+        sealedContent, accountMlDsa65Pk, recoverySecret: secret, randomBytes });
+      secret.fill(0);
+      if (!installationBinding || !originProof) throw new Error('Expected signed bootstrap fixtures');
+      const token = `header.${key(Buffer.from(JSON.stringify({ sub: payload.accountId, sid: 'managed-sign-in',
+        provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' }, restrictedMachine: { v: 1,
+          homeId: payload.homeId, machineId: payload.machineId, installationId: payload.installationId,
+          managedEnrollment: { managedId: correlation.managedId, requestId: correlation.requestId },
+        } })))}.signature`;
+      const { default: transport } = await import('axios');
+      const httpResult = (data: unknown) => ({ data, status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } });
+      vi.spyOn(transport, 'get').mockImplementation(async (url, options) => {
+        expect(String(url)).toBe(`${descriptor.canonicalServerUrl}/v1/machines/${payload.machineId}`);
+        expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
+        return httpResult({ machine: { id: payload.machineId, accessClass: 'restricted', installationId: local.installationId,
+          installationPublicKey: Buffer.from(local.publicKey, 'base64url').toString('base64'), metadata: 'encrypted', metadataVersion: 0,
+          daemonState: null, daemonStateVersion: 0, storageMode: 'e2ee' } });
+      });
+      const post = vi.spyOn(transport, 'post').mockImplementation(async (url, body: unknown, options) => {
+        if (!String(url).endsWith('/v1/machines')) throw new Error('Ordinary pairing opened');
+        expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
+        expect(body).toMatchObject({ id: payload.machineId, managedEnrollment: correlation, installationBinding,
+          dataEncryptionKey: expect.any(String), installationDataEncryptionKey: expect.any(String),
+        });
+        return httpResult({ machine: { id: payload.machineId } });
+      });
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ features: {},
+        capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } } }), { status: 200 })));
+      const { runRemoteTerminalEnrollment } = await import('./remoteTerminalEnrollment');
+      const enrollment = { target, managedEnrollment: correlation, timeoutMs: 5_000,
+        onPairingRequest: () => { throw new Error('Ordinary pairing opened'); },
+        bootstrapRegistration: { token, managedId: correlation.managedId, installationId: installation.installationId, installationBinding,
+          accountMlDsa65Pk, accountXWingPk: key(recipient.publicKey),
+          restrictedRunGrant: { v: 1 as const, ...scope, sealedContent, originProof } },
+      };
+      if (!matches) {
+        await expect(runRemoteTerminalEnrollment(enrollment)).rejects.toMatchObject({ code: 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH' });
+        expect(post).not.toHaveBeenCalled();
+        expect((await readdir(homeDir, { recursive: true })).filter(path => path.endsWith('access.key'))).toEqual([]);
+      } else {
+        const result = await runRemoteTerminalEnrollment(enrollment);
+        expect(result).toMatchObject({ success: true, machineId: payload.machineId, encryptionType: 'tokenOnly', pairingAuthentication: 'restrictedBootstrap' });
+        const { readStoredCredentialsForServerId } = await import('@/persistence');
+        expect(await readStoredCredentialsForServerId(result.remoteProfileId)).toMatchObject({ token, encryption: null });
+        const { readInstalledRestrictedRunGrant } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+        const expected = { ...scope, serverId: result.remoteProfileId };
+        await expect(readInstalledRestrictedRunGrant(expected)).resolves.toEqual(enrollment.bootstrapRegistration.restrictedRunGrant);
+        await expect(readInstalledRestrictedRunGrant({ ...expected, runId: 'other-run' })).resolves.toBeNull();
+      }
+    });
+  });
+
   it('identifies cancellation at the terminal-auth owner before starting any request', async () => {
     const controller = new AbortController();
     controller.abort();
