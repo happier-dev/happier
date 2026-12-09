@@ -56,7 +56,7 @@
     "@happier-dev/database-protocol": "0.0.0",
     "@happier-dev/triage-protocol": "0.0.0",
     "@happier-dev/triage-sources": "0.0.0",
-    "protobufjs": "7.6.6",
+    "protobufjs": "8.8.1",
     "@happier-dev/plugin-ui": "0.0.0"
   },
   "devDependencies": {
