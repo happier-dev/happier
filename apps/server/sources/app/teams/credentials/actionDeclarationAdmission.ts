@@ -5,9 +5,8 @@ import { isManagedProvisionerOperationActionForRootV1 } from '@happier-dev/proto
 import { readDeploymentTargetActionRolesV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
 import { isDynamicPluginResourceContributionV2 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { isScmHostingOperationActionForRootV1 } from '@happier-dev/protocol/actions/scmHostingActionIdsV1';
-import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
 import { resolvePluginActionConnectedAccountUseRequestsV2 } from '@happier-dev/protocol/plugins/manifest/v2';
 import type { ParsedPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/v2';
 import type { PluginActionContributionV2 } from '@happier-dev/protocol/plugins/actions/v2';
@@ -193,6 +192,6 @@ export async function admitTeamCredentialActionDeclarationInTx(tx: Tx, input: Te
         : service.pluginId === reference.pluginId && service.localId === reference.localId)) {
         return { ok: false, reason: 'source_not_declared' };
     }
-    return { ok: true, declaration: { version: declaration.manifest.version, manifestDigestSha256: computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(createCanonicalJsonSigningInput(declaration.manifest))) },
+    return { ok: true, declaration: { version: declaration.manifest.version, manifestDigestSha256: computePluginManifestDigestV2(declaration.manifest) },
         action, manifest: declaration.manifest };
 }

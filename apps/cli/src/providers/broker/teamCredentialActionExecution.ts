@@ -5,8 +5,7 @@ import { readMachineProvisionerActionRolesV1 } from '@happier-dev/protocol/plugi
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
+import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/composition/executableTypes';
 import type { ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
@@ -38,8 +37,7 @@ export function createTeamCredentialBrokerActionExecutor(dependencies: Readonly<
     return await dependencies.withRuntime(async runtime => {
       const declaration = runtime.contributes.pluginDeclarations?.find(entry => entry.pluginId === action.pluginId);
       const contribution = readResolvedActionContribution(runtime.contributes, action);
-      const digest = declaration
-        ? computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(createCanonicalJsonSigningInput(declaration.manifest))) : null;
+      const digest = declaration ? computePluginManifestDigestV2(declaration.manifest) : null;
       if (!declaration || !contribution || declaration.manifest.version !== grant.consumer.pluginVersion
         || declaration.manifest.version !== grant.declaration.version || digest !== grant.declaration.manifestDigestSha256) {
         throw new ProviderBrokerApplicationFailureError({ ok: false, reasonCode: 'resource_changed' });
