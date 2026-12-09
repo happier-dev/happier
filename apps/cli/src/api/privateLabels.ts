@@ -1,7 +1,11 @@
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import tweetnacl from 'tweetnacl';
 
-import { prepareSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import {
@@ -13,6 +17,7 @@ import {
   type PrivateLabelStoredV1,
 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import {
+  PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,
   PrivateLabelRecipientCensusRequestV1Schema,
   PrivateLabelRecipientCensusResponseV1Schema,
   type PrivateLabelRecipientCensusOwnerV1,
@@ -42,6 +47,7 @@ type PrepareCliPrivateLabelInput = Readonly<{
   endpoint: string;
   token: string;
   accountId: string;
+  homeId?: string | null;
   /** The caller's already-admitted persisted Account mode. */
   accountMode: PrivateLabelRecipientCensusResponseV1['contentEncryptionMode'];
   /** The credential-specific Account transport that authorizes this census. */
@@ -67,7 +73,7 @@ type OpenCliPrivateLabelInput = Readonly<{
 export function deriveCliPrivateLabelAccountKey(
   encryption: AccountEncryptionCredentials | null | undefined,
 ): Uint8Array | null {
-  if (!encryption) return null;
+  if (!encryption || encryption.type === 'rotatedContent') return null;
   const source = encryption.type === 'legacy' ? encryption.secret : encryption.machineKey;
   if (source.byteLength !== tweetnacl.box.secretKeyLength) return null;
   return resolveAccountContentSecretKey(encryption);
@@ -77,7 +83,7 @@ function censusUrl(endpoint: string, recipientCensusPath: string): string {
   return `${endpoint.replace(/\/+$/u, '')}${recipientCensusPath}`;
 }
 
-async function requestRecipientCensus(params: Readonly<{
+export async function requestCliPrivateLabelRecipientCensus(params: Readonly<{
   endpoint: string;
   token: string;
   owner: PrivateLabelRecipientCensusOwnerV1;
@@ -123,7 +129,7 @@ export async function prepareCliPrivateLabels(input: Omit<PrepareCliPrivateLabel
   owner: PrivateLabelRecipientCensusOwnerV1;
   labels: readonly Readonly<{ binding: PrivateLabelBindingV1; value: string }>[];
 }>): Promise<PrivateLabelStoredV1[]> {
-  const census = await requestRecipientCensus({
+  const census = await requestCliPrivateLabelRecipientCensus({
     endpoint: input.endpoint,
     token: input.token,
     owner: input.owner,
@@ -133,21 +139,30 @@ export async function prepareCliPrivateLabels(input: Omit<PrepareCliPrivateLabel
   });
   try {
     if (census.contentEncryptionMode !== input.accountMode) throw new CliPrivateLabelError();
-    return input.labels.map(label => {
+    const homeId = pqcWriterActivationEnabled && input.accountMode === 'e2ee'
+      ? input.homeId ?? (input.recipientCensusPath === PRIVATE_LABEL_RECIPIENT_CENSUS_PATH
+        ? readServerIdentityIdFromFeaturesSnapshot(await fetchServerFeaturesSnapshot({
+          serverUrl: input.endpoint, token: input.token, signal: input.signal,
+        }))
+        : undefined)
+      : undefined;
+    const labels: PrivateLabelStoredV1[] = [];
+    for (const label of input.labels) {
       if (input.accountMode === 'plain') {
-        return sealPrivateLabelV1({ mode: 'plain', binding: label.binding, value: label.value });
+        labels.push(sealPrivateLabelV1({ mode: 'plain', binding: label.binding, value: label.value }));
+        continue;
       }
       const dataKey = tweetnacl.randomBytes(tweetnacl.secretbox.keyLength);
       try {
-        const prepared = prepareSavedSecretResourceRecipientEnvelopesV1({
-          recipients: census.recipients,
+        const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({
+          recipients: census.recipients, homeId, purpose: 'private-label', freshKey: true,
           resourceDataKey: dataKey,
           randomBytes: tweetnacl.randomBytes,
         });
         // A newly generated key has no prior envelopes to retain: every census
         // recipient must receive the one standard Saved Secret envelope.
         if (prepared.length !== census.recipients.length) throw new CliPrivateLabelError();
-        return sealPrivateLabelV1({
+        labels.push(sealPrivateLabelV1({
           mode: 'e2ee',
           binding: label.binding,
           value: label.value,
@@ -160,11 +175,12 @@ export async function prepareCliPrivateLabels(input: Omit<PrepareCliPrivateLabel
             },
           })),
           randomBytes: tweetnacl.randomBytes,
-        });
+        }));
       } finally {
         dataKey.fill(0);
       }
-    });
+    }
+    return labels;
   } catch (error) {
     if (error instanceof CliPrivateLabelError) throw error;
     throw new CliPrivateLabelError();
@@ -195,34 +211,66 @@ export function openCliPrivateLabel(input: OpenCliPrivateLabelInput): string | n
   }
 }
 
+export async function openCliPrivateLabelForAccount(input: OpenCliPrivateLabelInput & Readonly<{
+  encryption?: AccountEncryptionCredentials | null;
+}>): Promise<string | null> {
+  const { label } = input;
+  const envelope = label?.recipientEnvelope?.encryptedDataKey;
+  if (label?.content.t === 'encrypted' && envelope
+    && readEncryptedDataKeyEnvelopeV1Base64Tag(envelope) === ENCRYPTED_DATA_KEY_OTHER_TAG) {
+    try {
+      const dataKey = await openResourceDataKeyEnvelope({
+        credentials: { encryption: input.encryption ?? null }, dataEncryptionKey: envelope, purpose: 'private-label',
+      });
+      if (!dataKey) return null;
+      try {
+        return openPrivateLabelV1({ ...input, label, dataKey });
+      } finally {
+        dataKey.fill(0);
+      }
+    } catch {
+      return null;
+    }
+  }
+  const key = input.accountKey ?? (label?.content.t === 'encrypted' ? deriveCliPrivateLabelAccountKey(input.encryption) : null);
+  try {
+    return openCliPrivateLabel({ ...input, ...(key ? { accountKey: key } : {}) });
+  } finally {
+    if (!input.accountKey) key?.fill(0);
+  }
+}
+
 /**
  * The Pool protocol deliberately separates recipient-scoped wire labels from a
  * rendered view. A missing envelope or unavailable projection makes the whole
  * display view unavailable; callers must not leak ciphertext or invent a name.
  */
-export function openCliMachinePoolPrivateView(input: Readonly<{
+export async function openCliMachinePoolPrivateView(input: Readonly<{
   view: MachinePoolPrivateViewV1;
   /** Captured once for this Account-owned resource read; Team pools use their resource policy. */
   accountContentEncryptionMode: 'plain' | 'e2ee';
   accountKey?: Uint8Array;
-}>): MachinePoolViewV1 | null {
+  encryption?: AccountEncryptionCredentials | null;
+}>): Promise<MachinePoolViewV1 | null> {
   const parsed = MachinePoolPrivateViewV1Schema.safeParse(input.view);
   if (!parsed.success) return null;
   const view = parsed.data;
   const readPolicy: PrivateLabelReadPolicyV1 = view.pool.audience?.kind === 'team'
     ? { kind: 'team-resource' }
     : { kind: 'account-owned', contentEncryptionMode: input.accountContentEncryptionMode };
-  const open = (field: 'name' | 'description', projection: typeof view.pool.name): string | null => {
+  const open = async (field: 'name' | 'description', projection: typeof view.pool.name): Promise<string | null> => {
     if (projection.kind !== 'available') return null;
-    return openCliPrivateLabel({
+    return openCliPrivateLabelForAccount({
+      encryption: input.encryption,
       binding: { entity: 'machine_pool', field, id: view.pool.id },
       label: projection.label,
       readPolicy,
       ...(input.accountKey ? { accountKey: input.accountKey } : {}),
     });
   };
-  const name = open('name', view.pool.name);
-  const description = view.pool.description === null ? null : open('description', view.pool.description);
+  const [name, description] = await Promise.all([
+    open('name', view.pool.name), view.pool.description === null ? null : open('description', view.pool.description),
+  ]);
   if (name === null || description === null && view.pool.description !== null) return null;
   const opened = MachinePoolViewV1Schema.safeParse({
     ...view,
@@ -236,14 +284,16 @@ export function openCliMachinePoolPrivateView(input: Readonly<{
  * display name. Partial disclosure is unsafe: the census has no ciphertext
  * representation and must report the Pool source unavailable instead.
  */
-export function openCliMachinePoolPrivateViews(input: Readonly<{
+export async function openCliMachinePoolPrivateViews(input: Readonly<{
   views: readonly MachinePoolPrivateViewV1[];
   accountContentEncryptionMode: 'plain' | 'e2ee';
   accountKey?: Uint8Array;
-}>): Readonly<{ pools: readonly MachinePoolViewV1[] }> | null {
+  encryption?: AccountEncryptionCredentials | null;
+}>): Promise<Readonly<{ pools: readonly MachinePoolViewV1[] }> | null> {
   const pools: MachinePoolViewV1[] = [];
   for (const view of input.views) {
-    const opened = openCliMachinePoolPrivateView({
+    const opened = await openCliMachinePoolPrivateView({
+      encryption: input.encryption,
       view,
       accountContentEncryptionMode: input.accountContentEncryptionMode,
       ...(input.accountKey ? { accountKey: input.accountKey } : {}),
@@ -262,13 +312,10 @@ export function createCliPrivateLabelActionOpener(
   return async (request, context) => {
     const signal = request.signal ?? context.signal;
     signal?.throwIfAborted();
-    const accountKey = deriveCliPrivateLabelAccountKey(encryption);
-    try {
-      return openCliPrivateLabel({ binding: request.binding, label: request.label, readPolicy: request.readPolicy,
-        ...(accountKey ? { accountKey } : {}),
-      });
-    } finally {
-      accountKey?.fill(0);
-    }
+    const result = await openCliPrivateLabelForAccount({
+      binding: request.binding, label: request.label, readPolicy: request.readPolicy, encryption,
+    });
+    signal?.throwIfAborted();
+    return result;
   };
 }

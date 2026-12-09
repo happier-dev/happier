@@ -17,7 +17,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import type { readSettings, StoredCredentials } from '@/persistence';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { deriveCliPrivateLabelAccountKey, openCliMachinePoolPrivateViews } from '@/api/privateLabels';
+import { openCliMachinePoolPrivateViews } from '@/api/privateLabels';
 
 async function readDeploymentReferencePage(serverUrl: string, input: MachineDeploymentReferencesInputV1,
   headers: ReturnType<typeof buildCurrentAccountStoredContentCompatibilityHttpHeaders> & Readonly<{ Authorization: string }>,
@@ -27,24 +27,16 @@ async function readDeploymentReferencePage(serverUrl: string, input: MachineDepl
 }
 
 /** The reference census accepts only locally opened Pool names, never the wire projection. */
-export function openCliMachineReferencePoolList(input: Readonly<{
+export async function openCliMachineReferencePoolList(input: Readonly<{
   raw: MachinePoolListOutputV1;
   credentials: StoredCredentials;
   accountContentEncryptionMode: 'plain' | 'e2ee';
-}>): MachineReferencePoolListV1 | null {
-  const requiresAccountKey = input.raw.pools.some(({ pool }) => [pool.name, pool.description]
-    .some((projection) => projection !== null && projection.kind === 'available'
-      && projection.label.content.t === 'encrypted'));
-  const accountKey = requiresAccountKey ? deriveCliPrivateLabelAccountKey(input.credentials.encryption) : null;
-  try {
-    return openCliMachinePoolPrivateViews({
-      views: input.raw.pools,
-      accountContentEncryptionMode: input.accountContentEncryptionMode,
-      ...(accountKey ? { accountKey } : {}),
-    });
-  } finally {
-    accountKey?.fill(0);
-  }
+}>): Promise<MachineReferencePoolListV1 | null> {
+  return openCliMachinePoolPrivateViews({
+    views: input.raw.pools,
+    accountContentEncryptionMode: input.accountContentEncryptionMode,
+    encryption: input.credentials.encryption,
+  });
 }
 
 /** Exact requester role read, independent of managed-allocation/artifact/profile setup. */
@@ -139,7 +131,7 @@ export function createCliManagedMachineReferences(
             serverBaseUrl: machineReferenceServerUrl,
             signal,
           });
-          const opened = openCliMachineReferencePoolList({
+          const opened = await openCliMachineReferencePoolList({
             raw,
             credentials: params.credentials!,
             accountContentEncryptionMode: currentness.mode,

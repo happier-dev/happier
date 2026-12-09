@@ -4,7 +4,8 @@ import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol
 import type { StoredCredentials } from '@/persistence';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 
-const ACCOUNT_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH = '/v1/account/private-labels/recipient-census';
+import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 
 class ApiTokenCommandError extends Error {
   constructor(
@@ -72,25 +73,18 @@ async function openTokenLabels(
   accountContentEncryptionMode: AccountEncryptionCurrentnessResponse['mode'],
   recoveredAccountKey?: Uint8Array,
 ): Promise<readonly OpenedAccountApiTokenSummaryV1[]> {
-  const { openCliPrivateLabel } = await import('@/api/privateLabels');
-  const requiresAccountKey = tokens.some((token) => token.label.content.t === 'encrypted');
-  const localAccountKey = requiresAccountKey && !recoveredAccountKey ? await accountContentPrivateKey(credentials) : null;
-  const accountKey = recoveredAccountKey ?? localAccountKey;
-  if (requiresAccountKey && !accountKey) throw new ApiTokenCommandError('private_label_unavailable');
-  try {
-    return tokens.map((token) => {
-      const label = openCliPrivateLabel({
-        binding: { entity: 'account_api_token', field: 'label', id: token.tokenId },
-        label: token.label,
-        readPolicy: { kind: 'account-owned', contentEncryptionMode: accountContentEncryptionMode },
-        ...(accountKey ? { accountKey } : {}),
-      });
-      if (!label) throw new ApiTokenCommandError('private_label_unavailable');
-      return { ...token, label };
+  const { openCliPrivateLabelForAccount } = await import('@/api/privateLabels');
+  return Promise.all(tokens.map(async (token) => {
+    const label = await openCliPrivateLabelForAccount({
+      binding: { entity: 'account_api_token', field: 'label', id: token.tokenId },
+      label: token.label,
+      readPolicy: { kind: 'account-owned', contentEncryptionMode: accountContentEncryptionMode },
+      encryption: credentials.encryption,
+      ...(recoveredAccountKey ? { accountKey: recoveredAccountKey } : {}),
     });
-  } finally {
-    localAccountKey?.fill(0);
-  }
+    if (!label) throw new ApiTokenCommandError('private_label_unavailable');
+    return { ...token, label };
+  }));
 }
 
 function formatTokenAccess(
@@ -424,7 +418,7 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
           token: credentials.token,
           accountId: profile.id,
           accountMode: currentness.mode,
-          recipientCensusPath: ACCOUNT_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,
+          recipientCensusPath: PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,
           binding: { entity: 'account_api_token', field: 'label', id: tokenId },
           value: requestedLabel.data,
           ...(signal ? { signal } : {}),
@@ -434,7 +428,7 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
         if (error instanceof CliPrivateLabelError) throw new ApiTokenCommandError('private_label_unavailable');
         throw error;
       });
-      if (author.label.content.t === 'encrypted' && !args.includes('--encryption')) {
+      if (!pqcWriterActivationEnabled && author.label.content.t === 'encrypted' && !args.includes('--encryption')) {
         const accountKey = await accountContentPrivateKey(credentials);
         try {
           if (!accountKey) throw new ApiTokenCommandError('private_label_unavailable');

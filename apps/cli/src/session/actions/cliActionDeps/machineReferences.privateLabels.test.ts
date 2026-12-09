@@ -27,24 +27,24 @@ const pool = {
 };
 
 describe('CLI managed Machine reference Pool labels', () => {
-  it('opens the complete raw Pool list before the reference census can consume a name', () => {
+  it('opens the complete raw Pool list before the reference census can consume a name', async () => {
     const raw = MachinePoolListOutputV1Schema.parse({ pools: [pool] });
-    expect(openCliMachineReferencePoolList({ raw, credentials, accountContentEncryptionMode: 'plain' })).toMatchObject({
+    expect(await openCliMachineReferencePoolList({ raw, credentials, accountContentEncryptionMode: 'plain' })).toMatchObject({
       pools: [{ pool: { name: 'Private builders' } }],
     });
   });
 
-  it('withholds the Pool source when its display label cannot be opened', () => {
+  it('withholds the Pool source when its display label cannot be opened', async () => {
     const raw = MachinePoolListOutputV1Schema.parse({ pools: [{
       ...pool,
       pool: { ...pool.pool, name: { kind: 'unavailable' } },
     }] });
-    expect(openCliMachineReferencePoolList({ raw, credentials, accountContentEncryptionMode: 'plain' })).toBeNull();
+    expect(await openCliMachineReferencePoolList({ raw, credentials, accountContentEncryptionMode: 'plain' })).toBeNull();
   });
 
-  it('uses the captured Account policy for private Pools without applying it to Team Pool labels', () => {
+  it('uses the captured Account policy for private Pools without applying it to Team Pool labels', async () => {
     const privatePool = MachinePoolListOutputV1Schema.parse({ pools: [pool] });
-    expect(openCliMachineReferencePoolList({
+    expect(await openCliMachineReferencePoolList({
       raw: privatePool,
       credentials,
       accountContentEncryptionMode: 'e2ee',
@@ -54,14 +54,14 @@ describe('CLI managed Machine reference Pool labels', () => {
       ...pool,
       pool: { ...pool.pool, audience: { kind: 'team', teamId: 'team-1' } },
     }] });
-    expect(openCliMachineReferencePoolList({
+    expect(await openCliMachineReferencePoolList({
       raw: teamPool,
       credentials,
       accountContentEncryptionMode: 'e2ee',
     })).toMatchObject({ pools: [{ pool: { name: 'Private builders' } }] });
   });
 
-  it('opens an E2EE Pool name with the stored Account material before census', () => {
+  it('opens an E2EE Pool name with the stored Account material before census', async () => {
     const recoverySecret = new Uint8Array(32).fill(17);
     const accountKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
     const recipientPublicKey = tweetnacl.box.keyPair.fromSecretKey(accountKey).publicKey;
@@ -99,7 +99,7 @@ describe('CLI managed Machine reference Pool labels', () => {
         },
       }] });
 
-      expect(openCliMachineReferencePoolList({
+      expect(await openCliMachineReferencePoolList({
         raw,
         credentials: { token: 'interactive', encryption: { type: 'legacy', secret: recoverySecret } },
         accountContentEncryptionMode: 'e2ee',

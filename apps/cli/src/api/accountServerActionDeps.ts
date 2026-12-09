@@ -1,6 +1,6 @@
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { projectUsagePoolRoster } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import { CliPrivateLabelError, createCliPrivateLabelActionOpener, deriveCliPrivateLabelAccountKey, openCliMachinePoolPrivateView, prepareCliPrivateLabels } from '@/api/privateLabels';
+import { CliPrivateLabelError, createCliPrivateLabelActionOpener, openCliMachinePoolPrivateView, prepareCliPrivateLabels } from '@/api/privateLabels';
 import { USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { readRequesterAccountActionTransportContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { TEAM_CREDENTIAL_GET_ACTION_ID_V1, isTeamCredentialRetainedLabelActionIdV1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
@@ -106,7 +106,7 @@ import { USAGE_PUBLIC_RECAP_ACTION_IDS, isUsagePublicRecapActionIdV1 } from '@ha
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
-import { createCliAccountKvJsonTransport, resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { createCliAccountKvJsonTransport, resolveCliAccountContentStorageContext, resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
 import type { UsageCoachSuppressionPort, UsageCoachSuppressionStateV1 } from '@happier-dev/protocol/usage/coach/coachActions';
 import { readAccountSettingsV2Raw } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { createActionExecuteFailureError, ActionExecuteFailureSchema, parseActionExecuteFailure, readActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1, type AccountActionHttpFailureDetailsV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -684,7 +684,7 @@ export function createAccountServerActionDeps(input: Readonly<{
       const currentnessHeaders = requireExternalActionHeaders(resolveRequestHeaders({ context, effectActionId,
         method: 'GET', path: '/v1/account/encryption/currentness' }));
       const endpoint = custody.operation?.serverHttpBaseUrl ?? serverHttpBaseUrl;
-      const storage = await resolveCliAccountStorageContext({ credentials: custody.credentials, serverBaseUrl: endpoint,
+      const storage = await resolveCliAccountContentStorageContext({ credentials: custody.credentials, serverBaseUrl: endpoint,
         authorizationHeaders: currentnessHeaders, ...(request.signal ? { signal: request.signal } : {}) });
       const path = PRIVATE_LABEL_RECIPIENT_CENSUS_PATH;
       const body = { owner: request.owner };
@@ -692,6 +692,7 @@ export function createAccountServerActionDeps(input: Readonly<{
         method: 'POST', path, body }));
       try {
         return await prepareCliPrivateLabels({ endpoint, token: custody.credentials.token, accountMode: storage.mode,
+          homeId: readVerifiedDaemonReplayHome(context) ?? serverIdentityId,
           recipientCensusPath: path, authorizationHeaders, owner: request.owner, labels: request.labels,
           ...(request.signal ? { signal: request.signal } : {}) });
       } catch (error) {
@@ -1615,19 +1616,16 @@ export function createAccountServerActionDeps(input: Readonly<{
       const authorization = resolveRequestHeaders({ context: actionContext, effectActionId: actionId,
         method: 'GET', path: '/v1/account/encryption/currentness' });
       if (!authorization.ok) return externalActionHeaderRefusalFailure(authorization);
-      const storage = await resolveCliAccountStorageContext({ credentials, serverBaseUrl: serverHttpBaseUrl,
+      const storage = await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: serverHttpBaseUrl,
         authorizationHeaders: authorization.headers, ...(signal ? { signal } : {}) });
-      const accountKey = storage.mode === 'e2ee' ? deriveCliPrivateLabelAccountKey(storage.encryption) : null;
-      try {
-        const opened = await openMachinePoolActionOutputV1(wire, view => openCliMachinePoolPrivateView({
-          view, accountContentEncryptionMode: storage.mode, ...(accountKey ? { accountKey } : {}),
-        }));
-        if (input.isCredentialCurrent && !await input.isCredentialCurrent()) {
-          return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
-        }
-        signal?.throwIfAborted();
-        return opened ?? { ok: false, errorCode: 'private_label_unavailable', error: 'private_label_unavailable' };
-      } finally { accountKey?.fill(0); }
+      const opened = await openMachinePoolActionOutputV1(wire, view => openCliMachinePoolPrivateView({
+        view, accountContentEncryptionMode: storage.mode, encryption: storage.mode === 'e2ee' ? storage.encryption : null,
+      }));
+      if (input.isCredentialCurrent && !await input.isCredentialCurrent()) {
+        return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
+      }
+      signal?.throwIfAborted();
+      return opened ?? { ok: false, errorCode: 'private_label_unavailable', error: 'private_label_unavailable' };
     },
     readAccountErasureReview: async ({ accountId, context }) => {
       const actor = readAccountIdFromToken(input.token);

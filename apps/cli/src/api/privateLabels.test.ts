@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
 
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
@@ -24,7 +29,7 @@ describe('CLI private label Account boundary', () => {
   });
   afterEach(async () => { restore(); await app.close(); });
 
-  it('seals to the server-selected recipient and opens only the bound field', async () => {
+  it.runIf(!pqcWriterActivationEnabled)('seals to the server-selected recipient and opens only the bound field', async () => {
     const requests: unknown[] = [];
     app.post(accountRecipientCensusPath, async request => {
       requests.push(request.body);
@@ -65,7 +70,46 @@ describe('CLI private label Account boundary', () => {
       readPolicy: { kind: 'account-owned', contentEncryptionMode: 'e2ee' } })).toBeNull();
   });
 
-  it('forwards the owner-established policy: stale Account Plain is unavailable while Team Plain remains readable', () => {
+  it.runIf(pqcWriterActivationEnabled)('opens an ordinary Home label with its rotated Account material', async () => {
+    const homeId = 'srv_12345678901234567890123456789012';
+    const recoverySecret = new Uint8Array(32).fill(17);
+    const ed25519Pk = encodeBase64(tweetnacl.sign.keyPair.fromSeed(recoverySecret).publicKey, 'base64url');
+    const facts = { homeId, accountId, ed25519Pk, predecessorInstallations: [] };
+    const proof: { value?: AccountPqEnrollmentV1 } = {};
+    await enrollAccountFromRecoverySecretV1({ ...facts, recoverySecret, randomBytes: n => new Uint8Array(n).fill(31),
+      credentialIsCurrent: async () => true,
+      mutate: async request => {
+        if (request.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
+        const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
+        proof.value = { binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
+        return { status: 'enrolled', enrollment: proof.value };
+      },
+    });
+    app.post(accountRecipientCensusPath, async () => ({
+      contentEncryptionMode: 'e2ee',
+      recipients: [{
+        account: { kind: 'account', accountId, firstName: null, lastName: null, username: null, avatarUrl: null },
+        readiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+        envelopeStatus: 'missing', signedXWingRecipient: proof.value, recipientEd25519Pk: ed25519Pk,
+      }],
+    }));
+    const input = {
+      endpoint: 'https://home.example', token: 'signed-in-token', homeId, accountId, binding, value: 'Rotated label',
+      accountMode: 'e2ee' as const, recipientCensusPath: accountRecipientCensusPath,
+    };
+    const stored = await prepareCliPrivateLabel(input);
+    const label = projectPrivateLabelForRecipientV1({ stored, recipientAccountId: accountId });
+    expect(readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(label.recipientEnvelope?.encryptedDataKey ?? '')))
+      .toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+    const actionOpen = createCliPrivateLabelActionOpener({ type: 'rotatedContent',
+      contentRoot: deriveAccountContentRootV2(recoverySecret), recoveryLocator: new Uint8Array(32).fill(20) });
+    await expect(actionOpen({ binding, label, readPolicy: { kind: 'team-resource' } }, { surface: 'cli' }))
+      .resolves.toBe(input.value);
+    await expect(prepareCliPrivateLabel({ ...input, homeId: 'srv_00000000000000000000000000000000' }))
+      .rejects.toMatchObject({ code: 'private_label_unavailable' });
+  });
+
+  it('forwards the owner-established policy: stale Account Plain is unavailable while Team Plain remains readable', async () => {
     const plain = { content: { t: 'plain' as const, v: 'Team builders' }, recipientEnvelope: null };
 
     expect(openCliPrivateLabel({ label: plain, binding,
@@ -102,7 +146,7 @@ describe('CLI private label Account boundary', () => {
     })).rejects.toMatchObject({ code: 'private_label_unavailable' });
   });
 
-  it('opens Pool labels into a display view only when every visible label is available', () => {
+  it('opens Pool labels into a display view only when every visible label is available', async () => {
     const view = {
       pool: {
         id: '12345678-1234-4234-8234-123456789abc',
@@ -115,19 +159,19 @@ describe('CLI private label Account boundary', () => {
       },
       availability: { state: 'known' as const, connectedCount: 1, enabledCount: 1 },
     };
-    expect(openCliMachinePoolPrivateView({ view, accountContentEncryptionMode: 'plain' })).toMatchObject({
+    expect(await openCliMachinePoolPrivateView({ view, accountContentEncryptionMode: 'plain' })).toMatchObject({
       pool: { id: view.pool.id, name: 'Build fleet', description: 'Linux builders' },
     });
-    expect(openCliMachinePoolPrivateView({ view: {
+    expect(await openCliMachinePoolPrivateView({ view: {
       ...view,
       pool: { ...view.pool, name: { kind: 'unavailable' as const } },
     }, accountContentEncryptionMode: 'plain' })).toBeNull();
 
-    expect(openCliMachinePoolPrivateView({
+    expect(await openCliMachinePoolPrivateView({
       view,
       accountContentEncryptionMode: 'e2ee',
     })).toBeNull();
-    expect(openCliMachinePoolPrivateView({
+    expect(await openCliMachinePoolPrivateView({
       view: {
         ...view,
         pool: { ...view.pool, audience: { kind: 'team' as const, teamId: 'team-1' } },
@@ -136,7 +180,7 @@ describe('CLI private label Account boundary', () => {
     })).toMatchObject({ pool: { name: 'Build fleet' } });
   });
 
-  it('does not pass a partially unopened Pool list to reference consumers', () => {
+  it('does not pass a partially unopened Pool list to reference consumers', async () => {
     const available = {
       pool: {
         id: '12345678-1234-4234-8234-123456789abc',
@@ -149,10 +193,10 @@ describe('CLI private label Account boundary', () => {
       },
       availability: { state: 'known' as const, connectedCount: 1, enabledCount: 1 },
     };
-    expect(openCliMachinePoolPrivateViews({ views: [available], accountContentEncryptionMode: 'plain' })).toMatchObject({
+    expect(await openCliMachinePoolPrivateViews({ views: [available], accountContentEncryptionMode: 'plain' })).toMatchObject({
       pools: [{ pool: { name: 'Build fleet' } }],
     });
-    expect(openCliMachinePoolPrivateViews({ views: [available, {
+    expect(await openCliMachinePoolPrivateViews({ views: [available, {
       ...available,
       pool: { ...available.pool, id: '22345678-1234-4234-8234-123456789abc', name: { kind: 'unavailable' as const } },
     }], accountContentEncryptionMode: 'plain' })).toBeNull();
