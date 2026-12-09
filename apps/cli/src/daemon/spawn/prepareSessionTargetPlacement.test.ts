@@ -197,31 +197,17 @@ describe('Session placement on a managed target at spawn', () => {
         } } });
         expect(JSON.stringify(result)).not.toContain(credential);
     });
-    it('refuses an unavailable controller Agent before opening a guest launch authority', async () => {
-        const request = { managedId: 'managed', agent: 'controller' as const };
-        let guestAuthorityRequested = false;
-        const result = await prepareSessionTargetPlacement({ request, sessionKey: 'controller-resume', requesterAccountId: 'owner',
-            holderVersion: 'v', readTrustedCallerPid: () => null, runnerExit: Promise.resolve(),
-            launchResourceScope: createProviderLaunchResourceScope({ onCleanupError: () => undefined }),
-            openManagedSessionTarget: async () => {
-                guestAuthorityRequested = true;
-                throw new Error('a guest Agent launch would access this authority');
-            } });
-        expect(result).toMatchObject({ ok: false, result: { errorDetail: {
-            kind: 'launch_error', code: 'controller_workspace_agent_unavailable',
-        } } });
-        expect(guestAuthorityRequested).toBe(false);
-    });
     it('admits a confined controller Agent using only the admitted workspace holder', async () => {
         const custody = fakeCustody();
         const scope = createProviderLaunchResourceScope({ onCleanupError: () => undefined });
-        const request = { managedId: 'managed', agent: 'controller' as const, workspaceRoot: '/guest/checkout' };
+        const request = { managedId: 'managed' };
+        const rootPath = '/guest/checkout';
         const controllerWorkspaceToolPolicy = { allowedTools: ['mcp__happier__workspace_files_exec'], unlistedTools: 'deny' as const };
         const guestExec = vi.fn(async () => ({ status: 0, stdout: '', stderr: '' }));
         const workspaceChannel = new PassThrough();
         const guestOpenChannel = vi.fn(() => workspaceChannel);
         try {
-            const result = await prepareSessionTargetPlacement({ request, controllerWorkspaceToolPolicy,
+            const result = await prepareSessionTargetPlacement({ request, controllerWorkspace: { rootPath, toolPolicy: controllerWorkspaceToolPolicy },
                 sessionKey: 'controller-prepare', requesterAccountId: 'owner', holderVersion: 'v',
                 readTrustedCallerPid: () => process.pid, runnerExit: Promise.resolve(),
                 launchResourceScope: scope, openManagedSessionTarget: async request => ({
@@ -238,7 +224,7 @@ describe('Session placement on a managed target at spawn', () => {
             const denied = target.openChannel([result.placement.holderPath, 'workspace', '--root', '/guest/sibling']);
             await once(denied, 'close');
             expect(guestOpenChannel).not.toHaveBeenCalled();
-            const allowed = target.openChannel([result.placement.holderPath, 'workspace', '--root', request.workspaceRoot]);
+            const allowed = target.openChannel([result.placement.holderPath, 'workspace', '--root', rootPath]);
             await expect.poll(() => guestOpenChannel.mock.calls.length).toBe(1);
             allowed.destroy();
         } finally {

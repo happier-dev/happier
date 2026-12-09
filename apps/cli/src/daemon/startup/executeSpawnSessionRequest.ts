@@ -20,7 +20,7 @@ import { resolveDefaultScmBackendRegistry } from '@/scm/scmBackendCatalog';
 import { prepareManagedSessionProjectFilesSeed, prepareManagedSessionProjectFilesSync } from './prepareManagedSessionProjectFilesSync';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
-import { deliverSessionTargetLaunch, observeSessionTargetRunnerExit, prepareSessionTargetPlacement, projectControllerWorkspaceAgentUnavailable, projectSessionTargetLaunchFailure, type OpenManagedSessionTarget } from '@/daemon/spawn/prepareSessionTargetPlacement';
+import { admitControllerSessionWorkspace, deliverSessionTargetLaunch, observeSessionTargetRunnerExit, prepareSessionTargetPlacement, projectSessionTargetLaunchFailure, type OpenManagedSessionTarget } from '@/daemon/spawn/prepareSessionTargetPlacement';
 import { invalidateVerifiedAgentIsolationMemberReadiness } from '@/daemon/agentIsolation/ensureAgentIsolationMember';
 import { SESSION_TARGET_PLACEMENT_ENV_KEY, type SessionTargetPlacement } from '@/subprocess/supervision/sessionTargetRelay';
 import { registerManagedWorkspaceTarget, registerSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
@@ -1293,28 +1293,25 @@ export async function executeSpawnSessionRequest(
                 ?? launchOptions.sessionCreationCorrespondence?.recipe.inPlaceWorkspace;
             const managedTargetPlacement = optionsWithProviderIsolation.managedTargetPlacement;
             const controllerWorkspace = inPlaceWorkspace?.agent === 'controller' ? inPlaceWorkspace : undefined;
-            if (controllerWorkspace && (controllerWorkspace.managedId !== managedTargetPlacement?.managedId
-                || controllerWorkspace.rootPath !== managedTargetPlacement.workspaceRoot)) {
-                return await refuseSpawn(projectSessionTargetLaunchFailure());
-            }
-            const controllerWorkspaceToolPolicy = controllerWorkspace && catalogAgentId
-                && supportsAgentControllerWorkspace(readAgentSessionCapabilities(
-                    appliedPluginRuntimeLease.registry.contributes.agentDefinitionsById.get(catalogAgentId)?.richDefinition?.definition,
-                ))
-                ? (await appliedPluginRuntimeLease.registry.acquireAgentCatalogEntry?.(catalogAgentId))
-                    ?.resolveControllerWorkspaceToolPolicy?.(readControllerWorkspaceActionToolNames())
-                : undefined;
-            if (controllerWorkspace && !controllerWorkspaceToolPolicy) {
-                return await refuseSpawn(projectControllerWorkspaceAgentUnavailable());
-            }
+            const controllerWorkspaceAdmission = controllerWorkspace
+                ? await admitControllerSessionWorkspace({
+                    workspace: controllerWorkspace,
+                    target: managedTargetPlacement,
+                    resolveToolPolicy: async () => catalogAgentId
+                        && supportsAgentControllerWorkspace(readAgentSessionCapabilities(
+                            appliedPluginRuntimeLease.registry.contributes.agentDefinitionsById.get(catalogAgentId)?.richDefinition?.definition,
+                        ))
+                        ? (await appliedPluginRuntimeLease.registry.acquireAgentCatalogEntry?.(catalogAgentId))
+                            ?.resolveControllerWorkspaceToolPolicy?.(readControllerWorkspaceActionToolNames())
+                        : undefined,
+                }) : null;
+            if (controllerWorkspaceAdmission?.ok === false) return await refuseSpawn(controllerWorkspaceAdmission.result);
+            const admittedControllerWorkspace = controllerWorkspaceAdmission?.workspace;
             // The Home has exclusively associated a fresh shared target before guest preparation.
             // Start guest target placement concurrently with host requester custody & connected-services materialization.
             const sessionTargetPlacementPromise = managedTargetPlacement
-                ? prepareSessionTargetPlacement({ request: {
-                    ...managedTargetPlacement,
-                    ...(inPlaceWorkspace?.agent ? { agent: inPlaceWorkspace.agent } : {}),
-                },
-                    ...(controllerWorkspaceToolPolicy ? { controllerWorkspaceToolPolicy } : {}),
+                ? prepareSessionTargetPlacement({ request: managedTargetPlacement,
+                    ...(admittedControllerWorkspace ? { controllerWorkspace: admittedControllerWorkspace } : {}),
                     sessionKey: sessionTargetKey,
                     ...(launchExistingSessionId ? { committedSessionId: launchExistingSessionId } : {}),
                     requesterAccountId,

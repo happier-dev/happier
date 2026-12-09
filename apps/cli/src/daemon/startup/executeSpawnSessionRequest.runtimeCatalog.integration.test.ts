@@ -899,11 +899,12 @@ describe('executeSpawnSessionRequest', () => {
   });
 
   it.each([
-    { agent: 'workspace', provider: 'codex', declared: false },
-    { agent: 'controller', provider: 'codex', declared: false },
-    { agent: 'controller', provider: 'claude', declared: false },
-    { agent: 'controller', provider: 'claude', declared: true },
-  ] as const)('resumes the accepted guest checkout in $agent mode with $provider (controller support declared=$declared)', async ({ agent, provider, declared }) => {
+    { agent: 'workspace', provider: 'codex', declared: false, relativeRoot: false },
+    { agent: 'controller', provider: 'codex', declared: false, relativeRoot: false },
+    { agent: 'controller', provider: 'claude', declared: false, relativeRoot: false },
+    { agent: 'controller', provider: 'claude', declared: true, relativeRoot: false },
+    { agent: 'controller', provider: 'claude', declared: true, relativeRoot: true },
+  ] as const)('resumes the accepted guest checkout in $agent mode with $provider (controller support declared=$declared, relative root=$relativeRoot)', async ({ agent, provider, declared, relativeRoot }) => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-spawn-in-place-'));
     hoisted.activeServerDir = activeServerDir;
     try {
@@ -945,7 +946,7 @@ describe('executeSpawnSessionRequest', () => {
         });
       }
       const workspace = { v: 2 as const, kind: 'managed' as const, serverId: 'fixture-home',
-        workspaceId: 'checkout', managedId: 'guest', rootPath: '/home/coder/project',
+        workspaceId: 'checkout', managedId: 'guest', rootPath: relativeRoot ? 'home/coder/project' : '/home/coder/project',
         controller: { machineId: 'controller', installationId: 'controller-installation' } };
       const correspondence = buildSessionCreationCorrespondence({
         identity: { callerCreationNamespace: 'spawn-test', creationKey: 'in-place' },
@@ -1005,16 +1006,19 @@ describe('executeSpawnSessionRequest', () => {
         openChannel: () => { throw new Error('The test stops at the runner boundary'); },
       });
       const openManagedSessionTarget = vi.fn(openTarget);
+      const resolveSessionSyncPendingInputServerContractResult = vi.fn(() => null);
       const result = await executeSpawnSessionRequest({
         ...params, credentials: { ...params.credentials, token },
         options: { ...params.options, resume: undefined, existingSessionId: sessionId, directory: allocation.directory,
           runtimeDescriptorV1: { v: 1, agentId: provider, agent: provider === 'claude' ? {} : { backendMode: 'acp' } } },
         organizationPolicy: { status: 'absent' },
         openManagedSessionTarget,
+        resolveSessionSyncPendingInputServerContractResult,
       });
-      if (agent === 'controller' && !declared) {
+      if (agent === 'controller' && (!declared || relativeRoot)) {
         expect(result).toMatchObject({ type: 'error', errorDetail: { code: 'controller_workspace_agent_unavailable' } });
         expect(openManagedSessionTarget).not.toHaveBeenCalled();
+        expect(resolveSessionSyncPendingInputServerContractResult).not.toHaveBeenCalled();
         expect(routeSpawnModeAndWaitForWebhook).not.toHaveBeenCalled();
         return;
       }

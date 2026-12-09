@@ -47,10 +47,23 @@ export function projectSessionTargetLaunchFailure(error?: unknown): Extract<Spaw
             ...(cause ? { failureCause: { ...cause, ...(failure.requestId ? { requestId: failure.requestId } : {}) } } : {}) } };
 }
 
-export function projectControllerWorkspaceAgentUnavailable(): Extract<SpawnSessionResult, { type: 'error' }> {
-    return projectSessionTargetLaunchFailure(
-        refusal('controller_workspace_agent_unavailable', 'Controller Agent workspace tools are unavailable'),
-    );
+export async function admitControllerSessionWorkspace(input: Readonly<{
+    workspace: Readonly<{ managedId: string; rootPath: string }>;
+    target?: Readonly<{ managedId: string; workspaceRoot: string }>;
+    resolveToolPolicy(): Promise<ControllerSessionWorkspace['toolPolicy'] | undefined>;
+}>): Promise<Readonly<{ ok: true; workspace: ControllerSessionWorkspace }>
+    | Readonly<{ ok: false; result: Extract<SpawnSessionResult, { type: 'error' }> }>> {
+    const { workspace, target } = input;
+    if (!target || workspace.managedId !== target.managedId || workspace.rootPath !== target.workspaceRoot) {
+        return { ok: false, result: projectSessionTargetLaunchFailure() };
+    }
+    const toolPolicy = posix.isAbsolute(workspace.rootPath) ? await input.resolveToolPolicy() : undefined;
+    if (!toolPolicy) {
+        return { ok: false, result: projectSessionTargetLaunchFailure(
+            refusal('controller_workspace_agent_unavailable', 'Controller Agent workspace tools are unavailable'),
+        ) };
+    }
+    return { ok: true, workspace: { rootPath: workspace.rootPath, toolPolicy } };
 }
 
 /**
@@ -63,8 +76,8 @@ export function projectControllerWorkspaceAgentUnavailable(): Extract<SpawnSessi
  * `onSessionEnd` steps, then the authority, every channel and the relay end.
  */
 export async function prepareSessionTargetPlacement(input: Readonly<{
-    request: Readonly<{ managedId: string; agent?: 'workspace' | 'controller'; workspaceRoot?: string }>;
-    controllerWorkspaceToolPolicy?: ControllerSessionWorkspace['toolPolicy'];
+    request: Readonly<{ managedId: string }>;
+    controllerWorkspace?: ControllerSessionWorkspace;
     /** Stable for this spawn (the tracking key / nonce); names the authority. */
     sessionKey: string;
     committedSessionId?: ManagedSessionTargetRequest['committedSessionId'];
@@ -87,12 +100,7 @@ export async function prepareSessionTargetPlacement(input: Readonly<{
     onSessionEnd(step: () => Promise<void>): void }> | Readonly<{ ok: false; result: Extract<SpawnSessionResult, { type: 'error' }> }>> {
     const sessionKey = plainSessionTargetKey(input.sessionKey);
     const refused = (error?: unknown) => ({ ok: false as const, result: projectSessionTargetLaunchFailure(error) });
-    const controllerWorkspace = input.request.agent === 'controller' && input.controllerWorkspaceToolPolicy
-        && input.request.workspaceRoot && posix.isAbsolute(input.request.workspaceRoot)
-        ? { rootPath: input.request.workspaceRoot, toolPolicy: input.controllerWorkspaceToolPolicy } : undefined;
-    if (input.request.agent === 'controller' && !controllerWorkspace) {
-        return { ok: false, result: projectControllerWorkspaceAgentUnavailable() };
-    }
+    const { controllerWorkspace } = input;
     if (!input.openManagedSessionTarget || !input.requesterAccountId) return refused();
     const lifetime = new AbortController();
     const endSteps: Array<() => Promise<void>> = [];
