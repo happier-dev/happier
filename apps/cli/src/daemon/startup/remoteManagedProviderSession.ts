@@ -7,6 +7,7 @@ import type { ResolvedExecutablePluginRuntimeRegistry, RetainedManagedProviderRu
 import type { CapturedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import type { AccountConnectionProviderBrokerAccess, OpenAccountConnectionProviderBrokerAccess } from '@/providers/broker/accountConnectionClient';
 import type { TrackedSession } from '@/daemon/types';
+import { logger } from '@/ui/logger';
 import { isRemoteProviderGatewayPlacement } from '@/providers/managed/gatewayPlacement';
 import { materializeRunnerManagedProviderAgentBinding } from '../agentRuntime/materializeRunnerManagedProviderAgentBinding';
 import { createManagedProviderAuthorityError } from '../agentRuntime/managedProviderAuthorityError';
@@ -63,6 +64,16 @@ export async function createRemoteManagedProviderSessionProjection<TLaunchAuthor
   let opened: AccountConnectionProviderBrokerAccess | null = null;
   let startPromise: Promise<void> | null = null;
   input.installConsumerCleanup(async () => { await opened?.cleanup(); });
+  const cleanupAfterRefusal = async () => {
+    try {
+      await input.cleanup();
+    } catch {
+      try {
+        logger.warnLocalFile(JSON.stringify({ kind: 'runner_plugin_services_cleanup_failed',
+          stage: 'managed_provider', resource: 'peer_consumer' }));
+      } catch { /* Diagnostics must preserve the deciding refusal. */ }
+    }
+  };
   const start = () => {
     startPromise ??= (async () => {
       if (!await input.revalidateAdmission(scope)) {
@@ -84,12 +95,12 @@ export async function createRemoteManagedProviderSessionProjection<TLaunchAuthor
     requestSignal?.throwIfAborted();
     await start();
     if (!opened || !opened.isCurrent() || !await isCurrent()) {
-      await input.cleanup().catch(() => undefined);
+      await cleanupAfterRefusal();
       throw createManagedProviderAuthorityError('peer_projection', 'consumer_currentness');
     }
     let access: Awaited<ReturnType<typeof opened.readHttpBinding>>;
     try { access = await opened.readHttpBinding(); }
-    catch (error) { await input.cleanup().catch(() => undefined); throw error; }
+    catch (error) { await cleanupAfterRefusal(); throw error; }
     requestSignal?.throwIfAborted();
     return access;
   };
@@ -102,7 +113,7 @@ export async function createRemoteManagedProviderSessionProjection<TLaunchAuthor
       let endpoint: ReturnType<typeof assessProviderEndpoint>;
       try { endpoint = assessProviderEndpoint(endpointUrl); }
       catch {
-        await input.cleanup();
+        await cleanupAfterRefusal();
         throw new PluginError({ code: 'plugin_services_managed_provider_materialization_authority_changed',
           message: 'Remote managed gateway endpoint is invalid' });
       }
@@ -111,14 +122,14 @@ export async function createRemoteManagedProviderSessionProjection<TLaunchAuthor
         || new URL(endpoint.normalizedUrl).hostname !== '127.0.0.1'
         || new URL(endpoint.normalizedUrl).protocol !== 'http:'
         || new URL(endpoint.normalizedUrl).pathname !== new URL(access.endpointUrl).pathname) {
-        await input.cleanup();
+        await cleanupAfterRefusal();
         throw new PluginError({ code: 'plugin_services_managed_provider_materialization_authority_changed',
           message: 'Remote managed gateway materialization is unavailable' });
       }
       return await materializeRunnerManagedProviderAgentBinding({
         capturedAgentBinding: input.capturedAgentProviderBinding,
         isCapturedAgentRegistrationCurrent: input.isCapturedAgentRegistrationCurrent,
-        isManagedProviderCurrent: isCurrent, cleanup: input.cleanup,
+        isManagedProviderCurrent: isCurrent, cleanup: cleanupAfterRefusal,
         runtimeBindingBasis: basis, model: input.metadata.model, endpointUrl: endpoint.normalizedUrl,
         compatibilityFingerprint: input.metadata.compatibilityFingerprint,
         credential: { kind: 'apiKey', transport: basis.runtimeCredentialTransport, value: credentialPlaceholder },

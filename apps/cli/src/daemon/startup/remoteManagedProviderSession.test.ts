@@ -77,15 +77,18 @@ it('attests the current development Gateway source for a peer without acquiring 
         isCurrent: async () => { currentnessReads += 1; return selectionCurrent; },
         openBroker: async () => ({ isCurrent: () => true, cleanup: async () => {},
           readHttpBinding: async () => ({ endpointUrl: 'http://127.0.0.1:1/gateway' }) }) as never,
-        cleanup: async () => { cleanups += 1; },
+        cleanup: async () => { cleanups += 1; throw new Error('Broker retirement failed'); },
       });
       await opened.readSharedGatewayAccess();
       expect(currentnessReads).toBe(1);
       await opened.readSharedGatewayAccess();
       await opened.readSharedGatewayAccess();
       selectionCurrent = false;
-      await expect(opened.readSharedGatewayAccess())
-        .rejects.toMatchObject({ code: 'plugin_services_managed_provider_authority_unavailable' });
+      expect(await launchCause(opened.readSharedGatewayAccess())).toMatchObject({
+        code: 'plugin_services_managed_provider_authority_unavailable',
+        phase: 'client_start',
+        actionCause: { phase: 'plugin_services.managed_provider.peer_projection.consumer_currentness' },
+      });
       expect(admissionChecks).toBe(1);
       expect(currentnessReads).toBe(4);
       expect(cleanups).toBe(1);
