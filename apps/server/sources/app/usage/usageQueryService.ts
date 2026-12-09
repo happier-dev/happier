@@ -278,7 +278,7 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
     // preparation still uses the rich owner, which chooses cost-ordered entries.
     const operands = grouped ? yield* projectUsageAnalyticsSummarySteps({ ...raw, priceCatalog }, request) : raw;
     const pricing = repriceUsageAnalyticsResponseSteps(operands, priceCatalog, {}, costMode, request,
-        () => performance.now() - pricingSliceStartedAt >= projectionSliceMs);
+        () => performance.now() - pricingSliceStartedAt >= projectionSliceMs, undefined, groupPrices && !grouped && !publicPopulation);
     const advancePrice = () => {
         pricingSliceStartedAt = performance.now();
         return timing ? timing.measure('price', () => pricing.next()) : pricing.next();

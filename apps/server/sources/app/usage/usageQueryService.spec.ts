@@ -1153,6 +1153,7 @@ describe('captured usage query projection', () => {
                 console.info('[usage-coverage-batch]', JSON.stringify({ name, historyCount, windowCount, digest,
                     passes, eventPrices, ...timing.durations }));
                 expect(digest).toBe(expectedDelivery);
+                expect(eventPrices, `${name} must price fewer operands without changing the delivered calendar`).toBeLessThan(windowCount);
             }
             await inspector.post('Profiler.stopPreciseCoverage');
             await inspector.post('Profiler.disable');

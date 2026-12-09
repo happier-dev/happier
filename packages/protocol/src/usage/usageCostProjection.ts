@@ -168,11 +168,26 @@ export function repriceUsageAnalyticsResponse(value: UsageAnalyticsQueryResponse
   return next.value;
 }
 
+type UsagePriceGroup = {
+  row: UsageAnalyticsContribution;
+  keys: readonly (string | symbol)[];
+  projection: ReturnType<typeof priceUsageObservation>;
+};
+
+function hasSameScalarUsageCost(cost: UsageObservationCost, basis: UsagePriceGroup): boolean {
+  const keys = Reflect.ownKeys(cost);
+  return keys.length === basis.keys.length && keys.every((key, index) => {
+    if (typeof key === 'symbol' || key !== basis.keys[index]) return false;
+    const raw: unknown = Reflect.get(cost, key);
+    return (raw === null || typeof raw !== 'object') && Object.is(raw, Reflect.get(basis.row.cost, key));
+  });
+}
+
 /** The server services I/O between committed pricing operands; synchronous callers drain the same owner. */
 export function* repriceUsageAnalyticsResponseSteps(value: UsageAnalyticsQueryResponse, catalog: UsageModelPriceCatalog,
   overrides: UsageModelPriceOverridesV1 = {}, mode: UsageCostMode = 'auto',
   rankingDemand?: Pick<UsageAnalyticsQueryRequest, 'breakdowns' | 'includeLeaders' | 'topLimit'>,
-  shouldYield: () => boolean = () => true, reuse?: UsagePricingReuseSource): Generator<void, UsageAnalyticsQueryResponse, void> {
+  shouldYield: () => boolean = () => true, reuse?: UsagePricingReuseSource, groupRankedPrices = false): Generator<void, UsageAnalyticsQueryResponse, void> {
   const completed = readUsagePageCostProjectionBasis(value);
   const deferred = typeof reuse === 'function';
   if ((!reuse || deferred) && !rankingDemand && completed?.mode === mode
@@ -185,9 +200,18 @@ export function* repriceUsageAnalyticsResponseSteps(value: UsageAnalyticsQueryRe
   const cacheSavings = value.insights ? createUsageCacheSavingsAccumulator() : undefined;
   const estimateCost = createUsageModelCostEstimator(catalog, overrides, pricing);
   const contributions: UsageAnalyticsContribution[] = [];
+  // Ranked delivery can share a price for equal scalar operands while keeping the
+  // admitted sequence. Calendar insertion order and rank ties follow that sequence.
+  const groups = groupRankedPrices ? new Map<UsageModelCostEstimate, UsagePriceGroup>() : undefined;
   for (const row of value.contributions) {
     const categories = row.tokenCategories ?? resolveUsageTokenCategories(row.tokens, null);
-    const { estimate, cost } = priceUsageObservation(row.cost, row.modelId, categories, catalog, overrides, mode, estimateCost(row.modelId, categories));
+    const estimated = estimateCost(row.modelId, categories);
+    const group = estimated ? groups?.get(estimated) : undefined;
+    const projection = group && row.modelId === group.row.modelId && hasSameScalarUsageCost(row.cost, group)
+      ? group.projection
+      : priceUsageObservation(row.cost, row.modelId, categories, catalog, overrides, mode, estimated);
+    if (groups && estimated && !group) groups.set(estimated, { row, keys: Reflect.ownKeys(row.cost), projection });
+    const { estimate, cost } = projection;
     cacheSavings?.add(estimate, row.tokens);
     const existing = resolveUsageCostFacts(cost);
     const base = { tokens: row.tokens, eventCount: row.eventCount ?? 1, asOfMs: row.observedAtMs,
