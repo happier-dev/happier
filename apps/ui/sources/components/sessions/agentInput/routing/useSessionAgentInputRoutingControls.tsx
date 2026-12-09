@@ -23,6 +23,8 @@ import { useRunAnsweringEngine } from '@/components/sessions/runs/useRunAnswerin
 import { getScmDiffSummaryState, subscribeScmDiffSummaryState } from '@/sync/ops/scmDiffSummary/generate';
 
 const NO_ATTACHMENT_ROW_ITEMS: ReadonlyArray<AgentInputAttachmentsRowItem> = [];
+const NOOP_SUBSCRIBE = () => () => {};
+const READ_NULL = () => null;
 
 type SessionRecipientStateLike = Readonly<{
     recipient: ParticipantRecipientV1 | null;
@@ -63,8 +65,12 @@ export function useSessionAgentInputRoutingControls(params: Readonly<{
     // A question about one stop goes "To Walkthrough"; the stop it is about rides above the text as context
     // (lab WT3-D1 "Stop 3 · SettingsSheet.tsx L9–14 ×"), read from the saved revision it addresses.
     const scmDiscussion = params.recipientState.scmDiffSummaryDiscussion ?? null;
-    const readSaved = React.useCallback(() => selectScmDiffSummaryDiscussionSavedResult(getScmDiffSummaryState(), scmDiscussion), [scmDiscussion]);
-    const scmSaved = React.useSyncExternalStore(subscribeScmDiffSummaryState, readSaved, readSaved);
+    const subscribeSaved = scmDiscussion ? subscribeScmDiffSummaryState : NOOP_SUBSCRIBE;
+    const readSaved = React.useCallback(
+        () => (scmDiscussion ? selectScmDiffSummaryDiscussionSavedResult(getScmDiffSummaryState(), scmDiscussion) : null),
+        [scmDiscussion],
+    );
+    const scmSaved = React.useSyncExternalStore(subscribeSaved, scmDiscussion ? readSaved : READ_NULL, scmDiscussion ? readSaved : READ_NULL);
     const scmStopId = scmDiscussion?.stopIds?.[0] ?? null;
     const scmStop = React.useMemo(() => (scmSaved && scmStopId ? readWalkthroughStopContext(scmSaved, scmStopId) : null), [scmSaved, scmStopId]);
     const scmPendingLabel = scmDiscussion ? t('walkthrough.eyebrow') : null;
@@ -75,16 +81,25 @@ export function useSessionAgentInputRoutingControls(params: Readonly<{
         target.runIntent === 'scm_diff_summary' && target.recipient.kind === 'execution_run' && target.recipient.runId === recipient.runId
     )) ? recipient.runId : null;
     const walkthroughRecipient = Boolean(scmDiscussion || walkthroughRunId);
+    const subscribeResult = walkthroughRecipient ? subscribeScmDiffSummaryState : NOOP_SUBSCRIBE;
     const readResult = React.useCallback(() => (scmDiscussion
         ? selectScmDiffSummaryDiscussionResult(getScmDiffSummaryState(), scmDiscussion)
-        : selectScmDiffSummaryResultByRunId(getScmDiffSummaryState(), walkthroughRunId)), [scmDiscussion, walkthroughRunId]);
-    const scmResult = React.useSyncExternalStore(subscribeScmDiffSummaryState, readResult, readResult);
+        : walkthroughRunId
+            ? selectScmDiffSummaryResultByRunId(getScmDiffSummaryState(), walkthroughRunId)
+            : null), [scmDiscussion, walkthroughRunId]);
+    const scmResult = React.useSyncExternalStore(subscribeResult, walkthroughRecipient ? readResult : READ_NULL, walkthroughRecipient ? readResult : READ_NULL);
     const producer = React.useMemo(
         () => (walkthroughRecipient ? selectScmDiffSummaryProducerModel({ producer: scmResult?.output.success ? scmResult.output.producer : null, latestRun: null, savedResult: scmResult }) : null),
         [scmResult, walkthroughRecipient],
     );
-    const { engine } = useRunAnsweringEngine({ ...producer, backendTarget: producer?.backendTarget,
-        modelId: producer?.modelId, sessionId: params.sessionId, serverId: params.serverId });
+    const { engine } = useRunAnsweringEngine({
+        ...producer,
+        backendTarget: producer?.backendTarget,
+        modelId: producer?.modelId,
+        sessionId: walkthroughRecipient ? params.sessionId : null,
+        serverId: walkthroughRecipient ? params.serverId : null,
+        presented: walkthroughRecipient,
+    });
     const walkthroughEngine = walkthroughRecipient ? engine : undefined;
     const clearScmStops = params.recipientState.clearScmDiffSummaryStops;
     const attachmentRowItems = React.useMemo<ReadonlyArray<AgentInputAttachmentsRowItem>>(() => {
@@ -152,10 +167,10 @@ export function useSessionAgentInputRoutingControls(params: Readonly<{
         return chips.length > 0 ? chips : undefined;
     }, [deliveryChip, recipientChip]);
 
-    return {
+    return React.useMemo(() => ({
         extraActionChips,
         attachmentRowItems,
         participantRoutingDescriptor,
         ...(walkthroughEngine !== undefined ? { walkthroughEngine } : {}),
-    };
+    }), [attachmentRowItems, extraActionChips, participantRoutingDescriptor, walkthroughEngine]);
 }

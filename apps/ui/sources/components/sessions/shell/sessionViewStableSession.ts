@@ -198,7 +198,11 @@ export function useSessionViewShellSession(sessionId: string, expectedServerId?:
             return previousSession;
         };
     }, [sessionId, expectedServerId]);
-    return useStorage(selectShellSession);
+    const sessionScope = React.useMemo(
+        () => ({ sessions: sessionId ? [sessionId] : [] }),
+        [sessionId],
+    );
+    return useStorage(selectShellSession, sessionScope);
 }
 
 export function useSessionViewShellSessionSeq(sessionId: string): number {

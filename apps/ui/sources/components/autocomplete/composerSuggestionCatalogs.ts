@@ -74,6 +74,34 @@ export type PreflightComposerSuggestionCatalogSource = (() => Promise<ComposerSu
 }>;
 
 const EMPTY_PREFLIGHT_CATALOGS: ComposerSuggestionCatalogs = Object.freeze({});
+const EMPTY_VENDOR_PLUGINS: readonly ComposerSuggestionVendorPluginItem[] = Object.freeze([]);
+const EMPTY_SKILLS: readonly ComposerSuggestionSkillItem[] = Object.freeze([]);
+const normalizedVendorPluginsByRawCatalog = new WeakMap<object, readonly ComposerSuggestionVendorPluginItem[]>();
+const normalizedSkillsByRawCatalog = new WeakMap<object, readonly ComposerSuggestionSkillItem[]>();
+
+function readNormalizedVendorPlugins(rawCatalog: unknown): readonly ComposerSuggestionVendorPluginItem[] {
+    if (!rawCatalog || typeof rawCatalog !== 'object') return EMPTY_VENDOR_PLUGINS;
+    const cached = normalizedVendorPluginsByRawCatalog.get(rawCatalog);
+    if (cached !== undefined) return cached;
+    const normalized = readArray(rawCatalog, ['vendorPlugins', 'plugins', 'items'])
+        .map(normalizeVendorPlugin)
+        .filter((item): item is ComposerSuggestionVendorPluginItem => item !== null);
+    const result = normalized.length > 0 ? Object.freeze(normalized) : EMPTY_VENDOR_PLUGINS;
+    normalizedVendorPluginsByRawCatalog.set(rawCatalog, result);
+    return result;
+}
+
+function readNormalizedSkills(rawCatalog: unknown): readonly ComposerSuggestionSkillItem[] {
+    if (!rawCatalog || typeof rawCatalog !== 'object') return EMPTY_SKILLS;
+    const cached = normalizedSkillsByRawCatalog.get(rawCatalog);
+    if (cached !== undefined) return cached;
+    const normalized = readArray(rawCatalog, ['skills', 'items'])
+        .map(normalizeSkill)
+        .filter((item): item is ComposerSuggestionSkillItem => item !== null);
+    const result = normalized.length > 0 ? Object.freeze(normalized) : EMPTY_SKILLS;
+    normalizedSkillsByRawCatalog.set(rawCatalog, result);
+    return result;
+}
 
 export function createPreflightComposerSuggestionCatalogSource(
     params: Omit<MachineSessionCatalogProbeParams, 'capabilityParams'> & Readonly<{
@@ -276,12 +304,8 @@ export function readComposerSuggestionCatalogs(sessionId: string): ComposerSugge
     if (!metadata || typeof metadata !== 'object') return {};
     const record = metadata as Record<string, unknown>;
     return {
-        vendorPlugins: readArray(record.sessionVendorPluginCatalogV1, ['vendorPlugins', 'plugins', 'items'])
-            .map(normalizeVendorPlugin)
-            .filter((item): item is ComposerSuggestionVendorPluginItem => item !== null),
-        skills: readArray(record.sessionSkillCatalogV1, ['skills', 'items'])
-            .map(normalizeSkill)
-            .filter((item): item is ComposerSuggestionSkillItem => item !== null),
+        vendorPlugins: readNormalizedVendorPlugins(record.sessionVendorPluginCatalogV1),
+        skills: readNormalizedSkills(record.sessionSkillCatalogV1),
     };
 }
 

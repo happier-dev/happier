@@ -1,12 +1,15 @@
 import * as React from 'react';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
-import { useMachineDisplayById } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storageStore';
+import type { StorageState } from '@/sync/store/types';
 import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDisplayRenderable';
 import { isMachineDisplayHydrating, resolveMachineDisplayNameParts } from '@/utils/sessions/machineDisplayNames';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { readSessionListProjectHeaderMachineId, type SessionListProjectHeaderViewModelState } from './sessionListProjectHeaderViewModels';
 
 const EMPTY_HEADER_MACHINE_MAP: ReadonlyMap<string, string | null> = new Map();
+const EMPTY_MACHINES: readonly MachineDisplayRenderable[] = Object.freeze([]);
+const EMPTY_MACHINE_DISPLAY_BY_ID: Readonly<Record<string, MachineDisplayRenderable>> = Object.freeze({});
 
 /**
  * Names a Project header's Machine only when visible Project labels collide. A Project carries no
@@ -28,19 +31,40 @@ export function useSessionListGroupMachineFacts(input: Readonly<{
         }
         return ids;
     }, [input.active, input.listItems, input.headerState.projectDisplayByKey]);
-    const machineIds = React.useMemo(() => new Set([...headerMachineByGroup.values()]
-        .filter((id): id is string => id !== null)), [headerMachineByGroup]);
+    const sortedMachineIds = React.useMemo(() => {
+        if (headerMachineByGroup.size === 0) return [] as readonly string[];
+        const unique = new Set<string>();
+        for (const id of headerMachineByGroup.values()) {
+            if (id !== null) unique.add(id);
+        }
+        return unique.size > 0 ? [...unique].sort() : ([] as readonly string[]);
+    }, [headerMachineByGroup]);
+    const machineScope = React.useMemo(
+        () => (input.machinesById === undefined && sortedMachineIds.length > 0
+            ? { machineDisplayById: sortedMachineIds }
+            : undefined),
+        [input.machinesById, sortedMachineIds],
+    );
     const selectMachines = React.useMemo(() => {
-        let previous: readonly MachineDisplayRenderable[] = [];
+        let previous: readonly MachineDisplayRenderable[] = EMPTY_MACHINES;
         let previousKey = '';
-        return (inventory: Record<string, MachineDisplayRenderable>) => {
-            const next = Object.values(input.machinesById ?? inventory).filter(machine => machineIds.has(machine.id));
+        return (state: StorageState) => {
+            if (sortedMachineIds.length === 0) return EMPTY_MACHINES;
+            const inventory = input.machinesById ?? state.machineDisplayById ?? EMPTY_MACHINE_DISPLAY_BY_ID;
+            const next: MachineDisplayRenderable[] = [];
+            for (const id of sortedMachineIds) {
+                const machine = inventory[id];
+                if (machine) next.push(machine);
+            }
             const key = machineNameKeyFor(next);
-            if (key !== previousKey) { previous = next; previousKey = key; }
+            if (key !== previousKey) {
+                previous = next.length > 0 ? next : EMPTY_MACHINES;
+                previousKey = key;
+            }
             return previous;
         };
-    }, [input.machinesById, machineIds]);
-    const machines = useMachineDisplayById(selectMachines);
+    }, [input.machinesById, sortedMachineIds]);
+    const machines = useStorage(selectMachines, machineScope);
     const machineNameKey = machineNameKeyFor(machines);
     // The last published facts. A list update that leaves every header's name unchanged republishes
     // nothing, so the rows and headers reading these facts do not redraw for another Session's change.

@@ -40,6 +40,8 @@ export type { OptionPickerSelectedBand } from './optionPickerSelectedControlsSta
 export { OptionPickerBandRow } from './OptionPickerSelectedControls';
 
 const CUSTOM_EDITOR_ESCAPE_PRIORITY = ESCAPE_LAYER_PRIORITIES.modal + 1;
+const EMPTY_NOTES: readonly string[] = Object.freeze([]);
+const NOOP_REQUEST_CLOSE = () => {};
 
 const SELECTED_OPTION_CONTROLS = <OptionPickerSelectedControls />;
 
@@ -386,8 +388,8 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
     const probeActionCause = probeFailureCause?.actionCause;
     const probeFailureStatus = probeActionCause?.httpStatus ?? probeFailureCause?.httpStatus;
     // The state line is the failure's one voice, in a pane and a popover alike: it has the Retry a note cannot carry.
-    const notes = props.notes ?? [];
-    const headerNotes = multiColumn ? [] : notes;
+    const notes = props.notes ?? EMPTY_NOTES;
+    const headerNotes = multiColumn ? EMPTY_NOTES : notes;
     const optionTestIDPrefix = props.optionTestIDPrefix ?? 'model-picker-overlay-option';
     const refreshTestID = props.refreshTestID ?? 'model-picker-overlay-refresh';
     // SelectionList treats root identity changes as scope replacement. Keep
@@ -397,9 +399,6 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
     ], [props.options]);
     const sourceSections = props.sections ?? defaultSections;
     const totalOptionCount = sourceSections.reduce((sum, section) => sum + section.options.length, 0);
-    const optionKeys = React.useMemo(() => new Set(
-        sourceSections.flatMap((section) => section.options.map((option) => getValueKey(option.value))),
-    ), [getValueKey, sourceSections]);
 
     const selectedString = (
         props.canEnterCustomValue && props.getCustomValue
@@ -408,8 +407,19 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
                 ? props.selectedValue
                 : ''
     ).trim();
-    const selectedCustomValue = props.canEnterCustomValue
-        && selectedString.length > 0
+    const needsCustomOptionLookup = props.canEnterCustomValue && selectedString.length > 0;
+    const optionKeys = React.useMemo(() => {
+        if (!needsCustomOptionLookup) return null;
+        const keys = new Set<string>();
+        for (const section of sourceSections) {
+            for (const option of section.options) {
+                keys.add(getValueKey(option.value));
+            }
+        }
+        return keys;
+    }, [getValueKey, needsCustomOptionLookup, sourceSections]);
+    const selectedCustomValue = needsCustomOptionLookup
+        && optionKeys !== null
         && !optionKeys.has(selectedValueKey)
         ? selectedString
         : '';
@@ -510,22 +520,32 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
     // `expandedContent` for the selected row, so the other rows never construct it.
     const selectedControlsExpandedContent = props.selectedValues === undefined ? SELECTED_OPTION_CONTROLS : undefined;
 
+    // Keep favorite option callback references current without invalidating section descriptors
+    // when a parent passes a fresh `favoriteOptions` wrapper with unchanged `values` and slots.
+    const favoriteOptionsRef = React.useRef(props.favoriteOptions);
+    favoriteOptionsRef.current = props.favoriteOptions;
+    const hasFavoriteOptions = Boolean(props.favoriteOptions);
+    const favoriteValues = props.favoriteOptions?.values;
+    const favoriteShortcutSlots = props.favoriteOptions?.shortcutSlotByKey;
+
     const renderOptionVisuals = React.useCallback((option: OptionPickerOption<TValue>, valueKey: string) => {
-        const favorite = props.favoriteOptions?.values.has(valueKey) === true;
-        const favoritable = Boolean(props.favoriteOptions)
-            && (props.favoriteOptions?.isFavoritable?.(option) ?? true);
-        const canToggleFavorite = (selected: boolean) => favoritable && (props.favoriteActionVisibility === 'all' || selected || favorite);
+        const favorite = favoriteValues?.has(valueKey) === true;
+        const canToggleFavorite = (selected: boolean) => {
+            if (!hasFavoriteOptions) return false;
+            const favoritable = favoriteOptionsRef.current?.isFavoritable?.(option) ?? true;
+            return favoritable && (props.favoriteActionVisibility === 'all' || selected || favorite);
+        };
         const rightAccessory: SelectionListOption['rightAccessory'] = row => {
             const selected = row?.selected === true;
             const canToggle = canToggleFavorite(selected);
             if (!selected && !option.trailingStatusIcon && !option.attribution && !canToggle) return null;
             return <OptionTrailingAccessory option={option} valueKey={valueKey} selected={selected}
                 drawsSelectionMark={multiColumn} favorite={favorite} canToggleFavorite={canToggle}
-                optionTestIDPrefix={optionTestIDPrefix} favoriteOptions={props.favoriteOptions} card={multiColumn} />;
+                optionTestIDPrefix={optionTestIDPrefix} favoriteOptions={favoriteOptionsRef.current} card={multiColumn} />;
         };
         const rightAccessoryOutsidePressable: SelectionListOption['rightAccessoryOutsidePressable'] = row => canToggleFavorite(row?.selected === true);
         // The digit SelectionList dispatches for this favourite (one binding owner), named while the modifier is held.
-        const slot = props.favoriteOptions?.shortcutSlotByKey?.get(valueKey);
+        const slot = favoriteShortcutSlots?.get(valueKey);
         const slotHint = slot === undefined ? null
             : <FavoriteSlotHint slot={slot} testID={`${optionTestIDPrefix}-slot-hint:${valueKey}`} />;
         return {
@@ -541,9 +561,11 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
             rightAccessoryOutsidePressable,
         };
     }, [
+        favoriteShortcutSlots,
+        favoriteValues,
+        hasFavoriteOptions,
         optionTestIDPrefix,
         props.favoriteActionVisibility,
-        props.favoriteOptions,
         multiColumn,
     ]);
     const onOptionPressIn = React.useCallback(() => { selectionPressPendingRef.current = true; }, []);
@@ -572,6 +594,18 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
             ? { scopeKey: customValueScopeKey, kind: 'dismissed' }
             : null);
     });
+    const handleSelectionListSelect = useEventCallback((id: string) => {
+        const option = optionByKey.get(id);
+        if (!option || option.disabled) return;
+        settleCustomEditorBeforeSelect();
+        if (option.onActivate) {
+            option.onActivate();
+            return;
+        }
+        props.onSelect(option.value);
+    });
+    const handleSelectionListRequestClose = props.onRequestClose ?? NOOP_REQUEST_CLOSE;
+
     const controlsContextValue = React.useMemo(() => ({
         controls: props.selectedOptionControls,
         effortSurface: props.selectedOptionControlsSurface,
@@ -803,17 +837,8 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
                     selection={selectedValueKeys === null
                         ? undefined
                         : { kind: 'multiple', selectedIds: selectedValueKeys }}
-                    onSelect={(id) => {
-                        const option = optionByKey.get(id);
-                        if (!option || option.disabled) return;
-                        settleCustomEditorBeforeSelect();
-                        if (option.onActivate) {
-                            option.onActivate();
-                            return;
-                        }
-                        props.onSelect(option.value);
-                    }}
-                    onRequestClose={props.onRequestClose ?? (() => {})}
+                    onSelect={handleSelectionListSelect}
+                    onRequestClose={handleSelectionListRequestClose}
                     quickActionShortcuts={props.quickActionShortcuts}
                     onQuickActionModifierHeldChange={props.favoriteOptions?.shortcutSlotByKey ? setModifierHeld : undefined}
                     keyboardHintsEnabled={props.footerHints !== undefined}

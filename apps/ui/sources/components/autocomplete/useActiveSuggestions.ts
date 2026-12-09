@@ -175,6 +175,8 @@ function reconcileSuggestionSnapshot(params: Readonly<{
     });
 }
 
+const EMPTY_SUGGESTIONS: AutocompleteSuggestion[] = Object.freeze([]) as unknown as AutocompleteSuggestion[];
+
 export function useActiveSuggestions(
     query: string | null,
     source: ActiveSuggestionsSource,
@@ -191,7 +193,7 @@ export function useActiveSuggestions(
     const [state, setState] = React.useState<ActiveSuggestionState>({
         source: null,
         query: null,
-        suggestions: [],
+        suggestions: EMPTY_SUGGESTIONS,
         selected: -1,
         pinnedKey: null,
         selectionPending: false,
@@ -246,7 +248,7 @@ export function useActiveSuggestions(
                 const next: ActiveSuggestionState = {
                     source: ownSync,
                     query: null,
-                    suggestions: [],
+                    suggestions: EMPTY_SUGGESTIONS,
                     selected: -1,
                     pinnedKey: null,
                     selectionPending: false,
@@ -325,7 +327,7 @@ export function useActiveSuggestions(
 
     // If no query return empty suggestions
     if (!query || state.query !== query || state.source !== sync) {
-        return [[], -1, moveUp, moveDown, false, false, selectionForKind] as const;
+        return [EMPTY_SUGGESTIONS, -1, moveUp, moveDown, false, false, selectionForKind] as const;
     }
 
     // Return state suggestions

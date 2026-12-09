@@ -129,7 +129,7 @@ function resolveSharedContentPopoverOptions(
     };
 }
 
-export function AgentInputOverlayLayer(props: Readonly<{
+export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer(props: Readonly<{
     overlayAnchorRef: React.RefObject<View | null>;
     screenWidth: number;
 
@@ -225,7 +225,6 @@ export function AgentInputOverlayLayer(props: Readonly<{
     envVarsPopover?: SharedContentPopoverLike;
     onEnvVarsPopoverRequestClose: () => void;
 }>): React.ReactNode {
-    const menuAnchors: AgentInputMenuAnchorRefs = { actionMenu: props.actionMenuAnchorRef, actionMenuRow: props.actionMenuRowAnchorRef };
     const actionMenuSubmenu = useAgentInputActionMenuSubmenu({
         actions: props.actionMenuActions,
         menuOpen: props.showActionMenu,
@@ -233,6 +232,31 @@ export function AgentInputOverlayLayer(props: Readonly<{
         rowAnchorRef: props.actionMenuRowAnchorRef,
         returnToMenu: props.onActionMenuSubmenuReturn,
     });
+    const hasOpenActionMenu = props.showActionMenu && props.hasActionMenuPopoverSections;
+    const hasOpenAgentPicker = props.showAgentPicker && props.hasAgentPickerOptions;
+    const hasOpenSessionModePicker = props.showSessionModePicker && props.shouldRenderSessionModeChip;
+    const hasOpenMachinePopover = props.showMachinePopover && Boolean(props.machinePopover);
+    const hasOpenProfilePopover = props.showProfilePopover && Boolean(props.profilePopover);
+    const hasOpenPathPopover = props.showPathPopover && Boolean(props.pathPopover);
+    const hasOpenResumePopover = props.showResumePopover && Boolean(props.resumePopover);
+    const hasOpenEnvVarsPopover = props.showEnvVarsPopover && Boolean(props.envVarsPopover);
+    const hasOpenCollapsedExtra = Boolean(props.activeExtraCollapsedPopoverChip);
+    if (
+        !props.showPermissionPopover
+        && !hasOpenActionMenu
+        && !hasOpenAgentPicker
+        && !hasOpenSessionModePicker
+        && !hasOpenMachinePopover
+        && !hasOpenProfilePopover
+        && !hasOpenPathPopover
+        && !hasOpenResumePopover
+        && !hasOpenEnvVarsPopover
+        && !hasOpenCollapsedExtra
+    ) {
+        return null;
+    }
+
+    const menuAnchors: AgentInputMenuAnchorRefs = { actionMenu: props.actionMenuAnchorRef, actionMenuRow: props.actionMenuRowAnchorRef };
     const submenu = actionMenuSubmenu.submenu;
     // A picker a + menu row opened is that row's submenu, rendered inside the menu: the shared Popover then
     // hangs it beside its row, or pushes it inside the menu on a phone. The menu's content reads
@@ -247,10 +271,11 @@ export function AgentInputOverlayLayer(props: Readonly<{
         );
         return null;
     };
-    const sharedContentPopovers: AgentInputContentPopoverEntry[] = [
-        {
+    const sharedContentPopovers: AgentInputContentPopoverEntry[] = [];
+    if (props.showPermissionPopover) {
+        sharedContentPopovers.push({
             key: 'permission',
-            open: props.showPermissionPopover,
+            open: true,
             anchorRef: resolvePopoverAnchorRef(props.permissionPopoverAnchor, props.permissionChipAnchorRef, menuAnchors),
             submenu: props.permissionPopoverAnchor === 'actionMenuRow',
             content: (
@@ -267,10 +292,12 @@ export function AgentInputOverlayLayer(props: Readonly<{
             onRequestClose: props.onPermissionPopoverRequestClose,
             maxHeightCap: 420,
             maxWidthCap: 420,
-        },
-        {
+        });
+    }
+    if (hasOpenActionMenu) {
+        sharedContentPopovers.push({
             key: 'actionMenu',
-            open: props.showActionMenu && props.hasActionMenuPopoverSections,
+            open: true,
             anchorRef: props.actionMenuAnchorRef,
             // A menu that pushes its row pickers (a phone panel or sheet) opens them by press only, as the shared
             // dropdown does. With hover intent, the menu hidden under a pushed picker read the mouse as leaving and
@@ -295,8 +322,8 @@ export function AgentInputOverlayLayer(props: Readonly<{
             edgeFades: { top: true, bottom: true, size: 28 },
             edgeIndicators: true,
             initialVisibility: { bottom: true },
-        },
-    ];
+        });
+    }
 
     if (
         props.activeExtraCollapsedPopoverChip?.collapsedContentPopover
@@ -322,10 +349,10 @@ export function AgentInputOverlayLayer(props: Readonly<{
         });
     }
 
-    if (props.machinePopover) {
+    if (hasOpenMachinePopover && props.machinePopover) {
         sharedContentPopovers.push({
             key: 'machine',
-            open: props.showMachinePopover,
+            open: true,
             anchorRef: resolvePopoverAnchorRef(props.machinePopoverAnchor, props.machineChipAnchorRef, menuAnchors),
             submenu: props.machinePopoverAnchor === 'actionMenuRow',
             content: props.machinePopover.renderContent,
@@ -334,10 +361,10 @@ export function AgentInputOverlayLayer(props: Readonly<{
         });
     }
 
-    if (props.profilePopover) {
+    if (hasOpenProfilePopover && props.profilePopover) {
         sharedContentPopovers.push({
             key: 'profile',
-            open: props.showProfilePopover,
+            open: true,
             anchorRef: resolvePopoverAnchorRef(props.profilePopoverAnchor, props.profileChipAnchorRef, menuAnchors),
             submenu: props.profilePopoverAnchor === 'actionMenuRow',
             content: props.profilePopover.renderContent,
@@ -346,10 +373,10 @@ export function AgentInputOverlayLayer(props: Readonly<{
         });
     }
 
-    if (props.pathPopover) {
+    if (hasOpenPathPopover && props.pathPopover) {
         sharedContentPopovers.push({
             key: 'path',
-            open: props.showPathPopover,
+            open: true,
             anchorRef: resolvePopoverAnchorRef(props.pathPopoverAnchor, props.pathChipAnchorRef, menuAnchors),
             submenu: props.pathPopoverAnchor === 'actionMenuRow',
             content: props.pathPopover.renderContent,
@@ -358,10 +385,10 @@ export function AgentInputOverlayLayer(props: Readonly<{
         });
     }
 
-    if (props.resumePopover) {
+    if (hasOpenResumePopover && props.resumePopover) {
         sharedContentPopovers.push({
             key: 'resume',
-            open: props.showResumePopover,
+            open: true,
             anchorRef: resolvePopoverAnchorRef(props.resumePopoverAnchor, props.resumeChipAnchorRef, menuAnchors),
             submenu: props.resumePopoverAnchor === 'actionMenuRow',
             content: props.resumePopover.renderContent,
@@ -370,10 +397,10 @@ export function AgentInputOverlayLayer(props: Readonly<{
         });
     }
 
-    if (props.envVarsPopover) {
+    if (hasOpenEnvVarsPopover && props.envVarsPopover) {
         sharedContentPopovers.push({
             key: 'envVars',
-            open: props.showEnvVarsPopover,
+            open: true,
             anchorRef: resolvePopoverAnchorRef(props.envVarsPopoverAnchor, props.envVarsChipAnchorRef, menuAnchors),
             submenu: props.envVarsPopoverAnchor === 'actionMenuRow',
             content: props.envVarsPopover.renderContent,
@@ -559,4 +586,4 @@ export function AgentInputOverlayLayer(props: Readonly<{
 
         </>
     );
-}
+});

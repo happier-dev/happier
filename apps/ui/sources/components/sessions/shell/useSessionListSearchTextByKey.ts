@@ -138,10 +138,17 @@ function collectWorkflowRunKeys(items: ReadonlyArray<SessionListIndexItem>): rea
     return keys;
 }
 
+type CachedSessionSearchTextEntry = Readonly<{
+    renderable: SessionListRenderableSession | null;
+    text: string;
+    primaryText: string;
+}>;
+
 function buildSearchTextProjection(
     state: StorageState,
     sessionKeys: ReadonlyArray<SessionSearchKey>,
     organization?: SessionListSearchOrganization,
+    cacheByKey?: Map<string, CachedSessionSearchTextEntry>,
 ): Pick<SessionListSearchTextProjection, 'searchableTextBySessionKey' | 'primarySearchableTextBySessionKey'> {
     const out: Record<string, string> = {};
     const primary: Record<string, string> = {};
@@ -154,6 +161,12 @@ function buildSearchTextProjection(
             entry.serverId,
             entry.sessionId,
         );
+        const cached = cacheByKey?.get(entry.key);
+        if (cached && cached.renderable === renderable) {
+            if (cached.text) out[entry.key] = cached.text;
+            if (cached.primaryText) primary[entry.key] = cached.primaryText;
+            continue;
+        }
         const metadata = renderable?.metadata ?? null;
         const workspaceDisplayLabel = organization
             ? resolveSessionWorkspaceDisplayPresentation({
@@ -176,6 +189,7 @@ function buildSearchTextProjection(
             workspaceDisplayLabel,
         });
         if (primaryText) primary[entry.key] = primaryText;
+        cacheByKey?.set(entry.key, { renderable, text, primaryText });
     }
 
     return {
@@ -230,6 +244,7 @@ function createSessionListSearchTextProjectionSelector(
 ): (state: StorageState) => SessionListSearchTextProjection {
     const sessionKeys = collectSessionKeys(items);
     const runKeys = collectWorkflowRunKeys(items);
+    const sessionTextCacheByKey = new Map<string, CachedSessionSearchTextEntry>();
     let previousState: StorageState | null = null;
     let previousDeltaRevision: number | null = null;
     let previousResult: SessionListSearchTextProjection | null = null;
@@ -263,7 +278,7 @@ function createSessionListSearchTextProjectionSelector(
 
         const sessions = sessionsUnchanged && previousResult
             ? previousResult
-            : buildSearchTextProjection(state, sessionKeys, organization);
+            : buildSearchTextProjection(state, sessionKeys, organization, sessionTextCacheByKey);
         const searchableTextBySessionKey = previousResult
             ? reuseSearchTextMap(previousResult.searchableTextBySessionKey, sessions.searchableTextBySessionKey)
             : sessions.searchableTextBySessionKey;
@@ -300,11 +315,25 @@ export function useSessionListSearchTextByKey(
     enabled: boolean,
     organization?: SessionListSearchOrganization,
 ): SessionListSearchTextProjection {
-    const searchRuns = enabled && items.some((item) => item.type === 'workflow_run');
+    const runStoreKeys = React.useMemo(() => {
+        if (!enabled) return [] as readonly string[];
+        const keys = new Set<string>();
+        for (const item of items) {
+            if (item.type === 'workflow_run' && item.serverId && item.runId) {
+                keys.add(workflowRunStoreKey(item.runId));
+            }
+        }
+        return keys.size > 0 ? [...keys] : ([] as readonly string[]);
+    }, [enabled, items]);
+    const searchRuns = runStoreKeys.length > 0;
     const workflowRunScope = useStorage(useShallow((state) => searchRuns ? state.profileScope ?? null : null));
     const selector = React.useMemo(
         () => createSessionListSearchTextProjectionSelector(items, enabled, organization, workflowRunScope),
         [enabled, items, organization, workflowRunScope],
     );
-    return useStorage(useShallow(selector));
+    const storageScope = React.useMemo(
+        () => (searchRuns ? { workflowRunsById: runStoreKeys } : undefined),
+        [runStoreKeys, searchRuns],
+    );
+    return useStorage(useShallow(selector), storageScope);
 }

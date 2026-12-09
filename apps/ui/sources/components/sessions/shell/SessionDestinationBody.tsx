@@ -217,15 +217,22 @@ export function SessionDestinationBody(props: Readonly<{
         explicitSurface: explicitMobileSurfaceHint,
         companionAddressQualified: routeSessionAddress !== null,
     });
-    const sessionCached = useStorage((state) => Boolean(selectSessionViewShellSessionForRouteState(
-        {
-            sessions: state.sessions,
-            sessionListIndexByServerId: state.sessionListIndexByServerId,
-            sessionListRowsByServerId: state.sessionListRowsByServerId,
-        },
-        sessionId,
-        expectedSessionServerId,
-    )));
+    const sessionCacheScope = React.useMemo(
+        () => ({ sessions: sessionId ? [sessionId] : [] }),
+        [sessionId],
+    );
+    const sessionCached = useStorage(
+        (state) => Boolean(selectSessionViewShellSessionForRouteState(
+            {
+                sessions: state.sessions,
+                sessionListIndexByServerId: state.sessionListIndexByServerId,
+                sessionListRowsByServerId: state.sessionListRowsByServerId,
+            },
+            sessionId,
+            expectedSessionServerId,
+        )),
+        sessionCacheScope,
+    );
     const authRecoveryState = React.useMemo(() => {
         return resolveSessionRouteAuthRecoveryState({
             routeParams: params as Record<string, string | string[] | undefined>,

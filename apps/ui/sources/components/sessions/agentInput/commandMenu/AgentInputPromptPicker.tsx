@@ -70,6 +70,8 @@ const PICKER_LIST_MIN_WIDTH_PX = 240;
 const PICKER_WINDOW_MARGIN_PX = 16;
 const PICKER_HEIGHT = 380;
 const EMPTY_FOLDERS: ReadonlyMap<string, string> = new Map();
+const EMPTY_SESSION_NAMES_ARRAY: readonly string[] = Object.freeze([]);
+const EMPTY_SESSION_NAMES_MAP: ReadonlyMap<string, string> = new Map();
 
 /** This data-active leaf is mounted by the composer controller only while open. */
 export function AgentInputPromptPicker(props: AgentInputPromptPickerProps) {
@@ -86,11 +88,17 @@ export function AgentInputPromptPicker(props: AgentInputPromptPickerProps) {
 /** Names of the sessions the loaded history came from, read only while the picker is open. */
 function usePromptPickerSessionNames(entries: UserMessageHistoryEntriesSnapshot['entries']): ReadonlyMap<string, string> {
     const ids = React.useMemo(() => [...new Set(entries.map((entry) => entry.sessionId))], [entries]);
-    const names = useStorage(useShallow((state) => ids.map((id) => {
-        const session = state.sessions[id];
-        return session ? getSessionName(session, session.serverId) : '';
-    })));
-    return React.useMemo(() => new Map(ids.map((id, index) => [id, names[index] ?? ''])), [ids, names]);
+    const scope = React.useMemo(() => ({ sessions: ids }), [ids]);
+    const names = useStorage(useShallow((state) => {
+        if (ids.length === 0) return EMPTY_SESSION_NAMES_ARRAY;
+        return ids.map((id) => {
+            const session = state.sessions[id];
+            return session ? getSessionName(session, session.serverId) : '';
+        });
+    }), scope);
+    return React.useMemo(() => (ids.length === 0
+        ? EMPTY_SESSION_NAMES_MAP
+        : new Map(ids.map((id, index) => [id, names[index] ?? '']))), [ids, names]);
 }
 
 export type PromptPickerViewProps = AgentInputPromptPickerProps & Readonly<{

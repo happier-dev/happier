@@ -70,6 +70,7 @@ type SessionReachableDisplay = Readonly<{
 const EMPTY_PINNED_KEY_SET: ReadonlySet<string> = new Set();
 const EMPTY_SESSION_LIST_ROW_RENDERABLES_BY_KEY = new Map<string, SessionListRenderableSession>() as ReadonlyMap<string, SessionListRenderableSession>;
 const EMPTY_ROW_VIEW_MODELS: ReadonlyArray<SessionListRowViewModel | null> = Object.freeze([]);
+const EMPTY_LIST_ITEMS = Object.freeze([]) as unknown as Array<SessionListIndexItem>;
 
 function reuseEqualReadonlyMap<K, V>(
     previous: ReadonlyMap<K, V> | null,
@@ -407,7 +408,7 @@ export function useSessionListRenderModels(input: Readonly<{
             resolveRunOriginSession: otherMatches.resolveRunOriginSession,
         });
     }, [input.headerFilters, input.searchOtherMatches, input.paneState.visibleSessionListIndex, selectionScopeListItems, visibleListItems]);
-    const listItems = (filteredListItems ?? []) as Array<SessionListIndexItem>;
+    const listItems = (filteredListItems ?? EMPTY_LIST_ITEMS) as Array<SessionListIndexItem>;
     const audienceAddresses = React.useMemo(() => selectionScopeListItems.flatMap((item) => {
         if (item.type !== 'session') return [];
         const address = normalizeSessionAddress(item.serverId, item.sessionId);
@@ -491,6 +492,10 @@ export function useSessionListRenderModels(input: Readonly<{
     );
     const previousRowRenderablesRef = React.useRef<ReadonlyMap<string, SessionListRenderableSession> | null>(null);
     const rowRenderableByKey = React.useMemo(() => {
+        if (!deriveRowViewModels) {
+            previousRowRenderablesRef.current = EMPTY_SESSION_LIST_ROW_RENDERABLES_BY_KEY;
+            return EMPTY_SESSION_LIST_ROW_RENDERABLES_BY_KEY;
+        }
         const next = resolveCachedSessionListRowRenderablesForItems({
             items: listItems,
             subscribedRowRenderableByKey,
@@ -500,9 +505,17 @@ export function useSessionListRenderModels(input: Readonly<{
         const stable = reuseEqualReadonlyMap(previousRowRenderablesRef.current, next);
         previousRowRenderablesRef.current = stable;
         return stable;
-    }, [audience.credentialBindingsByServerId, listItems, subscribedRowRenderableByKey]);
+    }, [audience.credentialBindingsByServerId, deriveRowViewModels, listItems, subscribedRowRenderableByKey]);
     const previousSelectionScopeRowRenderablesRef = React.useRef<ReadonlyMap<string, SessionListRenderableSession> | null>(null);
     const selectionScopeRowRenderableByKey = React.useMemo(() => {
+        if (!deriveRowViewModels) {
+            previousSelectionScopeRowRenderablesRef.current = EMPTY_SESSION_LIST_ROW_RENDERABLES_BY_KEY;
+            return EMPTY_SESSION_LIST_ROW_RENDERABLES_BY_KEY;
+        }
+        if (selectionScopeListItems === listItems) {
+            previousSelectionScopeRowRenderablesRef.current = rowRenderableByKey;
+            return rowRenderableByKey;
+        }
         const next = resolveCachedSessionListRowRenderablesForItems({
             items: selectionScopeListItems,
             subscribedRowRenderableByKey,
@@ -512,7 +525,7 @@ export function useSessionListRenderModels(input: Readonly<{
         const stable = reuseEqualReadonlyMap(previousSelectionScopeRowRenderablesRef.current, next);
         previousSelectionScopeRowRenderablesRef.current = stable;
         return stable;
-    }, [audience.credentialBindingsByServerId, selectionScopeListItems, subscribedRowRenderableByKey]);
+    }, [audience.credentialBindingsByServerId, deriveRowViewModels, listItems, rowRenderableByKey, selectionScopeListItems, subscribedRowRenderableByKey]);
     // Deferred rows own their time-dependent presentation at the row boundary.
     const clocksActive = input.clocksActive !== false && deriveRowViewModels;
     const relativeNowMs = useSessionListRelativeNowMs(clocksActive);
@@ -628,7 +641,7 @@ export function useSessionListRenderModels(input: Readonly<{
         input.hideInactiveSessions,
         input.identityDisplay,
         deriveRowViewModels,
-        audience,
+        audience.presentationsBySessionKey,
         listItems,
         normalizedShellState.sessionTags,
         relativeNowMs,
@@ -649,6 +662,9 @@ export function useSessionListRenderModels(input: Readonly<{
     );
     const liveSelectionScopeRowViewModels = React.useMemo(() => {
         if (!deriveRowViewModels || selectionScopeListItems.length === 0) return EMPTY_ROW_VIEW_MODELS;
+        if (selectionScopeListItems === listItems && selectionScopeRowRenderableByKey === rowRenderableByKey) {
+            return liveRowViewModels;
+        }
         return buildSessionListRowViewModels({
             audiencePresentationsBySessionKey: audience.presentationsBySessionKey,
             listItems: selectionScopeListItems,
@@ -680,10 +696,13 @@ export function useSessionListRenderModels(input: Readonly<{
         input.showPinnedServerBadge,
         input.showServerBadge,
         deriveRowViewModels,
-        audience,
+        audience.presentationsBySessionKey,
+        listItems,
+        liveRowViewModels,
         normalizedShellState.sessionTags,
         pinnedKeySet,
         relativeNowMs,
+        rowRenderableByKey,
         runtimeNowMs,
         selectionScopeListItems,
         selectionScopeRowRenderableByKey,
