@@ -320,6 +320,9 @@ export const PlansConfigV1Schema = lazyZodSchema(() => z.strictObject({
       }
     }
   });
+  if (config.teams && !seen.has(config.teams.limitsFromPlanId)) {
+    ctx.addIssue({ code: 'custom', path: ['teams', 'limitsFromPlanId'], message: 'must name a configured plan' });
+  }
   if (config.alwaysOn) {
     const plan = config.plans.find(({ id }) => id === config.alwaysOn?.planId);
     if (!plan?.prices.some(({ interval }) => interval === 'month')) {

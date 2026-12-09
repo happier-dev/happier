@@ -135,6 +135,26 @@ describe('plan retention through the production sweep', () => {
         }
     });
 
+    it('preserves paid Team tool output if the configured Team tier no longer exists', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: randomUUID(), paidSeats: 2 } });
+        await db.teamMembership.create({ data: { accountId: account.id, teamId: team.id, role: 'member' } });
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', currentStorageState: 'hosted',
+        } });
+        const message = await db.sessionMessage.create({ data: {
+            sessionId: session.id, seq: 1, content, createdAt: daysAgo(45), toolOutputBytes: bytes,
+        } });
+        const invalidEnv = { ...env, HAPPIER_PLANS__CONFIG: JSON.stringify({
+            v: 1, graceDays: 90, plans: [tier('lite', 60), tier('plus', 90)],
+            teams: { freeSeats: 0, limitsFromPlanId: 'missing', seatPrices: [] }, supporter: null,
+        }) };
+        await runRetentionSweep({ policy: readRetentionPolicyFromEnv(invalidEnv), env: invalidEnv, now });
+        expect(await db.sessionMessage.findUniqueOrThrow({ where: { id: message.id } })).toMatchObject({
+            toolOutputBytes: bytes, toolOutputExpiredAfterDays: null,
+        });
+    });
+
     it('keeps Cloud Lite tool output through the 30-day cutoff', async () => {
         const cloudEnv = {
             ...env,

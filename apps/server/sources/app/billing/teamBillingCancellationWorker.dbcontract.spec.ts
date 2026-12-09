@@ -1,3 +1,4 @@
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
@@ -73,7 +74,7 @@ it("recovers first Team payments with lost webhooks and revokes late payments to
         POLAR_WEBHOOK_SECRET: `whsec_${Buffer.from("polar-team-checkout-sweep-fixture").toString("base64")}`,
         HAPPIER_FEATURE_PLANS__ENABLED: "true",
         HAPPIER_PLANS__CONFIG: JSON.stringify({
-            v: 1, graceDays: 90, plans: [], supporter: null,
+            v: 1, graceDays: 90, plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans, supporter: null,
             teams: {
                 freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId,
                 seatPrices: [{ interval: "month", amountMinor: 2400, currency: "usd" }],

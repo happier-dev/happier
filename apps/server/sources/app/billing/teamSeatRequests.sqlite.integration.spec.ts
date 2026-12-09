@@ -1,3 +1,4 @@
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -24,7 +25,7 @@ describe('Team seat request decisions (SQLite integration)', () => {
         ] });
         const app = createAuthenticatedTestApp();
         const env = { HAPPIER_PLANS__CONFIG: JSON.stringify({
-            v: 1, graceDays: 90, plans: [], supporter: null,
+            v: 1, graceDays: 90, plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans, supporter: null,
             teams: { freeSeats: 3, limitsFromPlanId: 'plus', seatPrices: [] },
         }) };
         const polar = { listSubscriptionsForTeam: vi.fn(async () => []),

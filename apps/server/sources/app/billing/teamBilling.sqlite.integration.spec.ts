@@ -1,3 +1,4 @@
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { createHmac, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -117,7 +118,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
             POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
             HAPPIER_FEATURE_PLANS__ENABLED: "true",
             HAPPIER_PLANS__CONFIG: JSON.stringify({
-                v: 1, graceDays: 90, plans: [], supporter: null,
+                v: 1, graceDays: 90, plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans, supporter: null,
                 teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [] },
             }),
         }, fetchImpl });
@@ -244,7 +245,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
         const env = {
             POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
             HAPPIER_PLANS__CONFIG: JSON.stringify({
-                v: 1, graceDays: 90, plans: [], supporter: null,
+                v: 1, graceDays: 90, plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans, supporter: null,
                 teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [] },
             }),
         };
@@ -317,7 +318,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
         const env = {
             POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
             HAPPIER_PLANS__CONFIG: JSON.stringify({
-                v: 1, graceDays: 90, plans: [], supporter: null,
+                v: 1, graceDays: 90, plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans, supporter: null,
                 teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [] },
             }),
         };
@@ -354,7 +355,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
                     POLAR_WEBHOOK_SECRET: `whsec_${signingKey.toString("base64")}`,
                     HAPPIER_FEATURE_PLANS__ENABLED: "true",
                     HAPPIER_PLANS__CONFIG: JSON.stringify({
-                        v: 1, graceDays: 90, plans: [], supporter: null,
+                        v: 1, graceDays: 90, plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans, supporter: null,
                         teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices },
                     }),
                 },
@@ -399,7 +400,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
         });
         vi.stubEnv("POLAR_ACCESS_TOKEN", "polar_oat_team_fixture");
         vi.stubEnv("HAPPIER_PLANS__CONFIG", JSON.stringify({
-            v: 1, graceDays: 90, plans: [], supporter: null,
+            v: 1, graceDays: 90, plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans, supporter: null,
             teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [] },
         }));
         vi.stubGlobal("fetch", listOrPatch);
@@ -435,7 +436,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
             POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
             POLAR_WEBHOOK_SECRET: `whsec_${signingKey.toString("base64")}`,
             HAPPIER_PLANS__CONFIG: JSON.stringify({
-                v: 1, graceDays: 90, plans: [], supporter: null,
+                v: 1, graceDays: 90, plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans, supporter: null,
                 teams: {
                     freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId,
                     seatPrices: [{ interval: "month", amountMinor: 2400, currency: "usd" }],
@@ -556,7 +557,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
         const env = {
             POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
             HAPPIER_PLANS__CONFIG: JSON.stringify({
-                v: 1, graceDays: 90, plans: [], supporter: null,
+                v: 1, graceDays: 90, plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans, supporter: null,
                 teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [{ interval: "month", amountMinor: 2400, currency: "usd" }] },
             }),
         };
