@@ -47,7 +47,8 @@ import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { auth } from '@/app/auth/auth';
-import { issueRestrictedControllerEnrollmentInTx } from '@/app/machines/managed/restrictedControllerEnrollment';
+import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import { issueRestrictedControllerEnrollmentInTx, issueRestrictedControllerMachineEnrollmentInTx, readRestrictedControllerEnrollmentInTx } from '@/app/machines/managed/restrictedControllerEnrollment';
 import { reportManagedStoppedObservationInTx } from '@/app/machines/managed/managedMutations';
 import { startHostedPresetWorker } from './hostedPresetWorker';
 import { reconcileHostedManagedMachine } from './hostedMachineReconciliation';
@@ -161,6 +162,52 @@ function buildWorkflowRecipe(presetId: string, templateVersion: number, controll
 }
 
 describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Machine reuse, and shared reconciliation', () => {
+    it('selects Restricted enrollment for a daemon-acquired guest without a Workflow Run', async () => {
+        writerSelection.enabled = true;
+        const account = await createRotatedE2eeAccount({ seed: 39 });
+        const controller = { machineId: randomUUID(), installationId: randomUUID() };
+        await db.machine.create({ data: { id: controller.machineId, installationId: controller.installationId,
+            accountId: account.accountId, metadata: 'controller', active: true } });
+        const requestId = randomUUID();
+        const row = await db.managedMachine.create({ data: {
+            homeId, custodianAccountId: account.accountId, controllerMachineId: controller.machineId,
+            controllerInstallationId: controller.installationId, admittedActionRequestId: requestId,
+            admittedInput: {}, allocation: 'bound', launch: {}, retention: { kind: 'until-delete' },
+            wakeOnAcceptedMessage: false,
+        } });
+        const prepare = () => inTx(tx => readRestrictedControllerEnrollmentInTx(tx, row, requestId, controller));
+        const context = await prepare();
+        expect(context).toMatchObject({ kind: 'machine', accountBinding: {
+            binding: { homeId, accountId: account.accountId },
+        } });
+        if (context.kind !== 'machine') throw new Error('Expected the ordinary guest binding context');
+        const guest = await createXWingDraft11Recipient(randomBytes(32));
+        const replacement = await createXWingDraft11Recipient(randomBytes(32));
+        const installationId = randomUUID();
+        const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId: account.accountId, managedId: row.id, installationId });
+        const installationBinding = await signMachineInstallationBindingV1({ payload: { v: 1, homeId, accountId: account.accountId,
+            machineId, installationId, installationEd25519Pk: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url'),
+            installationXWingPk: encodeBase64(guest.publicKey, 'base64url') }, accountMlDsa65Pk: context.accountBinding.binding.mlDsa65Pk,
+            recoverySecret: new Uint8Array(32).fill(51), randomBytes });
+        guest.secretKey.fill(0);
+        replacement.secretKey.fill(0);
+        if (!installationBinding) throw new Error('Expected a signed ordinary guest binding');
+        const issue = (binding: typeof installationBinding, managedId = row.id) => inTx(tx => issueRestrictedControllerMachineEnrollmentInTx(tx, {
+            homeId, accountId: account.accountId, managedId, requestId, accountBinding: context.accountBinding, installationBinding: binding,
+        }));
+        await expect(issue({ ...installationBinding, installationXWingPk: encodeBase64(replacement.publicKey, 'base64url') }))
+            .rejects.toMatchObject({ code: 'permission_denied' });
+        await expect(issue(installationBinding, randomUUID())).rejects.toMatchObject({ code: 'permission_denied' });
+        const { token } = await issue(installationBinding);
+        expect((await auth.verifyToken(token))?.restrictedMachine).toEqual({ v: 1, homeId, machineId, installationId,
+            managedEnrollment: { managedId: row.id, requestId } });
+        await db.machine.update({ where: { id: controller.machineId }, data: { accessClass: 'restricted' } });
+        await expect(prepare()).rejects.toMatchObject({ code: 'no_trusted_machine_online' });
+        await db.machine.update({ where: { id: controller.machineId }, data: { accessClass: 'full' } });
+        await db.account.update({ where: { id: account.accountId }, data: { cloudMachineDefaultAccess: 'full' } });
+        await expect(prepare()).resolves.toEqual({ kind: 'full' });
+    });
+
     it('arms an Account-sealed Workflow grant in the definition write and withdraws it on disarm', async () => {
         writerSelection.enabled = true;
         const plainAccount = await db.account.create({ data: { encryptionMode: 'plain' } });

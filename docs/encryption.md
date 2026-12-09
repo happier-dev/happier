@@ -6129,6 +6129,13 @@ without an installation key requires re-pairing.
 - An unbound Account app sign-in can read or save `cloudMachineDefaultAccess`
   using `GET` or `PUT /v1/account/cloud-machine-default-access`. The stored
   preference starts at Restricted and applies to eligible new placements.
+  With the PQC writer active, an eligible first-person daemon acquisition reads
+  this preference during signed enrollment. The Full controller signs the new
+  guest's Ed25519 and X-Wing keys from the pinned bootstrap. Home issues an exact
+  installation credential, and the guest registers one Machine data key sealed
+  for the Account and for the installation. Missing current signing custody
+  yields `no_trusted_machine_online`. An armed Workflow also carries its
+  separately authenticated Run box over the same bootstrap.
   Happier-operated infrastructure requires Restricted access.
   Unavailable or concealed Machines stay absent. The projection confers no
   installation or key-transfer authority.

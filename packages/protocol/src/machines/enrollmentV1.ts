@@ -1,3 +1,5 @@
+import { sha256 } from '@noble/hashes/sha2';
+import { bytesToHex } from '@noble/hashes/utils';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ManagedEnrollmentCorrelationV1Schema, ManagedEnrollmentFullCorrelationV1Schema } from './managed/actionsV1.js';
@@ -61,18 +63,34 @@ const RestrictedRunEnrollmentBindingV1Schema = lazyZodSchema(() => z.strictObjec
   installationBinding: MachineInstallationBindingV1Schema,
   restrictedRunGrant: ManagedRestrictedRunDeliveryV1Schema,
 }));
-export const ManagedRestrictedEnrollmentRegistrationV1Schema = lazyZodSchema(() => z.strictObject({
-  ...RestrictedRunEnrollmentBindingV1Schema.shape, managedId: id(), installationId: id(), token: id(),
-  accountMlDsa65Pk: AccountPqEnrollmentBindingV1Schema.shape.mlDsa65Pk,
-  accountXWingPk: AccountPqEnrollmentBindingV1Schema.shape.xWingDraft11Pk,
-}));
+export const ManagedRestrictedEnrollmentRegistrationV1Schema = lazyZodSchema(() => {
+  const recipient = {
+    installationBinding: MachineInstallationBindingV1Schema, managedId: id(), installationId: id(), token: id(),
+    accountMlDsa65Pk: AccountPqEnrollmentBindingV1Schema.shape.mlDsa65Pk,
+    accountXWingPk: AccountPqEnrollmentBindingV1Schema.shape.xWingDraft11Pk,
+  };
+  return z.union([
+    z.strictObject({ ...recipient, restrictedRunGrant: ManagedRestrictedRunDeliveryV1Schema }),
+    z.strictObject({ ...recipient, kind: z.literal('machine') }),
+  ]);
+});
 export type ManagedRestrictedEnrollmentRegistrationV1 = z.infer<typeof ManagedRestrictedEnrollmentRegistrationV1Schema>;
 
-/** A signed controller requests the arm, then submits its binding/proof for scoped credential issuance. */
+/** Bind the Account-signed guest Machine identity to the retained managed allocation. */
+export function deriveManagedRestrictedMachineIdV1(input: Readonly<{
+  homeId: string; accountId: string; managedId: string; installationId: string;
+}>): string {
+  const { homeId, accountId, managedId, installationId } = input;
+  const digest = sha256(new TextEncoder().encode(JSON.stringify([homeId, accountId, managedId, installationId])));
+  return `managed_guest_${bytesToHex(digest)}`;
+}
+
+/** A signed controller requests enrollment context, then submits its installation binding and any Run grant. */
 export const ManagedRestrictedEnrollmentActionV1Schema = lazyZodSchema(() => {
   const operation = { restrictedEnrollment: z.union([
     z.strictObject({ kind: z.literal('prepare') }),
     z.strictObject({ kind: z.literal('issue'), ...RestrictedRunEnrollmentBindingV1Schema.shape }),
+    z.strictObject({ kind: z.literal('issue-machine'), installationBinding: MachineInstallationBindingV1Schema }),
   ]) };
   return z.union([
     z.strictObject({ ...ManagedEnrollmentFullCorrelationV1Schema.shape, ...operation }),
@@ -81,6 +99,7 @@ export const ManagedRestrictedEnrollmentActionV1Schema = lazyZodSchema(() => {
 });
 export const ManagedRestrictedEnrollmentContextV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('full') }),
+  z.strictObject({ kind: z.literal('machine'), accountBinding: AccountPqCurrentBindingProofSchema }),
   z.strictObject({
     kind: z.literal('restricted'), grant: AccountArmedWorkflowGrantV1Schema, accountBinding: AccountPqCurrentBindingProofSchema,
     frozenInputs: z.strictObject({

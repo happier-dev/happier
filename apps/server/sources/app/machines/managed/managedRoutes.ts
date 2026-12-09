@@ -50,7 +50,7 @@ import { MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1, ManagedMachineSignInOccurr
     ManagedMachineSignInOccurrencesV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedRestrictedEnrollmentActionV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
-import { issueRestrictedControllerEnrollmentInTx, readRestrictedControllerEnrollmentInTx } from './restrictedControllerEnrollment';
+import { issueRestrictedControllerEnrollmentInTx, issueRestrictedControllerMachineEnrollmentInTx, readRestrictedControllerEnrollmentInTx } from './restrictedControllerEnrollment';
 import { listPendingManagedMachineSignInOccurrences, reportManagedMachineSignInOccurrence } from './managedSignInOccurrence';
 
 type ControllerProof = Pick<FastifyRequest, "userId" | "externalActionExecutionAuthorized" | "externalActionExecutionMachineId" | "externalActionEffectActionId" | "externalActionExecutionRequestId" | "externalActionExecutionCustodianAccountId">;
@@ -800,19 +800,37 @@ export function registerManagedMachineRoutes(app: Fastify): void {
             reply.header('Cache-Control', 'no-store');
             const { restrictedEnrollment, ...correlation } = body;
             const conduct = async (tx: Tx) => {
-                const proof = await requireManagedOperationRequest(request, correlation, [MANAGED_ACQUIRE_ACTION_ID_V1], { snapshot: tx });
-                if (request.externalActionExecutionAuthorized !== true || proof.requestAuthority !== 'creation'
-                    || proof.requestId !== correlation.requestId || proof.row.controllerMachineId !== request.externalActionExecutionMachineId) {
+                const proof = await requireManagedOperationRequest(request, correlation,
+                    [MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1], { snapshot: tx });
+                const binding = request.externalActionExecutionAuthorizationBinding;
+                const retry = request.externalActionEffectActionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1
+                    && binding?.managedAdmission?.actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1
+                    && binding.managedAdmission.input.managedId === correlation.managedId
+                    && binding.managedAdmission.input.homeId === correlation.homeId;
+                if (!binding || request.externalActionExecutionAuthorized !== true || proof.requestAuthority !== 'creation'
+                    || (request.externalActionEffectActionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 ? !retry : proof.requestId !== correlation.requestId)
+                    || request.userId !== proof.row.custodianAccountId) {
                     throw new ManagedMachineError('permission_denied');
                 }
                 const row = await requireManagedEnrollmentRowInTx(tx, proof.row, correlation,
                     { controllerCustodianAccountId: proof.custodianAccountId });
-                if (restrictedEnrollment.kind === 'issue') await acquireAccountSessionOwnerMetadataFenceInTx(tx, row.custodianAccountId, 'content');
-                const context = await readRestrictedControllerEnrollmentInTx(tx, row, correlation.requestId);
+                if (restrictedEnrollment.kind !== 'prepare') await acquireAccountSessionOwnerMetadataFenceInTx(tx, row.custodianAccountId, 'content');
+                const context = await readRestrictedControllerEnrollmentInTx(tx, row, correlation.requestId,
+                    { machineId: binding.machineId, installationId: binding.installationId });
                 if (restrictedEnrollment.kind === 'prepare') return context;
-                if (context.kind !== 'restricted') throw new ManagedMachineError('intent_changed');
-                return await issueRestrictedControllerEnrollmentInTx(tx, { ...context, managedId: row.id,
-                    runId: correlation.requestId, registration: restrictedEnrollment });
+                const { installationBinding } = restrictedEnrollment;
+                if (row.enrolledMachineId && row.enrolledMachineId !== installationBinding.machineId) {
+                    throw new ManagedMachineError('enrollment_retired');
+                }
+                if (context.kind === 'machine' && restrictedEnrollment.kind === 'issue-machine') {
+                    return await issueRestrictedControllerMachineEnrollmentInTx(tx, { ...context, managedId: row.id,
+                        homeId: row.homeId, accountId: row.custodianAccountId, requestId: correlation.requestId, installationBinding });
+                }
+                if (context.kind === 'restricted' && restrictedEnrollment.kind === 'issue') {
+                    return await issueRestrictedControllerEnrollmentInTx(tx, { ...context, managedId: row.id,
+                        runId: correlation.requestId, registration: restrictedEnrollment });
+                }
+                throw new ManagedMachineError('intent_changed');
             };
             return restrictedEnrollment.kind === 'prepare' ? await inReadSnapshot(conduct) : await inTx(conduct);
         }

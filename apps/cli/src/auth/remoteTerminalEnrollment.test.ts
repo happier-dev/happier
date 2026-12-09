@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
+import { Readable } from 'node:stream';
 import axios, { AxiosHeaders } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
@@ -34,7 +35,12 @@ describe('managed remote terminal enrollment', () => {
     expect(post).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])('admits a Restricted bootstrap only for its installed guest (matches=%s)', async (matches) => {
+  it.each([
+    { matches: true, run: true },
+    { matches: true, run: false },
+    { matches: false, run: true },
+    { matches: false, run: false },
+  ])('admits a Restricted bootstrap only for its installed guest (matches=$matches, run=$run)', async ({ matches, run }) => {
     await withTempDir('happier-restricted-enrollment-', async homeDir => {
       env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: descriptor.canonicalServerUrl, HAPPIER_API_TOKEN: undefined });
       vi.resetModules();
@@ -90,11 +96,17 @@ describe('managed remote terminal enrollment', () => {
       vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ features: {},
         capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } } }), { status: 200 })));
       const { runRemoteTerminalEnrollment } = await import('./remoteTerminalEnrollment');
-      const enrollment = { target, managedEnrollment: correlation, timeoutMs: 5_000,
+      const { readManagedEnrollmentInputFromStdin } = await import('@/cli/commands/auth/enrollRemote');
+      const restrictedRunGrant = { v: 1 as const, ...scope, sealedContent, originProof };
+      const input = await readManagedEnrollmentInputFromStdin(Readable.from([Buffer.from(JSON.stringify({
+        homeTarget: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },
+        managedEnrollment: correlation,
+        bootstrapRegistration: { token, managedId: correlation.managedId, installationId: installation.installationId,
+          installationBinding, accountMlDsa65Pk, accountXWingPk: key(recipient.publicKey),
+          ...(run ? { restrictedRunGrant } : { kind: 'machine' }) },
+      }))]));
+      const enrollment = { ...input, target, timeoutMs: 5_000,
         onPairingRequest: () => { throw new Error('Ordinary pairing opened'); },
-        bootstrapRegistration: { token, managedId: correlation.managedId, installationId: installation.installationId, installationBinding,
-          accountMlDsa65Pk, accountXWingPk: key(recipient.publicKey),
-          restrictedRunGrant: { v: 1 as const, ...scope, sealedContent, originProof } },
       };
       if (!matches) {
         await expect(runRemoteTerminalEnrollment(enrollment)).rejects.toMatchObject({ code: 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH' });
@@ -107,7 +119,7 @@ describe('managed remote terminal enrollment', () => {
         expect(await readStoredCredentialsForServerId(result.remoteProfileId)).toMatchObject({ token, encryption: null });
         const { readInstalledRestrictedRunGrant } = await import('@/daemon/machineIdentity/machineRegistrationStore');
         const expected = { ...scope, serverId: result.remoteProfileId };
-        await expect(readInstalledRestrictedRunGrant(expected)).resolves.toEqual(enrollment.bootstrapRegistration.restrictedRunGrant);
+        await expect(readInstalledRestrictedRunGrant(expected)).resolves.toEqual(run ? restrictedRunGrant : null);
         await expect(readInstalledRestrictedRunGrant({ ...expected, runId: 'other-run' })).resolves.toBeNull();
       }
     });
