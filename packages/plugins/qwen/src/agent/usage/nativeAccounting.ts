@@ -1,26 +1,13 @@
 import { basename, dirname } from 'node:path';
-import { z } from 'zod';
-import { parseTimestampMs } from '@happier-dev/plugin-sdk';
+import { isRecord, parseTimestampMs, readString } from '@happier-dev/plugin-sdk';
 import type { AgentExternalSessionsInvocation, AgentExternalSessionsReadAccountingRequest } from '@happier-dev/plugin-sdk/sessions/external';
 import { discoverAgentAccountingJsonlSource, readAgentAccountingJsonlSource } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
 export const QWEN_USAGE_SOURCE = 'qwen-native-token-usage';
 
-const count = z.number().int().nonnegative();
-const usageRecord = z.object({
-  schemaVersion: z.literal(1),
-  id: z.string().min(1),
-  executionId: z.string().min(1).optional(),
-  timestamp: z.string(),
-  sessionId: z.string().min(1),
-  model: z.string().min(1),
-  authType: z.string(),
-  inputTokens: count,
-  outputTokens: count,
-  cachedTokens: count,
-  thoughtsTokens: count,
-  totalTokens: count,
-});
+function isTokenCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
 
 // Qwen v0.29.7 reports inclusive output with these auth modes and reports
 // reasoning separately with its Gemini and Anthropic wire modes.
@@ -46,23 +33,31 @@ export function readQwenNativeAccounting(request: AgentExternalSessionsReadAccou
   return readAgentAccountingJsonlSource({
     roots: [root], sourceKey: root, cursor: request.cursor, invocation: request, fileFormat: qwenUsageFileFormat(root),
     projectRecord(value, state) {
-      const parsed = usageRecord.safeParse(value);
-      if (!parsed.success) return { state, observations: [], incomplete: true };
-      const record = parsed.data;
-      const observedAt = parseTimestampMs(record.timestamp);
-      if (observedAt === null) return { state, observations: [], incomplete: true };
-      const outputIncludesReasoning = inclusiveOutput.has(record.authType) ? true
-        : separateReasoning.has(record.authType) ? false : undefined;
+      if (!isRecord(value) || value.schemaVersion !== 1) return { state, observations: [], incomplete: true };
+      const { authType, inputTokens, outputTokens, cachedTokens, thoughtsTokens, totalTokens } = value;
+      const id = readString(value.id);
+      const executionId = readString(value.executionId);
+      const nativeSessionId = readString(value.sessionId);
+      const model = readString(value.model);
+      const observedAt = typeof value.timestamp === 'string' ? parseTimestampMs(value.timestamp) : null;
+      if (!id || !nativeSessionId || !model || observedAt === null || typeof authType !== 'string'
+        || (value.executionId !== undefined && executionId === null)
+        || !isTokenCount(inputTokens) || !isTokenCount(outputTokens) || !isTokenCount(cachedTokens)
+        || !isTokenCount(thoughtsTokens) || !isTokenCount(totalTokens)) {
+        return { state, observations: [], incomplete: true };
+      }
+      const outputIncludesReasoning = inclusiveOutput.has(authType) ? true
+        : separateReasoning.has(authType) ? false : undefined;
       return { state, observations: [{
-        nativeSessionId: record.sessionId,
+        nativeSessionId,
         observedAt,
-        ...(record.executionId ? { inferenceId: record.executionId } : {}),
+        ...(executionId ? { inferenceId: executionId } : {}),
         accounting: { inputIncludesCache: true, ...(outputIncludesReasoning === undefined ? {} : { outputIncludesReasoning }) },
         observation: {
-          provider: 'qwen', source: QWEN_USAGE_SOURCE, scope: 'turn_delta', key: record.executionId ?? record.id,
-          modelId: record.model === 'unknown' ? null : record.model,
-          tokens: { input: record.inputTokens, output: record.outputTokens, cacheRead: record.cachedTokens,
-            cacheWrite: null, reasoning: record.thoughtsTokens, total: record.totalTokens },
+          provider: 'qwen', source: QWEN_USAGE_SOURCE, scope: 'turn_delta', key: executionId ?? id,
+          modelId: model === 'unknown' ? null : model,
+          tokens: { input: inputTokens, output: outputTokens, cacheRead: cachedTokens,
+            cacheWrite: null, reasoning: thoughtsTokens, total: totalTokens },
           cost: null, contextUsedTokens: null, contextWindowTokens: null,
         },
       }] };
