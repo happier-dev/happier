@@ -1,10 +1,11 @@
 import Fastify from "fastify";
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
+import { type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { acceptPasswordTextV1, encodePasswordCredentialFieldV1, NativeEmailPasswordPreloginResponseV1Schema,
     PASSWORD_ENVELOPE_SUPPORTED_WRITER_PROFILES_V1 } from "@happier-dev/protocol";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { emailPasswordAuthMethodModule } from "@/app/auth/methods/modules/emailPasswordAuthMethodModule";
 import { hashPasswordMaterial, passwordHashAdmission } from "@/app/auth/password/passwordMaterialVerifier";
@@ -50,8 +51,7 @@ describe("native password authentication through the registered method", () => {
             id: "home", authenticationPolicy: { v: 1, permittedAccountModes: ["e2ee"] },
         } });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         emailPasswordAuthMethodModule.registerRoutes(app);
         await app.ready();
@@ -72,8 +72,7 @@ describe("native password authentication through the registered method", () => {
             id: "home", authenticationPolicy: { v: 1, enabledMethodIds: ["key_challenge"] },
         } });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         emailPasswordAuthMethodModule.registerRoutes(app);
         await app.ready();
@@ -111,8 +110,7 @@ describe("native password authentication through the registered method", () => {
             credential: { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(accepted.utf8) },
         } });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         emailPasswordAuthMethodModule.registerRoutes(app);
         await app.ready();
@@ -160,8 +158,7 @@ describe("native password authentication through the registered method", () => {
             credential: { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(accepted.utf8) },
         } });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         emailPasswordAuthMethodModule.registerRoutes(app);
         await app.ready();
@@ -211,8 +208,7 @@ describe("native password authentication through the registered method", () => {
             authVerifier: { v: 1, hash: await hashPasswordMaterial(authKey) } };
         await db.accountPasswordCredential.create({ data: { accountId: account.id, credential } });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         emailPasswordAuthMethodModule.registerRoutes(app);
         await app.ready();
@@ -286,8 +282,7 @@ describe("native password authentication through the registered method", () => {
         const passwordWorkGate = new Promise<void>((resolve) => { releasePasswordWork = resolve; });
         const admission = passwordHashAdmission();
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         emailPasswordAuthMethodModule.registerRoutes(app);
         await app.ready();
@@ -376,8 +371,7 @@ describe("native password authentication through the registered method", () => {
         } });
 
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         emailPasswordAuthMethodModule.registerRoutes(app);
         await app.ready();
@@ -427,8 +421,7 @@ describe("native password authentication through the registered method", () => {
             authVerifier: { v: 1, hash: await hashPasswordMaterial(new Uint8Array(32).fill(81)) },
         } } });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         emailPasswordAuthMethodModule.registerRoutes(app);
         await app.ready();
@@ -477,8 +470,7 @@ describe("native password authentication through the registered method", () => {
         await db.accountPasswordCredential.create({ data: { accountId: account.id,
             credential: { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(accepted.utf8) } } });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         emailPasswordAuthMethodModule.registerRoutes(app);
         await app.ready();

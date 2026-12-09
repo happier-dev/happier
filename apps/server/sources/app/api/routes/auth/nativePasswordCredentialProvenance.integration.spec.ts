@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import Fastify from "fastify";
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
+import { type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
@@ -13,6 +13,7 @@ import {
     signAccountContentKeyBindingV1,
     type KeyChallengeV2IssueResponse,
 } from "@happier-dev/protocol";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
@@ -49,8 +50,7 @@ describe("native password credential provenance through Key Challenge finalizati
 
     function createApp() {
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         authRoutes(app);
         return app;

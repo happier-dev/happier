@@ -1,5 +1,5 @@
 import Fastify from "fastify";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -8,14 +8,14 @@ import { createKeyChallengeProofSigningInputV3, type KeyChallengeV2IssueResponse
 import { auth } from "@/app/auth/auth";
 import { type Fastify as TypedFastify } from "@/app/api/types";
 import { db } from "@/storage/db";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { keyChallengeAuthMethodModule } from "./keyChallengeAuthMethodModule";
 
 function createProductionRegisteredApp(): TypedFastify {
     const app = Fastify({ logger: false });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as TypedFastify;
     keyChallengeAuthMethodModule.registerRoutes(typed);
     return typed;
@@ -37,6 +37,7 @@ function createV1LoginPayload(signing: tweetnacl.SignKeyPair) {
 function createV2LoginPayload(
     signing: tweetnacl.SignKeyPair,
     challenge: KeyChallengeV2IssueResponse,
+    purpose: "account" | "account_directory",
 ) {
     return {
         proofSuite: "ed25519",
@@ -44,7 +45,7 @@ function createV2LoginPayload(
         publicKey: encodeOwned(signing.publicKey),
         signature: encodeOwned(
             tweetnacl.sign.detached(
-                createKeyChallengeProofSigningInputV3({ proofSuite: "ed25519", purpose: "account_directory", credentialKind: "account_directory", locator: signing.publicKey, challenge }),
+                createKeyChallengeProofSigningInputV3({ proofSuite: "ed25519", purpose, credentialKind: purpose, locator: signing.publicKey, challenge }),
                 signing.secretKey,
             ),
         ),
@@ -127,12 +128,12 @@ describe("keyChallengeAuthMethodModule Account Directory registration (integrati
             app.inject({
                 method: "POST",
                 url: "/v1/auth",
-                payload: createV2LoginPayload(signing, directoryChallenge),
+                payload: createV2LoginPayload(signing, directoryChallenge, "account_directory"),
             }),
             app.inject({
                 method: "POST",
                 url: "/v1/auth/account-directory",
-                payload: createV2LoginPayload(signing, ordinaryChallenge),
+                payload: createV2LoginPayload(signing, ordinaryChallenge, "account"),
             }),
         ]);
         expect(ordinaryRejectsDirectory.statusCode).toBe(401);
@@ -142,12 +143,12 @@ describe("keyChallengeAuthMethodModule Account Directory registration (integrati
             app.inject({
                 method: "POST",
                 url: "/v1/auth",
-                payload: createV2LoginPayload(signing, ordinaryChallenge),
+                payload: createV2LoginPayload(signing, ordinaryChallenge, "account"),
             }),
             app.inject({
                 method: "POST",
                 url: "/v1/auth/account-directory",
-                payload: createV2LoginPayload(signing, directoryChallenge),
+                payload: createV2LoginPayload(signing, directoryChallenge, "account_directory"),
             }),
         ]);
         expect(ordinaryLogin.statusCode).toBe(200);
@@ -163,7 +164,7 @@ describe("keyChallengeAuthMethodModule Account Directory registration (integrati
         const directoryReplay = await app.inject({
             method: "POST",
             url: "/v1/auth/account-directory",
-            payload: createV2LoginPayload(signing, directoryChallenge),
+            payload: createV2LoginPayload(signing, directoryChallenge, "account_directory"),
         });
         expect(directoryReplay.statusCode).toBe(401);
 
