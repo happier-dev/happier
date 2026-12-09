@@ -32,6 +32,27 @@ If you are unsure: **Docker** if you already run a supervisor, the
 **self-host runtime** if you want a managed service on a plain host, and
 **repo-local** if you are changing the server itself.
 
+## Connect your devices
+
+Once your Home is running, every phone, browser and computer must use **that
+Home** and **the same Account**. A computer approved from a phone signed in to
+another Home or another Account will not appear where you are looking.
+
+1. Pick an address every device can reach — not `localhost`, unless everything
+   runs on that one computer.
+2. On the first phone or browser, choose your Home on the Welcome screen and
+   create your Account there. On each further device, [sign in](/getting-started/sign-in)
+   to that same Account instead of creating a new one.
+3. On each computer that should run sessions, either:
+   - install the [desktop app](/getting-started/get-the-apps), choose your Home,
+     sign in, and let setup install the background service — no terminal needed; or
+   - install the CLI and run `happier setup --home-url https://your-home.example`.
+     Run `setup` rather than `happier auth login` on its own: `auth login` signs
+     in but does not install the background service.
+
+On organization-managed desktops, an [organization policy](/self-hosting/organization-policy)
+can preset and lock the Home so people only have to open the app and sign in.
+
 ## Configure it
 
 - [Environment variables](/self-hosting/env) — the complete server runtime surface. The canonical template is `apps/server/.env.example`.
