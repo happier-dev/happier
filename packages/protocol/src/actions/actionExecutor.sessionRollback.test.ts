@@ -51,8 +51,10 @@ function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutor
 }
 
 describe('createActionExecutor (session.rollback)', () => {
-  it('delegates to sessionRollback with the resolved session and server ids', async () => {
-    const sessionRollback = vi.fn(async () => ({ ok: true, rolledBack: true }));
+  it.each(['ui', 'cli'] as const)('rolls back the selected session through the %s surface', async (surface) => {
+    const target = { type: 'before_user_message', userMessageSeq: 7 } as const;
+    const nativeResult = { ok: true, target, threadId: 'native-thread' } as const;
+    const sessionRollback = vi.fn(async () => nativeResult);
     const deps = createDeps({
       sessionRollback: sessionRollback as any,
       resolveServerIdForSessionId: vi.fn(() => 'server_a'),
@@ -62,15 +64,15 @@ describe('createActionExecutor (session.rollback)', () => {
     const signal = new AbortController().signal;
     const result = await executor.execute(
       'session.rollback' as any,
-      { target: { type: 'latest_turn' } },
-      { surface: 'ui', defaultSessionId: 'sess_1', signal },
+      { target },
+      { surface, defaultSessionId: 'sess_1', signal },
     );
 
-    expect(result.ok).toBe(true);
+    expect(result).toMatchObject({ ok: true, result: nativeResult });
     expect(sessionRollback).toHaveBeenCalledWith({
       sessionId: 'sess_1',
       serverId: 'server_a',
-      target: { type: 'latest_turn' },
+      target,
       signal,
     });
   });
@@ -91,6 +93,28 @@ describe('createActionExecutor (session.rollback)', () => {
       ok: false,
       errorCode: 'session_not_selected',
       error: 'session_not_selected',
+    });
+  });
+
+  it('carries the exact requested workspace mode and a partial provider restore result', async () => {
+    const target = { type: 'before_user_message', userMessageSeq: 7 } as const;
+    const result = {
+      ok: true,
+      target,
+      effects: {
+        restoredScopes: ['conversation'],
+        failedScopes: [{ scope: 'workspace', code: 'provider_workspace_restore_failed' }],
+      },
+    } as const;
+    const sessionRollback = vi.fn(async () => result);
+    const executor = createActionExecutor(createDeps({ sessionRollback }));
+
+    await expect(executor.execute('session.rollback', {
+      target,
+      mode: 'conversation_and_workspace',
+    }, { surface: 'cli', defaultSessionId: 'sess_1' })).resolves.toMatchObject({ ok: true, result });
+    expect(sessionRollback).toHaveBeenCalledWith({
+      sessionId: 'sess_1', target, mode: 'conversation_and_workspace',
     });
   });
 });

@@ -408,7 +408,7 @@ function createSessionLifecycleActionSpecs() {
       voice: false,
       agent: true,
       mcp: true,
-      cli: false,
+      cli: true,
       rpc: true,
       },
     inputHints: {
