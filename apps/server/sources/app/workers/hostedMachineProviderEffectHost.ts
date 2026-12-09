@@ -13,6 +13,7 @@ import { ManagedMachineControllerError, ManagedMachineNativeRefusal } from '@hap
 import { createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed/nativeObservationWait';
 import { AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { MachineInstallationPublicFactsV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { MachineProvisionerNativeExecResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 
 const RELEASED_GUEST_INSTALLATION_KEY_COMMAND = 'umask 077; mkdir -p "$HOME/.happier"; test -s "$HOME/.happier/installation-ed25519.pem" || openssl genpkey -algorithm Ed25519 -out "$HOME/.happier/installation-ed25519.pem"; openssl pkey -in "$HOME/.happier/installation-ed25519.pem" -pubout -outform DER | tail -c 32 | base64 | tr "+/" "-_" | tr -d "=\\n"';
 
@@ -169,11 +170,24 @@ export async function runManagedMachineProviderSandboxProvision(input: Policy & 
             ? ['happier', 'machine', 'installation-public-key']
             : ['sh', '-c', RELEASED_GUEST_INSTALLATION_KEY_COMMAND];
     const executed = await invoke(provisioner.bootstrapTransport.exec, { resource: nativeResource, argv, allowWake: false });
-    if (typeof executed.stdoutBase64 !== 'string' || (executed.termination as { observed?: { exitCode?: number } })?.observed?.exitCode !== 0)
-        throw new PluginError({ code: 'provider_unavailable' });
+    let stdoutBase64: string;
+    if (input.requireRestrictedInstallation) {
+        const execution = MachineProvisionerNativeExecResultV1Schema.safeParse(executed);
+        if (!execution.success || 'kind' in execution.data || execution.data.termination.requestedBy.kind !== 'none'
+            || execution.data.termination.observed.kind !== 'exit' || execution.data.termination.observed.exitCode !== 0
+            || execution.data.stdoutTruncated || execution.data.stderrTruncated) {
+            throw new ManagedMachineNativeRefusal('provider_unavailable');
+        }
+        stdoutBase64 = execution.data.stdoutBase64;
+    } else {
+        if (typeof executed.stdoutBase64 !== 'string' || (executed.termination as { observed?: { exitCode?: number } })?.observed?.exitCode !== 0) {
+            throw new PluginError({ code: 'provider_unavailable' });
+        }
+        stdoutBase64 = executed.stdoutBase64;
+    }
     let publicKey: Uint8Array;
     try {
-        const encoded = new TextDecoder().decode(decodeBase64(executed.stdoutBase64, 'base64')).trim();
+        const encoded = new TextDecoder().decode(decodeBase64(stdoutBase64, 'base64')).trim();
         if (input.requireRestrictedInstallation) {
             const installation = MachineInstallationPublicFactsV1Schema.parse(JSON.parse(encoded));
             return { nativeResource, installationPublicKey: decodeBase64(installation.installationEd25519Pk, 'base64url'), installation };

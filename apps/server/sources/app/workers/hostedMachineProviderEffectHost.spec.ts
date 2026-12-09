@@ -238,7 +238,12 @@ describe('managed provider effect host', () => {
         expect(acquire).toHaveBeenCalledWith({ managedId: 'managed-1', launch: {}, finiteRun: true }, expect.anything());
     });
 
-    it.each([true, false])('requires both guest receiving keys on the admitted resource (complete=%s)', async (complete) => {
+    it.each([
+        { response: 'complete', accepted: true },
+        { response: 'signing-key-only', accepted: false },
+        { response: 'aborted', accepted: false },
+        { response: 'truncated', accepted: false },
+    ] as const)('checks the pinned guest receiving keys ($response)', async ({ response, accepted }) => {
         const { default: tweetnacl } = await import('tweetnacl');
         const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
         const seed = new Uint8Array(32).fill(17);
@@ -249,10 +254,16 @@ describe('managed provider effect host', () => {
         const identity = { installationId: 'guest-installation', installationEd25519Pk, installationXWingPk };
         const pinnedResource = { sandboxId: 'admitted-instance' };
         const exec = vi.fn(async (input: { argv: string[]; resource: typeof pinnedResource }) => {
-            const output = input.argv.includes('--format=installation') && complete
+            const output = input.argv.includes('--format=installation') && response !== 'signing-key-only'
                 ? JSON.stringify(identity) : installationEd25519Pk;
-            return { stdoutBase64: encodeBase64(new TextEncoder().encode(output), 'base64'),
-                termination: { observed: { exitCode: 0 } } };
+            return {
+                stdoutBase64: encodeBase64(new TextEncoder().encode(output), 'base64'),
+                stderrBase64: '',
+                stdoutTruncated: response === 'truncated',
+                stderrTruncated: false,
+                termination: { requestedBy: { kind: response === 'aborted' ? 'abort' : 'none' },
+                    observed: { kind: 'exit', exitCode: 0 } },
+            };
         });
         const provision = runManagedMachineProviderSandboxProvision({
             ...policy, reportResult, bindMaterializer: () => policy.materialize,
@@ -266,7 +277,7 @@ describe('managed provider effect host', () => {
                 api.actions.register('exec', exec);
             } },
         });
-        if (complete) {
+        if (accepted) {
             await expect(provision).resolves.toMatchObject({ nativeResource: pinnedResource, installation: identity });
         } else {
             await expect(provision).rejects.toMatchObject({ code: 'provider_unavailable' });
