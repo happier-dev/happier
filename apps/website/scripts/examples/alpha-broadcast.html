@@ -2,13 +2,13 @@
   Example broadcast body. alpha-broadcast.mjs wraps it in the Happier email layout (worker/email/layout.ts),
   which adds the header, the default typography, dark mode and the footer with the unsubscribe link.
   Write plain HTML: h1 (with an optional <span class="dim"> second line), h2, h3, p, ul, ol, blockquote,
-  pre, code, img (give it width="504" to fill the column), hr, links, <p class="note"> for small print,
+  pre, code, img (always give it a width; width="502" fills the column, and Outlook for Windows ignores max-width), hr, links, <p class="note"> for small print,
   and one <a class="button" href="..."> for the primary action.
 -->
 <h1>Happier 0.3 Alpha is here.<br><span class="dim">One workspace for every agent.</span></h1>
 <p>Happier 0.3 brings your coding agents, the machines they run on and the people you work with into one place. Start a session on your laptop, steer it from your phone, and pick it up again anywhere.</p>
 <a class="button" href="https://happier.dev/">See what’s in 0.3</a>
-<img src="https://happier.dev/images/og.png" width="504" alt="Happier: one client for every AI coding agent.">
+<img src="https://happier.dev/images/og.png" width="502" alt="Happier: one client for every AI coding agent.">
 <h2>Install it on a machine you control</h2>
 <p>Run this on the computer, VPS or dev box where your agents work:</p>
 <pre><code>curl -fsSL https://happier.dev/install-alpha | bash</code></pre>

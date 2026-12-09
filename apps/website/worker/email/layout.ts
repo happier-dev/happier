@@ -6,15 +6,21 @@
  * Colours are the website's tokens (src/r11/styles/lab.css), flattened to solid hex because mail clients
  * drop rgba and forced dark modes recolour it unpredictably. Light is the default: Gmail and Outlook
  * then invert it into a coherent dark email, and clients that support prefers-color-scheme (Apple Mail,
- * Outlook for Mac, iOS Mail) get the website's own dark palette instead. Images carry no meaning in either
- * mode: the mark is a self-contained tile that reads on light and dark, and the wordmark is live text,
- * so it inverts with the copy around it.
+ * Outlook for Mac, iOS Mail) get the website's own dark palette instead.
+ *
+ * The header is the website's logotype (public/r11/assets/logotype-*.png), as two 2x PNGs in public/email/
+ * whose URLs must never change, because sent emails keep pointing at them. Clients with a dark mode we can
+ * detect (prefers-color-scheme, Outlook's [data-ogsc]) swap to the light-ink logotype. Everywhere else the
+ * default shows: dark ink with a faint white outline that is invisible on the white card and keeps the
+ * logotype legible where Gmail's apps and Outlook for Windows invert the email but not its images. With
+ * images off, the alt text "Happier" stands in, styled like the wordmark.
  *
  * Authored content is plain HTML. renderEmail inlines the default typography into it (mail clients keep
  * inline styles, not stylesheets), plus three small conventions:
  *   <span class="dim">  the quieter second line of a heading, as on the website's hero
  *   <p class="note">    small print such as a link's lifetime
  *   <a class="button">  the primary action, rendered as a bulletproof button
+ * Give every <img> a width attribute (502 fills the column): Outlook for Windows ignores max-width.
  */
 
 import { DISCORD_INVITE_URL } from '../../src/data/community.ts';
@@ -50,6 +56,9 @@ const dark = {
   onBtn: '#0c0b0a',
 } as const;
 
+// Outlook for Windows' Word engine otherwise treats line-height as a minimum.
+const exact = (style: string) => style.replace(/(^|;)line-height:/g, '$1mso-line-height-rule:exactly;line-height:');
+
 const SANS = `Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif`;
 const MONO = `'JetBrains Mono',ui-monospace,'SF Mono',Menlo,Consolas,monospace`;
 
@@ -61,7 +70,7 @@ export function escapeHtml(value: string): string {
 }
 
 // Default typography for authored content, as inline styles.
-const prose: Record<string, string> = {
+const prose: Record<string, string> = Object.fromEntries(Object.entries({
   h1: `margin:0 0 16px;font-family:${SANS};font-size:30px;line-height:36px;font-weight:400;letter-spacing:-0.03em;color:${light.fg}`,
   h2: `margin:36px 0 10px;font-family:${SANS};font-size:20px;line-height:28px;font-weight:500;letter-spacing:-0.02em;color:${light.fg}`,
   h3: `margin:28px 0 8px;font-family:${SANS};font-size:16px;line-height:24px;font-weight:600;letter-spacing:-0.01em;color:${light.fg}`,
@@ -74,14 +83,14 @@ const prose: Record<string, string> = {
   strong: `font-weight:600;color:${light.fg}`,
   b: `font-weight:600;color:${light.fg}`,
   code: `font-family:${MONO};font-size:13.5px;padding:1px 5px;border-radius:5px;background-color:${light.fill};color:${light.fg}`,
-  img: `display:block;max-width:100%;height:auto;margin:8px 0 24px;border:1px solid ${light.line};border-radius:12px`,
+  img: `display:block;box-sizing:border-box;max-width:100%;height:auto;margin:8px 0 24px;border:1px solid ${light.line};border-radius:12px`,
   hr: `margin:32px 0;border:0;border-top:1px solid ${light.line};height:0`,
-};
-const note = `margin:0 0 16px;font-family:${SANS};font-size:13.5px;line-height:21px;color:${light.fg3}`;
+}).map(([tag, style]) => [tag, exact(style)]));
+const note = exact(`margin:0 0 16px;font-family:${SANS};font-size:13.5px;line-height:21px;color:${light.fg3}`);
 const noteLink = `color:${light.fg3};text-decoration:underline;text-decoration-color:${light.line2};text-underline-offset:3px`;
-const pre =
+const pre = exact(
   `margin:0 0 20px;padding:14px 16px;border:1px solid ${light.line};border-radius:10px;background-color:${light.canvas};` +
-  `font-family:${MONO};font-size:13px;line-height:21px;color:${light.fg};white-space:pre-wrap;word-break:break-word`;
+  `font-family:${MONO};font-size:13px;line-height:21px;color:${light.fg};white-space:pre-wrap;word-break:break-word`);
 
 function withStyle(
   attributes: string,
@@ -106,7 +115,7 @@ function buttonHtml(href: string, label: string): string {
   return (
     `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:8px 0 24px"><tr><td>` +
     `<a href="${href}" class="hb-btn" style="display:inline-block;padding:12px 18px;border-radius:10px;background-color:${light.btn};` +
-    `font-family:${SANS};font-size:15px;line-height:20px;font-weight:500;letter-spacing:-0.012em;color:${light.onBtn};text-decoration:none;mso-padding-alt:0">` +
+    `font-family:${SANS};font-size:15px;mso-line-height-rule:exactly;line-height:20px;font-weight:500;letter-spacing:-0.012em;color:${light.onBtn};text-decoration:none;text-underline-color:${light.btn};mso-padding-alt:0">` +
     `<!--[if mso]><i style="mso-font-width:120%;mso-text-raise:18pt" hidden>&emsp;</i><span style="mso-text-raise:9pt"><![endif]-->` +
     `${label}` +
     `<!--[if mso]></span><i style="mso-font-width:120%" hidden>&emsp;&#8203;</i><![endif]--></a></td></tr></table>`
@@ -139,7 +148,10 @@ export function styleContent(html: string): string {
         /<(h1|h2|h3|p|ul|ol|li|blockquote|a|strong|b|code|img|hr)\b(?![^>]*class="hb-)([^>]*?)(\/?)>/gi,
         (_, tag: string, attributes: string, close: string) => {
           const name = tag.toLowerCase();
-          return `<${tag}${withStyle(attributes, prose[name], name === 'h1' ? 'hb-h1' : undefined)}${close}>`;
+          // Outlook for Windows sizes an image by its width attribute; everywhere else it is fluid up to that width.
+          const width = name === 'img' ? /\swidth="(\d+)"/.exec(attributes)?.[1] : undefined;
+          const style = width ? `${prose.img};width:100%;max-width:${width}px` : prose[name];
+          return `<${tag}${withStyle(attributes, style, name === 'h1' ? 'hb-h1' : undefined)}${close}>`;
         },
       )
       .replace(
@@ -153,13 +165,16 @@ export function styleContent(html: string): string {
   );
 }
 
-// Dark palette and phone layout. Inline styles win over a stylesheet, so every rule is !important.
-// [data-ogsc]/[data-ogsb] are the hooks Outlook.com adds when it applies its dark mode.
-function stylesheet(origin: string): string {
+// Dark palette, logotype swap and phone layout. Inline styles win over a stylesheet, so every rule is
+// !important. [data-ogsc]/[data-ogsb] are the hooks Outlook.com, new Outlook and the Outlook apps add when
+// they apply their dark mode. The phone layout sits in its own block, so a client that discards a whole
+// block over a rule it rejects (Gmail does this on parse errors) still gets it. Outlook for Windows never
+// sees the web font (it would fall back to Times New Roman) and gets a system font instead.
+function styles(origin: string): string {
   const scheme = (prefix: string) => `
 ${prefix}.hb-canvas{background-color:${dark.canvas}!important}
 ${prefix}.hb-card{background-color:${dark.card}!important;border-color:${dark.edge}!important;background-image:radial-gradient(80% 60% at 0 0,rgba(255,177,74,0.07),rgba(255,177,74,0) 70%)!important}
-${prefix}.hb-fg,${prefix}.hb-prose h1,${prefix}.hb-prose h2,${prefix}.hb-prose h3,${prefix}.hb-prose strong,${prefix}.hb-prose b,${prefix}.hb-prose a,${prefix}.hb-prose code,${prefix}.hb-prose pre{color:${dark.fg}!important}
+${prefix}.hb-prose h1,${prefix}.hb-prose h2,${prefix}.hb-prose h3,${prefix}.hb-prose strong,${prefix}.hb-prose b,${prefix}.hb-prose a,${prefix}.hb-prose code,${prefix}.hb-prose pre{color:${dark.fg}!important}
 ${prefix}.hb-prose p,${prefix}.hb-prose ul,${prefix}.hb-prose ol,${prefix}.hb-prose blockquote,${prefix}.hb-fg2{color:${dark.fg2}!important}
 ${prefix}.hb-prose .hb-dim,${prefix}.hb-prose .hb-note,${prefix}.hb-fg3{color:${dark.fg3}!important}
 ${prefix}.hb-prose a{text-decoration-color:${dark.line2}!important}
@@ -169,30 +184,37 @@ ${prefix}.hb-prose pre{background-color:${dark.canvas}!important;border-color:${
 ${prefix}.hb-prose img,${prefix}.hb-prose hr{border-color:${dark.line}!important}
 ${prefix}.hb-prose blockquote,${prefix}.hb-pill{border-color:${dark.line2}!important}
 ${prefix}.hb-dot{color:${dark.sun}!important}
-${prefix}.hb-prose a.hb-btn{background-color:${dark.btn}!important;color:${dark.onBtn}!important;text-decoration:none!important}`;
-  return `
-@font-face{font-family:'Inter';font-style:normal;font-weight:400 700;src:url('${origin}/fonts/inter-latin-var.woff2') format('woff2')}
+${prefix}.hb-prose a.hb-btn{background-color:${dark.btn}!important;color:${dark.onBtn}!important;text-decoration:none!important}
+${prefix}.hb-logo-light{display:none!important}
+${prefix}.hb-logo-dark{display:block!important;max-height:none!important}`;
+  return `<style>
 :root{color-scheme:light dark;supported-color-schemes:light dark}
 body{margin:0;padding:0;-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%;font-feature-settings:'cv11','ss01','ss03'}
-img{border:0;outline:none;text-decoration:none}
+table,td{mso-table-lspace:0pt;mso-table-rspace:0pt}
+img{border:0;outline:none;text-decoration:none;-ms-interpolation-mode:bicubic}
 a[x-apple-data-detectors]{color:inherit!important;text-decoration:none!important;font:inherit!important}
 .hb-prose a.hb-btn{text-decoration:none!important}
-@media (prefers-color-scheme:dark){${scheme('')}
-}
-${scheme('[data-ogsc] ')}${scheme('[data-ogsb] ')}
 @media (max-width:520px){
 .hb-outer{padding:12px 10px 32px!important}
 .hb-card{padding:28px 24px 24px!important;border-radius:20px!important}
 .hb-foot{padding:20px 25px 0!important}
 .hb-prose .hb-h1{font-size:26px!important;line-height:32px!important}
-}`;
+}
+</style>
+<style>
+@media (prefers-color-scheme:dark){${scheme('')}
+}
+${scheme('[data-ogsc] ')}${scheme('[data-ogsb] ')}
+</style>
+<!--[if !mso]><!--><style>@font-face{font-family:'Inter';font-style:normal;font-weight:400 700;src:url('${origin}/fonts/inter-latin-var.woff2') format('woff2')}</style><!--<![endif]-->
+<!--[if mso]><style>table,td,p,a,span,h1,h2,h3,ul,ol,li,blockquote,strong,b{font-family:'Segoe UI',Arial,sans-serif!important}pre,code{font-family:Consolas,'Courier New',monospace!important}</style><![endif]-->`;
 }
 
 function footer(origin: string, unsubscribeUrl?: string): string {
   const host = escapeHtml(new URL(origin).host);
   const link = (href: string, label: string) =>
     `<a href="${href}" class="hb-fg2" style="color:${light.fg2};text-decoration:underline;text-decoration-color:${light.line2};text-underline-offset:3px">${label}</a>`;
-  const small = `margin:0 0 6px;font-family:${SANS};font-size:12.5px;line-height:19px;color:${light.fg3}`;
+  const small = exact(`margin:0 0 6px;font-family:${SANS};font-size:12.5px;line-height:19px;color:${light.fg3}`);
   const reason = unsubscribeUrl
     ? `<p class="hb-fg3" style="${small}">You’re receiving this because you joined the Happier 0.3 Alpha list. ${link(escapeHtml(unsubscribeUrl), 'Unsubscribe')}</p>`
     : '';
@@ -200,7 +222,7 @@ function footer(origin: string, unsubscribeUrl?: string): string {
 }
 
 export type EmailInput = {
-  /** The site the email links back to and loads its mark and font from. */
+  /** The site the email links back to and loads its logotype and font from. */
   origin: string;
   subject: string;
   /** The inbox preview line. */
@@ -223,11 +245,14 @@ export function renderEmail({
   text,
   unsubscribeUrl,
 }: EmailInput) {
-  const mark = `${origin}/images/favicon.png`;
+  const home = escapeHtml(origin);
+  const logo = (file: string, cls: string, style: string) =>
+    `<img src="${escapeHtml(`${origin}/email/${file}`)}" class="${cls}" width="114" height="28" alt="Happier" style="${style};width:114px;height:28px;border:0;` +
+    exact(`font-family:${SANS};font-size:20px;line-height:28px;font-weight:600;letter-spacing:-0.035em`) + '">';
   // Pads the preview so clients do not pull the wordmark or body text in after the preheader.
   const previewPad = '&#847;&zwnj;&nbsp;'.repeat(48);
   const page = `<!doctype html>
-<html lang="en" xmlns="http://www.w3.org/1999/xhtml" xmlns:o="urn:schemas-microsoft-com:office:office">
+<html lang="en" dir="ltr" xmlns="http://www.w3.org/1999/xhtml" xmlns:o="urn:schemas-microsoft-com:office:office">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -236,20 +261,20 @@ export function renderEmail({
 <meta name="color-scheme" content="light dark">
 <meta name="supported-color-schemes" content="light dark">
 <title>${escapeHtml(subject)}</title>
-<!--[if mso]><noscript><xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml></noscript><![endif]-->
-<style>${stylesheet(origin)}</style>
+<!--[if mso]><noscript><xml><o:OfficeDocumentSettings><o:AllowPNG/><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml></noscript><![endif]-->
+${styles(origin)}
 </head>
 <body class="hb-canvas" style="margin:0;padding:0;background-color:${light.canvas}">
 <div style="display:none;max-height:0;max-width:0;overflow:hidden;opacity:0;mso-hide:all" aria-hidden="true">${escapeHtml(preheader)}${previewPad}</div>
+<div role="article" aria-roledescription="email" aria-label="${escapeHtml(subject)}" lang="en" dir="ltr">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="hb-canvas" bgcolor="${light.canvas}" style="background-color:${light.canvas}">
 <tr><td align="center" class="hb-outer" style="padding:40px 16px 48px">
 <!--[if mso]><table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px">
 <tr><td class="hb-card hb-prose" bgcolor="${light.card}" style="padding:36px 48px 32px;background-color:${light.card};border:1px solid ${light.edge};border-radius:24px;text-align:left">
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 40px"><tr>
-<td style="padding:0 8px 0 0;vertical-align:middle"><a href="${escapeHtml(origin)}" style="text-decoration:none"><img src="${escapeHtml(mark)}" width="26" height="26" alt="" style="display:block;width:26px;height:26px;border:0"></a></td>
-<td style="vertical-align:middle"><a href="${escapeHtml(origin)}" class="hb-fg" style="font-family:${SANS};font-size:20px;line-height:26px;font-weight:600;letter-spacing:-0.035em;color:${light.fg};text-decoration:none">happier</a></td>
-<td style="padding:0 0 0 12px;vertical-align:middle"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td class="hb-pill hb-fg2" style="padding:4px 10px 5px 9px;border:1px solid ${light.line2};border-radius:999px;font-family:${SANS};font-size:12px;line-height:14px;font-weight:500;color:${light.fg2};white-space:nowrap"><span class="hb-dot" style="color:${light.sun};font-size:9px;line-height:14px;vertical-align:1px">&#9679;</span>&nbsp; 0.3 Alpha</td></tr></table></td>
+<td style="padding:0;vertical-align:middle"><a href="${home}" style="display:block;text-decoration:none">${logo('logotype-on-light.png', 'hb-logo-light', `display:block;color:${light.fg}`)}<!--[if !mso]><!-->${logo('logotype-on-dark.png', 'hb-logo-dark', `display:none;max-height:0;overflow:hidden;color:${dark.fg}`)}<!--<![endif]--></a></td>
+<td style="padding:0 0 0 12px;vertical-align:middle"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td class="hb-pill hb-fg2" style="padding:4px 10px 5px 9px;border:1px solid ${light.line2};border-radius:999px;font-family:${SANS};font-size:12px;mso-line-height-rule:exactly;line-height:14px;font-weight:500;color:${light.fg2};white-space:nowrap"><span class="hb-dot" style="color:${light.sun};font-size:9px;line-height:14px;vertical-align:1px">&#9679;</span>&nbsp; 0.3 Alpha</td></tr></table></td>
 </tr></table>
 ${styleContent(html)}
 </td></tr>
@@ -257,6 +282,7 @@ ${styleContent(html)}
 </table>
 <!--[if mso]></td></tr></table><![endif]-->
 </td></tr></table>
+</div>
 </body>
 </html>`;
 
