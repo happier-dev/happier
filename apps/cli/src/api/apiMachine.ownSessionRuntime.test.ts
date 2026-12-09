@@ -26,7 +26,7 @@ import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncr
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
 import { MachineSetupApplyInputV1Schema, MachineSetupResolveInputV1Schema, MachineSetupSourcesApplyInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -151,7 +151,8 @@ describe('ApiMachine own Session Account read custody', () => {
     }) }));
     const apply = createMachineSetupAction({ apiMachine: client, machineId: machine.id, homeId: 'srv_home',
       installation: { installationId: osStore.identity.installationId, privateKey: pair.secretKey } });
-    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), machineSetupApply: request => apply({ ...request,
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      actionAutomations: createEmptyActionAutomationPort(actor), machineSetupApply: request => apply({ ...request,
       input: request.input.targets[0]!, context: request.context as RpcActionExecutorContext }) });
     const input = { homeId: 'srv_home', machineId: machine.id, targets: [{ homeId: 'srv_home', machineId: machine.id,
       desiredRevision: 0, exclusions, recipePlans: [], sources: scenario === 'unchanged-unknown' ? [
@@ -180,6 +181,13 @@ describe('ApiMachine own Session Account read custody', () => {
           withNativeConfirmation('machines.setup.apply', input, { ...context, ...owned })) });
       if (scenario === 'foreign-unowned-personal-copy') {
         expect(result).toMatchObject({ ok: false, errorCode: 'machine_setup_request_failed' });
+        expect(post.mock.calls.map(([, body]) => body)).toEqual([candidateRequest]);
+        expect(machine.metadataVersion).toBe(0);
+        return;
+      }
+      if (scenario === 'foreign-owned-personal-copy') {
+        // Home may resolve the Preset while the installed Machine still protects the custodian's personal secret.
+        expect(result).toMatchObject({ ok: false, errorCode: 'credential_unavailable' });
         expect(post.mock.calls.map(([, body]) => body)).toEqual([candidateRequest]);
         expect(machine.metadataVersion).toBe(0);
         return;
@@ -395,7 +403,7 @@ describe('ApiMachine own Session Account read custody', () => {
         : acceptedApp ? { items: [{ kind: 'app' as const, definition: appIntent,
           ...(appIntent.definition.from === 'compose' ? { authoredKey: 'authored-compose-app' } : {}) },
           { kind: 'app' as const, definition: templateIntent }] }
-        : scenario === 'managed-app-item' ? { items: [{ kind: 'app' as const, definition: { name: 'Creation app',
+        : scenario === 'managed-app-item' || scenario === 'managed-app-child' ? { items: [{ kind: 'app' as const, definition: { name: 'Creation app',
           project: { kind: 'create' as const }, definition: { from: 'compose' as const, document: 'services: {}', profiles: [], services: [] }, bindings: [] } }] } : {} }];
     const wireSources = projectManagedOpaqueSetupSourcesV1(sources);
     let resolves = 0;
@@ -490,10 +498,7 @@ describe('ApiMachine own Session Account read custody', () => {
     const input = MachineSetupApplyInputV1Schema.parse({ homeId: 'srv_home', machineId: machine.id, targets: [{ homeId: 'srv_home', machineId: machine.id,
       desiredRevision, recipePlans: [],
       ...(acceptedApp ? { appChildren: [appChild, templateChild] } : {}),
-      ...(scenario === 'managed-app-child' ? { appChildren: [{ sourceIndex: 0, itemIndex: 0, actionId: 'deployments.environments.create',
-        input: { serverId: 'srv_home', requestKey: 'creation-app', projectSourceId: 'source', contentArtifactId: 'content',
-          contentHeaderVersion: 1, contentBodyVersion: 1, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
-          controllerMachineId: machine.id } }] } : {}),
+      ...(scenario === 'managed-app-child' ? { appChildren: [appChild] } : {}),
       sources: scenario === 'foreign-personal' ? [{ kind: 'direct', setup: {
         scripts: [{ body: 'echo private', affects: 'none' }],  secretRefs: { v: 1, bindings: { PRIVATE: { ref: 'alice-secret' } } },
       } }] : directScript ? [{ kind: 'direct', setup: { scripts: [{ body: directScriptBody, affects: 'none' }] } }] : wireSources }] });
@@ -593,7 +598,8 @@ describe('ApiMachine own Session Account read custody', () => {
       }
       const apply = createMachineSetupAction({ apiMachine: client, machineId: machine.id, homeId: input.homeId,
         installation: { installationId: osStore.identity.installationId, privateKey: pair.secretKey } });
-      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), machineSetupApply: request => apply({ ...request,
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        actionAutomations: createEmptyActionAutomationPort(actor), machineSetupApply: request => apply({ ...request,
         input: request.input.targets[0]!, context: request.context as RpcActionExecutorContext }) });
       let operationCount = 0;
       operations = createHostActionOperationRuntime({ machineId: machine.id,
@@ -1000,7 +1006,8 @@ describe('ApiMachine own Session Account read custody', () => {
     const operations = createHostActionOperationRuntime({ machineId: fixture.machine.id,
       custodyBinding: { serverId: configuration.activeServerId, installationId: fixture.installation.installationId },
       resolveAccountId: async () => 'bob' });
-    const executor = createActionExecutor({ ...fixture.nativeDeps, runActionOperation: operations.runActionOperation });
+    const executor = createActionExecutor({ ...fixture.nativeDeps, actionAutomations: createEmptyActionAutomationPort('bob'),
+      runActionOperation: operations.runActionOperation });
     const planned = await executor.execute('machines.setup.plan', { homeId: 'srv_home', machineId: fixture.machine.id,
       mode: 'effects', sources: fixture.sources }, context('machines.setup.plan'));
     expect(planned).toMatchObject({ ok: true });

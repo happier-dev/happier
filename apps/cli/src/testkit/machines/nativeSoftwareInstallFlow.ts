@@ -18,7 +18,7 @@ import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAda
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionOperationGetV1ResponseSchema, ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
 import { MachineSetupApplyInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -141,7 +141,7 @@ export async function exercisePublicPackagePlanApply(scenario: NativeSoftwareSce
   const operations = nativeConfirmed ? fixture.operations : createHostActionOperationRuntime({ machineId: machine.id,
     custodyBinding: { serverId: configuration.activeServerId, installationId: installation.installationId },
     resolveAccountId: async () => 'alice', generateOperationId: () => operationIndex++ === 0 ? 'public-package-operation' : `public-package-${operationIndex}` });
-  const nativeDeps = { ...createUnavailableActionTransportDeps(),
+  const nativeDeps = { ...createUnavailableActionTransportDeps(), actionAutomations: createEmptyActionAutomationPort('alice'),
     machineSetupPlan: fixture.machineSetupPlan,
     machineSetupApply: fixture.machineSetupApply,
     machineSetupRemove: fixture.machineSetupRemove,
