@@ -14,3 +14,13 @@ it('preserves text wrapping and line clamping in inline styles and responsive st
     });
     expect(styles).toEqual(expected);
 });
+
+it('preserves canonical SVG tag and attribute casing when importing pasted markup', () => {
+    const tree = importDesignHtml('<svg><defs><linearGradient gradientUnits="userSpaceOnUse"><stop offset="0"/></linearGradient></defs></svg>',
+        { rejectUnsafe: true });
+    expect(Object.values(tree.nodes)).toContainEqual(expect.objectContaining({
+        kind: 'element',
+        tag: 'linearGradient',
+        attributes: { gradientUnits: 'userSpaceOnUse' },
+    }));
+});

@@ -377,7 +377,7 @@ export function importDesignHtml(html: string, options?: Readonly<{ rejectUnsafe
                     catch { report(node, 'Invalid layer metadata.'); }
                 }
                 const childNamespace = metadata?.namespace ?? (node.name === 'svg' ? 'svg' : namespace);
-                const tag = childNamespace === 'svg' ? svgTagNames.get(node.name) : node.name;
+                const tag = childNamespace === 'svg' ? svgTagNames.get(node.name.toLowerCase()) : node.name;
                 if (!tag || !(childNamespace === 'svg' ? svgTags : htmlTags).has(tag)) {
                     if (options?.rejectUnsafe && (childNamespace === 'svg' || /^(?:iframe|object|embed|form|link|base)$/u.test(node.name))) refuse();
                     report(node, `Unsupported element <${node.name}>.`);
@@ -415,7 +415,7 @@ export function importDesignHtml(html: string, options?: Readonly<{ rejectUnsafe
                 }
                 let assetId: string | undefined;
                 for (const [name, value] of Object.entries(node.attribs)) {
-                    const key = childNamespace === 'svg' ? svgAttributeNames.get(name) ?? name : name;
+                    const key = childNamespace === 'svg' ? svgAttributeNames.get(name.toLowerCase()) ?? name : name;
                     if (repo && (name === 'style' || name === layerIdAttribute)) continue;
                     if (repoDocument && name === layerMetadataAttribute) continue;
                     if (repo && name === assetBindingAttribute) {
