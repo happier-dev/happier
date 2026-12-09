@@ -430,20 +430,22 @@ function replacePresetResize(
   return next.success ? next.data : null;
 }
 
-type ManagedMachinePresetExistingContentReplacementV1 =
+type ManagedMachinePresetExistingContentV1 =
   | Readonly<{
       presetId: string;
       mode: 'plain';
       content: unknown;
-      replace: (content: ManagedMachinePresetContentV1) => ManagedMachinePresetContentV1 | null;
     }>
   | Readonly<{
       presetId: string;
       mode: 'e2ee';
       content: unknown;
       randomBytes: (length: number) => Uint8Array;
-      replace: (content: ManagedMachinePresetContentV1) => ManagedMachinePresetContentV1 | null;
     } & ({ dataKey: Uint8Array } | { recipients: readonly unknown[]; accountId: string; accountKey: Uint8Array })>;
+
+type ManagedMachinePresetExistingContentReplacementV1 = ManagedMachinePresetExistingContentV1 & Readonly<{
+  replace: (content: ManagedMachinePresetContentV1) => ManagedMachinePresetContentV1 | null;
+}>;
 
 /** One internal same-DEK mutation path shared by the bounded private override operations below. */
 function replaceManagedMachinePresetExistingContentV1(
@@ -475,11 +477,7 @@ function replaceManagedMachinePresetExistingContentV1(
   } finally { if (!('dataKey' in params)) opened.dataKey.fill(0); }
 }
 
-export type ManagedMachinePresetAuthorEffectReviewCaptureParamsV1 = (
-  | Omit<Extract<ManagedMachinePresetExistingContentReplacementV1, { mode: 'plain' }>, 'replace'>
-  | (Readonly<{ presetId: string; mode: 'e2ee'; content: unknown; randomBytes: (length: number) => Uint8Array }>
-    & ({ dataKey: Uint8Array } | { recipients: readonly unknown[]; accountId: string; accountKey: Uint8Array }))
-) & Readonly<{
+export type ManagedMachinePresetAuthorEffectReviewCaptureParamsV1 = ManagedMachinePresetExistingContentV1 & Readonly<{
   /** The selected provider's canonical native options projection, read before ordinary Save approval. */
   optionProjection: MachineProvisionerSelectionProjectionV1;
 }>;
@@ -598,10 +596,7 @@ export type ManagedMachinePresetPreparedWriteV1 = Readonly<
       Omit<NonNullable<ManagedMachinePresetPreparedV1[Key]>, 'value'> & { value: JsonValue }>;
   }>;
 
-export type ManagedMachinePresetPreparationReplacementParamsV1 = (
-  | Omit<Extract<ManagedMachinePresetExistingContentReplacementV1, { mode: 'plain' }>, 'replace'>
-  | Omit<Extract<ManagedMachinePresetExistingContentReplacementV1, { mode: 'e2ee' }>, 'replace'>
-) & Readonly<{
+export type ManagedMachinePresetPreparationReplacementParamsV1 = ManagedMachinePresetExistingContentV1 & Readonly<{
   /** The existing operation owner supplies its incumbent identity; row CAS remains at persistence. */
   expectedOperationId: string | null;
   prepared: ManagedMachinePresetPreparedWriteV1;
@@ -966,40 +961,19 @@ export async function transitionManagedMachinePresetContentEncryptionModeV1(
 }
 
 /** Daemon-only admitted snapshot overlay; it changes launch name plus captured review/native facts only. */
-export type ManagedMachinePresetLaunchNameReplacementParamsV1 =
-  | Readonly<{
-      presetId: string;
-      mode: 'plain';
-      content: unknown;
-      launchName: string;
-      /** Daemon-captured immutable review, never accepted by a fresh author seal. */
-      reviewedFacts?: ManagedConfigurationFactsV1;
-      /** Provider-private result captured with the admitted snapshot, never accepted by a fresh author seal. */
-      nativeResult?: AcquireResultV1;
-      /** Private provider observation captured with the admitted snapshot, never accepted by a fresh author seal. */
-      observation?: ProviderObservationV1;
-      /** Private provider control outcome captured with the admitted snapshot, never accepted by a fresh author seal. */
-      nativeControlResult?: ManagedMachinePresetNativeControlResultV1;
-      setupSourceFacts?: MachineSetupSourceFactsMapV1;
-      preparationExecution?: ManagedMachinePresetPreparationExecutionV1;
-    }>
-  | Readonly<{
-      presetId: string;
-      mode: 'e2ee';
-      content: unknown;
-      launchName: string;
-      /** Daemon-captured immutable review, never accepted by a fresh author seal. */
-      reviewedFacts?: ManagedConfigurationFactsV1;
-      /** Provider-private result captured with the admitted snapshot, never accepted by a fresh author seal. */
-      nativeResult?: AcquireResultV1;
-      /** Private provider observation captured with the admitted snapshot, never accepted by a fresh author seal. */
-      observation?: ProviderObservationV1;
-      /** Private provider control outcome captured with the admitted snapshot, never accepted by a fresh author seal. */
-      nativeControlResult?: ManagedMachinePresetNativeControlResultV1;
-      setupSourceFacts?: MachineSetupSourceFactsMapV1;
-      preparationExecution?: ManagedMachinePresetPreparationExecutionV1;
-      randomBytes: (length: number) => Uint8Array;
-    } & ({ dataKey: Uint8Array } | { recipients: readonly unknown[]; accountId: string; accountKey: Uint8Array })>;
+export type ManagedMachinePresetLaunchNameReplacementParamsV1 = ManagedMachinePresetExistingContentV1 & Readonly<{
+  launchName: string;
+  /** Daemon-captured immutable review, never accepted by a fresh author seal. */
+  reviewedFacts?: ManagedConfigurationFactsV1;
+  /** Provider-private result captured with the admitted snapshot, never accepted by a fresh author seal. */
+  nativeResult?: AcquireResultV1;
+  /** Private provider observation captured with the admitted snapshot, never accepted by a fresh author seal. */
+  observation?: ProviderObservationV1;
+  /** Private provider control outcome captured with the admitted snapshot, never accepted by a fresh author seal. */
+  nativeControlResult?: ManagedMachinePresetNativeControlResultV1;
+  setupSourceFacts?: MachineSetupSourceFactsMapV1;
+  preparationExecution?: ManagedMachinePresetPreparationExecutionV1;
+}>;
 
 /**
  * Change the private launch name and daemon-captured admitted snapshot fields
@@ -1028,28 +1002,8 @@ export function replaceManagedMachinePresetLaunchNameV1(
     const preparationExecution = params.preparationExecution === undefined ? undefined
       : ManagedMachinePresetPreparationExecutionV1Schema.safeParse(params.preparationExecution);
     if (preparationExecution !== undefined && !preparationExecution.success) return null;
-    if (params.mode === 'plain') {
-      return replaceManagedMachinePresetExistingContentV1({
-        presetId: params.presetId,
-        mode: 'plain',
-        content: params.content,
-        replace: content => replacePresetLaunchName(content, launchName.data,
-          reviewedFacts === undefined ? undefined : reviewedFacts.data,
-          nativeResult === undefined ? undefined : nativeResult.data,
-          observation === undefined ? undefined : observation.data,
-          nativeControlResult === undefined ? undefined : nativeControlResult.data,
-          setupSourceFacts === undefined ? undefined : setupSourceFacts.data,
-          preparationExecution === undefined ? undefined : preparationExecution.data),
-      });
-    }
     return replaceManagedMachinePresetExistingContentV1({
-      presetId: params.presetId,
-      mode: 'e2ee',
-      content: params.content,
-      recipients: params.recipients,
-      accountId: params.accountId,
-      accountKey: params.accountKey,
-      randomBytes: params.randomBytes,
+      ...params,
       replace: content => replacePresetLaunchName(content, launchName.data,
         reviewedFacts === undefined ? undefined : reviewedFacts.data,
         nativeResult === undefined ? undefined : nativeResult.data,

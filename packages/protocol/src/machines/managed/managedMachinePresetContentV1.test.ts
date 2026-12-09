@@ -681,6 +681,22 @@ describe('managed machine preset content envelope', () => {
       randomBytes: randomBytesFactory(140),
     });
 
+    const admittedDataKey = openEncryptedDataKeyEnvelopeV1({
+      envelope: decodeBase64(sealed.recipients[0]!.envelope.encryptedDataKey),
+      recipientSecretKeyOrSeed: ownerSecret,
+    });
+    if (!admittedDataKey) throw new Error('Expected the fixture recipient to open the existing DEK');
+    try {
+      expect(replaceManagedMachinePresetLaunchNameV1({
+        presetId: 'preset-daemon-overlay',
+        mode: 'e2ee',
+        content: sealed.content,
+        dataKey: admittedDataKey,
+        launchName: 'Bootstrap retry name',
+        randomBytes: randomBytesFactory(140),
+      })).toEqual(updated);
+    } finally { admittedDataKey.fill(0); }
+
     expect(updated).not.toBeNull();
     expect(updated).not.toEqual(sealed.content);
     expect(openManagedMachinePresetContentV1({
