@@ -617,7 +617,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         }
     });
 
-    it("returns typed e2ee_machine_required refusal for E2EE accounts without decrypting or dispatching plaintext", async () => {
+    it("serves Home catalog reads for E2EE Accounts and refuses protected reads and Session effects", async () => {
         const e2eeAccount = await db.account.create({
             data: {
                 encryptionMode: "e2ee",
@@ -634,30 +634,43 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         const app = createTestApp(dispatchSpy);
         await app.ready();
         try {
-            const sessionOpenTool = findMcpToolNameForActionId("session.open");
-            const response = await app.inject({
-                method: "POST",
-                url: "/mcp",
-                headers: {
-                    authorization: `Bearer ${pat.token}`,
-                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
-                },
-                payload: {
-                    jsonrpc: "2.0",
-                    id: 30,
-                    method: "tools/call",
-                    params: {
-                        name: sessionOpenTool,
-                        arguments: { sessionId: "e2ee-session-1" },
+            const call = async (actionId: string, input: Record<string, unknown>) => {
+                const response = await app.inject({
+                    method: "POST",
+                    url: "/mcp",
+                    headers: {
+                        authorization: `Bearer ${pat.token}`,
+                        "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
                     },
-                },
+                    payload: {
+                        jsonrpc: "2.0",
+                        id: actionId,
+                        method: "tools/call",
+                        params: { name: findMcpToolNameForActionId(actionId), arguments: input },
+                    },
+                });
+                expect(response.statusCode).toBe(200);
+                const { result } = response.json();
+                return { isError: result.isError, value: JSON.parse(result.content[0].text) };
+            };
+
+            expect(await call("action.spec.get", { id: "session.list", includeOutputSchema: false })).toEqual({
+                isError: undefined,
+                value: expect.objectContaining({ actionSpec: expect.objectContaining({ id: "session.list" }) }),
             });
-            expect(response.statusCode).toBe(200);
-            const body = response.json();
-            expect(body.result.isError).toBe(true);
-            expect(JSON.parse(body.result.content[0].text)).toMatchObject({
-                errorCode: "e2ee_machine_required",
+            expect(await call("action.spec.search", { query: "session", limit: 1 })).toEqual({
+                isError: undefined,
+                value: { actionSpecs: [expect.objectContaining({ id: expect.any(String) })] },
             });
+            for (const [actionId, input] of [
+                ["session.list", {}],
+                ["session.stop", { sessionId: "e2ee-session-1" }],
+            ] as const) {
+                expect(await call(actionId, input)).toMatchObject({
+                    isError: true,
+                    value: { errorCode: "e2ee_machine_required" },
+                });
+            }
             expect(dispatchSpy).not.toHaveBeenCalled();
         } finally {
             await app.close();

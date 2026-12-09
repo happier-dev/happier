@@ -432,7 +432,8 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         if (homeDomainResult !== null) return homeDomainResult;
     }
     if (
-        !isExternalActionRequestVersionAllowedForAccountModeV1({
+        homeAccountRead?.content !== "catalog"
+        && !isExternalActionRequestVersionAllowedForAccountModeV1({
             accountEncryptionMode: admission.encryptionMode,
             envelopeVersion: 1,
         })
@@ -444,7 +445,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     }
 
     if (homeAccountRead) {
-        const result = await homeAccountRead(parsedInput.data, request, { ...admission.context, signal });
+        const result = await homeAccountRead.execute(parsedInput.data, request, { ...admission.context, signal });
         return result.ok ? formatMcpToolSuccess(result.result) : formatMcpToolError(result.errorCode, {
             ...(result.details === undefined ? {} : { details: result.details }),
         });

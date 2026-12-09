@@ -5490,6 +5490,12 @@ owns the Action inventory and DTOs; this page does not maintain a second list.
 
 ### Standalone MCP delivery (development)
 
+Remote MCP serves `action.spec.get` and `action.spec.search` from the Home
+Action catalog after credential and Action policy admission, including on E2EE
+Accounts without a Machine. The Home read registry classifies these handlers as
+catalog-only. Registered reads of protected Account data and Session effects
+retain the Machine envelope boundary and its `e2ee_machine_required` refusal.
+
 Standalone MCP admits External Session Actions through the shared CLI executor before
 calling the addressed Machine's existing ActionSpec RPC method. Discovery, deletion and
 linking use the parsed Machine selector; operation controls and materialization resolve

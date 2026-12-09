@@ -61,7 +61,10 @@ async function listHomeSessions(request: FastifyRequest, rawInput: unknown): Pro
     }
 }
 
-type HomeAccountRead = (input: unknown, request: FastifyRequest, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
+type HomeAccountRead = Readonly<{
+    content: "catalog" | "account";
+    execute: (input: unknown, request: FastifyRequest, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
+}>;
 
 async function listHomeWorkflowRuns(input: unknown, request: FastifyRequest, context: ActionExecutorContext): Promise<ActionExecuteResult> {
     const actionId = "workflow.run.list";
@@ -136,13 +139,19 @@ function listHomeArtifacts(input: unknown, request: FastifyRequest, context: Act
 }
 
 const accountReadPorts = new Map<ActionId, HomeAccountRead>([
-    ["session.list", (input, request) => listHomeSessions(request, input)],
-    ["discussion.list", listHomeDiscussions],
-    ["artifact.list", listHomeArtifacts],
-    ["workflow.run.list", listHomeWorkflowRuns],
-    ["deployments.environments.list", listHomeDeploymentEnvironments],
-    ["action.spec.search", (input, _request, context) => createActionExecutor({}).execute("action.spec.search", input, context)],
-    ["action.spec.get", (input, _request, context) => createActionExecutor({}).execute("action.spec.get", input, context)],
+    ["session.list", { content: "account", execute: (input, request) => listHomeSessions(request, input) }],
+    ["discussion.list", { content: "account", execute: listHomeDiscussions }],
+    ["artifact.list", { content: "account", execute: listHomeArtifacts }],
+    ["workflow.run.list", { content: "account", execute: listHomeWorkflowRuns }],
+    ["deployments.environments.list", { content: "account", execute: listHomeDeploymentEnvironments }],
+    ["action.spec.search", {
+        content: "catalog",
+        execute: (input, _request, context) => createActionExecutor({}).execute("action.spec.search", input, context),
+    }],
+    ["action.spec.get", {
+        content: "catalog",
+        execute: (input, _request, context) => createActionExecutor({}).execute("action.spec.get", input, context),
+    }],
 ]);
 
 /** Select a Home execution port after placement has been resolved by the Action spec. */
