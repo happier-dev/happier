@@ -53,4 +53,26 @@ test('dev local TestFlight consumes the canonical deferred recovery owner', () =
   assert.ok(job.steps.indexOf(dispatch) > job.steps.indexOf(submit));
   assert.match(dispatch.if, /inputs.action == 'build_and_submit'/);
   assert.equal(job.permissions.actions, 'write');
+  assert.equal(job.permissions.contents, 'read', 'candidate code must never receive repository-write authority');
+});
+
+// Security fix round: no baseline can be advanced until trusted control has
+// correlated fingerprint metadata with a confirmed VALID App Store Connect build.
+test('native baseline writers remain isolated from candidate execution', () => {
+  const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8'));
+  const publisher = workflow.jobs.publish_android_apk;
+  const checkouts = publisher.steps.filter(step => step.uses?.startsWith('actions/checkout@'));
+  assert.equal(checkouts.length, 1);
+  assert.equal(checkouts[0].with.repository, '${{ job.workflow_repository }}');
+  assert.equal(checkouts[0].with.ref, '${{ job.workflow_sha }}');
+  assert.equal(checkouts[0].with['persist-credentials'], false);
+  const download = publisher.steps.find(step => step.uses?.startsWith('actions/download-artifact@'));
+  assert.equal(download.with['artifact-ids'], '${{ needs.build_android.outputs.artifact_id }}');
+  assert.equal(download.with['merge-multiple'], true);
+  const token = publisher.steps.find(step => step.uses?.startsWith('actions/create-github-app-token@'));
+  assert.equal(token.with['permission-contents'], 'write');
+  const publish = publisher.steps.find(step => step.run?.includes('publish-apk-release.mjs'));
+  assert.equal(publish.env.GH_TOKEN, '${{ steps.app_token.outputs.token }}');
+  assert.equal(workflow.jobs.build_ios.permissions.contents, 'read');
+  assert.equal(workflow.jobs.publish_ios_native_baseline, undefined, 'iOS publication stays disabled until processing and fingerprint identity are connected in trusted control');
 });

@@ -36,15 +36,15 @@ test('native-only planning output suppresses web publication and deployment; res
   const inputs = { deploy_targets: 'ui', ui_expo_action: 'native_submit', desktop_mode: 'none', publish_ui_web: true, environment: 'production' };
   const needs = {};
   const steps = { request: { outputs: { request_json: JSON.stringify(inputs) } }, resolve_resume: { outputs: {} }, bump_plan: { outputs: { publish_ui_web: String(plan(['--ui-expo-action', 'native_submit']).publish_ui_web) } } };
-  const expression = workflow.jobs.plan.outputs.publish_ui_web_needed.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
-  const selected = Function('needs', 'steps', `return (${expression})`)(needs, steps);
+  const expression = workflow.jobs.plan.outputs.publish_ui_web_needed;
+  const selected = evaluate(expression, inputs, needs, {}, steps);
   assert.equal(selected, false);
   const deployed = evaluate(workflow.jobs.plan.outputs.deploy_ui_web, inputs, needs, {}, steps);
   assert.ok(deployed === false || deployed === 'false' || deployed === undefined);
   steps.resolve_resume.outputs = { deploy_ui_complete: 'true', deploy_ui_intent_recorded: 'true', deploy_ui_web_requested: 'false', deploy_ui_expo_action: 'native_submit', deploy_ui_desktop_mode: 'none' };
   assert.equal(evaluate(workflow.jobs.plan.outputs.deploy_ui_resume_complete, inputs, needs, {}, steps), true, 'completed native-only deployment resumes without requiring web');
   steps.resolve_resume.outputs = { ui_web_requested: 'true', deploy_ui_web_requested: 'true' };
-  assert.equal(Function('needs', 'steps', `return (${expression})`)(needs, steps), true);
+  assert.equal(evaluate(expression, inputs, needs, {}, steps), true);
   const resumed = evaluate(workflow.jobs.plan.outputs.deploy_ui_web, inputs, needs, {}, steps);
   assert.ok(resumed === true || resumed === 'true');
 });

@@ -64,8 +64,8 @@ test('the full hosted release binds one exact candidate SHA and publishes runtim
   );
 });
 
-test('every GitHub App token reachable from full or nightly release declares repository and permission scope', () => {
-  const reachable = reachableWorkflowNames(['release.yml', 'nightly-dev.yml']);
+test('every GitHub App token reachable from standard or scheduled release declares repository and permission scope', () => {
+  const reachable = reachableWorkflowNames(['release.yml']);
   for (const name of reachable) {
     const parsed = workflow(name);
     for (const [jobName, job] of Object.entries(parsed.jobs)) {
@@ -104,7 +104,7 @@ test('release-path tokens use only the current-repository permissions their muta
     'promote-ui.yml/promote/Create GitHub App token',
     'promote-server.yml/promote_deploy_ref/Create trusted promotion GitHub App token',
   ]);
-  const reachable = reachableWorkflowNames(['release.yml', 'nightly-dev.yml']);
+  const reachable = reachableWorkflowNames(['release.yml']);
   const observed = new Set();
   for (const name of reachable) {
     const parsed = workflow(name);
@@ -309,14 +309,6 @@ for (const [workflowName, leafScript] of [
 }
 
 test('rolling recovery remains bound to the caller-authorized source SHA across every product', () => {
-  const nightly = workflow('nightly-dev.yml');
-  for (const jobName of ['promote_server', 'promote_hstack', 'promote_cli', 'promote_ui_web']) {
-    assert.equal(
-      nightly.jobs[jobName].with.authorized_sha,
-      '${{ needs.prepare_release_candidate.outputs.source_sha }}',
-      `${jobName} must pass the already-authorized nightly source into recovery`,
-    );
-  }
   const release = workflow('release-channel.yml');
   for (const jobName of [
     'promote_server_runtime',

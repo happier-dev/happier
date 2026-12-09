@@ -196,9 +196,8 @@ test('every desktop release caller passes its CLI candidate to the build-tauri g
   const promoteUi = await loadWorkflow('promote-ui.yml');
   assert.equal(promoteUi.on.workflow_call.inputs.candidate_cli_version?.default, '');
   assert.equal(promoteUi.jobs.desktop.with.candidate_cli_version, '${{ inputs.candidate_cli_version }}');
-  const nightly = await loadWorkflow('nightly-dev.yml');
-  assert.ok(nightly.jobs.ui_desktop.needs.includes('cli'));
-  assert.equal(nightly.jobs.ui_desktop.with.candidate_cli_version, '${{ needs.cli.outputs.version }}');
+  assert.ok(release.jobs.publish_ui_desktop.needs.includes('publish_cli_binaries'));
+  assert.equal(release.jobs.publish_ui_desktop.with.candidate_cli_version, '${{ needs.publish_cli_binaries.outputs.version }}');
 });
 
 test('desktop-setup runs in exactly one place: release verification no longer stages or runs it', async () => {
