@@ -3437,6 +3437,12 @@ checks remain enforced. A delayed committed user-message sequence can join that
 retained checkpoint after cancellation; reset or disposal retires the join. A
 turn without native checkpoint evidence remains unavailable for rollback.
 
+A native prompt checkpoint carries its originating `inputId` in the Agent
+runtime event. The Session host matches it to the admitted opening input and
+removes the correlation before publishing the established rollback-boundary
+event. A provider-turn boundary can omit `inputId`. Persistence keeps the
+existing transcript anchor and vendor checkpoint.
+
 Repository code rollback has a separate host owner in 0.3 development source.
 The Session runner binds `session.checkpoint_code_rollback` beside the repository
 checkpoint lifecycle, using its Git context and the existing SCM rollback

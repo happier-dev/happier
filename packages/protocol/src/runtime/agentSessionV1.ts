@@ -350,6 +350,8 @@ const OutputSchemas = [
     ...TurnEventBaseShape,
     kind: z.literal('turn-rollback-boundary'),
     agentRollbackOrdinal: z.optional(SafeIntegerSchema),
+    /** Host input that produced an input-scoped checkpoint. Omit for a provider-turn boundary. */
+    inputId: z.optional(InputIdSchema),
     providerCheckpoint: zMini.optional(AgentSessionProviderCheckpointV1Schema),
   })),
 ] as const;

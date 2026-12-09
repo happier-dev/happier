@@ -487,18 +487,7 @@ export type AgentSessionRuntimeEvent =
       sessionId: string;
       emittedAtMs: number;
     }>
-  | Readonly<{
-      sequence: number;
-      sessionId: string;
-      emittedAtMs: number;
-      turnId: string;
-      agentTurnId?: string;
-      kind: 'turn-rollback-boundary';
-      agentRollbackOrdinal?: number;
-      /** Host input that produced an input-scoped checkpoint. Omit for a provider-turn boundary. */
-      inputId?: string;
-      providerCheckpoint?: AgentSessionProviderCheckpoint;
-    }>
+  | Readonly<Extract<ProtocolAgentSessionRuntimeEventV1, { kind: 'turn-rollback-boundary' }>>
   | Readonly<Extract<ProtocolAgentSessionRuntimeEventV1, { kind: 'runtime-activity-snapshot' }>>
   | Readonly<{
       sequence: number;

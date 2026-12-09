@@ -11934,6 +11934,14 @@ adds the ID list, so its producer and readers load together in 0.3 development.
 The original Action manifest and executable validation retain the full result
 schema. No predecessor data or published SDK epoch changes.
 
+## SDK protocol evolution
+
+In unreleased 0.3, the native rollback boundary event accepts an optional
+`inputId` for a checkpoint tied to a host-admitted prompt. Native adapters
+that supply it require the matching strict runtime event reader. The Session
+host consumes the correlation before publishing the boundary. Existing
+provider-turn events and persisted checkpoints keep their shapes.
+
 In unreleased 0.3, the hosted Data View publication Action accepts an optional
 `deliveryIntent` of `alert` or `digest`. This value carries neither rule content
 nor recipient information. Home returns `needs_machine_or_cloud_delivery_consent`
