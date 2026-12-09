@@ -334,7 +334,7 @@ function groupDefinitions(input: AutomationEventAdmitHttpInputV1): readonly Defi
  * be honoured; they are refused before any mutation instead of letting the
  * unique-constraint exception choose the outcome.
  */
-function groupEncryptedDefinitions(
+export function groupEncryptedDefinitionsForAdmission(
     definitions: readonly EncryptedDefinition[],
 ): Readonly<{
     groups: readonly DefinitionGroup<EncryptedDefinition>[];
@@ -346,14 +346,26 @@ function groupEncryptedDefinitions(
         definitions,
         (definition) => [definition.triggerId, definition.occurrenceKey].join("\u0000"),
     )) {
+        // Singleton groups (the common case of distinct occurrences) cannot conflict with themselves;
+        // avoid two canonical-JSON serializations per unique encrypted definition.
+        if (group.indexes.length <= 1) {
+            groups.push(group);
+            continue;
+        }
         const representative = createCanonicalJsonSigningInput(group.definition);
-        const identical = group.indexes.every((index) => (
-            createCanonicalJsonSigningInput(definitions[index]) === representative
-        ));
+        let identical = true;
+        for (let i = 1; i < group.indexes.length; i += 1) {
+            if (createCanonicalJsonSigningInput(definitions[group.indexes[i]!]) !== representative) {
+                identical = false;
+                break;
+            }
+        }
         (identical ? groups : conflicting).push(group);
     }
     return { groups, conflicting };
 }
+
+const groupEncryptedDefinitions = groupEncryptedDefinitionsForAdmission;
 
 function stoppedContinuation(
     reason: "accountUnavailable",

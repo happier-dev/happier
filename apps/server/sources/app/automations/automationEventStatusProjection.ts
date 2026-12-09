@@ -227,18 +227,35 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
         }),
     );
 
-    const readDurablePushEndpoints = () => durablePushEntries.length === 0
+    // Deduplicate identical (accountId, eventPluginId, webhookEndpointId) lookups
+    // so N triggers sharing one durable-push webhook endpoint emit 1 OR predicate.
+    const uniqueDurablePushEndpoints = new Map<string, Readonly<{
+        accountId: string;
+        eventPluginId: string;
+        webhookEndpointId: string;
+    }>>();
+    for (const entry of durablePushEntries) {
+        const key = `${entry.automation.accountId}\u0000${entry.eventPluginId}\u0000${entry.webhookEndpointId}`;
+        if (!uniqueDurablePushEndpoints.has(key)) {
+            uniqueDurablePushEndpoints.set(key, {
+                accountId: entry.automation.accountId,
+                eventPluginId: entry.eventPluginId,
+                webhookEndpointId: entry.webhookEndpointId,
+            });
+        }
+    }
+    const readDurablePushEndpoints = () => uniqueDurablePushEndpoints.size === 0
         ? Promise.resolve([])
         : collectBatches(
             automationPortableQueryChunks({
-                values: durablePushEntries,
+                values: [...uniqueDurablePushEndpoints.values()],
                 bindingsPerValue: 4,
             }),
             (chunk) => reader.pluginWebhookEndpoint.findMany({
                 where: {
-                    OR: chunk.map(({ automation, eventPluginId, webhookEndpointId }) => ({
+                    OR: chunk.map(({ accountId, eventPluginId, webhookEndpointId }) => ({
                         id: webhookEndpointId,
-                        accountId: automation.accountId,
+                        accountId,
                         pluginId: eventPluginId,
                         releasedAt: null,
                     })),

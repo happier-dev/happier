@@ -18,6 +18,7 @@ import {
 
 type DeliveryClaimV1 = Extract<PluginWebhookClaimResultV1, { kind: 'delivery' }>;
 const StoredDeliveryContentV1Schema = createStoredReadSchema(PluginWebhookDeliveryContentV1Schema);
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
 /**
  * The exact server-selected target is a claim fact, not a separate caller
  * input: the protocol claim response carries it, and renew/complete/fail
@@ -111,7 +112,7 @@ async function openContentV1(claim: DeliveryClaimV1, credentials: StoredCredenti
   if (!plaintext) return null;
   try {
     return StoredDeliveryContentV1Schema.parse(JSON.parse(
-      new TextDecoder('utf-8', { fatal: true }).decode(plaintext),
+      UTF8_FATAL_DECODER.decode(plaintext),
     ));
   } catch {
     return null;

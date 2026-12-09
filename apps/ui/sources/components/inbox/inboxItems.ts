@@ -27,7 +27,7 @@ import { readExecutionRunAgentActivityStatus, resolveAgentActivityStatusPresenta
 import { describeWorkerUpdateHeadline, resolveWorkStatusTone, type WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import { admittedInboxDiscussionOccurrences, inboxItemView, type InboxDiscussionSource, type InboxItemView, type InboxItemType } from './inboxItemProjection';
 import type { InboxPluginSessionRow } from './inboxItemProjection';
-import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionAttentionStanding } from '@happier-dev/protocol/sessions/organization/standings';
@@ -124,12 +124,18 @@ export function classifyInboxExecutionRun(run: ExecutionRunPublicState): 'approv
     return isExecutionRunActive(run) ? 'update' : null;
 }
 
-/** A Run's row placement, shared with the closed Inbox summary. */
-export function classifyInboxExecutionRunEntry(entry: InboxExecutionRun): InboxItemType | null {
-    const onceDeliveries = readInboxExecutionRunOnceDeliveries(entry);
+function classifyInboxExecutionRunWithOnceDeliveries(
+    entry: InboxExecutionRun,
+    onceDeliveries: readonly PersonalRunFollowOnceOccurrenceV1[],
+): InboxItemType | null {
     const event = onceDeliveries.find(delivery => delivery.event.kind === 'needs_you')?.event;
     return (entry.persistent !== false ? classifyInboxExecutionRun(entry.run) : null)
         ?? (event?.kind === 'needs_you' ? event.type : onceDeliveries.length ? 'update' : null);
+}
+
+/** A Run's row placement, shared with the closed Inbox summary. */
+export function classifyInboxExecutionRunEntry(entry: InboxExecutionRun): InboxItemType | null {
+    return classifyInboxExecutionRunWithOnceDeliveries(entry, readInboxExecutionRunOnceDeliveries(entry));
 }
 export type InboxItem = Readonly<{
     /** Exact readable operation explaining this existing health condition. */
@@ -336,14 +342,28 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
                 source: { kind: 'session', id: item.session.id, serverId, displayName: title } });
         }
     }
-    const sessionItems = new Map(rows.flatMap((row, index) => row.focus.kind === 'session'
-        ? [[sessionAddressKey({ serverId: row.focus.serverId, sessionId: row.focus.id }), index] as const] : []));
+    const sessionItemsByServer = new Map<string, Map<string, number>>();
+    const getSessionItemIndex = (serverId: string, sessionId: string): number | undefined =>
+        sessionItemsByServer.get(serverId)?.get(sessionId);
+    const setSessionItemIndex = (serverId: string, sessionId: string, index: number): void => {
+        let bySession = sessionItemsByServer.get(serverId);
+        if (!bySession) {
+            bySession = new Map<string, number>();
+            sessionItemsByServer.set(serverId, bySession);
+        }
+        bySession.set(sessionId, index);
+    };
+    for (let index = 0; index < rows.length; index += 1) {
+        const row = rows[index]!;
+        if (row.focus.kind === 'session') {
+            setSessionItemIndex(row.focus.serverId, row.focus.id, index);
+        }
+    }
     for (const candidate of input.sessionPresentation.readySessions) {
         const serverId = candidate.address?.serverId ?? candidate.serverId;
         if (!serverId) continue;
-        const address = sessionAddressKey({ serverId, sessionId: candidate.sessionId });
-        if (sessionItems.has(address)) continue;
-        sessionItems.set(address, rows.length);
+        if (getSessionItemIndex(serverId, candidate.sessionId) !== undefined) continue;
+        setSessionItemIndex(serverId, candidate.sessionId, rows.length);
         const { onceDelivery } = classifyInboxSessionCandidate(candidate);
         const focus = { kind: 'session', id: candidate.sessionId, serverId,
             ...(onceDelivery?.transcriptSeq ? { jumpSeq: onceDelivery.transcriptSeq } : {}) } as const;
@@ -358,7 +378,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
     for (const entry of input.executionRuns ?? []) {
         const { address, run } = entry;
         const onceDeliveries = readInboxExecutionRunOnceDeliveries(entry);
-        const type = classifyInboxExecutionRunEntry(entry);
+        const type = classifyInboxExecutionRunWithOnceDeliveries(entry, onceDeliveries);
         if (!type) continue;
         const focus = { kind: 'execution_run', id: run.runId, ...address } as const;
         const title = resolveExecutionRunTitle(run);
@@ -404,12 +424,30 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
     }
     if (input.discussions) {
         const { scope } = input.discussions;
+        const participantMaps = new WeakMap<
+            NonNullable<InboxDiscussionSource['discussions'][number]['participantAccounts']>,
+            ReadonlyMap<string, NonNullable<InboxDiscussionSource['discussions'][number]['participantAccounts']>[number]>
+        >();
         for (const { discussion, message, type } of admittedInboxDiscussionOccurrences(input.discussions)) {
             const title = (discussion.anchor?.kind === 'doc'
                 ? input.discussions.docDisplayNames?.get(discussion.anchor.doc.ref.artifactId) : null) || discussion.title;
             const producerName = message.producerV1?.kind === 'agent'
                 ? input.discussions.sessionDisplayNames?.get(message.producerV1.sessionId) : null;
             const focus = { kind: 'discussion', serverId: scope.serverId, id: discussion.id, messageId: message.id } as const;
+            let participantsById: ReadonlyMap<string, NonNullable<typeof discussion.participantAccounts>[number]> | undefined;
+            if (discussion.participantAccounts && discussion.participantAccounts.length > 0) {
+                participantsById = participantMaps.get(discussion.participantAccounts);
+                if (!participantsById) {
+                    const indexedParticipants = new Map<string, NonNullable<typeof discussion.participantAccounts>[number]>();
+                    for (const candidate of discussion.participantAccounts) {
+                        if (!indexedParticipants.has(candidate.accountId)) {
+                            indexedParticipants.set(candidate.accountId, candidate);
+                        }
+                    }
+                    participantMaps.set(discussion.participantAccounts, indexedParticipants);
+                    participantsById = indexedParticipants;
+                }
+            }
             rows.push({ key: `discussion:${scope.serverId}:${discussion.id}:${message.id}`, producer: 'live',
                 type, view: inboxItemView(type), title: title ?? discussion.id, context: null,
                 createdAt: message.createdAt, read: discussion.lastReadSeq !== null && message.seq <= discussion.lastReadSeq,
@@ -420,7 +458,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
                         ? resolveAccountActorPresentation({ ...message.accountActor, serverId: scope.serverId }, scope) : null,
                 excerpt: readDiscussionMessagePreview(message.content, {
                     account: accountId => {
-                        const actor = discussion.participantAccounts?.find(candidate => candidate.accountId === accountId)
+                        const actor = participantsById?.get(accountId)
                             ?? (message.accountActor?.accountId === accountId ? message.accountActor : null);
                         return actor ? resolveAccountActorPresentation({ ...actor, serverId: scope.serverId }, scope).name : null;
                     },
@@ -431,32 +469,43 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
                     ...(message.docEditProposalDispositionV1 ? { proposalDisposition: message.docEditProposalDispositionV1 } : {}) } });
         }
     }
-    const pluginRows = new Map<string, InboxPluginSessionRow[]>();
+    const pluginRowsByServer = new Map<string, Map<string, InboxPluginSessionRow[]>>();
     for (const row of input.pluginSessionRows ?? []) {
-        const key = sessionAddressKey(row.row.session);
-        const grouped = pluginRows.get(key) ?? [];
-        grouped.push(row); pluginRows.set(key, grouped);
+        const { serverId, sessionId } = row.row.session;
+        let bySession = pluginRowsByServer.get(serverId);
+        if (!bySession) {
+            bySession = new Map<string, InboxPluginSessionRow[]>();
+            pluginRowsByServer.set(serverId, bySession);
+        }
+        let grouped = bySession.get(sessionId);
+        if (!grouped) {
+            grouped = [];
+            bySession.set(sessionId, grouped);
+        }
+        grouped.push(row);
     }
-    for (const [address, grouped] of pluginRows) {
-        const index = sessionItems.get(address);
-        if (index !== undefined) rows[index] = { ...rows[index]!, pluginSessionRows: grouped };
-        else {
-            const row = grouped[0]!.row;
-            const standing = input.attentionStandings?.[buildSessionOrganizationSessionKey(row.session.serverId, row.session.sessionId)];
-            if (standing?.standing === false) continue;
-            const candidate = readRelationRecord(row.session.sessionId, row.session.serverId);
-            const source = candidate?.serverId && areServerProfileIdentifiersEquivalent(candidate.serverId, row.session.serverId)
-                ? candidate : undefined;
-            const session = source ? readSessionPresentationRecord(source) : undefined;
-            const presentation = source ? readSessionPresentationInputSource(source) : undefined;
-            const title = source ? readInboxSessionTitle(readSessionPresentationInputDisplay(source), row.session.serverId) : row.title;
-            const focus = { kind: 'session' as const, serverId: row.session.serverId, id: row.session.sessionId };
-            rows.push({ key: `session:${row.session.serverId}:${row.session.sessionId}`, producer: 'live', type: 'update',
-                view: 'updates', title, context: session ? null : row.detail, createdAt: presentation?.lifecycle.updatedAt ?? session?.updatedAt ?? 0, read: true, focus,
-                pageRoute: resolveInboxItemPageRoute(focus), pluginSessionRows: grouped,
-                ...(session ? readSessionFacts(session, row.session.serverId, presentation) : {}),
-                source: { kind: 'session', serverId: row.session.serverId, id: row.session.sessionId,
-                    ...(session ? { displayName: title } : {}) } });
+    for (const [serverId, bySession] of pluginRowsByServer) {
+        for (const [sessionId, grouped] of bySession) {
+            const index = getSessionItemIndex(serverId, sessionId);
+            if (index !== undefined) rows[index] = { ...rows[index]!, pluginSessionRows: grouped };
+            else {
+                const row = grouped[0]!.row;
+                const standing = input.attentionStandings?.[buildSessionOrganizationSessionKey(row.session.serverId, row.session.sessionId)];
+                if (standing?.standing === false) continue;
+                const candidate = readRelationRecord(row.session.sessionId, row.session.serverId);
+                const source = candidate?.serverId && areServerProfileIdentifiersEquivalent(candidate.serverId, row.session.serverId)
+                    ? candidate : undefined;
+                const session = source ? readSessionPresentationRecord(source) : undefined;
+                const presentation = source ? readSessionPresentationInputSource(source) : undefined;
+                const title = source ? readInboxSessionTitle(readSessionPresentationInputDisplay(source), row.session.serverId) : row.title;
+                const focus = { kind: 'session' as const, serverId: row.session.serverId, id: row.session.sessionId };
+                rows.push({ key: `session:${row.session.serverId}:${row.session.sessionId}`, producer: 'live', type: 'update',
+                    view: 'updates', title, context: session ? null : row.detail, createdAt: presentation?.lifecycle.updatedAt ?? session?.updatedAt ?? 0, read: true, focus,
+                    pageRoute: resolveInboxItemPageRoute(focus), pluginSessionRows: grouped,
+                    ...(session ? readSessionFacts(session, row.session.serverId, presentation) : {}),
+                    source: { kind: 'session', serverId: row.session.serverId, id: row.session.sessionId,
+                        ...(session ? { displayName: title } : {}) } });
+            }
         }
     }
     const isRecordingVisible = input.isRecordingVisible ?? readSessionRecordingVisibility();
@@ -472,6 +521,18 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
     return previous.length === reconciled.length && reconciled.every((row, index) => row === previous[index]) ? previous : reconciled;
 }
 
+function sameOptionalJsonField(left: unknown, right: unknown): boolean {
+    if (left === right) return true;
+    if (left == null || right == null) return false;
+    return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function sameAuthor(left: InboxItem['author'], right: InboxItem['author']): boolean {
+    if (left === right) return true;
+    if (left == null || right == null) return false;
+    return left.name === right.name && left.isSelf === right.isSelf && shallow(left.avatar, right.avatar);
+}
+
 function sameItem(left: InboxItem, right: InboxItem): boolean {
     return left.producer === right.producer && left.type === right.type && left.view === right.view && left.title === right.title
         && areSessionAppearanceColorsEqual(left.appearanceColor, right.appearanceColor)
@@ -485,12 +546,12 @@ function sameItem(left: InboxItem, right: InboxItem): boolean {
         && left.reportsTo?.address.serverId === right.reportsTo?.address.serverId
         && left.reportsTo?.address.sessionId === right.reportsTo?.address.sessionId
         && left.reportsTo?.title === right.reportsTo?.title && left.workerUpdateHeadline === right.workerUpdateHeadline
-        && left.phase === right.phase && JSON.stringify(left.workStatus) === JSON.stringify(right.workStatus)
-        && JSON.stringify(left.source.onceDelivery) === JSON.stringify(right.source.onceDelivery)
-        && JSON.stringify(left.source.onceDeliveries) === JSON.stringify(right.source.onceDeliveries)
-        && JSON.stringify(left.author) === JSON.stringify(right.author)
-        && JSON.stringify(left.question) === JSON.stringify(right.question)
-        && JSON.stringify(left.discussion) === JSON.stringify(right.discussion)
+        && left.phase === right.phase && shallow(left.workStatus, right.workStatus)
+        && sameOptionalJsonField(left.source.onceDelivery, right.source.onceDelivery)
+        && sameOptionalJsonField(left.source.onceDeliveries, right.source.onceDeliveries)
+        && sameAuthor(left.author, right.author)
+        && sameOptionalJsonField(left.question, right.question)
+        && sameOptionalJsonField(left.discussion, right.discussion)
         && left.machineSignIn === right.machineSignIn
         && (left.pluginSessionRows?.length ?? 0) === (right.pluginSessionRows?.length ?? 0)
         && (left.pluginSessionRows ?? []).every((row, index) => row === right.pluginSessionRows?.[index]);

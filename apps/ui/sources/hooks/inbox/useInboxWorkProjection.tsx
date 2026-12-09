@@ -52,7 +52,73 @@ function isStalledWorker(session: Session, nowMs: number): boolean {
 }
 
 const EMPTY_SESSIONS: readonly Session[] = Object.freeze([]);
+const EMPTY_SNOOZED: readonly Readonly<{ session: Session; remindAt: number }>[] = Object.freeze([]);
+const EMPTY_APPEARANCE_TARGETS: readonly Readonly<{
+    serverId: string;
+    sessionId: string;
+    workspaceKey: string | null;
+    workspaceColor: SessionAppearanceColor | null | undefined;
+}>[] = Object.freeze([]);
 const EMPTY_STANDINGS: Readonly<Record<string, SessionAttentionStanding>> = Object.freeze({});
+
+export function deriveInboxStalledSessions(
+    sessionsById: Readonly<Record<string, Session>>,
+    nowMs: number,
+    previous?: readonly Session[],
+): readonly Session[] {
+    let stalled: Session[] | null = null;
+    for (const id in sessionsById) {
+        if (!Object.prototype.hasOwnProperty.call(sessionsById, id)) continue;
+        const session = sessionsById[id];
+        if (!session || !isStalledWorker(session, nowMs)) continue;
+        if (stalled === null) stalled = [session];
+        else stalled.push(session);
+    }
+    if (stalled === null) return EMPTY_SESSIONS;
+    if (previous && previous.length === stalled.length && stalled.every((session, index) => session === previous[index])) {
+        return previous;
+    }
+    return stalled;
+}
+
+export function deriveInboxSnoozedSessions(
+    sessionsById: Readonly<Record<string, Session>>,
+    attentionStandings: Readonly<Record<string, SessionAttentionStanding>>,
+    nowMs: number,
+    previous?: readonly Readonly<{ session: Session; remindAt: number }>[],
+): readonly Readonly<{ session: Session; remindAt: number }>[] {
+    let hasActiveReminder = false;
+    for (const key in attentionStandings) {
+        if (!Object.prototype.hasOwnProperty.call(attentionStandings, key)) continue;
+        const standing = attentionStandings[key];
+        if (typeof standing?.remindAt === 'number' && standing.remindAt > nowMs) {
+            hasActiveReminder = true;
+            break;
+        }
+    }
+    if (!hasActiveReminder) return EMPTY_SNOOZED;
+    let snoozed: Array<{ session: Session; remindAt: number }> | null = null;
+    for (const id in sessionsById) {
+        if (!Object.prototype.hasOwnProperty.call(sessionsById, id)) continue;
+        const session = sessionsById[id];
+        if (!session) continue;
+        const standing = attentionStandings[buildSessionOrganizationSessionKey(session.serverId ?? '', session.id)];
+        if (typeof standing?.remindAt === 'number' && standing.remindAt > nowMs) {
+            const entry = { session, remindAt: standing.remindAt };
+            if (snoozed === null) snoozed = [entry];
+            else snoozed.push(entry);
+        }
+    }
+    if (snoozed === null) return EMPTY_SNOOZED;
+    if (
+        previous
+        && previous.length === snoozed.length
+        && snoozed.every((entry, index) => entry.session === previous[index]!.session && entry.remindAt === previous[index]!.remindAt)
+    ) {
+        return previous;
+    }
+    return snoozed;
+}
 function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, readPendingRequests: boolean) {
     const presented = useLayoutPresentationActive();
     const readsDetails = presented || waitForInitialResourceCoverage;
@@ -86,10 +152,12 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         ...workflowAttention.runIds, ...[...workflowRunOnceDeliveries.keys()].filter(id => !occurrenceRunIds.has(id)),
     ])], [workflowAttention.runIds, workflowRunOnceDeliveries, occurrenceRunIds]);
     const loadedWorkflowRuns = useWorkflowRunRows(workflowRunIds);
-    const workflowRuns = React.useMemo(() => loadedWorkflowRuns.filter(row => workflowAttention.runIds.includes(row.id)
-        || workflowRunOnceDeliveries.get(row.id)?.some(delivery => delivery.event.kind !== 'needs_you')
-        || row.summary?.attentionRequired === true && workflowRunOnceDeliveries.has(row.id)),
-    [loadedWorkflowRuns, workflowAttention.runIds, workflowRunOnceDeliveries]);
+    const workflowRuns = React.useMemo(() => {
+        const attentionRunIdSet = new Set(workflowAttention.runIds);
+        return loadedWorkflowRuns.filter(row => attentionRunIdSet.has(row.id)
+            || workflowRunOnceDeliveries.get(row.id)?.some(delivery => delivery.event.kind !== 'needs_you')
+            || row.summary?.attentionRequired === true && workflowRunOnceDeliveries.has(row.id));
+    }, [loadedWorkflowRuns, workflowAttention.runIds, workflowRunOnceDeliveries]);
     const automationAttention = useAutomationAttentionSource();
     const automationRuns = useWorkflowRunRows(automationAttention.runIds);
     const attentionStandings = useStorage((state) => state.sessionOrganizationAttentionStandingsBySessionKey) ?? EMPTY_STANDINGS;
@@ -102,14 +170,27 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         let previousMachines: Parameters<typeof projectSessionWorkspaceColors>[0]['machines'];
         let previousTargets: readonly Readonly<{ serverId: string; sessionId: string; workspaceKey: string | null; workspaceColor: SessionAppearanceColor | null | undefined }>[] | undefined;
         return (machines: Parameters<typeof projectSessionWorkspaceColors>[0]['machines']) => {
+            if (overview.candidates.length === 0) return EMPTY_APPEARANCE_TARGETS;
             if (previousTargets && machines === previousMachines) return previousTargets;
             const workspaceColorsByServerId = new Map(appearanceHomes.map(serverId => {
                 const view = buildSessionOrganizationListViewState({ serverId, projection: appearanceOrganizations[serverId] ?? null });
                 return [serverId, projectSessionWorkspaceColors({ workspaceColors: view.workspaceColorsV1,
                     workspaceRefs: source.workspaceRefsV1 ?? [], censusServerId: serverId === source.activeServerId ? serverId : undefined, machines })] as const;
             }));
-            const indexed = new Map(Object.entries(source.sessionListIndexByServerId).flatMap(([serverId, items]) =>
-                (items ?? []).flatMap(item => item.type === 'session' ? [[sessionAddressKey({ serverId, sessionId: item.sessionId }), item] as const] : [])));
+            const candidateSessionIds = new Set<string>();
+            for (const candidate of overview.candidates) candidateSessionIds.add(candidate.sessionId);
+            const indexed = new Map<string, NonNullable<(typeof source.sessionListIndexByServerId)[string]>[number]>();
+            for (const serverId in source.sessionListIndexByServerId) {
+                if (!Object.prototype.hasOwnProperty.call(source.sessionListIndexByServerId, serverId)) continue;
+                const items = source.sessionListIndexByServerId[serverId];
+                if (!items) continue;
+                for (let i = 0; i < items.length; i += 1) {
+                    const item = items[i]!;
+                    if (item.type === 'session' && candidateSessionIds.has(item.sessionId)) {
+                        indexed.set(sessionAddressKey({ serverId, sessionId: item.sessionId }), item);
+                    }
+                }
+            }
             const targets = overview.candidates.flatMap(candidate => {
                 const serverId = candidate.address?.serverId ?? candidate.serverId;
                 if (!serverId) return [];
@@ -155,19 +236,17 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
             || typeof session.archivedAt === 'number') return [];
         return [{ session, link: row.landing }];
     }), [pluginSessionInbox.rows, attentionStandings, resolveInboxSession]);
+    const previousStalledSessions = React.useRef<readonly Session[]>(EMPTY_SESSIONS);
     const stalledSessions = React.useMemo(() => {
-        const nowMs = Date.now();
-        const stalled = Object.values(sessionsById).filter((session) => isStalledWorker(session, nowMs));
-        return stalled.length === 0 ? EMPTY_SESSIONS : stalled;
+        const next = deriveInboxStalledSessions(sessionsById, Date.now(), previousStalledSessions.current);
+        previousStalledSessions.current = next;
+        return next;
     }, [sessionsById]);
+    const previousSnoozed = React.useRef<readonly Readonly<{ session: Session; remindAt: number }>[]>(EMPTY_SNOOZED);
     const snoozed = React.useMemo(() => {
-        const nowMs = Date.now();
-        return Object.values(sessionsById).flatMap((session) => {
-            const standing = attentionStandings[buildSessionOrganizationSessionKey(session.serverId ?? '', session.id)];
-            return typeof standing?.remindAt === 'number' && standing.remindAt > nowMs
-                ? [{ session, remindAt: standing.remindAt }]
-                : [];
-        });
+        const next = deriveInboxSnoozedSessions(sessionsById, attentionStandings, Date.now(), previousSnoozed.current);
+        previousSnoozed.current = next;
+        return next;
     }, [attentionStandings, sessionsById]);
     const previousWorkGroups = React.useRef<readonly InboxWorkGroup[]>([]);
     const workGroups = React.useMemo(() => {
@@ -195,18 +274,25 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
     const previousMembership = React.useRef<InboxWorkMembership | null>(null);
     const membership = React.useMemo(() => {
         const refs: InboxWorkMembership['refs'][number][] = [];
+        const seenWorkflowRunIds = new Set<string>();
         for (const group of workGroups) for (const item of group.items) {
             if (item.kind === 'session' && item.entry.candidate.address) refs.push({ kind: 'session', address: item.entry.candidate.address });
-            else if (item.kind === 'workflow_run') refs.push({ kind: 'workflow_run', runId: item.runId });
+            else if (item.kind === 'workflow_run') {
+                seenWorkflowRunIds.add(item.runId);
+                refs.push({ kind: 'workflow_run', runId: item.runId });
+            }
             // Boards keep the native Run membership when Inbox displays it as an occurrence.
             else if (item.kind === 'automation_run' && workflowRunIdsWithOccurrence.has(item.row.id)) {
+                seenWorkflowRunIds.add(item.row.id);
                 refs.push({ kind: 'workflow_run', runId: item.row.id });
             }
             // A Run listed as the open approval it waits on keeps its native Run membership too (R21-D2).
             else if (item.kind === 'approval') {
                 const runId = readWorkflowPublicationApprovalRunId(item.artifact);
-                if (typeof runId === 'string' && workflowRunIdsWithApproval.has(runId)
-                    && !refs.some(ref => ref.kind === 'workflow_run' && ref.runId === runId)) refs.push({ kind: 'workflow_run', runId });
+                if (typeof runId === 'string' && workflowRunIdsWithApproval.has(runId) && !seenWorkflowRunIds.has(runId)) {
+                    seenWorkflowRunIds.add(runId);
+                    refs.push({ kind: 'workflow_run', runId });
+                }
             }
         }
         const previous = previousMembership.current;

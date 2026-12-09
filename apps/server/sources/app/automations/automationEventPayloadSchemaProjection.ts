@@ -22,7 +22,25 @@ export type AutomationEventPayloadSchemaSource = Readonly<{
 export async function loadAutomationEventPayloadSchemas(sources: readonly AutomationEventPayloadSchemaSource[]): Promise<ReadonlyMap<string, PluginJsonSchemaV2>> {
     if (sources.length === 0) return new Map();
     return inReadSnapshot(async tx => {
-        const materializations = (await Promise.all(portableQueryChunks({ values: sources, bindingsPerValue: 5 }).map(chunk =>
+        // Deduplicate identical materialization selectors before issuing OR queries
+        // so N triggers sharing 1 plugin materialization emit 1 OR predicate, not N.
+        const uniqueMaterializationLookups = new Map<string, AutomationEventPayloadSchemaSource>();
+        for (const source of sources) {
+            const lookupKey = JSON.stringify([
+                source.accountId,
+                source.pluginId,
+                source.machineId,
+                source.materializationId,
+                source.machineInstallationId ?? null,
+            ]);
+            if (!uniqueMaterializationLookups.has(lookupKey)) {
+                uniqueMaterializationLookups.set(lookupKey, source);
+            }
+        }
+        const materializations = (await Promise.all(portableQueryChunks({
+            values: [...uniqueMaterializationLookups.values()],
+            bindingsPerValue: 5,
+        }).map(chunk =>
             tx.pluginMachineMaterialization.findMany({
                 where: { OR: chunk.map(source => ({ accountId: source.accountId, pluginId: source.pluginId,
                     machineId: source.machineId, materializationId: source.materializationId,
@@ -33,19 +51,44 @@ export async function loadAutomationEventPayloadSchemas(sources: readonly Automa
         const materializationKey = (value: Readonly<{ accountId: string; pluginId: string; machineId: string; materializationId: string }>) =>
             JSON.stringify([value.accountId, value.pluginId, value.machineId, value.materializationId]);
         const byMaterialization = new Map(materializations.map(value => [materializationKey(value), value]));
-        const groups = new Map<string, Array<AutomationEventPayloadSchemaSource & { version: string; machineInstallationId: string }>>();
+        const groups = new Map<string, {
+            sources: Array<AutomationEventPayloadSchemaSource & { version: string; machineInstallationId: string }>;
+            uniqueRefs: Map<string, Readonly<{ pluginId: string; version: string; machineId: string; machineInstallationId: string }>>;
+        }>();
         for (const source of sources) {
             const materialization = byMaterialization.get(materializationKey(source));
             if (!materialization || materialization.machine.installationId === null
                 || source.machineInstallationId !== undefined && source.machineInstallationId !== materialization.machine.installationId) continue;
-            const group = groups.get(source.accountId) ?? [];
-            group.push({ ...source, version: materialization.version, machineInstallationId: materialization.machine.installationId });
-            groups.set(source.accountId, group);
+            let group = groups.get(source.accountId);
+            if (!group) {
+                group = { sources: [], uniqueRefs: new Map() };
+                groups.set(source.accountId, group);
+            }
+            const resolved = { ...source, version: materialization.version, machineInstallationId: materialization.machine.installationId };
+            group.sources.push(resolved);
+            const declKey = currentPluginDeclarationKeyV1(
+                resolved.pluginId,
+                resolved.version,
+                resolved.machineId,
+                resolved.machineInstallationId,
+            );
+            if (!group.uniqueRefs.has(declKey)) {
+                group.uniqueRefs.set(declKey, {
+                    pluginId: resolved.pluginId,
+                    version: resolved.version,
+                    machineId: resolved.machineId,
+                    machineInstallationId: resolved.machineInstallationId,
+                });
+            }
         }
         const schemas = new Map<string, PluginJsonSchemaV2>();
-        for (const [accountId, refs] of groups) {
-            const declarations = await resolveCurrentPluginDeclarationsTx({ tx, accountId, refs });
-            for (const source of refs) {
+        for (const [accountId, group] of groups) {
+            const declarations = await resolveCurrentPluginDeclarationsTx({
+                tx,
+                accountId,
+                refs: [...group.uniqueRefs.values()],
+            });
+            for (const source of group.sources) {
                 const declaration = declarations.get(currentPluginDeclarationKeyV1(source.pluginId, source.version,
                     source.machineId, source.machineInstallationId));
                 if (!declaration) continue;
@@ -61,9 +104,19 @@ export async function loadAutomationEventPayloadSchemas(sources: readonly Automa
 /** Account query for pending source locators; authored payload schemas never cross this boundary. */
 export async function readAutomationTriggerEventDeclarations(accountId: string,
     input: AutomationTriggerEventDeclarationsRequest): Promise<AutomationTriggerEventDeclarationsResponse> {
-    const durableSources = input.triggerEventDeclarations.flatMap(trigger => trigger.observationTransport.kind === 'durablePush'
-        ? [{ pluginId: trigger.eventRef.pluginId, webhookEndpointId: trigger.observationTransport.webhookEndpointId }] : []);
-    const endpoints = (await Promise.all(portableQueryChunks({ values: durableSources, bindingsPerValue: 2, fixedBindings: 1 }).map(chunk =>
+    const uniqueDurableSources = new Map<string, Readonly<{ pluginId: string; webhookEndpointId: string }>>();
+    for (const trigger of input.triggerEventDeclarations) {
+        if (trigger.observationTransport.kind !== 'durablePush') continue;
+        const key = `${trigger.eventRef.pluginId}\u0000${trigger.observationTransport.webhookEndpointId}`;
+        if (!uniqueDurableSources.has(key)) {
+            uniqueDurableSources.set(key, {
+                pluginId: trigger.eventRef.pluginId,
+                webhookEndpointId: trigger.observationTransport.webhookEndpointId,
+            });
+        }
+    }
+    const durableSources = [...uniqueDurableSources.values()];
+    const endpoints = durableSources.length === 0 ? [] : (await Promise.all(portableQueryChunks({ values: durableSources, bindingsPerValue: 2, fixedBindings: 1 }).map(chunk =>
         db.pluginWebhookEndpoint.findMany({ where: { accountId, releasedAt: null,
             OR: chunk.map(source => ({ id: source.webhookEndpointId, pluginId: source.pluginId })) },
             select: { id: true, pluginId: true, targetMachineId: true, targetMachineInstallationId: true, targetMaterializationId: true } })))).flat();

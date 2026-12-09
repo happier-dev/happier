@@ -38,13 +38,49 @@ export type LocalSocketRoomEmitter = Readonly<{
     in: NonNullable<SocketRoomEmitter["in"]>;
 }>;
 
+const ALLOWED_SESSION_DELIVERY_KEYS = new Set([
+    "v",
+    "accountId",
+    "sessionId",
+    "eventName",
+    "payload",
+    "skipSocketId",
+]);
+const ALLOWED_ACCOUNT_CHANGE_KEYS = new Set([
+    "v",
+    "accountId",
+    "fromCursor",
+    "toCursor",
+    "rows",
+    "payload",
+    "recipientFilter",
+]);
+const ALLOWED_ACCOUNT_CHANGE_ROW_KEYS = new Set([
+    "cursor",
+    "kind",
+    "entityId",
+    "changedAt",
+    "hint",
+]);
+
+function hasOnlyAllowedKeys(
+    record: Readonly<Record<string, unknown>>,
+    allowedKeys: ReadonlySet<string>,
+): boolean {
+    for (const key in record) {
+        if (Object.prototype.hasOwnProperty.call(record, key) && !allowedKeys.has(key)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 export function parseCredentialQualifiedSessionDelivery(
     value: unknown,
 ): CredentialQualifiedSessionDeliveryV1 | null {
     if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
     const record = value as Readonly<Record<string, unknown>>;
-    const allowedKeys = new Set(["v", "accountId", "sessionId", "eventName", "payload", "skipSocketId"]);
-    if (Object.keys(record).some((key) => !allowedKeys.has(key))) return null;
+    if (!hasOnlyAllowedKeys(record, ALLOWED_SESSION_DELIVERY_KEYS)) return null;
     if (record.v !== 1) return null;
     if (typeof record.accountId !== "string" || record.accountId.length === 0) return null;
     if (typeof record.sessionId !== "string" || record.sessionId.length === 0) return null;
@@ -97,7 +133,7 @@ function parseDeliveryRows(value: unknown, fromCursor: number, toCursor: number)
     for (const entry of value) {
         if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return null;
         const row = entry as Readonly<Record<string, unknown>>;
-        if (Object.keys(row).some((key) => !["cursor", "kind", "entityId", "changedAt", "hint"].includes(key))) return null;
+        if (!hasOnlyAllowedKeys(row, ALLOWED_ACCOUNT_CHANGE_ROW_KEYS)) return null;
         if (typeof row.cursor !== "number" || !Number.isSafeInteger(row.cursor) || row.cursor < fromCursor || row.cursor > toCursor
             || typeof row.kind !== "string" || row.kind.length === 0
             || typeof row.entityId !== "string" || row.entityId.length === 0
@@ -110,8 +146,7 @@ function parseDeliveryRows(value: unknown, fromCursor: number, toCursor: number)
 export function parseAccountChangeRowsDelivery(value: unknown): AccountChangeRowsDeliveryV1 | null {
     if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
     const record = value as Readonly<Record<string, unknown>>;
-    const allowedKeys = new Set(["v", "accountId", "fromCursor", "toCursor", "rows", "payload", "recipientFilter"]);
-    if (Object.keys(record).some((key) => !allowedKeys.has(key))) return null;
+    if (!hasOnlyAllowedKeys(record, ALLOWED_ACCOUNT_CHANGE_KEYS)) return null;
     if (record.v !== 1) return null;
     if (typeof record.accountId !== "string" || record.accountId.length === 0) return null;
     if (typeof record.fromCursor !== "number" || !Number.isSafeInteger(record.fromCursor) || record.fromCursor < 1) return null;
@@ -126,8 +161,24 @@ export function parseAccountChangeRowsDelivery(value: unknown): AccountChangeRow
         || (update.body as Readonly<Record<string, unknown>>).t !== "account-change") return null;
     const filter = record.recipientFilter;
     if (typeof filter !== "object" || filter === null || Array.isArray(filter)
-        || (filter as Readonly<Record<string, unknown>>).type !== "account-stored-content-v3"
-        || Object.values(filter).some((entry) => typeof entry !== "string" || entry.length === 0)) return null;
+        || (filter as Readonly<Record<string, unknown>>).type !== "account-stored-content-v3") return null;
+    const filterRecord = filter as Readonly<Record<string, unknown>>;
+    for (const key in filterRecord) {
+        if (!Object.prototype.hasOwnProperty.call(filterRecord, key)) continue;
+        const entry = filterRecord[key];
+        if (typeof entry !== "string" || entry.length === 0) return null;
+    }
+    const rawBody = update.body as Readonly<Record<string, unknown>>;
+    let sanitizedBody: Readonly<Record<string, unknown>> = rawBody;
+    if (Object.prototype.hasOwnProperty.call(rawBody, "rows")) {
+        const copy: Record<string, unknown> = {};
+        for (const key in rawBody) {
+            if (Object.prototype.hasOwnProperty.call(rawBody, key) && key !== "rows") {
+                copy[key] = rawBody[key];
+            }
+        }
+        sanitizedBody = copy;
+    }
     return {
         v: 1,
         accountId: record.accountId,
@@ -137,7 +188,7 @@ export function parseAccountChangeRowsDelivery(value: unknown): AccountChangeRow
         // Each socket's page is projected by the receiving node, never carried on the payload.
         payload: { id: update.id, seq: update.seq, createdAt: update.createdAt,
             ...(update.teamSharedResourcesAffect === false ? { teamSharedResourcesAffect: false } : {}),
-            body: Object.fromEntries(Object.entries(update.body as Readonly<Record<string, unknown>>).filter(([key]) => key !== "rows")) },
+            body: sanitizedBody },
         recipientFilter: filter as AccountChangeRowsDeliveryV1["recipientFilter"],
     };
 }

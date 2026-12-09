@@ -12,7 +12,7 @@ import { readNextActivityAttentionDeliveryBoundaryMs, resolveActivityAttentionDe
 import type { StorageState } from '@/sync/store/types';
 
 import { buildActivityBadgeStateFromAttentionCount, type ActivityBadgeSessionOptions } from './buildActivityBadgeState';
-import { forEachRecordValue, hasRecordValues } from '../source/recordIteration';
+import { hasRecordValues } from '../source/recordIteration';
 
 export type LocalActivityBadgeSnapshot = Readonly<{
     nextRefreshAtMs: number | null;
@@ -69,34 +69,26 @@ function joinSignatureParts(parts: readonly unknown[]): string {
     }).join('');
 }
 
+function hasNonEmptyArrayValue(record: Readonly<Record<string, readonly unknown[] | undefined>> | null | undefined): boolean {
+    if (!record) return false;
+    for (const key in record) {
+        if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+        const value = record[key];
+        if (Array.isArray(value) && value.length > 0) return true;
+    }
+    return false;
+}
+
 function hasLocalActivitySource(
     state: StorageState,
     personalSessionListMembershipByServerId: Readonly<Record<string, readonly string[]>>,
     ruleSessionMembershipByServerId: Readonly<Record<string, readonly string[]>>,
 ): boolean {
-    let hasIndexedSession = false;
-    forEachRecordValue(state.sessionListIndexByServerId ?? {}, (items) => {
-        if (Array.isArray(items) && items.length > 0) {
-            hasIndexedSession = true;
-        }
-    });
-    let hasOrdinaryMembership = false;
-    forEachRecordValue(state.ordinarySessionListMembershipByServerId ?? {}, (membership) => {
-        if (Array.isArray(membership) && membership.length > 0) hasOrdinaryMembership = true;
-    });
-    let hasPersonalMembership = false;
-    forEachRecordValue(personalSessionListMembershipByServerId, (membership) => {
-        if (Array.isArray(membership) && membership.length > 0) hasPersonalMembership = true;
-    });
-    let hasRuleMembership = false;
-    forEachRecordValue(ruleSessionMembershipByServerId, (membership) => {
-        if (membership.length > 0) hasRuleMembership = true;
-    });
-    return hasRecordValues(state.sessions)
-        || hasIndexedSession
-        || hasOrdinaryMembership
-        || hasPersonalMembership
-        || hasRuleMembership;
+    if (hasRecordValues(state.sessions)) return true;
+    if (hasNonEmptyArrayValue(state.sessionListIndexByServerId)) return true;
+    if (hasNonEmptyArrayValue(state.ordinarySessionListMembershipByServerId)) return true;
+    if (hasNonEmptyArrayValue(personalSessionListMembershipByServerId)) return true;
+    return hasNonEmptyArrayValue(ruleSessionMembershipByServerId);
 }
 
 function buildActivitySourceFromState(
@@ -293,6 +285,9 @@ export function createLocalActivityBadgeSnapshotSelector(
     let previousSourceIdentity: BadgeSnapshotSourceIdentity | null = null;
     let nextPolicyBoundaryMs: number | null = null;
     let policyBoundaryReadAtMs: number | null = null;
+    let cachedBadgeModel: ReturnType<typeof resolveBadgeModel> | null = null;
+    let cachedBadgeModelPolicy: string | null = null;
+    let cachedBadgeModelActiveServerId: string | null | undefined = undefined;
     // The canonical per-address summary: a publication re-classifies the Sessions the store names.
     // It is rebuilt for a new per-Home policy and at every time boundary, so time-sensitive facts
     // are classified again at the new instant.
@@ -322,8 +317,10 @@ export function createLocalActivityBadgeSnapshotSelector(
         previousNowMs = nowMs;
 
         const now = new Date(nowMs);
-        if (policyBoundaryReadAtMs === null || nowMs < policyBoundaryReadAtMs
-            || (nextPolicyBoundaryMs !== null && nowMs >= nextPolicyBoundaryMs)) {
+        const policyBoundaryRefreshed = policyBoundaryReadAtMs === null
+            || nowMs < policyBoundaryReadAtMs
+            || (nextPolicyBoundaryMs !== null && nowMs >= nextPolicyBoundaryMs);
+        if (policyBoundaryRefreshed) {
             nextPolicyBoundaryMs = null;
             for (const accountSettings of Object.values(params.accountSettingsByServerId)) {
                 const boundary = readNextActivityAttentionDeliveryBoundaryMs({ accountSettings, localSettings: parsedLocalSettings, now });
@@ -331,7 +328,18 @@ export function createLocalActivityBadgeSnapshotSelector(
             }
             policyBoundaryReadAtMs = nowMs;
         }
-        const badgeModel = resolveBadgeModel(params, parsedLocalSettings, now, state.profileScope?.serverId ?? null);
+        const activeServerId = state.profileScope?.serverId ?? null;
+        if (
+            cachedBadgeModel === null
+            || policyBoundaryRefreshed
+            || clockMovedBackwards
+            || cachedBadgeModelActiveServerId !== activeServerId
+        ) {
+            cachedBadgeModel = resolveBadgeModel(params, parsedLocalSettings, now, activeServerId);
+            cachedBadgeModelPolicy = joinSignatureParts(cachedBadgeModel.homeSignatureParts);
+            cachedBadgeModelActiveServerId = activeServerId;
+        }
+        const badgeModel = cachedBadgeModel;
         const localSourceAvailable = hasLocalActivitySource(state, personalSessionListMembershipByServerId, ruleSessionMembershipByServerId)
             || params.friendRequestCount > 0
             || params.hasNonNumericInboxAttention;
@@ -349,7 +357,7 @@ export function createLocalActivityBadgeSnapshotSelector(
             return previousSnapshot;
         }
 
-        const policy = joinSignatureParts(badgeModel.homeSignatureParts);
+        const policy = cachedBadgeModelPolicy!;
         if (summaryProjector === null || summaryPolicy !== policy || boundaryReached || clockMovedBackwards) {
             summaryProjector = createActivityOverviewSummaryProjector({
                 resolveSessionOptionsForServerId: badgeModel.resolveSessionOptionsForServerId,

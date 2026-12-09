@@ -45,6 +45,9 @@ export type PluginWebhookSignedVerifierV1 = Readonly<{
     readVerifiedBody?(rawBody: Uint8Array, now: Date): VerifiedWebhookBody | null;
 }>;
 
+const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
+const ZERO_SHA256_DIGEST = Buffer.alloc(32);
+
 /**
  * HMAC-SHA256 over the exact raw body, compared in constant time against the
  * hex digest captured by `signaturePattern`. A missing or malformed header is
@@ -66,7 +69,11 @@ export function createHmacSha256HexSignatureVerifierV1(
             finalized = true;
             const expected = hmac.digest();
             const match = typeof signatureHeader === "string" ? signaturePattern.exec(signatureHeader) : null;
-            const supplied = match ? Buffer.from(match[1]!, "hex") : Buffer.alloc(expected.byteLength);
+            const supplied = match
+                ? Buffer.from(match[1]!, "hex")
+                : expected.byteLength === ZERO_SHA256_DIGEST.byteLength
+                    ? ZERO_SHA256_DIGEST
+                    : Buffer.alloc(expected.byteLength);
             return timingSafeEqual(expected, supplied) && match !== null;
         },
     };
@@ -76,6 +83,13 @@ const PREFIXED_SHA256_SIGNATURE_PATTERN = /^sha256=([0-9a-f]{64})$/u;
 // Sentry-Hook-Signature is the bare lowercase hex digest keyed by the
 // integration Client Secret (docs.sentry.io integration-platform webhooks).
 const SENTRY_SHA256_SIGNATURE_PATTERN = /^([0-9a-f]{64})$/u;
+const SLACK_SIGNATURE_PATTERN = /^v0=([0-9a-f]{64})$/u;
+const STANDARD_WEBHOOK_V1_SIGNATURE_PATTERN = /^v1,([A-Za-z0-9+/]{43}=)$/u;
+const DIGITS_ONLY_PATTERN = /^[0-9]+$/u;
+const HEADER_CONTROL_CHAR_PATTERN = /[\r\n\0]/u;
+const WHSEC_REQUIRED_PATTERN = /^whsec_([A-Za-z0-9+/]+={0,2})$/u;
+const WHSEC_OPTIONAL_PATTERN = /^(?:whsec_)?([A-Za-z0-9+/]+={0,2})$/u;
+const TRAILING_EQUALS_PATTERN = /=+$/u;
 
 /** Fixed-size digests avoid a length-dependent token comparison. */
 function createStaticTokenVerifierV1(secret: string): PluginWebhookStreamingSignatureVerifierV1 {
@@ -88,7 +102,7 @@ function createStaticTokenVerifierV1(secret: string): PluginWebhookStreamingSign
         verify(header) {
             if (finalized) return false;
             finalized = true;
-            const valid = typeof header === 'string' && header.length > 0 && !/[\r\n\0]/u.test(header);
+            const valid = typeof header === 'string' && header.length > 0 && !HEADER_CONTROL_CHAR_PATTERN.test(header);
             const supplied = createHash('sha256').update(valid ? header : '', 'utf8').digest();
             return timingSafeEqual(expected, supplied) && valid && secret.length > 0;
         },
@@ -97,11 +111,17 @@ function createStaticTokenVerifierV1(secret: string): PluginWebhookStreamingSign
 
 function parseVerifiedJson(rawBody: Uint8Array): unknown {
     try {
-        return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(rawBody));
+        return JSON.parse(UTF8_FATAL_DECODER.decode(rawBody));
     } catch {
         return null;
     }
 }
+
+const LINEAR_VERIFIED_BODY = z.object({
+    type: z.enum(['Issue', 'Comment']),
+    actor: z.object({ type: z.literal('user'), id: z.uuid() }),
+    webhookTimestamp: z.number(),
+});
 
 const SLACK_VERIFIED_BODY = z.discriminatedUnion('type', [
     z.object({ type: z.literal('url_verification'), challenge: z.string().min(1) }),
@@ -138,19 +158,19 @@ function readSignedTimestamp(
 ): string | null {
     const timestamp = request?.headers[header];
     // Slack, Resend/Svix, and Standard Webhooks specify a five-minute replay window.
-    return request && typeof timestamp === 'string' && /^[0-9]+$/u.test(timestamp)
+    return request && typeof timestamp === 'string' && DIGITS_ONLY_PATTERN.test(timestamp)
         && Math.abs(Math.floor(request.now.getTime() / 1_000) - Number(timestamp)) <= maxClockSkewSeconds
         ? timestamp : null;
 }
 
 function readUnboundedIntegerTimestamp(request: SignatureRequest | undefined, header: string): string | null {
     const timestamp = request?.headers[header];
-    return typeof timestamp === 'string' && /^[0-9]+$/u.test(timestamp) ? timestamp : null;
+    return typeof timestamp === 'string' && DIGITS_ONLY_PATTERN.test(timestamp) ? timestamp : null;
 }
 
 function createSlackVerifier(secret: string, request?: SignatureRequest): PluginWebhookStreamingSignatureVerifierV1 {
     const timestamp = readSignedTimestamp(request, 'x-slack-request-timestamp');
-    const verifier = createHmacSha256HexSignatureVerifierV1(secret, /^v0=([0-9a-f]{64})$/u);
+    const verifier = createHmacSha256HexSignatureVerifierV1(secret, SLACK_SIGNATURE_PATTERN);
     verifier.update(Buffer.from(`v0:${timestamp}:`));
     return { update: verifier.update, verify: (signature) => timestamp !== null && verifier.verify(signature) };
 }
@@ -165,11 +185,11 @@ export function decodeStandardWebhookSigningKeyV1(
 ): Buffer | null {
     const requirePrefix = options?.requirePrefix ?? true;
     const encodedKey = requirePrefix
-        ? /^whsec_([A-Za-z0-9+/]+={0,2})$/u.exec(secret)?.[1]
-        : /^(?:whsec_)?([A-Za-z0-9+/]+={0,2})$/u.exec(secret)?.[1];
+        ? WHSEC_REQUIRED_PATTERN.exec(secret)?.[1]
+        : WHSEC_OPTIONAL_PATTERN.exec(secret)?.[1];
     if (!encodedKey) return null;
     const key = Buffer.from(encodedKey, 'base64');
-    return key.length > 0 && key.toString('base64').replace(/=+$/u, '') === encodedKey.replace(/=+$/u, '') ? key : null;
+    return key.length > 0 && key.toString('base64').replace(TRAILING_EQUALS_PATTERN, '') === encodedKey.replace(TRAILING_EQUALS_PATTERN, '') ? key : null;
 }
 
 /**
@@ -207,7 +227,7 @@ export function createStandardWebhooksHmacVerifierV1(params: Readonly<{
             const expected = hmac.digest();
             if (typeof signatureHeader !== 'string') return false;
             return signatureHeader.split(' ').some((part) => {
-                const signature = /^v1,([A-Za-z0-9+/]{43}=)$/u.exec(part);
+                const signature = STANDARD_WEBHOOK_V1_SIGNATURE_PATTERN.exec(part);
                 return signature !== null && timingSafeEqual(expected, Buffer.from(signature[1]!, 'base64'));
             });
         },
@@ -254,11 +274,7 @@ const SIGNED_VERIFIERS_V1: Readonly<Record<PluginWebhookSignedVerifierKindV1, Pl
         eventHeader: 'linear-event',
         createVerifier: (secret) => createHmacSha256HexSignatureVerifierV1(secret, SENTRY_SHA256_SIGNATURE_PATTERN),
         readVerifiedBody(rawBody, now) {
-            const parsed = z.object({
-                type: z.enum(['Issue', 'Comment']),
-                actor: z.object({ type: z.literal('user'), id: z.uuid() }),
-                webhookTimestamp: z.number(),
-            }).safeParse(parseVerifiedJson(rawBody));
+            const parsed = LINEAR_VERIFIED_BODY.safeParse(parseVerifiedJson(rawBody));
             if (!parsed.success || !Number.isSafeInteger(parsed.data.webhookTimestamp)
                 || Math.abs(now.getTime() - parsed.data.webhookTimestamp) > 60_000) return null;
             return { providerDeliveryId: createHash('sha256').update(rawBody).digest('hex'),

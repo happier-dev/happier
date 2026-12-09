@@ -84,7 +84,12 @@ export function createAutomationEventWatcherBroker(transport: TeamCredentialWatc
                     : observation.kind === 'durablePush' ? observation.endpointMaterializationRef : null;
                 return observation.kind === kind && assigned !== null
                     && arePluginMachineMaterializationRefsEqual(assigned, materialization)
-                    && watcherSourceKey(definition, materialization) === key;
+                    && (definition === first || (
+                        definition.eventRef.pluginId === first.eventRef.pluginId
+                        && definition.sourceInstanceId === first.sourceInstanceId
+                        && definition.sourceContractVersion === first.sourceContractVersion
+                        && sameStrictJsonValue(definition.sourceConfig, first.sourceConfig)
+                    ));
             })) return null;
             const config = watcherSourceConfigSchema.safeParse(first.sourceConfig);
             if (!config.success || config.data.credentialRef.teamId !== selected.teamId

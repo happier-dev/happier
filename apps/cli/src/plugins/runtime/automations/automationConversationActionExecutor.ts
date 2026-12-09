@@ -14,6 +14,7 @@ import type { AccountEncryptionCurrentnessResponse, AccountScopedCryptoMaterialS
 
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { fetchChangesAccountId } from '@/api/changes';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { configuration } from '@/configuration';
 import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
@@ -119,11 +120,45 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
   const transport = params.transport ?? createDefaultTransport(params.credentials);
   const revalidateCallerMaterialization = params.revalidateCallerMaterialization;
   const revalidateCallerOccurrence = params.revalidateCallerOccurrence;
+  const tokenAccountId = readAccountIdFromToken(params.credentials.token);
+  let resolvedAccountId: string | null = tokenAccountId;
+  let pendingAccountId: Promise<string> | null = null;
   const resolveAccountId = params.resolveAccountId
-    ?? (async (signal?: AbortSignal) => await fetchChangesAccountId({
-      token: params.credentials.token,
-      ...(signal ? { signal } : {}),
-    }));
+    ?? (async (signal?: AbortSignal): Promise<string> => {
+      signal?.throwIfAborted();
+      if (resolvedAccountId !== null) return resolvedAccountId;
+      if (pendingAccountId === null) {
+        const request = fetchChangesAccountId({
+          token: params.credentials.token,
+        }).then((accountId) => {
+          resolvedAccountId = accountId;
+          return accountId;
+        }, (error) => {
+          if (pendingAccountId === request) pendingAccountId = null;
+          throw error;
+        });
+        pendingAccountId = request;
+      }
+      if (!signal) return await pendingAccountId;
+      return await new Promise<string>((resolve, reject) => {
+        if (signal.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        const onAbort = () => reject(signal.reason);
+        signal.addEventListener('abort', onAbort, { once: true });
+        pendingAccountId!.then(
+          (accountId) => {
+            signal.removeEventListener('abort', onAbort);
+            resolve(accountId);
+          },
+          (error) => {
+            signal.removeEventListener('abort', onAbort);
+            reject(error);
+          },
+        );
+      });
+    });
   const resolveAccountEncryptionCurrentness = params.resolveAccountEncryptionCurrentness
     ?? (async (signal?: AbortSignal) => await readAccountEncryptionCurrentnessForRead({
       credentials: params.credentials, token: params.credentials.token,
