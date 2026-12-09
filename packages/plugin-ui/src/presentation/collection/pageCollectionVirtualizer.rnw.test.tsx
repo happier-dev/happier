@@ -81,6 +81,43 @@ describe('page collection initial geometry', () => {
     } finally { mount.unmount(); }
   });
 
+  it('holds the reading inset after disclosure and a column breakpoint', async () => {
+    const listeners = new Set<() => void>();
+    let viewport = { top: 53, bottom: 173 };
+    const position = (top: number) => {
+      viewport = { top, bottom: top + 120 };
+      for (const listener of listeners) listener();
+    };
+    const scrollToOffset = vi.fn(position);
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {},
+      subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      getWindow: () => viewport, getVisibleWindow: () => viewport, getLayoutRevision: () => 0,
+      measureSpan: async () => ({ top: 0 }), invalidateLayout() {}, scrollToOffset,
+    };
+    const keys = Array.from({ length: 10 }, (_, index) => `row-${index}`);
+    const request: CollectionVirtualizerRequest<string> = {
+      kind: 'flat', items: keys, keyForItem: item => item, role: 'group', onHandle() {},
+      renderItem: item => <Text testID={item}>{item}</Text>,
+    };
+    const widget = (width: number, disclosureHeight: number) => <PageCollectionVirtualizer request={request}
+      tracker={tracker} tabStopKey={null} geometry={{ width, defaultRowHeight: 40, headerHeight: 0,
+        rowHeight: key => key === 'row-0' ? disclosureHeight : 40,
+        orderedColumns: { gap: 10, minColumnWidth: 100, stackedGap: 10 } }} />;
+    const mount = mountThroughReactNativeWeb(widget(390, 40));
+    try {
+      await act(async () => {});
+      await mount.render(widget(390, 64));
+      expect.soft(viewport.top, 'leading row 1 keeps its 13px inset').toBe(77);
+      // Start on trailing row 6 below the shorter leading column, so the new stacked position
+      // must use the offset of that same key.
+      await mount.render(widget(190, 64));
+      await act(async () => position(287));
+      await mount.render(widget(390, 64));
+      expect.soft(viewport.top, 'trailing row 6 keeps its 13px inset at the breakpoint').toBe(53);
+    } finally { mount.unmount(); }
+  });
+
   it('reverses across an offscreen column tail and keeps a focused row through a split change', async () => {
     const listeners = new Set<() => void>();
     let viewport = { top: 0, bottom: 320 };
@@ -112,6 +149,20 @@ describe('page collection initial geometry', () => {
     try {
       await act(async () => {});
       expect(find('row-19')).toBeNull();
+      const styles = vi.spyOn(window, 'getComputedStyle');
+      try {
+        await act(async () => { find('row-0-action')!.focus(); });
+        styles.mockClear();
+        await tab(false);
+        expect.soft(styles.mock.calls.filter(([node]) =>
+          node === find('row-0') || node === find('row-0-action')).length, 'mounted forward Tab style reads').toBe(0);
+        await act(async () => { find('row-1')!.focus(); });
+        styles.mockClear();
+        await tab(true);
+        expect.soft(styles.mock.calls.filter(([node]) =>
+          node === find('row-1') || node === find('row-1-action')).length, 'mounted reverse Tab style reads').toBe(0);
+      } finally { styles.mockRestore(); }
+
       const trailing = find('row-20');
       expect(trailing).not.toBeNull();
       await act(async () => { trailing!.focus(); });

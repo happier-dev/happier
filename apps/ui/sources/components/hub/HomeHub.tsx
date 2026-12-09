@@ -23,7 +23,7 @@ import { PhoneTabNavRowLine, usePhoneTabNavRow } from '@/components/navigation/s
 import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetrics';
 import { useWidgetFrameStyle } from '@/components/widgets/frame/useWidgetFrameStyle';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { createNearViewportTracker, type NearViewportTracker } from '@/components/widgets/nearViewport';
+import { createNearViewportTracker, createExactWidgetViewportTracker, type NearViewportTracker } from '@/components/widgets/nearViewport';
 import { resolveWidgetInstanceTitle, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { useWidgetFrameRename } from '@/components/widgets/frame/useWidgetFrameRename';
 import { useWidgetInputsEditor } from '@/components/widgets/surface/useWidgetInputsEditor';
@@ -500,15 +500,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
         initialViewportHeight,
         readContentNode: () => contentRef.current ?? listRef.current?.getInnerViewNode(),
     }));
-    const widgetViewport = React.useMemo(() => ({
-        ...tracker,
-        getWindow: tracker.getVisibleWindow,
-        subscribe(listener: () => void) {
-            const unsubscribeLayout = tracker.subscribe(listener);
-            const unsubscribeViewport = tracker.subscribeVisibleWindow(listener);
-            return () => { unsubscribeLayout(); unsubscribeViewport(); };
-        },
-    }), [tracker]);
+    const widgetViewport = React.useMemo(() => createExactWidgetViewportTracker(tracker), [tracker]);
     React.useEffect(() => { tracker.invalidateLayout(); }, [tracker, layout.sections]);
     // Planet and moons use the measured window to pause when they scroll out of view.
     const [visibleWindow] = React.useState(() => createNearViewportTracker({

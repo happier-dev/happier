@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { Platform, type View } from 'react-native';
 
+import { installUserFocusMoveTracker, recoverWebFocusAfterBlur } from '../interaction/webFocusRecovery.js';
 import { listWebFocusableElements } from '../interaction/webFocusableElements.js';
 import { useHappierCollectionRowFocus } from './rowFocus.js';
 
@@ -23,13 +24,28 @@ export function useOrderedCollectionTab(options: Readonly<{
   useLayoutEffect(() => {
     const node: unknown = root.current;
     if (!active || Platform.OS !== 'web' || typeof HTMLElement === 'undefined' || !(node instanceof HTMLElement)) return;
+    installUserFocusMoveTracker();
     const rowOf = (element: EventTarget | null) => element instanceof Element
       ? element.closest<HTMLElement>('[data-collection-row]') : null;
     const onFocus = (event: FocusEvent) => {
       setFocused(rowOf(event.target)?.dataset.collectionRow ?? null);
     };
     const onBlur = (event: FocusEvent) => {
-      if (!(event.relatedTarget instanceof Node) || !node.contains(event.relatedTarget)) setFocused(null);
+      const successor = event.relatedTarget;
+      if (successor instanceof Node && node.contains(successor)) return;
+      const target = event.target;
+      const row = rowOf(target);
+      if ((successor === null || successor === document.body) && row !== null
+        && (target instanceof HTMLElement || target instanceof SVGElement)
+        && recoverWebFocusAfterBlur(() => {
+          if (node.contains(target) && rowOf(target) === row) {
+            return { focus: () => target.focus({ preventScroll: true }) };
+          }
+          return undefined;
+        }, () => {
+          if (!node.contains(document.activeElement)) setFocused(null);
+        })) return;
+      setFocused(null);
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Tab' || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
@@ -41,10 +57,10 @@ export function useOrderedCollectionTab(options: Readonly<{
       if (from === undefined) return;
       const next = keyAt(from + (event.shiftKey ? -1 : 1));
       if (next === undefined) return;
-      const controls = listWebFocusableElements(row);
-      if (event.target !== controls[event.shiftKey ? 0 : controls.length - 1]) return;
       const adjacent = event.shiftKey ? row.previousElementSibling : row.nextElementSibling;
       if (adjacent instanceof HTMLElement && adjacent.dataset.collectionRow === next) return;
+      const controls = listWebFocusableElements(row);
+      if (event.target !== controls[event.shiftKey ? 0 : controls.length - 1]) return;
       event.preventDefault();
       backward.current = event.shiftKey;
       rowFocus.request(next, () => {

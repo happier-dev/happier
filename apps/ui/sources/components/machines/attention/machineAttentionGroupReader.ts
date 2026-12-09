@@ -3,7 +3,7 @@ import type { ActiveSelectionMachineGroup } from '@/components/settings/machines
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { PresenceInventoryReplacement } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
-import { hasMachineAttentionReason } from '@/components/machines/summary/machineResourceSentences';
+import { readMachineAttentionRank, type MachineAttentionRank } from '@/components/machines/summary/machineResourceSentences';
 import { hasSameMachineDisplayNameSource, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 
 type MachineAttentionRow = Readonly<{
@@ -21,18 +21,31 @@ export function createMachineAttentionGroupReader(group: MachineAttentionGroup, 
     let reportingCount = 0;
     let machinesById = new Map<string, Machine>();
     let names: ReadonlyMap<string, string> | undefined;
-    let snapshot = { rows: reasons ?? rows, names, onlineCount, reportingCount };
-
-    function recordReason(id: string, previous: MachineAttentionRow | undefined, row: MachineAttentionRow | undefined) {
-        if (!reasons) return;
-        onlineCount += Number(row?.inputs[0] ?? false) - Number(previous?.inputs[0] ?? false);
-        reportingCount += Number(Boolean(row?.report)) - Number(Boolean(previous?.report));
-        if (row?.report && hasMachineAttentionReason(row.report.entry)) reasons.set(id, row);
-        else reasons.delete(id);
-    }
-
+    let ranks = new Map<string, MachineAttentionRank>();
+    let snapshot = { rows: reasons ?? rows, names, onlineCount, reportingCount, ranks };
     return (nowMs: number, changed: ReadonlySet<Machine> | undefined, readRoster: () => readonly Machine[],
         replacement?: PresenceInventoryReplacement<Machine>) => {
+        let nextRanks = ranks;
+        function recordRank(key: string, rank: MachineAttentionRank | null) {
+            const previous = nextRanks.get(key);
+            if (rank === null ? previous === undefined
+                : previous?.priority === rank.priority && previous.since === rank.since && previous.name === rank.name) return;
+            if (nextRanks === ranks) nextRanks = new Map(ranks);
+            if (rank === null) nextRanks.delete(key);
+            else nextRanks.set(key, rank);
+        }
+        function recordReason(id: string, previous: MachineAttentionRow | undefined, row: MachineAttentionRow | undefined) {
+            if (!reasons) return;
+            onlineCount += Number(row?.inputs[0] ?? false) - Number(previous?.inputs[0] ?? false);
+            reportingCount += Number(Boolean(row?.report)) - Number(Boolean(previous?.report));
+            const entry = row?.report?.entry;
+            const key = entry?.key ?? previous?.report?.entry.key;
+            if (key === undefined) return;
+            const rank = entry ? readMachineAttentionRank({ name: names?.get(id) ?? id, attention: entry.attention }) : null;
+            recordRank(key, rank);
+            if (rank && row) reasons.set(id, row);
+            else reasons.delete(id);
+        }
         const replaced = replacement && areServerProfileIdentifiersEquivalent(replacement.serverId, group.serverId)
             ? replacement.previousByRow : undefined;
         const updates: Array<{ machine: Machine; inputs: MachineAttentionRow['inputs'] }> = [];
@@ -64,6 +77,12 @@ export function createMachineAttentionGroupReader(group: MachineAttentionGroup, 
         }
         if (named && (membershipChanged || namesChanged || !names)) {
             names = resolveMachineDisplayNames(roster ?? [...machinesById.values()]);
+            for (const [id, row] of reasons ?? []) {
+                const key = row.report!.entry.key;
+                const rank = nextRanks.get(key)!;
+                const name = names.get(id) ?? id;
+                if (rank.name !== name) recordRank(key, { ...rank, name });
+            }
         }
         if (updates.length) {
             const reports = collectMachineAttention(group.serverId, updates.flatMap(({ machine, inputs: [online] }) => online ? [machine] : []));
@@ -83,7 +102,8 @@ export function createMachineAttentionGroupReader(group: MachineAttentionGroup, 
         }
         // The presence source consumes these maps synchronously and holds the materialized value.
         if (updates.length || membershipChanged || names !== snapshot.names) {
-            snapshot = { rows: reasons ?? rows, names, onlineCount, reportingCount };
+            ranks = nextRanks;
+            snapshot = { rows: reasons ?? rows, names, onlineCount, reportingCount, ranks };
         }
         return snapshot;
     };

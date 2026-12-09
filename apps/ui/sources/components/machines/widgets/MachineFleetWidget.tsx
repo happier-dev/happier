@@ -24,7 +24,6 @@ import {
   describeMachineAttentionWord,
   describeMachineReasonDetail,
   resolveMachineReasonAction,
-  selectAttentionSubjects,
   selectHeadlineReason,
 } from '@/components/machines/summary/machineResourceSentences';
 import { beginMachinePageTabIntent } from '@/components/machines/page/machinePageIntent';
@@ -232,12 +231,10 @@ export function useMachineFleetModel(owningServerId?: string, readAttention = tr
   const attentionGroups = React.useMemo(() => readAttention ? [{ serverId, accountScope, serverName: '', status,
     machines: enrolled }] : NO_ATTENTION_GROUPS, [accountScope, enrolled, readAttention, serverId, status]);
   const attention = useMachineAttention(attentionGroups, 'reasons');
-  const needs = React.useMemo(() => selectAttentionSubjects(attention.entries), [attention.entries]);
-  const needsByKey = React.useMemo(() => new Map(needs.map((entry) => [entry.key, entry])), [needs]);
   const presence = React.useMemo(() => partitionMachineFleetPresence(fleet, entry => entry.fleetPresence), [fleet]);
   // How many machines report resources and are online: the Overview summary owner's inputs (`describeFleetDescription`).
-  return { serverId, homeLabel, status, settled, refresh, fleet, machineCount: membership?.count ?? 0, presence, needs, needsByKey,
-    reportingCount: attention.reportingCount, onlineCount: attention.onlineCount };
+  return { serverId, homeLabel, status, settled, refresh, fleet, machineCount: membership?.count ?? 0, presence,
+    needs: attention.entries, needsByKey: attention.entriesByKey, ranked: attention.rankedKeys, reportingCount: attention.reportingCount, onlineCount: attention.onlineCount };
 }
 
 function FleetBody(props: MachineWidgetBodyProps) {
@@ -247,12 +244,12 @@ function FleetBody(props: MachineWidgetBodyProps) {
   const { style: deviceStyle, metrics: deviceMetrics } = useMachineSummarySettingValue();
   const { style, metrics } = React.useMemo(() => resolveFleetPresentation(props.input, { style: deviceStyle, metrics: deviceMetrics }),
     [props.input, deviceStyle, deviceMetrics]);
-  const { serverId, status, settled: machineListSettled, refresh, fleet, presence, needs, needsByKey } =
+  const { serverId, status, settled: machineListSettled, refresh, fleet, presence, ranked, needsByKey } =
     useMachineFleetModel(props.serverId, size !== 'large');
   const [rowReasons] = React.useState(() => createFleetRowReasons(needsByKey));
   React.useLayoutEffect(() => rowReasons.update(needsByKey), [rowReasons, needsByKey]);
   const rowFleet = size === 'large' ? NO_FLEET_ROWS : fleet;
-  const { order, ranked } = useFleetRowOrder(rowFleet, needs);
+  const order = useFleetRowOrder(rowFleet, ranked);
   const byKey = React.useMemo(() => new Map(rowFleet.map(entry => [entry.key, entry])), [rowFleet]);
   const online = React.useMemo(() => order.flatMap(key => {
     const row = byKey.get(key);
@@ -548,21 +545,15 @@ function useFleetWindowDemand(serverId: string): FleetWindowReport {
  * first, offline last. Machines that need the person always lead, even when that fact arrives after the rows;
  * a machine that recovers keeps its place, and a new machine joins the end.
  */
-function useFleetRowOrder(fleet: readonly FleetMachine[], needs: readonly MachineAttentionEntry[]) {
+function useFleetRowOrder(fleet: readonly FleetMachine[], ranked: readonly string[]) {
   const held = React.useRef<readonly string[]>([]);
-  const needKeys = React.useRef<readonly string[]>([]);
-  if (needs.length !== needKeys.current.length || needs.some((entry, index) => entry.key !== needKeys.current[index])) {
-    needKeys.current = needs.map(entry => entry.key);
-  }
-  const ranked = needKeys.current;
-  const order = React.useMemo(() => {
+  return React.useMemo(() => {
     const needing = new Set(ranked);
     const fresh = fleet.filter((entry) => !needing.has(entry.key)).map((entry) => entry.key);
     const next = [...ranked, ...mergeStableProcessOrder(held.current.filter((key) => !needing.has(key)), fresh)];
     if (next.length !== held.current.length || next.some((key, index) => key !== held.current[index])) held.current = next;
     return held.current;
   }, [fleet, ranked]);
-  return { order, ranked };
 }
 
 /** "4 others are calm · studio is offline": the machines a small size does not list, in one quiet line. */

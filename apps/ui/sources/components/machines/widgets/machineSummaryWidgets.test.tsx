@@ -1738,7 +1738,7 @@ describe('Machines widget presentation', () => {
       const working = await import('@/components/machines/work/machineWorkingCounts');
       const resolver = await import('@/sync/domains/machines/resolveServerScopedMachine');
       const { PluginUiScrollActivityProvider } = await import('@happier-dev/plugin-ui/advanced');
-      const { createNearViewportTracker } = await import('@/components/widgets/nearViewport');
+      const { createNearViewportTracker, createExactWidgetViewportTracker } = await import('@/components/widgets/nearViewport');
       const windowedRows = size === 'medium' || size === 'full' || size === 'tall';
       const attentionCount = size === 'small' || size === 'wide' ? 40 : 2;
       const at = Date.now();
@@ -1748,6 +1748,11 @@ describe('Machines widget presentation', () => {
         level: 'needs_you',
         reasons: [{ key: 'memory', level: 'needs_you', since, metric: 'memory',
           nextStep: 'review_processes', kind: 'memory_pressure', pressure: 'critical', swapping: true }],
+      });
+      const limitAttention = (used: number) => ({
+        level: 'needs_you',
+        reasons: [{ key: 'limits', level: 'needs_you', since: at - 240_001, metric: 'limits',
+          kind: 'limit_reached', limit: 'files', used, max: 100 }],
       });
       const machine = (index: number) => {
         const id = `sweep-${String(index).padStart(3, '0')}`;
@@ -1781,7 +1786,10 @@ describe('Machines widget presentation', () => {
         vi.stubGlobal('HTMLElement', RowShell);
         vi.stubGlobal('Node', EventTarget);
       }
-      const tracked = { ...tracker, subscribe: (listener: () => void) => tracker.subscribe(() => { shellCallbacks++; listener(); }) };
+      // Home publishes the exact window for widget-body admission. Full exercises rows and meter demand.
+      const viewport = size === 'full' ? createExactWidgetViewportTracker(tracker) : tracker;
+      const tracked = { ...viewport, subscribe: (listener: () => void) => viewport.subscribe(() => { shellCallbacks++; listener(); }) };
+      if (size === 'full') tracker.onLayout({ nativeEvent: { layout: { width: 900, height: 420, x: 0, y: 0 } } });
       const render = vi.spyOn(working, 'useMachineWorkingCount');
       const observe = vi.spyOn(machineResourceStore, 'observe');
       const demand = vi.spyOn(machineResourceStore, 'demand');
@@ -1846,14 +1854,25 @@ describe('Machines widget presentation', () => {
         const row = props as { entry?: unknown; compact?: boolean; testID?: string } | null | undefined;
         return row?.entry && typeof row.compact === 'boolean' && row.testID?.startsWith('fleet.machine.sweep-');
       }).length;
-      const results: Array<Readonly<{ event: string; shellCallbacks: number; rectReads: number; elements: number; siblings: number; monitoring: number; identities: number; keys: number; admits: number; observers: number; named: number }>> = [];
+      const drawnRowLayouts = () => {
+        const rows = screen.findAll(node => typeof node.type === 'string'
+          && /^fleet\.row-window\.sweep-/.test(String(node.props.testID)));
+        return new Map(rows.map(row => {
+          let cell = row.parent;
+          while (cell && typeof cell.props.onLayout !== 'function') cell = cell.parent;
+          return [String(row.props.testID), cell?.props.onLayout] as const;
+        }));
+      };
+      const results: Array<Readonly<{ wrappers: number; event: string; shellCallbacks: number; rectReads: number; elements: number; siblings: number; monitoring: number; identities: number; keys: number; admits: number; observers: number; named: number }>> = [];
       const record = async (event: string, id: string, run: () => void | Promise<void>) => {
         render.mockClear(); observe.mockClear(); demand.mockClear(); createElement.mockClear();
         shellCallbacks = 0; rectReads = 0;
         monitoringReads = 0; identityInputs = 0; demandKeys = 0; namedSubjects = 0;
+        const before = size === 'full' && (event === 'scroll' || event === 'same exact viewport range') ? drawnRowLayouts() : null;
         await act(async () => { await run(); });
+        const wrappers = before ? [...drawnRowLayouts()].filter(([id, layout]) => before.get(id) !== layout).length : 0;
         results.push({
-          event, shellCallbacks, rectReads, elements: countRowElements(),
+          event, shellCallbacks, rectReads, elements: countRowElements(), wrappers,
           siblings: render.mock.calls.filter(([target]) => target.machineId !== id).length,
           monitoring: monitoringReads, identities: identityInputs, keys: demandKeys, admits: demand.mock.calls.length,
           observers: observe.mock.calls.length, named: namedSubjects,
@@ -1883,9 +1902,25 @@ describe('Machines widget presentation', () => {
             expect(router.push).toHaveBeenLastCalledWith(expect.stringContaining('processes'));
           }
         }
+        if (size === 'full') {
+          await act(async () => { await scrollTo(1); });
+          const layout = drawnRowLayouts();
+          expect(new Set(layout.values()).size).toBe(layout.size);
+          expect([...layout.values()].every(value => typeof value === 'function')).toBe(true);
+          for (const offset of [2, 3]) {
+            await record('same exact viewport range', '', () => scrollTo(offset));
+            expect.soft(results.at(-1)!.wrappers, `Home prepared row wrappers at unchanged range at ${offset}`).toBe(0);
+            expect(results.at(-1)!.admits, 'Home meter watches at unchanged range').toBe(0);
+          }
+          expect([...drawnRowLayouts().keys()]).toEqual([...layout.keys()]);
+        }
         await record('scroll', '', () => scrollTo(88));
         expect(results.at(-1)!.shellCallbacks).toBeLessThan(12);
         expect(results.at(-1)!.rectReads).toBe(0);
+        if (size === 'full') {
+          expect(results.at(-1)!.wrappers).toBeGreaterThan(0);
+          expect(results.at(-1)!.admits).toBeGreaterThan(0);
+        }
         await act(async () => { await scrollTo(0); });
         const rowShell = screen.findByTestId(`fleet.row-window.${first}`);
         let measuredRow = rowShell?.parent;
@@ -1915,6 +1950,44 @@ describe('Machines widget presentation', () => {
         });
         await record('remove', added.id, () => publishMachineInventoryForTest(scope,
           Object.values(readInventory()).filter(row => row.id !== added.id)));
+        if (size === 'wide') {
+          const putLimit = (used: number) => push(row => ({ ...row, daemonStateVersion: row.daemonStateVersion + 1,
+            daemonState: { resources: { ...resources, attention: limitAttention(used) } } }));
+          await act(async () => { putLimit(91); });
+          const describeDetail = vi.spyOn(sentences, 'describeMachineReasonDetail');
+          const classify = vi.spyOn(sentences, 'readMachineAttentionRank');
+          const compare = vi.spyOn(sentences, 'compareMachineAttentionRanks');
+          try {
+            await record('detail-only limit receipt', first, () => { putLimit(96); });
+            expect.soft(results.at(-1)!.named, 'attention subjects sent through fleet ranking').toBe(0);
+            expect(classify.mock.calls.map(([subject]) => subject.name)).toEqual([first]);
+            expect(compare).not.toHaveBeenCalled();
+            expect(results.at(-1)!.siblings).toBe(0);
+            expect(describeDetail.mock.calls.map(([reason]) => reason)).toEqual([
+              expect.objectContaining({ kind: 'limit_reached', used: 96, max: 100 }),
+            ]);
+            const older = fleet[39]!.id;
+            await act(async () => {
+              const row = readInventory()[older]!;
+              storage.getState().applyMachines([{ ...row, daemonStateVersion: row.daemonStateVersion + 1,
+                daemonState: { resources: { ...resources, attention: attention(at - 240_002) } } }], false,
+                { sourceServerId: serverId, sourceAccountId: 'owner' });
+            });
+            expect(screen.findHostByTestId(`fleet.row-window.${older}`)).not.toBeNull();
+            expect(screen.findAll(node => typeof node.type === 'string'
+              && /^fleet\.row-window\.sweep-/.test(String(node.props.testID)))[0]?.props.testID).toBe(`fleet.row-window.${older}`);
+            await act(async () => {
+              const row = readInventory()[older]!;
+              storage.getState().applyMachines([{ ...row, daemonStateVersion: row.daemonStateVersion + 1,
+                daemonState: { resources: { ...resources, attention: attention(at - 60_000 + 39) } } }], false,
+                { sourceServerId: serverId, sourceAccountId: 'owner' });
+            });
+          } finally {
+            compare.mockRestore();
+            classify.mockRestore();
+            describeDetail.mockRestore();
+          }
+        }
         await record('presence', first, () => { push(row => ({ ...row, active: false, activeAt: at + 1000 })); });
         console.info('R26 Fleet counts', JSON.stringify({ size, mountedRows, mountObservers, results }));
         for (const result of results) {
@@ -1941,8 +2014,10 @@ describe('Machines widget presentation', () => {
           const group = screen.findHostByTestId('fleet.window.online');
           expect(group.props['aria-rowcount']).toBe(39);
           expect(screen.findByTestId('fleet.rest')).not.toBeNull();
-          await moveLast(at - 240_000);
+          await moveLast(at - 240_002);
           expect(screen.findByTestId(shell)).not.toBeNull();
+          expect(screen.findAll(node => typeof node.type === 'string'
+            && /^fleet\.row-window\.sweep-/.test(String(node.props.testID)))[0]?.props.testID).toBe(`fleet.row-window.${last}`);
           await moveLast(at - 60_000 + 39);
           expect(screen.findByTestId(shell)).toBeNull();
           await act(async () => { await scrollTo((size === 'small' ? 38 : 18) * rowHeight); });

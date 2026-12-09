@@ -155,27 +155,12 @@ function lowerBound(length: number, past: (index: number) => boolean): number {
   return start;
 }
 
-/**
- * Where a windowed block stands in its owning physical page, and that page's window: the block's top is measured
- * again after every page layout change. Shared by the page List and the page grid, so both window the same way:
- * `near` says whether a part of the block (its offset and height in the block) is in the window. Before the page
- * has placed the block, it stands at the page's top, so the first window paints at once; without a window, every
- * part is near.
- */
-export function usePageWindow(tracker: PluginUiScrollActivityTracker, presented = true, readPinnedHeaderHeight?: () => number) {
+function usePageWindowSpan(tracker: PluginUiScrollActivityTracker, presented: boolean, readPinnedHeaderHeight?: () => number) {
   const root = useRef<View | null>(null);
   const [span, setSpan] = useState<Readonly<{ top: number; pinnedHeaderHeight: number }> | null>(null);
   const lastMeasuredSpan = useRef(span);
-  const lastWindow = useRef<ReturnType<PluginUiScrollActivityTracker['getWindow']>>(null);
   const active = useRef(presented);
-  const readLastWindow = useCallback(() => lastWindow.current, []);
-  const subscribe = presented ? tracker.subscribe : subscribeWhileHidden;
-  const readWindow = presented ? tracker.getWindow : readLastWindow;
-  const window = useSyncExternalStore(subscribe, readWindow, readWindow);
-  useLayoutEffect(() => {
-    active.current = presented;
-    if (presented) lastWindow.current = window;
-  }, [presented, window]);
+  useLayoutEffect(() => { active.current = presented; }, [presented]);
   const measure = useCallback(async () => {
     if (!active.current) return;
     const node = root.current;
@@ -200,46 +185,61 @@ export function usePageWindow(tracker: PluginUiScrollActivityTracker, presented 
     void measure();
     return unsubscribe;
   }, [measure, presented, tracker]);
-  const top = span?.top ?? 0;
+  return { root, span, measure };
+}
+
+function readPageRange(
+  window: ReturnType<PluginUiScrollActivityTracker['getWindow']>, top: number, count: number,
+  offsetAt: (index: number) => number, heightAt: (index: number) => number,
+): readonly [number, number] {
+  return window === null ? [0, count - 1] : [
+    lowerBound(count, index => top + offsetAt(index) + heightAt(index) >= window.top),
+    lowerBound(count, index => top + offsetAt(index) > window.bottom) - 1,
+  ];
+}
+
+/** The measured span and near parts of a block in its owning physical page. */
+export function usePageWindow(tracker: PluginUiScrollActivityTracker, presented = true, readPinnedHeaderHeight?: () => number) {
+  const measured = usePageWindowSpan(tracker, presented, readPinnedHeaderHeight);
+  const lastWindow = useRef<ReturnType<PluginUiScrollActivityTracker['getWindow']>>(null);
+  const readLastWindow = useCallback(() => lastWindow.current, []);
+  const readWindow = presented ? tracker.getWindow : readLastWindow;
+  const window = useSyncExternalStore(presented ? tracker.subscribe : subscribeWhileHidden, readWindow, readWindow);
+  useLayoutEffect(() => { if (presented) lastWindow.current = window; }, [presented, window]);
+  const top = measured.span?.top ?? 0;
   const near = (offset: number, height: number) => window === null || (top + offset + height >= window.top && top + offset <= window.bottom);
-  /**
-   * The near parts of `count` ordered parts (offsets ascending, each part after the last), as `[first, last]` (empty when
-   * `last < first`): the same rule as `near`, found from the ordered offsets so a window update examines only the parts
-   * it draws.
-   */
-  const nearRange = (count: number, offsetAt: (index: number) => number, heightAt: (index: number) => number): readonly [number, number] =>
-    window === null ? [0, count - 1] : [
-      lowerBound(count, index => top + offsetAt(index) + heightAt(index) >= window.top),
-      lowerBound(count, index => top + offsetAt(index) > window.bottom) - 1,
-    ];
-  return { root, span, window, measure, near, nearRange };
+  const nearRange = (count: number, offsetAt: (index: number) => number, heightAt: (index: number) => number) =>
+    readPageRange(window, top, count, offsetAt, heightAt);
+  return { ...measured, window, near, nearRange };
 }
 
 type PageRowAnchor = Readonly<{ key: string; inset: number }>;
 /** A drawn layout: its top, its cells and which cell each row key sits in (`indexCells`). */
 type PageCollectionLayout<Item> = Readonly<{
-  top: number; cells: readonly Cell<Item>[]; placement: CellPlacement; cellOfKey: ReadonlyMap<string, number>;
+  top: number;
+  cells: readonly Cell<Item>[];
+  placement: CellPlacement;
+  offsetAt(index: number): number;
+  leadingCount: number;
+  cellOfKey: ReadonlyMap<string, number>;
 }>;
 
 function readRowAnchor<Item>(layout: PageCollectionLayout<Item>, offset: number): PageRowAnchor | undefined {
-  const { cells, placement, top } = layout;
+  const { cells, placement, offsetAt, leadingCount, top } = layout;
   const at = offset - top;
   if (at < 0) return undefined;
-  // The first cell whose trailing edge is below the viewport's top.
-  let start = 0;
-  let end = cells.length;
-  while (start < end) {
-    const middle = (start + end) >>> 1;
-    if (placementOffsetAt(placement, middle) + placementHeightAt(placement, middle) <= at) start = middle + 1;
-    else end = middle;
-  }
-  const key = cells[start]?.keys[0];
-  return key === undefined ? undefined : { key, inset: at - placementOffsetAt(placement, start) };
+  // Anchor in the leading column wherever it reaches the reading edge. The trailing column can extend below it.
+  const endsBelow = (index: number) => offsetAt(index) + placementHeightAt(placement, index) > at;
+  const leading = lowerBound(leadingCount, endsBelow);
+  const index = leading < leadingCount ? leading
+    : leadingCount + lowerBound(cells.length - leadingCount, index => endsBelow(leadingCount + index));
+  const key = cells[index]?.keys[0];
+  return key === undefined ? undefined : { key, inset: at - offsetAt(index) };
 }
 
 function resolveRowAnchor<Item>(layout: PageCollectionLayout<Item>, anchor: PageRowAnchor): number | undefined {
   const at = layout.cellOfKey.get(anchor.key);
-  return at === undefined || at >= layout.cells.length ? undefined : Math.max(0, layout.top + placementOffsetAt(layout.placement, at) + anchor.inset);
+  return at === undefined || at >= layout.cells.length ? undefined : Math.max(0, layout.top + layout.offsetAt(at) + anchor.inset);
 }
 
 /**
@@ -300,7 +300,7 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
   const scroller = useContext(HappierRetainedScrollContextInternal);
   const scroll = scroller?.tracker === tracker ? scroller : null;
   useLayoutEffect(() => presented ? scroll?.claimPageScrollAnchor?.() : undefined, [presented, scroll]);
-  const { root, span, measure, nearRange } = usePageWindow(tracker, presented, scroll?.readPinnedHeaderHeight);
+  const { root, span, measure } = usePageWindowSpan(tracker, presented, scroll?.readPinnedHeaderHeight);
   const anchors = useContext(HappierRetainedScrollAnchorContextInternal);
   const orderedColumns = request.kind === 'flat' && request.renderRows === undefined ? geometry.orderedColumns : undefined;
   const [laidOutWidth, setLaidOutWidth] = useState<number | null>(null);
@@ -415,18 +415,19 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
   useLayoutEffect(() => {
     const continuous = wasPresented.current;
     wasPresented.current = presented;
-    if (!presented || readingTop === undefined || orderedColumns !== undefined) return;
+    if (!presented || readingTop === undefined) return;
     const previous = lastLayout.current;
-    const layout = { top: readingTop, cells, placement, cellOfKey: cellIndex.cellOfKey };
+    const layout = { top: readingTop, cells, placement, offsetAt: orderedOffsetAt,
+      leadingCount: sideBySide ? split : cells.length, cellOfKey: cellIndex.cellOfKey };
     lastLayout.current = layout;
     // A returning panel restores the anchor it saved on leave, independent of the outgoing tab's scroll.
-    if (!continuous || previous === null || (previous.placement === placement && previous.top === readingTop)) return;
+    if (!continuous || previous === null || (previous.offsetAt === orderedOffsetAt && previous.top === readingTop)) return;
     const offset = scroll?.readOffset() ?? tracker.getVisibleWindow?.()?.top;
     if (offset === undefined) return;
     const anchor = readRowAnchor(previous, offset);
     const target = anchor === undefined ? undefined : resolveRowAnchor(layout, anchor);
     if (target !== undefined && target !== offset) scrollToOffset?.(target);
-  }, [cellIndex, cells, orderedColumns, placement, presented, readingTop, scroll, scrollToOffset, tracker]);
+  }, [cellIndex, cells, orderedOffsetAt, placement, presented, readingTop, scroll, scrollToOffset, sideBySide, split, tracker]);
   const position = useCallback((offset: number) => {
     if (presented && top !== undefined) scrollToOffset?.(Math.max(0, top + offset));
   }, [presented, scrollToOffset, top]);
@@ -558,13 +559,27 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     <View key={key} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ height, ...(flatDirectory === undefined ? {} : { width: '100%' }) }} />
   );
 
-  // The window's cells, from the ordered offsets (`usePageWindow` `nearRange`).
-  const heightAt = (at: number) => placementHeightAt(placement, at);
-  const [first, last] = nearRange(sideBySide ? split : cells.length, orderedOffsetAt, heightAt);
-  const [trailingFirst, trailingLast] = nearRange(sideBySide ? cells.length - split : 0,
-    at => orderedOffsetAt(split + at), at => heightAt(split + at));
-  const firstTrailing = split + trailingFirst;
-  const lastTrailing = split + trailingLast;
+  // Publish a new snapshot when membership changes, even when the tracker reports exact pixel offsets.
+  const lastViewport = useRef<ReturnType<PluginUiScrollActivityTracker['getWindow']>>(null);
+  const heldRanges = useRef<readonly [number, number, number, number]>([0, -1, 0, -1]);
+  const readRanges = useCallback(() => {
+    if (presented) lastViewport.current = tracker.getWindow();
+    const viewport = lastViewport.current;
+    const heightAt = (at: number) => placementHeightAt(placement, at);
+    const [first, last] = readPageRange(viewport, top ?? 0, sideBySide ? split : cells.length, orderedOffsetAt, heightAt);
+    const [trailingFirst, trailingLast] = sideBySide
+      ? readPageRange(viewport, top ?? 0, cells.length - split, at => orderedOffsetAt(split + at), at => heightAt(split + at))
+      : [0, -1];
+    const firstTrailing = split + trailingFirst;
+    const lastTrailing = split + trailingLast;
+    const ranges = heldRanges.current;
+    if (first !== ranges[0] || last !== ranges[1] || firstTrailing !== ranges[2] || lastTrailing !== ranges[3]) {
+      heldRanges.current = [first, last, firstTrailing, lastTrailing];
+    }
+    return heldRanges.current;
+  }, [cells.length, orderedOffsetAt, placement, presented, sideBySide, split, top, tracker]);
+  const [first, last, firstTrailing, lastTrailing] =
+    useSyncExternalStore(presented ? tracker.subscribe : subscribeWhileHidden, readRanges, readRanges);
   const windowItems = useMemo(() => {
     if (onWindowItemsChange === undefined) return null;
     const items: Item[] = [];

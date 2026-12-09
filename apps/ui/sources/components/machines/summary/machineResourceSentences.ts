@@ -34,10 +34,17 @@ export type MachineAttentionSubject = Readonly<{ name: string; attention: Machin
 
 export type MachineAttentionTone = 'calm' | 'look' | 'needs_you';
 
+const attentionPriority = (level: MachineResourceReasonV1['level']): number => level === 'needs_you' ? 0 : 1;
+
 /** The reason a machine is listed first: its worst reason (needs you before worth a look, then the oldest). */
 export function selectHeadlineReason(attention: MachineResourceAttentionV1): MachineResourceReasonV1 | null {
-    if (attention.reasons.length === 0) return null;
-    return [...attention.reasons].sort((left, right) => (left.level === right.level ? left.since - right.since : left.level === 'needs_you' ? -1 : 1))[0]!;
+    let headline: MachineResourceReasonV1 | null = null;
+    for (const reason of attention.reasons) {
+        if (headline === null || (attentionPriority(reason.level) - attentionPriority(headline.level) || reason.since - headline.since) < 0) {
+            headline = reason;
+        }
+    }
+    return headline;
 }
 
 const LIMIT_NOUN_KEYS = {
@@ -159,22 +166,24 @@ export function resolveMachineReasonAction(reason: MachineResourceReasonV1): Rea
     return null;
 }
 
-export function hasMachineAttentionReason(subject: Pick<MachineAttentionSubject, 'attention'>): boolean {
-    return subject.attention.level !== 'calm' && subject.attention.reasons.length > 0;
+export type MachineAttentionRank = Readonly<{ priority: number; since: number; name: string }>;
+
+export function readMachineAttentionRank({ attention, name }: MachineAttentionSubject): MachineAttentionRank | null {
+    if (attention.level === 'calm') return null;
+    const headline = selectHeadlineReason(attention);
+    return headline && { priority: attentionPriority(attention.level), since: headline.since, name };
+}
+
+export function compareMachineAttentionRanks(left: MachineAttentionRank, right: MachineAttentionRank): number {
+    return left.priority - right.priority || left.since - right.since || left.name.localeCompare(right.name);
 }
 
 /** The subjects that need a look or need you, worst first (needs you, then the longest-standing). */
 export function selectAttentionSubjects<T extends MachineAttentionSubject>(subjects: readonly T[]): readonly T[] {
-    return subjects
-        .filter(hasMachineAttentionReason)
-        .sort((left, right) => {
-            const l = left.attention.level === 'needs_you' ? 0 : 1;
-            const r = right.attention.level === 'needs_you' ? 0 : 1;
-            if (l !== r) return l - r;
-            // Oldest reason first; equal ones by name, so an inventory re-sort never reorders an open list.
-            return (selectHeadlineReason(left.attention)?.since ?? 0) - (selectHeadlineReason(right.attention)?.since ?? 0)
-                || left.name.localeCompare(right.name);
-        });
+    return subjects.flatMap(subject => {
+        const rank = readMachineAttentionRank(subject);
+        return rank === null ? [] : [{ subject, rank }];
+    }).sort((left, right) => compareMachineAttentionRanks(left.rank, right.rank)).map(({ subject }) => subject);
 }
 
 /**

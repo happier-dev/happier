@@ -76,6 +76,19 @@ export type NearViewportTracker = Readonly<{
     onContentSizeChange: (width: number, height: number) => void;
 }>;
 
+/** Home uses the measured viewport to admit widget bodies, while retaining layout invalidations. */
+export function createExactWidgetViewportTracker(tracker: NearViewportTracker): NearViewportTracker {
+    return {
+        ...tracker,
+        getWindow: tracker.getVisibleWindow,
+        subscribe(listener) {
+            const unsubscribeLayout = tracker.subscribe(listener);
+            const unsubscribeViewport = tracker.subscribeVisibleWindow(listener);
+            return () => { unsubscribeLayout(); unsubscribeViewport(); };
+        },
+    };
+}
+
 export function createNearViewportTracker(input: Readonly<{
     quantum: number;
     /** The platform window height, standing in until the scroll view reports its own. */

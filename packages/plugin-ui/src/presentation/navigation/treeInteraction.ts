@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 
 import type { HappierFocusable } from '../portableTypes.js';
+import { focusIsElsewhere, installUserFocusMoveTracker, recoverWebFocusAfterBlur } from '../interaction/webFocusRecovery.js';
 
 /** Already-visible owner data; keys carry no path or filesystem meaning. */
 export type HappierTreeNode = Readonly<{
@@ -82,30 +83,6 @@ type TreeKeyboardEvent = Readonly<{
   currentTarget?: unknown;
 }>;
 
-/** On web, whether something outside a lost tree row holds focus (not the page itself). */
-function focusIsElsewhere(): boolean {
-  if (typeof document === 'undefined') return false;
-  const active = document.activeElement;
-  return active !== null && active !== document.body;
-}
-
-// A press or a Tab legitimately takes focus away from a row (to the page or the next control); only a blur
-// neither caused can be the host moving the row's node. A Tab's blur runs while focus still sits on the page,
-// before the next control takes it, so without this the row pulled focus back: a keyboard trap. The flag
-// lasts for the press's or key's own task.
-let userMovingFocus = false;
-let userFocusTrackerInstalled = false;
-function installUserFocusMoveTracker() {
-  if (userFocusTrackerInstalled || typeof document === 'undefined') return;
-  userFocusTrackerInstalled = true;
-  const mark = () => {
-    userMovingFocus = true;
-    setTimeout(() => { userMovingFocus = false; }, 0);
-  };
-  document.addEventListener('pointerdown', mark, true);
-  document.addEventListener('keydown', (event: { key?: string }) => { if (event.key === 'Tab') mark(); }, true);
-}
-
 /** A row's place among its siblings, for `aria-posinset`/`aria-setsize` (1-based). */
 export type HappierTreePosition = Readonly<{ positionInSet: number; setSize: number }>;
 
@@ -146,12 +123,8 @@ export function useHappierTreeInteraction(input: HappierTreeInteraction) {
       pendingFocus.current = revealing.current ?? (web && !target ? pendingFocus.current : null);
       // A row that stays bound but loses focus to nothing, without a press or a Tab, had its node moved (a
       // windowed host reordering its cells, which blurs in the browser): it keeps focus where it is.
-      if (web && target && revealing.current === null && !userMovingFocus) {
-        queueMicrotask(() => {
-          // The move re-renders the row, which may rebind it: focus whatever target the row has now.
-          const current = targets.current.get(key);
-          if (current && focusedTargetKey.current === null && !focusIsElsewhere()) current.focus();
-        });
+      if (web && target && revealing.current === null) {
+        recoverWebFocusAfterBlur(() => focusedTargetKey.current === null ? targets.current.get(key) : undefined);
       }
     }
   }, []);
