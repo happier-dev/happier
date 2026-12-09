@@ -253,11 +253,12 @@ export function registerHomeBillingRoutes(app: Fastify): void {
         if (request.validationError) return await reply.code(400).send({ error: 'invalid_home_input' as const });
         const env = await readRequestHomeEnv(request);
         if (!isServerFeatureEnabledForRequest('plans', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
+        const now = new Date();
         const outcome = await inTx((tx) => setHomeBillingPlanGrantInTx(tx, {
-            actorAccountId: request.userId, ...request.body, env, now: new Date(),
+            actorAccountId: request.userId, ...request.body, env, now,
         }));
         if (outcome.status === 'rejected' && outcome.code === 'home_billing_provider_managed') {
-            const polarPayer = await inReadSnapshot((tx) => hasHomeBillingPolarPayerInTx(tx, request.body.accountId));
+            const polarPayer = await inReadSnapshot((tx) => hasHomeBillingPolarPayerInTx(tx, request.body.accountId, now));
             if (!polarPayer || request.body.endsAt != null) return await reply.code(409).send({ error: outcome.code });
             const config = readPlansConfig(env);
             const plan = config.ok ? config.config?.plans.find((item) => item.id === request.body.planId) : null;

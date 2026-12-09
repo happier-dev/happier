@@ -204,17 +204,37 @@ describe("Home billing mutations", () => {
         try {
             const owner = await db.account.create({ data: { publicKey: "billing-store-owner", homeRole: "owner", encryptionMode: "plain" } });
             const target = await db.account.create({ data: { publicKey: "billing-store-target", encryptionMode: "plain",
-                plan: "plus", planSource: "app_store" } });
+                plan: "plus", planSource: "app_store", planEndsAt: new Date(Date.now() + 86_400_000) } });
             const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
                 kind: "account", authority: "present_user",
                 authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
             });
-            const response = await app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
+            const detail = await app.inject({ method: "POST", url: "/v1/home/billing/people/get",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { accountId: target.id },
+            });
+            expect(detail.statusCode, detail.body).toBe(200);
+            expect(detail.json()).toMatchObject({
+                effective: { planId: "plus", source: "app_store" },
+                providerFactsVerified: false,
+                providerPlans: [],
+            });
+            const grant = () => app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
                 headers: { authorization: `Bearer ${token}` },
                 payload: { accountId: target.id, planId: "lite" },
             });
+            const response = await grant();
             expect(response.statusCode).toBe(503);
             expect(response.json()).toEqual({ error: "home_billing_provider_unavailable" });
+            expect(await db.planGrant.count({ where: { accountId: target.id } })).toBe(0);
+            await db.account.update({ where: { id: target.id }, data: { plan: "pro", planSource: "manual" } });
+            await inTx((tx) => writeProviderPlanCandidatesInTx(tx, target.id, [{
+                planId: "plus", source: "app_store", endsAt: new Date(Date.now() + 86_400_000),
+                renews: true, voiceBillingBlocked: false,
+            }], false));
+            const underlyingPayer = await grant();
+            expect(underlyingPayer.statusCode, underlyingPayer.body).toBe(503);
+            expect(underlyingPayer.json()).toEqual({ error: "home_billing_provider_unavailable" });
             expect(await db.planGrant.count({ where: { accountId: target.id } })).toBe(0);
             await inTx((tx) => writeProviderPlanCandidatesInTx(tx, target.id, [{
                 planId: "plus", source: "app_store", endsAt: new Date(Date.now() + 86_400_000),

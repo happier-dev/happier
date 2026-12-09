@@ -260,7 +260,7 @@ export async function readHomeBillingPersonInTx(tx: Tx, input: Readonly<{
     if (!effective.ok) return { status: "rejected", code: "home_billing_quota_unavailable" } as const;
     const account = effective.rows[0];
     if (!account) return { status: "rejected", code: "home_account_not_found" } as const;
-    const provider = await readProviderPlanCandidatesInTx(tx, account.accountId);
+    const provider = await readProviderPlanCandidatesInTx(tx, account.accountId, input.now);
     const quota = await readAccountQuotaSnapshotInTx(tx, {
         accountId: account.accountId, env: input.env, now: input.now,
     });
@@ -268,8 +268,8 @@ export async function readHomeBillingPersonInTx(tx: Tx, input: Readonly<{
         accountId: account.accountId,
         effective: { planId: account.effectivePlanId, source: account.effectivePlanSource,
             endsAt: account.effectivePlanEndsAt?.getTime() ?? null },
-        providerFactsVerified: provider?.verified === true,
-        providerPlans: provider?.verified ? provider.candidates.map((candidate) => ({
+        providerFactsVerified: provider.verified,
+        providerPlans: provider.verified ? provider.candidates.map((candidate) => ({
             planId: candidate.planId, source: candidate.source,
             endsAt: candidate.endsAt?.getTime() ?? null, renews: candidate.renews,
         })) : [],
@@ -465,21 +465,21 @@ export async function setHomeBillingPlanGrantInTx(tx: Tx, input: Readonly<{
     if (input.effectiveAt === "renewal" && target.planSource !== "polar") {
         return { status: "rejected", code: "home_billing_provider_managed" };
     }
-    const provider = await readProviderPlanCandidatesInTx(tx, target.id);
-    if ((provider?.verified ? provider.candidates : provider?.fallback ?? []).some((candidate) => candidate.source === "polar")) {
+    const provider = await readProviderPlanCandidatesInTx(tx, target.id, input.now);
+    if (provider.candidates.some((candidate) => candidate.source === "polar")) {
         return { status: "rejected", code: "home_billing_provider_managed" };
     }
-    if (!provider?.verified && target.planSource === "polar") {
+    if (!provider.verified && target.planSource === "polar") {
         return { status: "rejected", code: "home_billing_provider_managed" };
     }
-    if (!provider?.verified && (target.planSource === "app_store" || target.planSource === "play"
-        || (provider?.fallback ?? []).some((candidate) => candidate.source === "app_store" || candidate.source === "play"))) {
+    if (!provider.verified && (target.planSource === "app_store" || target.planSource === "play"
+        || provider.candidates.some((candidate) => candidate.source === "app_store" || candidate.source === "play"))) {
         return { status: "rejected", code: "home_billing_provider_unavailable" };
     }
     const table = resolveLimitTable(input.env);
     if (!table.ok) return { status: "rejected", code: "home_billing_quota_unavailable" };
     const order = table.planOrder;
-    if (provider?.verified && provider.candidates.some((candidate) =>
+    if (provider.verified && provider.candidates.some((candidate) =>
         (candidate.source === "app_store" || candidate.source === "play")
         && order.indexOf(candidate.planId) >= order.indexOf(input.planId))) {
         return { status: "rejected", code: "home_billing_provider_managed" };
@@ -516,7 +516,7 @@ export async function prepareHomeBillingPlanCancellationInTx(tx: Tx, input: Home
     const target = await tx.account.findUnique({ where: { id: input.accountId }, select: { id: true, planSource: true } });
     if (!target) return { status: "rejected", code: "home_account_not_found" };
     if (input.target === 'polar') return { status: 'ok', result: { kind: 'polar', accountId: target.id } };
-    const polar = target.planSource === 'polar' || await hasPolarProviderCandidateInTx(tx, target.id);
+    const polar = target.planSource === 'polar' || await hasPolarProviderCandidateInTx(tx, target.id, input.now);
     if (polar) {
         return input.target === 'grant'
             ? { status: 'rejected', code: 'home_billing_provider_managed' }
@@ -574,14 +574,13 @@ export async function adjustHomeBillingCreditsInTx(tx: Tx, input: Readonly<{
 }
 
 /** Called only after an authorized plan mutation reports provider management. */
-export async function hasHomeBillingPolarPayerInTx(tx: Tx, accountId: string): Promise<boolean> {
+export async function hasHomeBillingPolarPayerInTx(tx: Tx, accountId: string, now: Date): Promise<boolean> {
     const account = await tx.account.findUnique({ where: { id: accountId }, select: { planSource: true } });
-    return account?.planSource === 'polar' || await hasPolarProviderCandidateInTx(tx, accountId);
+    return account?.planSource === 'polar' || await hasPolarProviderCandidateInTx(tx, accountId, now);
 }
 
-async function hasPolarProviderCandidateInTx(tx: Tx, accountId: string): Promise<boolean> {
-    const provider = await readProviderPlanCandidatesInTx(tx, accountId);
-    const candidates = provider?.verified ? provider.candidates : provider?.fallback ?? [];
+async function hasPolarProviderCandidateInTx(tx: Tx, accountId: string, now: Date): Promise<boolean> {
+    const { candidates } = await readProviderPlanCandidatesInTx(tx, accountId, now);
     return candidates.some((candidate) => candidate.source === 'polar');
 }
 
