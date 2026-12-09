@@ -121,7 +121,7 @@ describe('Devcontainer public-author declaration', () => {
       const failure = Object.assign(new Error('Setup unavailable'), { ok: false, errorCode: 'admin_access_unavailable', error: 'Setup unavailable' });
       execute.mockRejectedValueOnce(failure);
       await expect(kit.invokeAction('install-runtime', input, { surface: 'plugin' })).rejects.toMatchObject({
-        code: 'plugin_action_execution_failed', data: { failureCause: { errorCode: 'admin_access_unavailable' } },
+        code: 'admin_access_unavailable', data: { failureCause: { errorCode: 'admin_access_unavailable' } },
       });
       execute.mockClear();
       const approval = { kind: 'approval_request_created', artifactId: 'setup-review', actionId: 'machines.setup.plan' };
@@ -180,6 +180,10 @@ describe('Devcontainer public-author declaration', () => {
       expect(await kit.invokeAction('check', {}, { surface: 'plugin' })).toMatchObject({ prerequisites: [{
         repairAction: { action: { localId: 'runtime-install-docs' }, input: { runtime: 'docker' } },
       }] });
+      expect(DEVCONTAINER_PLUGIN.manifest.contributes.actions).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'runtime-install-docs', surfaces: ['ui'], execution: expect.objectContaining({ target: 'client' }) }),
+        expect.objectContaining({ id: 'install-runtime', surfaces: expect.arrayContaining(['cli', 'mcp', 'agent']), execution: { target: 'daemon' } }),
+      ]));
     } finally { vi.mocked(platform).mockReturnValue(previous); await kit.dispose(); }
   });
 

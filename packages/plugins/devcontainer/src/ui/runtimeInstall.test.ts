@@ -21,11 +21,6 @@ describe('Container runtime prerequisite repair', () => {
       if (!repair) throw new Error('Missing runtime repair registration');
       await expect(repair({ runtime }, context)).resolves.toBeNull();
       expect(executeAction).toHaveBeenCalledWith('links.openExternal', { url }, { signal });
-      executeAction.mockClear();
-      for (const invocationSurface of ['agent', 'mcp', 'cli'] as const) {
-        await expect(repair({ runtime }, { ...context, invocationSurface })).resolves.toEqual({ url });
-      }
-      expect(executeAction).not.toHaveBeenCalled();
       const failure = new Error('external_link_unavailable');
       executeAction.mockRejectedValueOnce(failure);
       await expect(repair({ runtime }, context)).rejects.toBe(failure);
