@@ -7,11 +7,20 @@ export function productKind(item: PolarSubscription | PolarOrder): string | null
     return typeof kind === 'string' ? kind : null;
 }
 
+function isIdentifiedBackupVaultProduct(item: PolarOrder | PolarSubscription, config: BackupVaultConfig | null): boolean {
+    if (resolveBackupVaultTierByProductId(config, item.product_id ?? undefined)) return true;
+    const kind = productKind(item);
+    return kind === 'backup_vault' || BACKUP_VAULT_TIER_IDS.some(id => id === kind);
+}
+
 /** Recover a legacy Vault lapse receipt when its older lapse marker lacks purchase identity. */
 export function isIdentifiedBackupVaultOrder(order: PolarOrder, config: BackupVaultConfig | null): boolean {
-    if (resolveBackupVaultTierByProductId(config, order.product_id ?? undefined)) return true;
-    const kind = productKind(order);
-    return kind === 'backup_vault' || BACKUP_VAULT_TIER_IDS.some(id => id === kind);
+    return isIdentifiedBackupVaultProduct(order, config);
+}
+
+/** Find declared Vault products independently of any previously verified Account grant. */
+export function isIdentifiedLiveBackupVaultSubscription(subscription: PolarSubscription, config: BackupVaultConfig): boolean {
+    return LIVE_SUBSCRIPTION_STATUSES.has(subscription.status) && isIdentifiedBackupVaultProduct(subscription, config);
 }
 
 /** Monthly-only launch rule: missing, yearly and annual intervals never grant access. */
@@ -25,6 +34,14 @@ export function isMonthlySubscription(item: PolarSubscription): boolean {
     return true;
 }
 
+/** Only a mapped live monthly subscription confers a verified Vault tier. */
+export function readLiveBackupVaultTier(config: BackupVaultConfig, subscription: PolarSubscription) {
+    const productId = subscription.product_id;
+    if (!productId || !LIVE_SUBSCRIPTION_STATUSES.has(subscription.status) || !isMonthlySubscription(subscription)) return null;
+    const tier = resolveBackupVaultTierByProductId(config, productId);
+    return tier && { tier, productId };
+}
+
 /** Keep an existing Vault grant or lapse receipt when the catalog cannot rule out a live price replacement. */
 export function isPossibleActiveBackupVaultSubscription(
     subscription: PolarSubscription,
@@ -33,10 +50,8 @@ export function isPossibleActiveBackupVaultSubscription(
 ): boolean {
     if (!LIVE_SUBSCRIPTION_STATUSES.has(subscription.status)) return false;
     if (subscription.product_id === previouslyVerified?.productId) return true;
-    if (resolveBackupVaultTierByProductId(config, subscription.product_id)) return true;
-    const kind = productKind(subscription);
-    if (kind === 'backup_vault' || BACKUP_VAULT_TIER_IDS.some(id => id === kind)) return true;
-    if (kind !== null || !previouslyVerified) return false;
+    if (isIdentifiedBackupVaultProduct(subscription, config)) return true;
+    if (productKind(subscription) !== null || !previouslyVerified) return false;
     return previouslyVerified.subscriptionId === undefined
         ? isMonthlySubscription(subscription)
         : previouslyVerified.subscriptionId === subscription.id;

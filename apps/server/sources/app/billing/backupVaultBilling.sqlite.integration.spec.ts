@@ -83,6 +83,51 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
         }
     });
 
+    it.each([
+        { existing: VAULT_100GB_PRODUCT_ID, selection: "vault_100gb", update: null },
+        { existing: VAULT_100GB_PRODUCT_ID, selection: "vault_500gb", update: { product_id: VAULT_500GB_PRODUCT_ID, proration_behavior: "prorate" } },
+        { existing: VAULT_500GB_PRODUCT_ID, selection: "vault_100gb", update: { product_id: VAULT_100GB_PRODUCT_ID, proration_behavior: "next_period" } },
+    ])("handles $selection on the existing Vault subscription", async ({ existing, selection, update }) => {
+        const account = await db.account.create({ data: {
+            id: randomUUID(), publicKey: `pk-${randomUUID()}`,
+        }, select: { id: true } });
+        const env = {
+            ...VAULT_BILLING_ENV,
+            HAPPIER_BACKUP_VAULT__B2: JSON.stringify({
+                v: 1, endpoint: "https://s3.us-east-005.backblazeb2.com", region: "us-east-005",
+                bucket: "test-vault", bucketId: "test-bucket", applicationKeyId: "test-key-id", applicationKey: "test-key",
+            }),
+        };
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === "/v1/subscriptions/") return Response.json({
+                items: [{ id: "sub_existing_vault", status: "active", product_id: existing,
+                    recurring_interval: "month", metadata: { reference_id: account.id } }],
+                pagination: { total_count: 1, max_page: 1 },
+            });
+            if (url.pathname === "/v1/subscriptions/sub_existing_vault" && init?.method === "PATCH") return Response.json({});
+            if (url.pathname === "/v1/checkouts/" && init?.method === "POST") return Response.json({ url: CHECKOUT_URL });
+            return new Response("{}", { status: 404 });
+        });
+        const app = createAuthenticatedTestApp();
+        billingRoutes(app, { env, fetchImpl });
+        try {
+            const returnUrl = "https://app.happier.dev/settings/plan";
+            const response = await app.inject({
+                method: "POST", url: "/v1/billing/checkout", headers: { "x-test-user-id": account.id },
+                payload: { product: `backup_vault:${selection}`, returnUrl },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toEqual({ url: returnUrl });
+            const writes = fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST" || init?.method === "PATCH");
+            expect(writes.map(([input, init]) => ({
+                path: new URL(String(input)).pathname, body: JSON.parse(String(init?.body)),
+            }))).toEqual(update ? [{ path: "/v1/subscriptions/sub_existing_vault", body: update }] : []);
+        } finally {
+            await app.close();
+        }
+    });
+
     it("admits web checkout without a mailbox and reconciles monthly Backup Vault entitlement independently of Artifact storage", async () => {
         const checkoutId = randomUUID();
         let providerCheckout: Record<string, unknown> = {};
@@ -160,7 +205,7 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             });
             expect(checkout.statusCode, checkout.body).toBe(200);
             expect(checkout.json()).toEqual({ url: CHECKOUT_URL });
-            expect(JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body))).toEqual({
+            expect(JSON.parse(String(fetchImpl.mock.calls.find(([, init]) => init?.method === "POST")?.[1]?.body))).toEqual({
                 products: [VAULT_100GB_PRODUCT_ID],
                 external_customer_id: account.id,
                 metadata: { reference_id: account.id },

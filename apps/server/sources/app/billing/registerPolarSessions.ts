@@ -11,7 +11,8 @@ import {
 import type { Fastify } from "@/app/api/types";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { DEFAULT_PLAN_RETURN_URL, isWebPlanReturnUrl, parsePlanReturnUrl } from "@/app/plans/planReturnUrl";
-import { backupVaultCheckoutOfferId, readBackupVaultCheckoutCatalog, readBackupVaultConfig, resolveBackupVaultTierByProductId } from "@/app/plans/backupVaultConfig";
+import { backupVaultCheckoutOfferId, readBackupVaultCheckoutCatalog, readBackupVaultConfig, resolveBackupVaultTierByProductId, type BackupVaultConfig, type BackupVaultTier } from "@/app/plans/backupVaultConfig";
+import { readAccountBackupVaultInTx } from "@/app/plans/accountPlanAddOns";
 import { readAccountVerifiedMailboxInTx } from "@/app/auth/verifiedMailboxEvidence";
 import { readPlansConfig } from "@/app/plans/plansConfig";
 import { log } from "@/utils/logging/log";
@@ -24,6 +25,7 @@ import { type createPolarClient, PolarRequestError, readPolarConfig } from "./po
 import { changePolarAccountPlanSubscription } from "./accountPlanSubscription";
 import { readProviderPlanCandidatesInTx } from "./providerPlanCandidates";
 import { claimAndReadAccountReferral, readAffonsoReferralCookie } from './accountReferralAttribution';
+import { isIdentifiedLiveBackupVaultSubscription, isPossibleActiveBackupVaultSubscription, readLiveBackupVaultTier } from "./polarProductFacts";
 import { resolvePolarSupporterProduct } from "./supporterCheckout";
 
 const checkoutRequest = z.strictObject({
@@ -48,6 +50,31 @@ function resolveCheckoutProduct(config: PlansConfigV1, product: string) {
     const match = /^plan:(.+):month$/.exec(selector);
     const plan = match ? config.plans.find(({ id }) => id === match[1]) : undefined;
     return { productId: plan?.prices.find(({ interval }) => interval === "month")?.polarProductId, isPlan: Boolean(plan) };
+}
+
+/** Use the existing Vault subscription when Polar can identify one unambiguous contract. */
+async function changeBackupVaultSubscription(
+    polar: ReturnType<typeof createPolarClient>,
+    accountId: string,
+    config: BackupVaultConfig,
+    requested: BackupVaultTier,
+): Promise<"none" | "handled" | "unavailable"> {
+    const subscriptions = await polar.listSubscriptionsForRef(accountId);
+    if (subscriptions.length === 0) return "none";
+    const previous = await inReadSnapshot(tx => readAccountBackupVaultInTx(tx, accountId, config), { singleStatementRead: true });
+    const matches = subscriptions.filter(subscription => previous
+        ? isPossibleActiveBackupVaultSubscription(subscription, config, previous)
+        : isIdentifiedLiveBackupVaultSubscription(subscription, config));
+    if (matches.length === 0) return "none";
+    const [existing, duplicate] = matches;
+    if (!existing || duplicate) return "unavailable";
+    const current = readLiveBackupVaultTier(config, existing)?.tier;
+    if (!current) return "unavailable";
+    if (current.id !== requested.id) {
+        await polar.changeSubscriptionProduct(existing.id, requested.polarProductId,
+            requested.storageBytes < current.storageBytes ? "renewal" : "now");
+    }
+    return "handled";
 }
 
 export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | undefined, polar: ReturnType<typeof createPolarClient> | null): void {
@@ -129,6 +156,7 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         let minimumMinor: number | undefined;
         let isPlan = false;
         let plansConfig: PlansConfigV1 | null = null;
+        let vaultOffer: { config: BackupVaultConfig; tier: BackupVaultTier } | undefined;
         const isVoicePack = product.startsWith("voice_pack:");
         const isBackupVault = product.startsWith("backup_vault:");
         if (isVoicePack) {
@@ -140,7 +168,9 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
             if (!returnUrl || !isWebDestination) return reply.code(400).send({ error: "web_checkout_required" });
             const vault = readBackupVaultCheckoutCatalog(requestEnv);
             if (!vault.ok) return reply.code(503).send({ error: "provider_unavailable" });
-            productId = vault.config?.tiers.find(tier => product === backupVaultCheckoutOfferId(tier))?.polarProductId;
+            const tier = vault.config?.tiers.find(tier => product === backupVaultCheckoutOfferId(tier));
+            if (vault.config && tier) vaultOffer = { config: vault.config, tier };
+            productId = tier?.polarProductId;
         } else {
             const config = readPlansConfig(requestEnv);
             if (!config.ok || !config.config) return reply.code(503).send({ error: "provider_unavailable" });
@@ -161,8 +191,6 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         if (isBackupVault) {
             destination.pathname = new URL(DEFAULT_PLAN_RETURN_URL).pathname;
             destination.searchParams.delete(BACKUP_VAULT_CHECKOUT_RETURN_PARAM);
-            // Polar substitutes the literal placeholder after payment.
-            destination.search += `${destination.search ? "&" : "?"}${BACKUP_VAULT_CHECKOUT_RETURN_PARAM}={CHECKOUT_ID}`;
         }
         // Polar's success URL accepts HTTP(S). Desktop and native use the Cloud plan page.
         const successUrl = isWebDestination ? destination.href : DEFAULT_PLAN_RETURN_URL;
@@ -188,7 +216,15 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
                     return reply.header("cache-control", "no-store").send({ url: successUrl });
                 }
             }
-            const url = await polar.createCheckout({ accountId: request.userId, productId, successUrl, amountCents, affonsoReferral: affonsoReferral ?? undefined });
+            if (vaultOffer) {
+                const existing = await changeBackupVaultSubscription(polar, request.userId, vaultOffer.config, vaultOffer.tier);
+                if (existing === "unavailable") return reply.code(503).send({ error: "provider_unavailable" });
+                if (existing === "handled") return reply.header("cache-control", "no-store").send({ url: successUrl });
+                // Polar substitutes the literal placeholder after a new checkout succeeds.
+                destination.search += `${destination.search ? "&" : "?"}${BACKUP_VAULT_CHECKOUT_RETURN_PARAM}={CHECKOUT_ID}`;
+            }
+            const url = await polar.createCheckout({ accountId: request.userId, productId,
+                successUrl: vaultOffer ? destination.href : successUrl, amountCents, affonsoReferral: affonsoReferral ?? undefined });
             return reply.header("cache-control", "no-store").send({ url });
         } catch (error) {
             if (!(error instanceof PolarRequestError)) throw error;

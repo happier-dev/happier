@@ -7,7 +7,7 @@ import {
     lockAlwaysOnCapacityInTx, readAccountBackupVaultInTx, readAccountPlanAddOnsInTx, writeVerifiedAccountBackupVaultInTx, writeVerifiedAccountPlanAddOnsInTx,
     type AccountBackupVaultReadback,
 } from "@/app/plans/accountPlanAddOns";
-import { readBackupVaultConfig, resolveBackupVaultTierByProductId, type BackupVaultConfig } from "@/app/plans/backupVaultConfig";
+import { readBackupVaultConfig, type BackupVaultConfig } from "@/app/plans/backupVaultConfig";
 import { markAccountChangedForPlanInTx, writeAccountPlanStateInTx, type AccountPlanColumns, type AccountPlanSource } from "@/app/plans/accountPlanState";
 import { admittedAlwaysOnChangePhases } from "@/app/plans/alwaysOnAddOnChange";
 import { inTx, type Tx } from "@/storage/inTx";
@@ -21,7 +21,7 @@ import { readKnownVoicePackOrderIds, reconcileVoicePackOrdersInTx } from "@/app/
 
 import { finishAddOnChangesSeenInBillingSnapshotInTx, type ObservedAlwaysOnAddOnChanges } from "./polarAddOnSnapshot";
 import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
-import { isMonthlySubscription, isPossibleActiveBackupVaultSubscription, productKind } from './polarProductFacts';
+import { isMonthlySubscription, isPossibleActiveBackupVaultSubscription, productKind, readLiveBackupVaultTier } from './polarProductFacts';
 import { applySupporterPurchaseFactsInTx, isSupporterCode, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
 import type { RevenueCatClient, RevenueCatSubscriber } from "./revenueCatClient";
 import { recordVerifiedPolarOrdersInTx } from './revenueLedger';
@@ -122,11 +122,11 @@ export function readPolarBackupVaultSubscription(
 ): AccountBackupVaultReadback | null {
     let best: AccountBackupVaultReadback | null = null;
     for (const subscription of subscriptions) {
-        if (!LIVE_SUBSCRIPTION_STATUSES.has(subscription.status) || !isMonthlySubscription(subscription)) continue;
-        const tier = resolveBackupVaultTierByProductId(config, subscription.product_id);
-        if (!tier) continue;
+        const verified = readLiveBackupVaultTier(config, subscription);
+        if (!verified) continue;
+        const { tier, productId } = verified;
         if (!best || tier.storageBytes > best.storageBytes) {
-            best = { productId: subscription.product_id, subscriptionId: subscription.id,
+            best = { productId, subscriptionId: subscription.id,
                 tierId: tier.id, storageBytes: tier.storageBytes };
         }
     }
