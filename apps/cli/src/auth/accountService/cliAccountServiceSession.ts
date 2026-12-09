@@ -4,6 +4,7 @@ import tweetnacl from 'tweetnacl';
 
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
+import { AccountRefreshCredentialRequestV1Schema } from '@happier-dev/protocol/auth/refreshCredential';
 import { assertOrganizationPolicyEndpointAllowed, type OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { configuration } from '@/configuration';
 
@@ -35,6 +36,7 @@ export type CliAccountServiceSelectionAuthority = Pick<
 
 export type CliAccountServiceRestrictedCredential = Readonly<{
   token: string;
+  refreshCredential?: string;
   /** Present only after a keyed Account authentication; Plain Accounts retain no key. */
   accountContentPrivateKey?: Uint8Array;
   /** Current Account root for purpose-bound Directory recipient envelopes. */
@@ -92,6 +94,7 @@ type StoredCliAccountServiceSessionV1 = Readonly<{
 
 type PersistedCliAccountServiceRestrictedCredentialV1 = Readonly<{
   token: string;
+  refreshCredential?: string;
   accountContentPrivateKey?: string;
   accountContentRoot?: string;
 }>;
@@ -228,16 +231,21 @@ function normalizeSelectionAuthority(value: unknown): CliAccountServiceSelection
   return { endpoint, serverIdentityId, canonicalServerUrl };
 }
 
-function isDirectoryCredentialRecord(value: unknown): value is Record<string, unknown> & { token: string } {
+function isDirectoryCredentialRecord(value: unknown): value is Record<string, unknown> & { token: string; refreshCredential?: string } {
   return isRecord(value) && typeof value.token === 'string' && value.token.trim().length > 0
-    && (hasExactKeys(value, ['token']) || hasExactKeys(value, ['token', 'accountContentPrivateKey'])
-      || hasExactKeys(value, ['token', 'accountContentPrivateKey', 'accountContentRoot']));
+    && Object.keys(value).every((key) => ['token', 'refreshCredential', 'accountContentPrivateKey', 'accountContentRoot'].includes(key))
+    && (!('accountContentRoot' in value) || 'accountContentPrivateKey' in value)
+    && (!('refreshCredential' in value)
+      || AccountRefreshCredentialRequestV1Schema.safeParse({ refreshCredential: value.refreshCredential }).success);
 }
 
 /** Validates live key material before it can enter the protected session owner. */
 function normalizeCredential(value: unknown): CliAccountServiceRestrictedCredential | null {
   if (!isDirectoryCredentialRecord(value)) return null;
-  if (!('accountContentPrivateKey' in value)) return { token: value.token };
+  if (!('accountContentPrivateKey' in value)) return {
+    token: value.token,
+    ...(value.refreshCredential ? { refreshCredential: value.refreshCredential } : {}),
+  };
   if (!(value.accountContentPrivateKey instanceof Uint8Array)
     || value.accountContentPrivateKey.byteLength !== tweetnacl.box.secretKeyLength) {
     return null;
@@ -248,6 +256,7 @@ function normalizeCredential(value: unknown): CliAccountServiceRestrictedCredent
   }
   return {
     token: value.token,
+    ...(value.refreshCredential ? { refreshCredential: value.refreshCredential } : {}),
     accountContentPrivateKey: new Uint8Array(value.accountContentPrivateKey),
     ...(accountContentRoot instanceof Uint8Array ? { accountContentRoot: new Uint8Array(accountContentRoot) } : {}),
   };
@@ -256,7 +265,10 @@ function normalizeCredential(value: unknown): CliAccountServiceRestrictedCredent
 /** The persisted protected-record form encodes binary Account material as canonical base64. */
 function parsePersistedCredential(value: unknown): CliAccountServiceRestrictedCredential | null {
   if (!isDirectoryCredentialRecord(value)) return null;
-  if (!('accountContentPrivateKey' in value)) return { token: value.token };
+  if (!('accountContentPrivateKey' in value)) return {
+    token: value.token,
+    ...(value.refreshCredential ? { refreshCredential: value.refreshCredential } : {}),
+  };
   if (typeof value.accountContentPrivateKey !== 'string'
     || readCanonicalPaddedBase64DecodedLength(value.accountContentPrivateKey) !== tweetnacl.box.secretKeyLength) return null;
   const { accountContentRoot } = value;
@@ -266,6 +278,7 @@ function parsePersistedCredential(value: unknown): CliAccountServiceRestrictedCr
   }
   return {
     token: value.token,
+    ...(value.refreshCredential ? { refreshCredential: value.refreshCredential } : {}),
     accountContentPrivateKey: decodeBase64(value.accountContentPrivateKey),
     ...(typeof accountContentRoot === 'string' ? { accountContentRoot: decodeBase64(accountContentRoot) } : {}),
   };
@@ -276,6 +289,7 @@ function persistCredential(
 ): PersistedCliAccountServiceRestrictedCredentialV1 {
   return {
     token: credential.token,
+    ...(credential.refreshCredential ? { refreshCredential: credential.refreshCredential } : {}),
     ...(credential.accountContentPrivateKey
       ? { accountContentPrivateKey: encodeBase64(credential.accountContentPrivateKey) }
       : {}),

@@ -119,6 +119,24 @@ describe('CLI Account Service session owner', () => {
     }
   });
 
+  it('retains a refresh credential in the protected Account Service session across reloads', async () => {
+    const happyHomeDir = await createHome();
+    const owner = createCliAccountServiceSessionOwner({ happyHomeDir });
+    const selected = service();
+    await owner.selectService(selected);
+    await owner.replaceCredential({
+      service: selected,
+      credential: { token: 'access-token', refreshCredential: 'opaque-refresh-credential' },
+    });
+
+    const reloaded = createCliAccountServiceSessionOwner({ happyHomeDir });
+    await expect(reloaded.readCredential(selected)).resolves.toEqual({
+      token: 'access-token', refreshCredential: 'opaque-refresh-credential',
+    });
+    expect(JSON.parse(await readFile(resolveCliAccountServiceSessionRecordPath(happyHomeDir), 'utf8')))
+      .toMatchObject({ restrictedCredential: { refreshCredential: 'opaque-refresh-credential' } });
+  });
+
   it('retains only the derived Account content key inside the existing protected credential record', async () => {
     const happyHomeDir = await createHome();
     const owner = createCliAccountServiceSessionOwner({ happyHomeDir });

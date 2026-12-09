@@ -26,6 +26,11 @@ import {
   type ProjectedAuthenticationCatalog,
 } from '@happier-dev/cli-common/authentication/authMethodCatalog';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, type HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
+import {
+  ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1,
+  ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1,
+  AccountRefreshCredentialResponseV1Schema,
+} from '@happier-dev/protocol/auth/refreshCredential';
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 import { createStepPrinter } from '@happier-dev/cli-common/output';
 
@@ -50,7 +55,7 @@ import { runWithServerProfileSelection } from '@/server/serverSelection';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
 import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/accountSettingsCache';
 import { hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
-import { createCliAccountServiceSessionOwner, type CliAccountServiceSelection } from './cliAccountServiceSession';
+import { createCliAccountServiceSessionOwner, type CliAccountServiceRestrictedCredential, type CliAccountServiceSelection } from './cliAccountServiceSession';
 import {
   runCliAccountServiceHomeEntry,
   type CliAccountServiceAuthenticationOutcome,
@@ -65,6 +70,9 @@ import {
   type CliAccountServiceRecoveryKey,
 } from './cliAccountServiceAuth';
 import { configuration } from '@/configuration';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { withAbortTimeout } from '@/diagnostics/httpClient';
+import { tokenExpiresSoon } from '@/auth/refreshStoredCredentials';
 import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { fetchCliHomeAuthEntry } from './cliAuthEntryClient';
 
@@ -176,6 +184,49 @@ type StoredAccountServiceCredentialValidation =
   | Readonly<{ kind: 'rejected' }>
   | Readonly<{ kind: 'account_service_unavailable' }>
   | Readonly<{ kind: 'cancelled' }>;
+
+async function renewAccountServiceCredential(input: Readonly<{
+  requestOrigin: string;
+  credential: CliAccountServiceRestrictedCredential;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}>): Promise<Readonly<{
+  kind: 'ready'; credential: CliAccountServiceRestrictedCredential;
+}> | Readonly<{ kind: 'unavailable' | 'rejected' | 'cancelled' }>> {
+  const { credential } = input;
+  const ready = (next: CliAccountServiceRestrictedCredential) => ({ kind: 'ready' as const, credential: next });
+  if (input.signal?.aborted) return { kind: 'cancelled' };
+  if (credential.refreshCredential && !tokenExpiresSoon(credential.token)) return ready(credential);
+  if (!credential.refreshCredential && !readAccountIdFromToken(credential.token)) return ready(credential);
+  const path = credential.refreshCredential
+    ? ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1
+    : ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1;
+  try {
+    const response = await withAbortTimeout(Math.min(input.timeoutMs ?? 5_000, 5_000), async (signal) => {
+      const received = await fetchWithCredentialRedirectRefusal(endpointUrl(input.requestOrigin, path), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(!credential.refreshCredential ? { Authorization: `Bearer ${credential.token}` } : {}),
+        },
+        body: JSON.stringify(credential.refreshCredential
+          ? { refreshCredential: credential.refreshCredential } : {}),
+        signal,
+      });
+      return { status: received.status, data: received.ok ? await received.json() : null };
+    }, input.signal);
+    if (response.status === 401 && credential.refreshCredential) return { kind: 'rejected' };
+    const parsed = AccountRefreshCredentialResponseV1Schema.safeParse(response.data);
+    if (input.signal?.aborted) return { kind: 'cancelled' };
+    if (!parsed.success) return credential.refreshCredential
+      ? { kind: 'unavailable' } : ready(credential);
+    return ready({ ...credential, token: parsed.data.token, refreshCredential: parsed.data.refreshCredential });
+  } catch (error) {
+    if (error instanceof CredentialRequestRedirectError) throw error;
+    if (input.signal?.aborted) return { kind: 'cancelled' };
+    return credential.refreshCredential ? { kind: 'unavailable' } : ready(credential);
+  }
+}
 
 async function validateStoredAccountServiceCredential(input: Readonly<{
   service: CliAccountServiceSelection;
@@ -561,22 +612,38 @@ export async function runCliAccountServiceSetupEntry(
     { kind: 'authenticated' }
   > | null = null;
   if (storedCredential) {
-    const validation = await validateStoredAccountServiceCredential({
-      service,
+    const renewal = await renewAccountServiceCredential({
       requestOrigin,
       credential: storedCredential,
       ...(input.signal ? { signal: input.signal } : {}),
+      ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
     });
-    if (validation.kind === 'valid') {
-      existingAuthentication = {
-        kind: 'authenticated',
-        target: { endpoint: service.endpoint, serverIdentityId: service.serverIdentityId },
-        credential: storedCredential,
-      };
-    } else if (validation.kind === 'rejected') {
+    if (renewal.kind === 'cancelled') return { kind: 'cancelled' };
+    if (renewal.kind === 'unavailable') return { kind: 'account_service_unavailable' };
+    if (renewal.kind === 'rejected') {
       await session.rejectCredential(service);
     } else {
-      return { kind: validation.kind };
+      const renewedCredential = renewal.credential;
+      if (renewedCredential !== storedCredential) {
+        await session.replaceCredential({ service, credential: renewedCredential });
+      }
+      const validation = await validateStoredAccountServiceCredential({
+        service,
+        requestOrigin,
+        credential: renewedCredential,
+        ...(input.signal ? { signal: input.signal } : {}),
+      });
+      if (validation.kind === 'valid') {
+        existingAuthentication = {
+          kind: 'authenticated',
+          target: { endpoint: service.endpoint, serverIdentityId: service.serverIdentityId },
+          credential: renewedCredential,
+        };
+      } else if (validation.kind === 'rejected') {
+        await session.rejectCredential(service);
+      } else {
+        return { kind: validation.kind };
+      }
     }
   }
   const selected = existingAuthentication
@@ -648,7 +715,13 @@ export async function runCliAccountServiceSetupEntry(
           announce(`Account recovery key: ${formatRecoveryKey(result.recoveryKey)}`);
           announce('Store this recovery key somewhere safe. It is required to recover this Account.');
         }
-        return result.credential;
+        const renewal = await renewAccountServiceCredential({
+          requestOrigin,
+          credential: result.credential,
+          signal: authSignal,
+          ...(timeoutMs ? { timeoutMs } : {}),
+        });
+        return renewal.kind === 'ready' ? renewal.credential : result.credential;
       },
     });
     if (auth.kind !== 'authenticated') {

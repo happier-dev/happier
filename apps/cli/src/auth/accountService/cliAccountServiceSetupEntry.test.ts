@@ -2047,6 +2047,129 @@ describe('production CLI Account Service approval continuation', () => {
     });
   });
 
+  it('stores the OAuth refresh handoff in the selected Account Service session', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-oauth-refresh-'));
+    roots.push(happyHomeDir);
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    const session = createCliAccountServiceSessionOwner({ happyHomeDir });
+    const issuedToken = createJwtWithSub('account-1', 'legacy-account-service-sign-in');
+    const renewedToken = createJwtWithSub('account-1', 'renewed');
+    const ready = readyAccountServiceFeatures(accountService);
+    fetchServerFeaturesSnapshotMock.mockResolvedValue({
+      ...ready,
+      features: { ...ready.features, capabilities: {
+        ...ready.features.capabilities,
+        auth: { methods: [{ id: 'github', actions: [{ id: 'login', enabled: true, mode: 'keyless' }] }], keyChallenge: { v2: true } },
+        oauth: { providers: { github: { configured: true, enabled: true } } },
+      } },
+    });
+    promptMultipleChoiceMock.mockResolvedValueOnce('provider:github:login:keyless');
+    authenticateCliAccountServiceMock.mockResolvedValue({ kind: 'authenticated', credential: { token: issuedToken } });
+    const fetchMock = vi.fn(async (urlInput: string | URL | Request, init?: RequestInit) => {
+      if (String(urlInput).endsWith('/v1/auth/refresh/bootstrap')) {
+        expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${issuedToken}`);
+        return Response.json({ token: renewedToken, refreshCredential: 'opaque-refresh-credential' });
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(runCliAccountServiceSetupEntry({
+      endpoint: accountService.endpoint,
+      stopAfter: 'sign_in',
+      promptInputFn: async () => '1',
+      timeoutMs: 10_000,
+    })).resolves.toEqual({ kind: 'signed_in', endpoint: accountService.endpoint });
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/v1/auth/refresh/bootstrap'), expect.anything());
+    await expect(session.readCredential(accountService)).resolves.toEqual({
+      token: renewedToken, refreshCredential: 'opaque-refresh-credential',
+    });
+  });
+
+  it('renews a stored Account Service refresh credential before directory validation', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-oauth-renew-'));
+    roots.push(happyHomeDir);
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    const session = createCliAccountServiceSessionOwner({ happyHomeDir });
+    await session.selectService(accountService);
+    const expiringToken = [
+      'header', Buffer.from(JSON.stringify({ sub: 'account-1', sid: 'sign-in-1', exp: Math.floor(nowMs / 1000) - 45 * 24 * 60 * 60 })).toString('base64url'), 'signature',
+    ].join('.');
+    const renewedToken = createJwtWithSub('account-1', 'renewed');
+    await session.replaceCredential({ service: accountService, credential: {
+      token: expiringToken, refreshCredential: 'old-refresh-credential',
+    } });
+    fetchServerFeaturesSnapshotMock.mockResolvedValue(readyAccountServiceFeatures(accountService));
+    const fetchMock = vi.fn(async (urlInput: string | URL | Request, init?: RequestInit) => {
+      const url = String(urlInput);
+      if (url.endsWith('/v1/auth/refresh-credential')) {
+        expect(JSON.parse(String(init?.body))).toEqual({ refreshCredential: 'old-refresh-credential' });
+        return Response.json({ token: renewedToken, refreshCredential: 'new-refresh-credential' });
+      }
+      if (url.endsWith('/v1/account-directory/me')) {
+        return new Headers(init?.headers).get('Authorization') === `Bearer ${renewedToken}`
+          ? Response.json(directoryAccountSummary()) : new Response(null, { status: 401 });
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(runCliAccountServiceSetupEntry({ stopAfter: 'sign_in', timeoutMs: 10_000 }))
+      .resolves.toEqual({ kind: 'signed_in', endpoint: accountService.endpoint });
+    expect(authenticateCliAccountServiceMock).not.toHaveBeenCalled();
+    await expect(session.readCredential(accountService)).resolves.toEqual({
+      token: renewedToken, refreshCredential: 'new-refresh-credential',
+    });
+  });
+
+  it('keeps the stored Account Service refresh credential when renewal is temporarily unavailable', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-oauth-offline-'));
+    roots.push(happyHomeDir);
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    const session = createCliAccountServiceSessionOwner({ happyHomeDir });
+    await session.selectService(accountService);
+    const expiredToken = [
+      'header', Buffer.from(JSON.stringify({ sub: 'account-1', sid: 'sign-in-1', exp: Math.floor(nowMs / 1000) - 60 })).toString('base64url'), 'signature',
+    ].join('.');
+    const credential = { token: expiredToken, refreshCredential: 'retryable-refresh-credential' };
+    await session.replaceCredential({ service: accountService, credential });
+    fetchServerFeaturesSnapshotMock.mockResolvedValue(readyAccountServiceFeatures(accountService));
+    vi.stubGlobal('fetch', vi.fn(async (urlInput: string | URL | Request) =>
+      String(urlInput).endsWith('/v1/auth/refresh-credential')
+        ? new Response(null, { status: 503 })
+        : new Response(null, { status: 401 })));
+
+    await expect(runCliAccountServiceSetupEntry({ stopAfter: 'sign_in', timeoutMs: 10_000 }))
+      .resolves.toEqual({ kind: 'account_service_unavailable' });
+    await expect(session.readCredential(accountService)).resolves.toEqual(credential);
+  });
+
+  it('cancels Account Service renewal without discarding the stored credential', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-oauth-abort-'));
+    roots.push(happyHomeDir);
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    const session = createCliAccountServiceSessionOwner({ happyHomeDir });
+    await session.selectService(accountService);
+    const credential = {
+      token: ['header', Buffer.from(JSON.stringify({ sub: 'account-1', exp: Math.floor(nowMs / 1000) - 60 })).toString('base64url'), 'signature'].join('.'),
+      refreshCredential: 'retryable-refresh-credential',
+    };
+    await session.replaceCredential({ service: accountService, credential });
+    fetchServerFeaturesSnapshotMock.mockResolvedValue(readyAccountServiceFeatures(accountService));
+    const controller = new AbortController();
+    vi.stubGlobal('fetch', vi.fn(async (urlInput: string | URL | Request) => {
+      if (String(urlInput).endsWith('/v1/auth/refresh-credential')) {
+        controller.abort();
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      return new Response(null, { status: 401 });
+    }));
+
+    await expect(runCliAccountServiceSetupEntry({ stopAfter: 'sign_in', timeoutMs: 10_000, signal: controller.signal }))
+      .resolves.toEqual({ kind: 'cancelled' });
+    await expect(session.readCredential(accountService)).resolves.toEqual(credential);
+  });
+
   it('returns exact-Home recovery when an explicit Home is not linked instead of substituting a preferred Home', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-explicit-missing-'));
     roots.push(happyHomeDir);
