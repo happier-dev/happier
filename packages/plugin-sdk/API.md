@@ -3844,6 +3844,7 @@
 | `./sessions` | `SessionRuntimeAuthRefreshResult` | type | daemon |
 | `./sessions` | `SessionRuntimeAuthServices` | type | daemon |
 | `./sessions` | `SessionRuntimeFailureCauseV1Schema` | value | daemon |
+| `./sessions` | `SessionRuntimeIssueSourceV1Schema` | value | any |
 | `./sessions` | `SessionRuntimeIssueV1` | type | daemon |
 | `./sessions` | `SessionRuntimeIssueV1Schema` | value | any |
 | `./sessions` | `SessionSchema` | type | daemon |

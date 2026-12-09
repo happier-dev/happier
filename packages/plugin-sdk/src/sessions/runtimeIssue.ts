@@ -11,6 +11,7 @@ export {
     readSessionPreparationFailureCode,
     projectProviderSessionFailureCause,
     readProviderErrorDiagnosticFacts,
+    SessionRuntimeIssueSourceV1Schema,
     SessionRuntimeIssueV1Schema,
     type AgentStartupFailureDetails,
     type SessionRuntimeIssueV1,

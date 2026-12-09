@@ -200,6 +200,7 @@ describe('General Sessions package-local projections', () => {
         expect(sessions.SPAWN_SESSION_ERROR_CODES).toBe(protocol.SPAWN_SESSION_ERROR_CODES);
         expect(sessions.SessionUsageLimitRecoveryV1Schema).toBe(protocol.SessionUsageLimitRecoveryV1Schema);
         expect(sessions.SessionRuntimeIssueV1Schema).toBe(protocol.SessionRuntimeIssueV1Schema);
+        expect(publicSessions.SessionRuntimeIssueSourceV1Schema).toBe(protocol.SessionRuntimeIssueSourceV1Schema);
         expect(sessions.isSlashCommandSupported).toBe(protocol.isSlashCommandSupported);
         expect(sessions.normalizeSlashCommandName).toBe(protocol.normalizeSlashCommandName);
         expect(sessions.readLeadingSlashCommandName).toBe(protocol.readLeadingSlashCommandName);

@@ -1,6 +1,5 @@
 import { z } from 'zod/mini';
-import { SessionRuntimeFailureCauseV1Schema, projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
-import { SessionRuntimeIssueSourceV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SessionRuntimeFailureCauseV1Schema, SessionRuntimeIssueSourceV1Schema, projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import { ClaudeSessionRuntimeUsageLimitDetailsSchema, ClaudeSessionRuntimeTemporaryThrottleDetailsSchema } from './providerFailureDetails.js';
 import { runtimeMeterToQuotaMeter } from '../../auth/services/usage/snapshot.js';
 import { resolveClaudeRuntimeQuotaWindows, type NormalizedClaudeRuntimeRateLimitMeter } from '../../auth/services/runtime/usage.js';
@@ -10,7 +9,6 @@ import { mapClaudeProviderFailureToUsageDetails as mapProviderFailure } from '..
 const ClaudeSessionRuntimeIssueSourceSchema = z.enum(
   Object.values(SessionRuntimeIssueSourceV1Schema.def.entries).filter(source => source !== 'team_credential'),
 );
-
 
 export const ClaudeSessionRuntimeIssueSchema = z.readonly(z.object({
   v: z.literal(1),

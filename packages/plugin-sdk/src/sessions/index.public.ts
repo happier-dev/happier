@@ -89,6 +89,7 @@ export type { SessionRuntimeAuthRefreshResult } from '../services/sessions.js';
 export type { SessionRuntimeAuthServices } from '../services/sessions.js';
 export type { SessionRuntimeIssueV1 } from '../services/sessions.js';
 export { SessionRuntimeIssueV1Schema } from '../services/sessions.js';
+export { SessionRuntimeIssueSourceV1Schema } from './runtimeIssue.js';
 export type { SessionCapabilityNoticeV1 } from '../services/sessions.js';
 export { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, SessionCapabilityNoticeV1Schema } from '../services/sessions.js';
 export type { SessionSystemRecord } from '../services/sessions.js';
