@@ -20,7 +20,9 @@ export async function readCurrentSocketCredential(userId: string, socket: Socket
         tokenEpoch: data.tokenEpoch, signIn: data.signIn, authenticationEvidence: data.authTokenAuthenticationEvidence,
         legacy: data.authTokenLegacy === true,
         ...(admission?.kind === 'api-token-session-viewer' ? { apiTokenPrincipal: admission.principal } : {}),
-        ...(admission && admission.kind !== 'api-token-session-viewer' ? { ephemeralSessionRunnerPrincipal: admission.principal } : {}),
+        ...(admission?.kind === 'session-runtime' || admission?.kind === 'machine-runtime'
+            ? { ephemeralSessionRunnerPrincipal: admission.principal } : {}),
+        ...(admission?.kind === 'restricted-machine' ? { restrictedMachine: admission.scope } : {}),
     };
 }
 

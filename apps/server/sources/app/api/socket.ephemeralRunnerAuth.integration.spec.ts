@@ -30,6 +30,7 @@ import { peerMediationGrantSigningEnv } from "@/testkit/env";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { startSocket } from "./socket";
+import { readCurrentSocketCredential } from "./socket/socketCredentialCurrentness";
 import type { Fastify as AppFastify } from "./types";
 
 function waitForConnection(socket: ReturnType<typeof ioClient>): Promise<"connected" | "rejected"> {
@@ -767,6 +768,16 @@ describe("ephemeral Runner socket admission", () => {
             const method = `${machineId}:${RPC_METHODS.MACHINES_VITALS_GET}`;
             daemon.on(SOCKET_RPC_EVENTS.REQUEST, (_request, respond) => respond({ state: "reporting" }));
             await registerRpcMethod(daemon, method);
+            const serverSocket = [...eventRouter.getConnections(account.id) ?? []]
+                .find(connection => connection.socket.id === daemon.id)?.socket;
+            if (!serverSocket) throw new Error("Restricted socket connection unavailable");
+            const credential = await readCurrentSocketCredential(account.id, serverSocket);
+            expect(credential).toMatchObject({
+                authTokenKind: "restricted_machine", authority: "account_automation",
+                restrictedMachine: { v: 1, homeId, machineId, installationId },
+            });
+            expect(credential).not.toHaveProperty("ephemeralSessionRunnerPrincipal");
+            expect(credential).not.toHaveProperty("apiTokenPrincipal");
             await expect(callSocketRpc({ socket: owner, target: { kind: "machine", id: machineId },
                 method: RPC_METHODS.MACHINES_VITALS_GET, params: {}, content: { mode: "plain" }, timeoutMs: 5_000 }))
                 .resolves.toEqual({ state: "reporting" });
