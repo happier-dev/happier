@@ -44962,37 +44962,6 @@ export type ActionDtoShape_c51875f1c1078fac = [
         reasoningEffort?: string | undefined;
     }
 ][0];
-export type ActionDtoShape_c5356c0d20335a09 = [
-    {
-        input: JsonValue;
-        kind: 'plugin_target_action';
-        v: 1;
-        status: 'approved' | 'canceled' | 'executed' | 'executing' | 'failed' | 'open' | 'outcome_unknown' | 'rejected';
-        createdAtMs: number;
-        summary: string;
-        sourceCustody: ActionDtoShape_d23aeab3e1dbcbf2;
-        updatedAtMs: number;
-        createdBy: ActionDtoShape_3d618f20d09cda76;
-        requestedSurface: string;
-        subjectFingerprint: string;
-        qualifiedActionId: string;
-        policyFingerprint: string;
-        resourceId?: string | undefined;
-        accountId?: string | undefined;
-        detail?: string | undefined;
-        approvalInputCustody?: 'live_only' | undefined;
-        secretInputPaths?: string[] | undefined;
-        inputFields?: ActionDtoShape_44240c75a632f3fa;
-        environmentApprovalScope?: ActionDtoShape_795aa193a4bdbed8;
-        requesterConfirmation?: ActionDtoShape_0279048094abc5b6;
-        secretInputLabels?: Record<string, string> | undefined;
-        replayPlacement?: ActionDtoShape_18db9b121b0bdc4e;
-        executionOriginV1?: ActionDtoShape_fee082b951cbe8bc;
-        decision?: ActionDtoShape_8c99b676bb58b6cc;
-        execution?: ActionDtoShape_85aec6e2242c0977;
-        automaticChecks?: ActionDtoShape_b27ea75caff993f2;
-    }
-][0];
 export type ActionDtoShape_c535a400a83ed9c4 = [
     {
         needsAccess: boolean;
@@ -57657,6 +57626,38 @@ export type ActionDtoShape_fee79d7fd09cf97f = [
         machineId: string;
         serviceId: string;
         cursor?: ActionDtoShape_bec28e6e94aa035d;
+    }
+][0];
+export type ActionDtoShape_fef10ef30c07519d = [
+    {
+        input: JsonValue;
+        kind: 'plugin_target_action';
+        v: 1;
+        status: 'approved' | 'canceled' | 'executed' | 'executing' | 'failed' | 'open' | 'outcome_unknown' | 'rejected';
+        createdAtMs: number;
+        summary: string;
+        sourceCustody: ActionDtoShape_d23aeab3e1dbcbf2;
+        updatedAtMs: number;
+        createdBy: ActionDtoShape_3d618f20d09cda76;
+        requestedSurface: string;
+        subjectFingerprint: string;
+        qualifiedActionId: string;
+        policyFingerprint: string;
+        resourceId?: string | undefined;
+        accountId?: string | undefined;
+        detail?: string | undefined;
+        approvalInputCustody?: 'live_only' | undefined;
+        secretInputPaths?: string[] | undefined;
+        inputFields?: ActionDtoShape_44240c75a632f3fa;
+        deciderRequirement?: 'person' | undefined;
+        environmentApprovalScope?: ActionDtoShape_795aa193a4bdbed8;
+        requesterConfirmation?: ActionDtoShape_0279048094abc5b6;
+        secretInputLabels?: Record<string, string> | undefined;
+        replayPlacement?: ActionDtoShape_18db9b121b0bdc4e;
+        executionOriginV1?: ActionDtoShape_fee082b951cbe8bc;
+        decision?: ActionDtoShape_8c99b676bb58b6cc;
+        execution?: ActionDtoShape_85aec6e2242c0977;
+        automaticChecks?: ActionDtoShape_b27ea75caff993f2;
     }
 ][0];
 export type ActionDtoShape_ff07c90b2db1d811 = [

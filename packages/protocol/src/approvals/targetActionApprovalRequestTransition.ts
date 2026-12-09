@@ -86,6 +86,7 @@ function subject(request: TargetActionApprovalRequestV1): unknown {
     environmentApprovalScope: request.environmentApprovalScope,
     replayPlacement: request.replayPlacement,
     executionOriginV1: request.executionOriginV1,
+    deciderRequirement: request.deciderRequirement,
     requesterConfirmation: request.requesterConfirmation,
     summary: request.summary,
     detail: request.detail,

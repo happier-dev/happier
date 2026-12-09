@@ -22,7 +22,7 @@ import { withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/act
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import { consumeApprovedEnvironmentApprovalScopeV1,
-    type ActionEnvironmentApprovalScopeAdmissionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+    type ActionApprovalRoutingDecision, type ActionEnvironmentApprovalScopeAdmissionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { projectPluginActionApprovalScopeV1 } from '@happier-dev/protocol/plugins/actions/approvalScope';
@@ -260,9 +260,9 @@ export type InvokeTargetActionParams = Readonly<{
     /** Require consent for this admission even when the initial policy does not ask. */
     requireCurrentIntent?: true;
     approvedEnvironmentScope?: ActionEnvironmentApprovalScopeAdmissionV1['scope'];
-    /** Current host Action-settings policy for this exact qualified target Action. */
+    /** Current host Action-settings policy, retaining a person-only approval when required. */
     isApprovalRequiredByActionSettings?: (manifestDefault: boolean, input?: unknown,
-        environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1) => boolean;
+        environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1) => boolean | NonNullable<ActionApprovalRoutingDecision['deciderRequirement']>;
     resolveEnvironmentApprovalScope?: ActionExecutorDeps['resolveEnvironmentApprovalScope'];
     /** Present only when the daemon operation runner already owns this invocation. */
     operationProgress?: TargetActionOperationProgressPort;
@@ -1357,9 +1357,9 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         facts: invocation.facts,
                     }),
                 });
-                let approvalRequiredByActionSettings: boolean | undefined;
+                let approvalByActionSettings: boolean | ActionApprovalRoutingDecision['deciderRequirement'];
                 try {
-                    approvalRequiredByActionSettings = invocation
+                    approvalByActionSettings = invocation
                         .isApprovalRequiredByActionSettings?.(pluginActionRequiresPresentUserIntent(
                             registration.definition,
                             invocation.invocationSurface ?? invocation.surface,
@@ -1368,7 +1368,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         ), preparedInput.input, environmentAdmission);
                 } catch {
                     // A failed host settings re-read cannot authorize a plugin Action.
-                    approvalRequiredByActionSettings = true;
+                    approvalByActionSettings = true;
                 }
                 return Object.freeze({
                     qualifiedId: `${registration.pluginId}/actions/${registration.localId}`,
@@ -1380,9 +1380,10 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     ...(registration.definition.confirmation === undefined
                         ? {}
                         : { confirmation: registration.definition.confirmation }),
-                    ...(approvalRequiredByActionSettings === undefined
+                    ...(approvalByActionSettings === undefined
                         ? {}
-                        : { approvalRequiredByActionSettings }),
+                        : { approvalRequiredByActionSettings: approvalByActionSettings !== false }),
+                    ...(approvalByActionSettings === 'person' ? { deciderRequirement: approvalByActionSettings } : {}),
                     hostAccess: (registration.definition.hostAccessRequests ?? []).map(({ request, required }) => ({
                         id: request.id,
                         required,

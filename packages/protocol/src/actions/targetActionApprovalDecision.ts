@@ -8,6 +8,7 @@ import type { ActionExecutorContext, ActionExecutorDeps } from './executor/types
 import { resolveApprovalRequestApproveAdmission } from './actionApprovalPresentation.js';
 import { getSharedBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
 import { deriveActionActorV1 } from './actionRequestAttributionV1.js';
+import { resolveHostStampedAuthority } from './invocationAuthority.js';
 import { readRpcErrorCode } from '../rpc/errors.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { ApprovalStaleFailureDetailsSchema, buildApprovalOriginFailure } from '../approvals/approvalStaleReason.js';
@@ -129,6 +130,8 @@ export function createTargetActionApprovalDecision(deps: Readonly<{
         : { kind: 'machine' as const, machineId: executor.machineId } : null);
     if (callerGrant && !isApiTokenGrantTargetMemberV1(callerGrant, decisionTarget,
       origin?.machineId ?? (executor.kind === 'daemon' ? executor.machineId : existing.replayPlacement?.machineId))) return failure('credential_scope_denied');
+    if (existing.deciderRequirement === 'person' && existing.status === 'open' && decision === 'approve'
+      && (callerGrant || resolveHostStampedAuthority(context ?? {}) !== 'present_user')) return failure('present_user_required');
     if (existing.status === 'outcome_unknown') return failure('approval_execution_outcome_unknown');
     const nextTimestamp = (request: TargetActionApprovalRequestV1) => Math.max((deps.now ?? Date.now)(), request.updatedAtMs);
     const persist = async (request: TargetActionApprovalRequestV1, revalidateDecision = false): Promise<ActionExecuteResult | null> => {

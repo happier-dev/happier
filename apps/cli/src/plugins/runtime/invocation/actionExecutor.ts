@@ -8,6 +8,7 @@ import { readCurrentIntentMismatchFieldV1, type CurrentIntentMismatchV1 } from '
 import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
 import { ActionFailureCauseV1Schema, ActionOperationCredentialUseV1Schema, projectApprovalExecutionOutcomeUnknownV1, type ActionFailureCauseV1, type ActionOperationCredentialUseV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ApprovalExecutionV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import type { ActionActorV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorContext, ApprovalExecutionOriginV1, ApprovalRequesterConfirmationV1, PluginSourceCustodyV1, TargetActionApprovalReplayPlacementV1, PluginActionPresentUserGatePolicy } from '@happier-dev/protocol';
@@ -44,6 +45,7 @@ export type ResolvedTargetAction = NormalizedTargetActionPolicy & Readonly<{
   declaration?: object;
   accountId?: string;
   resourceId?: string;
+  deciderRequirement?: TargetActionApprovalRequestV1['deciderRequirement'];
   environmentApprovalScope?: ActionEnvironmentApprovalScopeAdmissionV1['scope'];
   /** Durable source authority for replay; live admission remains occurrence-fenced. */
   sourceCustody: PluginSourceCustodyV1;

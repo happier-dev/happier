@@ -6,6 +6,7 @@ import { createTargetActionApprovalDecision } from '@happier-dev/protocol/action
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
 import { createExternalActionRuntime } from '@/daemon/externalActions/externalActionRuntime.testkit';
@@ -13,6 +14,41 @@ import { createHostActionOperationRuntime } from '@/daemon/actionOperations/crea
 import { executeContributedAction } from './executeContributedAction';
 
 afterEach(() => getSharedBlockingApprovalCoordinator().dispose());
+
+it('retains the person-only decision on a deferred Agent access change', async () => {
+  const localId = databaseActionLocalIdV1(DATABASE_ACCESS_SET_ACTION_ID_V1);
+  let stored: TargetActionApprovalRequestV1 | null = null;
+  const requestCurrentIntent = createTargetActionCurrentIntentAdapter({
+    read: async () => stored,
+    create: async (request) => {
+      stored = request;
+      return { artifactId: 'access-change', request };
+    },
+  });
+  const runtime = createExternalActionRuntime('global', DATABASE_PLUGIN_ID_V1, () => {
+    throw new Error('Access cannot change before the person decides');
+  }, undefined, () => ({ serverId: 'home', machineId: 'machine' }), undefined, undefined, 'writesRemote', undefined, { localId, surfaces: ['agent'] });
+  const context = {
+    surface: 'agent',
+    authority: 'account_automation',
+    runtimeAccountId: 'owner',
+    serverId: 'home',
+    actionCaller: { kind: 'session', sessionId: 'originating-agent', starterDepth: 0, turnDepth: 0 },
+  } satisfies ActionExecutorContext;
+  const result = await executeContributedAction({
+    runtimeRegistry: runtime,
+    actionId: `${DATABASE_PLUGIN_ID_V1}/${localId}`,
+    input: { target: { kind: 'connection', ownerAccountId: 'owner', connectionId: 'connection' }, agentAccess: 'readWriteNoApproval' },
+    context,
+    approvalContext: context,
+    requestCurrentIntent,
+    actionsSettings: normalizeActionsSettingsV1({
+      v: 1, actions: { [DATABASE_ACCESS_SET_ACTION_ID_V1]: { approvalWaivedSurfaces: ['agent'] } },
+    }),
+  });
+  expect(result).toMatchObject({ matched: true, result: { ok: true, deferredApprovalArtifactId: 'access-change' } });
+  expect(stored).toMatchObject({ status: 'open', qualifiedActionId: DATABASE_ACCESS_SET_ACTION_ID_V1, deciderRequirement: 'person' });
+});
 
 // F10 (Plugin platform ruling B, 2026-11-20): a live-only Ask keeps its operands in
 // the daemon-held waiter. The Agent gets the operation receipt at admission, the

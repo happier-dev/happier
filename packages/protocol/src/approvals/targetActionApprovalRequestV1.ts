@@ -67,6 +67,8 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
   }))),
   replayPlacement: z.optional(TargetActionApprovalReplayPlacementV1Schema),
   executionOriginV1: z.optional(ApprovalExecutionOriginV1Schema),
+  /** Immutable host admission. Older target requests retain ordinary approval delegation. */
+  deciderRequirement: z.optional(z.literal('person')),
   requesterConfirmation: z.optional(ApprovalRequesterConfirmationV1Schema),
   summary: z.string().check(z.minLength(1), maxCodeUnits(TARGET_ACTION_APPROVAL_LIMITS_V1.summaryUtf16Units)),
   detail: z.optional(z.string().check(z.minLength(1), maxCodeUnits(TARGET_ACTION_APPROVAL_LIMITS_V1.detailUtf16Units))),

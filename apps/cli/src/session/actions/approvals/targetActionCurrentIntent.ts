@@ -74,6 +74,7 @@ function createTargetActionApprovalRequestCandidate(
     ...(liveOnly || action.environmentApprovalScope === undefined ? {} : { environmentApprovalScope: action.environmentApprovalScope }),
     ...(replayPlacement === undefined ? {} : { replayPlacement }),
     ...(retainedOrigin === undefined ? {} : { executionOriginV1: retainedOrigin }),
+    ...(action.deciderRequirement === undefined ? {} : { deciderRequirement: action.deciderRequirement }),
     ...(requesterConfirmation === undefined ? {} : { requesterConfirmation }),
     ...(currentIntent.automaticChecks ? { automaticChecks: currentIntent.automaticChecks } : {}),
     summary: confirmation

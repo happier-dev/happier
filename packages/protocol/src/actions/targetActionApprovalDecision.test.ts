@@ -19,6 +19,37 @@ function accountApproval() {
 }
 
 describe('target Action approval decision custody', () => {
+  it('reserves person-class target approvals for a person and preserves ordinary delegation', async () => {
+    const { approvalInputCustody: _liveOnly, ...replayable } = accountApproval();
+    const ordinary = TargetActionApprovalRequestV1Schema.parse({ ...replayable,
+      replayPlacement: { serverId: 'home', machineId: 'machine', defaultSessionId: 'session' } });
+    const personOnly = { ...ordinary, deciderRequirement: 'person' as const };
+    let stored: typeof ordinary = personOnly;
+    const decide = createTargetActionApprovalDecision({
+      read: async () => stored,
+      update: async ({ request }) => {
+        const transition = admitTargetActionApprovalTransition(stored, request);
+        if (transition.ok) stored = request;
+        return transition;
+      },
+      executeApproved: async ({ request }) => buildTargetActionApprovalDecisionResult(request),
+    });
+    const args = { artifactId: 'target-decision', decision: 'approve' as const };
+    const agent = { surface: 'agent', authority: 'account_automation' } as const;
+    const person = { surface: 'ui', authority: 'present_user', runtimeAccountId: 'alice' } as const;
+    const callerGrant = ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, approve: true,
+      targets: { sessions: ['session'], machines: [] } });
+    expect(await decide({ ...args, context: agent })).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(await decide({ ...args, context: person, callerGrant })).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(stored).toEqual(personOnly);
+    expect(await decide({ ...args, context: person })).toMatchObject({ ok: true, result: { status: 'approved' } });
+    expect(TargetActionApprovalRequestV1Schema.parse(stored)).toMatchObject({ deciderRequirement: 'person', decision: {
+      kind: 'approve', authority: 'present_user', decidingAccountId: 'alice',
+    } });
+    stored = ordinary;
+    expect(await decide({ ...args, context: agent, callerGrant })).toMatchObject({ ok: true, result: { status: 'approved' } });
+  });
+
   it('refuses detached native consent before writing an approval for live-only input', async () => {
     const stored = TargetActionApprovalRequestV1Schema.parse({
       ...accountApproval(),

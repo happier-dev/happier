@@ -1181,7 +1181,7 @@ export async function executeContributedAction(params: Readonly<{
             // The person also chose Ask for this Action's plugin callers; it asks them too.
             const pluginAsk = ownPressChild && readExplicitActionApprovalPreferenceV1(contributedActionSettingsId, profiledActionsSettings,
               { ...reviewContext, surface: 'plugin' }, environmentAdmission?.scope ?? undefined) === true;
-            return routing.required || routing.uiConfirmationRequired === true || pluginAsk;
+            return routing.deciderRequirement ?? (routing.required || routing.uiConfirmationRequired === true || pluginAsk);
           },
         }),
       ...(requestCurrentIntent ? { requestCurrentIntent } : {}),
