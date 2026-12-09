@@ -33,11 +33,10 @@ const accountAvailabilityReader = vi.hoisted(() => ({
 }));
 const pluginSettingsState = vi.hoisted(() => ({ pluginTruthSettled: true, refreshing: false, failed: false }));
 
-vi.mock('expo-router', () => ({
-    Redirect: 'Redirect',
-    useNavigation: () => ({ setOptions: vi.fn() }),
-    usePathname: () => '/settings/plugins/acme.tools',
-}));
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock({ pathname: '/settings/plugins/acme.tools' }).module;
+});
 
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
