@@ -3938,7 +3938,7 @@ reference only when the producer supplies one.
 
 The native catalogs declare exact upstream IDs for DeepSeek V4 Pro, the
 listed MiniMax models in both regions, and the listed Z.AI Coding Plan
-models. DeepSeek Flash remains a separate route because its moving alias does
+models including GLM-5.4. DeepSeek Flash remains a separate route because its moving alias does
 not establish equivalence to another catalog's pinned model.
 
 In 0.3 development, probe rows and resolved model descriptors share the same
