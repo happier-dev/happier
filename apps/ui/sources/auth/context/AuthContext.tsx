@@ -345,14 +345,14 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             : null);
         if (options?.scope === 'all-credentials') {
             const pushTokens = loadExpoPushTokensToUnregister();
-            const signedInHomes: Array<Readonly<{ profile: ReturnType<typeof listServerProfiles>[number]; serverId: string; credentials: AuthCredentials }>> = [];
-            for (const profile of listServerProfiles()) {
+            const resolvedHomes = await Promise.all(listServerProfiles().map(async (profile) => {
                 const serverId = resolveServerProfileScopeId(profile);
                 const profileCredentials = await TokenStorage
                     .getCredentialsForServerUrl(profile.serverUrl, { serverId })
                     .catch(() => null);
-                if (profileCredentials) signedInHomes.push({ profile, serverId, credentials: profileCredentials });
-            }
+                return profileCredentials ? { profile, serverId, credentials: profileCredentials } : null;
+            }));
+            const signedInHomes = resolvedHomes.filter((home): home is NonNullable<typeof home> => home !== null);
             const pushTargetsFor = (home: typeof signedInHomes[number]) => pushTokens.map(pushToken => ({
                 credentials: home.credentials,
                 token: pushToken,

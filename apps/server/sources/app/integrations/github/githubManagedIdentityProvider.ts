@@ -132,6 +132,50 @@ export async function resolveManagedGitHubIdentityProviderPresentationInTx(
         : null;
 }
 
+/** Batched safe presentation lookup for already-linked immutable managed GitHub providers. */
+export async function resolveManagedGitHubIdentityProviderPresentationsInTx(
+    tx: Tx,
+    providers: readonly IdentityProviderInstanceView[],
+): Promise<ReadonlyMap<string, ManagedGitHubIdentityPresentation>> {
+    const installationIdsByProviderId = new Map<string, string>();
+    const uniqueInstallationIds: string[] = [];
+    const seenInstallationIds = new Set<string>();
+    for (const provider of providers) {
+        if (provider.kind !== "github_app_identity" || provider.githubAppInstallationId === null) continue;
+        installationIdsByProviderId.set(provider.id, provider.githubAppInstallationId);
+        if (!seenInstallationIds.has(provider.githubAppInstallationId)) {
+            seenInstallationIds.add(provider.githubAppInstallationId);
+            uniqueInstallationIds.push(provider.githubAppInstallationId);
+        }
+    }
+    if (uniqueInstallationIds.length === 0) return new Map();
+
+    const hostByInstallationId = new Map<string, string>();
+    for (const chunk of portableQueryChunks({ values: uniqueInstallationIds, bindingsPerValue: 1, fixedBindings: 0 })) {
+        const rows = await tx.gitHubAppInstallation.findMany({
+            where: { id: { in: [...chunk] } },
+            select: { id: true, registration: { select: { githubHost: true } } },
+        });
+        for (const row of rows) {
+            hostByInstallationId.set(row.id, row.registration.githubHost);
+        }
+    }
+
+    const presentationByHost = new Map<string, ManagedGitHubIdentityPresentation>();
+    const result = new Map<string, ManagedGitHubIdentityPresentation>();
+    for (const [providerId, installationId] of installationIdsByProviderId) {
+        const githubHost = hostByInstallationId.get(installationId);
+        if (!githubHost) continue;
+        let presentation = presentationByHost.get(githubHost);
+        if (!presentation) {
+            presentation = createManagedGitHubIdentityPresentation(githubHost);
+            presentationByHost.set(githubHost, presentation);
+        }
+        result.set(providerId, presentation);
+    }
+    return result;
+}
+
 type ManagedGitHubIdentityProviderReadiness = Readonly<{
     installationId: string;
     organizationLogin: string;

@@ -266,6 +266,177 @@ export function presentConnectedAccountNames(entries: readonly ConnectedAccountN
  * user label, then the provider display name and email, then the service's
  * account label. A provider id is only a short secondary hint.
  */
+function serviceIndexKey(service: PluginContributionIdentityV1): string {
+  return `${service.pluginId}\u0000${service.localId}`;
+}
+
+function accountIndexKey(service: PluginContributionIdentityV1, accountId: string): string {
+  return `${service.pluginId}\u0000${service.localId}\u0000${accountId}`;
+}
+
+function groupIndexKey(service: PluginContributionIdentityV1, groupId: string): string {
+  return `${service.pluginId}\u0000${service.localId}\u0000${groupId}`;
+}
+
+type IndexedTargetPresentationContext = Readonly<{
+  accountByKey: ReadonlyMap<string, QualifiedConnectedAccountPresentationAccount>;
+  accountsByService: ReadonlyMap<string, readonly QualifiedConnectedAccountPresentationAccount[]>;
+  groupByKey: ReadonlyMap<string, QualifiedConnectedAccountPresentationGroup>;
+  namesCache: Map<string, ReadonlyMap<string, ConnectedAccountNamePresentation>>;
+}>;
+
+function createIndexedTargetPresentationContext(
+  accounts: readonly QualifiedConnectedAccountPresentationAccount[],
+  groups: readonly QualifiedConnectedAccountPresentationGroup[],
+): IndexedTargetPresentationContext {
+  const accountByKey = new Map<string, QualifiedConnectedAccountPresentationAccount>();
+  const accountsByService = new Map<string, QualifiedConnectedAccountPresentationAccount[]>();
+  for (const account of accounts) {
+    const aKey = accountIndexKey(account.ref.service, account.ref.accountId);
+    if (!accountByKey.has(aKey)) accountByKey.set(aKey, account);
+    const sKey = serviceIndexKey(account.ref.service);
+    let list = accountsByService.get(sKey);
+    if (!list) {
+      list = [];
+      accountsByService.set(sKey, list);
+    }
+    list.push(account);
+  }
+  const groupByKey = new Map<string, QualifiedConnectedAccountPresentationGroup>();
+  for (const group of groups) {
+    const gKey = groupIndexKey(group.ref.service, group.ref.groupId);
+    if (!groupByKey.has(gKey)) groupByKey.set(gKey, group);
+  }
+  return {
+    accountByKey,
+    accountsByService,
+    groupByKey,
+    namesCache: new Map(),
+  };
+}
+
+function presentQualifiedConnectedAccountTargetWithIndex(
+  input: Parameters<typeof presentQualifiedConnectedAccountTarget>[0],
+  index?: IndexedTargetPresentationContext,
+): QualifiedConnectedAccountTargetPresentation {
+  const target = input.target;
+  const serviceSecondary = (title: string) => input.serviceNamedBySurface ? null : title;
+  const service = target.kind === 'account' ? target.account.service : target.service;
+  const serviceTitle = nonEmptyText(input.serviceTitle)
+    ?? (humanizeConnectedServiceIdentity(service.localId) || t('connectedServices.fallbackName'));
+  const missingTargetLabel = input.sourceNegotiation === 'indeterminate'
+    ? t('common.loading')
+    : input.sourceNegotiation === 'legacy'
+      ? t('connectedServices.purposeTargets.legacyUnavailable')
+      : t('common.unavailable');
+  if (target.kind === 'account') {
+    const accountRef = target.account;
+    const account = index
+      ? index.accountByKey.get(accountIndexKey(accountRef.service, accountRef.accountId))
+      : input.accounts.find((candidate) => (
+        sameService(candidate.ref.service, accountRef.service)
+        && candidate.ref.accountId === accountRef.accountId
+      ));
+    if (!account) {
+      return { ...createPresentation({
+        serviceTitle,
+        primaryLabel: missingTargetLabel,
+        secondaryParts: [],
+      }), targetMissing: true };
+    }
+    const sKey = serviceIndexKey(accountRef.service);
+    const cacheKey = `${sKey}\u0000${serviceTitle}`;
+    let namesByAccountId = index && !input.accountLabelsByAccountId
+      ? index.namesCache.get(cacheKey)
+      : undefined;
+    if (!namesByAccountId) {
+      const serviceAccounts = index
+        ? (index.accountsByService.get(sKey) ?? [])
+        : input.accounts.filter((candidate) => sameService(candidate.ref.service, accountRef.service));
+      namesByAccountId = presentConnectedAccountNames(serviceAccounts.map((candidate) => ({
+        key: candidate.ref.accountId,
+        serviceTitle,
+        userLabel: nonEmptyText(input.accountLabelsByAccountId?.[candidate.ref.accountId])
+          ?? resolveQualifiedConnectedAccountLabel({
+            labelsByKey: input.labelsByKey,
+            service: candidate.ref.service,
+            accountId: candidate.ref.accountId,
+          }),
+        providerDisplayName: candidate.displayName ?? null,
+        email: candidate.providerIdentity?.email ?? null,
+        providerAccountId: candidate.providerIdentity?.accountId ?? null,
+        accountId: candidate.ref.accountId,
+        presentIdentity: input.presentIdentity,
+      })));
+      if (index && !input.accountLabelsByAccountId) {
+        index.namesCache.set(cacheKey, namesByAccountId);
+      }
+    }
+    const name = namesByAccountId.get(accountRef.accountId)!;
+    return createPresentation({
+      serviceTitle,
+      primaryLabel: name.primaryLabel,
+      primaryLabelKind: name.primaryLabelKind,
+      identityLabel: name.identityLabel,
+      // The second line is what a person recognises (the email); a masked provider id is never shown there. It stays
+      // the identity hint where a list must tell same-named accounts apart (`identityLabel`). Same names keep what tells
+      // them apart on that line, where truncating the name never cuts it: the identity hint, or the number (R7 #10).
+      secondaryParts: [
+        name.serviceFallback ? null : serviceSecondary(serviceTitle),
+        name.email,
+        name.numbered ? t('connectedServicesCollection.accountNumbered', { number: name.numbered.number })
+          : name.inlineLabel && name.identityLabel !== name.email ? name.identityLabel : null,
+      ],
+    });
+  }
+
+  const groupTarget = target;
+  const group = index
+    ? index.groupByKey.get(groupIndexKey(groupTarget.service, groupTarget.groupId))
+    : input.groups.find((candidate) => (
+      sameService(candidate.ref.service, groupTarget.service)
+      && candidate.ref.groupId === groupTarget.groupId
+    ));
+  if (!group) {
+    return { ...createPresentation({
+      serviceTitle,
+      primaryLabel: missingTargetLabel,
+      secondaryParts: [],
+    }), targetMissing: true };
+  }
+  const displayName = nonEmptyText(group.displayName);
+  const primaryLabel = resolveQualifiedConnectedAccountGroupLabel({ group: group.ref, labelsByKey: input.labelsByKey })
+    ?? displayName ?? serviceTitle;
+  const rotating = (group.members ?? []).filter((member) => member.enabled).length;
+  const active = group.activeConnectedAccountId
+    ? (index
+      ? index.accountByKey.get(accountIndexKey(group.ref.service, group.activeConnectedAccountId))
+      : input.accounts.find((candidate) => (
+        sameService(candidate.ref.service, group.ref.service)
+        && candidate.ref.accountId === group.activeConnectedAccountId
+      ))) ?? null
+    : null;
+  const accountsLabel = rotating > 0 ? t('connectedServices.purposeTargets.poolAccounts', { count: rotating }) : null;
+  const summaryLabel = accountsLabel && active
+    ? t('connectedServices.purposeTargets.poolAccountsInUse', {
+      accounts: accountsLabel,
+      account: presentQualifiedConnectedAccountTargetWithIndex(
+        { ...input, target: { kind: 'account', account: active.ref } },
+        index,
+      ).primaryLabel,
+    })
+    : accountsLabel;
+  return createPresentation({
+    serviceTitle,
+    primaryLabel,
+    secondaryParts: [
+      primaryLabel === serviceTitle ? null : serviceSecondary(serviceTitle),
+      summaryLabel,
+    ],
+    summaryLabel,
+  });
+}
+
 export function presentQualifiedConnectedAccountTarget(input: Readonly<{
   target: QualifiedConnectedAccountPurposeBindingTargetV1;
   accounts: readonly QualifiedConnectedAccountPresentationAccount[];
@@ -285,101 +456,42 @@ export function presentQualifiedConnectedAccountTarget(input: Readonly<{
    */
   serviceNamedBySurface?: boolean;
 }>): QualifiedConnectedAccountTargetPresentation {
-  const target = input.target;
-  const serviceSecondary = (title: string) => input.serviceNamedBySurface ? null : title;
-  const service = target.kind === 'account' ? target.account.service : target.service;
-  const serviceTitle = nonEmptyText(input.serviceTitle)
-    ?? (humanizeConnectedServiceIdentity(service.localId) || t('connectedServices.fallbackName'));
-  const missingTargetLabel = input.sourceNegotiation === 'indeterminate'
-    ? t('common.loading')
-    : input.sourceNegotiation === 'legacy'
-      ? t('connectedServices.purposeTargets.legacyUnavailable')
-      : t('common.unavailable');
-  if (target.kind === 'account') {
-    const accountRef = target.account;
-    const account = input.accounts.find((candidate) => (
-      sameService(candidate.ref.service, accountRef.service)
-      && candidate.ref.accountId === accountRef.accountId
-    ));
-    if (!account) {
-      return { ...createPresentation({
-        serviceTitle,
-        primaryLabel: missingTargetLabel,
-        secondaryParts: [],
-      }), targetMissing: true };
-    }
-    const name = presentConnectedAccountNames(input.accounts
-      .filter((candidate) => sameService(candidate.ref.service, accountRef.service))
-      .map((candidate) => ({
-        key: candidate.ref.accountId,
-        serviceTitle,
-        userLabel: nonEmptyText(input.accountLabelsByAccountId?.[candidate.ref.accountId])
-          ?? resolveQualifiedConnectedAccountLabel({
-            labelsByKey: input.labelsByKey,
-            service: candidate.ref.service,
-            accountId: candidate.ref.accountId,
-          }),
-        providerDisplayName: candidate.displayName ?? null,
-        email: candidate.providerIdentity?.email ?? null,
-        providerAccountId: candidate.providerIdentity?.accountId ?? null,
-        accountId: candidate.ref.accountId,
-        presentIdentity: input.presentIdentity,
-      }))).get(accountRef.accountId)!;
-    return createPresentation({
-      serviceTitle,
-      primaryLabel: name.primaryLabel,
-      primaryLabelKind: name.primaryLabelKind,
-      identityLabel: name.identityLabel,
-      // The second line is what a person recognises (the email); a masked provider id is never shown there. It stays
-      // the identity hint where a list must tell same-named accounts apart (`identityLabel`). Same names keep what tells
-      // them apart on that line, where truncating the name never cuts it: the identity hint, or the number (R7 #10).
-      secondaryParts: [
-        name.serviceFallback ? null : serviceSecondary(serviceTitle),
-        name.email,
-        name.numbered ? t('connectedServicesCollection.accountNumbered', { number: name.numbered.number })
-          : name.inlineLabel && name.identityLabel !== name.email ? name.identityLabel : null,
-      ],
-    });
-  }
+  return presentQualifiedConnectedAccountTargetWithIndex(input);
+}
 
-  const groupTarget = target;
-  const group = input.groups.find((candidate) => (
-    sameService(candidate.ref.service, groupTarget.service)
-    && candidate.ref.groupId === groupTarget.groupId
-  ));
-  if (!group) {
-    return { ...createPresentation({
-      serviceTitle,
-      primaryLabel: missingTargetLabel,
-      secondaryParts: [],
-    }), targetMissing: true };
+/**
+ * Batch-present multiple qualified targets over one shared Account/Group inventory
+ * in O(A log A + T) instead of O(T * A log A), computing per-service name disambiguation once.
+ */
+export function presentQualifiedConnectedAccountTargets(input: Readonly<{
+  targets: ReadonlyArray<Readonly<{
+    key: string;
+    target: QualifiedConnectedAccountPurposeBindingTargetV1;
+    serviceTitle?: string | null;
+  }>>;
+  accounts: readonly QualifiedConnectedAccountPresentationAccount[];
+  groups: readonly QualifiedConnectedAccountPresentationGroup[];
+  labelsByKey: Readonly<Record<string, string | undefined>>;
+  sourceNegotiation?: ConnectedAccountUiNegotiation;
+  presentIdentity?: ConnectedAccountIdentityPresenter;
+  serviceNamedBySurface?: boolean;
+}>): Readonly<Record<string, QualifiedConnectedAccountTargetPresentation>> {
+  if (input.targets.length === 0) return {};
+  const index = createIndexedTargetPresentationContext(input.accounts, input.groups);
+  const result: Record<string, QualifiedConnectedAccountTargetPresentation> = {};
+  for (const item of input.targets) {
+    result[item.key] = presentQualifiedConnectedAccountTargetWithIndex({
+      target: item.target,
+      serviceTitle: item.serviceTitle,
+      accounts: input.accounts,
+      groups: input.groups,
+      labelsByKey: input.labelsByKey,
+      sourceNegotiation: input.sourceNegotiation,
+      presentIdentity: input.presentIdentity,
+      serviceNamedBySurface: input.serviceNamedBySurface,
+    }, index);
   }
-  const displayName = nonEmptyText(group.displayName);
-  const primaryLabel = resolveQualifiedConnectedAccountGroupLabel({ group: group.ref, labelsByKey: input.labelsByKey })
-    ?? displayName ?? serviceTitle;
-  const rotating = (group.members ?? []).filter((member) => member.enabled).length;
-  const active = group.activeConnectedAccountId
-    ? input.accounts.find((candidate) => (
-      sameService(candidate.ref.service, group.ref.service)
-      && candidate.ref.accountId === group.activeConnectedAccountId
-    )) ?? null
-    : null;
-  const accountsLabel = rotating > 0 ? t('connectedServices.purposeTargets.poolAccounts', { count: rotating }) : null;
-  const summaryLabel = accountsLabel && active
-    ? t('connectedServices.purposeTargets.poolAccountsInUse', {
-      accounts: accountsLabel,
-      account: presentQualifiedConnectedAccountTarget({ ...input, target: { kind: 'account', account: active.ref } }).primaryLabel,
-    })
-    : accountsLabel;
-  return createPresentation({
-    serviceTitle,
-    primaryLabel,
-    secondaryParts: [
-      primaryLabel === serviceTitle ? null : serviceSecondary(serviceTitle),
-      summaryLabel,
-    ],
-    summaryLabel,
-  });
+  return result;
 }
 
 /**

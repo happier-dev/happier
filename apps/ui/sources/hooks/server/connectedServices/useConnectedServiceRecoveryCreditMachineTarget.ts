@@ -16,7 +16,9 @@ import {
 } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
 import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { useActiveServerAccountScope, useProfile, useSessions, useActiveMachineFacts } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useActiveMachineFacts } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storageStore';
+import type { StorageState } from '@/sync/store/types';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { resolveMachineControlTargetForSessionFromState } from '@/sync/ops/sessionMachineTarget';
@@ -28,6 +30,13 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 
 type AccountProfileConnectedService = AccountProfile['connectedServicesV2'][number];
 
+const EMPTY_CONNECTED_SERVICES_V2: ReadonlyArray<AccountProfileConnectedService> = Object.freeze([]);
+const RECOVERY_TARGET_STORAGE_SCOPE = {
+    isDataReady: true,
+    sessions: true,
+    profile: ['connectedServicesV2'] as const,
+} as const;
+
 function buildRecordById<T extends Readonly<{ id: string }>>(items: ReadonlyArray<T>): Record<string, T> {
     const record: Record<string, T> = {};
     for (const item of items) {
@@ -36,36 +45,35 @@ function buildRecordById<T extends Readonly<{ id: string }>>(items: ReadonlyArra
     return record;
 }
 
-/**
- * Whether a session binding runs on this Account's own connected profile.
- *
- * The canonical session binding union is V2, so a `team_resource` selection is
- * reachable here. A Team resource is bound by resource identity — its direct
- * `disclosedMember` is a qualified Team account ref, never this Account's local
- * profile id — so it is decisively not a match for a personal recovery credit,
- * and Team delivery authority stays with its own owner rather than being
- * re-decided here.
- */
-function bindingTargetsProfile(params: Readonly<{
-    binding: ConnectedServiceBindingSelectionV2 | undefined;
+function buildActiveProfileGroupMatcher(params: Readonly<{
     services: ReadonlyArray<AccountProfileConnectedService>;
-    /** Canonical qualified service key of the session bindings. */
-    serviceKey: string;
-    /** Released scalar id for the V2 account lookup; null for novel external services. */
     legacyServiceId: ConnectedServiceId | null;
     profileId: string;
-}>): boolean {
-    const { binding, services, serviceKey, legacyServiceId, profileId } = params;
-    if (!binding || binding.source !== 'connected') return false;
-    if (binding.selection !== 'group') return binding.profileId === profileId;
-    if (binding.profileId === profileId) return true;
+}>): (binding: ConnectedServiceBindingSelectionV2 | undefined) => boolean {
+    const { services, legacyServiceId, profileId } = params;
+    let activeGroupIds: Set<string> | null | undefined;
+    return (binding) => {
+        if (!binding || binding.source !== 'connected') return false;
+        if (binding.selection !== 'group') return binding.profileId === profileId;
+        if (binding.profileId === profileId) return true;
 
-    // The V2 account lookup still speaks scalar service ids; the conversion
-    // stays local and typed after the canonical qualified binding resolution.
-    if (!legacyServiceId) return false;
-    const service = services.find((candidate) => candidate.serviceId === legacyServiceId) ?? null;
-    const group = service?.groups.find((candidate) => candidate.groupId === binding.groupId) ?? null;
-    return group?.activeProfileId === profileId;
+        // The V2 account lookup still speaks scalar service ids; the conversion
+        // stays local and typed after the canonical qualified binding resolution.
+        if (!legacyServiceId) return false;
+        if (activeGroupIds === undefined) {
+            const service = services.find((candidate) => candidate.serviceId === legacyServiceId) ?? null;
+            if (!service || service.groups.length === 0) {
+                activeGroupIds = null;
+            } else {
+                const matched = new Set<string>();
+                for (const group of service.groups) {
+                    if (group.activeProfileId === profileId) matched.add(group.groupId);
+                }
+                activeGroupIds = matched.size > 0 ? matched : null;
+            }
+        }
+        return activeGroupIds !== null && activeGroupIds.has(binding.groupId);
+    };
 }
 
 /**
@@ -86,57 +94,92 @@ function resolveConnectedServiceMachineTargetStatusForBinding(params: Readonly<{
     accountScope: ServerAccountScope | null;
     /** Canonical qualified Connected Account service key of the session bindings. */
     serviceKey: string;
-    /** Released scalar id for the V2 account lookup; null for novel external services. */
-    legacyServiceId: ConnectedServiceId | null;
-    sessions: ReadonlyArray<Session> | null;
-    machines: ReadonlyArray<Machine>;
+    sessions: ReadonlyArray<Session> | Readonly<Record<string, Session>> | null;
+    machineById: Readonly<Record<string, Machine>>;
     matches: (binding: ConnectedServiceBindingSelectionV2 | undefined) => boolean;
 }>): ConnectedServiceBindingMachineTargetStatus {
-    if (!params.sessions || params.sessions.length === 0) {
+    if (!params.sessions) {
         return { machineId: null, reason: 'no_bound_session' };
     }
 
-    const machineById = buildRecordById(params.machines);
-    const state = {
-        sessions: buildRecordById(params.sessions),
-        machines: machineById,
-    };
+    const isArray = Array.isArray(params.sessions);
+    if (isArray && params.sessions.length === 0) {
+        return { machineId: null, reason: 'no_bound_session' };
+    }
+
+    const recordState = isArray
+        ? null
+        : {
+            sessions: params.sessions as Readonly<Record<string, Session>>,
+            machines: params.machineById,
+        };
 
     let hadMatchingBinding = false;
-    for (const session of params.sessions) {
-        if (!session.active) continue;
+    const inspectSession = (session: Session | undefined): string | null => {
+        if (!session || !session.active) return null;
 
         const metadata = readSessionOwnerMetadataView(session);
         const agentId = resolveAgentIdFromSessionMetadata(metadata);
-        if (!agentId) continue;
+        if (!agentId) return null;
 
         const bindings = readSessionConnectedServiceBindings({
             metadata,
             agentId,
         });
-        if (!params.matches(bindings?.bindingsByServiceId[params.serviceKey])) continue;
+        if (!params.matches(bindings?.bindingsByServiceId[params.serviceKey])) return null;
         hadMatchingBinding = true;
 
-        const target = resolveMachineControlTargetForSessionFromState(state, session.id);
+        const target = resolveMachineControlTargetForSessionFromState(
+            recordState ?? { sessions: { [session.id]: session }, machines: params.machineById },
+            session.id,
+        );
         const machineId = target?.machineId ?? null;
-        if (!machineId) continue;
+        if (!machineId) return null;
 
-        const machine = machineById[machineId];
-        if (machine && isMachineSelectableForFleet(params.accountScope, machine)) return { machineId: machine.id };
+        const machine = params.machineById[machineId];
+        return machine && isMachineSelectableForFleet(params.accountScope, machine) ? machine.id : null;
+    };
+
+    if (isArray) {
+        for (const session of params.sessions as ReadonlyArray<Session>) {
+            const matchedMachineId = inspectSession(session);
+            if (matchedMachineId) return { machineId: matchedMachineId };
+        }
+    } else {
+        const sessionsById = params.sessions as Readonly<Record<string, Session>>;
+        for (const sessionId in sessionsById) {
+            if (!Object.prototype.hasOwnProperty.call(sessionsById, sessionId)) continue;
+            const matchedMachineId = inspectSession(sessionsById[sessionId]);
+            if (matchedMachineId) return { machineId: matchedMachineId };
+        }
     }
 
     return { machineId: null, reason: hadMatchingBinding ? 'machine_offline' : 'no_bound_session' };
 }
 
-function resolveConnectedServiceMachineTargetForBinding(params: Readonly<{
+function resolveConnectedServiceRecoveryCreditMachineTargetInternal(params: Readonly<{
     accountScope: ServerAccountScope | null;
-    serviceKey: string;
-    legacyServiceId: ConnectedServiceId | null;
-    sessions: ReadonlyArray<Session> | null;
-    machines: ReadonlyArray<Machine>;
-    matches: (binding: ConnectedServiceBindingSelectionV2 | undefined) => boolean;
+    serviceId: string;
+    profileId: string;
+    sessions: ReadonlyArray<Session> | Readonly<Record<string, Session>> | null;
+    machineById: Readonly<Record<string, Machine>>;
+    connectedServicesV2: ReadonlyArray<AccountProfileConnectedService>;
 }>): string | null {
-    return resolveConnectedServiceMachineTargetStatusForBinding(params).machineId;
+    const serviceKey = resolveQualifiedConnectedAccountServiceKey(params.serviceId);
+    const service = serviceKey && parseQualifiedPluginContributionKey(serviceKey);
+    if (!serviceKey || !service) return null;
+    const legacyServiceId = readBuiltInLegacyConnectedServiceIdForQualifiedService(service);
+    return resolveConnectedServiceMachineTargetStatusForBinding({
+        accountScope: params.accountScope,
+        serviceKey,
+        sessions: params.sessions,
+        machineById: params.machineById,
+        matches: buildActiveProfileGroupMatcher({
+            services: params.connectedServicesV2,
+            legacyServiceId,
+            profileId: params.profileId,
+        }),
+    }).machineId;
 }
 
 export function resolveConnectedServiceRecoveryCreditMachineTarget(params: Readonly<{
@@ -147,23 +190,13 @@ export function resolveConnectedServiceRecoveryCreditMachineTarget(params: Reado
     machines: ReadonlyArray<Machine>;
     connectedServicesV2: ReadonlyArray<AccountProfileConnectedService>;
 }>): string | null {
-    const serviceKey = resolveQualifiedConnectedAccountServiceKey(params.serviceId);
-    const service = serviceKey && parseQualifiedPluginContributionKey(serviceKey);
-    if (!serviceKey || !service) return null;
-    const legacyServiceId = readBuiltInLegacyConnectedServiceIdForQualifiedService(service);
-    return resolveConnectedServiceMachineTargetForBinding({
+    return resolveConnectedServiceRecoveryCreditMachineTargetInternal({
         accountScope: params.accountScope,
-        serviceKey,
-        legacyServiceId,
+        serviceId: params.serviceId,
+        profileId: params.profileId,
         sessions: params.sessions,
-        machines: params.machines,
-        matches: (binding) => bindingTargetsProfile({
-            binding,
-            services: params.connectedServicesV2,
-            serviceKey,
-            legacyServiceId,
-            profileId: params.profileId,
-        }),
+        machineById: buildRecordById(params.machines),
+        connectedServicesV2: params.connectedServicesV2,
     });
 }
 
@@ -171,20 +204,27 @@ export function useConnectedServiceRecoveryCreditMachineTarget(params: Readonly<
     serviceId: string;
     profileId: string;
 }>): string | null {
-    const sessions = useSessions();
     const machines = useActiveMachineFacts();
-    const connectedServicesV2 = useProfile(profile => profile.connectedServicesV2, ['connectedServicesV2']);
     const activeServer = useActiveServerSnapshot();
     const activeScope = useActiveServerAccountScope();
     const accountScope = selectActiveServerAccountScopeForServer(activeScope, activeServer.serverId);
     const reachabilityRevision = useMachineReachabilityRevision(accountScope != null, accountScope ?? undefined);
+    const machineById = React.useMemo(() => buildRecordById(machines), [machines]);
 
-    return React.useMemo(() => resolveConnectedServiceRecoveryCreditMachineTarget({
-        accountScope,
-        serviceId: params.serviceId,
-        profileId: params.profileId,
-        sessions,
-        machines,
-        connectedServicesV2: connectedServicesV2 ?? [],
-    }), [accountScope, machines, params.profileId, params.serviceId, connectedServicesV2, reachabilityRevision, sessions]);
+    // Subscribe directly to the resolved primitive machineId so unrelated session
+    // churn never allocates a sessions array/record copy or re-renders this caller.
+    const selectMachineId = React.useCallback((state: StorageState): string | null => {
+        void reachabilityRevision;
+        if (!state.isDataReady) return null;
+        return resolveConnectedServiceRecoveryCreditMachineTargetInternal({
+            accountScope,
+            serviceId: params.serviceId,
+            profileId: params.profileId,
+            sessions: state.sessions,
+            machineById,
+            connectedServicesV2: state.profile.connectedServicesV2 ?? EMPTY_CONNECTED_SERVICES_V2,
+        });
+    }, [accountScope, machineById, params.profileId, params.serviceId, reachabilityRevision]);
+
+    return useStorage(selectMachineId, RECOVERY_TARGET_STORAGE_SCOPE);
 }

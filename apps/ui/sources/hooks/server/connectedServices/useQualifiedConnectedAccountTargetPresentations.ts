@@ -10,7 +10,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { fetchAndApplyProfile } from '@/sync/engine/account/syncAccount';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { presentQualifiedConnectedAccountTarget, type QualifiedConnectedAccountTargetPresentation, type QualifiedConnectedAccountPresentationAccount } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
+import { presentQualifiedConnectedAccountTargets, type QualifiedConnectedAccountTargetPresentation, type QualifiedConnectedAccountPresentationAccount } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from './useConnectedMetadataCatalog';
 
 export type QualifiedConnectedAccountPresentationTarget = Readonly<{
@@ -45,7 +45,7 @@ export function useQualifiedConnectedAccountTargetPresentations(input: Readonly<
 }> {
     const { binding, targets } = input;
     const { present } = useConnectedAccountIdentityPrivacy();
-    const scopeKey = JSON.stringify([binding?.serverId, binding?.accountId, binding?.revision]);
+    const scopeKey = `${binding?.serverId ?? ''}\u0000${binding?.accountId ?? ''}\u0000${binding?.revision ?? ''}`;
     const hasTargets = targets.length > 0;
     // Sync and update-account already publish these display facts. Reading a
     // matching Profile must not wait on a second Account request per route.
@@ -100,11 +100,14 @@ export function useQualifiedConnectedAccountTargetPresentations(input: Readonly<
     const visible = binding?.isCurrent() && hasTargets && state.scopeKey === scopeKey ? state : null;
     const loading = Boolean(binding?.isCurrent() && hasTargets && !syncedSource && (!visible || visible.loading));
     const source = binding?.isCurrent() && hasTargets ? syncedSource ?? visible?.source : null;
-    const presentationsByKey = React.useMemo(() => Object.fromEntries(targets.map(({ key, target, serviceTitle }) => [key,
-        presentQualifiedConnectedAccountTarget({ target, serviceTitle,
-            accounts: source?.connectedAccountsV4 ?? [], groups: source?.connectedAccountGroupsV4 ?? [],
-            labelsByKey, sourceNegotiation: loading ? 'indeterminate' : 'advertised-v4', presentIdentity: present }),
-    ])), [targets, source, labelsByKey, loading, present]);
+    const presentationsByKey = React.useMemo(() => presentQualifiedConnectedAccountTargets({
+        targets,
+        accounts: source?.connectedAccountsV4 ?? [],
+        groups: source?.connectedAccountGroupsV4 ?? [],
+        labelsByKey,
+        sourceNegotiation: loading ? 'indeterminate' : 'advertised-v4',
+        presentIdentity: present,
+    }), [targets, source, labelsByKey, loading, present]);
     return { presentationsByKey, accounts: source?.connectedAccountsV4 ?? [], labelsByKey, presentIdentity: present,
         loading, resolved: Boolean(source), error: syncedSource && binding?.isCurrent() ? null : visible?.error ?? null };
 }

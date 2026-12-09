@@ -737,7 +737,21 @@ async function resolveCredentialBindings(params: Readonly<{
     api: params.qualifiedConnectedAccountApi,
   });
 
-  for (const selection of params.selections) {
+  type ResolvedSelectionOutcome = Readonly<{
+    credentialBinding?: {
+      serviceId: ConnectedAccountServiceKey;
+      profileId: string;
+      credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
+    };
+    groupSelection?: Readonly<{ serviceId: ConnectedAccountServiceKey; selection: ConnectedServiceResolvedGroupSelection }>;
+    admittedProfile?: Readonly<{ serviceId: ConnectedAccountServiceKey; profile: Awaited<ReturnType<typeof readQualifiedSpawnProfile>> }>;
+    preparedProfile?: Readonly<{ serviceId: ConnectedAccountServiceKey; profile: PreparedSpawnProfile }>;
+    teamGroupMember?: Awaited<ReturnType<TeamGroupMemberAdmission>>;
+  }>;
+
+  const resolveSelection = async (
+    selection: (typeof params.selections)[number],
+  ): Promise<ResolvedSelectionOutcome> => {
     const qualifiedService = parseQualifiedPluginContributionKey(selection.serviceId);
     if (!qualifiedService) {
       throw new ConnectedServiceSpawnAuthGroupAuthorityError({
@@ -755,20 +769,21 @@ async function resolveCredentialBindings(params: Readonly<{
       if (!isQualifiedConnectedAccountProfileActiveV4(profile, params.nowMs)) {
         throw new ConnectedServiceCredentialResolutionError(selection, 'present_but_unusable');
       }
-      credentialBindings.push({
-        serviceId: selection.serviceId,
-        profileId: selection.profileId,
-        credentialRevision: profile.credentialRevision,
-      });
-      admittedProfiles.set(selection.serviceId, profile);
-      continue;
+      return {
+        credentialBinding: {
+          serviceId: selection.serviceId,
+          profileId: selection.profileId,
+          credentialRevision: profile.credentialRevision,
+        },
+        admittedProfile: { serviceId: selection.serviceId, profile },
+      };
     }
 
     if (selection.kind === 'team_resource') {
       // Direct material is opened by the launch-scoped purpose owner. It must
       // never be translated into, or fetched through, the recipient's owned
       // Account/Pool inventory.
-      continue;
+      return {};
     }
 
     const group = await qualifiedAccountApi.readGroup({
@@ -823,9 +838,9 @@ async function resolveCredentialBindings(params: Readonly<{
           kind: 'resolution_unavailable', serviceId: selection.serviceId, groupId: selection.groupId,
         });
       }
-      teamGroupMember = await params.admitTeamGroupMember!({ resource: teamMember.teamCredential, service: qualifiedService });
+      const admittedTeamMember = await params.admitTeamGroupMember!({ resource: teamMember.teamCredential, service: qualifiedService });
       params.signal?.throwIfAborted();
-      continue;
+      return { teamGroupMember: admittedTeamMember };
     }
     const listedAccounts = await qualifiedAccountApi.listAccounts({
       service: qualifiedService,
@@ -911,33 +926,54 @@ async function resolveCredentialBindings(params: Readonly<{
         groupId: selection.groupId,
       });
     }
+    let admittedProfile: ResolvedSelectionOutcome['admittedProfile'];
     if (params.observeOnly || selectedGroup.credentialRevision === activeProfile.credentialRevision) {
       // The canonical active-profile predicate above proves revisioned semantics.
       if (!preparedCandidates.has(activeProfileId)) {
         assertQualifiedPurposeCredentialCompatibility({ snapshot: params.qualifiedPurposeBindingSnapshot, profile: activeProfile });
       }
-      admittedProfiles.set(selection.serviceId, activeProfile as Awaited<ReturnType<typeof readQualifiedSpawnProfile>>);
+      admittedProfile = { serviceId: selection.serviceId, profile: activeProfile as Awaited<ReturnType<typeof readQualifiedSpawnProfile>> };
     }
-    const preparedProfile = preparedCandidates.get(activeProfileId);
-    if (preparedProfile && preparedProfile.credentialRevision === (selectedGroup.credentialRevision ?? activeProfile.credentialRevision)) {
-      preparedProfiles.set(selection.serviceId, preparedProfile);
-    }
-    credentialBindings.push({
-      serviceId: selection.serviceId,
-      profileId: activeProfileId,
-      credentialRevision:
-        selectedGroup.credentialRevision ?? activeProfile.credentialRevision,
-    });
-    groupSelections.set(selection.serviceId, {
-      groupId: selection.groupId,
-      activeProfileId,
-      fallbackProfileId: selection.fallbackProfileId ?? activeProfileId,
-      generation: selectedGroup.generation,
-      credentialRevision:
-        selectedGroup.credentialRevision ?? activeProfile.credentialRevision,
-      policy: selectedGroup.policy,
-      memberProfileIds: group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map(member => member.connectedAccountId),
-    });
+    const preparedCandidate = preparedCandidates.get(activeProfileId);
+    const preparedProfile = preparedCandidate && preparedCandidate.credentialRevision === (selectedGroup.credentialRevision ?? activeProfile.credentialRevision)
+      ? { serviceId: selection.serviceId, profile: preparedCandidate }
+      : undefined;
+    return {
+      credentialBinding: {
+        serviceId: selection.serviceId,
+        profileId: activeProfileId,
+        credentialRevision:
+          selectedGroup.credentialRevision ?? activeProfile.credentialRevision,
+      },
+      groupSelection: {
+        serviceId: selection.serviceId,
+        selection: {
+          groupId: selection.groupId,
+          activeProfileId,
+          fallbackProfileId: selection.fallbackProfileId ?? activeProfileId,
+          generation: selectedGroup.generation,
+          credentialRevision:
+            selectedGroup.credentialRevision ?? activeProfile.credentialRevision,
+          policy: selectedGroup.policy,
+          memberProfileIds: group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map(member => member.connectedAccountId),
+        },
+      },
+      ...(admittedProfile ? { admittedProfile } : {}),
+      ...(preparedProfile ? { preparedProfile } : {}),
+    };
+  };
+
+  // Resolve independent per-service selections concurrently while preserving deterministic
+  // selection order for bindings and first-error precedence.
+  const settledSelections = await Promise.allSettled(params.selections.map((selection) => resolveSelection(selection)));
+  for (const settled of settledSelections) {
+    if (settled.status === 'rejected') throw settled.reason;
+    const outcome = settled.value;
+    if (outcome.teamGroupMember !== undefined) teamGroupMember = outcome.teamGroupMember;
+    if (outcome.admittedProfile) admittedProfiles.set(outcome.admittedProfile.serviceId, outcome.admittedProfile.profile);
+    if (outcome.preparedProfile) preparedProfiles.set(outcome.preparedProfile.serviceId, outcome.preparedProfile.profile);
+    if (outcome.credentialBinding) credentialBindings.push(outcome.credentialBinding);
+    if (outcome.groupSelection) groupSelections.set(outcome.groupSelection.serviceId, outcome.groupSelection.selection);
   }
 
   return { credentialBindings, groupSelections, admittedProfiles, preparedProfiles, qualifiedAccountApi, teamGroupMember };
@@ -1509,7 +1545,7 @@ export async function admitConnectedServiceAuthForSpawn(params: SpawnAuthAdmissi
       credentialRevisionsByServiceId,
     });
     try {
-      for (const binding of credentialBindings) {
+      const settledPreflights = await Promise.allSettled(credentialBindings.map(async (binding) => {
         const service = parseQualifiedPluginContributionKey(binding.serviceId);
         const phaseContext = {
           agentId: params.agentId, materializationKey: params.materializationKey,
@@ -1544,8 +1580,17 @@ export async function admitConnectedServiceAuthForSpawn(params: SpawnAuthAdmissi
         if (!isQualifiedConnectedAccountProfileActiveV4(current, (params.nowMs ?? Date.now)())) {
           throw new ConnectedServiceSpawnCredentialRefreshError({ kind: 'transient_refresh_failed', serviceId: binding.serviceId, profileId: binding.profileId });
         }
-        credentialRevisionsByServiceId.set(binding.serviceId, current.credentialRevision);
+        return { serviceId: binding.serviceId, credentialRevision: current.credentialRevision } as const;
+      }));
+      let firstFailure: { reason: unknown } | null = null;
+      for (const settled of settledPreflights) {
+        if (settled.status === 'fulfilled') {
+          credentialRevisionsByServiceId.set(settled.value.serviceId, settled.value.credentialRevision);
+        } else if (firstFailure === null) {
+          firstFailure = { reason: settled.reason };
+        }
       }
+      if (firstFailure !== null) throw firstFailure.reason;
       break;
     } catch (error) {
       if (!(error instanceof ConnectedServiceSpawnCredentialRefreshError)) throw error;

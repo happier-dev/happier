@@ -34,9 +34,19 @@ const DISCOVERY_TTL_MS = 10 * 60 * 1000;
  * instance alone made each resolution evict the other and destroy its in-flight transport.
  */
 const discoveryCache = new Map<string, CachedDiscovery>();
+const inFlightDiscoveries = new Map<string, Promise<oidcClient.Configuration>>();
 
 function discoveryCacheKey(instanceId: string, runtimeFingerprint: string): string {
     return `${instanceId}\u0000${runtimeFingerprint}`;
+}
+
+function discoveryInFlightKey(
+    cacheKey: string,
+    credentialDigestValue: string,
+    instance: OidcAuthProviderInstanceConfig,
+    networkPolicy: OutboundIdentityNetworkPolicy,
+): string {
+    return `${cacheKey}\u0000${credentialDigestValue}\u0000${instance.clientAuthenticationMethod}\u0000${instance.httpTimeoutSeconds}\u0000${JSON.stringify(networkPolicy)}`;
 }
 
 function credentialDigest(instance: OidcAuthProviderInstanceConfig): string {
@@ -106,59 +116,81 @@ export async function discoverOidcConfiguration(
         if (cached.credentialDigest === currentCredentialDigest && cached.expiresAtMs > now) return cached.config;
         evictDiscovery(key);
     }
-    reclaimUnreachableDiscovery(instance.id, currentCredentialDigest, now);
 
-    let issuer: URL;
-    try {
-        issuer = new URL(instance.issuer);
-    } catch {
-        throw new OutboundIdentityEndpointError(
-            "outbound_scheme_forbidden",
-            "<unparseable-issuer>",
-            "issuer is not a valid absolute URL",
-        );
+    const inFlightKey = discoveryInFlightKey(key, currentCredentialDigest, instance, networkPolicy);
+    const existingInFlight = inFlightDiscoveries.get(inFlightKey);
+    if (existingInFlight) {
+        return await existingInFlight;
     }
 
-    // The connector owns the loopback-development decision. No discovery, token, or
-    // UserInfo call may independently opt out of TLS or address validation.
-    const allowsInsecureIssuer =
-        issuer.protocol === "http:" && networkPolicy.allowLoopbackHttp && isLoopbackHostname(issuer.hostname);
+    const pending = (async (): Promise<oidcClient.Configuration> => {
+        reclaimUnreachableDiscovery(instance.id, currentCredentialDigest, Date.now());
 
-    const outbound = createOutboundIdentityFetch({ policy: networkPolicy });
-    const execute: Array<(config: oidcClient.Configuration) => void> = [oidcClient.enableNonRepudiationChecks];
-    if (allowsInsecureIssuer) execute.push(oidcClient.allowInsecureRequests);
+        let issuer: URL;
+        try {
+            issuer = new URL(instance.issuer);
+        } catch {
+            throw new OutboundIdentityEndpointError(
+                "outbound_scheme_forbidden",
+                "<unparseable-issuer>",
+                "issuer is not a valid absolute URL",
+            );
+        }
 
-    const options: oidcClient.DiscoveryRequestOptions = {
-        timeout: instance.httpTimeoutSeconds,
-        // Retained by `openid-client` for JWKS, token, refresh, and UserInfo requests.
-        [oidcClient.customFetch]: outbound.fetch as oidcClient.CustomFetch,
-        execute,
-    };
+        // The connector owns the loopback-development decision. No discovery, token, or
+        // UserInfo call may independently opt out of TLS or address validation.
+        const allowsInsecureIssuer =
+            issuer.protocol === "http:" && networkPolicy.allowLoopbackHttp && isLoopbackHostname(issuer.hostname);
 
-    let config: oidcClient.Configuration;
+        const outbound = createOutboundIdentityFetch({ policy: networkPolicy });
+        const execute: Array<(config: oidcClient.Configuration) => void> = [oidcClient.enableNonRepudiationChecks];
+        if (allowsInsecureIssuer) execute.push(oidcClient.allowInsecureRequests);
+
+        const options: oidcClient.DiscoveryRequestOptions = {
+            timeout: instance.httpTimeoutSeconds,
+            // Retained by `openid-client` for JWKS, token, refresh, and UserInfo requests.
+            [oidcClient.customFetch]: outbound.fetch as oidcClient.CustomFetch,
+            execute,
+        };
+
+        let config: oidcClient.Configuration;
+        try {
+            config = await oidcClient.discovery(
+                issuer,
+                instance.clientId,
+                instance.clientSecret,
+                instance.clientAuthenticationMethod === "client_secret_basic"
+                    ? oidcClient.ClientSecretBasic(instance.clientSecret)
+                    : oidcClient.ClientSecretPost(instance.clientSecret),
+                options,
+            );
+            assertDiscoveredOidcMetadata(config, instance.issuer, networkPolicy);
+        } catch (error) {
+            await outbound.close();
+            throw error;
+        }
+
+        // Close any superseded dispatcher placed under the same key while in flight.
+        if (discoveryCache.has(key)) {
+            evictDiscovery(key);
+        }
+        discoveryCache.set(key, {
+            instanceId: instance.id, runtimeFingerprint,
+            issuer: instance.issuer, clientId: instance.clientId,
+            credentialDigest: currentCredentialDigest,
+            config, outbound, expiresAtMs: Date.now() + DISCOVERY_TTL_MS,
+        });
+        return config;
+    })();
+
+    inFlightDiscoveries.set(inFlightKey, pending);
     try {
-        config = await oidcClient.discovery(
-            issuer,
-            instance.clientId,
-            instance.clientSecret,
-            instance.clientAuthenticationMethod === "client_secret_basic"
-                ? oidcClient.ClientSecretBasic(instance.clientSecret)
-                : oidcClient.ClientSecretPost(instance.clientSecret),
-            options,
-        );
-        assertDiscoveredOidcMetadata(config, instance.issuer, networkPolicy);
-    } catch (error) {
-        await outbound.close();
-        throw error;
+        return await pending;
+    } finally {
+        if (inFlightDiscoveries.get(inFlightKey) === pending) {
+            inFlightDiscoveries.delete(inFlightKey);
+        }
     }
-
-    discoveryCache.set(key, {
-        instanceId: instance.id, runtimeFingerprint,
-        issuer: instance.issuer, clientId: instance.clientId,
-        credentialDigest: currentCredentialDigest,
-        config, outbound, expiresAtMs: now + DISCOVERY_TTL_MS,
-    });
-    return config;
 }
 
 /**

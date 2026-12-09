@@ -37,6 +37,9 @@ export type ConnectedServiceCredentialSourceResolution =
 
 export const resolveConnectedServiceCredentialSource = resolveQualifiedConnectedServiceCredentialSource;
 
+// Bounded by standard HTTP/1.1 per-origin concurrent connection pool size.
+const CREDENTIAL_RESOLUTION_CONCURRENCY = 6;
+
 export async function resolveConnectedServiceCredentialResolutions(params: Readonly<{
   credentials: StoredCredentials;
   api: ConnectedServiceCredentialResolutionApi;
@@ -48,22 +51,51 @@ export async function resolveConnectedServiceCredentialResolutions(params: Reado
   params.signal?.throwIfAborted();
   const result = new Map<ConnectedServiceId, ConnectedServiceCredentialResolution>();
   const accountMode = params.accountMode ?? await resolveConnectedServiceAccountMode(params.api, { signal: params.signal });
-  for (const binding of params.bindings) {
-    params.signal?.throwIfAborted();
-    const source = await resolveConnectedServiceCredentialSource({ ...params, binding, accountMode }).catch((error: unknown) => {
-      if (error instanceof QualifiedConnectedAccountCredentialReadError) {
-        throw new ConnectedServiceCredentialResolutionError(binding, error.kind);
+  if (params.bindings.length === 0) return result;
+
+  type BindingOutcome =
+    | Readonly<{ ok: true; serviceId: ConnectedServiceId; resolution: ConnectedServiceCredentialResolution }>
+    | Readonly<{ ok: false; error: unknown }>;
+
+  const outcomes = new Array<BindingOutcome>(params.bindings.length);
+  const workerCount = Math.min(CREDENTIAL_RESOLUTION_CONCURRENCY, params.bindings.length);
+  let nextIndex = 0;
+
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= params.bindings.length) return;
+      const binding = params.bindings[index]!;
+      try {
+        params.signal?.throwIfAborted();
+        const source = await resolveConnectedServiceCredentialSource({ ...params, binding, accountMode }).catch((error: unknown) => {
+          if (error instanceof QualifiedConnectedAccountCredentialReadError) {
+            throw new ConnectedServiceCredentialResolutionError(binding, error.kind);
+          }
+          throw error;
+        });
+        params.signal?.throwIfAborted();
+        if (!source) throw new ConnectedServiceCredentialResolutionError(binding, 'confirmed_missing');
+        outcomes[index] = {
+          ok: true,
+          serviceId: binding.serviceId,
+          resolution: {
+            record: source.record,
+            providerOrganizationId: source.providerOrganizationId ?? null,
+            revisionSemantics: 'revisioned',
+            credentialRevision: source.credentialRevision,
+          },
+        };
+      } catch (error) {
+        outcomes[index] = { ok: false, error };
       }
-      throw error;
-    });
-    params.signal?.throwIfAborted();
-    if (!source) throw new ConnectedServiceCredentialResolutionError(binding, 'confirmed_missing');
-    result.set(binding.serviceId, {
-      record: source.record,
-      providerOrganizationId: source.providerOrganizationId ?? null,
-      revisionSemantics: 'revisioned',
-      credentialRevision: source.credentialRevision,
-    });
+    }
+  }));
+
+  for (const outcome of outcomes) {
+    if (!outcome.ok) throw outcome.error;
+    result.set(outcome.serviceId, outcome.resolution);
   }
   return result;
 }

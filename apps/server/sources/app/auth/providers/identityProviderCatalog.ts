@@ -75,7 +75,7 @@ import {
     type ResolveManagedGitHubIdentityProviderModuleResult,
     resolveManagedGitHubIdentityProviderRuntimeMetadataBatchInTx,
     resolveManagedGitHubIdentityProviderConnectionDraftsInTx,
-    resolveManagedGitHubIdentityProviderPresentationInTx,
+    resolveManagedGitHubIdentityProviderPresentationsInTx,
 } from "@/app/integrations/github/githubManagedIdentityProvider";
 import type { GitHubAppRegistrationSecretHealthFact } from "@/app/integrations/github/githubManagedApp";
 import type { TeamAuthenticationReadCapture } from '@/app/auth/entry/teamAuthenticationReadCapture';
@@ -1292,10 +1292,13 @@ export async function describeLinkedIdsInTx(tx: Tx, input: {
         listProviderDescriptorsInTx(tx, input.env, HOME_PROVIDER_CONTEXT, input.homeGovernancePolicy, undefined, snapshot),
         readIdentityProviderInstancePresentationsByIdsInTx(tx, { ids: [...wanted] }),
     ]);
+    const moduleById = new Map(
+        snapshot.modules.map((candidate) => [normalizeProviderId(candidate.id), candidate] as const),
+    );
     for (const { reference } of descriptors) {
         const id = normalizeProviderId(reference.id);
         if (!wanted.has(id) || reference.source === "managed") continue;
-        const module = snapshot.modules.find((candidate) => normalizeProviderId(candidate.id) === id) ?? null;
+        const module = moduleById.get(id) ?? null;
         presentation.set(id, {
             id,
             extractLinkedProvider: module?.identity?.extractLinkedProvider,
@@ -1304,11 +1307,22 @@ export async function describeLinkedIdsInTx(tx: Tx, input: {
         });
     }
 
+    const managedGitHubProviders: IdentityProviderInstanceView[] = [];
+    for (const [id, resolved] of managed) {
+        if (resolved.status !== "ready" || snapshot.references.has(id)) continue;
+        if (resolved.instance.kind !== "workos_sso") {
+            managedGitHubProviders.push(resolved.instance);
+        }
+    }
+    const managedGitHubPresentations = managedGitHubProviders.length > 0
+        ? await resolveManagedGitHubIdentityProviderPresentationsInTx(tx, managedGitHubProviders)
+        : null;
+
     for (const [id, resolved] of managed) {
         if (resolved.status !== "ready" || snapshot.references.has(id)) continue;
         const leaves = resolved.instance.kind === "workos_sso"
             ? MANAGED_WORKOS_PRESENTATION
-            : await resolveManagedGitHubIdentityProviderPresentationInTx(tx, resolved.instance);
+            : managedGitHubPresentations?.get(resolved.instance.id) ?? null;
         presentation.set(id, {
             id,
             extractLinkedProvider: leaves?.extractLinkedProvider,
