@@ -75,6 +75,25 @@ describe('portable managed enrollment', () => {
       },
     })).resolves.toEqual({ machineId: 'joined' });
   });
+  it('lets the pinned carrier register an admitted Restricted requester guest without ordinary pairing', async () => {
+    const credentialRef = { kind: 'shared_resource' as const, resourceId: 'retained-key' };
+    const bootstrapRegistration = async () => { throw new Error('The SSH transport owns the installed key read'); };
+    const carrier = { kind: 'ssh' as const, address: 'guest.example', port: 2222, user: 'happier-bootstrap', credentialRef,
+      hostKeyEvidence: { hostKey: '[guest.example]:2222 ssh-ed25519 BQYHCA==', fingerprint: 'SHA256:vendor-observed' } };
+    await expect(runManagedMachineEnrollment({ correlation, homeCorrelation: correlation, target,
+      channel: 'stable', carrier, bootstrapRegistration }, {
+      readCurrentManagedRow: async () => ({ ...machine, enrolledMachineId: undefined, bootstrapCredentialRef: credentialRef,
+        enrollmentAccountId: 'requester-account' }),
+      createPromptId: () => 'prompt',
+      runTask: async () => { throw new Error('Unexpected native path'); },
+      approveLocalAuthRequest: async () => { throw new Error('Unexpected ordinary pairing'); },
+      runSshTask: async request => {
+        expect(request.bootstrapRegistration).toBe(bootstrapRegistration);
+        expect(request.deliverAuthApproval).toBeUndefined();
+        return { machineId: 'joined' };
+      },
+    })).resolves.toEqual({ machineId: 'joined' });
+  });
   it.each([
     { requesterEnrollment: false, dedicatedRetry: true, retainedEnrollment: true, adminAccessAtCreation: 'preauthorized' as const, noServiceManager: true },
     { requesterEnrollment: false, dedicatedRetry: true, retainedEnrollment: false, adminAccessAtCreation: 'preauthorized' as const, noServiceManager: true },

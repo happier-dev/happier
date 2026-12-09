@@ -10,7 +10,7 @@ import { readManagedGuestHomeWarning, resolveManagedGuestHome } from './homeQual
 import { join } from 'node:path';
 import { reconcileManagedMachine as reconcileManagedMachineShared, reconcileManagedAcquisitionIdentity as reconcileManagedAcquisitionIdentityShared,
     createManagedBootstrapSshCredential, readManagedBootstrapCredential, bindManagedMachineRoleCredentials,
-    createManagedOpaquePresetReviewedChildPortV1, buildManagedBootstrapInput, type ManagedReconciliationEnrollment } from '@happier-dev/cli-common/machines/managed';
+    createManagedOpaquePresetReviewedChildPortV1, buildManagedBootstrapInput, type ManagedReconciliationEnrollment, type ManagedBootstrapRegistration, type ManagedBootstrapRegistrationSource } from '@happier-dev/cli-common/machines/managed';
 import tweetnacl from 'tweetnacl';
 import { sameAccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -70,6 +70,7 @@ export type ManagedMachineReconciliationInput = Readonly<{
     machine: ManagedMachineFullV1;
     action: ManagedMachineActionIdV1;
     includeGuestDiagnostics?: true;
+    bootstrapRegistration?: ManagedBootstrapRegistration;
     /** Home-issued snapshot from this explicit Retry root's verified admission. */
     guestCli?: import('@happier-dev/protocol/features').GuestCliIdentityV1;
     rebuild?: DevcontainerRebuildIntentV1;
@@ -670,6 +671,7 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
     const machine = await reconcileManagedMachineShared({ machine: params.machine, action: params.action,
         requestId: params.options.requestId, signal: params.options.signal, home: params.client,
         acquisitionMode: params.machine.acquisitionMode ?? params.options.acquisitionMode,
+        bootstrapRegistration: params.bootstrapRegistration,
         observationOnly: params.action === 'machines.managed.inspect' && params.options.policyPurpose !== undefined,
         provisioner: retainedProvisioner?.definition,
         prepareAcquire: async (machine, configuration, captureConfiguration) => {
@@ -808,7 +810,7 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
                     ...createManagedBootstrapProgress(params, transport.machine),
                 });
             },
-            enroll: enrollment => runManagedEnrollment(params, enrollment, native),
+            enroll: (enrollment, registration) => runManagedEnrollment(params, enrollment, native, registration),
             complete: async (row, resumeCreation) => {
                 // Creation and its retries initialize policy. Updates preserve it.
                 if (params.action === 'machines.managed.acquire' || !params.machine.enrolledMachineId || resumeCreation) {
@@ -878,7 +880,7 @@ function createManagedBootstrapProgress(params: Pick<ManagedMachineReconciliatio
 }
 
 async function runManagedEnrollment(params: ManagedMachineReconciliationInput, enrollmentInput: ManagedReconciliationEnrollment,
-    invocation: ReturnType<typeof createManagedNativeInvocation>): Promise<ManagedMachineFullV1> {
+    invocation: ReturnType<typeof createManagedNativeInvocation>, bootstrapRegistration?: ManagedBootstrapRegistrationSource): Promise<ManagedMachineFullV1> {
     let machine = enrollmentInput.machine;
     const { carrier, correlation, homeCorrelation, native, signal } = enrollmentInput;
     const { target, contribution, occurrenceId } = invocation;
@@ -890,7 +892,7 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
     const preset = params.hydrator?.readPresetDefinition(machine);
     const preparation = preset?.preparationExecution;
     try {
-        const enrollment = await runManagedMachineEnrollment({ correlation, homeCorrelation, target, carrier, signal,
+        const enrollment = await runManagedMachineEnrollment({ correlation, homeCorrelation, target, carrier, signal, bootstrapRegistration,
             supportsAgentNativeSandbox: readMachineProvisionerAgentNativeSandboxSupportV1(contribution.definition, machine.launch.choices),
             ...(params.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 && !enrollmentInput.resumeSetup
                 ? { replacePayload: true, guestCli: params.guestCli } : {}),

@@ -1,3 +1,4 @@
+import type { ManagedBootstrapRegistrationSource } from '../../machines/managed/reconcile.js';
 import type { ResolvedHomeTarget } from '../../homeTarget/homeTarget.js';
 import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features';
 import type { ManagedEnrollmentCorrelationV1, ManagedEnrollmentFullCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -63,6 +64,7 @@ export type ManagedMachineEnrollmentInput = Readonly<{
   homeCorrelation: ManagedEnrollmentCorrelationV1;
   target: ResolvedHomeTarget;
   carrier: unknown;
+  bootstrapRegistration?: ManagedBootstrapRegistrationSource;
   /** Only the retained generated bundle supplies this; scanner evidence is not trust. */
   guestHostPublicKey?: string;
   operationId?: string;
@@ -124,6 +126,7 @@ export type ManagedMachineEnrollmentDependencies = Readonly<{
     carrier: Extract<import('@happier-dev/protocol/machines/managed/providerFactsV1').ManagedBootstrapCarrierV1, { kind: 'ssh' }>;
     trustedHostKey?: string;
     resumeMachineId?: string;
+    bootstrapRegistration?: ManagedBootstrapRegistrationSource;
     preparedCliPath?: string;
     prepareDedicatedBootstrap: PrepareManagedDedicatedBootstrap;
     deliverAuthApproval?: NativeTaskOptions['deliverAuthApproval'];
@@ -178,10 +181,10 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
   const assertCurrent = async () => { input.signal?.throwIfAborted(); };
   const enrollmentAccountId = readManagedMachineRequesterEnrollmentAccountIdV1(row);
   const requesterEnrollment = enrollmentAccountId !== undefined;
-  const deliverAuthApproval = requesterEnrollment
+  const deliverAuthApproval = input.bootstrapRegistration ? undefined : requesterEnrollment
     ? deps.createPairingDelivery?.(enrollmentAccountId) ?? deps.deliverAuthApproval
     : deps.deliverAuthApproval;
-  if (requesterEnrollment && !row.enrolledMachineId && !deliverAuthApproval) {
+  if (!input.bootstrapRegistration && requesterEnrollment && !row.enrolledMachineId && !deliverAuthApproval) {
     throw new SystemTaskExecutionError('admission_unavailable', 'Requester enrollment requires its owning Account pairing delivery.');
   }
   const dedicatedIdentity = row.enrollmentIdentity?.kind === 'dedicatedDaemonUser' ? row.enrollmentIdentity : undefined;
@@ -218,7 +221,7 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
     // Generating a credential does not prove the provider installed its host
     // identity. Native images (including Lume) retain their own SSH host keys.
     const trustedHostKey = readManagedSshTrustedHostKey(carrier, input.guestHostPublicKey);
-    return await deps.runSshTask({ configuration, reviewedChild: input.reviewedChild, carrier, assertCurrent, deliverAuthApproval, onEnrollmentDeadline,
+    return await deps.runSshTask({ configuration, bootstrapRegistration: input.bootstrapRegistration, reviewedChild: input.reviewedChild, carrier, assertCurrent, deliverAuthApproval, onEnrollmentDeadline,
       ...(row.enrolledMachineId && !input.replacePayload ? { resumeMachineId: row.enrolledMachineId } : {}),
       ...(trustedHostKey === undefined ? {} : { trustedHostKey }),
       preparedCliPath,
@@ -373,7 +376,7 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
     onEnrollmentDeadline,
     reviewedChild: input.reviewedChild,
     deliverAuthApproval,
-    configuration, executor, assertCurrent: async () => { await assertCurrent(); },
+    configuration, executor, bootstrapRegistration: input.bootstrapRegistration, assertCurrent: async () => { await assertCurrent(); },
     installRemoteCli,
     ...(nativeGuestHome ? { startDaemonProcess: (options: Readonly<{ signal?: AbortSignal; timeoutMs?: number }>) => configureNativeBoot(binaryPath, options) } : {}),
     approveLocalAuthRequest: deps.approveLocalAuthRequest,

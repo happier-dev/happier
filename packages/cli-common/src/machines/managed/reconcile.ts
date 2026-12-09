@@ -102,7 +102,14 @@ export type ManagedBootstrapRegistration = Readonly<{
     managedId: string;
     installationId: string;
     token: string;
+    /** A Full controller supplies the Account-signed expected recipient. */
+    installationBinding?: import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1').MachineInstallationBindingV1;
 }>;
+
+/** A trusted host may prepare its private registration only after reading the pinned guest. */
+export type ManagedBootstrapRegistrationSource = ManagedBootstrapRegistration | ((
+    installation: import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1').MachineInstallationPublicFactsV1,
+) => Promise<ManagedBootstrapRegistration>);
 
 type ManagedReconciliationEnrollmentContext = Readonly<{
     machine: ManagedMachineFullV1;

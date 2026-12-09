@@ -42,6 +42,74 @@ it('refuses a controller-only descriptor before contacting an SSH machine', asyn
   expect(installRemoteCli).not.toHaveBeenCalled();
 });
 
+it.each(['native', 'ssh'] as const)('uses the pinned %s CLI to prepare and deliver Restricted registration before daemon readiness', async transport => {
+  const installation = {
+    installationId: 'pinned-installation',
+    installationEd25519Pk: '11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo',
+    installationXWingPk: Buffer.alloc(1216, 9).toString('base64url'),
+  };
+  const managedEnrollment = { homeId: HOME_TARGET.homeServerIdentityId, managedId: 'managed-sandbox', requestId: 'create-sandbox',
+    expectedIntentRevision: 1, controller: { machineId: 'controller', installationId: 'installation' },
+    resource: { contributionRef: { pluginId: 'test.provider', localId: 'sandbox' }, schemaVersion: 1, value: { id: 'guest' } } };
+  const configuration = { relay: { relayUrl: HOME_TARGET.canonicalAuthUrl }, homeTarget: HOME_TARGET, managedEnrollment,
+    enrollmentIdentity: { kind: 'guestProcess' as const, role: 'sandbox' as const } };
+
+  for (const mismatch of [false, true]) {
+    const phases: string[] = [];
+    const registration = { managedId: managedEnrollment.managedId, installationId: installation.installationId, token: 'private-test-token',
+      installationBinding: { v: 1 as const, homeId: managedEnrollment.homeId, accountId: 'owner', machineId: 'joined', ...installation,
+        accountSignature: Buffer.alloc(3309, 8).toString('base64url') } };
+    const prepareRegistration = async (observed: typeof installation) => {
+      expect(observed.installationId).toBe(installation.installationId);
+      expect(observed.installationEd25519Pk).toBe(installation.installationEd25519Pk);
+      phases.push('prepared');
+      return registration;
+    };
+    const executor = createHappierJsonExecutorFromTextRunner(async (args, options) => {
+      if (args.join(' ') === 'machine installation-public-key --format=installation') {
+        phases.push('keys');
+        return { status: 0, stdout: JSON.stringify({ ...installation,
+          installationXWingPk: mismatch ? Buffer.alloc(1216, 8).toString('base64url') : installation.installationXWingPk }), stderr: '' };
+      }
+      if (args[0] === 'auth' && args[1] === 'enroll-remote') {
+        expect(args).toContain('--managed-enrollment-stdin');
+        expect(args).not.toContain(registration.token);
+        expect(JSON.parse(options?.input ?? 'null')).toMatchObject({ managedEnrollment, bootstrapRegistration: registration });
+        phases.push('registered');
+        return { status: 0, stderr: '', stdout: JSON.stringify({ kind: 'remote_home_enrollment_result', protocolVersion: 1,
+          success: true, homeServerIdentityId: HOME_TARGET.homeServerIdentityId, machineId: 'joined', encryptionType: 'tokenOnly',
+          pairingAuthentication: 'restrictedBootstrap', remoteProfileId: 'guest-home' }) + '\n' };
+      }
+      if (args[0] === 'daemon' && args[1] === 'start') phases.push('daemon');
+      if (args[0] === 'daemon' && args[1] === 'status') phases.push('ready');
+      const status = { authenticated: true, credentialState: 'valid', machineRegistrationState: 'server-confirmed', machineId: 'joined',
+        daemon: { running: true, healthy: true, machineControlReady: true }, auth: { needsAuth: false, machineId: 'joined' },
+        server: { activeServerId: 'guest-home' } };
+      return { status: 0, stderr: '', stdout: JSON.stringify({ v: 1, ok: true, kind: 'auth_status', data: status, ...status }) };
+    });
+    const installRemoteCli = async () => { phases.push('installed'); };
+    const approveLocalAuthRequest = async () => { throw new Error('ordinary pairing attempted'); };
+    const task = transport === 'native' ? createRemoteNativeBootstrapMachineTaskKind({
+      configuration, executor, assertCurrent: async () => {}, installRemoteCli, approveLocalAuthRequest, bootstrapRegistration: prepareRegistration,
+    }) : createProductionRemoteSshBootstrapMachineTaskKind({
+      resolveHostTrust: async () => ({ status: 'trusted' }), assertManagedEnrollmentCurrent: async () => {},
+      installRemoteCli, approveLocalAuthRequest, bootstrapRegistration: prepareRegistration, createRemoteEnrollmentExecutor: () => executor,
+      createHappierJsonExecutor: () => ({ runHappierJson: async ({ args }) =>
+        normalizeRemoteBootstrapCliJsonResult(await executor.runHappierJson(args), args[0] === 'auth') }),
+      runRemoteCommand: async () => { throw new Error('Canonical CLI executor owns these commands'); },
+    });
+    const result = task.run({ params: { ...configuration, ssh: { target: 'sandbox@example.test', auth: 'agent' } },
+      emit() {}, prompt: async () => { throw new Error('ordinary pairing prompt attempted'); } });
+    if (mismatch) {
+      await expect(result).rejects.toMatchObject({ code: 'machine_identity_mismatch' });
+      expect(phases).toEqual(['installed', 'keys', 'prepared']);
+    } else {
+      await expect(result).resolves.toMatchObject({ machineId: 'joined' });
+      expect(phases).toEqual(['installed', 'keys', 'prepared', 'registered', 'daemon', 'ready']);
+    }
+  }
+});
+
 describe('native transport through the remote bootstrap task', () => {
   it.each(['unavailable', 'process-start-failed', 'unavailable-after-write', 'install-failed', 'start-failed', 'service'] as const)(
     'uses service preflight availability and reports lifecycle phases (%s)', async scenario => {

@@ -13,6 +13,7 @@ import {
   parseResolvedHomeTarget,
   type ResolvedHomeTarget,
 } from '../../homeTarget/homeTarget.js';
+import type { ManagedBootstrapRegistrationSource } from '../../machines/managed/reconcile.js';
 import type { HappierJsonExecutor } from '../executors/happierJsonExecutor.js';
 import { createEnrollMachineFlowExecutorFromHappierJsonExecutor } from '../executors/enrollMachineFlowExecutor.js';
 import { readLocalServerProfileIdentity } from '../executors/serverProfileScope.js';
@@ -33,7 +34,7 @@ import {
   type EnrollMachineFlowResult,
   type EnrollMachineAuthStatus,
 } from '../flows/enrollMachineFlow.js';
-import { runRemoteHomeEnrollmentFlow } from '../flows/remoteHomeEnrollmentFlow.js';
+import { runManagedBootstrapRegistration, runRemoteHomeEnrollmentFlow } from '../flows/remoteHomeEnrollmentFlow.js';
 import {
   createRemoteEnrollMachineFlowHappierExecutor,
   createEnrollMachineFlowExecutorFromRemoteCommandRunner,
@@ -336,6 +337,7 @@ export type RemoteSshBootstrapMachineDeps = Readonly<{
     cleanup: () => Promise<void>;
   }>>;
   onEnrollmentDeadline?: (deadlineMs: number) => void;
+  bootstrapRegistration?: ManagedBootstrapRegistrationSource;
   /** A managed Retry can resume service setup after Home registered this Machine. */
   resumeMachineId?: string;
   /** Recheck once before pairing approval can register the guest. */
@@ -590,6 +592,7 @@ export function createRemoteSshBootstrapMachineTaskKind(
         ctx, parsedRemote, parsedLocalForApproval, relayRuntime, relayRuntimeLocalServerUrl,
         onEnrollmentDeadline: deps.onEnrollmentDeadline,
         resumeMachineId: deps.resumeMachineId,
+        bootstrapRegistration: deps.bootstrapRegistration,
         remoteHappierExecutor, serviceFlowExecutor,
         createRemoteEnrollmentExecutor: () => deps.createRemoteEnrollmentExecutor?.({
           parsed: parsedRemote, auth, knownHostsMode, signal: ctx.signal,
@@ -899,6 +902,7 @@ type RemoteMachineBootstrapRecipeParams = Readonly<{
   approveAdmittedEnrollmentRequest?: RemoteMachineBootstrapRecipeParams['approveLocalAuthRequest'];
   initialAuthStatus?: EnrollMachineAuthStatus;
   resumeMachineId?: string;
+  bootstrapRegistration?: ManagedBootstrapRegistrationSource;
   deliverAuthApproval?: RemoteSshBootstrapMachineDeps['deliverAuthApproval'];
   reviewedChild?: HostReviewedChildPortV1;
   assertCurrent?: () => Promise<void>;
@@ -910,7 +914,7 @@ type RemoteMachineBootstrapRecipeParams = Readonly<{
 
 async function runRemoteMachineBootstrapRecipe({
   ctx, parsedRemote, parsedLocalForApproval, relayRuntime, relayRuntimeLocalServerUrl,
-  remoteHappierExecutor, serviceFlowExecutor, createRemoteEnrollmentExecutor, approveLocalAuthRequest, approveAdmittedEnrollmentRequest, initialAuthStatus, resumeMachineId, deliverAuthApproval, reviewedChild, assertCurrent, enrollmentProcessIO, onEnrollmentDeadline, startDaemonProcess,
+  remoteHappierExecutor, serviceFlowExecutor, createRemoteEnrollmentExecutor, approveLocalAuthRequest, approveAdmittedEnrollmentRequest, initialAuthStatus, resumeMachineId, bootstrapRegistration, deliverAuthApproval, reviewedChild, assertCurrent, enrollmentProcessIO, onEnrollmentDeadline, startDaemonProcess,
 }: RemoteMachineBootstrapRecipeParams) {
   // The host-issued Create or Retry admission covers its managed pairing.
   // A correlation, a projected parent or a public task option cannot grant it.
@@ -1015,6 +1019,22 @@ async function runRemoteMachineBootstrapRecipe({
           : (parsedRemote.serviceMode ?? 'user') === 'none' ? 'none' : 'service';
       let processManaged = lifecycle === 'process';
       const shouldManageService = lifecycle === 'service';
+      let registeredMachineId: string | undefined;
+      if (bootstrapRegistration && !resumeMachineId) {
+        const executor = createRemoteEnrollmentExecutor();
+        if (!executor || !parsedRemote.homeTarget || !parsedRemote.managedEnrollment || !assertCurrent) {
+          throw new SystemTaskExecutionError('managed_enrollment_unavailable', 'Restricted enrollment requires its exact managed Home.');
+        }
+        await assertCurrent();
+        const result = await runManagedBootstrapRegistration({
+          executor, homeTargetInput: createTransferableHomeTargetInput(parsedRemote.homeTarget),
+          managedEnrollment: parsedRemote.managedEnrollment, registration: bootstrapRegistration,
+          machineDisplayName: parsedRemote.machineDisplayName, initialMachineMetadata: parsedRemote.initialMachineMetadata,
+          assertCurrent, signal: ctx.signal,
+        });
+        registeredMachineId = result.machineId;
+        enrolledRemoteProfileId = result.remoteProfileId;
+      }
       if (resumeMachineId) {
         const executor = createRemoteEnrollmentExecutor();
         const home = parsedRemote.homeTarget;
@@ -1059,7 +1079,8 @@ async function runRemoteMachineBootstrapRecipe({
       }
 
       ctx.signal?.throwIfAborted();
-      const flowResult: EnrollMachineFlowResult = resumeMachineId ? { machineId: resumeMachineId, publicKey: null } : await runEnrollMachineFlow({
+      const enrolledMachineId = resumeMachineId ?? registeredMachineId;
+      const flowResult: EnrollMachineFlowResult = enrolledMachineId ? { machineId: enrolledMachineId, publicKey: null } : await runEnrollMachineFlow({
         relayProfile,
         executor: flowExecutor,
         // Explicit Home enrollment selects the guest profile from pairing authority.
@@ -1269,6 +1290,7 @@ export function createRemoteNativeBootstrapMachineTaskKind(input: Readonly<{
   onEnrollmentDeadline?: (deadlineMs: number) => void;
   startDaemonProcess?: RemoteMachineBootstrapRecipeParams['startDaemonProcess'];
   configuration: RemoteBootstrapMachineConfiguration;
+  bootstrapRegistration?: ManagedBootstrapRegistrationSource;
   installRemoteCli(signal?: AbortSignal, context?: Pick<InteractiveSystemTaskContext, 'taskId' | 'emit' | 'prompt'>): Promise<void>;
   executor: HappierJsonExecutor;
   approveLocalAuthRequest: RemoteMachineBootstrapRecipeParams['approveLocalAuthRequest'];
@@ -1308,6 +1330,7 @@ export function createRemoteNativeBootstrapMachineTaskKind(input: Readonly<{
         approveLocalAuthRequest: input.approveLocalAuthRequest,
         approveAdmittedEnrollmentRequest: input.approveAdmittedEnrollmentRequest,
         initialAuthStatus: await input.readInitialAuthStatus?.(),
+        bootstrapRegistration: input.bootstrapRegistration,
         deliverAuthApproval: input.deliverAuthApproval,
         reviewedChild: input.reviewedChild,
         assertCurrent: input.assertCurrent,

@@ -1,3 +1,7 @@
+import {
+  MachineInstallationBindingV1Schema, MachineInstallationPublicFactsV1Schema,
+} from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import type { ManagedBootstrapRegistrationSource } from '../../machines/managed/reconcile.js';
 import type { DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import {
   parseHomeTargetInput,
@@ -127,12 +131,13 @@ function parsePairingRequest(value: unknown): RemoteHomeEnrollmentPairingRequest
   };
 }
 
-function parseResult(value: unknown): RemoteHomeEnrollmentResult | null {
+function parseResult<T extends 'v3' | 'restrictedBootstrap' = 'v3'>(value: unknown, authentication?: T):
+  (Omit<RemoteHomeEnrollmentResult, 'pairingAuthentication'> & Readonly<{ pairingAuthentication: T }>) | null {
   if (!isRecord(value)
     || value.kind !== 'remote_home_enrollment_result'
     || value.protocolVersion !== 1
     || value.success !== true
-    || value.pairingAuthentication !== 'v3'
+    || value.pairingAuthentication !== (authentication ?? 'v3')
     || (value.encryptionType !== 'dataKey' && value.encryptionType !== 'tokenOnly')
     || !hasOnlyKeys(value, [
       'kind',
@@ -155,9 +160,66 @@ function parseResult(value: unknown): RemoteHomeEnrollmentResult | null {
     homeServerIdentityId,
     machineId,
     encryptionType: value.encryptionType,
-    pairingAuthentication: 'v3',
+    pairingAuthentication: value.pairingAuthentication as T,
     remoteProfileId,
   };
+}
+
+/** Use the installed CLI on the already pinned native allocation or SSH host. */
+export async function runManagedBootstrapRegistration(params: Readonly<{
+  executor: HappierJsonExecutor;
+  homeTargetInput: HomeTargetInput;
+  managedEnrollment: MachineEnrollmentCorrelationV1;
+  registration: ManagedBootstrapRegistrationSource;
+  machineDisplayName?: string;
+  initialMachineMetadata?: ManagedEnrollmentMachineMetadataV1;
+  assertCurrent(): Promise<void>;
+  signal?: AbortSignal;
+}>): Promise<Readonly<{ machineId: string; remoteProfileId: string }>> {
+  const { executor, managedEnrollment, signal } = params;
+  signal?.throwIfAborted();
+  const keys = await executor.runHappierText(['machine', 'installation-public-key', '--format=installation'], { signal });
+  const installation = keys.status === 0 ? MachineInstallationPublicFactsV1Schema.safeParse(parseExactJson(keys.stdout)) : null;
+  if (!installation?.success) {
+    throw new SystemTaskExecutionError('machine_identity_mismatch', 'The pinned guest did not return its installation keys.');
+  }
+  await params.assertCurrent();
+  const registration = typeof params.registration === 'function' ? await params.registration(installation.data) : params.registration;
+  if (!('managedId' in managedEnrollment) || managedEnrollment.managedId !== registration.managedId) {
+    throw new SystemTaskExecutionError('enrollment_retired', 'Registration does not name this managed allocation.');
+  }
+  const binding = MachineInstallationBindingV1Schema.safeParse(registration.installationBinding);
+  if (!binding.success || binding.data.installationId !== registration.installationId
+    || binding.data.homeId !== managedEnrollment.homeId || registration.token.length === 0) {
+    throw new SystemTaskExecutionError('machine_identity_mismatch', 'Registration has no binding for the admitted guest.');
+  }
+  if (installation.data.installationId !== binding.data.installationId
+    || installation.data.installationEd25519Pk !== binding.data.installationEd25519Pk
+    || installation.data.installationXWingPk !== binding.data.installationXWingPk) {
+    throw new SystemTaskExecutionError('machine_identity_mismatch', 'Installed guest keys differ from the Account binding.');
+  }
+  await params.assertCurrent();
+  signal?.throwIfAborted();
+  const delivered = await executor.runHappierText(['auth', 'enroll-remote', '--json-lines', '--home-target-stdin', '--managed-enrollment-stdin'], {
+    signal, includeStdoutInError: false,
+    input: JSON.stringify({ homeTarget: params.homeTargetInput, managedEnrollment, bootstrapRegistration: registration,
+      machineDisplayName: params.machineDisplayName, initialMachineMetadata: params.initialMachineMetadata }),
+  });
+  signal?.throwIfAborted();
+  const result = delivered.status === 0 ? parseResult(parseExactJson(delivered.stdout), 'restrictedBootstrap') : null;
+  if (!result || result.homeServerIdentityId !== binding.data.homeId || result.machineId !== binding.data.machineId
+    || result.encryptionType !== 'tokenOnly') {
+    throw new SystemTaskExecutionError('machine_registration_unconfirmed', 'The guest did not confirm the admitted Restricted registration.');
+  }
+  return result;
+}
+
+function parseExactJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 function createLinkedAbortController(signal: AbortSignal | undefined): Readonly<{
