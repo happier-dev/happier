@@ -32,6 +32,7 @@ import { flushHookEffects } from '@/dev/testkit';
 import type { EmbeddedTerminalRendererHandle } from '@/components/terminal/embedded/embeddedTerminalRendererHandle';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import '@/components/approvals/ActionConfirmationReview';
 
 let bobInstallationPublicKey: string | null = null;
 
@@ -60,7 +61,8 @@ async function serveBobActionHomes(params: Parameters<typeof serveActionHomes>[0
                     embeddedPty: { enabled: true }, transport: { byteStream: { enabled: true } },
                 } } }));
             }
-            return (relay && await relay.handle(request)) || params.route(request);
+            return (relay && await relay.handle(request)) || await params.route(request)
+                || createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) || undefined;
         } });
     relay = await createServedTerminalActionRelay({ machineIds: ['machine'],
         homes: homes.flatMap(home => home.serverIdentityId ? [{ serverId: served.homes[home.key]!.id, serverUrl: home.serverUrl,
