@@ -1,5 +1,6 @@
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, isApprovalRequestObservationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { API_TOKEN_DISCOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/auth/apiTokenActionIdsV1';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { callerInputSchema } from '@happier-dev/protocol/actions/executor/callerInput';
 import { readActionMachineSelectorIdsV1, readActionSessionSelectorIdsV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
@@ -207,7 +208,11 @@ export function reconcileExternalActionTarget(input: Readonly<{
   // constrains its visibility/subject at the canonical approval executor.
   const isSessionBoundApproval = isApprovalRequestObservationActionIdV1(input.actionId)
     || input.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1;
-  const bindsEnvelopeSession = isContributedActionInvocation || isSessionBoundApproval
+  // Account catalog reads can carry a Session context to the same daemon as
+  // the eventual Action. The target resolver still checks requester access.
+  const isContextualDiscovery = executionPlacement === 'account'
+    && API_TOKEN_DISCOVERY_ACTION_IDS_V1.some(id => id === input.actionId);
+  const bindsEnvelopeSession = isContributedActionInvocation || isSessionBoundApproval || isContextualDiscovery
     || executionPlacement === 'client' || input.actionId.startsWith('computer.');
   const sessionSelectorId = distinctSessionSelectorIds[0] ?? null;
   const sessionPlacementFromTarget = executionPlacement === 'session' && !spec.sessionTarget && !sessionSelectorId;

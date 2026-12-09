@@ -2939,6 +2939,35 @@ describe('executeExternalAction', () => {
     expect(resolveTarget).toHaveBeenCalledTimes(1);
   });
 
+  it('discovers the waited send grammar through the same encrypted Session target', async () => {
+    const { readCompleteActionSpecV1, supportsSessionMessageInputJsonSchema } = await import(
+      '@happier-dev/protocol/actions/actionInputJsonSchemaValidation'
+    );
+    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
+    const binding = { serverIdentityId: 'srv_test', accountId: principal.accountId,
+      credentialId: '00000000-0000-4000-8000-000000000001', actionId: 'action.spec.get',
+      requestId: 'waited-send-discovery', target: { kind: 'session' as const, sessionId: 'session-own' } };
+    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      binding, material, input: { id: 'session.message.send', includeOutputSchema: false },
+      randomBytes: length => new Uint8Array(length).fill(2) });
+    const result = await executeExternalAction({ actionId: binding.actionId, envelope,
+      principal: { ...principal, credentialId: binding.credentialId }, currentMachineId: 'machine-1',
+      resolveEncryption: async () => ({ serverIdentityId: binding.serverIdentityId, material }),
+      resolveTarget: async ({ target }) => target?.kind === 'session' && target.sessionId === 'session-own' ? target : null,
+      executor: createActionExecutor(createUnavailableHostActionDeps()),
+    });
+    const discovered = result.kind === 'response' && openExternalActionResponseV2({
+      envelope: result.response, request: envelope, binding, material,
+    });
+    expect(discovered).toMatchObject({ ok: true });
+    if (!discovered || !discovered.ok) throw new Error('Expected the encrypted discovery result');
+    const spec = await readCompleteActionSpecV1({ actionId: 'session.message.send', includeOutputSchema: false,
+      read: async () => discovered.result });
+    expect(supportsSessionMessageInputJsonSchema(spec.inputSchema, {
+      sessionId: 'session-own', message: 'Test waited send', reply: 'wait',
+    })).toBe(true);
+  });
+
   it('rejects a present authorization whose immutable envelope binding does not match', async () => {
     const execute = vi.fn<ExternalActionExecutor['execute']>();
     const resolveTarget = vi.fn<ResolveExternalActionTarget>();
