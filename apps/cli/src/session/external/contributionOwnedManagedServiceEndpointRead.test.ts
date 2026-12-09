@@ -123,7 +123,7 @@ describe('contribution-owned managed endpoint read host', () => {
             async listCandidates(request) {
                 expect(request).not.toHaveProperty('managedEndpointDelete');
                 await request.managedEndpointRead({ pathAndQuery: '/session/test' });
-                return { ok: true, value: { candidates: [] } };
+                return { ok: true, value: { candidates: [], nextCursor: null } };
             },
             localHistory: {
                 storage: 'database',
