@@ -7,7 +7,7 @@ import type { output } from 'zod/mini';
 import type { Tx } from '@/storage/inTx';
 import { storageSql, storedDateTimestamp } from '@/storage/storageSql';
 
-import { resolveAccountPlan, resolveLimitTable } from './accountLimits';
+import { resolveAccountPlan, resolveLimitTable, resolveLimitTableForConfig, resolveTeamPlanLimits } from './accountLimits';
 import { readAccountPlanAddOnsBatchInTx } from './accountPlanAddOns';
 import { accountTierWhere, countAccountsManagedServersInTx, countAccountsServerMonitorsInTx, resolveAlwaysOnPlan } from './accountPlanEntitlement';
 import { paidTeamGraceCutoff, winningTeamJoinSql } from './accountEntitlementSql';
@@ -31,8 +31,7 @@ export async function previewPlanConfigImpactInTx(tx: Tx, input: Readonly<{
     if (!parsed.success || !isDeepStrictEqual(immutablePlanFacts(parsed.data), immutablePlanFacts(table.config))) {
         return { status: 'invalid' };
     }
-    const candidateTable = resolveLimitTable({ ...input.env, HAPPIER_PLANS__CONFIG: JSON.stringify(parsed.data),
-        HAPPIER_PLANS__OVERRIDES: undefined }, input.now);
+    const candidateTable = resolveLimitTableForConfig(input.env, parsed.data);
     if (!candidateTable.ok) return { status: 'invalid' };
     const graceChanged = table.graceDays !== candidateTable.graceDays;
     const plans: PlanImpact[] = [];
@@ -67,12 +66,10 @@ export async function previewPlanConfigImpactInTx(tx: Tx, input: Readonly<{
                 if (teams.length === 0) break;
                 teamCursor = teams.at(-1)?.id;
                 for (const team of teams) {
-                    const current = resolveAccountPlan({ account: { plan: planId, planEndsAt: team.planEndsAt },
-                        table, now: input.now });
-                    const proposed = resolveAccountPlan({ account: { plan: planId, planEndsAt: team.planEndsAt },
-                        table: candidateTable, now: input.now });
-                    if (!isDeepStrictEqual(current.limits, proposed.limits)
-                        || !isDeepStrictEqual(current.graceEndsAt, proposed.graceEndsAt)) affectedTeams++;
+                    const current = resolveTeamPlanLimits(table, team.planEndsAt, input.now);
+                    const proposed = resolveTeamPlanLimits(candidateTable, team.planEndsAt, input.now);
+                    if (!isDeepStrictEqual(current?.limits, proposed?.limits)
+                        || !isDeepStrictEqual(current?.graceEndsAt, proposed?.graceEndsAt)) affectedTeams++;
                 }
             }
         }
@@ -111,11 +108,15 @@ export async function previewPlanConfigImpactInTx(tx: Tx, input: Readonly<{
                 const proposedRow = proposedById.get(row.accountId);
                 if (!proposedRow) continue;
                 const resolve = (source: typeof row, sourceTable: typeof table) => {
-                    const planEndsAt = source.teamId ? source.teamPlanEndsAt : source.planEndsAt;
+                    if (source.teamId) {
+                        const team = resolveTeamPlanLimits(sourceTable, source.teamPlanEndsAt === null
+                            ? null : new Date(storedDateTimestamp(source.teamPlanEndsAt)), input.now);
+                        if (team) return team;
+                    }
                     return resolveAccountPlan({ account: {
-                        plan: source.teamId ? sourceTable.config?.teams?.limitsFromPlanId ?? null : source.plan,
-                        planSource: source.teamId ? null : source.planSource,
-                        planEndsAt: planEndsAt === null ? null : new Date(storedDateTimestamp(planEndsAt)),
+                        plan: source.plan,
+                        planSource: source.planSource,
+                        planEndsAt: source.planEndsAt === null ? null : new Date(storedDateTimestamp(source.planEndsAt)),
                     }, table: sourceTable, now: input.now });
                 };
                 const current = resolve(row, table);

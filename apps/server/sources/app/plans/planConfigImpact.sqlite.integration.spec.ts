@@ -122,6 +122,27 @@ it('refuses a price change in a limits preview', async () => {
     expect(result).toEqual({ status: 'invalid' });
 });
 
+it.each([
+    { edit: 'personal managed-server allowance', limits: { includedManagedServers: 0 }, affectedAccounts: 1, affectedTeams: 0 },
+    { edit: 'inherited pin limit', limits: { pinnedSessions: 100 }, affectedAccounts: 2, affectedTeams: 1 },
+])('uses effective Cloud Team limits when editing the $edit', async ({ limits, affectedAccounts, affectedTeams }) => {
+    await db.account.create({ data: { publicKey: randomUUID(), plan: 'pro', planSource: 'polar' } });
+    const member = await db.account.create({ data: { publicKey: randomUUID() } });
+    const team = await db.team.create({ data: { name: 'Paid Team', paidSeats: 1 } });
+    await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: 'member' } });
+    const config = HAPPIER_CLOUD_PLANS_CONFIG_V1;
+    const candidate = { ...config, plans: config.plans.map(plan => plan.id === 'pro'
+        ? { ...plan, limits: { ...plan.limits, ...limits } }
+        : plan) };
+
+    const result = await inReadSnapshot(tx => previewPlanConfigImpactInTx(tx, {
+        env: { HAPPIER_PLANS__CONFIG: 'cloud' }, candidate, now: new Date('2026-12-06T12:00:00.000Z'),
+    }));
+
+    expect(result).toMatchObject({ status: 'ok', affectedAccounts,
+        plans: [{ planId: 'pro', affectedAccounts, affectedTeams }] });
+});
+
 it('does not count a Team in grace for a spend-only limit edit', async () => {
     await db.team.create({ data: { name: 'Team in grace', paidSeats: 1,
         planEndsAt: new Date('2026-12-05T12:00:00.000Z') } });

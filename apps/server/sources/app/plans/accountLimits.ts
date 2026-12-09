@@ -190,7 +190,11 @@ function readBaseLimits(env: NodeJS.ProcessEnv, hasPaidPlans: boolean, cloudCata
 export function resolveLimitTable(env: NodeJS.ProcessEnv, now?: Date): LimitTable {
     const configRead = readPlansConfig(env, now);
     if (!configRead.ok) return { ok: false, error: configRead.error };
-    const configured = configRead.config;
+    return resolveLimitTableForConfig(env, configRead.config);
+}
+
+/** Projects a validated Plans config using the Home's catalog mode and base limits. */
+export function resolveLimitTableForConfig(env: NodeJS.ProcessEnv, configured: PlansConfigV1 | null): LimitTable {
     const cloudCatalog = isCloudPlansCatalog(env);
     let base: AccountLimitsV1;
     try {
