@@ -90,12 +90,12 @@
     "@happier-dev/connection-supervisor": "0.0.0",
     "@happier-dev/session-core": "0.0.0",
     "@happier-dev/sync-client": "0.0.0",
-    "socket.io-client": "^4.8.1",
+    "socket.io-client": "^4.8.4",
     "undici": "^6.23.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "socket.io": "^4.8.1",
+    "socket.io": "^4.8.4",
     "@types/node": "^22.18.0",
     "tsx": "^4.20.3",
     "typescript": "^5.9.2",

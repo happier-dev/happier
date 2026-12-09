@@ -85,7 +85,7 @@
   },
   "dependencies": {
     "pg": "8.23.1",
-    "mysql2": "3.24.6",
+    "mysql2": "3.26.1",
     "@happier-dev/plugin-sdk": "0.0.0"
   }
 }

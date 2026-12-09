@@ -1,5 +1,5 @@
 diff --git a/dist/broadcast-operator.d.ts b/dist/broadcast-operator.d.ts
-index d6c81f7453a03226eea45fcabbd822216bb38790..a7d705575c6abac440bb48ca57b324f625342817 100644
+index d6c81f7453a..a7d705575c6 100644
 --- a/dist/broadcast-operator.d.ts
 +++ b/dist/broadcast-operator.d.ts
 @@ -100,7 +100,7 @@ export declare class BroadcastOperator<EmitEvents extends EventsMap, SocketData>
@@ -21,10 +21,10 @@ index d6c81f7453a03226eea45fcabbd822216bb38790..a7d705575c6abac440bb48ca57b324f6
      /**
       * Joins a room.
 diff --git a/dist/broadcast-operator.js b/dist/broadcast-operator.js
-index d300b9399b514c100d265698afb6d77257bcc87f..ec31bba6cd9ec4aafac67aea74794d80ff553905 100644
+index b28d72203be..2ed6c1ba771 100644
 --- a/dist/broadcast-operator.js
 +++ b/dist/broadcast-operator.js
-@@ -129,8 +129,8 @@ class BroadcastOperator {
+@@ -134,8 +134,8 @@ class BroadcastOperator {
       *
       * @param timeout
       */
@@ -35,7 +35,7 @@ index d300b9399b514c100d265698afb6d77257bcc87f..ec31bba6cd9ec4aafac67aea74794d80
          return new BroadcastOperator(this.adapter, this.rooms, this.exceptRooms, flags);
      }
      /**
-@@ -174,15 +174,25 @@ class BroadcastOperator {
+@@ -179,23 +179,34 @@ class BroadcastOperator {
              return true;
          }
          const ack = data.pop();
@@ -51,23 +51,35 @@ index d300b9399b514c100d265698afb6d77257bcc87f..ec31bba6cd9ec4aafac67aea74794d80
 +        const finish = (error, value) => {
 +            if (timedOut) return;
              timedOut = true;
--            ack.apply(this, [
--                new Error("operation has timed out"),
--                this.flags.expectSingleResponse ? null : responses,
--            ]);
--        }, this.flags.timeout);
 +            clearTimeout(timer);
 +            dispose?.();
 +            lifetime?.signal?.removeEventListener("abort", onAbort);
 +            ack.apply(this, [error, value]);
 +        };
 +        const onAbort = () => finish(Object.assign(new Error("operation has been aborted"), { code: "ABORT_ERR" }));
-+        const timer = setTimeout(() => finish(new Error("operation has timed out"), this.flags.expectSingleResponse ? null : responses), this.flags.timeout);
++        const timer = setTimeout(() => {
+             debug("operation has timed out");
+-            // @ts-expect-error
+-            const packetId = packet.id;
+-            if (packetId !== undefined) {
++            // Opt-in requests already release their local and remote callbacks through dispose.
++            if (!lifetime && packet.id !== undefined) {
+                 this.adapter.nsp.sockets.forEach((socket) => {
+-                    socket.acks.delete(packetId);
++                    socket.acks.delete(packet.id);
+                 });
+             }
+-            ack.apply(this, [
+-                new Error("operation has timed out"),
+-                this.flags.expectSingleResponse ? null : responses,
+-            ]);
++            finish(new Error("operation has timed out"), this.flags.expectSingleResponse ? null : responses);
+         }, this.flags.timeout);
 +        lifetime?.signal?.addEventListener("abort", onAbort, { once: true });
          let expectedServerCount = -1;
          let actualServerCount = 0;
          let expectedClientCount = 0;
-@@ -190,14 +200,14 @@ class BroadcastOperator {
+@@ -204,14 +215,14 @@ class BroadcastOperator {
              if (!timedOut &&
                  expectedServerCount === actualServerCount &&
                  responses.length === expectedClientCount) {
@@ -88,7 +100,7 @@ index d300b9399b514c100d265698afb6d77257bcc87f..ec31bba6cd9ec4aafac67aea74794d80
              rooms: this.rooms,
              except: this.exceptRooms,
              flags: this.flags,
-@@ -206,11 +216,23 @@ class BroadcastOperator {
+@@ -220,11 +231,23 @@ class BroadcastOperator {
              expectedClientCount += clientCount;
              actualServerCount++;
              checkCompleteness();
@@ -113,7 +125,7 @@ index d300b9399b514c100d265698afb6d77257bcc87f..ec31bba6cd9ec4aafac67aea74794d80
          this.adapter.serverCount().then((serverCount) => {
              expectedServerCount = serverCount;
              checkCompleteness();
-@@ -400,8 +422,8 @@ class RemoteSocket {
+@@ -414,8 +437,8 @@ class RemoteSocket {
       *
       * @param timeout
       */
@@ -125,7 +137,7 @@ index d300b9399b514c100d265698afb6d77257bcc87f..ec31bba6cd9ec4aafac67aea74794d80
      emit(ev, ...args) {
          return this.operator.emit(ev, ...args);
 diff --git a/dist/socket.d.ts b/dist/socket.d.ts
-index 93c556ce9f79a43f1d201ae58399df2b5e903825..7cc858851bcbd7cc84e0cbac79a893f52b96ea8f 100644
+index 93c556ce9f7..7cc858851bc 100644
 --- a/dist/socket.d.ts
 +++ b/dist/socket.d.ts
 @@ -424,7 +424,7 @@ export declare class Socket<ListenEvents extends EventsMap = DefaultEventsMap, E
@@ -138,7 +150,7 @@ index 93c556ce9f79a43f1d201ae58399df2b5e903825..7cc858851bcbd7cc84e0cbac79a893f5
       * Dispatch incoming event to socket listeners.
       *
 diff --git a/dist/socket.js b/dist/socket.js
-index 3be76f3582b08f62e626fe1765d22dccba5554f1..26ad0aad82411752042488970e3ea4121d4c886f 100644
+index 2f92c0a0172..90d172c237d 100644
 --- a/dist/socket.js
 +++ b/dist/socket.js
 @@ -213,6 +213,13 @@ class Socket extends typed_events_1.StrictEventEmitter {
@@ -189,7 +201,7 @@ index 3be76f3582b08f62e626fe1765d22dccba5554f1..26ad0aad82411752042488970e3ea412
      }
      /**
       * Targets a room when broadcasting.
-@@ -551,6 +570,12 @@ class Socket extends typed_events_1.StrictEventEmitter {
+@@ -547,6 +566,12 @@ class Socket extends typed_events_1.StrictEventEmitter {
          this._cleanup();
          this.client._remove(this);
          this.connected = false;
@@ -202,7 +214,7 @@ index 3be76f3582b08f62e626fe1765d22dccba5554f1..26ad0aad82411752042488970e3ea412
          this.emitReserved("disconnect", reason, description);
          return;
      }
-@@ -676,8 +701,9 @@ class Socket extends typed_events_1.StrictEventEmitter {
+@@ -672,8 +697,9 @@ class Socket extends typed_events_1.StrictEventEmitter {
       *
       * @returns self
       */
