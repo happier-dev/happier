@@ -6,6 +6,10 @@ import { AccountSessionsSignOutEverywhereServerOutputV1Schema } from "@happier-d
 import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountApiTokens";
 import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountSignIns";
 import { ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1 } from "@happier-dev/protocol/auth/accountSecurity";
+import { encodeBase64 } from "@happier-dev/protocol";
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
+import { buildMachineScopedSocketAuth } from "@happier-dev/protocol/machines/ownership/daemonOwnership";
+import tweetnacl from "tweetnacl";
 
 import { auth } from "@/app/auth/auth";
 import { startSocket } from "@/app/api/socket";
@@ -281,10 +285,18 @@ describe("authRoutes (sign out everywhere) (integration)", () => {
             data: { publicKey: "sign-out-everywhere-socket-owner" },
             select: { id: true },
         });
-        await db.machine.create({
+        const machineToken = await auth.createToken(account.id, undefined, { signIn: "new", kind: "terminal", authority: "account_automation" });
+        const machineSignInId = (await auth.verifyToken(machineToken))?.signIn?.id;
+        if (!machineSignInId) throw new Error("Missing fixture Machine sign-in");
+        const installationId = crypto.randomUUID();
+        const installationKeys = tweetnacl.sign.keyPair();
+        const machine = await db.machine.create({
             data: {
                 id: "sign-out-everywhere-machine",
                 accountId: account.id,
+                signInId: machineSignInId,
+                installationId,
+                installationPublicKey: installationKeys.publicKey,
                 metadata: "metadata",
                 metadataVersion: 1,
                 daemonState: null,
@@ -329,11 +341,10 @@ describe("authRoutes (sign out everywhere) (integration)", () => {
             transports: ["websocket"],
             reconnection: false,
             autoConnect: false,
-            auth: {
-                token,
-                clientType: "machine-scoped",
-                machineId: "sign-out-everywhere-machine",
-            },
+            auth: buildMachineScopedSocketAuth({ token: machineToken, machineId: machine.id, installationId,
+                installationPublicKey: encodeBase64(installationKeys.publicKey, "base64url"),
+                installationProof: signMachineInstallationProof({ privateKey: installationKeys.secretKey,
+                    payload: { version: 1, accountId: account.id, machineId: machine.id, installationId } }) }),
         });
         const patSocket = ioClient(`http://127.0.0.1:${port}`, {
             path: "/v1/updates",
