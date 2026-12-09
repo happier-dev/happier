@@ -126,10 +126,13 @@ describe('typed inputs across consumer domains', () => {
     // ...a malformed value still fails its schema...
     expect(validateInputFieldValue({ field, type, value: { repositoryId: 1 }, storedValue: true }))
       .toEqual({ status: 'invalid', reasonCode: 'input_type_value_invalid' });
-    // ...and known choices that no longer name it retire it, exactly as before.
-    expect(validateInputFieldValue({ field, type, value: stored, storedValue: true, options: [{ value: { repositoryId: 'two' }, label: 'Two' }] }))
+    const options = [{ value: { repositoryId: 'two' }, label: 'Two' }];
+    // The renderer receives the admitted value even when the editor no longer offers it.
+    expect(validateInputFieldValue({ field, type, value: stored, storedValue: true, options }))
+      .toEqual({ status: 'valid', value: stored });
+    expect(validateInputFieldValue({ field, type, value: stored, options }))
       .toEqual({ status: 'invalid', reasonCode: 'input_type_option_invalid' });
-    // A write still fails closed until its choices are known.
+    // A new selection still fails closed until its choices are known.
     expect(validateInputFieldValue({ field, type, value: stored })).toEqual({ status: 'unavailable', reasonCode: 'input_type_options_unavailable' });
   });
   it('[blocked: authored typed static choices] compares authored options before host normalization', () => {

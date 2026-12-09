@@ -12,7 +12,7 @@ import {
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createArtifactListHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -42,8 +42,10 @@ export function installBoardLibraryTestHarness() {
     });
     let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
     let executorLoader: Awaited<ReturnType<typeof installRealActionExecutorModuleLoader>> | undefined;
-    const restore = async (serverUrl: string, accountId: string) => {
+    const restore = async (serverUrl: string, accountId: string, serverIdentityId?: string) => {
         connection = await restoreServerAccountForTest({ serverUrl, accountId,
+            ...(serverIdentityId ? { serverIdentityId,
+                credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) } } : {}),
             request: home.request,
         });
     };
@@ -71,10 +73,10 @@ export function installBoardLibraryTestHarness() {
             await loadSyncSingletonForTests();
             // Metro's lazy require is a loader boundary. Supply the real evaluated module.
             executorLoader = await installRealActionExecutorModuleLoader();
-            const serverId = await home.addHome({ name: 'Board Home', serverUrl, accountId, serverIdentityId });
+            const serverId = await home.addHome({ name: 'Board Home', serverUrl, accountId, serverIdentityId, currentAccount: Boolean(serverIdentityId) });
             home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
             home.answer(serverId, `POST ${AUTOMATION_QUERY_PATH}`, { body: { automations: [], nextCursor: null } });
-            await restore(serverUrl, accountId);
+            await restore(serverUrl, accountId, serverIdentityId);
             return serverId;
         },
         async switchAccount(serverId: string, serverUrl: string, accountId: string) {

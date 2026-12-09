@@ -1,4 +1,7 @@
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
+import { createWorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import * as React from 'react';
 import { View } from 'react-native';
 import { act } from 'react-test-renderer';
@@ -10,7 +13,7 @@ import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflow
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
-import { widgetInstalledPackage, widgetProjectionOf } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
+import { widgetInstalledPackage, widgetProjectionEntry, widgetProjectionOf } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { MACHINE_BUILTIN_WIDGET_IDS_V1, PROJECT_BUILTIN_WIDGET_IDS_V1, SESSION_COMPANION_BUILTIN_ITEM_IDS, USAGE_BUILTIN_WIDGET_IDS_V1 } from '@happier-dev/protocol/widgets';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { ARTIFACT_LIST_PATH, RUN_STORAGE_PATH, boardDefinitionArtifact, boardRunStoragePage, installBoardLibraryTestHarness } from '../boardLibraryTestHarness';
@@ -249,6 +252,148 @@ describe('AddToBoardPopover library recovery', () => {
         expect(companion.some(id => id.endsWith('session_summary'))).toBe(true);
         expect(found).not.toContain('widget:plugin-acme.widgets/counter');
     });
+    it('offers the one admitted Saved View and places that exact choice from the Board', async () => {
+        const { PUBLIC_ACTION_INPUT_SCHEMAS } = await import('@happier-dev/protocol/actions');
+        const { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema } =
+            await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+        const { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionInputV1Schema,
+            PluginAvailabilityIntentsListActionOutputV1Schema, PluginAvailabilityMaterializationsReadActionOutputV1Schema,
+        } = await import('@happier-dev/protocol/plugins/availability');
+        const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+        const { createPluginTestkit, createTestResourceInvocationContext } = await import('@happier-dev/plugin-sdk/testing');
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { installSessionActionRpcBoundary } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
+        const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
+        const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { defineAnalyticsViewsPlugin } = await import('../../../../../../packages/plugins/analytics-views/src/defineAnalyticsViewsPlugin');
+        const { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEWS_PLUGIN_ID } =
+            await import('../../../../../../packages/plugins/analytics-views/src/actionIds');
+        const plugin = defineAnalyticsViewsPlugin({ pluginId: 'acme.query', localId: 'read' }, { pluginId: 'acme.query', localId: 'list' });
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
+        const accountId = 'account-a';
+        const ownedTitle = 'Owned visits';
+        const ownedId = '9ccef178-2fd8-4219-8314-e89d58594468';
+        const foreignId = 'eeb659bc-98b9-4cd7-8990-aa62e993ab35';
+        const machineId = 'views-machine';
+        const listReads: string[] = [];
+        const widget = plugin.manifest.contributes?.ui?.views?.find(view => view.id === ANALYTICS_VIEW_WIDGET_ID);
+        const type = plugin.manifest.contributes?.inputTypes?.find(type => type.options);
+        const resourceId = type?.options?.resource;
+        const resource = typeof resourceId === 'string' ? kit.registration('resources', resourceId) : undefined;
+        const descriptor = plugin.manifest.contributes?.resources?.find(resource => resource.id === resourceId);
+        if (widget?.container !== 'widget' || !resource || !type || descriptor?.source !== 'dynamic') {
+            throw new Error('Expected the contributed Saved View editor');
+        }
+        const entry = widgetProjectionEntry({ pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: widget.id, target: 'app',
+            title: 'Analytics view', inputs: widget.inputs, inputSchema: widget.inputSchema, sizeDeclaration: widget.sizeDeclaration,
+        });
+        const typeId = `${ANALYTICS_VIEWS_PLUGIN_ID}/${type.id}`;
+        const wire = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1, projection: {
+            v: 2, generation: 1, installedPackagesById: {
+                [ANALYTICS_VIEWS_PLUGIN_ID]: { ...widgetInstalledPackage(ANALYTICS_VIEWS_PLUGIN_ID, 'Analytics Views'),
+                    version: plugin.manifest.version, occurrenceId: entry.occurrenceId },
+            }, resourcesById: {
+                [`${ANALYTICS_VIEWS_PLUGIN_ID}/${descriptor.id}`]: { id: descriptor.id, pluginId: ANALYTICS_VIEWS_PLUGIN_ID,
+                    occurrenceId: entry.occurrenceId, resourceKind: descriptor.kind, scope: descriptor.scope,
+                    execution: descriptor.execution, contentType: descriptor.contentType },
+            }, familiesById: {
+                pluginUi: { family: 'pluginUi', entriesById: { [entry.id]: entry } },
+                inputTypes: { family: 'inputTypes', entriesById: { [typeId]: { id: typeId, pluginId: ANALYTICS_VIEWS_PLUGIN_ID,
+                    pluginVersion: plugin.manifest.version, occurrenceId: entry.occurrenceId, definition: type } } },
+            },
+        } });
+        const projection = normalizePluginUiProjection(wire.projection);
+        const deferred = buildDeferredDaemonProjectionSections(wire);
+        await harness.dispose();
+        const projectionRequests = installSessionActionRpcBoundary(request => {
+            expect(request.method).toBe(`${machineId}:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`);
+            const typeRequest = request.params as { deferredSections?: boolean; sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] } };
+            const read = typeRequest.sectionRead;
+            return read ? deferred.read(read.digest, read.offset, read.includeDigests) : typeRequest.deferredSections ? deferred.manifest : wire;
+        });
+        serverId = await harness.connect('http://board-add-views.test', accountId, 'srv_board_add_views');
+        harness.answerDefinitions(serverId, { body: [] });
+        harness.home.answer(serverId, RUN_STORAGE_PATH, { body: await boardRunStoragePage([]) });
+        harness.home.answer(serverId, PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'], {
+            body: PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse({ availabilityCursor: 0, snapshots: [] }),
+        });
+        harness.home.answer(serverId, PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], { select: raw => {
+            const { pluginIds } = PluginAvailabilityIntentsListActionInputV1Schema.parse(raw);
+            return { body: PluginAvailabilityIntentsListActionOutputV1Schema.parse({ availabilityCursor: 0, pluginIds: [], failedPluginIds: [],
+                intentReads: (pluginIds ?? []).map(pluginId => ({ pluginId, response: { availabilityCursor: 0,
+                    hostingCapability: { enabled: false }, intent: null, release: null, packageAssets: [], uiArtifacts: [],
+                } })),
+            }) };
+        } });
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const widgetScope = { ...lifetime.scope, owner: { kind: 'workBoard' as const, boardId: 'board-views' } };
+        const board = createWorkBoardV1({ id: widgetScope.owner.boardId, name: 'Views Board' });
+        harness.home.artifacts(serverId).replaceStoredRow({
+            id: board.id, header: encodePlainArtifactStoredContent(buildWorkBoardArtifactHeaderV1(board)),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(board) }),
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1,
+            seq: 1, createdAt: 1, updatedAt: 1, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+        });
+        const boundary = await answerExternalActionAccountForHome(harness.home, serverId, {
+            actionId: 'action.options.resolve', machineId, tokenEpoch: 0, requesterInvocation: 'required',
+            execute: async (payload, { authorization }) => {
+                const input = PUBLIC_ACTION_INPUT_SCHEMAS['action.options.resolve'].parse(payload);
+                expect(input.consumer).toMatchObject({ kind: 'widget', surface: widgetScope });
+                expect(authorization.binding.accountId).toBe(accountId);
+                const optionsPage = JSON.parse(String(await resource.read(createTestResourceInvocationContext({
+                    readAction: async ref => {
+                        expect(ref).toEqual({ pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.list });
+                        // The daemon boundary projects only the requester-admitted list, never the foreign row.
+                        const rows = [
+                            { owner: accountId, artifactId: ownedId, header: { title: ownedTitle } },
+                            { owner: 'account-b', artifactId: foreignId, header: { title: 'Foreign visits' } },
+                        ];
+                        listReads.push(authorization.binding.accountId);
+                        return { ok: true, result: { items: rows.filter(row => row.owner === authorization.binding.accountId) } };
+                    },
+                }))));
+                return { actionId: 'widgets.item.add', fieldPath: input.fieldPath, optionsSourceId: null, ...optionsPage };
+            },
+        });
+        await publishMachineInventoryForTest(lifetime.scope, [createHydratedPlainMachineFixture({
+            id: machineId, accountId, machine: { activeAt: Date.now(), access: boundary.machine.access,
+                installationId: boundary.machine.installationId, installationPublicKey: boundary.machine.installationPublicKey },
+        })]);
+        const addInstance = vi.fn(async () => ({ ok: true as const }));
+        const mounted = await renderScreen(
+            <AppShellPluginUiProjectionValueProvider value={{ pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current',
+                interactionEnabled: true, machineId, serverId: lifetime.scope.serverId, platform: 'web',
+                accountLifetime: lifetime, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {} }}>
+                {React.cloneElement(picker(), { widgets: { scope: widgetScope, instances: [], addInstance } })}
+            </AppShellPluginUiProjectionValueProvider>,
+        );
+        try {
+            await flushHookEffects({ cycles: 4 });
+            expect(listReads).toEqual([]);
+            await act(async () => { mounted.findByType(SelectionList).props.onSelect(`widget:plugin-${ANALYTICS_VIEWS_PLUGIN_ID}/${widget.id}`); });
+            await vi.waitFor(() => expect(listReads, JSON.stringify({ text: mounted.getTextContent(),
+                projectionRequests: projectionRequests.map(request => request.method),
+                paths: harness.home.requests.map(request => request.path),
+            })).toEqual([accountId]));
+            const field = 'board-add.gallery.detail.field.artifactId';
+            await waitForHomeGovernance(() => expect(mounted.findAllHostsByTestId(`${field}.control.trigger`).length).toBeGreaterThan(0));
+            await mounted.pressByTestIdAsync(`${field}.control.trigger`);
+            await waitForHomeGovernance(() => expect(mounted.findAllHostsByTestId(`${field}.option.0`).length).toBeGreaterThan(0));
+            expect(mounted.getTextContent()).toContain(ownedTitle);
+            expect(mounted.getTextContent()).not.toContain('Foreign visits');
+            expect(mounted.findAllHostsByTestId(`${field}.option.1`)).toHaveLength(0);
+            await mounted.pressByTestIdAsync(`${field}.option.0`);
+            await mounted.pressByTestIdAsync('board-add.gallery.detail.submit');
+            await waitForHomeGovernance(() => expect(addInstance).toHaveBeenCalledExactlyOnceWith(
+                expect.objectContaining({ bindings: { artifactId: { kind: 'value', value: ownedId } } }), { place: false, size: 'wide' },
+            ));
+        } finally {
+            await mounted.unmount();
+            await kit.dispose();
+        }
+    });
+
     it.each(['refused', 'pending'] as const)('opens a picked widget in the shared Add surface and shows a %s Add there without adding twice', async kind => {
         harness.answerDefinitions(serverId, { body: [] });
         harness.home.answer(serverId, RUN_STORAGE_PATH, { body: await boardRunStoragePage([]) });

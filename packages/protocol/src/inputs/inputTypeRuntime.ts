@@ -136,8 +136,8 @@ export function readInputFieldSelectedValues(field: Pick<InputFieldHint, 'widget
 
 /**
  * Full admission fails closed until every declared choice constraint is available. A `storedValue`
- * was admitted when it was written: choices are needed to pick a value, not to show one, so
- * unknown choices never retire it, while known choices that no longer name it still do.
+ * was admitted when it was written. Dynamic options guide selection in the editor;
+ * the renderer owns the stored reference's availability.
  */
 export function validateInputFieldValue(params: Readonly<{
   field: InputFieldHint; value: JsonValue; type?: ResolvedInputTypeV1 | null;
@@ -149,7 +149,7 @@ export function validateInputFieldValue(params: Readonly<{
   if (params.contextBound) return schema;
   const constraint = readInputFieldOptionsConstraint(params.field, params.type, params.viewerPurpose, params);
   if (params.field.allowCustomValue === true && constraint.kind === 'none') return schema;
-  const options = constraint.kind === 'static' ? constraint.options : params.options;
+  const options = constraint.kind === 'static' ? constraint.options : params.storedValue ? undefined : params.options;
   if (constraint.kind === 'dynamic' && options === undefined && !params.storedValue)
     return { status: 'unavailable', reasonCode: 'input_type_options_unavailable' };
   const values = readInputFieldSelectedValues(params.field, params.value);

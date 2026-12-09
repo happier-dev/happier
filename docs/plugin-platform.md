@@ -386,7 +386,9 @@ the continuation and any empty action from a complete, empty first page.
 alongside the empty-inventory message. Pressing it opens the destination through
 the enclosing surface’s navigation binding, subject to normal destination
 admission. It leaves the form draft intact. The input-type owner validates
-option values before disclosure.
+option values before disclosure. Widget editors discover dynamic choices while
+their input step is open. The stored widget passes its schema-validated value
+to the renderer, whose own read admits the reference and reports unavailability.
 
 Query operands never select Resource authority. Headless reads use the admitted
 global or Session scope and the existing read-only `readAction` custody binding.

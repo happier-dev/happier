@@ -15,11 +15,9 @@ import { WidgetMachineNoticeBoundary } from './WidgetMachineNotice';
 import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import type { WidgetPresentation } from '@/sync/domains/plugins/ui/widgetContract';
 import {
-    AppBuiltinDynamicOptionsBridge,
     isStaticAppBuiltinWidgetDescriptor,
     useConfiguredAppBuiltinWidgetTarget,
     useConfiguredWidgetTarget,
-    type AppBuiltinOptionReadsStateLookup,
 } from '@/sync/domains/widgets/useConfiguredWidgetTarget';
 import type { WidgetInputRepairOutcome } from '@/sync/domains/widgets/widgetBinding';
 import { useWidgetDefinition, type MountedWidgetDefinitionV1 } from '@/sync/domains/widgets/useWidgetDefinition';
@@ -72,33 +70,17 @@ export type WidgetSurfaceProps = Readonly<{
 }>;
 
 function StaticAppBuiltinInstanceBody(props: WidgetSurfaceProps & Readonly<{ descriptor: WidgetCandidate }>): React.ReactElement {
-    const [optionReadsState, setOptionReadsState] = React.useState<AppBuiltinOptionReadsStateLookup | undefined>(undefined);
-    const handleOptionStateChange = React.useCallback((nextState: AppBuiltinOptionReadsStateLookup) => {
-        setOptionReadsState(() => nextState);
-    }, []);
-    const { resolution, optionRequests, refreshKey } = useConfiguredAppBuiltinWidgetTarget(props, optionReadsState);
+    const resolution = useConfiguredAppBuiltinWidgetTarget(props);
     useReportBindingDemand(resolution.status);
-    const optionsBridge = optionRequests.length > 0
-        ? <AppBuiltinDynamicOptionsBridge
-            requests={optionRequests}
-            refreshKey={refreshKey}
-            serverId={props.scope.serverId}
-            machineId={props.appRuntime.machineId}
-            pluginUiProjection={props.appRuntime.pluginUiProjection}
-            accountLifetime={props.appRuntime.accountLifetime}
-            retentionOwner={props.instance}
-            onStateChange={handleOptionStateChange}
-        />
-        : null;
     const definition = props.instance.definition;
     if (definition.kind === 'builtin') {
-        if (resolution.status !== 'ready') return <>{optionsBridge}<ConfiguredWidgetRefusal resolution={resolution} testID={props.testID} onRepairInputs={props.onRepairInputs} onManagePlugin={props.onManagePlugin} /></>;
-        if (props.reference !== undefined) return <>{optionsBridge}{props.reference}</>;
+        if (resolution.status !== 'ready') return <ConfiguredWidgetRefusal resolution={resolution} testID={props.testID} onRepairInputs={props.onRepairInputs} onManagePlugin={props.onManagePlugin} />;
+        if (props.reference !== undefined) return <>{props.reference}</>;
         const descriptor = readBuiltinWidgetDescriptorV1(definition);
-        if (descriptor) return <>{optionsBridge}<BuiltinWidgetBody id={descriptor.definition.id} target={resolution.target}
-            input={resolution.input} serverId={props.scope.serverId} testID={props.testID} /></>;
+        if (descriptor) return <BuiltinWidgetBody id={descriptor.definition.id} target={resolution.target}
+            input={resolution.input} serverId={props.scope.serverId} testID={props.testID} />;
     }
-    return <>{optionsBridge}<UnavailableInstalledWidget unresolved={{ state: 'unavailable', reasonCode: 'widget_type_unavailable' }} testID={props.testID} /></>;
+    return <UnavailableInstalledWidget unresolved={{ state: 'unavailable', reasonCode: 'widget_type_unavailable' }} testID={props.testID} />;
 }
 
 function InstalledInstanceBody(props: WidgetSurfaceProps & Readonly<{ descriptor: WidgetCandidate }>): React.ReactElement {

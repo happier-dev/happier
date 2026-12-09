@@ -37,7 +37,7 @@ import { buildPluginMountedActionsProjectionV2, buildResourcesById } from '../..
 import { readInstalledPluginCatalog } from '../../../../../cli/src/plugins/projection/catalog/installed';
 import { clearDaemonMergedProjectionCacheForTests } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { defineAnalyticsViewsPlugin } from '../../../../../../packages/plugins/analytics-views/src/defineAnalyticsViewsPlugin';
-import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEW_DOCUMENT_ID } from '../../../../../../packages/plugins/analytics-views/src/actionIds';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_ACTION_IDS } from '../../../../../../packages/plugins/analytics-views/src/actionIds';
 
 const rpc = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () =>
@@ -69,7 +69,11 @@ it.each([
     const artifactId = 'fa23cbbb-40a9-4c55-8189-3acdb9a03f4e';
     const viewManifest = analytics ? PluginPortableReleaseManifestV1Schema.parse(defineAnalyticsViewsPlugin({
         pluginId: 'acme.query-source', localId: 'read',
-    }).manifest) : null;
+    }, { pluginId: 'acme.query-source', localId: 'list' }).manifest) : null;
+    const inputType = viewManifest?.contributes.inputTypes?.[0];
+    const optionsResource = inputType?.options?.resource;
+    const optionsResourceId = typeof optionsResource === 'string' ? optionsResource : optionsResource?.localId;
+    const excludedArtifactId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
     if (viewManifest) installBundledPluginUiDeclarationsForTest([{
         pluginId, pluginVersion: viewManifest.version, displayName: 'Analytics Views',
         packageName: '@happier-dev/plugins-analytics-views', normalizedManifest: viewManifest,
@@ -89,12 +93,17 @@ it.each([
         })] })),
     };
     const http = createHomeHubArtifactHttpBoundary(accountId, undefined, { machines: rows, pluginMaterializations: httpMaterializations });
+    const optionActionRequests: string[] = [];
     if (analytics) setSocketInitialCurrentnessBoundary(() => createPlainAccountEncryptionCurrentnessFixture());
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://widget-auto.test', serverIdentityId, accountId,
         configureSocket: configureConnectedServerSocketBoundary,
-        request: async (url, init) => new URL(String(url)).pathname === '/v1/machines/read-batch'
-            ? createMachineReadBatchResponseFixture(init?.body, id => rows.find(row => row.id === id) ?? null)
-            : http.request(url, init) });
+        request: async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path.includes('action.options.resolve')) optionActionRequests.push(path);
+            return path === '/v1/machines/read-batch'
+                ? createMachineReadBatchResponseFixture(init?.body, id => rows.find(row => row.id === id) ?? null)
+                : http.request(url, init);
+        } });
     const lifetime = captureActiveServerAccountScopeLifetime()!;
     const surface = { pluginId, localId: analytics ? ANALYTICS_VIEW_WIDGET_ID : 'latest' };
     const contributionProtocol = { id: 'widget-details', version: 1 } as const;
@@ -107,13 +116,18 @@ it.each([
         }).point(),
     } }).manifest.contributes : {};
     const widgetPlugin = (version = viewManifest?.version ?? '1.0.0') => ({ manifest: createPluginManifestV2Fixture({ id: pluginId, version, contributes: { ...pointDeclarations,
-            ...(viewManifest ? { ui: viewManifest.contributes.ui } : {}),
-            actions: [{ id: 'list', title: 'List entries', scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe', execution: { target: 'daemon' } }],
+            ...(viewManifest ? { ui: viewManifest.contributes.ui, inputTypes: viewManifest.contributes.inputTypes } : {}),
+            actions: viewManifest?.contributes.actions?.filter(action => action.id === ANALYTICS_VIEW_ACTION_IDS.list)
+                ?? [{ id: 'list', title: 'List entries', scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe', execution: { target: 'daemon' } }],
             resources: viewManifest?.contributes.resources ?? [{ id: 'latest', source: 'dynamic', kind: 'config',
                 scope: 'global', contentType: 'text/plain' }],
         } }), files: { 'daemon.mjs': analytics
             ? `export function activate(api) {
-                api.actions.register('list', () => ({ entries: ['latest'] }));
+                api.actions.register('${ANALYTICS_VIEW_ACTION_IDS.list}', () => ({ items: [] }));
+                api.resources.registerDynamicResource('${optionsResourceId}', {
+                    read: () => JSON.stringify({ options: [] }),
+                    observe: () => ({ dispose() {} }),
+                });
                 api.resources.registerDynamicResource('${ANALYTICS_VIEW_DOCUMENT_ID}', {
                     read({ context }) {
                         if (context.launchInput?.artifactId !== '${artifactId}') throw new Error('Expected the saved View binding');
@@ -174,6 +188,10 @@ it.each([
             const entry = projection.surfacePlacementsById[entryId]!;
             return { machineId, serverId: lifetime.scope.serverId, serverIdentityId, phase: 'current' as const, interactionEnabled: true,
                 projection: { ...projection, actionsById,
+                    ...(inputType ? { inputTypesById: { [`${pluginId}/${inputType.id}`]: {
+                        id: `${pluginId}/${inputType.id}`, pluginId, pluginVersion: version,
+                        occurrenceId, executionOrigin, definition: inputType,
+                    } } } : {}),
                     resourcesById: buildResourcesById(registry.contributes, [], { [pluginId]: executionOrigin }),
                     surfacePlacementsById: { ...projection.surfacePlacementsById, [entryId]: {
                         ...entry, executionOrigin, runtime: { resourceCapability: analytics
@@ -208,7 +226,7 @@ it.each([
         if (!accountProjection?.surfacePlacementsById[`surfacePlacement:${pluginId}:${surface.localId}`]) {
             throw new Error('Expected the bundled Analytics View placement');
         }
-        projection = accountProjection;
+        projection = mergeInstalledPluginUiProjections([accountProjection], union.pluginUiProjection)!;
     }
     const releaseProjection = publishCommittedAppShellPluginUiProjection(() => projection,
         id => candidates.getSnapshot().get(id) ?? null);
@@ -280,6 +298,11 @@ it.each([
             return { ok: true, result: { entries: ['latest'] } };
         }
         if (request.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ && !analytics) return resourceResponse;
+        if (request.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ && analytics) {
+            const payload = request.payload as { resource?: { localId: string }; context?: { launchInput?: { artifactId?: string } } };
+            if (payload.resource?.localId === ANALYTICS_VIEW_DOCUMENT_ID && payload.context?.launchInput?.artifactId === excludedArtifactId)
+                return DaemonPluginUiResourceReadResponseSchema.parse({ ok: false, code: 'analytics_view_not_found', reason: 'not_found' });
+        }
         if (analytics && handlers.has(request.method)) return handlers.get(request.method)!(request.payload);
         throw new Error(`Unexpected widget RPC: ${request.method}`);
     });
@@ -291,8 +314,8 @@ it.each([
         projectRef: checkout, activeCheckout: checkout, authority: lifetime }) : undefined;
     const owner = analytics ? { kind: 'workBoard' as const, boardId: 'orders-board' }
         : projectContext ? { kind: 'project' as const, projectId: projectContext.target!.projectKey } : { kind: 'home' as const };
-    const renderWidget = () => <InjectedAuthProvider credentials={connection.credentials}><WidgetSurface scope={{ ...lifetime.scope, owner }}
-        instance={{ v: 1, id: 'latest-copy', definition, bindings: analytics ? { artifactId: { kind: 'value', value: artifactId } } : {} }} descriptor={readWidgetDescriptor(projection, definition)}
+    const renderWidget = (savedArtifactId = artifactId) => <InjectedAuthProvider credentials={connection.credentials}><WidgetSurface scope={{ ...lifetime.scope, owner }}
+        instance={{ v: 1, id: 'latest-copy', definition, bindings: analytics ? { artifactId: { kind: 'value', value: savedArtifactId } } : {} }} descriptor={readWidgetDescriptor(projection, definition)}
         providedContext={{}} projectContext={projectContext} appRuntime={{ ...runtime, pluginUiProjection: projection }} recordRevision="latest:1" presentation="content" testID="widget-auto" /></InjectedAuthProvider>;
     const screen = await renderScreen(renderWidget());
     try {
@@ -301,15 +324,12 @@ it.each([
         }));
         await flushHookEffects();
         if (analytics) {
-            await vi.waitFor(() => expect(screen.tree.root.findAllByType(PluginSurfaceHost)).toHaveLength(1));
+            await vi.waitFor(() => expect(screen.tree.root.findAllByType(PluginSurfaceHost), screen.getTextContent()).toHaveLength(1));
             expect(daemon.registry.getPluginUiResourceCapability?.(pluginId)).toEqual({ readable: true, dynamic: true });
             await vi.waitFor(() => expect(rpc.mock.calls.map(([request]) => request)).toContainEqual(expect.objectContaining({
                 method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
                 payload: expect.objectContaining({ deferredSections: true }),
             })));
-            // Mirror the app shell's publication after the surfaced Machine demand.
-            projection = mergeInstalledPluginUiProjections([projection], union.pluginUiProjection)!;
-            await screen.update(renderWidget());
             await vi.waitFor(() => {
                 expect(rpc.mock.calls.map(([request]) => request), screen.getTextContent()).toContainEqual(expect.objectContaining({
                     method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ,
@@ -318,6 +338,22 @@ it.each([
                 }));
                 expect(screen.getTextContent()).toContain('Recent orders row');
             });
+            const optionReads = () => rpc.mock.calls.map(([request]) => request).filter(request =>
+                request.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ && request.payload?.resource?.localId === optionsResourceId);
+            expect(optionReads()).toHaveLength(0);
+            expect(optionActionRequests).toHaveLength(0);
+            await screen.update(renderWidget(excludedArtifactId));
+            await vi.waitFor(() => {
+                expect(rpc.mock.calls.map(([request]) => request)).toContainEqual(expect.objectContaining({
+                    method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ,
+                    payload: expect.objectContaining({ resource: { pluginId, localId: ANALYTICS_VIEW_DOCUMENT_ID },
+                        context: expect.objectContaining({ launchInput: { artifactId: excludedArtifactId } }) }),
+                }));
+                expect(screen.findByTestId('plugin-declarative-document-source-status:unavailable')).not.toBeNull();
+                expect(screen.getTextContent()).not.toContain('Recent orders row');
+            });
+            expect(optionReads()).toHaveLength(0);
+            expect(optionActionRequests).toHaveLength(0);
             return;
         }
         expect(screen.tree.root.findAllByType(PluginHostedWebPane), JSON.stringify(screen.tree.root.findAll(node => node.props.diagnosticCode)
