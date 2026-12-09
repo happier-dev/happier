@@ -9,7 +9,7 @@ import {
 } from "@/app/plans/accountPlanAddOns";
 import { readBackupVaultConfig, type BackupVaultConfig } from "@/app/plans/backupVaultConfig";
 import { markAccountChangedForPlanInTx, writeAccountPlanStateInTx, type AccountPlanColumns, type AccountPlanSource } from "@/app/plans/accountPlanState";
-import { admittedAlwaysOnChangePhases } from "@/app/plans/alwaysOnAddOnChange";
+import { admittedAlwaysOnChangePhases, admitLapsedAlwaysOnAddOnRevocationInTx } from "@/app/plans/alwaysOnAddOnChange";
 import { inTx, type Tx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/db";
 import { readPolarVoicePackOrders } from "@/app/voice/voicePacksConfig";
@@ -19,6 +19,7 @@ import { clearBackupVaultLapseInTx, eraseExpiredBackupVaultForAccount, markBacku
 import { deliverDueBackupVaultLapseNotices } from "@/app/backupVault/lapseNotices";
 import { readKnownVoicePackOrderIds, reconcileVoicePackOrdersInTx } from "@/app/plans/creditLedgerFacade";
 
+import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { finishAddOnChangesSeenInBillingSnapshotInTx, type ObservedAlwaysOnAddOnChanges } from "./polarAddOnSnapshot";
 import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
 import { isMonthlySubscription, isPossibleActiveBackupVaultSubscription, readLiveBackupVaultTier, resolvePolarBillingProductKind } from './polarProductFacts';
@@ -411,7 +412,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
     const [destination, ...sources] = await Promise.all([read(first), ...rest.map(read)] as const);
 
     const apply = async () => {
-        const lapsedAddOnSubscriptionIds: string[] = [];
+        const lapsedAddOnChanges: ObservedAlwaysOnAddOnChanges[] = [];
         const referralCreditReferrers = new Map<string, readonly PolarSubscription[] | null>();
         const playCreditReferrers = new Map<string, RevenueCatSubscriber | null>();
         const canceledBackupVaultLapses = new Map<string, { lapsedAt: string; orders: PolarOrder[] }>();
@@ -497,8 +498,17 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 );
                 let effectiveAddOns = addOns;
                 if (addOns && alwaysOnPlanId !== null && !keepsAlwaysOnPlan) {
-                    for (const sub of [addOns.managedServers, addOns.serverMonitors]) {
-                        if (sub) lapsedAddOnSubscriptionIds.push(sub.id, ...sub.duplicateIds);
+                    const revocations: string[] = [];
+                    for (const addOn of ["managedServers", "serverMonitors"] as const) {
+                        const sub = addOns[addOn];
+                        if (!sub) continue;
+                        revocations.push(await admitLapsedAlwaysOnAddOnRevocationInTx(tx, {
+                            accountId: account.id, addOn, productId: sub.productId,
+                            subscriptionIds: [sub.id, ...sub.duplicateIds],
+                        }));
+                    }
+                    if (revocations.length > 0) {
+                        lapsedAddOnChanges.push({ accountId: account.id, subscriptions, observedChangeIds: revocations });
                     }
                     effectiveAddOns = { managedServers: null, serverMonitors: null };
                 }
@@ -525,9 +535,9 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         const config = table.config;
         if (config && polar) await schedulePolarReferralCreditsForRenewal(polar, config, referralCreditReferrers);
         if (config && deps.revenueCat) await schedulePlayReferralCredits(deps.revenueCat, config, playCreditReferrers, now);
-        if (deps.polar?.revokeSubscription) {
-            for (const subscriptionId of new Set(lapsedAddOnSubscriptionIds)) {
-                await deps.polar.revokeSubscription(subscriptionId);
+        if (polar) {
+            for (const snapshot of lapsedAddOnChanges) {
+                await recoverPendingPolarAddOnChanges(snapshot, { polar, env: deps.env });
             }
         }
         for (const [accountId, { lapsedAt, orders }] of canceledBackupVaultLapses) {

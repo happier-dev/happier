@@ -34,7 +34,7 @@ import { createPresentUserSessionAccessAuthentication } from "@/app/session/acce
 import { setSessionPin } from "@/app/session/organization/organizationMutations";
 import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
 import { startBillingReconciliationWorker } from "./billingReconciliationWorker";
-import { clearProviderPlanCandidatesInTx, readProviderPlanCandidatesInTx } from "./providerPlanCandidates";
+import { clearProviderPlanCandidatesInTx, readDueAccountBillingIds, readProviderPlanCandidatesInTx } from "./providerPlanCandidates";
 import { billingRoutes } from "./registerBillingRoutes";
 import { reconcileBillingForRef } from "./reconcileBilling";
 import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
@@ -866,6 +866,7 @@ describe("Polar billing end to end on a real database", () => {
         const polar = createFakePolar();
         let lockVerifiedOutsideTx = false;
         let activeAccountIdForLockCheck: string | null = null;
+        let failNextRevocation = false;
         let markSnapshotRead!: () => void;
         const snapshotRead = new Promise<void>(resolve => { markSnapshotRead = resolve; });
         let releaseSnapshot!: () => void;
@@ -881,6 +882,10 @@ describe("Polar billing end to end on a real database", () => {
                     update: { value: "ok" },
                 });
                 lockVerifiedOutsideTx = true;
+            }
+            if (init?.method === "DELETE" && failNextRevocation) {
+                failNextRevocation = false;
+                return new Response(null, { status: 503 });
             }
             const response = await polar.fetchImpl(input, init);
             if (pauseNextSubscriptionRead && new URL(String(input)).pathname === "/v1/subscriptions/") {
@@ -951,9 +956,17 @@ describe("Polar billing end to end on a real database", () => {
             }
             expect((await readPlan()).offers?.alwaysOn?.managedServers.addOnUnits).toBe(1);
 
-            // 4. When Pro lapses, live add-on subscriptions are revoked in Polar and cleared locally.
+            // 4. A provider outage after local lapse must leave the Account due for recovery.
             proSub.status = "canceled";
-            expect((await webhook()).statusCode).toBe(200);
+            failNextRevocation = true;
+            expect((await webhook()).statusCode).toBe(502);
+            expect((await readPlan()).offers?.alwaysOn?.managedServers.addOnUnits).toBe(0);
+            expect(dup1.status).toBe("active");
+            const dueIds: string[] = [];
+            for await (const id of readDueAccountBillingIds(new Date(), true)) dueIds.push(id);
+            expect(dueIds).toContain(accountId);
+            const client = createPolarClient({ accessToken: "fixture", webhookSecret: null, baseUrl: "https://api.polar.sh" }, wrappedFetch);
+            await reconcileBillingForRef(accountId, { env, polar: client });
             expect(polar.state.unitMutations).toContainEqual({ method: "DELETE", id: String(dup1.id), body: null });
             expect(dup1.status).toBe("canceled");
             expect((await readPlan()).offers?.alwaysOn?.managedServers.addOnUnits).toBe(0);
