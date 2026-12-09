@@ -16,7 +16,6 @@ import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/exe
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
-import * as externalActionPhase from '@/daemon/externalActions/externalActionPhase';
 import * as agentIsolationLaunchPolicy from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { reachabilityConnectorSubject } from '@/machines/reachability/prepareReachabilityJoinCredential';
@@ -340,20 +339,19 @@ describe('reviewed role Require', () => {
       if (!review.plan?.basis.credentialFileReview) throw new Error('Expected the real reviewed protected key path');
       const input = { machineId, config: selected.config, credentialRefs: selected.credentialRefs };
       const children = [
+        { action: { pluginId: authoredProvider.pluginId, localId: 'inspect' }, role: 'inspect',
+          input: { ...input, membershipIntent: 'join' } },
         { action: { pluginId: authoredProvider.pluginId, localId: 'inspect' }, role: 'inspect', input },
         { action: { pluginId: authoredProvider.pluginId, localId: 'join' }, role: 'join',
           input: { ...input, setupCredentialFile: review.plan.basis.credentialFileReview.path } },
       ];
       let replayRootVerifications = 0;
-      let requesterAcquisitionVerifications = 0;
-      // Observe proof publication without replacing any internal behavior.
-      // Later native readers may consume its lazy currentness separately.
+      // Reopening private requester custody before proof publication must reuse
+      // the original Home admission. Later native readers own their own currentness.
       const retainedProofs = vi.spyOn(agentIsolationLaunchPolicy, 'retainVerifiedExternalActionRequester');
-      const requesterStages = vi.spyOn(externalActionPhase, 'runTracedExternalActionStage');
       const configured = await executeReviewedReachabilityConfigure(fixture, api, review, {
         beforeDecision() {
           retainedProofs.mockClear();
-          requesterStages.mockClear();
           const post = vi.mocked(axios.post).getMockImplementation();
           if (!post) throw new Error('The Home transport fixture is unavailable');
           vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
@@ -361,10 +359,6 @@ describe('reviewed role Require', () => {
               if (!retainedProofs.mock.calls.some(([proof]) => proof.authorization.binding.actionId === 'machines.reachability.configure')
                 && fixture.home.approvalRequests().some(request => request.status === 'approved' || request.status === 'executing')) {
                 replayRootVerifications++;
-                // Credential reacquisition has its own existing root owner;
-                // count it separately from origin admission/replay proof.
-                requesterAcquisitionVerifications = requesterStages.mock.calls.filter(([actionId, , stage]) =>
-                  actionId === 'machines.reachability.configure' && stage === 'requester.root_verification').length;
               }
             }
             return post(url, body, config);
@@ -375,9 +369,7 @@ describe('reviewed role Require', () => {
           expect(request.preview).toMatchObject({ hostReviewedChildren: { children } });
         },
       });
-      expect({ replay: replayRootVerifications - requesterAcquisitionVerifications,
-        requesterAcquisition: requesterAcquisitionVerifications }, 'Home root verifications before replay proof publication')
-        .toEqual({ replay: 1, requesterAcquisition: 1 });
+      expect(replayRootVerifications, 'Home root verifications before replay proof publication').toBe(1);
       expect(parseCompletedReachabilityConfigure(configured.result)).toMatchObject({
         status: 'applied', selections: [selected],
         observation: { privateNetworks: [expect.objectContaining({ state: 'ready' })] },
