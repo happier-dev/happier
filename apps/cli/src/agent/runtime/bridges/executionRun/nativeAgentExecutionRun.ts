@@ -1081,6 +1081,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             ? { causalPermissionAuthority: params.options.causalPermissionAuthority }
             : {}),
     });
+    const openReviewWork = params.options.start?.openReviewWork;
     const sanitizeProviderDiagnosticText =
         params.options.sanitizeProviderDiagnosticText ?? ((value: string) => value);
     const ownedAbortController = new AbortController();
@@ -1743,6 +1744,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                         profile,
                         ...boundedOpenInputs,
                         input,
+                        ...(openReviewWork ? { openReviewWork } : {}),
                         ...(params.options.start?.localInputId
                             ? { localInputId: params.options.start.localInputId }
                             : {}),
@@ -1790,6 +1792,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     cwd: params.options.cwd,
                     profile,
                     ...boundedOpenInputs,
+                    ...(openReviewWork ? { openReviewWork } : {}),
                     ...(meta?.causalPermissionAuthority
                         ? { causalPermissionAuthority: meta.causalPermissionAuthority }
                         : {}),

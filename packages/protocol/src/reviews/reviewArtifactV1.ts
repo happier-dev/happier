@@ -160,6 +160,7 @@ type Opened = Readonly<{ artifactId: string; header: Readonly<Record<string, unk
   update?: ReviewArtifactTransportV1['update'] }>;
 /** Internal mutation result; only reviewRound crosses an Action or Workflow boundary. */
 export type ReviewRecordStartResultV1 = Readonly<{ reviewRound: ReviewRoundBindingV1;
+  retryFromRuns?: Readonly<Record<string, string>>;
   updateHandle: Opened & Readonly<{ body: string }> }>;
 export interface ReviewArtifactTransportV1 {
   read(artifactId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<Opened | null>;
@@ -174,7 +175,8 @@ export type ReviewRoundStartV1 = Readonly<{ reviewId: string; title: string; sub
   sourceKind: ReviewSourceKindV1; projectSourceId?: string; workflowId?: string; workflowRunId?: string; comparisonId?: string;
   comparisonCapture?: ReviewRoundComparisonCaptureV1; sourceSessionId?: string;
   reviewerIds: readonly string[]; reviewerDisplayNames?: Readonly<Record<string, string>>;
-  reviewerAgentIds?: Readonly<Record<string, string>>; startedAt: number; initialState?: 'running' | 'completed'; newRound?: boolean; signal?: AbortSignal }>;
+  reviewerAgentIds?: Readonly<Record<string, string>>; startedAt: number; initialState?: 'running' | 'completed'; newRound?: boolean;
+  retryWorkflowRunId?: string; signal?: AbortSignal }>;
 export type ReviewRoundSettlementV1 = Readonly<ReviewRoundBindingV1 & {
   outcome: Exclude<ReviewRoundStateV1, 'running'>; finishedAt: number; runs: readonly ReviewRunReferenceV1[];
   /** Only start-admission cleanup carries the original completed creation revision. */
@@ -255,6 +257,11 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
       input.signal?.throwIfAborted();
       const start = async (row: Opened | null, update: ReviewArtifactTransportV1['update']): Promise<ReviewRecordStartResultV1> => {
         const previous = row ? openReviewArtifactV1(row) : null;
+        const retrySource = input.retryWorkflowRunId && previous?.rounds.find(round => round.runs.some(run =>
+          run.kind === 'workflow' && run.runId === input.retryWorkflowRunId));
+        const retryFromRuns = retrySource && Object.fromEntries((retrySource.reviewerOutcomes ?? [])
+          .flatMap(outcome => outcome.runId && outcome.outcome !== 'completed' && input.reviewerIds.includes(outcome.reviewerId)
+            ? [[outcome.reviewerId, outcome.runId]] : []));
         const lastOrdinal = previous?.rounds.at(-1)?.ordinal ?? 0;
         const ordinal = lastOrdinal + 1;
         // A selected retry omits other slots; their admitted identities still belong to
@@ -311,6 +318,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
           revision = result.revision;
         }
         return { reviewRound: { reviewId: input.reviewId, roundOrdinal: ordinal },
+          ...(retryFromRuns && Object.keys(retryFromRuns).length > 0 ? { retryFromRuns } : {}),
           updateHandle: { artifactId: input.reviewId, ...nextContent, revision } };
       };
       return input.newRound ? withUpdate(input.reviewId, start, input.signal) : start(null, transport.update);

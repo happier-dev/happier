@@ -1508,6 +1508,9 @@ and endpoint keys to suppress repository dotenv overrides. Native login pins the
 selected harness; a supplied Gateway key retains the existing Gateway route.
 These controls select the route; they do not establish credential validity or
 entitlement. This does not add general DeepSec Sessions or Session resume.
+Finite repository audit retries use the existing Review round and Run retention
+owners. The host gives the admitted reviewer a private copy of its saved scan
+work. DeepSec runs its native project processing and export in that directory.
 
 The generic Anthropic-compatible catalog parser and Claude's static model catalog
 share the Protocol-owned model-name and effort-option projection at

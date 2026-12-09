@@ -2,14 +2,18 @@ import { configuration } from '../configuration';
 import { logger } from '../ui/logger';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, statSync, watch, type BigIntStats, type FSWatcher } from 'node:fs';
-import { lstat, mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { DaemonExecutionRunMarkerPersistenceReadSchema, DaemonExecutionRunMarkerOwnerWriteSchema, DaemonExecutionRunMarkerSchema } from '@happier-dev/protocol/daemon/executionRuns';
 import type { DaemonExecutionRunMarker, DaemonExecutionRunMarkerPersistenceRead, DaemonExecutionRunMarkerOwnerWrite } from '@happier-dev/protocol';
 import { WorkerUpdateV1Schema } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { FollowPolicyV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
-import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { readRetainedReviewFindings } from '@/agent/reviews/normalize/readRetainedReviewFindings';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readOrCreateDeviceLocalSecretStorage } from './deviceLocalSecretStorage';
@@ -924,11 +928,85 @@ export async function removeExecutionRunMarker(runId: string): Promise<void> {
 /** The bridge admits deletion; this writer removes only Happier-owned history. */
 export async function deleteRetainedExecutionRunHistory(runId: string): Promise<void> {
   await serializeRetainedStateWrite(runId, async () => {
+    await rm(finiteReviewWorkRoot(runId), { recursive: true, force: true });
     await removeExecutionRunMarkerFiles(runId);
     try { await removeProtectedLocalStateFile(retainedStatePath(runId)); }
     catch (error) { if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error; }
     notifyExecutionRunLiveWorkChanged();
   });
+}
+
+function finiteReviewWorkRoot(runId: string): string {
+  return join(resolveExecutionRunMarkerDir(), `review-work-${digestEntryIdentity([runId])}`);
+}
+
+async function findFiniteReviewRetrySource(run: ExecutionRunState, cwd: string): Promise<string | null> {
+  const input = readRecord(run.intentInput);
+  const previousId = input.reviewRetryFromRunId;
+  const attribution = run.requesterWorkAttributionV1;
+  const round = ReviewRoundBindingV1Schema.safeParse(input.reviewRound);
+  if (!attribution || !round.success || typeof input.reviewReviewerId !== 'string'
+    || typeof previousId !== 'string' || previousId === run.runId) return null;
+
+  const previous = await readRetainedExecutionRunRecord(previousId);
+  const previousAttribution = previous?.requesterWorkAttributionV1;
+  if (!previous || !isDeepStrictEqual(previousAttribution, attribution)) return null;
+  const prior = previous.state;
+  const priorInput = readRecord(prior.intentInput);
+  const priorRound = ReviewRoundBindingV1Schema.safeParse(priorInput.reviewRound);
+  if (prior.intent !== 'review' || prior.runClass !== 'bounded' || prior.status === 'running'
+    || (prior.status === 'succeeded' && readRetainedReviewFindings(prior)?.reviewOutcome !== 'partial')
+    || prior.sessionId !== run.sessionId
+    || !isDeepStrictEqual(prior.launch?.projectSourceRef, run.launch?.projectSourceRef)
+    || prior.profileId !== run.profileId || !isDeepStrictEqual(prior.profileSourceCustody, run.profileSourceCustody)
+    || buildBackendTargetKeyV2(readBackendTargetRefV2(prior.backendTarget))
+      !== buildBackendTargetKeyV2(readBackendTargetRefV2(run.backendTarget))
+    || priorInput.scope !== input.scope || priorInput.reviewReviewerId !== input.reviewReviewerId
+    || !priorRound.success || priorRound.data.reviewId !== round.data.reviewId
+    || priorRound.data.roundOrdinal >= round.data.roundOrdinal) return null;
+
+  const root = finiteReviewWorkRoot(previousId);
+  try {
+    if (await readProtectedLocalStateFile(join(root, 'prepared')) !== cwd) return null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+    throw error;
+  }
+  const data = join(root, 'data');
+  await verifyProtectedLocalStatePath(data, 'directory');
+  return data;
+}
+
+/** Storage and retry eligibility for the existing finite Review Run. Vendor state stays opaque. */
+export async function openFiniteReviewWork(run: ExecutionRunState, cwd: string): Promise<Readonly<{
+  directory: string;
+  phase: 'prepare' | 'continue';
+  markPrepared: () => Promise<void>;
+}>> {
+  const root = finiteReviewWorkRoot(run.runId);
+  const directory = join(root, 'data');
+  const prepared = join(root, 'prepared');
+  const fail = () => new PluginError({ code: 'review_work_unavailable',
+    message: 'The Review Run could not open its saved work.' });
+  const markPrepared = async () => {
+    try { await writeProtectedLocalStateFileAtomic(prepared, cwd); }
+    catch { throw fail(); }
+  };
+  try {
+    const source = await findFiniteReviewRetrySource(run, cwd);
+    await ensureProtectedLocalStateDirectory(resolveExecutionRunMarkerDir());
+    await ensureProtectedLocalStateDirectory(root);
+    if (source) {
+      await cp(source, directory, { recursive: true, force: false, errorOnExist: true });
+      await verifyProtectedLocalStatePath(directory, 'directory');
+      await markPrepared();
+    } else {
+      await ensureProtectedLocalStateDirectory(directory);
+    }
+    return { directory, phase: source ? 'continue' : 'prepare', markPrepared };
+  } catch {
+    throw fail();
+  }
 }
 
 export async function clearExecutionRunConnectedServicesCleanupReceipt(

@@ -30,6 +30,13 @@ export type AgentExecutionRunResultContractV1 =
   | { kind: 'json'; schema: PluginJsonSchemaV2 }
   | { kind: 'decision'; decisions: string[] };
 
+/** Host custody for a finite Review's vendor work files, confined to its admitted Run. */
+type AgentFiniteReviewWorkV1 = Readonly<{
+  directory: string;
+  phase: 'prepare' | 'continue';
+  markPrepared(): Promise<void>;
+}>;
+
 export type AgentExecutionRunOpenRequest =
   Readonly<{
     runId: string;
@@ -59,6 +66,8 @@ export type AgentExecutionRunOpenRequest =
     | Readonly<{
         kind: 'create';
         input: AgentSessionInput;
+        /** Acquires work only for an adapter that can continue a prepared finite Review. */
+        openReviewWork?: () => Promise<AgentFiniteReviewWorkV1>;
         /** Stable host-authored identity for this initial input. */
         localInputId?: string;
         /** Exact result requested for this initial turn only. */

@@ -348,6 +348,24 @@ describe('runDeepSecReview', () => {
     expect(cleanup).toHaveBeenCalledOnce();
   });
 
+  it('uses the saved project for a retried repository audit', async () => {
+    const run = vi.fn(async (_request: Parameters<ExecService['run']>[0]) => processResult());
+    const markPrepared = vi.fn(async () => {});
+
+    await expect(runDeepSecReview({
+      cwd: '/repo',
+      mode: 'repository_security_audit',
+      confirmedCostWarning: true,
+      exec: { systemTools: { resolve: async () => resolvedTool }, run },
+      tempFiles: createTempFiles({ readText: async () => '[]' }),
+      openReviewWork: async () => ({ phase: 'continue', directory: '/retained/audit', markPrepared }),
+    })).resolves.toMatchObject({ status: 'completed' });
+
+    expect(run.mock.calls.map(([request]) => [request.args?.[0], request.env?.DEEPSEC_DATA_ROOT]))
+      .toEqual([['process', '/retained/audit'], ['export', '/retained/audit']]);
+    expect(markPrepared).not.toHaveBeenCalled();
+  });
+
   it.each(['', '{', '{}', '[{"title":"finding"}]', JSON.stringify([{
     title: 'Finding', description: 'Escaping anchor', severity: 'HIGH', metadata: { filePath: '../outside.ts', lineNumbers: [1] },
   }])])('refuses invalid repository export evidence (%j)', async exported => {

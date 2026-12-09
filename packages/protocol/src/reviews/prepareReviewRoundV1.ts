@@ -151,6 +151,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   const { projection: _projection, ...retainedCaptureInput } = comparisonCapture ?? {};
   const roster = reviewReviewerIdsForStartV1(input.reviewInput);
   const retried = isNewRound ? readRetriedReviewerIds(input.previousRoundContext, roster) : undefined;
+  const retryWorkflowRunId = retried ? readRecord(input.previousRoundContext).runId : undefined;
   const title = preparedReviewTitleV1(input.reviewInput, comparison, comparisonCapture?.source, comparisonCapture?.cwd ?? deps.cwd);
   const started = 'reviewStart' in input ? await deps.reviewRecords.start({ ...input.reviewStart,
     title,
@@ -159,6 +160,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
     reviewId: input.reviewRound.reviewId, title,
     subjectKind: comparison ? 'comparison' : 'repository', sourceKind: deps.sourceKind ?? 'workflow',
     reviewerIds: retried ?? roster,
+    ...(typeof retryWorkflowRunId === 'string' ? { retryWorkflowRunId } : {}),
     reviewerDisplayNames: reviewReviewerDisplayNamesForStartV1(input.reviewInput),
     ...(comparison ? { comparisonId: comparison.id } : {}),
     ...(comparison && comparisonCapture && deps.comparisonTarget ? { comparisonCapture: {
@@ -166,12 +168,13 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
         cwd: comparisonCapture.cwd, source: comparison.source, comparisonId: comparison.id },
     } } : {}),
     startedAt: deps.startedAt, newRound: true, signal: deps.signal,
-  }) : { reviewRound: input.reviewRound, updateHandle: undefined };
+  }) : { reviewRound: input.reviewRound, updateHandle: undefined, retryFromRuns: undefined };
   const reviewRound = started.reviewRound;
   const skipped = retried ? roster.filter(id => !retried.includes(id)) : [];
   return { reviewRound, ...(isInitialAdmission ? { updateHandle: started.updateHandle } : {}),
     ...(scmReviewScope ? { scmReviewScope } : {}), newRoundCostConsent: isNewRound ? readRecord(input.previousRoundContext).costConsent === true : null,
     ...(skipped.length ? { skippedReviewers: Object.fromEntries(skipped.map(id => [id, true as const])) } : {}),
+    retryFromRuns: Object.fromEntries(roster.map(id => [id, started.retryFromRuns?.[id] ?? null])),
     ...(comparison ? { comparisonId: comparison.id, comparison } : {}),
     ...(input.reviewInput.inlineThreshold === undefined ? {} : { inlineThreshold: input.reviewInput.inlineThreshold }) };
 }

@@ -133,6 +133,7 @@ import { projectExecutionRunTranscriptBody } from './sidechainStreamText';
 import {
   acknowledgeExecutionRunWorkerUpdate,
   deleteRetainedExecutionRunHistory,
+  openFiniteReviewWork,
   readPendingExecutionRunWorkerUpdates,
   reconcileRetainedExecutionRunRecord,
   reconcileRetainedExecutionRunRecords,
@@ -1618,6 +1619,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private createExecutionRunRuntime(opts: ExecutionRunRuntimeCreateOptions): ExecutionRunHostRuntime {
     let toolNormalizationSource: ExecutionRunHostRuntime['toolNormalizationSource'];
     const run = opts.runId ? this.runs.get(opts.runId) : undefined;
+    const cwd = opts.cwd ?? opts.start?.cwd ?? this.cwd;
     const runScope = run?.sessionId;
     const scope = (
       (typeof runScope === 'string' && runScope.trim().length > 0)
@@ -1687,7 +1689,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...(opts.runId ? { resolveProjectSetupOperation: () => this.resolveRunProjectSetupOperation(opts.runId!, opts.projectLaunchContext) } : {}),
       ...(opts.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
       ...(opts.projectSetupOperation ? { projectSetupOperation: opts.projectSetupOperation } : {}),
-      cwd: opts.cwd ?? opts.start?.cwd ?? this.cwd,
+      cwd,
       scope,
       nativeProcessOwner,
       runId: opts.runId,
@@ -1747,7 +1749,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...(opts.connectedServicesDefaultServiceIds && opts.connectedServicesDefaultServiceIds.length > 0
         ? { connectedServicesDefaultServiceIds: opts.connectedServicesDefaultServiceIds }
         : {}),
-      start: opts.start ?? null,
+      start: opts.start && run?.intent === 'review' && run.runClass === 'bounded'
+        && run.retentionPolicy === 'resumable' && run.requesterWorkAttributionV1
+        ? { ...opts.start, openReviewWork: () => openFiniteReviewWork(run, cwd) }
+        : opts.start ?? null,
       happyHomeDir: this.happyHomeDir,
       ...(opts.engineRegistry ? { engineRegistry: opts.engineRegistry } : {}),
       ...(opts.providerLaunch ? { providerLaunch: opts.providerLaunch } : {}),

@@ -36,6 +36,7 @@ export const ReviewPreparedRoundV1Schema: z.ZodMiniObject<{
     comparison: z.ZodMiniOptional<typeof ScmComparisonSchema>;
     scmReviewScope: z.ZodMiniOptional<typeof ReviewScmScopeV1Schema>;
     skippedReviewers: z.ZodMiniOptional<z.ZodMiniRecord<z.ZodMiniString<string>, z.ZodMiniLiteral<true>>>;
+    retryFromRuns: z.ZodMiniOptional<z.ZodMiniRecord<z.ZodMiniString<string>, z.ZodMiniNullable<z.ZodMiniString<string>>>>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   reviewRound: ReviewRoundBindingV1Schema,
   newRoundCostConsent: z.optional(z.nullable(z.boolean())),
@@ -45,6 +46,7 @@ export const ReviewPreparedRoundV1Schema: z.ZodMiniObject<{
   scmReviewScope: z.optional(ReviewScmScopeV1Schema),
   /** Roster slots a single-reviewer retry leaves out of this round; their leaves do not run. */
   skippedReviewers: z.optional(z.record(z.string().check(z.minLength(1)), z.literal(true))),
+  retryFromRuns: z.optional(z.record(z.string().check(z.minLength(1)), z.nullable(z.string().check(z.minLength(1))))),
 }));
 export type ReviewPreparedRoundV1 = z.infer<typeof ReviewPreparedRoundV1Schema>;
 

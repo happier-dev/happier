@@ -4,6 +4,8 @@ export type ExecutionRunBackendStartContext = Readonly<{
   allowedTools?: import('@happier-dev/protocol/runtime/agentSessionV1').AgentSessionConfigurationSnapshotV1['allowedTools'];
   unlistedTools?: import('@happier-dev/protocol/runtime/agentSessionV1').AgentSessionConfigurationSnapshotV1['unlistedTools'];
   intentInput?: unknown;
+  /** Host-only private custody for native finite Review work files. */
+  openReviewWork?: Extract<import('@happier-dev/plugin-sdk/agents/runtime').AgentExecutionRunOpenRequest, { kind: 'create' }>['openReviewWork'];
   /** Host-admitted parent source for the first bounded side-question open. */
   sideQuestionNativeFork?: Readonly<{
     source: Extract<import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionOpenRequest, { kind: 'fork' }>['source'];

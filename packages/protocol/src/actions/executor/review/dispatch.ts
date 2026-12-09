@@ -627,9 +627,12 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           narrator: _narrator,
           reviewers: _reviewers,
           steps: _steps,
+          reviewRetryFromRunId,
           ...reviewIntentInput
         } = reviewInput;
-        const intentInputBase = { ...reviewIntentInput, permissionMode };
+        const intentInputBase = { ...reviewIntentInput, permissionMode,
+          ...(workflowScope && workflowReviewRound && typeof reviewRetryFromRunId === 'string'
+            ? { reviewRetryFromRunId } : {}) };
         if (reviewEngineInventory === undefined || reviewEngineInventory === null) {
           const inventory = await readReviewEngineInventory(executionRunDispatchOpts);
           if (!inventory.ok) return inventory.result;

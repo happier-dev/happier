@@ -77,6 +77,43 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 describe('executionRunRegistry', () => {
+  it('retries only the admitted reviewer’s saved work and removes it with Run history', async () => {
+    const requester = { serverId: 'home', accountId: 'reviewer', machineId: 'machine', installationId: 'installation' };
+    const previous = {
+      runId: 'prior-review', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
+      intent: 'review', backendId: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      instructions: 'Review the repository', permissionMode: 'read_only', retentionPolicy: 'resumable',
+      runClass: 'bounded', ioMode: 'request_response', status: 'failed', startedAtMs: 1, finishedAtMs: 2,
+      launch: { cwd: happyHomeDir },
+      intentInput: { scope: 'repository', reviewRound: { reviewId: 'review', roundOrdinal: 1 }, reviewReviewerId: 'reviewer-slot' },
+      requesterWorkAttributionV1: requester,
+    } as const;
+    const original = await executionRunRegistry.openFiniteReviewWork(previous, happyHomeDir);
+    writeFileSync(join(original.directory, 'progress.json'), 'saved progress');
+    await original.markPrepared();
+    await executionRunRegistry.retainExecutionRunState(previous, undefined, requester);
+
+    const next = {
+      ...previous, runId: 'retry-review',
+      intentInput: { ...previous.intentInput, reviewRound: { reviewId: 'review', roundOrdinal: 2 }, reviewRetryFromRunId: previous.runId },
+    };
+    const retry = await executionRunRegistry.openFiniteReviewWork(next, happyHomeDir);
+    expect(retry.phase).toBe('continue');
+    expect(readFileSync(join(retry.directory, 'progress.json'), 'utf8')).toBe('saved progress');
+    writeFileSync(join(retry.directory, 'progress.json'), 'new progress');
+    expect(readFileSync(join(original.directory, 'progress.json'), 'utf8')).toBe('saved progress');
+
+    const crossAccount = await executionRunRegistry.openFiniteReviewWork({
+      ...next, runId: 'cross-account-review', requesterWorkAttributionV1: { ...requester, accountId: 'other' },
+    }, happyHomeDir);
+    expect(crossAccount.phase).toBe('prepare');
+    expect(existsSync(join(crossAccount.directory, 'progress.json'))).toBe(false);
+
+    await executionRunRegistry.deleteRetainedExecutionRunHistory(previous.runId);
+    expect(existsSync(original.directory)).toBe(false);
+    expect(existsSync(retry.directory)).toBe(true);
+  });
+
   const originalHappyHomeDir = process.env.HAPPIER_HOME_DIR;
   const originalPublicReleaseChannel = process.env.HAPPIER_PUBLIC_RELEASE_CHANNEL;
   const originalReleaseRing = process.env.HAPPIER_RELEASE_RING;

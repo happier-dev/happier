@@ -6,6 +6,7 @@ import type {
 } from '@happier-dev/plugin-sdk/exec';
 import { delimiter, basename, dirname } from 'node:path';
 import { PluginError, projectPluginFailureText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import type { AgentExecutionRunOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { buildDeepSecClaudeLauncherSource, findDeepSecBundledClaude } from './claudeLauncher.js';
 import { buildDeepSecCommand, type DeepSecReviewMode, type DeepSecThinkingLevel } from './command.js';
@@ -95,6 +96,7 @@ export type RunDeepSecReviewParams = Readonly<{
   preferredExecutablePath?: string | null;
   exec: Pick<ExecService, 'systemTools' | 'run' | 'readEnvironment'>;
   tempFiles: DeepSecTempFiles;
+  openReviewWork?: Extract<AgentExecutionRunOpenRequest, { kind: 'create' }>['openReviewWork'];
   environment?: Readonly<Record<string, string>>;
   provider?: DeepSecProviderRoute;
   claudeSubscription?: boolean;
@@ -274,10 +276,9 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       agentCli: params.agentCli,
       rootPath: params.cwd,
     });
-    // Export defaults to every project in the native data root. Reuse this
-    // Run's existing temporary workspace so it cannot read stale/other projects.
+    const work = params.mode === 'repository_security_audit' ? await params.openReviewWork?.() : undefined;
     const dataEnvironment = params.mode === 'repository_security_audit'
-      ? { ...params.environment, DEEPSEC_DATA_ROOT: `${commentOutPath}.data` }
+      ? { ...params.environment, DEEPSEC_DATA_ROOT: work?.directory ?? `${commentOutPath}.data` }
       : params.environment;
     // DeepSec's nested Claude applies user, project and local `env` settings above the process environment
     // it is given, which sent the admitted key to whatever origin a settings file named (probe 12-07, DeepSec
@@ -308,8 +309,15 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       cwd: { root: 'workspace', relativePath: '' },
       ...(environment ? { env: environment } : {}),
     }, { signal: params.signal });
-    const result = await run(commandArgs);
-    if (params.mode === 'repository_security_audit' && !commandFailed(result)) {
+    if (params.mode === 'repository_security_audit') {
+      if (work?.phase !== 'continue') {
+        const scanResult = await run(commandArgs);
+        if (commandFailed(scanResult)) {
+          return { status: 'failed', diagnostic: processFailureDiagnostic(scanResult, 'scan'),
+            result: scanResult, commentOutMarkdown: await params.tempFiles.readText(commentOutPath) };
+        }
+        await work?.markPrepared();
+      }
       const processResult = await run(buildDeepSecCommand({
         mode: 'repository_security_audit_process',
         commentOutPath,
@@ -341,11 +349,12 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       }
       return { status: 'completed', result: exportResult, commentOutMarkdown: '', exportedEntries };
     }
-    const commentOutMarkdown = commentOutPath ? await params.tempFiles.readText(commentOutPath) : '';
+    const result = await run(commandArgs);
+    const commentOutMarkdown = await params.tempFiles.readText(commentOutPath);
     // DeepSec direct mode writes this newly-created report only after agent
     // error/quota checks. Exit 1 alone also represents those failures.
-    return commandFailed(result, params.mode !== 'repository_security_audit' && Boolean(commentOutMarkdown.trim()))
-      ? { status: 'failed', diagnostic: processFailureDiagnostic(result, params.mode === 'repository_security_audit' ? 'scan' : 'process'),
+    return commandFailed(result, Boolean(commentOutMarkdown.trim()))
+      ? { status: 'failed', diagnostic: processFailureDiagnostic(result, 'process'),
           result, commentOutMarkdown }
       : { status: 'completed', result, commentOutMarkdown };
   } finally {

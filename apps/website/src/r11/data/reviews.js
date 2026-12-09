@@ -1158,7 +1158,7 @@ export default {
           text: 'Run slice-by-slice codebase audits with Clawpatch and DeepSec to uncover hidden bugs, security vulnerabilities, and missing tests across repositories too large for a single prompt.',
           points: [
             'Run slice-by-slice Clawpatch hunts with reproduction steps and test-gap findings',
-            'Run DeepSec repository security audits with upfront cost confirmation on every paid start',
+            'Run DeepSec repository audits and retry interrupted Review workflows, with cost confirmation each time',
             'Link recurring issues with “Seen before” across scheduled or on-demand sweeps',
           ],
           pic: { r11: 'reviews/hunts-running', size: [2880, 1880], crop: [800, 670, 1340, 650], alt: 'A whole-repository Security sweep running DeepSec and Claude: 5 findings so far, 2 verified, with Seen before links to prior sweeps.' },

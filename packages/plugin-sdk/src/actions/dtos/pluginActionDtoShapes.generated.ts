@@ -40550,17 +40550,6 @@ export type ActionDtoShape_b261e67c1d520b44 = [
         kind: 'global';
     } | ActionDtoShape_bc9acad5ada2fbd7
 ][0];
-export type ActionDtoShape_b267722ba454aa46 = [
-    {
-        reviewRound: ActionDtoShape_b5243c8c4dd0ce0a;
-        newRoundCostConsent?: boolean | null | undefined;
-        inlineThreshold?: 'blocker' | 'high' | 'low' | 'medium' | 'nit' | undefined;
-        comparisonId?: string | undefined;
-        comparison?: ActionDtoShape_7e7a5718194734b4;
-        scmReviewScope?: ActionDtoShape_22213d7e1beab006;
-        skippedReviewers?: Record<string, true> | undefined;
-    }
-][0];
 export type ActionDtoShape_b26ba8999f6bbcdf = [
     {
         kind: 'detach';
@@ -53344,6 +53333,18 @@ export type ActionDtoShape_ec536b7453d367fe = [
 ][0];
 export type ActionDtoShape_ec6cc612c65acf2e = [
     undefined | ActionDtoShape_7a8121bc57688cd7 | ActionDtoShape_0b2000d425c13c43 | ActionDtoShape_c1a4ff1cb99edf9b | ActionDtoShape_0cbaf7665fffc919 | ActionDtoShape_e47121ae2a900d61
+][0];
+export type ActionDtoShape_ec6f3e0fc3dd41d6 = [
+    {
+        reviewRound: ActionDtoShape_b5243c8c4dd0ce0a;
+        newRoundCostConsent?: boolean | null | undefined;
+        inlineThreshold?: 'blocker' | 'high' | 'low' | 'medium' | 'nit' | undefined;
+        comparisonId?: string | undefined;
+        comparison?: ActionDtoShape_7e7a5718194734b4;
+        scmReviewScope?: ActionDtoShape_22213d7e1beab006;
+        skippedReviewers?: Record<string, true> | undefined;
+        retryFromRuns?: Record<string, null | string> | undefined;
+    }
 ][0];
 export type ActionDtoShape_ec6ff9a9fad50ef0 = [
     {

@@ -15,7 +15,11 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
       : 'Review the current change with DeepSec.',
     promptAsset: repositoryAudit ? 'repository-security-audit-prompt' : 'review-prompt',
     actions: [{ kind: 'hostAction' as const, actionId: 'reviews.comments.create' as const }],
-    defaults: { retention: 'ephemeral' as const, runClass: 'bounded' as const, io: 'streaming' as const },
+    defaults: {
+      retention: repositoryAudit ? 'resumable' as const : 'ephemeral' as const,
+      runClass: 'bounded' as const,
+      io: 'streaming' as const,
+    },
     compatibleAgents: ['deepsec'],
     metadata: { reviewCostConsentOption: 'confirmedCostWarning', reviewInstructionsInput: 'unsupported' },
     optionsInputHints: { fields: [{

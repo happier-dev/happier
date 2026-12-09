@@ -62,7 +62,8 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
   const stages = reviewInput.steps ?? [{ kind: 'review' as const, reviewers: reviewInput.reviewers, instructions: reviewInput.instructions }];
   const stageIds: string[] = [];
   const { reviewers: _reviewers, steps: _steps, then: _then, reviewRound: _round,
-    reviewReviewerId: _reviewerId, reviewRoundSettlement: _settlement, sessionId: _sessionId, ...leafInput } = reviewInput;
+    reviewReviewerId: _reviewerId, reviewRetryFromRunId: _retryRunId,
+    reviewRoundSettlement: _settlement, sessionId: _sessionId, ...leafInput } = reviewInput;
   stages.forEach((stage, stepIndex) => {
     const stageId = `step-${stepIndex + 1}`;
     const prepared = result('prepare', [], { kind: 'outer', levels: 1 });
@@ -95,6 +96,7 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
                 input: [prepared, ...previous, ...transcript] },
               permissionMode: literal('read_only'),
               reviewRound: round, reviewReviewerId: literal(reviewerId), reviewRoundSettlement: literal('workflow'),
+              reviewRetryFromRunId: result('prepare', ['retryFromRuns', reviewerId], { kind: 'outer', levels: 1 }),
               newRoundCostConsent: result('prepare', ['newRoundCostConsent'], { kind: 'outer', levels: 1 }),
               ...(comparison || reviewInput.comparisonId
                 ? { comparisonId: result('prepare', ['comparisonId'], { kind: 'outer', levels: 1 }) } : {}),

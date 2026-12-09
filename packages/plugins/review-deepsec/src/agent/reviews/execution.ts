@@ -425,6 +425,7 @@ function createRuntime(
         agentCli: agentCli === 'both' ? 'codex' : agentCli ?? undefined,
         exec: context.services.exec,
         tempFiles: await createDeepSecTempFiles(),
+        openReviewWork: request.openReviewWork,
         environment: modelAccess.environment,
         provider: modelAccess.provider,
         claudeSubscription: modelAccess.claudeSubscription,

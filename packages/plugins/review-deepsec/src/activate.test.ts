@@ -664,6 +664,8 @@ describe('activate', () => {
   });
 
   it('selects repository audit mode from the canonical execution-run profile', async () => {
+    expect(PLUGIN_MANIFEST.contributes?.executionRunProfiles?.find(profile => profile.id === 'repository-security-audit')?.defaults.retention)
+      .toBe('resumable');
     const fixture = createRuntimeContext();
     const { runtime } = await createNativeDeepSecRuntime();
     const opened = await runtime.executionRuns?.open(createOpenRequest({
