@@ -44,7 +44,7 @@ import {
     readManagedJsonEqualityOperand,
     inManagedMachinePublicationTx,
     readManagedController, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, requireManagedHomeInTx, resolveManagedMachineRoleInTx,
-    hasPossibleManagedNativeResource, hasBoundManagedLifecycle,
+    hasPossibleManagedNativeResource, hasBoundManagedLifecycle, withoutHostedTeardownCopyDataKey,
 } from "./managedRows";
 import { readStoredOpaquePresetLaunch } from './managedMachineProjection';
 import { markManagedMachineOfflineInTx, publishInactiveMachines } from '@/app/presence/timeout';
@@ -327,6 +327,7 @@ export async function admitManagedControl(params: Readonly<{
         if (request.action === "machines.managed.retire") {
             data.archivedAt = new Date();
             data.cleanup = { disposition: "unavailable", reason: "manual_responsibility" };
+            data.admittedInput = withoutHostedTeardownCopyDataKey({ ...admitted, currentAdmission });
         } else if (request.action === 'machines.managed.delete'
             && !hasPossibleManagedNativeResource(row)) {
             // Admission owns allocation: unsubmitted and confirmed-absent
@@ -337,6 +338,7 @@ export async function admitManagedControl(params: Readonly<{
             data.desiredWhen = 'now';
             data.desiredAfterMs = null;
             data.cleanup = getActivePrismaRuntime().DbNull;
+            data.admittedInput = withoutHostedTeardownCopyDataKey({ ...admitted, currentAdmission });
         } else {
             const pendingCleanup = request.action === 'machines.managed.delete' && request.input.when === 'now'
                 && await hasPendingManagedCleanupTargetInTx(tx, row, true);
@@ -726,6 +728,8 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
                     ...(currentObservation.availability === 'absent' ? {
                         allocation: 'confirmed-absent', nativeOperationRef: getActivePrismaRuntime().DbNull,
                         cleanup: getActivePrismaRuntime().DbNull,
+                        ...(admitted.hostedTeardownCopyDataKeySealed !== undefined
+                            ? { admittedInput: withoutHostedTeardownCopyDataKey(admitted) } : {}),
                     } : {}),
                 };
                 const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: row.intentRevision,
@@ -753,7 +757,10 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
                     ? { disposition: 'pending', reason: 'native_effect_unknown' }
                     : getActivePrismaRuntime().DbNull;
             } else {
-                data.admittedInput = settleSubmittedEffect(observedSettlement ? currentObservation : undefined);
+                const settledAdmission = settleSubmittedEffect(observedSettlement ? currentObservation : undefined);
+                data.admittedInput = currentObservation?.availability === 'absent' && pending.intent !== 'rebuild'
+                    ? withoutHostedTeardownCopyDataKey(settledAdmission)
+                    : settledAdmission;
                 if (currentObservation?.availability === 'absent') data.cleanup = getActivePrismaRuntime().DbNull;
                 else if (row.archivedAt === null && !preservesNewerCleanup) data.cleanup = canonical.result.kind === 'refused' && ownsCleanup
                     ? { disposition: 'unavailable', reason: 'native_effect_refused' }
@@ -1000,7 +1007,7 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
                 creationState: row.creationState, allocation: "may-exist", launch: { equals: readManagedJsonEqualityOperand(row.launch) },
                 admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } }, data: {
                 launch: replacementLaunch,
-                admittedInput: nextAdmission,
+                admittedInput: result.kind === "rejected" ? withoutHostedTeardownCopyDataKey(nextAdmission) : nextAdmission,
                 resource: getActivePrismaRuntime().DbNull,
                 nativeOperationRef: getActivePrismaRuntime().DbNull,
                 recovery: getActivePrismaRuntime().DbNull,

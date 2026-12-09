@@ -172,9 +172,18 @@ const StoredManagedAdmissionSchema = z.strictObject({
     submittedEffect: z.optional(z.strictObject({ ...ManagedControllerCurrentnessV1Schema.shape, intent: SupportedNativeIntentSchema,
         reviewedEffectDigest: SubmittedNativeEffectV1Schema.def.shape.reviewedEffectDigest })),
     replacementEnrollment: z.optional(z.strictObject({ machineId: z.string().check(z.minLength(1)) })),
+    /** Server-sealed delete-only per-copy DEK for tearing down a Home-hosted encrypted allocation. */
+    hostedTeardownCopyDataKeySealed: z.optional(z.string().check(z.minLength(1))),
 });
 const StoredManagedAdmissionReadSchema = createStoredReadSchema(StoredManagedAdmissionSchema);
 export type StoredManagedAdmission = z.infer<typeof StoredManagedAdmissionSchema>;
+
+/** Erases the delete-only per-copy teardown key in the same write as a terminal cleanup record. */
+export function withoutHostedTeardownCopyDataKey(admitted: StoredManagedAdmission): StoredManagedAdmission {
+    if (admitted.hostedTeardownCopyDataKeySealed === undefined) return admitted;
+    const { hostedTeardownCopyDataKeySealed: _erased, ...retained } = admitted;
+    return retained;
+}
 
 /** Installation completion is retained in the existing admission, independently of Setup. */
 export function markManagedBootstrapInstalled(admittedInput: unknown) {

@@ -16,7 +16,7 @@ import { randomBytes } from 'node:crypto';
 import { reportManagedAcquire, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
 import { ManagedMachineError, projectManagedMachine, readManagedAdmissionState, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
 import { cancelManagedCreation } from '@/app/machines/managed/managedRead';
-import { destroyHostedPresetMachine, settleActiveHostedSandboxLeaseForMachineInTx, type HostedArchiveDeleter } from '@/app/machines/managed/hostedMachineCleanup';
+import { destroyHostedPresetMachine, openHostedPresetSnapshotForTeardown, settleActiveHostedSandboxLeaseForMachineInTx, type HostedArchiveDeleter } from '@/app/machines/managed/hostedMachineCleanup';
 import { readAccountsPlanLapseStateInTx } from '@/app/plans/accountPlanEntitlement';
 import {
     beginHostedSandboxLeaseInTx,
@@ -273,61 +273,67 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
 /** Reconcile an unresolved acquisition after its Run ends without acquiring again. */
 async function reconcileMayExistHostedPresetOrphan(
     row: StoredManagedMachine,
-    io: Readonly<{ signal: AbortSignal; fetch: typeof fetch }>,
+    io: Readonly<{ signal: AbortSignal; fetch: typeof fetch; now?: () => Date }>,
 ): Promise<boolean> {
-    const { content, recipients } = readStoredOpaquePresetLaunch(row.launch);
-    const parsed = ManagedMachinePresetStoredContentV1Schema.safeParse(content);
     const ref = SharedSavedSecretRefV1Schema.safeParse(row.bootstrapCredentialRef);
     const machine = projectManagedMachine(row);
-    if (!parsed.success || parsed.data.t !== 'plain' || !ref.success || ref.data.resourceRevision === undefined
-        || !isManagedOpaquePresetMachineV1(machine)) return false;
-    const opened = parsed.data.v;
-    const launch = opened.launch;
-    if (!launch || !isJsonObject(launch.choices)) return false;
-    const { target, provider, policy, credential, savedSecret } = await openHostedProvider({
-        managedId: row.id, requesterAccountId: row.custodianAccountId, requestId: row.admittedActionRequestId,
-        pluginId: launch.provider.pluginId, localId: launch.provider.localId,
-        resourceId: ref.data.resourceId, resourceRevision: ref.data.resourceRevision,
-    });
-    const { provisioner, invoke } = openManagedMachineProviderEffectHost({
-        plugin: provider.PLUGIN, pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
-        signal: io.signal, fetch: io.fetch, ...policy,
-        bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, savedSecret),
-    });
-    if (!provisioner.reconciliation?.action) return false;
-    const lookup = opened.nativeResult?.kind === 'pending'
-        ? { nativeOperation: opened.nativeResult.nativeOperationRef.value }
-        : { correlation: { managedId: row.id, requestId: row.admittedActionRequestId, launch: launch.choices } };
-    const result = AcquireResultV1Schema.parse(await invoke(provisioner.reconciliation.action, lookup));
-    if (result.kind === 'unknown') return false;
-    const normalizedOpened = { ...opened, launch: { ...launch, provider: {
-        pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
-    } } };
-    const normalizedContent = ManagedMachinePresetStoredContentV1Schema.parse({ t: 'plain', v: normalizedOpened });
-    const prepared = prepareManagedOpaquePresetReportV1({
-        machine, content: normalizedContent, recipients, opened: normalizedOpened,
-        accountId: row.custodianAccountId, randomBytes, nativeResult: result,
-    });
-    if (!prepared) throw new ManagedMachineError('invalid_request');
-    const reported = await reportManagedAcquire({
-        homeId: row.homeId, requestId: row.admittedActionRequestId, managedId: row.id,
-        expectedIntentRevision: row.intentRevision, presetContent: prepared.content,
-        result: projectManagedOpaquePresetAcquireResultV1(result),
-    }, { expectedPresetContentDigest: digestManagedControllerPresetContentV1(content) });
-    if (result.kind === 'pending') return false;
-    if (result.kind === 'rejected') {
-        await cancelManagedCreation({
-            actorAccountId: row.custodianAccountId,
-            input: { homeId: row.homeId, managedId: row.id, expectedIntentRevision: reported.machine.intentRevision },
-        }, { admittedCreationRecovery: true });
-        await inTx(tx => settleActiveHostedSandboxLeaseForMachineInTx(tx, {
-            managedMachineId: row.id, endedAt: new Date(), activeStatus: 'settled',
-        }));
-        return true;
+    if (!ref.success || ref.data.resourceRevision === undefined || !isManagedOpaquePresetMachineV1(machine)) return false;
+    const snapshot = await openHostedPresetSnapshotForTeardown(row);
+    if (!snapshot) return false;
+    try {
+        const { parsed, recipients, opened, copyDataKey } = snapshot;
+        const launch = opened.launch;
+        if (!launch || !isJsonObject(launch.choices)) return false;
+        const { target, provider, policy, credential, savedSecret } = await openHostedProvider({
+            managedId: row.id, requesterAccountId: row.custodianAccountId, requestId: row.admittedActionRequestId,
+            pluginId: launch.provider.pluginId, localId: launch.provider.localId,
+            resourceId: ref.data.resourceId, resourceRevision: ref.data.resourceRevision,
+        });
+        const { provisioner, invoke } = openManagedMachineProviderEffectHost({
+            plugin: provider.PLUGIN, pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
+            signal: io.signal, fetch: io.fetch, ...policy,
+            bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, savedSecret),
+        });
+        if (!provisioner.reconciliation?.action) return false;
+        const lookup = opened.nativeResult?.kind === 'pending'
+            ? { nativeOperation: opened.nativeResult.nativeOperationRef.value }
+            : { correlation: { managedId: row.id, requestId: row.admittedActionRequestId, launch: launch.choices } };
+        const result = AcquireResultV1Schema.parse(await invoke(provisioner.reconciliation.action, lookup));
+        if (result.kind === 'unknown') return false;
+        const normalizedOpened = { ...opened, launch: { ...launch, provider: {
+            pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
+        } } };
+        const reportContent = parsed.t === 'plain'
+            ? ManagedMachinePresetStoredContentV1Schema.parse({ t: 'plain', v: normalizedOpened })
+            : parsed;
+        const prepared = prepareManagedOpaquePresetReportV1({
+            machine, content: reportContent, recipients, opened: normalizedOpened,
+            accountId: row.custodianAccountId, ...(copyDataKey ? { dataKey: copyDataKey } : {}),
+            randomBytes, nativeResult: result,
+        });
+        if (!prepared) throw new ManagedMachineError('invalid_request');
+        const reported = await reportManagedAcquire({
+            homeId: row.homeId, requestId: row.admittedActionRequestId, managedId: row.id,
+            expectedIntentRevision: row.intentRevision, presetContent: prepared.content,
+            result: projectManagedOpaquePresetAcquireResultV1(result),
+        }, { expectedPresetContentDigest: digestManagedControllerPresetContentV1(parsed) });
+        if (result.kind === 'pending') return false;
+        if (result.kind === 'rejected') {
+            await cancelManagedCreation({
+                actorAccountId: row.custodianAccountId,
+                input: { homeId: row.homeId, managedId: row.id, expectedIntentRevision: reported.machine.intentRevision },
+            }, { admittedCreationRecovery: true });
+            await inTx(tx => settleActiveHostedSandboxLeaseForMachineInTx(tx, {
+                managedMachineId: row.id, endedAt: (io.now ?? (() => new Date()))(), activeStatus: 'settled',
+            }));
+            return true;
+        }
+        const bound = await db.managedMachine.findUnique({ where: { id: row.id } });
+        if (!bound || bound.archivedAt !== null || bound.enrolledMachineId !== null) return true;
+        return await destroyHostedPresetMachine(bound, io);
+    } finally {
+        snapshot.dispose();
     }
-    const bound = await db.managedMachine.findUnique({ where: { id: row.id } });
-    if (!bound || bound.archivedAt !== null || bound.enrolledMachineId !== null) return true;
-    return await destroyHostedPresetMachine(bound, io);
 }
 
 /** Reap a bound or unresolved allocation whose admission has ended without enrolling a guest. */
@@ -403,7 +409,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
         signal: AbortSignal;
     }>) => Promise<void>;
     deleteHostedArchive?: HostedArchiveDeleter;
-    destroyHostedMachine?: (row: StoredManagedMachine, io: Readonly<{ signal: AbortSignal; fetch: typeof fetch; deleteHostedArchive?: HostedArchiveDeleter }>) => Promise<boolean>;
+    destroyHostedMachine?: (row: StoredManagedMachine, io: Readonly<{ signal: AbortSignal; fetch: typeof fetch; deleteHostedArchive?: HostedArchiveDeleter; now?: () => Date }>) => Promise<boolean>;
     onMachineReady?: (row: Readonly<{
         managedId: string;
         runId: string;
@@ -680,6 +686,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                             signal: input.signal,
                             fetch: input.fetch,
                             deleteHostedArchive: input.deleteHostedArchive,
+                            ...(input.now ? { now: input.now } : {}),
                         })) {
                             const endedAt = (input.now ?? (() => new Date()))();
                             await inTx(async tx => {
@@ -1140,7 +1147,7 @@ export function startHostedPresetWorker(options: Readonly<{
         signal: AbortSignal;
     }>) => Promise<Readonly<{ nativeResource?: unknown }> | void>;
     /** Optional host hook to destroy a hosted Machine at delete/orphan-reap (defaults to `destroyHostedPresetMachine`). */
-    destroyHostedMachine?: (row: StoredManagedMachine, io: Readonly<{ signal: AbortSignal; fetch: typeof fetch; deleteHostedArchive?: HostedArchiveDeleter }>) => Promise<boolean>;
+    destroyHostedMachine?: (row: StoredManagedMachine, io: Readonly<{ signal: AbortSignal; fetch: typeof fetch; deleteHostedArchive?: HostedArchiveDeleter; now?: () => Date }>) => Promise<boolean>;
     /** Optional hosted compute pool metering overrides (defaults to fail-closed env policy). */
     sandboxPool?: HostedSandboxPoolOptions;
     onError?: (error: unknown) => void;

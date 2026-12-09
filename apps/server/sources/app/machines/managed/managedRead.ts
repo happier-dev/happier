@@ -23,6 +23,7 @@ import {
     readManagedAdmissionState,
     hasPossibleManagedNativeResource, readStoredOpaquePresetLaunch,
     resolveManagedMachineRoleInTx, resolveManagedMachineRolesInTx, resolveManagedMachineRole, resolveManagedRowDeclarationInTx,
+    withoutHostedTeardownCopyDataKey,
 } from "./managedRows";
 import { hasUniqueManagedNativeResourceInTx, readManagedNativeResourceCommitmentStatusInTx } from './nativeResourceIdentity';
 
@@ -442,11 +443,18 @@ export async function cancelManagedCreation(params: Readonly<{ actorAccountId: s
         if (row.creationState !== "active") return { machine: await projectManagedMachineForActorInTx(tx, row, params.actorAccountId) };
         if (row.enrolledMachineId) throw new ManagedMachineError("intent_changed");
         const possibleResource = hasPossibleManagedNativeResource(row);
+        const admitted = readManagedAdmissionState(row.admittedInput);
         const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: input.expectedIntentRevision, creationState: "active", enrolledMachineId: null,
             ...(options.onlyIfUnsubmitted ? { allocation: 'unsubmitted' } : {}),
         }, data: {
             creationState: "canceled", intentRevision: { increment: 1 }, desired: "delete", desiredWhen: "now", desiredAfterMs: null,
-            ...(!possibleResource ? { allocation: "confirmed-absent" } : { cleanup: { disposition: "pending", reason: "creation_canceled" } }),
+            ...(!possibleResource
+                ? {
+                    allocation: "confirmed-absent",
+                    ...(admitted.hostedTeardownCopyDataKeySealed !== undefined
+                        ? { admittedInput: withoutHostedTeardownCopyDataKey(admitted) } : {}),
+                }
+                : { cleanup: { disposition: "pending", reason: "creation_canceled" } }),
         } });
         if (changed.count !== 1 && !options.onlyIfUnsubmitted) throw new ManagedMachineError("intent_changed");
         const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });

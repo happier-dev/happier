@@ -1,8 +1,14 @@
 import { randomBytes } from 'node:crypto';
 import { executeManagedMachineDeleteIntent } from '@happier-dev/cli-common/machines/managed';
 import { hydrateManagedOpaquePresetMachineV1, prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
-import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { HOSTED_SANDBOX_DELETE_AFTER_MS, isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import {
+    ManagedMachinePresetStoredContentV1Schema,
+    openManagedMachinePresetRecipientProjectionWithDataKeyV1,
+    type ManagedMachinePresetContentV1,
+    type ManagedMachinePresetStoredContentV1,
+} from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { projectManagedOpaquePresetIntentResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { projectManagedOpaquePresetObservationV1, SharedSavedSecretRefV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -12,6 +18,7 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { settleErasedHostedSandboxLeasesInTx, settleHostedSandboxLeaseInTx } from '@/app/sandboxes/sandboxLedger';
 import { openHostedProvider, openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachineProviderEffectHost';
 import { createHostedMachineMaterializer } from '@/app/workers/hostedMachineProvisionerTargets';
+import { decryptBytes, encryptBytes } from '@/modules/encrypt';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
@@ -29,11 +36,98 @@ export type HostedArchiveDeleter = (input: Readonly<{
     signal: AbortSignal;
 }>) => Promise<boolean>;
 
+const HOSTED_TEARDOWN_COPY_DATA_KEY_BYTES = 32;
+
 type CleanupIO = Readonly<{
     signal: AbortSignal;
     fetch: typeof fetch;
     deleteHostedArchive?: HostedArchiveDeleter;
+    /** Optional delete-only per-copy DEK when not already held server-sealed on `admittedInput`. */
+    copyDataKey?: Uint8Array;
+    now?: () => Date;
 }>;
+
+type HostedTeardownCopyKeyScope = Pick<StoredManagedMachine, 'homeId' | 'custodianAccountId' | 'id' | 'admittedActionRequestId'>;
+
+function hostedTeardownCopyDataKeyStoragePath(row: HostedTeardownCopyKeyScope): string[] {
+    return ['storage', 'managed_machine_hosted_teardown_copy_key',
+        row.homeId, row.custodianAccountId, row.id, row.admittedActionRequestId];
+}
+
+/** Seals a delete-only per-copy DEK bound to one hosted ManagedMachine row for teardown ONLY. */
+export function sealHostedTeardownCopyDataKey(row: HostedTeardownCopyKeyScope, copyDataKey: Uint8Array): string {
+    if (!(copyDataKey instanceof Uint8Array) || copyDataKey.length !== HOSTED_TEARDOWN_COPY_DATA_KEY_BYTES) {
+        throw new ManagedMachineError('invalid_request');
+    }
+    const copy = new Uint8Array(copyDataKey);
+    try {
+        return encodeBase64(encryptBytes(hostedTeardownCopyDataKeyStoragePath(row), copy));
+    } finally {
+        copy.fill(0);
+    }
+}
+
+function openHostedTeardownCopyDataKey(row: HostedTeardownCopyKeyScope, sealed: string): Uint8Array | null {
+    try {
+        const encrypted = new Uint8Array(decodeBase64(sealed));
+        const opened = decryptBytes(hostedTeardownCopyDataKeyStoragePath(row), encrypted);
+        if (opened.length !== HOSTED_TEARDOWN_COPY_DATA_KEY_BYTES) {
+            opened.fill(0);
+            return null;
+        }
+        return opened;
+    } catch {
+        return null;
+    }
+}
+
+export type OpenedHostedTeardownSnapshot = Readonly<{
+    parsed: ManagedMachinePresetStoredContentV1;
+    recipients: ReturnType<typeof readStoredOpaquePresetLaunch>['recipients'];
+    opened: ManagedMachinePresetContentV1;
+    copyDataKey?: Uint8Array;
+    dispose: () => void;
+}>;
+
+/**
+ * Opens a Home-hosted opaque preset snapshot strictly for teardown/orphan-reconciliation.
+ * For encrypted snapshots, requires a delete-only per-copy `copyDataKey` (never for launch or retry).
+ */
+export async function openHostedPresetSnapshotForTeardown(
+    row: StoredManagedMachine,
+    copyDataKeyOverride?: Uint8Array,
+): Promise<OpenedHostedTeardownSnapshot | null> {
+    const { content, recipients } = readStoredOpaquePresetLaunch(row.launch);
+    const parsed = ManagedMachinePresetStoredContentV1Schema.safeParse(content);
+    if (!parsed.success) return null;
+    if (parsed.data.t === 'plain') {
+        return { parsed: parsed.data, recipients, opened: parsed.data.v, dispose: () => {} };
+    }
+    if (!row.presetId || recipients.length === 0) return null;
+    const sealedKey = readManagedAdmissionState(row.admittedInput).hostedTeardownCopyDataKeySealed;
+    const copyDataKey = sealedKey !== undefined
+        ? openHostedTeardownCopyDataKey(row, sealedKey)
+        : copyDataKeyOverride instanceof Uint8Array && copyDataKeyOverride.length === HOSTED_TEARDOWN_COPY_DATA_KEY_BYTES
+            ? copyDataKeyOverride.slice()
+            : null;
+    if (!copyDataKey) return null;
+    const opened = await openManagedMachinePresetRecipientProjectionWithDataKeyV1({
+        presetId: row.presetId,
+        projection: { content: parsed.data, recipientEnvelope: recipients[0]!.envelope },
+        openDataKey: async () => copyDataKey.slice(),
+    });
+    if (!opened) {
+        copyDataKey.fill(0);
+        return null;
+    }
+    return {
+        parsed: parsed.data,
+        recipients,
+        opened,
+        copyDataKey,
+        dispose: () => { copyDataKey.fill(0); },
+    };
+}
 
 /** Settles any active HostedSandboxLease for a hosted Machine at stop/delete/orphan-reap boundaries. */
 export async function settleActiveHostedSandboxLeaseForMachineInTx(
@@ -67,79 +161,113 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
         }
         return false;
     }
-    const { content, recipients } = readStoredOpaquePresetLaunch(row.launch);
-    const parsed = ManagedMachinePresetStoredContentV1Schema.parse(content);
     const ref = SharedSavedSecretRefV1Schema.safeParse(row.bootstrapCredentialRef);
-    if (parsed.t !== 'plain' || !ref.data?.resourceRevision || row.archivedAt !== null) return false;
-    const opened = parsed.v;
-    const launch = opened.launch;
-    if (!launch || opened.nativeResult?.kind !== 'bound' || opened.nativeResult.resource.origin !== 'created') return false;
+    if (!ref.data?.resourceRevision || row.archivedAt !== null) return false;
+    const snapshot = await openHostedPresetSnapshotForTeardown(row, io.copyDataKey);
+    if (!snapshot) return false;
+    try {
+        const { parsed, recipients, opened, copyDataKey } = snapshot;
+        const launch = opened.launch;
+        if (!launch || opened.nativeResult?.kind !== 'bound' || opened.nativeResult.resource.origin !== 'created') return false;
 
-    const hostedLifecycle = readManagedAdmissionState(row.admittedInput).hostedLifecycle;
-    if (hostedLifecycle?.recoveryRef) {
-        if (io.deleteHostedArchive) {
-            const snapshotDeleted = await io.deleteHostedArchive({
-                homeId: row.homeId,
-                managedId: row.id,
-                recoveryRef: hostedLifecycle.recoveryRef,
-                signal: io.signal,
-            });
-            if (!snapshotDeleted) return false;
-        } else {
-            // Never wedge +30d delete, explicit Delete, or Account erasure when no external snapshot deleter is wired.
-            warn(
-                { module: 'hosted-machine-cleanup', managedId: row.id, recoveryRef: hostedLifecycle.recoveryRef },
-                'No archive snapshot deleter configured; proceeding to terminal hosted Machine deletion',
-            );
+        const hostedLifecycle = readManagedAdmissionState(row.admittedInput).hostedLifecycle;
+        if (hostedLifecycle?.recoveryRef) {
+            if (io.deleteHostedArchive) {
+                const snapshotDeleted = await io.deleteHostedArchive({
+                    homeId: row.homeId,
+                    managedId: row.id,
+                    recoveryRef: hostedLifecycle.recoveryRef,
+                    signal: io.signal,
+                });
+                if (!snapshotDeleted) return false;
+            } else {
+                // Never wedge +30d delete, explicit Delete, or Account erasure when no external snapshot deleter is wired.
+                warn(
+                    { module: 'hosted-machine-cleanup', managedId: row.id, recoveryRef: hostedLifecycle.recoveryRef },
+                    'No archive snapshot deleter configured; proceeding to terminal hosted Machine deletion',
+                );
+            }
         }
-    }
 
-    const alreadyDeleting = row.desired === 'delete' && row.desiredWhen === 'now';
-    const cancel = !alreadyDeleting && row.enrolledMachineId === null;
-    const requestId = alreadyDeleting || cancel ? readManagedCurrentRequestId(row) : 'hosted-account-erasure-' + row.id;
-    const cleanup = alreadyDeleting ? projectManagedMachine(row)
-        : cancel ? (await cancelManagedCreation({ actorAccountId: row.custodianAccountId,
-            input: { ...target, expectedIntentRevision: row.intentRevision } }, { admittedCreationRecovery: true })).machine
-            : (await admitManagedControl({
-                actorAccountId: row.custodianAccountId, custodianAccountId: row.custodianAccountId, admittedCreationRecovery: true,
-                input: { action: MANAGED_DELETE_ACTION_ID_V1, requestId,
-                    input: { ...target, intent: 'delete', when: 'now', expectedRevision: row.intentRevision, reviewedDependencies: true } },
-            })).machine;
-    if (!isManagedOpaquePresetMachineV1(cleanup) || cleanup.desired !== 'delete') return false;
-    const machine = hydrateManagedOpaquePresetMachineV1({ machine: cleanup, opened });
-    if (!machine || machine.resource?.origin !== 'created') throw new ManagedMachineError('resource_mismatch');
-    const correlation = { ...target, requestId, expectedIntentRevision: machine.intentRevision };
-    const { provider, policy, target: providerTarget, credential, savedSecret } = await openHostedProvider({
-        managedId: row.id, requesterAccountId: row.custodianAccountId, requestId: row.admittedActionRequestId,
-        pluginId: launch.provider.pluginId, localId: launch.provider.localId, resourceId: ref.data.resourceId,
-        resourceRevision: ref.data.resourceRevision, ...(cleanup.creationState === 'canceled' ? { orphanCleanup: true } : {}),
-    });
-    const native = openManagedMachineProviderEffectHost({ plugin: provider.PLUGIN, pluginId: provider.PLUGIN.manifest.id,
-        localId: providerTarget.localId, ...policy, fetch: io.fetch, signal: io.signal,
-        bindMaterializer: context => createHostedMachineMaterializer(providerTarget, provider, credential, context, savedSecret),
-    });
-    const submitted = await submitManagedIntent(correlation);
-    if (submitted.machine.submittedNativeEffect?.intent !== 'delete') return false;
-    const deletion = await executeManagedMachineDeleteIntent({ machine, io, async invoke(role, value) {
-        const action = role === 'destroy' ? native.provisioner.actions?.destroy : native.provisioner.actions?.inspect;
-        if (!action) throw new ManagedMachineError('provider_unavailable');
-        return StrictJsonValueSchema.parse(await native.invoke(action, value));
-    } });
-    const sealed = prepareManagedOpaquePresetReportV1({ machine: cleanup, content: parsed, recipients,
-        opened: { ...opened, launch }, accountId: row.custodianAccountId, randomBytes,
-        nativeControlResult: { kind: 'delete', result: deletion.result }, observation: deletion.observation });
-    if (!sealed) throw new ManagedMachineError('resource_mismatch');
-    const reported = await reportManagedIntent({ ...correlation, presetContent: sealed.content,
-        result: projectManagedOpaquePresetIntentResultV1(deletion.result),
-        ...(deletion.observation ? { observation: projectManagedOpaquePresetObservationV1(deletion.observation) } : {}),
-    });
-    if (reported.machine.allocation === 'confirmed-absent') {
-        await inTx(tx => settleActiveHostedSandboxLeaseForMachineInTx(tx, {
-            managedMachineId: row.id, endedAt: new Date(), activeStatus: 'settled',
-        }));
-        return true;
+        const alreadyDeleting = row.desired === 'delete' && row.desiredWhen === 'now';
+        const cancel = !alreadyDeleting && row.enrolledMachineId === null;
+        const requestId = alreadyDeleting || cancel ? readManagedCurrentRequestId(row) : 'hosted-account-erasure-' + row.id;
+        const cleanup = alreadyDeleting ? projectManagedMachine(row)
+            : cancel ? (await cancelManagedCreation({ actorAccountId: row.custodianAccountId,
+                input: { ...target, expectedIntentRevision: row.intentRevision } }, { admittedCreationRecovery: true })).machine
+                : (await admitManagedControl({
+                    actorAccountId: row.custodianAccountId, custodianAccountId: row.custodianAccountId, admittedCreationRecovery: true,
+                    input: { action: MANAGED_DELETE_ACTION_ID_V1, requestId,
+                        input: { ...target, intent: 'delete', when: 'now', expectedRevision: row.intentRevision, reviewedDependencies: true } },
+                })).machine;
+        if (!isManagedOpaquePresetMachineV1(cleanup) || cleanup.desired !== 'delete') return false;
+        const machine = hydrateManagedOpaquePresetMachineV1({ machine: cleanup, opened });
+        if (!machine || machine.resource?.origin !== 'created') throw new ManagedMachineError('resource_mismatch');
+        const correlation = { ...target, requestId, expectedIntentRevision: machine.intentRevision };
+        const endedAt = () => (io.now ?? (() => new Date()))();
+        const nowMs = endedAt().getTime();
+        const deleteDeadlineMs = hostedLifecycle?.deleteAt
+            ?? (row.desired === 'delete' ? row.updatedAt.getTime() + HOSTED_SANDBOX_DELETE_AFTER_MS : null);
+        const cleanupTerminalDue = deleteDeadlineMs !== null && nowMs >= deleteDeadlineMs;
+        const retireUnreachableCleanup = async (): Promise<boolean> => {
+            await admitManagedControl({
+                actorAccountId: row.custodianAccountId,
+                custodianAccountId: row.custodianAccountId,
+                admittedCreationRecovery: true,
+                input: {
+                    action: 'machines.managed.retire',
+                    requestId: 'hosted-cleanup-terminal-' + row.id,
+                    input: { ...target, expectedIntentRevision: cleanup.intentRevision, manualResponsibility: true },
+                },
+            });
+            await inTx(tx => settleActiveHostedSandboxLeaseForMachineInTx(tx, {
+                managedMachineId: row.id, endedAt: endedAt(), activeStatus: 'settled',
+            }));
+            return true;
+        };
+
+        let reported: Awaited<ReturnType<typeof reportManagedIntent>>;
+        try {
+            const { provider, policy, target: providerTarget, credential, savedSecret } = await openHostedProvider({
+                managedId: row.id, requesterAccountId: row.custodianAccountId, requestId: row.admittedActionRequestId,
+                pluginId: launch.provider.pluginId, localId: launch.provider.localId, resourceId: ref.data.resourceId,
+                resourceRevision: ref.data.resourceRevision, ...(cleanup.creationState === 'canceled' ? { orphanCleanup: true } : {}),
+            });
+            const native = openManagedMachineProviderEffectHost({ plugin: provider.PLUGIN, pluginId: provider.PLUGIN.manifest.id,
+                localId: providerTarget.localId, ...policy, fetch: io.fetch, signal: io.signal,
+                bindMaterializer: context => createHostedMachineMaterializer(providerTarget, provider, credential, context, savedSecret),
+            });
+            const submitted = await submitManagedIntent(correlation);
+            if (submitted.machine.submittedNativeEffect?.intent !== 'delete') return false;
+            const deletion = await executeManagedMachineDeleteIntent({ machine, io, async invoke(role, value) {
+                const action = role === 'destroy' ? native.provisioner.actions?.destroy : native.provisioner.actions?.inspect;
+                if (!action) throw new ManagedMachineError('provider_unavailable');
+                return StrictJsonValueSchema.parse(await native.invoke(action, value));
+            } });
+            const sealed = prepareManagedOpaquePresetReportV1({ machine: cleanup, content: parsed, recipients,
+                opened: { ...opened, launch }, accountId: row.custodianAccountId,
+                ...(copyDataKey ? { dataKey: copyDataKey } : {}), randomBytes,
+                nativeControlResult: { kind: 'delete', result: deletion.result }, observation: deletion.observation });
+            if (!sealed) throw new ManagedMachineError('resource_mismatch');
+            reported = await reportManagedIntent({ ...correlation, presetContent: sealed.content,
+                result: projectManagedOpaquePresetIntentResultV1(deletion.result),
+                ...(deletion.observation ? { observation: projectManagedOpaquePresetObservationV1(deletion.observation) } : {}),
+            });
+        } catch (error) {
+            if (cleanupTerminalDue) return await retireUnreachableCleanup();
+            throw error;
+        }
+        if (reported.machine.allocation === 'confirmed-absent') {
+            await inTx(tx => settleActiveHostedSandboxLeaseForMachineInTx(tx, {
+                managedMachineId: row.id, endedAt: endedAt(), activeStatus: 'settled',
+            }));
+            return true;
+        }
+        if (cleanupTerminalDue) return await retireUnreachableCleanup();
+        return false;
+    } finally {
+        snapshot.dispose();
     }
-    return false;
 }
 
 function hostedManagedMachineWhere(accountId: string, homeId?: string) {
