@@ -189,9 +189,20 @@ describe('AuthContext with the production connection manager', () => {
             expect(sync.getCredentials()).toEqual(credentials);
             expect(sync.encryption).not.toBeNull();
             const { storage } = await import('@/sync/domains/state/storage');
-            await vi.waitFor(() => expect(storage.getState().machines[fixture.id]).toMatchObject({
+            // The switch reset withdrew this Home's list status; only the restored census
+            // settles it again, after its display-first hydration is flushed. Wait on that
+            // owner signal rather than a timer that a loaded worker can outlast.
+            const censusSettled = () => Object.entries(storage.getState().machineListStatusByServerId).some(([serverId, status]) =>
+                profiles.areServerProfileIdentifiersEquivalent(serverId, home.id) && (status === 'idle' || status === 'error'));
+            await act(async () => {
+                await new Promise<void>(resolve => {
+                    if (censusSettled()) return resolve();
+                    const release = storage.subscribe(() => { if (censusSettled()) { release(); resolve(); } });
+                });
+            });
+            expect(storage.getState().machines[fixture.id]).toMatchObject({
                 metadata: fixture.metadata, availability: { kind: 'available' },
-            }));
+            });
         } finally {
             holdMode = false;
             await screen.unmount();
