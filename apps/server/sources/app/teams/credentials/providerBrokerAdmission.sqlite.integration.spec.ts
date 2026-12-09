@@ -59,6 +59,7 @@ import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
 import { setTeamPolicyInTx } from '@/app/teams/policy';
 import { auth } from '@/app/auth/auth';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import {
     bindExternalActionExecutionAuthorizationHttpPathV1,
@@ -74,7 +75,7 @@ import {
     encodePasswordCredentialFieldV1,
 } from '@happier-dev/protocol';
 import Fastify from 'fastify';
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import * as privacyKit from 'privacy-kit';
 import { openAccountConnectionProviderBroker, admitAccountConnectionProviderBroker } from '@/app/providers/providerBrokerAdmission';
 import { admitProviderBrokerConsumerInTx } from '@/app/providers/brokerConsumerAdmission';
@@ -451,8 +452,7 @@ describe('Team credential Provider broker admission', () => {
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
         const token = await auth.createToken(outsider.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         app.decorate('forwardRpcForUser', async () => { throw new Error('Quota must never use Home RPC'); });
         app.decorate('machineDaemonPresence', { in: () => ({ fetchSockets: async () => {
@@ -556,8 +556,7 @@ describe('Team credential Provider broker admission', () => {
         const onlineMachines = [fixture.worker, fixture.broker];
         const logs: string[] = [];
         const app = Fastify({ logger: { stream: { write: (line: string) => { logs.push(line); } } } }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         const forwardRpc = vi.fn(async () => { throw new Error('Quota must never use Home RPC'); });
         app.decorate('forwardRpcForUser', forwardRpc);
@@ -1541,8 +1540,7 @@ describe('Team credential Provider broker admission', () => {
         } } });
         const token = await auth.createToken(fixture.requester.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         const presenceRooms: string[] = [];
         let presenceFetches = 0;
@@ -1920,8 +1918,7 @@ describe('Team credential Provider broker admission', () => {
             kind: 'terminal', authority: 'account_automation',
         });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         let projectionRequests = 0;
         // Daemon RPC and socket presence are transport boundaries; the real
@@ -1969,8 +1966,7 @@ describe('Team credential Provider broker admission', () => {
         await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
         const token = await auth.createToken(fixture.requester.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         let projectionReads = 0;
         let revokeDuringProjection = false;
@@ -2153,8 +2149,7 @@ describe('Team credential Provider broker admission', () => {
         await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
         const token = await auth.createToken(fixture.requester.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         let projectionReads = 0;
         app.decorate('forwardRpcForUser', async ({ method }: { method: string }) => {
@@ -2306,8 +2301,7 @@ describe('Team credential Provider broker admission', () => {
             kind: 'terminal', authority: 'account_automation',
         });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         // Only daemon RPC and socket transport are substituted; authentication,
         // route admission, signing and request currentness remain real.
@@ -4440,8 +4434,7 @@ describe('Team credential Provider broker admission', () => {
         } });
         if (!challenge) throw new Error('password mutation challenge unavailable');
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         emailPasswordAuthMethodModule.registerRoutes(app);
         await app.ready();
