@@ -234,8 +234,14 @@ export const AutomationCloudGscTargetSchema = z.strictObject({
   connectedAccountId: z.string().check(z.minLength(1)),
   secret: z.strictObject({ resourceId: z.string().check(z.minLength(1)), revision: z.number().check(z.int(), z.positive()) }),
 });
+export const AutomationCloudSeoCrawlTargetSchema = lazyZodSchema(() => z.strictObject({
+  siteId: z.string().check(z.minLength(1)),
+  jobKind: z.literal('seo_crawl'),
+  baseUrl: z.url({ protocol: /^https?$/ }),
+  maxPages: z.number().check(z.int(), z.positive()),
+}));
 export const AutomationCloudGrowthTargetSchema = lazyZodSchema(() => z.discriminatedUnion('jobKind', [
-  AutomationCloudSocialTargetSchema, AutomationCloudGscTargetSchema,
+  AutomationCloudSocialTargetSchema, AutomationCloudGscTargetSchema, AutomationCloudSeoCrawlTargetSchema,
 ]));
 export type AutomationCloudGrowthTarget = z.infer<typeof AutomationCloudGrowthTargetSchema>;
 export const AutomationCloudDataViewTargetSchema = lazyZodSchema(() => z.strictObject({

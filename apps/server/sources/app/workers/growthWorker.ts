@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { CLOUD_AUTOMATION_LEASE_MS, claimNextCloudAutomationRun, heartbeatCloudAutomationRun,
     readNextCloudAutomationRunDeadline, settleCloudAutomationRun, startCloudAutomationRun,
     type CloudAutomationClaim } from '@/app/automations/automationCloudClaimService';
-import { reserveCloudGrowthOccurrenceUsage, type CloudGrowthAttempt } from '@/app/automations/automationCloudGrowthUsage';
+import { recordCloudSeoCrawlPageProgress, reserveCloudGrowthOccurrenceUsage, type CloudGrowthAttempt } from '@/app/automations/automationCloudGrowthUsage';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { exchangeGscOAuthGrant, readGscOAuthWebClient } from '@/app/growth/gscOAuth';
 import { mintDataViewSecretUseInTx, mintGrowthWorkerSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
@@ -17,8 +17,6 @@ import { gscServiceRef } from '@happier-dev/plugins-seo/identity';
 import { acquireHostedSocialCredential } from '@/app/growth/hostedSocialCredential';
 import { startHostedGrowthMediaDelivery } from '@/app/growth/hostedGrowthMediaDelivery';
 import { selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
-import { reserveHostedGrowthUsageInTx } from '@/app/plans/accountPlanEntitlement';
-import { settleHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
 import { inTx } from '@/storage/inTx';
 import { warn } from '@/utils/logging/log';
 import { subscribeHomeWorkerWake } from './homeWorkerWake';
@@ -31,14 +29,6 @@ import { runHostedDatabaseViewSource } from '@/app/dataViews/hostedDatabaseViewS
 import { readHomeConfigEnv } from '@/app/home/settings/homeSettings';
 import { readHostedDatabaseNetworkPolicy } from '@/app/home/settings/hostedDatabaseNetworkPolicy';
 
-type SeoCrawlJob = Readonly<{
-    requesterAccountId: string;
-    siteId: string;
-    crawlId: string;
-    baseUrl: string;
-    maxPages: number;
-    signal: AbortSignal;
-}>;
 type GscSyncJob = Readonly<{
     requesterAccountId: string;
     siteId: string;
@@ -49,13 +39,10 @@ type GscSyncJob = Readonly<{
 }>;
 
 type GrowthFailure = Readonly<{ ok: false; error: string }>;
-type SeoCrawlEntry = ReturnType<typeof selectVerifiedCloudGrowthJob<'seo_crawl'>>;
-type CrawlResult = (Readonly<{ ok: true; value: Awaited<ReturnType<SeoCrawlEntry['execute']>> }>
-    | GrowthFailure) & Readonly<{ usageSettlementError?: 'usage_settlement_failed' }>;
 type GscSyncEntry = ReturnType<typeof selectVerifiedCloudGrowthJob<'gsc_sync'>>;
 type GscSyncResult = Readonly<{ ok: true; value: Awaited<ReturnType<GscSyncEntry['execute']>> }> | GrowthFailure;
 type SocialPublishJob = Readonly<{
-    claim: CloudAutomationClaim;
+    claim: Extract<CloudAutomationClaim, { jobKind: 'social_publish' }>;
     workerId: string;
     signal: AbortSignal;
     occurrenceSignal: AbortSignal;
@@ -141,6 +128,41 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
             }) || signal.aborted) return;
             cancelHeartbeat = armDeadlineTimer(Date.now() + CLOUD_AUTOMATION_LEASE_MS / 2,
                 () => { void heartbeat(); }, { unref: true });
+            if (claim.jobKind === 'seo_crawl') {
+                const attempt = { runId: claim.runId, accountId: claim.requesterAccountId, workerId, attempt: claim.attempt };
+                const result = await run(signal, async attemptSignal => {
+                    const reservation = await reserveCloudGrowthOccurrenceUsage(attempt, env, attemptSignal);
+                    if (!reservation.ok) return reservation;
+                    try {
+                        const { baseUrl, maxPages } = claim.seoTarget;
+                        const startedAt = Date.now();
+                        const input = { kind: 'seo_crawl' as const, baseUrl, maxPages };
+                        const value = await selectVerifiedCloudGrowthJob('seo_crawl').execute(input, attemptSignal, async total => {
+                            if (!await recordCloudSeoCrawlPageProgress(attempt, total, attemptSignal)) {
+                                occurrence.abort();
+                                attemptSignal.throwIfAborted();
+                            }
+                        });
+                        attemptSignal.throwIfAborted();
+                        const { cloudCrawlRows, createCrawlRecord } = await import('@happier-dev/plugins-seo/hosted');
+                        const rows = cloudCrawlRows(createCrawlRecord(claim.runId, {
+                            servingUrl: baseUrl, trigger: claim.schedule ? 'schedule' : 'manual',
+                            environmentId: null, deploymentId: null, receiptRevision: null,
+                            deploymentObservedAt: null, commitSha: null, startedAt, finishedAt: Date.now(),
+                        }, value));
+                        return { ok: true as const, value, rows };
+                    } catch (error) {
+                        return growthFailure(error, attemptSignal);
+                    }
+                });
+                if (signal.aborted) return;
+                await settleCloudAutomationRun({ ...attempt, outcome: result.ok
+                    ? result.value.state === 'succeeded' ? { kind: 'succeeded' }
+                        : { kind: 'failed', errorCode: result.value.failureCode ?? 'growth_execution_failed' }
+                    : { kind: 'failed', errorCode: result.error },
+                ...(result.ok ? { crawl: { placementRevision: claim.placementRevision, rows: result.rows } } : {}) });
+                return;
+            }
             if (claim.jobKind === 'gsc_sync') {
                 const target = claim.gscTarget;
                 const result = target ? await worker.syncGsc({
@@ -271,7 +293,6 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
     }
 
     const worker = {
-        crawl: (job: SeoCrawlJob) => run(job.signal, signal => executeSeoCrawl(job, env, signal)),
         syncGsc: (job: GscSyncJob, attempt: CloudGrowthAttempt) =>
             run(job.signal, signal => executeGscSync(job, env, signal, attempt)),
         publish: ({ claim, workerId, signal, occurrenceSignal }: SocialPublishJob) =>
@@ -405,52 +426,4 @@ async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: A
     } catch (error) {
         return growthFailure(error, signal);
     }
-}
-
-/** Execute the deployed crawl for the requester's Cloud placement and settle its page usage. */
-async function executeSeoCrawl(job: SeoCrawlJob, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<CrawlResult> {
-    const entry = selectVerifiedCloudGrowthJob('seo_crawl');
-    const parsed = entry?.input.safeParse({ kind: 'seo_crawl', baseUrl: job.baseUrl, maxPages: job.maxPages });
-    if (!entry || !parsed?.success) return { ok: false, error: 'invalid_input' };
-
-    const store = createHostedGrowthStore(job.requesterAccountId);
-    const placement = await store.readPlacement(job.siteId);
-    if (placement?.placement.kind !== 'cloud') return { ok: false, error: 'placement_conflict' };
-
-    const reservation = await inTx(tx => reserveHostedGrowthUsageInTx(tx, {
-        accountId: job.requesterAccountId, env, now: new Date(), metric: entry.metric, units: parsed.data.maxPages,
-    }), { isolationLevel: 'ReadCommitted', signal, transactionClass: 'hosted-growth-usage' });
-    if (!reservation.ok) return reservation;
-
-    let used = 0;
-    let result: CrawlResult;
-    try {
-        signal.throwIfAborted();
-        const startedAt = Date.now();
-        const value = await entry.execute(parsed.data, signal, total => { used = total; });
-        signal.throwIfAborted();
-        const finishedAt = Date.now();
-        const { cloudCrawlRows, createCrawlRecord } = await import('@happier-dev/plugins-seo/hosted');
-        const rows = cloudCrawlRows(createCrawlRecord(job.crawlId, {
-            servingUrl: parsed.data.baseUrl, trigger: 'manual', environmentId: null, deploymentId: null,
-            receiptRevision: null, deploymentObservedAt: null, commitSha: null, startedAt, finishedAt,
-        }, value));
-        const written = await store.writeCrawlRows(job.siteId, placement.revision, job.crawlId, rows);
-        result = written.ok ? { ok: true, value } : written;
-    } catch (error) {
-        result = growthFailure(error, signal);
-    }
-    try {
-        await inTx(tx => settleHostedUsageBucketInTx(tx, {
-            ...reservation.bucket, accountId: job.requesterAccountId,
-            reservedDelta: parsed.data.maxPages, settledDelta: used,
-        }), { isolationLevel: 'ReadCommitted', transactionClass: 'hosted-growth-usage' });
-    } catch {
-        return { ...result, usageSettlementError: 'usage_settlement_failed' };
-    }
-    return result;
-}
-
-export function runHostedGrowthSeoCrawl(job: SeoCrawlJob): Promise<CrawlResult> {
-    return active?.crawl(job) ?? Promise.resolve({ ok: false, error: 'growth_worker_unavailable' });
 }

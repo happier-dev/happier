@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createHostedGrowthStore } from './growthStore';
@@ -67,9 +68,9 @@ it('replaces one crawl with bounded deletes across pages and links', async () =>
         value: { crawlId, page: { url: 'https://example.com/' } } };
     const link = { kind: 'crawlLink' as const, id: JSON.stringify([crawlId, 'https://example.com/a']),
         value: { crawlId, sourceUrl: 'https://example.com/', targetUrl: 'https://example.com/a' } };
-    expect(await store.writeCrawlRows(siteId, 1, crawlId, [page, link])).toEqual({ ok: true });
+    expect(await inTx(tx => store.writeCrawlRowsInTx(tx, siteId, 1, crawlId, [page, link]))).toEqual({ ok: true });
     const start = sqlStatements.length;
-    expect(await store.writeCrawlRows(siteId, 1, crawlId, [page])).toEqual({ ok: true });
+    expect(await inTx(tx => store.writeCrawlRowsInTx(tx, siteId, 1, crawlId, [page]))).toEqual({ ok: true });
     expect(sqlStatements.slice(start).filter(sql => /^\s*DELETE\b/i.test(sql)).length).toBeLessThan(3);
     expect(await store.listSiteRows(siteId, 'crawlPage', { take: 10 })).toEqual([page]);
     expect(await store.listSiteRows(siteId, 'crawlLink', { take: 10 })).toEqual([]);

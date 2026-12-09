@@ -56,7 +56,7 @@ export const automationTriggerListItemSelect = {
 /** Canonical definition read. Every current trigger reader starts here. */
 export const automationListItemSelect = {
     id: true, accountId: true, name: true, description: true, enabled: true,
-    cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGscTarget: true,
+    cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGrowthTarget: true,
     cloudDataViewId: true, cloudDataViewRevision: true,
     priority: true, maxConcurrentRuns: true,
     workflowDefinitionId: true, scopeSessionId: true,
@@ -141,7 +141,7 @@ export const automationRunCauseSelect = {
 export const automationRunItemSelect = {
     ...automationRunCauseSelect,
     id: true, originKind: true, automationId: true, originSessionId: true,
-    cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGscTarget: true, claimedByWorkerId: true,
+    cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGrowthTarget: true, claimedByWorkerId: true,
     workflowAcceptedSnapshotEnvelope: true,
     accountId: true, state: true,
     legacyManualIdempotencyKey: true, occurrenceEvidenceEqualityTag: true,

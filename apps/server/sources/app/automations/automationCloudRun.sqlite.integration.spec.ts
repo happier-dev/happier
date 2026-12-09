@@ -292,8 +292,8 @@ describe('Cloud Automation occurrence', () => {
             } }],
         } }));
         expect(await db.automation.findUniqueOrThrow({ where: { id: created.id }, select: {
-            cloudGscTarget: true, assignments: { select: { machineId: true } },
-        } })).toMatchObject({ cloudGscTarget: { siteId, secret }, assignments: [] });
+            cloudGrowthTarget: true, assignments: { select: { machineId: true } },
+        } })).toMatchObject({ cloudGrowthTarget: { siteId, secret }, assignments: [] });
     });
 
     it('refuses a stale Cloud GSC occurrence when its saved target changes before claim', async () => {
@@ -305,16 +305,16 @@ describe('Cloud Automation occurrence', () => {
         const due = new Date(Date.now() - 1_000);
         const automation = await db.automation.create({ data: { accountId: account.id, name: 'Cloud GSC',
             templateCiphertext: 'opaque-gsc-definition', templateVersion: 1,
-            cloudSiteId: siteId, cloudJobKind: 'gsc_sync', cloudGscTarget: target,
+            cloudSiteId: siteId, cloudJobKind: 'gsc_sync', cloudGrowthTarget: target,
             triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
                 scheduledAt: due, nextRunAt: due } },
         } });
         await runAutomationScheduleWorkerPass({ now: new Date() });
         const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id },
-            select: { id: true, cloudGscTarget: true } });
-        expect(run.cloudGscTarget).toMatchObject(target);
+            select: { id: true, cloudGrowthTarget: true } });
+        expect(run.cloudGrowthTarget).toMatchObject(target);
         await db.automation.update({ where: { id: automation.id }, data: {
-            cloudGscTarget: { ...target, secret: { ...target.secret, revision: 2 } },
+            cloudGrowthTarget: { ...target, secret: { ...target.secret, revision: 2 } },
         } });
         expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
@@ -332,7 +332,7 @@ describe('Cloud Automation occurrence', () => {
         await db.automation.create({ data: { accountId: account.id, name: 'Cloud GSC',
             templateCiphertext: 'opaque-gsc-definition', templateVersion: 1,
             cloudSiteId: siteId, cloudJobKind: 'gsc_sync',
-            cloudGscTarget: { siteId, jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com',
+            cloudGrowthTarget: { siteId, jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com',
                 connectedAccountId: 'gsc-one', secret: { resourceId: randomUUID(), revision: 1 } },
             triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
                 scheduledAt: due, nextRunAt: due } },
@@ -1004,7 +1004,7 @@ describe('Cloud Automation occurrence', () => {
             accountId: account.id, name: 'Cloud social post', templateCiphertext: 'opaque-site-definition',
             templateVersion: 1, cloudSiteId: siteId, cloudJobKind: jobKind,
             ...(jobKind === 'social_publish' ? { cloudScheduledPostId: scheduledPostId }
-                : { cloudGscTarget: { siteId, jobKind, gscProperty: 'sc-domain:example.com',
+                : { cloudGrowthTarget: { siteId, jobKind, gscProperty: 'sc-domain:example.com',
                     connectedAccountId: 'gsc-one', secret: { resourceId: randomUUID(), revision: 1 } } }),
             triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
                 scheduledAt: new Date(now.getTime() - 1_000), nextRunAt: new Date(now.getTime() - 1_000) } },

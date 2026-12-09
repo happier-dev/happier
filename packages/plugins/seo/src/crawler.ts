@@ -43,7 +43,7 @@ function retryDelay(headers: Headers, attempt: number): number {
 export async function crawlSite(
     site: Pick<Site, 'baseUrl' | 'sitemapPageLimit' | 'noSitemapPageLimit'>,
     http: Pick<HttpService, 'request'> | undefined, signal: AbortSignal,
-    onPage?: (current: number) => void, options: CrawlOptions = {},
+    onPage?: (current: number) => void | Promise<void>, options: CrawlOptions = {},
 ) {
     let base = new URL(site.baseUrl);
     const statuses = new Map<string, number | null>();
@@ -155,7 +155,7 @@ export async function crawlSite(
         pages.set(url, page);
         const origin = new URL(url).origin;
         links.set(url, [...new Set(outgoing.filter(target => new URL(target).origin === origin))]);
-        onPage?.(pages.size);
+        await onPage?.(pages.size);
         return page;
     }
     const failed = (failureCode: string) => ({ state: 'failed' as const, failureCode,

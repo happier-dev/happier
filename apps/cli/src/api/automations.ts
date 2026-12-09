@@ -211,9 +211,9 @@ export async function getAutomationDefinition(params: Readonly<{ token: string; 
   const raw = await requestAutomationDefinition({ ...params, method: 'GET' });
   return raw === null ? null : AutomationDefinitionDetailSchema.parse(raw);
 }
-export async function createAutomationDefinition(params: Readonly<{ token: string; input: AutomationDefinitionCreateRequest }>): Promise<AutomationDefinitionDetail> {
+export async function createAutomationDefinition(params: Readonly<{ token: string; input: AutomationDefinitionCreateRequest; signal?: AbortSignal }>): Promise<AutomationDefinitionDetail> {
   return parseMutationReceipt(await requestAutomationDefinition({ token: params.token,
-    method: 'POST', body: AutomationDefinitionCreateRequestSchema.parse(params.input) }), raw => AutomationDefinitionDetailSchema.parse(raw));
+    method: 'POST', signal: params.signal, body: AutomationDefinitionCreateRequestSchema.parse(params.input) }), raw => AutomationDefinitionDetailSchema.parse(raw));
 }
 /** Recipe-only backfill patches leave concurrently edited definition metadata with its current owner. */
 export async function updateAutomationDefinition(params: Readonly<{ token: string; automationId: string; input: AutomationDefinitionPatchRequest; signal?: AbortSignal }>): Promise<AutomationDefinitionDetail> {

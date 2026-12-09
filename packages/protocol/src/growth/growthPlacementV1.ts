@@ -66,6 +66,9 @@ export const growthPlacementTransferSchema = z.strictObject({
 export const growthRowKindSchema = z.enum([
     'crawl', 'crawlPage', 'crawlLink', 'seoHistory', 'site', 'finding', 'diff', 'cruxWeek', 'gscDay', 'gscDimension',
 ]);
+export const growthSeoCrawlAdmissionSchema = z.strictObject({
+    ok: z.literal(true), automationId: z.string().min(1), runId: z.string().min(1),
+});
 export const growthSeoCrawlResponseSchema = z.discriminatedUnion('ok', [
     z.object({
         ok: z.literal(true), crawlId: z.string().min(1), pagesTotal: z.number().int().nonnegative(),

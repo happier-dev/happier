@@ -37,8 +37,8 @@ export async function runCrawl(
     if (placement?.placement.kind === 'cloud') {
         if (input.deploymentId || !service?.runSeoCrawl) throw new PluginError({ code: 'seo_cloud_crawl_unavailable' });
         const result = await service.runSeoCrawl(site.id, {
-            baseUrl: site.baseUrl, maxPages: site.sitemapPageLimit ?? site.noSitemapPageLimit,
-        }, { signal: context.signal });
+            baseUrl: site.baseUrl, maxPages: site.sitemapPageLimit ?? site.noSitemapPageLimit, displayName: site.displayName,
+        }, { idempotencyKey: context.invocationId ?? randomUUID(), signal: context.signal });
         if (!result.ok) throw new PluginError({ code: result.error });
         const { ok: _ok, ...crawl } = result;
         publish(site.id);

@@ -31,7 +31,7 @@ import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWork
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { readGrowthPlacementForAdmissionInTx } from '@/app/growth/growthStore';
 import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
-import { isVerifiedCloudGrowthJobKind } from '@/app/growth/verifiedCloudGrowthJobs';
+import { isVerifiedCloudGrowthJobKind, readCloudSeoCrawlTarget } from '@/app/growth/verifiedCloudGrowthJobs';
 import { StoredCloudMediaHandoffsSchema } from './automationCloudMediaHandoffs';
 import { admitAutomationConcurrentRunInTx, admitHostedIngressEventInTx } from "@/app/plans/accountPlanEntitlement";
 import { validateAutomationStoredContentEnvelopeOuterForMode } from "./automationStoredContentRead";
@@ -86,6 +86,7 @@ export type AutomationRunAdmissionIneligibleReason =
     | "featureDisabled"
     | "definitionInvalid"
     | "observationOnly"
+    | "seo_crawl_definition_changed"
     | "concurrentRunLimitReached"
     | "hostedEventLimitReached"
     | typeof HOSTED_SQL_CONCURRENCY_UNAVAILABLE
@@ -136,6 +137,7 @@ export type AutomationRunAdmissionRequest = Readonly<{
     occurrenceEvidenceEqualityTag?: string | null;
     /** Current V3 manual retry identity, projected to the canonical occurrence key. */
     manualIdempotencyKey?: string;
+    expectedCloudSeoTarget?: NonNullable<ReturnType<typeof readCloudSeoCrawlTarget>>;
     replyHandoff?: AutomationRunReplyHandoffAdmission;
     /** Host-authenticated PR correspondence, revalidated after the existing scoped lock. */
     scopedConversationTrigger?: AutomationConversationScopedTriggerRefV1 | Omit<AutomationConversationScopedTriggerRefV1, 'pullRequest'>;
@@ -242,7 +244,7 @@ function findExistingRun(params: Readonly<{
 const automationAdmissionDefinitionSelect = {
     id: true,
     accountId: true,
-    cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGscTarget: true,
+    cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGrowthTarget: true,
     cloudDataViewId: true, cloudDataViewRevision: true,
     enabled: true,
     scopeSessionId: true,
@@ -476,11 +478,23 @@ function prepareAutomationRunAdmission(params: Readonly<{
         if (cloudPlacementRefusal && cloudPlacementRefusal !== 'data_view_revision_invalidated') {
             return { kind: 'ineligible', reason: cloudPlacementRefusal };
         }
-        if (cause.kind !== 'trigger' || cause.triggerKind !== 'schedule') {
+        if (automation.cloudJobKind === 'seo_crawl') {
+            const target = readCloudSeoCrawlTarget(automation.cloudGrowthTarget);
+            const scheduled = cause.kind === 'trigger' && cause.triggerKind === 'schedule';
+            const expected = params.request.expectedCloudSeoTarget;
+            if (expected && (!target || target.siteId !== expected.siteId
+                || target.baseUrl !== expected.baseUrl || target.maxPages !== expected.maxPages)) {
+                return { kind: 'ineligible', reason: 'seo_crawl_definition_changed' };
+            }
+            if (!(scheduled || cause.kind === 'manual') || !target || target.siteId !== automation.cloudSiteId
+                || automation.cloudScheduledPostId !== null || automation.cloudTeamId !== null
+                || automation.cloudDataViewId !== null || automation.cloudDataViewRevision !== null) {
+                return { kind: 'ineligible', reason: 'definitionInvalid' };
+            }
+        } else if (cause.kind !== 'trigger' || cause.triggerKind !== 'schedule') {
             return { kind: 'ineligible', reason: 'definitionInvalid' };
-        }
-        if (automation.cloudJobKind === 'gsc_sync') {
-            const target = AutomationCloudGscTargetSchema.safeParse(automation.cloudGscTarget);
+        } else if (automation.cloudJobKind === 'gsc_sync') {
+            const target = AutomationCloudGscTargetSchema.safeParse(automation.cloudGrowthTarget);
             if (!isVerifiedCloudGrowthJobKind(automation.cloudJobKind) || !target.success
                 || target.data.siteId !== automation.cloudSiteId
                 || automation.cloudScheduledPostId !== null || automation.cloudTeamId !== null
@@ -722,7 +736,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             cloudScheduledPostId: automation.cloudScheduledPostId,
             cloudTeamId: automation.cloudTeamId,
             cloudMediaHandoffs: automation.cloudMediaHandoffs ?? prismaRuntime.DbNull,
-            cloudGscTarget: automation.cloudGscTarget ?? prismaRuntime.DbNull,
+            cloudGrowthTarget: automation.cloudGrowthTarget ?? prismaRuntime.DbNull,
             cloudDataViewId: automation.cloudDataViewId,
             cloudDataViewRevision: automation.cloudDataViewRevision,
             automationScopeCaptured: true,

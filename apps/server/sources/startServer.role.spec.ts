@@ -38,27 +38,22 @@ describe('Growth worker lifecycle', () => {
 
   afterEach(harness.restore);
 
-  it('accepts crawl submissions only while the growth worker is running', async () => {
+  it('owns one Growth worker until shutdown', async () => {
     dbMocks.reset();
     const { startServer } = await harness.importStartServerModule({ SERVER_ROLE: 'worker' });
-    const { runHostedGrowthSeoCrawl } = await import('@/app/workers/growthWorker');
+    const { startGrowthWorker } = await import('@/app/workers/growthWorker');
     const { initiateShutdown } = await import('@/utils/process/shutdown');
     const { log } = await import('@/utils/logging/log');
-    const job = {
-      requesterAccountId: 'owner', siteId: 'site', crawlId: 'crawl', maxPages: 0,
-      baseUrl: 'https://example.com', signal: new AbortController().signal,
-    };
-
-    await expect(runHostedGrowthSeoCrawl(job)).resolves.toEqual({ ok: false, error: 'growth_worker_unavailable' });
     const running = startServer('light');
     try {
       await Promise.race([running, vi.waitFor(() => expect(log).toHaveBeenCalledWith('Ready'))]);
-      await expect(runHostedGrowthSeoCrawl(job)).resolves.toEqual({ ok: false, error: 'invalid_input' });
+      expect(() => startGrowthWorker()).toThrow('Growth worker is already running');
     } finally {
       await initiateShutdown('test');
       await running;
     }
-    await expect(runHostedGrowthSeoCrawl(job)).resolves.toEqual({ ok: false, error: 'growth_worker_unavailable' });
+    const replacement = startGrowthWorker();
+    await replacement.stop();
   });
 });
 

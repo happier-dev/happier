@@ -1,14 +1,13 @@
-import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { optional } from 'zod/mini';
 import { HostedTermsAcceptanceSchema } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { growthGscRowsV1Schema } from '@happier-dev/protocol/growth/gscRowsV1';
 import { growthCloudImportPageSchema, growthPlacementAdmissionRefusalSchema, growthPlacementHasCloudHistory, growthPlacementRevisionSchema,
-    growthPlacementWriteResultSchema, growthRowKindSchema, growthSeoCrawlResponseSchema, growthSiteEraseResultSchema,
+    growthPlacementWriteResultSchema, growthRowKindSchema, growthSeoCrawlAdmissionSchema, growthSiteEraseResultSchema,
     growthSiteRowsPageSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
 
 import type { Fastify } from '@/app/api/types';
-import { isPresentUserAuthTokenKind } from '@/app/api/utils/requirePresentUser';
+import { isPresentUserAuthTokenKind, requirePresentUser } from '@/app/api/utils/requirePresentUser';
 import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { HostedGrowthPlacementPlanError } from '@/app/plans/accountPlanEntitlement';
 import {
@@ -18,8 +17,10 @@ import {
     growthPlacementResultSchema,
     growthPlacementTransferSchema,
 } from '@/app/growth/growthStore';
+import { AutomationDisabledError, AutomationRunTargetUnavailableError, runAutomationNow } from '@/app/automations/automationCrudService';
+import { AutomationValidationError } from '@/app/automations/automationValidation';
+import { AutomationManualIdempotencyKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
-import { runHostedGrowthSeoCrawl } from '@/app/workers/growthWorker';
 import { db } from '@/storage/db';
 
 const [machineDestination, cloudDestination] = growthPlacementDestinationSchema.options;
@@ -50,33 +51,37 @@ export function growthPlacementRoutes(app: Fastify): void {
         return reply.code(200).send(result);
     });
     app.post('/v1/growth/sites/:siteId/seo-crawl', {
-        preHandler: app.authenticate,
+        preHandler: [app.authenticate, requirePresentUser],
         schema: {
             params: z.strictObject({ siteId: z.string().min(1) }),
-            body: selectVerifiedCloudGrowthJob('seo_crawl').input.omit({ kind: true }),
-            response: {
-                200: growthSeoCrawlResponseSchema.options[0],
-                400: syncFailure, 409: syncFailure, 429: syncFailure, 502: syncFailure, 503: syncFailure,
-            },
+            headers: z.looseObject({ 'idempotency-key': AutomationManualIdempotencyKeyV1Schema }),
+            body: selectVerifiedCloudGrowthJob('seo_crawl').input.omit({ kind: true }).extend({
+                automationId: z.string().min(1).max(256),
+            }),
+            response: { 202: growthSeoCrawlAdmissionSchema, 409: syncFailure },
         },
     }, async (request, reply) => {
-        const crawlId = randomUUID();
-        const abort = new AbortController();
-        const onClose = () => abort.abort();
-        reply.raw.once('close', onClose);
         try {
-            const result = await runHostedGrowthSeoCrawl({ requesterAccountId: request.userId, crawlId,
-                siteId: request.params.siteId, ...request.body, signal: abort.signal });
-            const { usageSettlementError } = result;
-            if (result.ok) return reply.code(200).send({ ok: true, crawlId, usageSettlementError,
-                pagesTotal: result.value.pages.length, state: result.value.state, failureCode: result.value.failureCode });
-            const status = result.error === 'bucket_limit_exceeded' ? 429
-                : result.error === 'placement_conflict' ? 409
-                : result.error === 'invalid_input' ? 400
-                : result.error === 'growth_worker_unavailable' ? 503 : 502;
-            return reply.code(status).send({ ok: false, error: result.error, usageSettlementError });
-        } finally {
-            reply.raw.off('close', onClose);
+            const run = await runAutomationNow({
+                accountId: request.userId, automationId: request.body.automationId,
+                expectedCloudSeoTarget: { siteId: request.params.siteId, jobKind: 'seo_crawl',
+                    baseUrl: request.body.baseUrl, maxPages: request.body.maxPages },
+                idempotencyKey: request.headers['idempotency-key'],
+            });
+            if (!run) return reply.code(409).send({ ok: false, error: 'placement_conflict' });
+            return reply.code(202).send({ ok: true, automationId: run.automationId, runId: run.id });
+        } catch (error) {
+            if (error instanceof AutomationRunTargetUnavailableError) {
+                return reply.code(409).send({ ok: false, error: error.code === 'seo_crawl_definition_changed'
+                    ? error.code : 'placement_conflict' });
+            }
+            if (error instanceof AutomationDisabledError) {
+                return reply.code(409).send({ ok: false, error: 'automation_disabled' });
+            }
+            if (error instanceof AutomationValidationError) {
+                return reply.code(409).send({ ok: false, error: 'seo_cloud_crawl_unavailable' });
+            }
+            throw error;
         }
     });
 

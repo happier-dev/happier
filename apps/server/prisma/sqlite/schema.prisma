@@ -3657,7 +3657,7 @@ model Automation {
     cloudTeamId String?
     cloudMediaHandoffs Json?
     /// Frozen, non-secret Search Console target for a hosted due occurrence.
-    cloudGscTarget Json?
+    cloudGrowthTarget Json? @map("cloudGscTarget")
     cloudDataViewId String?
     cloudDataViewRevision Int?
     workflowDefinitionId String?
@@ -3790,7 +3790,7 @@ model AutomationRun {
     cloudTeamId String?
     cloudMediaHandoffs Json?
     /// Frozen, non-secret Search Console target for a hosted due occurrence.
-    cloudGscTarget Json?
+    cloudGrowthTarget Json? @map("cloudGscTarget")
     cloudGrowthUsageReservation Json?
     cloudDataViewId String?
     cloudDataViewRevision Int?

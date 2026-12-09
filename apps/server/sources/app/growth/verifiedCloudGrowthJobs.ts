@@ -1,6 +1,12 @@
 import { z } from 'zod';
+import { AutomationCloudSeoCrawlTargetSchema } from '@happier-dev/protocol/automations/automationApiV3';
 
 import { MAX_HOSTED_USAGE_BUCKET_UNITS } from '@/app/plans/hostedUsageBucket';
+
+export function readCloudSeoCrawlTarget(input: unknown) {
+    const target = AutomationCloudSeoCrawlTargetSchema.safeParse(input);
+    return target.success && target.data.maxPages <= MAX_HOSTED_USAGE_BUCKET_UNITS ? target.data : null;
+}
 
 const seoCrawlInput = z.strictObject({
     kind: z.literal('seo_crawl'),
@@ -19,7 +25,7 @@ const verifiedCloud = {
     seo_crawl: {
         input: seoCrawlInput,
         metric: 'growth_crawl_pages',
-        async execute(job: z.infer<typeof seoCrawlInput>, signal: AbortSignal, onPage: (total: number) => void) {
+        async execute(job: z.infer<typeof seoCrawlInput>, signal: AbortSignal, onPage: (total: number) => void | Promise<void>) {
             const { crawlSite } = await import('@happier-dev/plugins-seo/hosted');
             return crawlSite({ ...job, signal, onPage });
         },

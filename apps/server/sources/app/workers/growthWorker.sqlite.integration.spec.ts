@@ -33,7 +33,10 @@ import { inTx } from '@/storage/inTx';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { isVerifiedCloudGrowthJobKind, selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
+import { runAutomationNow } from '@/app/automations/automationCrudService';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
+import { claimNextCloudAutomationRun, settleCloudAutomationRun, startCloudAutomationRun } from '@/app/automations/automationCloudClaimService';
+import { recordCloudSeoCrawlPageProgress, reserveCloudGrowthOccurrenceUsage } from '@/app/automations/automationCloudGrowthUsage';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
@@ -55,7 +58,6 @@ const env = {
         sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null,
         pinnedSessions: null, artifactStorageBytes: null, growthCrawlPagesPerMonth: 3, growthGscSyncsPerMonth: 2,
         growthSocialJobsPerMonth: 2,
-        pinnedSessions: null, artifactStorageBytes: null, growthCrawlPagesPerMonth: 3, growthSocialJobsPerMonth: 2,
         hostedAnalyticsEventsPerMonth: 3, hostedIngressEventsPerMonth: 3,
     }, prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }] }],
     teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [{ interval: 'month', amountMinor: 2400, currency: 'usd' }] },
@@ -76,7 +78,33 @@ async function cloudSite(accountId: string) {
     const siteId = randomUUID();
     const store = createHostedGrowthStore(accountId);
     await expect(store.createPlacement(siteId, { kind: 'cloud' })).resolves.toMatchObject({ ok: true });
-    return { store, siteId, crawlId: randomUUID() };
+    return { store, siteId };
+}
+
+function seoTarget(siteId: string, baseUrl = 'http://93.184.216.34', maxPages = 3) {
+    return { siteId, jobKind: 'seo_crawl' as const, baseUrl, maxPages };
+}
+
+async function savedSeoAutomation(accountId: string, target: ReturnType<typeof seoTarget>) {
+    return db.automation.create({ data: {
+        accountId, name: 'Cloud SEO crawl', templateCiphertext: 'opaque-seo-definition',
+        templateVersion: 1, cloudSiteId: target.siteId, cloudJobKind: target.jobKind, cloudGrowthTarget: target,
+    } });
+}
+
+async function startSeoRun(accountId: string, automationId: string) {
+    const run = await runAutomationNow({ accountId, automationId });
+    if (!run) throw new Error('Expected the Cloud SEO Run to be admitted');
+    return run;
+}
+
+async function waitSeoRun(id: string) {
+    let run = await db.automationRun.findUniqueOrThrow({ where: { id } });
+    await vi.waitFor(async () => {
+        run = await db.automationRun.findUniqueOrThrow({ where: { id } });
+        expect(run.finishedAt).not.toBeNull();
+    }, { timeout: 5_000 });
+    return run;
 }
 
 function siteNetwork(response: (path: string) => { status: number; body?: string; location?: string }) {
@@ -122,18 +150,18 @@ describe('Growth worker SQLite execution', () => {
 
     it('reserves the crawl ceiling before its first socket and settles the pages visited', async () => {
         const owner = await account('pro');
-        const { store, siteId, crawlId } = await cloudSite(owner.id);
+        const { store, siteId } = await cloudSite(owner.id);
+        const automation = await savedSeoAutomation(owner.id, seoTarget(siteId));
         const pending = deferred<Awaited<ReturnType<typeof usage>>>();
         const network = siteNetwork(path => {
             if (path === '/robots.txt') void usage(owner.id, 'growth_crawl_pages').then(pending.resolve, pending.reject);
             return path === '/' ? { status: 200, body: '<title>Hosted</title><script>window.location="/external"</script>' }
                 : { status: 404 };
         });
-        const job = { requesterAccountId: owner.id, siteId, crawlId, baseUrl: 'http://93.184.216.34', maxPages: 3, signal: signal() };
-        const crawl = execution.runHostedGrowthSeoCrawl(job);
+        const { id: crawlId } = await startSeoRun(owner.id, automation.id);
+        const crawl = waitSeoRun(crawlId);
         expect(await Promise.race([pending.promise, crawl])).toMatchObject({ reserved: 3, settled: 0 });
-        const result = await crawl;
-        expect(result).toMatchObject({ ok: true, value: { pages: [{ title: 'Hosted' }] } });
+        expect(await crawl).toMatchObject({ state: 'succeeded' });
         expect(await store.listSiteRows(siteId, 'crawl', { take: 1 })).toMatchObject([{
             id: crawlId, kind: 'crawl', value: {
                 header: { trigger: 'manual', startedAt: expect.any(Number), finishedAt: expect.any(Number) },
@@ -148,26 +176,53 @@ describe('Growth worker SQLite execution', () => {
         }]);
         expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: 1 });
         const calls = network.mock.calls.length;
-        expect(await execution.runHostedGrowthSeoCrawl(job)).toMatchObject({ ok: false, error: 'bucket_limit_exceeded' });
+        const repeated = await startSeoRun(owner.id, automation.id);
+        expect(await waitSeoRun(repeated.id)).toMatchObject({ state: 'failed', errorCode: 'bucket_limit_exceeded' });
         expect(network).toHaveBeenCalledTimes(calls);
     });
 
-    it('admits a Cloud crawl through the authenticated site route and exposes its stored rows', async () => {
+    it('runs a scheduled Cloud SEO Automation on demand and exposes its stored rows', async () => {
         const owner = await account('pro');
         const other = await account('pro');
         const { siteId } = await cloudSite(owner.id);
         const network = siteNetwork(path => path === '/' ? { status: 200, body: '<title>Hosted route</title>' } : { status: 404 });
-        await withAuthenticatedTestApp(growthPlacementRoutes, async app => {
-            const start = (accountId: string) => app.inject({
-                method: 'POST', url: `/v1/growth/sites/${siteId}/seo-crawl`,
-                headers: { 'x-test-user-id': accountId },
-                payload: { baseUrl: 'http://93.184.216.34', maxPages: 3 },
+        await withAuthenticatedTestApp(app => { growthPlacementRoutes(app); automationRoutes(app); }, async app => {
+            const automationId = randomUUID();
+            const cloudGrowth = seoTarget(siteId);
+            const saved = await app.inject({
+                method: 'POST', url: '/v3/automations', headers: { 'x-test-user-id': owner.id },
+                payload: { automationId, name: 'Automation', enabled: true, assignments: [], cloudGrowth,
+                    triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
+                        schedule: { kind: 'once', scheduledAt: Date.now() + 60_000 } } }],
+                    executionRecipe: { v: 1, templateVersion: 1, triggerEvidence: null,
+                        target: { kind: 'contributedAction', action: { pluginId: 'happier.seo', localId: 'crawls/run' } },
+                        template: { t: 'plain', v: { v: 1, prompt: '', actionInput: { kind: 'literal', value: { siteId } },
+                            display: { name: 'Crawl a site', description: null } } },
+                    } },
             });
+            expect(saved.statusCode, saved.body).toBeLessThan(300);
+            const key = randomUUID();
+            const payload = { automationId, baseUrl: cloudGrowth.baseUrl, maxPages: cloudGrowth.maxPages };
+            const start = (accountId: string, requestedSiteId = siteId) => app.inject({
+                method: 'POST', url: `/v1/growth/sites/${requestedSiteId}/seo-crawl`,
+                headers: { 'x-test-user-id': accountId, 'idempotency-key': key }, payload,
+            });
+            const otherSite = await cloudSite(owner.id);
             expect((await start(other.id)).statusCode).toBe(409);
+            expect(await usage(other.id, 'growth_crawl_pages')).toBeNull();
+            expect((await start(owner.id, otherSite.siteId)).statusCode).toBe(409);
             expect(network).not.toHaveBeenCalled();
             const started = await start(owner.id);
-            expect(started.statusCode, started.body).toBe(200);
-            const { crawlId } = started.json();
+            expect(started.statusCode, started.body).toBe(202);
+            const { runId: crawlId } = started.json();
+            const repeat = await start(owner.id);
+            expect(repeat.statusCode, repeat.body).toBe(202);
+            expect(repeat.json().runId).toBe(crawlId);
+            expect(await waitSeoRun(crawlId)).toMatchObject({ state: 'succeeded' });
+            const detail = await app.inject({ method: 'GET', url: `/v3/automations/${automationId}/runs/${crawlId}`,
+                headers: { 'x-test-user-id': owner.id } });
+            expect(detail.statusCode, detail.body).toBe(200);
+            expect(detail.json()).toMatchObject({ id: crawlId, state: 'succeeded', cause: { kind: 'manual' } });
             const stored = await app.inject({
                 method: 'GET', url: `/v1/growth/sites/${siteId}/rows?kind=crawlPage&take=3`,
                 headers: { 'x-test-user-id': owner.id },
@@ -175,7 +230,88 @@ describe('Growth worker SQLite execution', () => {
             expect(stored.json()).toMatchObject({
                 rows: [{ kind: 'crawlPage', value: { crawlId, page: { title: 'Hosted route' } } }],
             });
+            await db.automation.update({ where: { id: automationId },
+                data: { cloudGrowthTarget: { ...cloudGrowth, maxPages: cloudGrowth.maxPages + 1 } } });
+            const replayAfterEdit = await start(owner.id);
+            expect(replayAfterEdit.statusCode, replayAfterEdit.body).toBe(202);
+            expect(replayAfterEdit.json().runId).toBe(crawlId);
         });
+    });
+
+    it('admits a manual Cloud SEO run and rejoins it on repeated run-now', async () => {
+        const owner = await account('pro');
+        const other = await account('pro');
+        const { siteId } = await cloudSite(owner.id);
+        const automation = await db.automation.create({ data: {
+            accountId: owner.id, name: 'Cloud SEO crawl', templateCiphertext: 'opaque-seo-definition',
+            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'seo_crawl',
+            cloudGrowthTarget: { siteId, jobKind: 'seo_crawl', baseUrl: 'https://example.com', maxPages: 3 },
+        } });
+        const key = randomUUID();
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            const start = (accountId: string) => app.inject({
+                method: 'POST', url: `/v3/automations/${automation.id}/run-now`,
+                headers: { 'x-test-user-id': accountId, 'idempotency-key': key },
+            });
+            expect((await start(other.id)).statusCode).toBe(404);
+            const first = await start(owner.id);
+            expect(first.statusCode, first.body).toBe(200);
+            const repeat = await start(owner.id);
+            expect(repeat.statusCode, repeat.body).toBe(200);
+            const runId = first.json().run.id;
+            expect(repeat.json().run.id).toBe(runId);
+            expect(first.json().workflowRun).toBeUndefined();
+            expect(await db.automationRun.findMany({ where: { automationId: automation.id }, select: {
+                id: true, accountId: true, causeKind: true, originKind: true, cloudSiteId: true, cloudJobKind: true,
+            } })).toEqual([{
+                id: runId, accountId: owner.id, causeKind: 'manual', originKind: 'automation',
+                cloudSiteId: siteId, cloudJobKind: 'seo_crawl',
+            }]);
+        });
+    });
+
+    it('retains the original Cloud SEO page reservation when the scheduled Run is reclaimed', async () => {
+        await worker.stop();
+        const owner = await account('pro');
+        const { siteId } = await cloudSite(owner.id);
+        const due = new Date(Date.now() - 1_000);
+        const automation = await db.automation.create({ data: {
+            accountId: owner.id, name: 'Scheduled Cloud SEO crawl', templateCiphertext: 'opaque-seo-definition',
+            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'seo_crawl',
+            cloudGrowthTarget: { siteId, jobKind: 'seo_crawl', baseUrl: 'https://example.com', maxPages: 3 },
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: due, nextRunAt: due } },
+        } });
+        expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+        const before = await claimNextCloudAutomationRun({ workerId: 'original' });
+        expect(before).toMatchObject({ automationId: automation.id, jobKind: 'seo_crawl', attempt: 1 });
+        if (!before) throw new Error('Expected scheduled Cloud SEO claim');
+        const identity = { runId: before.runId, accountId: owner.id };
+        const firstAttempt = { ...identity, workerId: 'original', attempt: before.attempt };
+        expect(await startCloudAutomationRun(firstAttempt)).toBe(true);
+        expect(await reserveCloudGrowthOccurrenceUsage(firstAttempt, env)).toMatchObject({ ok: true });
+        expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 3, settled: 0 });
+        expect(await recordCloudSeoCrawlPageProgress(firstAttempt, 1, signal())).toBe(true);
+        const row = await db.automationRun.findUniqueOrThrow({ where: { id: before.runId },
+            select: { cloudGrowthUsageReservation: true, causeKind: true } });
+        expect(row.causeKind).toBe('trigger');
+
+        await db.automationRun.update({ where: { id: before.runId }, data: { leaseExpiresAt: new Date(0) } });
+        const replacement = await claimNextCloudAutomationRun({ workerId: 'replacement' });
+        expect(replacement).toMatchObject({ runId: before.runId, attempt: 2 });
+        const retry = { ...identity, workerId: 'replacement', attempt: 2 };
+        expect(await startCloudAutomationRun(retry)).toBe(true);
+        expect(await reserveCloudGrowthOccurrenceUsage(firstAttempt, env)).toMatchObject({ ok: false });
+        expect(await reserveCloudGrowthOccurrenceUsage(retry, env)).toMatchObject({ ok: true });
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: before.runId },
+            select: { cloudGrowthUsageReservation: true } })).toEqual({
+            cloudGrowthUsageReservation: row.cloudGrowthUsageReservation,
+        });
+        expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 3, settled: 0 });
+        expect(await recordCloudSeoCrawlPageProgress(firstAttempt, 3, signal())).toBe(false);
+        expect(await recordCloudSeoCrawlPageProgress(retry, 2, signal())).toBe(true);
+        expect(await settleCloudAutomationRun({ ...retry, outcome: { kind: 'failed' } })).toBe(true);
+        expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: 2 });
     });
 
     it('shares the Team crawl cap across members on Team-funded entitlement', async () => {
@@ -186,27 +322,28 @@ describe('Growth worker SQLite execution', () => {
             teamId: team.id, accountId, role: 'member', status: 'active',
         })) });
         siteNetwork(path => ({ status: path === '/' ? 200 : 404 }));
-        const input = { baseUrl: 'http://93.184.216.34', maxPages: 3, signal: signal() };
         const firstSite = await cloudSite(first.id);
         const secondSite = await cloudSite(second.id);
-        expect(await execution.runHostedGrowthSeoCrawl({ ...input, ...firstSite, requesterAccountId: first.id }))
-            .toMatchObject({ ok: true });
+        const firstAutomation = await savedSeoAutomation(first.id, seoTarget(firstSite.siteId));
+        expect(await waitSeoRun((await startSeoRun(first.id, firstAutomation.id)).id)).toMatchObject({ state: 'succeeded' });
         expect(await usage(team.id, 'growth_crawl_pages')).toMatchObject({ ownerKind: 'team', reserved: 0, settled: 1 });
-        expect(await execution.runHostedGrowthSeoCrawl({ ...input, ...secondSite, requesterAccountId: second.id }))
-            .toMatchObject({ ok: false, error: 'bucket_limit_exceeded' });
+        const secondAutomation = await savedSeoAutomation(second.id, seoTarget(secondSite.siteId));
+        expect(await waitSeoRun((await startSeoRun(second.id, secondAutomation.id)).id))
+            .toMatchObject({ state: 'failed', errorCode: 'bucket_limit_exceeded' });
     });
 
     it('releases the unspent crawl reservation and refuses private, loopback and rebound addresses', async () => {
         const owner = await account('pro');
-        const { siteId, crawlId } = await cloudSite(owner.id);
+        const { siteId } = await cloudSite(owner.id);
         const dnsAll: { lookup: (host: string, options: { all: true }) => Promise<LookupAddress[]> } = dns;
         const lookup = vi.spyOn(dnsAll, 'lookup')
             .mockImplementationOnce(async () => [{ address: '93.184.216.34', family: 4 }])
             .mockImplementation(async () => [{ address: '127.0.0.1', family: 4 }]);
         const network = siteNetwork(() => ({ status: 404 }));
         for (const baseUrl of ['http://10.0.0.1', 'http://[::1]', 'http://growth.example']) {
-            const result = await execution.runHostedGrowthSeoCrawl({ requesterAccountId: owner.id, siteId, crawlId, baseUrl, maxPages: 2, signal: signal() });
-            expect(result).toMatchObject({ ok: false, error: 'site_address_disallowed' });
+            const automation = await savedSeoAutomation(owner.id, seoTarget(siteId, baseUrl, 2));
+            const run = await startSeoRun(owner.id, automation.id);
+            expect(await waitSeoRun(run.id)).toMatchObject({ state: 'failed', errorCode: 'site_address_disallowed' });
             expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: 0 });
         }
         expect(lookup).toHaveBeenCalledTimes(2);
@@ -218,21 +355,10 @@ describe('Growth worker SQLite execution', () => {
         expect(lookup).toHaveBeenCalledTimes(2);
     });
 
-    it('refuses another Account’s placement before reserving pages or reaching the site', async () => {
+    it('aborts in-flight crawl IO on shutdown and retains the Run reservation for replacement', async () => {
         const owner = await account('pro');
-        const stranger = await account('pro');
-        const { siteId, crawlId } = await cloudSite(owner.id);
-        const network = siteNetwork(() => ({ status: 404 }));
-        await expect(execution.runHostedGrowthSeoCrawl({
-            requesterAccountId: stranger.id, siteId, crawlId, baseUrl: 'http://93.184.216.34', maxPages: 2, signal: signal(),
-        })).resolves.toEqual({ ok: false, error: 'placement_conflict' });
-        expect(await usage(stranger.id, 'growth_crawl_pages')).toBeNull();
-        expect(network).not.toHaveBeenCalled();
-    });
-
-    it('aborts in-flight crawl IO and releases the reservation before shutdown completes', async () => {
-        const owner = await account('pro');
-        const { store, siteId, crawlId } = await cloudSite(owner.id);
+        const { store, siteId } = await cloudSite(owner.id);
+        const automation = await savedSeoAutomation(owner.id, seoTarget(siteId));
         const entered = deferred<AbortSignal>();
         vi.spyOn(http, 'request').mockImplementation(((options: http.RequestOptions) => {
             const request = Object.assign(new EventEmitter(), { end() {
@@ -242,16 +368,22 @@ describe('Growth worker SQLite execution', () => {
             } });
             return request;
         }) as typeof http.request);
-        const job = { requesterAccountId: owner.id, siteId, crawlId, baseUrl: 'http://93.184.216.34', maxPages: 3, signal: signal() };
-        const crawl = execution.runHostedGrowthSeoCrawl(job);
-        const requestSignal = await Promise.race([entered.promise, crawl]);
+        const run = await startSeoRun(owner.id, automation.id);
+        const requestSignal = await entered.promise;
         expect(requestSignal).toBeInstanceOf(AbortSignal);
         await worker.stop();
         expect(requestSignal).toMatchObject({ aborted: true });
-        await expect(crawl).resolves.toEqual({ ok: false, error: 'growth_job_cancelled' });
-        expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: 0 });
+        expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 3, settled: 0 });
         expect(await store.listSiteRows(siteId, 'crawl', { take: 1 })).toEqual([]);
-        await expect(execution.runHostedGrowthSeoCrawl(job)).resolves.toEqual({ ok: false, error: 'growth_worker_unavailable' });
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({
+            state: 'running', cloudGrowthUsageReservation: { reservedPages: 3, usedPages: 0 },
+        });
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            const cancelled = await app.inject({ method: 'POST', url: `/v3/automations/runs/${run.id}/cancel`,
+                headers: { 'x-test-user-id': owner.id } });
+            expect(cancelled.statusCode, cancelled.body).toBe(200);
+        });
+        expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: 0 });
     });
 
     it('settles a due Cloud GSC sync with zero Machines and refuses another Account credential', async () => {
@@ -306,7 +438,7 @@ describe('Growth worker SQLite execution', () => {
             db.automation.create({ data: { accountId: requester.id, name,
                 templateCiphertext: 'opaque-gsc-definition', templateVersion: 1,
                 cloudSiteId: siteId, cloudJobKind: 'gsc_sync',
-                cloudGscTarget: { siteId, jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com',
+                cloudGrowthTarget: { siteId, jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com',
                     connectedAccountId: 'gsc-one', secret: selected },
                 triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
                     scheduledAt: due, nextRunAt: due } },
@@ -316,9 +448,9 @@ describe('Growth worker SQLite execution', () => {
         expect(await db.machine.count()).toBe(0);
         expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
         const run = await db.automationRun.findFirstOrThrow({ where: { automationId: admitted.id },
-            select: { id: true, cloudGscTarget: true, assignments: { select: { machineId: true } } } });
+            select: { id: true, cloudGrowthTarget: true, assignments: { select: { machineId: true } } } });
         expect(run.assignments).toEqual([]);
-        expect(run.cloudGscTarget).toMatchObject({ secret: ownedSecret });
+        expect(run.cloudGrowthTarget).toMatchObject({ secret: ownedSecret });
         await vi.waitFor(async () => expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
             select: { state: true, errorCode: true } })).toEqual({ state: 'succeeded', errorCode: null }), { timeout: 3_000 });
         expect((await store.readSiteRow(siteId, 'site', 'gsc-sync-state:sc-domain:example.com'))?.value)

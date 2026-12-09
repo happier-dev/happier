@@ -84,7 +84,7 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
         || run.state !== params.state
     ) return null;
 
-    if (run.cloudJobKind === 'gsc_sync' || run.cloudJobKind === 'social_publish') {
+    if (run.cloudJobKind === 'gsc_sync' || run.cloudJobKind === 'social_publish' || run.cloudJobKind === 'seo_crawl') {
         const used = params.state === 'succeeded' || (run.cloudJobKind === 'social_publish'
             && params.state === 'outcome_uncertain'
             && (run.errorCode === 'social_partial' || run.errorCode === 'social_outcome_unknown'));

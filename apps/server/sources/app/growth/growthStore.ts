@@ -73,7 +73,7 @@ export interface GrowthStore {
     finishMove(siteId: string, revision: number): Promise<PlacementResult>;
     moveSitePlacement(input: MoveSitePlacementInput): Promise<PlacementResult>;
     writeSiteRows(siteId: string, revision: number, rows: readonly GrowthRow[]): Promise<WriteResult>;
-    writeCrawlRows(siteId: string, revision: number, crawlId: string, rows: readonly GrowthRow[]): Promise<WriteResult>;
+    writeCrawlRowsInTx(tx: Tx, siteId: string, revision: number, crawlId: string, rows: readonly GrowthRow[]): Promise<WriteResult>;
     readSiteRow(siteId: string, kind: GrowthRow['kind'], id: string): Promise<GrowthRow | null>;
     writeGscSnapshot(siteId: string, revision: number, property: string, rows: readonly GrowthRow[]): Promise<WriteResult>;
     listSiteRows(siteId: string, kind: GrowthRow['kind'], page: Page): Promise<GrowthRow[]>;
@@ -330,6 +330,25 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
 
     const readPlacement = (siteId: string) => inReadSnapshot(tx => readGrowthPlacementInTx(tx, accountId, siteId));
 
+    const writeCrawlRowsInTx = async (tx: Tx, siteId: string, revision: number, crawlId: string,
+        rows: readonly GrowthRow[]): Promise<WriteResult> => {
+        const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
+        if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return conflict;
+        const prefix = historyPrefix(siteId);
+        const crawlMemberPrefix = encodeId(`${JSON.stringify([crawlId]).slice(0, -1)},`);
+        await tx.userKVStore.deleteMany({ where: { accountId, OR: [
+            { key: `${prefix}crawl/${encodeId(crawlId)}` },
+            { key: { startsWith: `${prefix}crawlPage/${crawlMemberPrefix}` } },
+            { key: { startsWith: `${prefix}crawlLink/${crawlMemberPrefix}` } },
+        ] } });
+        const encoded = rows.map(row => encodeRow(siteId, row));
+        await insertRows(tx, encoded);
+        const hint = { pluginDomain: 'dataKv' as const, pluginId: SEO_PLUGIN_ID, full: true as const };
+        await markAccountChanged(tx, { accountId, kind: 'pluginDomain',
+            entityId: buildPluginDomainAccountChangeEntityId(hint), hint });
+        return { ok: true };
+    };
+
     return {
         async createScheduledSocialPost(value) {
             try {
@@ -458,23 +477,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             await upsertRows(tx, rows.map(row => encodeRow(siteId, row)));
             return { ok: true };
         }),
-        writeCrawlRows: (siteId, revision, crawlId, rows) => inTx(async tx => {
-            const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
-            if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return conflict;
-            const prefix = historyPrefix(siteId);
-            const crawlMemberPrefix = encodeId(`${JSON.stringify([crawlId]).slice(0, -1)},`);
-            await tx.userKVStore.deleteMany({ where: { accountId, OR: [
-                { key: `${prefix}crawl/${encodeId(crawlId)}` },
-                { key: { startsWith: `${prefix}crawlPage/${crawlMemberPrefix}` } },
-                { key: { startsWith: `${prefix}crawlLink/${crawlMemberPrefix}` } },
-            ] } });
-            const encoded = rows.map(row => encodeRow(siteId, row));
-            await insertRows(tx, encoded);
-            const hint = { pluginDomain: 'dataKv' as const, pluginId: SEO_PLUGIN_ID, full: true as const };
-            await markAccountChanged(tx, { accountId, kind: 'pluginDomain',
-                entityId: buildPluginDomainAccountChangeEntityId(hint), hint });
-            return { ok: true };
-        }),
+        writeCrawlRowsInTx,
         readSiteRow: (siteId, kind, id) => inReadSnapshot(async tx => {
             const key = `${historyPrefix(siteId)}${kind}/${encodeId(id)}`;
             const record = await tx.userKVStore.findUnique({

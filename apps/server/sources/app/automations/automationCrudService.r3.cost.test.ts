@@ -423,7 +423,7 @@ describe('automationCrudService R3-2 cost contract', () => {
             cloudScheduledPostId: null,
             cloudTeamId: null,
             cloudMediaHandoffs: [],
-            cloudGscTarget: null,
+            cloudGrowthTarget: null,
             cloudDataViewId: null,
             cloudDataViewRevision: null,
             assignments: [],

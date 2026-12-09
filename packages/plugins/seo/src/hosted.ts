@@ -8,7 +8,7 @@ export { exchangeGscServiceAccountToken, parseHostedGscServiceAccount, parseHost
     invokeHostedGscCredential } from './gscAccount.js';
 
 /** Hosted crawls always use the crawler's public-address, connection-pinned transport. */
-export function crawlSite(input: { baseUrl: string; maxPages: number; signal: AbortSignal; onPage?: (current: number) => void }) {
+export function crawlSite(input: { baseUrl: string; maxPages: number; signal: AbortSignal; onPage?: (current: number) => void | Promise<void> }) {
     const url = httpUrl(input.baseUrl);
     if (!url || !Number.isSafeInteger(input.maxPages) || input.maxPages < 1) {
         throw new PluginError({ code: 'invalid_input' });

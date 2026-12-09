@@ -92,7 +92,7 @@ import { ManagedRefusalCodeV1Schema } from "@happier-dev/protocol/machines/manag
 import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDaemonPresence";
 import type { WorkflowLifecyclePoolSelections } from "./automationRunLifecycleAdmission";
 import { isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
-import { isVerifiedCloudGrowthJobKind } from '@/app/growth/verifiedCloudGrowthJobs';
+import { isVerifiedCloudGrowthJobKind, readCloudSeoCrawlTarget } from '@/app/growth/verifiedCloudGrowthJobs';
 import { prepareArmedWorkflowGrantInTx } from './automationArmingGrant';
 import { prismaRuntime } from '@/storage/prisma';
 import { readGrowthPlacementForAdmissionInTx } from '@/app/growth/growthStore';
@@ -5125,7 +5125,7 @@ function resolveAutomationCreateTriggerInputs(input: AutomationUpsertInput): rea
 
 const automationScalarSelect = {
     id: true, accountId: true, name: true, description: true, enabled: true,
-    cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGscTarget: true,
+    cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGrowthTarget: true,
     cloudDataViewId: true, cloudDataViewRevision: true,
     priority: true, maxConcurrentRuns: true,
     workflowDefinitionId: true, scopeSessionId: true,
@@ -5268,11 +5268,13 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
         if (placement?.placement.kind !== 'cloud') {
             throw new AutomationValidationError('Cloud Growth site is unavailable');
         }
-        if (!isVerifiedCloudGrowthJobKind(cloudGrowth.jobKind)
-            || triggerInputs.length !== 1
-            || triggerInputs[0]?.trigger.kind !== 'schedule'
-            || (cloudGrowth.jobKind === 'social_publish'
-                && (triggerInputs[0].trigger.schedule.kind !== 'once' || !cloudGrowth.scheduledPostId))) {
+        const schedule = triggerInputs[0]?.trigger;
+        const validTriggers = cloudGrowth.jobKind === 'seo_crawl'
+            ? readCloudSeoCrawlTarget(cloudGrowth) !== null
+                && (triggerInputs.length === 0 || (triggerInputs.length === 1 && schedule?.kind === 'schedule'))
+            : triggerInputs.length === 1 && schedule?.kind === 'schedule'
+                && (cloudGrowth.jobKind !== 'social_publish' || schedule.schedule.kind === 'once');
+        if (!isVerifiedCloudGrowthJobKind(cloudGrowth.jobKind) || !validTriggers) {
             throw new AutomationValidationError('Cloud Growth job or schedule is unavailable');
         }
         if (cloudGrowth.jobKind === 'social_publish' && cloudGrowth.teamId && !await resolveGrantableTeamForActorInTx(tx, {
@@ -5283,8 +5285,8 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
                 new Date(), cloudGrowth.teamId);
             if (!entitlement.ok) throw new AutomationValidationError(entitlement.error);
         }
-        const scheduledAt = triggerInputs[0].trigger.schedule.kind === 'once'
-            ? triggerInputs[0].trigger.schedule.scheduledAt : null;
+        const scheduledAt = schedule?.kind === 'schedule' && schedule.schedule.kind === 'once'
+            ? schedule.schedule.scheduledAt : null;
         const social = cloudGrowth.jobKind === 'social_publish' ? cloudGrowth : null;
         const mediaLimits = (social?.mediaHandoffs?.length ?? 0) > 0
             ? readConfiguredGrowthMediaDeliveryLimits(process.env) : null;
@@ -5354,7 +5356,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             cloudScheduledPostId: cloudGrowth?.jobKind === 'social_publish' ? cloudGrowth.scheduledPostId : null,
             cloudTeamId: cloudGrowth?.jobKind === 'social_publish' ? cloudGrowth.teamId : null,
             cloudMediaHandoffs: cloudGrowth ? storedCloudMediaHandoffs : undefined,
-            cloudGscTarget: cloudGrowth?.jobKind === 'gsc_sync' ? cloudGrowth : undefined,
+            cloudGrowthTarget: cloudGrowth && cloudGrowth.jobKind !== 'social_publish' ? cloudGrowth : undefined,
             ...automationDispatchChanges(params.input),
             targetType: definition.targetType,
             workflowDefinitionId: params.input.workflowDefinitionId ?? null,
@@ -6176,8 +6178,12 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             const schedule = authoredTrigger?.kind === 'schedule' ? authoredTrigger.schedule : null;
             const scheduledAt = schedule?.kind === 'once' ? schedule.scheduledAt
                 : trigger?.kind === 'schedule' && trigger.scheduleKind === 'once' ? trigger.scheduledAt?.getTime() : null;
+            const validTriggers = cloudGrowth.jobKind === 'seo_crawl'
+                ? readCloudSeoCrawlTarget(cloudGrowth) !== null && (params.input.triggers.length === 0
+                    || (params.input.triggers.length === 1 && (authoredTrigger ?? trigger)?.kind === 'schedule'))
+                : params.input.triggers.length === 1 && params.input.removedTriggers.length === 0;
             if (!isVerifiedCloudGrowthJobKind(cloudGrowth.jobKind)
-                || params.input.triggers.length !== 1 || params.input.removedTriggers.length !== 0
+                || !validTriggers
                 || (cloudGrowth.jobKind === 'social_publish' && (scheduledAt === null || !cloudGrowth.scheduledPostId))
                 || (cloudGrowth.jobKind === 'gsc_sync' && !schedule && trigger?.kind !== 'schedule')
                 || params.input.assignments.length !== 0) {
@@ -6215,11 +6221,11 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 cloudScheduledPostId: cloudGrowth.jobKind === 'social_publish' ? cloudGrowth.scheduledPostId : null,
                 cloudTeamId: cloudGrowth.jobKind === 'social_publish' ? cloudGrowth.teamId : null,
                 cloudMediaHandoffs: storedCloudMediaHandoffs,
-                cloudGscTarget: cloudGrowth.jobKind === 'gsc_sync' ? cloudGrowth : null,
+                cloudGrowthTarget: cloudGrowth.jobKind !== 'social_publish' ? cloudGrowth : null,
                 cloudDataViewId: null, cloudDataViewRevision: null }
             : cloudDataView
                 ? { cloudSiteId: null, cloudJobKind: 'data_view_run',
-                    cloudScheduledPostId: null, cloudTeamId: null, cloudMediaHandoffs: [], cloudGscTarget: null,
+                    cloudScheduledPostId: null, cloudTeamId: null, cloudMediaHandoffs: [], cloudGrowthTarget: null,
                     cloudDataViewId: cloudDataView.dataViewId, cloudDataViewRevision: cloudDataView.revision }
                 : {};
         const dispatchUpdate = automationDispatchChanges(params.input, existing);
@@ -7263,6 +7269,7 @@ export async function runAutomationNow(params: {
     authentication?: DeploymentAuthentication;
     automationId: string;
     idempotencyKey?: string;
+    expectedCloudSeoTarget?: NonNullable<ReturnType<typeof readCloudSeoCrawlTarget>>;
     io?: MachineDaemonPresenceSocketServer;
     forwardRpcForUser?: Parameters<typeof resolveAutomationPresetPoolSelections>[0]['forwardRpcForUser'];
 
@@ -7282,7 +7289,15 @@ export async function runAutomationNow(params: {
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [params.automationId] }, { intent: "exclusive" });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "exclusive");
         if (accountFence.status !== "ready") return null;
-
+        if (params.expectedCloudSeoTarget) {
+            const expected = params.expectedCloudSeoTarget;
+            const definition = await tx.automation.findFirst({
+                where: { id: params.automationId, accountId: params.accountId, deletedAt: null,
+                    cloudSiteId: expected.siteId, cloudJobKind: 'seo_crawl' },
+                select: { id: true },
+            });
+            if (!definition) return null;
+        }
 
         const now = new Date();
         const admitted = await admitAutomationRunTx({
@@ -7292,6 +7307,7 @@ export async function runAutomationNow(params: {
             now,
             cause: { kind: "manual", invokedAt: now.getTime() },
             accountFence,
+            expectedCloudSeoTarget: params.expectedCloudSeoTarget,
             ...(idempotencyKey ? { manualIdempotencyKey: idempotencyKey } : {}),
             ...(presetPoolSelections ? { presetPoolSelections } : {}),
             ...(params.recipeFeaturePolicy ? { recipeFeaturePolicy: params.recipeFeaturePolicy } : {}),
@@ -7299,7 +7315,8 @@ export async function runAutomationNow(params: {
         if (admitted.kind === "ineligible") {
             if (admitted.reason === "automationNotFound") return null;
             if (admitted.reason === "automationDisabled") throw new AutomationDisabledError();
-            if (admitted.reason === "target_unavailable" || ManagedRefusalCodeV1Schema.safeParse(admitted.reason).success) {
+            if (admitted.reason === "target_unavailable" || admitted.reason === "seo_crawl_definition_changed"
+                || ManagedRefusalCodeV1Schema.safeParse(admitted.reason).success) {
                 throw new AutomationRunTargetUnavailableError(admitted.reason);
             }
             throw new AutomationValidationError(`Cannot admit manual Automation Run: ${admitted.reason}`);

@@ -7,17 +7,22 @@ The closed Capture Trace-list input accepts an optional `endpoint` with the exis
 
 ## Growth crawl history (unreleased 0.3)
 
-The authenticated Home site crawl endpoint runs `seo_crawl` through the existing
-verified job registry, placement check, and usage reservation. The daemon
-selects Cloud or Machine from the site's recorded placement. Both execution
-paths project retained crawl records through the SEO repository. The repository
-also reads existing Cloud summaries and transferred SQLite history. Existing
-row reads still accept requests without a prefix.
+The daemon selects Cloud or Machine from the site's recorded placement. For
+Cloud, it uses the Account Automation template writer and starts a manual Run
+through the authenticated Home site crawl endpoint. The POST requires the
+Automation ID and an idempotency key and returns HTTP 202 with the Run ID.
+Retrying an admitted request returns the same Run. Scheduled crawls use the
+same Automation target and the existing schedule claim path. The daemon waits
+on the existing Run detail route, then reads retained crawl history from Home.
+Machine history still routes to the Machine that owns it. Both placements
+project retained crawl records through the SEO repository.
 
-Load matching 0.3 Home, daemon, and UI code for the new route and the scoped
-Cloud history reads. An older Home cannot start the crawl through this route.
-Account Audit can read Cloud history from Home. Machine history still routes to
-the Machine that owns it.
+Load matching 0.3 Home, daemon, and UI code for the admission response and
+scoped history reads. The existing reservation migration below must already
+be applied. SEO reserves its page ceiling on the Run and retains it across
+lease recovery. Terminal settlement charges recorded pages and releases the
+remaining reservation. The Cloud growth target retains its existing database
+column and Search Console storage shape.
 
 ## Scheduled Cloud Growth quota reservations (unreleased 0.3)
 

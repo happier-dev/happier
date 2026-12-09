@@ -81,7 +81,7 @@ function createPgMockTx(params: Readonly<{
         cloudScheduledPostId: null,
         cloudTeamId: null,
         cloudMediaHandoffs: null,
-        cloudGscTarget: null,
+        cloudGrowthTarget: null,
         claimedByWorkerId: null,
         triggerId: params.causeTriggerKind === 'schedule' ? '00000000-0000-4000-8000-000000000001' : null,
         causeKind: params.originKind === 'direct' ? null : params.causeKind,

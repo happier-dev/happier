@@ -73,7 +73,7 @@ async function scheduleGsc(accountId: string, siteId: string, target: {
     const automation = await db.automation.create({ data: {
         accountId, name: 'Scheduled Search Console sync', templateCiphertext: 'opaque-gsc-definition',
         templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'gsc_sync',
-        cloudGscTarget: { siteId, jobKind: 'gsc_sync', ...target },
+        cloudGrowthTarget: { siteId, jobKind: 'gsc_sync', ...target },
         triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
             scheduledAt: due, nextRunAt: due } },
     } });
