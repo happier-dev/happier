@@ -56,17 +56,41 @@ export async function projectAuthenticatedAccountActorsById(
     accountIds: readonly (string | null)[],
     accessibility: readonly (SessionMessageAccountActorV1['accessibility'])[] = [],
 ): Promise<(SessionMessageAccountActorV1 | null)[]> {
+    const length = accountIds.length;
+    if (length === 0) return [];
+
+    let firstNonNull = -1;
+    for (let i = 0; i < length; i += 1) {
+        if (accountIds[i] !== null) {
+            firstNonNull = i;
+            break;
+        }
+    }
+    if (firstNonNull === -1) return new Array<SessionMessageAccountActorV1 | null>(length).fill(null);
+
+    const accountIdSchema = SessionMessageAccountActorV1Schema.shape.accountId;
     const validatedByRawId = new Map<string, string | null>();
-    const validAccountIds = accountIds.map((value) => {
-        if (value === null) return null;
-        if (validatedByRawId.has(value)) return validatedByRawId.get(value)!;
-        const parsed = SessionMessageAccountActorV1Schema.shape.accountId.safeParse(value);
-        const result = parsed.success ? parsed.data : null;
-        validatedByRawId.set(value, result);
-        return result;
-    });
-    const uniqueAccountIds = [...new Set(validAccountIds.filter((id): id is string => id !== null))];
-    if (uniqueAccountIds.length === 0) return validAccountIds.map(() => null);
+    const validAccountIds = new Array<string | null>(length).fill(null);
+    const uniqueAccountIds: string[] = [];
+    for (let i = firstNonNull; i < length; i += 1) {
+        const value = accountIds[i]!;
+        if (value === null) continue;
+        let resolved = validatedByRawId.get(value);
+        if (resolved === undefined) {
+            const parsed = accountIdSchema.safeParse(value);
+            resolved = parsed.success ? parsed.data : null;
+            validatedByRawId.set(value, resolved);
+            if (resolved !== null) {
+                // `validatedByRawId` guarantees each unique valid `resolved` string is checked once per raw value;
+                // guard against two distinct raw strings normalizing to the same accountId.
+                if (resolved === value || !uniqueAccountIds.includes(resolved)) {
+                    uniqueAccountIds.push(resolved);
+                }
+            }
+        }
+        validAccountIds[i] = resolved;
+    }
+    if (uniqueAccountIds.length === 0) return new Array<SessionMessageAccountActorV1 | null>(length).fill(null);
 
     const accounts: Awaited<ReturnType<AccountDisplayProfileReader['account']['findMany']>>[number][] = [];
     // SQLite's unbounded findMany also binds its LIMIT/OFFSET transport values.
@@ -76,25 +100,34 @@ export async function projectAuthenticatedAccountActorsById(
             select: ACCOUNT_DISPLAY_PROFILE_SELECT,
         }));
     }
-    const profilesByAccountId = new Map(
-        accounts.map((account) => [account.id, projectAccountDisplayProfileV1(account)] as const),
-    );
+    const profilesByAccountId = new Map<string, ReturnType<typeof projectAccountDisplayProfileV1>>();
+    for (let i = 0; i < accounts.length; i += 1) {
+        const account = accounts[i]!;
+        profilesByAccountId.set(account.id, projectAccountDisplayProfileV1(account));
+    }
     // Transcript pages frequently repeat the same author across dozens of rows;
     // validate and construct one actor projection per unique accountId when accessibility is absent.
     const defaultActorByAccountId = new Map<string, SessionMessageAccountActorV1>();
-    return validAccountIds.map((accountId, index) => {
-        if (accountId === null) return null;
-        const rowAccessibility = accessibility[index];
+    const out = new Array<SessionMessageAccountActorV1 | null>(length);
+    for (let i = 0; i < length; i += 1) {
+        const accountId = validAccountIds[i]!;
+        if (accountId === null) {
+            out[i] = null;
+            continue;
+        }
+        const rowAccessibility = accessibility[i];
         if (rowAccessibility === undefined) {
             let cached = defaultActorByAccountId.get(accountId);
             if (!cached) {
                 cached = projectAccountActor(accountId, profilesByAccountId.get(accountId) ?? null);
                 defaultActorByAccountId.set(accountId, cached);
             }
-            return cached;
+            out[i] = cached;
+        } else {
+            out[i] = projectAccountActor(accountId, profilesByAccountId.get(accountId) ?? null, rowAccessibility);
         }
-        return projectAccountActor(accountId, profilesByAccountId.get(accountId) ?? null, rowAccessibility);
-    });
+    }
+    return out;
 }
 
 function readSessionMessageActorAccountId(row: SessionMessageAccountActorSourceRow): string | null {
@@ -129,7 +162,17 @@ export async function projectSessionMessageAccountActors(
     reader: AccountDisplayProfileReader,
     rows: readonly SessionMessageAccountActorSourceRow[],
 ): Promise<(SessionMessageAccountActorV1 | null)[]> {
-    return projectAuthenticatedAccountActorsById(reader, rows.map(readSessionMessageActorAccountId));
+    const length = rows.length;
+    if (length === 0) return [];
+    const accountIds = new Array<string | null>(length);
+    let hasActor = false;
+    for (let i = 0; i < length; i += 1) {
+        const accountId = readSessionMessageActorAccountId(rows[i]!);
+        accountIds[i] = accountId;
+        if (accountId !== null) hasActor = true;
+    }
+    if (!hasActor) return accountIds as null[];
+    return projectAuthenticatedAccountActorsById(reader, accountIds);
 }
 
 /**

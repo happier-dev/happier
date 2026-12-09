@@ -243,18 +243,93 @@ function normalizeTransportName(transport: string | undefined): SocketTransportN
     return "unknown";
 }
 
+const SOCKET_CONNECTION_TYPES: readonly SocketConnectionType[] = [
+    "user-scoped",
+    "session-scoped",
+    "machine-scoped",
+];
+
+const SOCKET_TRANSPORT_NAMES: readonly SocketTransportName[] = [
+    "polling",
+    "websocket",
+    "webtransport",
+    "unknown",
+];
+
+const MAX_CACHED_SOCKET_METRIC_HANDLES = 512;
+
+const legacyConnectionGaugeHandles: Readonly<Record<SocketConnectionType, ReturnType<typeof websocketConnectionsGauge.labels>>> = {
+    "user-scoped": websocketConnectionsGauge.labels("user-scoped"),
+    "session-scoped": websocketConnectionsGauge.labels("session-scoped"),
+    "machine-scoped": websocketConnectionsGauge.labels("machine-scoped"),
+};
+
+type RoleGaugeBundle = Readonly<{
+    activeByType: Readonly<Record<SocketConnectionType, ReturnType<typeof websocketConnectionsActiveGauge.labels>>>;
+    activeUser: ReturnType<typeof websocketActiveEntitiesGauge.labels>;
+    activeSession: ReturnType<typeof websocketActiveEntitiesGauge.labels>;
+    activeMachine: ReturnType<typeof websocketActiveEntitiesGauge.labels>;
+    activeByTransport: Readonly<Record<SocketTransportName, ReturnType<typeof websocketTransportConnectionsActiveGauge.labels>>>;
+    reconnectionsByType: Readonly<Record<SocketConnectionType, ReturnType<typeof websocketReconnectionsCounter.labels>>>;
+}>;
+
+function createRoleGaugeBundle(role: SocketRole): RoleGaugeBundle {
+    return {
+        activeByType: {
+            "user-scoped": websocketConnectionsActiveGauge.labels(role, "user-scoped"),
+            "session-scoped": websocketConnectionsActiveGauge.labels(role, "session-scoped"),
+            "machine-scoped": websocketConnectionsActiveGauge.labels(role, "machine-scoped"),
+        },
+        activeUser: websocketActiveEntitiesGauge.labels(role, "user"),
+        activeSession: websocketActiveEntitiesGauge.labels(role, "session"),
+        activeMachine: websocketActiveEntitiesGauge.labels(role, "machine"),
+        activeByTransport: {
+            polling: websocketTransportConnectionsActiveGauge.labels(role, "polling"),
+            websocket: websocketTransportConnectionsActiveGauge.labels(role, "websocket"),
+            webtransport: websocketTransportConnectionsActiveGauge.labels(role, "webtransport"),
+            unknown: websocketTransportConnectionsActiveGauge.labels(role, "unknown"),
+        },
+        reconnectionsByType: {
+            "user-scoped": websocketReconnectionsCounter.labels(role, "user-scoped"),
+            "session-scoped": websocketReconnectionsCounter.labels(role, "session-scoped"),
+            "machine-scoped": websocketReconnectionsCounter.labels(role, "machine-scoped"),
+        },
+    };
+}
+
+const roleGaugeBundles: Readonly<Record<SocketRole, RoleGaugeBundle>> = {
+    all: createRoleGaugeBundle("all"),
+    api: createRoleGaugeBundle("api"),
+    worker: createRoleGaugeBundle("worker"),
+};
+
+const transportUpgradeHandles = new Map<string, ReturnType<typeof websocketTransportUpgradeOutcomesCounter.labels>>();
+const authHandshakeCounterHandles = new Map<string, ReturnType<typeof websocketAuthHandshakesCounter.labels>>();
+const authHandshakeDurationHandles = new Map<string, ReturnType<typeof websocketAuthHandshakeDurationHistogram.labels>>();
+const authHandshakeStageDurationHandles = new Map<string, ReturnType<typeof websocketAuthHandshakeStageDurationHistogram.labels>>();
+const authHandshakeExceptionHandles = new Map<string, ReturnType<typeof websocketAuthHandshakeExceptionsCounter.labels>>();
+const connectConvergenceCounterHandles = new Map<string, ReturnType<typeof websocketConnectConvergenceCounter.labels>>();
+const connectConvergenceDurationHandles = new Map<string, ReturnType<typeof websocketConnectConvergenceDurationHistogram.labels>>();
+const disconnectCounterHandles = new Map<string, ReturnType<typeof websocketDisconnectsCounter.labels>>();
+
+function getCachedHandle<T>(cache: Map<string, T>, key: string, create: () => T): T {
+    let handle = cache.get(key);
+    if (handle === undefined) {
+        handle = create();
+        if (cache.size < MAX_CACHED_SOCKET_METRIC_HANDLES) {
+            cache.set(key, handle);
+        }
+    }
+    return handle;
+}
+
 function buildReconnectKey(params: Readonly<{
     userId: string;
     clientType: SocketConnectionType;
     sessionId?: string;
     machineId?: string;
 }>): string {
-    return [
-        params.userId,
-        params.clientType,
-        params.sessionId ?? "",
-        params.machineId ?? "",
-    ].join(":");
+    return `${params.userId}:${params.clientType}:${params.sessionId ?? ""}:${params.machineId ?? ""}`;
 }
 
 function bumpRefCount(store: Map<string, number>, key: string | undefined): void {
@@ -282,21 +357,21 @@ function adjustTransportCount(transport: SocketTransportName, delta: 1 | -1): vo
 }
 
 function refreshConnectionGauges(): void {
-    const role = resolveSocketMetricsRole();
-    for (const [type, count] of Object.entries(legacyConnectionCounts) as Array<[SocketConnectionType, number]>) {
-        websocketConnectionsGauge.set({ type }, count);
-        websocketConnectionsActiveGauge.set({ role, type }, count);
+    const bundle = roleGaugeBundles[resolveSocketMetricsRole()];
+    for (let i = 0; i < SOCKET_CONNECTION_TYPES.length; i += 1) {
+        const type = SOCKET_CONNECTION_TYPES[i]!;
+        const count = legacyConnectionCounts[type];
+        legacyConnectionGaugeHandles[type].set(count);
+        bundle.activeByType[type].set(count);
     }
 
-    websocketActiveEntitiesGauge.set({ role, entity_type: "user" }, activeUsers.size);
-    websocketActiveEntitiesGauge.set({ role, entity_type: "session" }, activeSessions.size);
-    websocketActiveEntitiesGauge.set({ role, entity_type: "machine" }, activeMachines.size);
+    bundle.activeUser.set(activeUsers.size);
+    bundle.activeSession.set(activeSessions.size);
+    bundle.activeMachine.set(activeMachines.size);
 
-    for (const transport of ["polling", "websocket", "webtransport", "unknown"] as const) {
-        websocketTransportConnectionsActiveGauge.set(
-            { role, transport },
-            activeTransportCounts.get(transport) ?? 0,
-        );
+    for (let i = 0; i < SOCKET_TRANSPORT_NAMES.length; i += 1) {
+        const transport = SOCKET_TRANSPORT_NAMES[i]!;
+        bundle.activeByTransport[transport].set(activeTransportCounts.get(transport) ?? 0);
     }
 }
 
@@ -329,10 +404,7 @@ export function trackWebSocketConnection(params: Readonly<{
 
     const disconnectedAtMs = recentDisconnectsByReconnectKey.get(reconnectKey);
     if (typeof disconnectedAtMs === "number" && nowMs - disconnectedAtMs <= reconnectWindowMs) {
-        websocketReconnectionsCounter.inc({
-            role: resolveSocketMetricsRole(),
-            client_type: params.clientType,
-        });
+        roleGaugeBundles[resolveSocketMetricsRole()].reconnectionsByType[params.clientType].inc();
         recentDisconnectsByReconnectKey.delete(reconnectKey);
     }
 
@@ -363,12 +435,11 @@ export function recordSocketTransportUpgradeOutcome(params: Readonly<{
     const role = resolveSocketMetricsRole();
     const fromTransport = normalizeTransportName(params.fromTransport);
     const toTransport = normalizeTransportName(params.toTransport);
-    websocketTransportUpgradeOutcomesCounter.inc({
-        role,
-        from_transport: fromTransport,
-        to_transport: toTransport,
-        result: params.result,
-    });
+    getCachedHandle(
+        transportUpgradeHandles,
+        `${role}\0${fromTransport}\0${toTransport}\0${params.result}`,
+        () => websocketTransportUpgradeOutcomesCounter.labels(role, fromTransport, toTransport, params.result),
+    ).inc();
 
     if (params.result !== "success") {
         return;
@@ -402,22 +473,16 @@ export function recordSocketAuthHandshake(params: Readonly<{
     const role = resolveSocketMetricsRole();
     const failure = params.failure ?? "none";
     const transport = normalizeTransportName(params.transport);
-    websocketAuthHandshakesCounter.inc({
-        role,
-        client_type: params.clientType,
-        transport,
-        result: params.result,
-        failure,
-    });
-    websocketAuthHandshakeDurationHistogram.observe(
-        {
-            role,
-            client_type: params.clientType,
-            result: params.result,
-            failure,
-        },
-        Math.max(0, params.durationMs) / 1000,
-    );
+    getCachedHandle(
+        authHandshakeCounterHandles,
+        `${role}\0${params.clientType}\0${transport}\0${params.result}\0${failure}`,
+        () => websocketAuthHandshakesCounter.labels(role, params.clientType, transport, params.result, failure),
+    ).inc();
+    getCachedHandle(
+        authHandshakeDurationHandles,
+        `${role}\0${params.clientType}\0${params.result}\0${failure}`,
+        () => websocketAuthHandshakeDurationHistogram.labels(role, params.clientType, params.result, failure),
+    ).observe(params.durationMs > 0 ? params.durationMs / 1000 : 0);
 }
 
 export function recordSocketAuthHandshakeException(params: Readonly<{
@@ -426,13 +491,19 @@ export function recordSocketAuthHandshakeException(params: Readonly<{
     stage: SocketAuthHandshakeStage;
     classification: SocketAuthHandshakeExceptionClassification;
 }>): void {
-    websocketAuthHandshakeExceptionsCounter.inc({
-        role: resolveSocketMetricsRole(),
-        client_type: params.clientType,
-        transport: normalizeTransportName(params.transport),
-        stage: params.stage,
-        classification: params.classification,
-    });
+    const role = resolveSocketMetricsRole();
+    const transport = normalizeTransportName(params.transport);
+    getCachedHandle(
+        authHandshakeExceptionHandles,
+        `${role}\0${params.clientType}\0${transport}\0${params.stage}\0${params.classification}`,
+        () => websocketAuthHandshakeExceptionsCounter.labels(
+            role,
+            params.clientType,
+            transport,
+            params.stage,
+            params.classification,
+        ),
+    ).inc();
 }
 
 export function recordSocketConnectConvergencePhase(params: Readonly<{
@@ -440,12 +511,13 @@ export function recordSocketConnectConvergencePhase(params: Readonly<{
     transport?: string;
     phase: SocketConnectConvergencePhase;
 }>): void {
-    websocketConnectConvergenceCounter.inc({
-        role: resolveSocketMetricsRole(),
-        client_type: params.clientType,
-        transport: normalizeTransportName(params.transport),
-        phase: params.phase,
-    });
+    const role = resolveSocketMetricsRole();
+    const transport = normalizeTransportName(params.transport);
+    getCachedHandle(
+        connectConvergenceCounterHandles,
+        `${role}\0${params.clientType}\0${transport}\0${params.phase}`,
+        () => websocketConnectConvergenceCounter.labels(role, params.clientType, transport, params.phase),
+    ).inc();
 }
 
 export function recordSocketConnectConvergenceDuration(params: Readonly<{
@@ -454,15 +526,13 @@ export function recordSocketConnectConvergenceDuration(params: Readonly<{
     result: SocketConnectConvergenceResult;
     durationMs: number;
 }>): void {
-    websocketConnectConvergenceDurationHistogram.observe(
-        {
-            role: resolveSocketMetricsRole(),
-            client_type: params.clientType,
-            transport: normalizeTransportName(params.transport),
-            result: params.result,
-        },
-        Math.max(0, params.durationMs) / 1000,
-    );
+    const role = resolveSocketMetricsRole();
+    const transport = normalizeTransportName(params.transport);
+    getCachedHandle(
+        connectConvergenceDurationHandles,
+        `${role}\0${params.clientType}\0${transport}\0${params.result}`,
+        () => websocketConnectConvergenceDurationHistogram.labels(role, params.clientType, transport, params.result),
+    ).observe(params.durationMs > 0 ? params.durationMs / 1000 : 0);
 }
 
 export function recordSocketAuthHandshakeStageDuration(params: Readonly<{
@@ -472,16 +542,19 @@ export function recordSocketAuthHandshakeStageDuration(params: Readonly<{
     durationMs: number;
     result: "ok" | "error";
 }>): void {
-    websocketAuthHandshakeStageDurationHistogram.observe(
-        {
-            role: resolveSocketMetricsRole(),
-            client_type: params.clientType,
-            transport: normalizeTransportName(params.transport),
-            stage: params.stage,
-            result: params.result,
-        },
-        Math.max(0, params.durationMs) / 1000,
-    );
+    const role = resolveSocketMetricsRole();
+    const transport = normalizeTransportName(params.transport);
+    getCachedHandle(
+        authHandshakeStageDurationHandles,
+        `${role}\0${params.clientType}\0${transport}\0${params.stage}\0${params.result}`,
+        () => websocketAuthHandshakeStageDurationHistogram.labels(
+            role,
+            params.clientType,
+            transport,
+            params.stage,
+            params.result,
+        ),
+    ).observe(params.durationMs > 0 ? params.durationMs / 1000 : 0);
 }
 
 export function recordSocketDisconnect(params: Readonly<{
@@ -489,12 +562,14 @@ export function recordSocketDisconnect(params: Readonly<{
     transport?: string;
     reason: string;
 }>): void {
-    websocketDisconnectsCounter.inc({
-        role: resolveSocketMetricsRole(),
-        client_type: params.clientType,
-        transport: normalizeTransportName(params.transport),
-        reason: params.reason || "unknown",
-    });
+    const role = resolveSocketMetricsRole();
+    const transport = normalizeTransportName(params.transport);
+    const reason = params.reason || "unknown";
+    getCachedHandle(
+        disconnectCounterHandles,
+        `${role}\0${params.clientType}\0${transport}\0${reason}`,
+        () => websocketDisconnectsCounter.labels(role, params.clientType, transport, reason),
+    ).inc();
 }
 
 export function untrackWebSocketConnection(params: Readonly<{

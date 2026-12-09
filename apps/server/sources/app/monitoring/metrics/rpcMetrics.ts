@@ -110,12 +110,60 @@ export const socketClusterFetchSocketsFailuresCounter = getOrCreateMetric("socke
     registers: [register],
 }));
 
+const RPC_SCOPES: readonly RpcMethodScope[] = ["user", "session", "machine"];
+
+function createScopeCounterMap(counter: typeof rpcCallsCounter): Readonly<Record<RpcMethodScope, ReturnType<typeof rpcCallsCounter.labels>>> {
+    return {
+        user: counter.labels("user"),
+        session: counter.labels("session"),
+        machine: counter.labels("machine"),
+    };
+}
+
+const rpcRegistrationHandles = createScopeCounterMap(rpcRegistrationsCounter);
+const rpcUnregistrationHandles = createScopeCounterMap(rpcUnregistrationsCounter);
+const rpcCallsHandles = createScopeCounterMap(rpcCallsCounter);
+const rpcMethodNotAvailableHandles = createScopeCounterMap(rpcMethodNotAvailableCounter);
+const rpcSelfCallRejectionHandles = createScopeCounterMap(rpcSelfCallRejectionsCounter);
+
+const rpcCallDurationHandles: Readonly<Record<RpcMethodScope, Readonly<Record<"ok" | "error", ReturnType<typeof rpcCallDurationHistogram.labels>>>>> = {
+    user: { ok: rpcCallDurationHistogram.labels("user", "ok"), error: rpcCallDurationHistogram.labels("user", "error") },
+    session: { ok: rpcCallDurationHistogram.labels("session", "ok"), error: rpcCallDurationHistogram.labels("session", "error") },
+    machine: { ok: rpcCallDurationHistogram.labels("machine", "ok"), error: rpcCallDurationHistogram.labels("machine", "error") },
+};
+
+const rpcTargetLookupDurationHandles: Readonly<Record<RpcMethodScope, Readonly<Record<RpcLookupResult, ReturnType<typeof rpcTargetLookupDurationHistogram.labels>>>>> = {
+    user: { resolved: rpcTargetLookupDurationHistogram.labels("user", "resolved"), miss: rpcTargetLookupDurationHistogram.labels("user", "miss") },
+    session: { resolved: rpcTargetLookupDurationHistogram.labels("session", "resolved"), miss: rpcTargetLookupDurationHistogram.labels("session", "miss") },
+    machine: { resolved: rpcTargetLookupDurationHistogram.labels("machine", "resolved"), miss: rpcTargetLookupDurationHistogram.labels("machine", "miss") },
+};
+
+const rpcTargetLookupFailureHandles: Readonly<Record<RpcMethodScope, Readonly<Record<RpcLookupResult, ReturnType<typeof rpcTargetLookupFailuresCounter.labels>>>>> = {
+    user: { resolved: rpcTargetLookupFailuresCounter.labels("user", "resolved"), miss: rpcTargetLookupFailuresCounter.labels("user", "miss") },
+    session: { resolved: rpcTargetLookupFailuresCounter.labels("session", "resolved"), miss: rpcTargetLookupFailuresCounter.labels("session", "miss") },
+    machine: { resolved: rpcTargetLookupFailuresCounter.labels("machine", "resolved"), miss: rpcTargetLookupFailuresCounter.labels("machine", "miss") },
+};
+
+const rpcCallFailureHandles = new Map<string, ReturnType<typeof rpcCallFailuresCounter.labels>>();
+const MAX_CACHED_RPC_FAILURE_HANDLES = RPC_SCOPES.length * 16;
+
+const socketClusterFetchDurationHandles: Readonly<Record<"ok" | "error", ReturnType<typeof socketClusterFetchSocketsDurationHistogram.labels>>> = {
+    ok: socketClusterFetchSocketsDurationHistogram.labels("ok"),
+    error: socketClusterFetchSocketsDurationHistogram.labels("error"),
+};
+
+const socketClusterFetchFailureHandles: Readonly<Record<"timeout" | "transport" | "unknown", ReturnType<typeof socketClusterFetchSocketsFailuresCounter.labels>>> = {
+    timeout: socketClusterFetchSocketsFailuresCounter.labels("timeout"),
+    transport: socketClusterFetchSocketsFailuresCounter.labels("transport"),
+    unknown: socketClusterFetchSocketsFailuresCounter.labels("unknown"),
+};
+
 export function recordRpcRegistration(method: string): void {
-    rpcRegistrationsCounter.inc({ scope: classifyRpcMethodScope(method) });
+    rpcRegistrationHandles[classifyRpcMethodScope(method)].inc();
 }
 
 export function recordRpcUnregistration(method: string): void {
-    rpcUnregistrationsCounter.inc({ scope: classifyRpcMethodScope(method) });
+    rpcUnregistrationHandles[classifyRpcMethodScope(method)].inc();
 }
 
 export function observeRpcCall(params: Readonly<{
@@ -124,12 +172,21 @@ export function observeRpcCall(params: Readonly<{
     result: "ok" | "error";
 }>): void {
     const scope = classifyRpcMethodScope(params.method);
-    rpcCallsCounter.inc({ scope });
-    rpcCallDurationHistogram.observe({ scope, result: params.result }, params.durationMs / 1000);
+    rpcCallsHandles[scope].inc();
+    rpcCallDurationHandles[scope][params.result].observe(params.durationMs / 1000);
 }
 
 export function recordRpcCallFailure(method: string, reason: RpcFailureReason): void {
-    rpcCallFailuresCounter.inc({ scope: classifyRpcMethodScope(method), reason });
+    const scope = classifyRpcMethodScope(method);
+    const key = `${scope}\0${reason}`;
+    let handle = rpcCallFailureHandles.get(key);
+    if (handle === undefined) {
+        handle = rpcCallFailuresCounter.labels(scope, reason);
+        if (rpcCallFailureHandles.size < MAX_CACHED_RPC_FAILURE_HANDLES) {
+            rpcCallFailureHandles.set(key, handle);
+        }
+    }
+    handle.inc();
 }
 
 export function observeRpcTargetLookup(params: Readonly<{
@@ -138,18 +195,18 @@ export function observeRpcTargetLookup(params: Readonly<{
     result: RpcLookupResult;
 }>): void {
     const scope = classifyRpcMethodScope(params.method);
-    rpcTargetLookupDurationHistogram.observe({ scope, result: params.result }, params.durationMs / 1000);
+    rpcTargetLookupDurationHandles[scope][params.result].observe(params.durationMs / 1000);
     if (params.result !== "resolved") {
-        rpcTargetLookupFailuresCounter.inc({ scope, result: params.result });
+        rpcTargetLookupFailureHandles[scope][params.result].inc();
     }
 }
 
 export function recordRpcMethodNotAvailable(method: string): void {
-    rpcMethodNotAvailableCounter.inc({ scope: classifyRpcMethodScope(method) });
+    rpcMethodNotAvailableHandles[classifyRpcMethodScope(method)].inc();
 }
 
 export function recordRpcSelfCallRejection(method: string): void {
-    rpcSelfCallRejectionsCounter.inc({ scope: classifyRpcMethodScope(method) });
+    rpcSelfCallRejectionHandles[classifyRpcMethodScope(method)].inc();
 }
 
 export function recordSocketClusterFetchSockets(params: Readonly<{
@@ -158,8 +215,8 @@ export function recordSocketClusterFetchSockets(params: Readonly<{
     reason?: "timeout" | "transport" | "unknown";
 }>): void {
     socketClusterFetchSocketsCounter.inc();
-    socketClusterFetchSocketsDurationHistogram.observe({ result: params.result }, params.durationMs / 1000);
+    socketClusterFetchDurationHandles[params.result].observe(params.durationMs / 1000);
     if (params.result === "error") {
-        socketClusterFetchSocketsFailuresCounter.inc({ reason: params.reason ?? "unknown" });
+        socketClusterFetchFailureHandles[params.reason ?? "unknown"].inc();
     }
 }

@@ -1,10 +1,44 @@
 import { isPendingDeliveryProviderEffectPossibleV1, normalizePendingDeliveryStatusV1, PendingDeliveryFailureV1Schema, type PendingDeliveryFailureV1, type PendingDeliveryRecoveryV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { parseSessionMessageRole } from "@/app/session/messageRole/resolveSessionMessageRole";
-import { PendingRequestedActionV1Schema, PendingRequestedActionV1StoredSchema, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { DEFAULT_PENDING_REQUESTED_ACTION_V1, PendingRequestedActionV1StoredSchema, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { type SessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
+
+let resolvedStoredRequestedActionSchema: typeof PendingRequestedActionV1StoredSchema | null = null;
+function getStoredRequestedActionSchema(): typeof PendingRequestedActionV1StoredSchema {
+    if (resolvedStoredRequestedActionSchema === null) {
+        void PendingRequestedActionV1StoredSchema._zod;
+        resolvedStoredRequestedActionSchema = getResolvedLazyDefinitionValue(
+            PendingRequestedActionV1StoredSchema,
+        ) as typeof PendingRequestedActionV1StoredSchema;
+    }
+    return resolvedStoredRequestedActionSchema;
+}
+
+let resolvedReplyProgressSchema: typeof SessionMessageReplyProgressV1Schema | null = null;
+function getReplyProgressSchema(): typeof SessionMessageReplyProgressV1Schema {
+    if (resolvedReplyProgressSchema === null) {
+        void SessionMessageReplyProgressV1Schema._zod;
+        resolvedReplyProgressSchema = getResolvedLazyDefinitionValue(
+            SessionMessageReplyProgressV1Schema,
+        ) as typeof SessionMessageReplyProgressV1Schema;
+    }
+    return resolvedReplyProgressSchema;
+}
+
+let resolvedDeliveryFailureSchema: typeof PendingDeliveryFailureV1Schema | null = null;
+function getDeliveryFailureSchema(): typeof PendingDeliveryFailureV1Schema {
+    if (resolvedDeliveryFailureSchema === null) {
+        void PendingDeliveryFailureV1Schema._zod;
+        resolvedDeliveryFailureSchema = getResolvedLazyDefinitionValue(
+            PendingDeliveryFailureV1Schema,
+        ) as typeof PendingDeliveryFailureV1Schema;
+    }
+    return resolvedDeliveryFailureSchema;
+}
 
 export type PendingMessageRow = {
     failure?: PendingDeliveryFailureV1;
@@ -60,24 +94,37 @@ export function projectPendingDeliveryRecovery(status: PendingDeliveryStatusV1, 
     if (status.status !== 'blocked' || !isPendingDeliveryProviderEffectPossibleV1(status)) return { canSendAsNew: false };
     if (replyProgress === null) return { canSendAsNew: true };
     if (status.reason !== 'team_access_removed') return { canSendAsNew: false };
-    const progress = SessionMessageReplyProgressV1Schema.safeParse(replyProgress).data;
+    const progress = getReplyProgressSchema().safeParse(replyProgress).data;
     return { canSendAsNew: progress?.mode === 'wait' && progress.outcome?.kind === 'failed'
         && !progress.acceptedTurnId && !progress.workflow && !progress.sourceSession && !progress.discussion };
 }
 
 export function mapPendingMessageRow(row: PendingMessageRowRaw, accountActor: SessionMessageAccountActorV1 | null = null): PendingMessageRow {
-    const parsedRequestedAction = row.requestedAction == null
-        ? PendingRequestedActionV1Schema.safeParse({ v: 1, kind: "enqueue" })
-        : PendingRequestedActionV1StoredSchema.safeParse(row.requestedAction);
-    const requestedActionMalformed = !parsedRequestedAction.success;
+    let requestedAction: PendingRequestedActionV1 | undefined;
+    let requestedActionMalformed = false;
+    if (row.requestedAction == null) {
+        requestedAction = DEFAULT_PENDING_REQUESTED_ACTION_V1;
+    } else {
+        const parsedRequestedAction = getStoredRequestedActionSchema().safeParse(row.requestedAction);
+        if (parsedRequestedAction.success) {
+            requestedAction = parsedRequestedAction.data;
+        } else {
+            requestedActionMalformed = true;
+        }
+    }
     const deliveryState = typeof row.deliveryState === "string" && row.deliveryState.length > 0 ? row.deliveryState : null;
     const deliveryBlockedReason =
         typeof row.deliveryBlockedReason === "string" && row.deliveryBlockedReason.length > 0 ? row.deliveryBlockedReason : null;
     const deliveryStatus = normalizePendingDeliveryStatusV1(row);
-    const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
+    const receipt = row.inputAdmissionReceipt == null
+        ? undefined
+        : readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
     // A stored cause that is not the closed typed cause still reads as a failed input, without its detail.
     const failure: PendingDeliveryFailureV1 | undefined = row.status === 'discarded' && row.discardedReason === 'resume_failed'
-        ? (PendingDeliveryFailureV1Schema.safeParse(row.deliveryFailure).data ?? { code: 'resume_failed' }) : undefined;
+        ? (row.deliveryFailure == null
+            ? { code: 'resume_failed' }
+            : (getDeliveryFailureSchema().safeParse(row.deliveryFailure).data ?? { code: 'resume_failed' }))
+        : undefined;
     return {
         localId: row.localId,
         ...(failure ? { failure } : {}),
@@ -87,7 +134,7 @@ export function mapPendingMessageRow(row: PendingMessageRowRaw, accountActor: Se
         }),
         messageRole: parseSessionMessageRole(row.messageRole),
         content: row.content,
-        ...(parsedRequestedAction.success ? { requestedAction: parsedRequestedAction.data } : {}),
+        ...(requestedAction !== undefined ? { requestedAction } : {}),
         ...(requestedActionMalformed ? { requestedActionMalformed: true as const } : {}),
         status: row.status,
         deliveryState,

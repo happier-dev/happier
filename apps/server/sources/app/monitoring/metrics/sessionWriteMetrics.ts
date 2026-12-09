@@ -27,17 +27,45 @@ export const sessionMessageRoleMismatchCounter = getOrCreateMetric("session_mess
     registers: [register],
 }));
 
+type BoundHistogramHandle = ReturnType<typeof createSessionMessageDurationHistogram.labels>;
+
+const createSessionMessageStageHandles: Readonly<Record<CreateSessionMessageStage, Readonly<Record<CreateSessionMessageResult, BoundHistogramHandle>>>> = {
+    access: {
+        ok: createSessionMessageDurationHistogram.labels("access", "ok"),
+        error: createSessionMessageDurationHistogram.labels("access", "error"),
+    },
+    persist: {
+        ok: createSessionMessageDurationHistogram.labels("persist", "ok"),
+        error: createSessionMessageDurationHistogram.labels("persist", "error"),
+    },
+    change_tracking: {
+        ok: createSessionMessageDurationHistogram.labels("change_tracking", "ok"),
+        error: createSessionMessageDurationHistogram.labels("change_tracking", "error"),
+    },
+    total: {
+        ok: createSessionMessageDurationHistogram.labels("total", "ok"),
+        error: createSessionMessageDurationHistogram.labels("total", "error"),
+    },
+};
+
+const MAX_CACHED_RETRY_PROVIDER_HANDLES = 32;
+const databaseTransactionRetryHandles = new Map<string, ReturnType<typeof databaseTransactionRetriesCounter.labels>>();
+
 export function observeCreateSessionMessageStage(params: Readonly<{
     stage: CreateSessionMessageStage;
     durationMs: number;
     result: CreateSessionMessageResult;
 }>): void {
-    createSessionMessageDurationHistogram.observe(
-        { stage: params.stage, result: params.result },
-        params.durationMs / 1000,
-    );
+    createSessionMessageStageHandles[params.stage][params.result].observe(params.durationMs / 1000);
 }
 
 export function recordDatabaseTransactionRetry(provider: string): void {
-    databaseTransactionRetriesCounter.inc({ provider });
+    let handle = databaseTransactionRetryHandles.get(provider);
+    if (handle === undefined) {
+        handle = databaseTransactionRetriesCounter.labels(provider);
+        if (databaseTransactionRetryHandles.size < MAX_CACHED_RETRY_PROVIDER_HANDLES) {
+            databaseTransactionRetryHandles.set(provider, handle);
+        }
+    }
+    handle.inc();
 }

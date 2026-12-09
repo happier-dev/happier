@@ -21,6 +21,22 @@ function readCiphertext(ciphertext: string): { prefix: string; bytes: Uint8Array
     return { prefix, bytes: privacyKit.decodeBase64(base64) };
 }
 
+const CANONICAL_ENCRYPTED_SHELL_PREFIX = '{"t":"encrypted","c":"';
+const CANONICAL_ENCRYPTED_SHELL_SUFFIX = '"}';
+const CANONICAL_ENCRYPTED_EMPTY_SHELL = '{"t":"encrypted","c":""}';
+const CANONICAL_ENCRYPTED_WORKFLOW_SHELL = `{"t":"encrypted","c":"${WORKFLOW_RUN_CIPHERTEXT_PREFIX}"}`;
+
+function hasExactlyTwoOwnKeys(record: object): boolean {
+    let count = 0;
+    for (const key in record) {
+        if (Object.hasOwn(record, key)) {
+            count += 1;
+            if (count > 2) return false;
+        }
+    }
+    return count === 2;
+}
+
 /** Physical encoding only: never decrypts or changes the domain/wire envelope. */
 export function encodeStoredContent<T>(content: T): { content: T | null; contentBytes: Uint8Array<ArrayBuffer> | null } {
     if (!isEncryptedContent(content)) return { content, contentBytes: null };
@@ -28,7 +44,7 @@ export function encodeStoredContent<T>(content: T): { content: T | null; content
     if (!ciphertext) return { content, contentBytes: null };
     // Message's historical byte rows use JSON null. Envelopes with extra fields
     // retain those fields and the domain prefix alongside the ciphertext bytes.
-    const shell = ciphertext.prefix === '' && Object.keys(content).length === 2
+    const shell = ciphertext.prefix === '' && hasExactlyTwoOwnKeys(content)
         ? null : { ...content, c: ciphertext.prefix } as T;
     return { content: shell, contentBytes: ciphertext.bytes };
 }
@@ -52,8 +68,28 @@ export function toPrismaStoredContent<T>(content: T | null): T {
 /** Compact canonical text without losing bare-vs-JSON spelling or object fields. */
 export function encodeStoredText<T extends string | null>(value: T): { value: T; bytes: Uint8Array<ArrayBuffer> | null } {
     if (value === null) return { value, bytes: null };
-    const bare = readCiphertext(value);
-    if (bare) return { value: bare.prefix as T, bytes: bare.bytes };
+    if (value.charCodeAt(0) === 123 /* '{' */) {
+        if (
+            value.length >= CANONICAL_ENCRYPTED_SHELL_PREFIX.length + CANONICAL_ENCRYPTED_SHELL_SUFFIX.length
+            && value.startsWith(CANONICAL_ENCRYPTED_SHELL_PREFIX)
+            && value.endsWith(CANONICAL_ENCRYPTED_SHELL_SUFFIX)
+        ) {
+            const inner = value.slice(
+                CANONICAL_ENCRYPTED_SHELL_PREFIX.length,
+                value.length - CANONICAL_ENCRYPTED_SHELL_SUFFIX.length,
+            );
+            const ciphertext = readCiphertext(inner);
+            if (ciphertext) {
+                const shell = ciphertext.prefix === ''
+                    ? CANONICAL_ENCRYPTED_EMPTY_SHELL
+                    : CANONICAL_ENCRYPTED_WORKFLOW_SHELL;
+                return { value: shell as T, bytes: ciphertext.bytes };
+            }
+        }
+    } else {
+        const bare = readCiphertext(value);
+        if (bare) return { value: bare.prefix as T, bytes: bare.bytes };
+    }
     let content: unknown;
     try { content = JSON.parse(value); } catch { return { value, bytes: null }; }
     if (!isEncryptedContent(content) || JSON.stringify(content) !== value) return { value, bytes: null };
@@ -80,6 +116,12 @@ export function readStoredTextByteLength(
 
 function attachStoredCiphertextBase64<T extends string | null>(value: T, base64: string): T {
     if (value === '' || value === WORKFLOW_RUN_CIPHERTEXT_PREFIX) return (value + base64) as T;
+    if (value === CANONICAL_ENCRYPTED_EMPTY_SHELL) {
+        return (CANONICAL_ENCRYPTED_SHELL_PREFIX + base64 + CANONICAL_ENCRYPTED_SHELL_SUFFIX) as T;
+    }
+    if (value === CANONICAL_ENCRYPTED_WORKFLOW_SHELL) {
+        return (CANONICAL_ENCRYPTED_SHELL_PREFIX + WORKFLOW_RUN_CIPHERTEXT_PREFIX + base64 + CANONICAL_ENCRYPTED_SHELL_SUFFIX) as T;
+    }
     if (value === null) throw new Error('Stored text representation is unavailable');
     const content: unknown = JSON.parse(value);
     if (!isEncryptedContent(content)) throw new Error('Stored encrypted text representation is invalid');

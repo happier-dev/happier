@@ -36,11 +36,16 @@ export function decodeStoredSessionMessage<T extends StoredSessionMessageContent
 export function decodeStoredSessionMessage<T extends StoredSessionMessageContent>(row: T | null): DecodedSessionMessage<T> | null {
     if (row === null) return null;
     const { content, contentBytes, ...message } = row;
-    return { ...message, content: decodeSessionMessageContentFromStorage(row) };
+    (message as Record<string, unknown>).content = decodeSessionMessageContentFromStorage({ content, contentBytes });
+    return message as DecodedSessionMessage<T>;
 }
 
 export function decodeStoredSessionMessages<T extends StoredSessionMessageContent>(rows: readonly T[]): DecodedSessionMessage<T>[] {
-    return rows.map(row => decodeStoredSessionMessage(row));
+    const out = new Array<DecodedSessionMessage<T>>(rows.length);
+    for (let i = 0; i < rows.length; i += 1) {
+        out[i] = decodeStoredSessionMessage(rows[i]!);
+    }
+    return out;
 }
 
 /** Narrow SQL projections must recognize byte-backed rows without fetching their body. */

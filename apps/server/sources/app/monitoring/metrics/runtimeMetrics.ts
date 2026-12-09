@@ -101,13 +101,30 @@ export function trackRuntimeSocketHandlers(socket: Socket): void {
             || event === "error" || event === "newListener" || event === "removeListener") {
             return registerHandler.call(this, event, handler);
         }
-        const trackedHandler = function (this: Socket, ...args: unknown[]) {
+        const trackedHandler = function (this: Socket) {
             const work = { event, startedAtMs: Date.now() };
             inFlightSocketEvents.add(work);
             startLongBlockSampling();
             let result: unknown;
             try {
-                result = Reflect.apply(handler, this, args);
+                // Fast-dispatch common 0–3 argument socket events without allocating a rest array.
+                switch (arguments.length) {
+                    case 0:
+                        result = (handler as (this: Socket) => unknown).call(this);
+                        break;
+                    case 1:
+                        result = (handler as (this: Socket, a0: unknown) => unknown).call(this, arguments[0]);
+                        break;
+                    case 2:
+                        result = (handler as (this: Socket, a0: unknown, a1: unknown) => unknown).call(this, arguments[0], arguments[1]);
+                        break;
+                    case 3:
+                        result = (handler as (this: Socket, a0: unknown, a1: unknown, a2: unknown) => unknown).call(this, arguments[0], arguments[1], arguments[2]);
+                        break;
+                    default:
+                        result = Reflect.apply(handler, this, arguments);
+                        break;
+                }
             } catch (error) {
                 finishRuntimeSocketEvent(work);
                 throw error;
@@ -149,12 +166,25 @@ export const runtimeEventLoopLagSecondsGauge = getOrCreateMetric("runtime_event_
     });
 });
 
+// Share a single process.memoryUsage() snapshot across the four memory gauges during one
+// synchronous scrape turn, then release on the next microtask so subsequent scrapes stay fresh.
+let cachedMemoryUsage: NodeJS.MemoryUsage | null = null;
+function readScrapeMemoryUsage(): NodeJS.MemoryUsage {
+    if (cachedMemoryUsage === null) {
+        cachedMemoryUsage = process.memoryUsage();
+        queueMicrotask(() => {
+            cachedMemoryUsage = null;
+        });
+    }
+    return cachedMemoryUsage;
+}
+
 export const runtimeHeapUsedBytesGauge = getOrCreateMetric("runtime_heap_used_bytes", () => new Gauge({
     name: "runtime_heap_used_bytes",
     help: "Current Node.js heap used in bytes",
     registers: [register],
     collect() {
-        this.set(process.memoryUsage().heapUsed);
+        this.set(readScrapeMemoryUsage().heapUsed);
     },
 }));
 
@@ -163,7 +193,7 @@ export const runtimeHeapTotalBytesGauge = getOrCreateMetric("runtime_heap_total_
     help: "Current Node.js heap total in bytes",
     registers: [register],
     collect() {
-        this.set(process.memoryUsage().heapTotal);
+        this.set(readScrapeMemoryUsage().heapTotal);
     },
 }));
 
@@ -172,7 +202,7 @@ export const runtimeRssBytesGauge = getOrCreateMetric("runtime_rss_bytes", () =>
     help: "Current process RSS in bytes",
     registers: [register],
     collect() {
-        this.set(process.memoryUsage().rss);
+        this.set(readScrapeMemoryUsage().rss);
     },
 }));
 
@@ -181,7 +211,7 @@ export const runtimeExternalBytesGauge = getOrCreateMetric("runtime_external_byt
     help: "Current external memory in bytes",
     registers: [register],
     collect() {
-        this.set(process.memoryUsage().external);
+        this.set(readScrapeMemoryUsage().external);
     },
 }));
 
@@ -201,10 +231,24 @@ export const runtimeGcDurationSecondsCounter = getOrCreateMetric("runtime_gc_dur
     registers: [register],
 }));
 
+const runtimeGcEventHandles: Readonly<Record<RuntimeGcKind, ReturnType<typeof runtimeGcEventsCounter.labels>>> = {
+    major: runtimeGcEventsCounter.labels("major"),
+    minor: runtimeGcEventsCounter.labels("minor"),
+    incremental: runtimeGcEventsCounter.labels("incremental"),
+    weakcb: runtimeGcEventsCounter.labels("weakcb"),
+};
+
+const runtimeGcDurationHandles: Readonly<Record<RuntimeGcKind, ReturnType<typeof runtimeGcDurationSecondsCounter.labels>>> = {
+    major: runtimeGcDurationSecondsCounter.labels("major"),
+    minor: runtimeGcDurationSecondsCounter.labels("minor"),
+    incremental: runtimeGcDurationSecondsCounter.labels("incremental"),
+    weakcb: runtimeGcDurationSecondsCounter.labels("weakcb"),
+};
+
 function initializeRuntimeGcMetrics(): void {
     for (const kind of RUNTIME_GC_KINDS) {
-        runtimeGcEventsCounter.inc({ kind }, 0);
-        runtimeGcDurationSecondsCounter.inc({ kind }, 0);
+        runtimeGcEventHandles[kind].inc(0);
+        runtimeGcDurationHandles[kind].inc(0);
     }
 }
 
@@ -218,10 +262,9 @@ export function recordRuntimeGcEvent(params: Readonly<{
     kind: RuntimeGcKind;
     durationMs: number;
 }>): void {
-    runtimeGcEventsCounter.inc({ kind: params.kind });
-    runtimeGcDurationSecondsCounter.inc(
-        { kind: params.kind },
-        Math.max(0, params.durationMs) / 1000,
+    runtimeGcEventHandles[params.kind].inc();
+    runtimeGcDurationHandles[params.kind].inc(
+        params.durationMs > 0 ? params.durationMs / 1000 : 0,
     );
 }
 

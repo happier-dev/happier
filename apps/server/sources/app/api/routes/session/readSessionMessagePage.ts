@@ -1,4 +1,4 @@
-import { decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
+import { decodeStoredSessionMessage, decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Prisma } from "@prisma/client";
 import type { FastifyRequest } from "fastify";
@@ -49,6 +49,95 @@ const POSTGRES_MESSAGE_PUBLICATION_CEILING_CLAUSE = `(
         AND m."seq" <= 0
     )
 )`;
+
+const MAX_CACHED_MESSAGE_PAGE_CTE_SQL = 64;
+const messagePageCteSqlCache = new Map<string, string>();
+
+function buildSingleStatementMessagePageCteSql(
+    filterSql: string,
+    orderDirection: 'ASC' | 'DESC',
+    limitParam: string,
+): string {
+    const key = `${orderDirection}\0${limitParam}\0${filterSql}`;
+    let sql = messagePageCteSqlCache.get(key);
+    if (sql !== undefined) return sql;
+    sql = `WITH session_access AS (
+${POSTGRES_SESSION_ACCESS_PROJECTION_SQL}
+),
+page_rows AS (
+    SELECT
+        ROW_NUMBER() OVER (ORDER BY m."seq" ${orderDirection}) AS "__rn",
+        m."id" AS "msg_id",
+        m."sessionId" AS "msg_sessionId",
+        m."seq" AS "msg_seq",
+        m."localId" AS "msg_localId",
+        m."sidechainId" AS "msg_sidechainId",
+        m."messageRole" AS "msg_messageRole",
+        m."contentBytes" AS "msg_contentBytes",
+        m."content" AS "msg_content",
+        m."toolOutputExpiredAfterDays" AS "msg_toolOutputExpiredAfterDays",
+        m."deliveryResolution" AS "msg_deliveryResolution",
+        m."acceptedTurnKind" AS "msg_acceptedTurnKind",
+        m."acceptedTurnId" AS "msg_acceptedTurnId",
+        m."turnStartWitnessId" AS "msg_turnStartWitnessId",
+        m."createdAt" AS "msg_createdAt",
+        m."updatedAt" AS "msg_updatedAt",
+        m."sourceCreatedAt" AS "msg_sourceCreatedAt",
+        m."sourceUpdatedAt" AS "msg_sourceUpdatedAt",
+        m."transcriptObservationProvenance" AS "msg_transcriptObservationProvenance",
+        m."surfaceItemReference" AS "msg_surfaceItemReference",
+        m."inputAdmissionReceipt" AS "msg_inputAdmissionReceipt",
+        m."authorAccountId" AS "msg_authorAccountId",
+        (m."toolOutputBytes" IS NOT NULL) AS "msg_hasToolOutput"
+    FROM session_access sa
+    INNER JOIN "SessionMessage" m ON m."sessionId" = sa."id"
+    WHERE ${filterSql}
+    ORDER BY m."seq" ${orderDirection}
+    LIMIT ${limitParam}
+),
+author_profiles AS (
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+        'id', a."id",
+        'name', a."name",
+        'firstName', a."firstName",
+        'lastName', a."lastName",
+        'username', a."username",
+        'avatar', a."avatar"
+    )), '[]'::jsonb) AS "profiles"
+    FROM "Account" a
+    WHERE a."id" IN (
+        SELECT DISTINCT pr."msg_authorAccountId" FROM page_rows pr WHERE pr."msg_authorAccountId" IS NOT NULL
+        UNION
+        SELECT DISTINCT pr."msg_inputAdmissionReceipt"->>'actorAccountId'
+        FROM page_rows pr
+        WHERE pr."msg_inputAdmissionReceipt" IS NOT NULL
+          AND pr."msg_inputAdmissionReceipt"->>'actorAccountId' IS NOT NULL
+    )
+)
+SELECT
+    sa."id", sa."primaryTeamId", sa."accountId", sa."seq", sa."currentStorageState",
+    sa."acceptedThroughServerSeq", sa."materializationPublicationId",
+    sa."materializedThroughSourceAt", sa."publishedThroughServerSeq",
+    sa."metadataLayoutVersion", sa."latestTurnId", sa."updatedAt",
+    sa."accountStatus",
+    CASE WHEN pr."__rn" IS NULL OR pr."__rn" = 1 THEN sa."grants" ELSE NULL END AS "grants",
+    CASE WHEN pr."__rn" IS NULL OR pr."__rn" = 1 THEN ap."profiles" ELSE NULL END AS "authorProfiles",
+    pr."msg_id", pr."msg_sessionId", pr."msg_seq", pr."msg_localId", pr."msg_sidechainId",
+    pr."msg_messageRole", pr."msg_contentBytes", pr."msg_content",
+    pr."msg_toolOutputExpiredAfterDays", pr."msg_deliveryResolution",
+    pr."msg_acceptedTurnKind", pr."msg_acceptedTurnId", pr."msg_turnStartWitnessId",
+    pr."msg_createdAt", pr."msg_updatedAt", pr."msg_sourceCreatedAt", pr."msg_sourceUpdatedAt",
+    pr."msg_transcriptObservationProvenance", pr."msg_surfaceItemReference",
+    pr."msg_inputAdmissionReceipt", pr."msg_authorAccountId", pr."msg_hasToolOutput"
+FROM session_access sa
+CROSS JOIN author_profiles ap
+LEFT JOIN page_rows pr ON TRUE
+ORDER BY pr."__rn" ASC NULLS LAST`;
+    if (messagePageCteSqlCache.size < MAX_CACHED_MESSAGE_PAGE_CTE_SQL) {
+        messagePageCteSqlCache.set(key, sql);
+    }
+    return sql;
+}
 
 type PostgresSingleStatementMessagePageRow = PostgresSessionAccessRawRow & Readonly<{
     authorProfiles: readonly AccountDisplayProfileRow[] | string | null;
@@ -192,78 +281,11 @@ export async function readSessionMessagePage(input: Readonly<{
         const orderDirection = afterSeq !== undefined ? 'ASC' : 'DESC';
         params.push(limit + 1);
         const limitParam = `$${params.length}`;
-        const cteSql = `WITH session_access AS (
-${POSTGRES_SESSION_ACCESS_PROJECTION_SQL}
-),
-page_rows AS (
-    SELECT
-        ROW_NUMBER() OVER (ORDER BY m."seq" ${orderDirection}) AS "__rn",
-        m."id" AS "msg_id",
-        m."sessionId" AS "msg_sessionId",
-        m."seq" AS "msg_seq",
-        m."localId" AS "msg_localId",
-        m."sidechainId" AS "msg_sidechainId",
-        m."messageRole" AS "msg_messageRole",
-        m."contentBytes" AS "msg_contentBytes",
-        m."content" AS "msg_content",
-        m."toolOutputExpiredAfterDays" AS "msg_toolOutputExpiredAfterDays",
-        m."deliveryResolution" AS "msg_deliveryResolution",
-        m."acceptedTurnKind" AS "msg_acceptedTurnKind",
-        m."acceptedTurnId" AS "msg_acceptedTurnId",
-        m."turnStartWitnessId" AS "msg_turnStartWitnessId",
-        m."createdAt" AS "msg_createdAt",
-        m."updatedAt" AS "msg_updatedAt",
-        m."sourceCreatedAt" AS "msg_sourceCreatedAt",
-        m."sourceUpdatedAt" AS "msg_sourceUpdatedAt",
-        m."transcriptObservationProvenance" AS "msg_transcriptObservationProvenance",
-        m."surfaceItemReference" AS "msg_surfaceItemReference",
-        m."inputAdmissionReceipt" AS "msg_inputAdmissionReceipt",
-        m."authorAccountId" AS "msg_authorAccountId",
-        (m."toolOutputBytes" IS NOT NULL) AS "msg_hasToolOutput"
-    FROM session_access sa
-    INNER JOIN "SessionMessage" m ON m."sessionId" = sa."id"
-    WHERE ${filterClauses.join(' AND ')}
-    ORDER BY m."seq" ${orderDirection}
-    LIMIT ${limitParam}
-),
-author_profiles AS (
-    SELECT COALESCE(jsonb_agg(jsonb_build_object(
-        'id', a."id",
-        'name', a."name",
-        'firstName', a."firstName",
-        'lastName', a."lastName",
-        'username', a."username",
-        'avatar', a."avatar"
-    )), '[]'::jsonb) AS "profiles"
-    FROM "Account" a
-    WHERE a."id" IN (
-        SELECT DISTINCT pr."msg_authorAccountId" FROM page_rows pr WHERE pr."msg_authorAccountId" IS NOT NULL
-        UNION
-        SELECT DISTINCT pr."msg_inputAdmissionReceipt"->>'actorAccountId'
-        FROM page_rows pr
-        WHERE pr."msg_inputAdmissionReceipt" IS NOT NULL
-          AND pr."msg_inputAdmissionReceipt"->>'actorAccountId' IS NOT NULL
-    )
-)
-SELECT
-    sa."id", sa."primaryTeamId", sa."accountId", sa."seq", sa."currentStorageState",
-    sa."acceptedThroughServerSeq", sa."materializationPublicationId",
-    sa."materializedThroughSourceAt", sa."publishedThroughServerSeq",
-    sa."metadataLayoutVersion", sa."latestTurnId", sa."updatedAt",
-    sa."accountStatus",
-    CASE WHEN pr."__rn" IS NULL OR pr."__rn" = 1 THEN sa."grants" ELSE NULL END AS "grants",
-    CASE WHEN pr."__rn" IS NULL OR pr."__rn" = 1 THEN ap."profiles" ELSE NULL END AS "authorProfiles",
-    pr."msg_id", pr."msg_sessionId", pr."msg_seq", pr."msg_localId", pr."msg_sidechainId",
-    pr."msg_messageRole", pr."msg_contentBytes", pr."msg_content",
-    pr."msg_toolOutputExpiredAfterDays", pr."msg_deliveryResolution",
-    pr."msg_acceptedTurnKind", pr."msg_acceptedTurnId", pr."msg_turnStartWitnessId",
-    pr."msg_createdAt", pr."msg_updatedAt", pr."msg_sourceCreatedAt", pr."msg_sourceUpdatedAt",
-    pr."msg_transcriptObservationProvenance", pr."msg_surfaceItemReference",
-    pr."msg_inputAdmissionReceipt", pr."msg_authorAccountId", pr."msg_hasToolOutput"
-FROM session_access sa
-CROSS JOIN author_profiles ap
-LEFT JOIN page_rows pr ON TRUE
-ORDER BY pr."__rn" ASC NULLS LAST`;
+        const cteSql = buildSingleStatementMessagePageCteSql(
+            filterClauses.join(' AND '),
+            orderDirection,
+            limitParam,
+        );
 
         const rawRows = await inReadSnapshot(async (tx) => {
             const pgReader = getPostgresSessionMessageRawReader(tx);
@@ -296,10 +318,17 @@ ORDER BY pr."__rn" ASC NULLS LAST`;
                 if (accessDecision.status !== "allowed") {
                     return { status: 404, body: { error: 'Session not found' } };
                 }
-                const messageRawRows: PostgresSessionMessagePageRawRow[] = [];
-                for (const row of rawRows) {
+                // Single pass capped at `limit`: skip normalizing and base64-decoding the discarded (limit + 1) overflow row.
+                const resultMessages: NonNullable<ReturnType<typeof decodeStoredSessionMessage<ReturnType<typeof normalizePostgresSessionMessageRawRow>>>>[] = [];
+                let hasMore = false;
+                for (let i = 0; i < rawRows.length; i += 1) {
+                    const row = rawRows[i]!;
                     if (row.msg_id === null) continue;
-                    messageRawRows.push({
+                    if (resultMessages.length === limit) {
+                        hasMore = true;
+                        break;
+                    }
+                    resultMessages.push(decodeStoredSessionMessage(normalizePostgresSessionMessageRawRow({
                         id: row.msg_id,
                         sessionId: row.msg_sessionId!,
                         seq: row.msg_seq!,
@@ -322,17 +351,14 @@ ORDER BY pr."__rn" ASC NULLS LAST`;
                         inputAdmissionReceipt: row.msg_inputAdmissionReceipt,
                         authorAccountId: row.msg_authorAccountId,
                         hasToolOutput: Boolean(row.msg_hasToolOutput),
-                    });
+                    })));
                 }
-                const decodedRows = decodeStoredSessionMessages(messageRawRows.map(normalizePostgresSessionMessageRawRow));
-                const hasMore = decodedRows.length > limit;
-                const resultMessages = hasMore ? decodedRows.slice(0, limit) : decodedRows;
                 const availableToolOutputIds = sessionListPreviewProjection
                     ? undefined
                     : collectAvailableSessionToolOutputsFromProjection(resultMessages);
                 let pageAccountActors: Awaited<ReturnType<typeof projectSessionMessageAccountActors>>;
                 if (sessionListPreviewProjection) {
-                    pageAccountActors = resultMessages.map(() => null);
+                    pageAccountActors = new Array(resultMessages.length).fill(null);
                 } else {
                     const rawProfiles = firstRow.authorProfiles;
                     const parsedProfiles: readonly AccountDisplayProfileRow[] = rawProfiles === null
@@ -340,19 +366,28 @@ ORDER BY pr."__rn" ASC NULLS LAST`;
                         : typeof rawProfiles === 'string'
                             ? (JSON.parse(rawProfiles) as AccountDisplayProfileRow[])
                             : rawProfiles;
-                    const profilesById = new Map(parsedProfiles.map(profile => [profile.id, profile] as const));
+                    let profilesById: Map<string, AccountDisplayProfileRow> | undefined;
+                    if (parsedProfiles.length > 0) {
+                        profilesById = new Map();
+                        for (let i = 0; i < parsedProfiles.length; i += 1) {
+                            const profile = parsedProfiles[i]!;
+                            profilesById.set(profile.id, profile);
+                        }
+                    }
                     pageAccountActors = await projectSessionMessageAccountActors({
                         account: {
-                            findMany: async (args) => args.where.id.in.flatMap(id => {
-                                const profile = profilesById.get(id);
-                                return profile ? [profile] : [];
-                            }),
+                            findMany: async (args) => {
+                                if (!profilesById) return [];
+                                const matched: AccountDisplayProfileRow[] = [];
+                                const ids = args.where.id.in;
+                                for (let i = 0; i < ids.length; i += 1) {
+                                    const profile = profilesById.get(ids[i]!);
+                                    if (profile) matched.push(profile);
+                                }
+                                return matched;
+                            },
                         },
-                    }, resultMessages.map((v) => ({
-                        messageRole: v.messageRole,
-                        inputAdmissionReceipt: v.inputAdmissionReceipt,
-                        authorAccountId: v.authorAccountId,
-                    })));
+                    }, resultMessages);
                 }
                 const reactionFactsByTarget = sessionListPreviewProjection || resultMessages.length === 0
                     ? undefined : await readMessageReactionsForTargetsInTx(db, 'session_message', resultMessages.map(message => message.id));

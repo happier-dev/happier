@@ -4,11 +4,54 @@ import { readWebLatencySqlOperationSite, readWebLatencySqlTelemetry, runWithWebL
 
 const N1_THRESHOLD = 3;
 
+type ModelField = Readonly<{ name: string; kind: string; type: string }>;
+
 type Model = Readonly<{
     name: string;
     dbName?: string | null;
-    fields: readonly Readonly<{ name: string; kind: string; type: string }>[];
+    fields: readonly ModelField[];
 }>;
+
+type IndexedModel = Readonly<{
+    model: Model;
+    fieldsByName: ReadonlyMap<string, ModelField>;
+}>;
+
+type IndexedModels = Readonly<{
+    byName: ReadonlyMap<string, IndexedModel>;
+    byDbName: ReadonlyMap<string, Model>;
+}>;
+
+const indexedModelsCache = new WeakMap<readonly Model[], IndexedModels>();
+
+function getIndexedModels(models: readonly Model[]): IndexedModels {
+    let indexed = indexedModelsCache.get(models);
+    if (indexed !== undefined) return indexed;
+    const byName = new Map<string, IndexedModel>();
+    const byDbName = new Map<string, Model>();
+    for (let i = 0; i < models.length; i += 1) {
+        const model = models[i]!;
+        const fieldsByName = new Map<string, ModelField>();
+        const fields = model.fields;
+        for (let f = 0; f < fields.length; f += 1) {
+            const field = fields[f]!;
+            fieldsByName.set(field.name, field);
+        }
+        byName.set(model.name, { model, fieldsByName });
+        const dbKey = model.dbName ?? model.name;
+        if (!byDbName.has(dbKey)) byDbName.set(dbKey, model);
+    }
+    indexed = { byName, byDbName };
+    indexedModelsCache.set(models, indexed);
+    return indexed;
+}
+
+const CALL_SITE_FRAME_RE = /[/\\]server[/\\]sources[/\\]([\w./\\-]+:\d+:\d+)\)?$/u;
+const INTERNAL_SQL_TELEMETRY_SITE_RE = /^(?:utils[/\\]sqlTelemetry|storage[/\\](?:prisma|prismaDriverAdapters|sqliteDriverAdapter|inTx))\.ts:/u;
+const SQL_SHAPE_LITERAL_RE = /'(?:''|[^'])*'|\$\d+|\?\d*|\b\d+(?:\.\d+)?\b|\/\*[\s\S]*?\*\/|--[^\r\n]*/gu;
+const WHITESPACE_RE = /\s+/gu;
+const SQL_VERB_RE = /^[a-z]+/iu;
+const SQL_RELATION_RE = /\b(?:from|into|update|join)\s+(?:(?:"\w+"|`\w+`|\w+)\.)?["`]?([a-z_]\w*)/iu;
 
 type StatementFingerprint = {
     verb: string;
@@ -64,52 +107,69 @@ const scalarOperators = new Set([
 ]);
 
 function collectPaths(
-    args: unknown, model: Model, models: readonly Model[], prefix: string, paths: Set<string>,
+    args: unknown, indexedModel: IndexedModel, indexedModels: IndexedModels, prefix: string, paths: Set<string>,
 ): void {
     if (Array.isArray(args)) {
-        for (const item of args) collectPaths(item, model, models, prefix, paths);
+        for (let i = 0; i < args.length; i += 1) {
+            collectPaths(args[i], indexedModel, indexedModels, prefix, paths);
+        }
         return;
     }
     if (args === null || typeof args !== "object") return;
 
-    for (const key of Object.keys(args)) {
-        const field = prefix ? model.fields.find(field => field.name === key) : undefined;
+    const record = args as Record<string, unknown>;
+    for (const key in record) {
+        if (!Object.hasOwn(record, key)) continue;
+        const field = prefix ? indexedModel.fieldsByName.get(key) : undefined;
         if (!field && !argumentContainers.has(key)) continue;
         const path = prefix ? `${prefix}.${key}` : key;
         paths.add(path);
         if (field?.type === "Json") continue;
-        const value: unknown = Reflect.get(args, key);
+        const value: unknown = record[key];
         if (!field || field.kind === "object") {
-            const nestedModel = field ? models.find(model => model.name === field.type) : model;
-            if (nestedModel) collectPaths(value, nestedModel, models, path, paths);
+            const nestedModel = field ? indexedModels.byName.get(field.type) : indexedModel;
+            if (nestedModel) collectPaths(value, nestedModel, indexedModels, path, paths);
         } else if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-            for (const operator of Object.keys(value)) {
-                if (scalarOperators.has(operator)) paths.add(`${path}.${operator}`);
+            const operatorRecord = value as Record<string, unknown>;
+            for (const operator in operatorRecord) {
+                if (Object.hasOwn(operatorRecord, operator) && scalarOperators.has(operator)) {
+                    paths.add(`${path}.${operator}`);
+                }
             }
         }
     }
 }
 
-function queryShape(model: Model, operation: string, args: unknown, models: readonly Model[]): string {
+function queryShape(indexedModel: IndexedModel, operation: string, args: unknown, indexedModels: IndexedModels): string {
     const paths = new Set<string>();
-    collectPaths(args, model, models, "", paths);
+    collectPaths(args, indexedModel, indexedModels, "", paths);
+    const sortedPaths = [...paths].sort();
     const groups = new Map<string, string[]>();
-    for (const path of [...paths].sort()) {
+    for (let i = 0; i < sortedPaths.length; i += 1) {
+        const path = sortedPaths[i]!;
         const dot = path.indexOf(".");
         const group = dot < 0 ? path : path.slice(0, dot);
-        const children = groups.get(group) ?? [];
+        let children = groups.get(group);
+        if (children === undefined) {
+            children = [];
+            groups.set(group, children);
+        }
         if (dot >= 0) children.push(path.slice(dot + 1));
-        groups.set(group, children);
     }
-    const keys = [...groups].map(([group, children]) => children.length ? `${group}[${children.join(",")}]` : group);
-    return [`${model.name}.${operation}`, ...keys].join(":");
+    let out = `${indexedModel.model.name}.${operation}`;
+    for (const [group, children] of groups) {
+        out += children.length ? `:${group}[${children.join(",")}]` : `:${group}`;
+    }
+    return out;
 }
 
 function captureCallSite(): string | undefined {
     // Capture only a source-relative frame. Never emit the raw stack or absolute paths.
-    for (const frame of new Error().stack?.split("\n") ?? []) {
-        const site = frame.match(/[/\\]server[/\\]sources[/\\]([\w./\\-]+:\d+:\d+)\)?$/u)?.[1];
-        if (site && !/^(?:utils[/\\]sqlTelemetry|storage[/\\](?:prisma|prismaDriverAdapters|sqliteDriverAdapter|inTx))\.ts:/u.test(site)) return site.replaceAll("\\", "/");
+    const stack = new Error().stack;
+    if (!stack) return undefined;
+    for (const frame of stack.split("\n")) {
+        const site = CALL_SITE_FRAME_RE.exec(frame)?.[1];
+        if (site && !INTERNAL_SQL_TELEMETRY_SITE_RE.test(site)) return site.replaceAll("\\", "/");
     }
     return undefined;
 }
@@ -120,13 +180,19 @@ export function recordSqlOrmOperation(
     const current = readWebLatencySqlTelemetry();
     if (!current) return;
     current.ormCount++;
+    if (!modelName) return;
     // Raw operations contribute to the total without grouping unrelated SQL strings.
-    const model = modelName && models.find(model => model.name === modelName);
-    if (!model) return;
-    const shape = queryShape(model, operation, args, models);
-    const entry = current.shapes.get(shape) ?? { count: 0 };
-    if (++entry.count === N1_THRESHOLD) entry.callSite = captureCallSite();
-    current.shapes.set(shape, entry);
+    const indexedModels = getIndexedModels(models);
+    const indexedModel = indexedModels.byName.get(modelName);
+    if (!indexedModel) return;
+    const shape = queryShape(indexedModel, operation, args, indexedModels);
+    let entry = current.shapes.get(shape);
+    if (entry === undefined) {
+        entry = { count: 1 };
+        current.shapes.set(shape, entry);
+    } else if (++entry.count === N1_THRESHOLD) {
+        entry.callSite = captureCallSite();
+    }
 }
 
 export function withSqlOrmOperationSite<T>(models: readonly Model[], run: () => T): T {
@@ -156,20 +222,20 @@ export function recordSqlPhysicalStatement(sql: string | undefined): void {
     current.sqlCount++;
     if (!current.fingerprints || !sql) return;
 
-    const shape = sql.replace(/'(?:''|[^'])*'|\$\d+|\?\d*|\b\d+(?:\.\d+)?\b|\/\*[\s\S]*?\*\/|--[^\r\n]*/gu, token =>
+    const shape = sql.replace(SQL_SHAPE_LITERAL_RE, token =>
         token.startsWith("/*") || token.startsWith("--") ? " " : "?",
-    ).trim().replace(/\s+/gu, " ");
-    const command = /^[a-z]+/iu.exec(shape)?.[0].toUpperCase();
+    ).trim().replace(WHITESPACE_RE, " ");
+    const command = SQL_VERB_RE.exec(shape)?.[0].toUpperCase();
     const verb = command && statementVerbs.has(command) ? command : "UNKNOWN";
-    const relation = /\b(?:from|into|update|join)\s+(?:(?:"\w+"|`\w+`|\w+)\.)?["`]?([a-z_]\w*)/iu.exec(shape)?.[1];
+    const relation = SQL_RELATION_RE.exec(shape)?.[1];
     // Emit only schema identifiers; SQL can contain user-controlled aliases
     // and inline literals, so the complete SQL shape is never logged.
-    const model = relation && current.models?.find(model => (model.dbName ?? model.name) === relation);
+    const model = relation && current.models ? getIndexedModels(current.models).byDbName.get(relation) : undefined;
     const table = model ? (model.dbName ?? model.name) : null;
     const callSite = readWebLatencySqlOperationSite() ?? captureCallSite() ?? null;
     fingerprintKey ??= randomBytes(32);
     const fingerprint = createHmac("sha256", fingerprintKey).update(shape).digest("hex").slice(0, 24);
-    const key = JSON.stringify([fingerprint, callSite]);
+    const key = `${fingerprint}\0${callSite ?? ""}`;
     const entry = current.fingerprints.get(key);
     if (entry) entry.count++;
     else current.fingerprints.set(key, { verb, table, fingerprint, callSite, count: 1 });
