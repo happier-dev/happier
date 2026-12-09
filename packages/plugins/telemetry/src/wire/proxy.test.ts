@@ -82,10 +82,17 @@ describe('loopback Postgres proxy', () => {
             shared = await bindLocalCapture({ ...context, urls: [otherOffer] });
             expect(shared.replacements).toEqual(selected.replacements);
             await execute(2);
+            const duringOverlap = await runtime.store.list(list);
+            expect(duringOverlap).toHaveLength(3);
+            expect(await runtime.store.list(listSelected)).toEqual(attributed);
+            expect(await runtime.store.list(listOther)).toEqual([]);
             await shared.release();
             await execute(3);
-            expect(await runtime.store.list(list)).toHaveLength(4);
-            expect(await runtime.store.list(listSelected)).toEqual(attributed);
+            const afterRelease = await runtime.store.list(list);
+            expect(afterRelease).toHaveLength(4);
+            const resumed = afterRelease.filter(row => !duringOverlap.some(previous => previous.id === row.id));
+            const selectedIds = (await runtime.store.list(listSelected)).map(row => row.id).sort();
+            expect(selectedIds).toEqual([...attributed, ...resumed].map(row => row.id).sort());
             expect(await runtime.store.list(listOther)).toEqual([]);
 
             const transactionStep = async (sql: string, result: Buffer) => {
