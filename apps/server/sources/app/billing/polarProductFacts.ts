@@ -1,3 +1,4 @@
+import type { PlanDefinitionV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { BACKUP_VAULT_TIER_IDS, resolveBackupVaultTierByProductId, type BackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
 import type { PolarOrder, PolarSubscription } from './polarClient';
@@ -5,6 +6,21 @@ import type { PolarOrder, PolarSubscription } from './polarClient';
 export function productKind(item: PolarSubscription | PolarOrder): string | null {
     const kind = item.product?.metadata?.happier_kind;
     return typeof kind === 'string' ? kind : null;
+}
+
+export function resolvePolarBillingProductKind(
+    item: PolarSubscription | PolarOrder,
+    plans: readonly Pick<PlanDefinitionV1, 'id' | 'prices'>[],
+): string | null {
+    const productId = item.product_id;
+    if (productId) {
+        const configured = plans.find(plan => plan.prices.some(price => price.polarProductId === productId));
+        if (configured) return configured.id;
+    }
+    const kind = productKind(item);
+    // Older provider rows can lack a product ID, and custom catalogs can have metadata-only tiers.
+    const taggedPlan = plans.find(plan => plan.id === kind);
+    return productId && taggedPlan?.prices.some(price => price.polarProductId) ? null : kind;
 }
 
 function isIdentifiedBackupVaultProduct(item: PolarOrder | PolarSubscription, config: BackupVaultConfig | null): boolean {

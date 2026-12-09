@@ -2,7 +2,7 @@ import type { AccountPlanSwitchEstimateV1, PlansConfigV1 } from '@happier-dev/pr
 
 import { LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
 import type { PolarClient, PolarSubscription } from './polarClient';
-import { isMonthlySubscription } from './polarProductFacts';
+import { isMonthlySubscription, resolvePolarBillingProductKind } from './polarProductFacts';
 
 /** Billing's one match for a person's live monthly Polar plan contract. */
 export async function readPolarAccountPlanSubscription(
@@ -18,12 +18,10 @@ export function selectPolarAccountPlanSubscription(
     config: PlansConfigV1,
 ): Readonly<{ status: 'none' }> | Readonly<{ status: 'single'; subscription: PolarSubscription }> | Readonly<{ status: 'ambiguous' }> {
     const planIds = new Set(config.plans.map((plan) => plan.id));
-    const productIds = new Set(config.plans.flatMap((plan) => plan.prices.map((price) => price.polarProductId).filter(Boolean)));
     const matches = subscriptions.filter((subscription) =>
         LIVE_SUBSCRIPTION_STATUSES.has(subscription.status)
         && isMonthlySubscription(subscription)
-        && (planIds.has(String(subscription.product?.metadata?.happier_kind ?? ''))
-            || (subscription.product_id !== undefined && productIds.has(subscription.product_id))),
+        && planIds.has(resolvePolarBillingProductKind(subscription, config.plans) ?? ''),
     );
     if (matches.length > 1) return { status: 'ambiguous' };
     return matches.length === 1 ? { status: 'single', subscription: matches[0]! } : { status: 'none' };

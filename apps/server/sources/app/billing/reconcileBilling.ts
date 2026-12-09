@@ -21,7 +21,7 @@ import { readKnownVoicePackOrderIds, reconcileVoicePackOrdersInTx } from "@/app/
 
 import { finishAddOnChangesSeenInBillingSnapshotInTx, type ObservedAlwaysOnAddOnChanges } from "./polarAddOnSnapshot";
 import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
-import { isMonthlySubscription, isPossibleActiveBackupVaultSubscription, productKind, readLiveBackupVaultTier } from './polarProductFacts';
+import { isMonthlySubscription, isPossibleActiveBackupVaultSubscription, readLiveBackupVaultTier, resolvePolarBillingProductKind } from './polarProductFacts';
 import { applySupporterPurchaseFactsInTx, isSupporterCode, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
 import type { RevenueCatClient, RevenueCatSubscriber } from "./revenueCatClient";
 import { recordVerifiedPolarOrdersInTx } from './revenueLedger';
@@ -158,14 +158,16 @@ function toDate(value: string | null | undefined): Date | null {
 export function deriveBillingFacts(input: Readonly<{
     subscriptions: readonly PolarSubscription[];
     orders: readonly PolarOrder[];
-    planOrder: readonly string[];
+    plans: readonly Pick<PlansConfigV1['plans'][number], 'id' | 'prices'>[];
 }>): DerivedBillingFacts {
-    const isPlanKind = (kind: string | null) => kind !== null && input.planOrder.includes(kind);
+    const planOrder = input.plans.map(plan => plan.id);
+    const isPlanKind = (kind: string | null) => kind !== null && planOrder.includes(kind);
     const isSupportKind = (kind: string | null) => kind === SUPPORTER_PRODUCT_KIND || isPlanKind(kind);
+    const subscriptions = input.subscriptions.map(item => ({ item, kind: resolvePolarBillingProductKind(item, input.plans) }));
+    const orders = input.orders.map(item => ({ item, kind: resolvePolarBillingProductKind(item, input.plans) }));
 
     const livePlans: DerivedPlanFacts[] = [];
-    for (const subscription of input.subscriptions) {
-        const kind = productKind(subscription);
+    for (const { item: subscription, kind } of subscriptions) {
         if (!kind || !isPlanKind(kind) || !LIVE_SUBSCRIPTION_STATUSES.has(subscription.status)) continue;
         if (!isMonthlySubscription(subscription)) continue;
         const endsAt = toDate(subscription.current_period_end);
@@ -173,27 +175,27 @@ export function deriveBillingFacts(input: Readonly<{
             voiceBillingBlocked: isPolarSubscriptionPastDue(subscription) });
     }
 
-    const supportSubscriptions = input.subscriptions.filter((subscription) => isSupportKind(productKind(subscription)));
-    const supportOrders = input.orders.filter((order) => isSupportKind(productKind(order)));
-    const liveSupportSubscriptions = supportSubscriptions.filter((subscription) => LIVE_SUBSCRIPTION_STATUSES.has(subscription.status));
-    const paidOrders = supportOrders.filter((order) => PAID_ORDER_STATUSES.has(order.status));
-    const refundedOrders = supportOrders.filter((order) => order.status === "refunded");
+    const supportSubscriptions = subscriptions.filter(({ kind }) => isSupportKind(kind));
+    const supportOrders = orders.filter(({ kind }) => isSupportKind(kind));
+    const liveSupportSubscriptions = supportSubscriptions.filter(({ item }) => LIVE_SUBSCRIPTION_STATUSES.has(item.status));
+    const paidOrders = supportOrders.filter(({ item }) => PAID_ORDER_STATUSES.has(item.status));
+    const refundedOrders = supportOrders.filter(({ item }) => item.status === "refunded");
 
     let kind: SupporterKindV1 = "plan";
-    if (supportSubscriptions.some((subscription) => productKind(subscription) === SUPPORTER_PRODUCT_KIND)) kind = "supporter_monthly";
-    else if (supportOrders.some((order) => productKind(order) === SUPPORTER_PRODUCT_KIND)) kind = "supporter_once";
+    if (supportSubscriptions.some(({ kind }) => kind === SUPPORTER_PRODUCT_KIND)) kind = "supporter_monthly";
+    else if (supportOrders.some(({ kind }) => kind === SUPPORTER_PRODUCT_KIND)) kind = "supporter_once";
 
     const purchaseDates = [
-        ...supportOrders.map((order) => toDate(order.created_at)),
-        ...supportSubscriptions.map((subscription) => toDate(subscription.started_at)),
+        ...supportOrders.map(({ item }) => toDate(item.created_at)),
+        ...supportSubscriptions.map(({ item }) => toDate(item.started_at)),
     ].filter((date): date is Date => date !== null);
-    const recurringDates = liveSupportSubscriptions.flatMap((subscription) => {
-        const startedAt = toDate(subscription.started_at);
+    const recurringDates = liveSupportSubscriptions.flatMap(({ item }) => {
+        const startedAt = toDate(item.started_at);
         return startedAt ? [startedAt.getTime()] : [];
     });
 
     return {
-        plan: pickBillingPlan(livePlans, input.planOrder),
+        plan: pickBillingPlan(livePlans, planOrder),
         supporter: {
             earned: paidOrders.length > 0 || liveSupportSubscriptions.length > 0,
             revoked: refundedOrders.length > 0 && paidOrders.length === 0 && liveSupportSubscriptions.length === 0,
@@ -209,11 +211,12 @@ export function deriveBillingFacts(input: Readonly<{
 function deriveQueueProviderFacts(input: Readonly<{
     subscriptions: readonly PolarSubscription[]; subscriber: RevenueCatSubscriber | null;
     polarVerifiedAt: Date | null; revenueCatVerifiedAt: Date | null; planOrder: readonly string[];
+    plans: PlansConfigV1['plans'];
 }>): QueueProviderFacts {
     const earliest = (values: readonly (string | null | undefined)[]) => values
         .map(toDate).filter((value): value is Date => value !== null)
         .sort((left, right) => left.getTime() - right.getTime())[0]?.toISOString() ?? null;
-    const planSubscriptions = input.subscriptions.filter(subscription => input.planOrder.includes(productKind(subscription) ?? "")
+    const planSubscriptions = input.subscriptions.filter(subscription => input.planOrder.includes(resolvePolarBillingProductKind(subscription, input.plans) ?? "")
         && isMonthlySubscription(subscription));
     const live = planSubscriptions.filter(subscription => LIVE_SUBSCRIPTION_STATUSES.has(subscription.status));
     const polar: QueueProviderHealth | null = input.polarVerifiedAt ? {
@@ -362,7 +365,8 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         ]);
         const { subscriptions = [], orders = [] } = polarRead ?? {};
         const subscriber = storeRead?.subscriber ?? null;
-        const polar = deriveBillingFacts({ subscriptions, orders, planOrder: table.planOrder });
+        const plans = table.config?.plans ?? [];
+        const polar = deriveBillingFacts({ subscriptions, orders, plans });
         const revenueCat = deriveRevenueCatFacts(subscriber, table.planOrder, now);
         const voicePackOrders = isAccountIdForStorageKey(id) && deps.polar
             ? await readPolarVoicePackOrders(deps.polar, orders, deps.env, knownPackOrders.get(id) ?? [], id) : [];
@@ -373,7 +377,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         const backupVault = isAccountIdForStorageKey(id) && backupVaultConfig && deps.polar
             ? readPolarBackupVaultSubscription(subscriptions, backupVaultConfig) : undefined;
         const providerPlans = [polar.plan, revenueCat.plan].filter((plan): plan is DerivedPlanFacts => plan !== null);
-        const queue = deriveQueueProviderFacts({ subscriptions, subscriber, planOrder: table.planOrder,
+        const queue = deriveQueueProviderFacts({ subscriptions, subscriber, plans, planOrder: table.planOrder,
             polarVerifiedAt: polarRead?.verifiedAt ?? null, revenueCatVerifiedAt: storeRead?.verifiedAt ?? null });
         return { id, revenueCat, facts: combineBillingFacts([polar, revenueCat], table.planOrder), providerPlans, queue,
             addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber };

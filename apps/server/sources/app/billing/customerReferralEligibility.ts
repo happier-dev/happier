@@ -4,7 +4,7 @@ import { db, isPrismaErrorCode } from '@/storage/db';
 
 import { readCustomerReferral } from './accountReferralAttribution';
 import { PolarRequestError, type PolarClient, type PolarOrder, type PolarReferralDiscountClient, type PolarTeamClient } from './polarClient';
-import { productKind } from './polarProductFacts';
+import { resolvePolarBillingProductKind } from './polarProductFacts';
 
 export function hasCustomerReferralPrice(config: PlansConfigV1 | null): boolean {
     return config?.plans.some(plan => plan.prices.some(price => price.interval === 'month'
@@ -30,9 +30,8 @@ export async function readNewPayingCustomerStatus(
         polar.listOrdersForRef(accountId),
     ]);
     if (!account || priorStorePurchase || teamDiscount || (account.plan && ['polar', 'app_store', 'play'].includes(account.planSource ?? ''))) return 'existing';
-    const products = new Set(planPrices.map(({ polarProductId }) => polarProductId));
     return orders.some(order => order.customer?.external_id === accountId && isPriorPaidOrder(order)
-        && (products.has(order.product_id ?? undefined) || planIds.has(productKind(order) ?? ''))) ? 'existing' : 'new';
+        && planIds.has(resolvePolarBillingProductKind(order, config.plans) ?? '')) ? 'existing' : 'new';
 }
 
 function isPriorPaidOrder(order: PolarOrder): boolean {

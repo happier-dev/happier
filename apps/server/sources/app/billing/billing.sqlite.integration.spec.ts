@@ -961,6 +961,28 @@ describe("Polar billing end to end on a real database", () => {
             await app.close();
         }
     });
+
+    it.each([undefined, LITE.id])("reconciles the configured Polar price even with product metadata %s", async (metadataKind) => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const productId = randomUUID();
+        const env = {
+            ...BASE_ENV,
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, teams: null, supporter: null, plans: [
+                LITE, { ...PLUS, prices: [{ ...PLUS.prices[0], polarProductId: productId }] },
+            ] }),
+        };
+        const fake = createFakePolar();
+        fake.state.subscriptions.push(subscription(account.id, PLUS.id, {
+            product_id: productId,
+            product: metadataKind ? { metadata: { happier_kind: metadataKind } } : undefined,
+        }));
+        const polar = createPolarClient({ accessToken: "fixture", webhookSecret: null, baseUrl: "https://api.polar.sh" }, fake.fetchImpl);
+
+        await reconcileBillingForRef(account.id, { env, polar });
+
+        expect(await db.account.findUniqueOrThrow({ where: { id: account.id } }))
+            .toMatchObject({ plan: PLUS.id, planSource: "polar", planRenews: true });
+    });
 });
 describe("RevenueCat billing on SQLite", () => {
     let harness: LightSqliteHarness;
