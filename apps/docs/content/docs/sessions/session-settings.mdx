@@ -227,6 +227,10 @@ In development builds, machine details shows **Override account default**. With 
 new sessions inherit the account choice; the effective host remains visible. Turning it
 on selects a host for that machine only. It does not disable the account preference.
 
+In 0.3 development builds, **Agent Manager** is an additional choice for supported sessions on macOS, Linux, and WSL2. Install Agent Manager 0.50.0 or newer and tmux on the target machine. You can set it as the account default or select it for an individual machine.
+
+**Herdr Core (hc)** is a separate choice in 0.3 development builds for [Claude unified terminal sessions](/sessions/claude-unified-terminal). You can set it as the account default or select it for an individual machine. Start a compatible Herdr Core server on that machine before launching the session.
+
 When `tmux` is selected, its session name, isolated-server option, and temporary directory
 remain editable account defaults that a machine override can replace.
 

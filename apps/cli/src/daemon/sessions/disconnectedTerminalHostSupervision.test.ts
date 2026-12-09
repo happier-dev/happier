@@ -227,6 +227,10 @@ describe('disconnected terminal-host supervision', () => {
       expect(await readTerminalHostAttachmentInfo({ happyHomeDir: homeDir, sessionId })).toMatchObject({ version: 2 });
     });
   });
+  it.each(['herdr_core', 'agent_manager'] as const)('uses the exact %s attachment kind before Session metadata is published', (hostKind) => {
+    expect(resolveTerminalHostRealizedMode({ terminal: undefined, hostKind, attachmentId: 'owned-host' })).toBe(hostKind);
+  });
+
   it('derives the terminal mode from exact host identity without duplicating platform rules', () => {
     expect(resolveTerminalHostRealizedMode({
       terminal: undefined,

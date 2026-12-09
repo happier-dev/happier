@@ -1,10 +1,10 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { ACCOUNT_SETTING_DEFINITIONS } from '../../account/settings/accountSettings.js';
-import { buildMachineTerminalSettingsPatch, resolveTerminalHost } from './accountSettingBindings.js';
+import { buildMachineTerminalSettingsPatch, MACHINE_TERMINAL_HOSTS, readMachineTerminalHostOverride } from './accountSettingBindings.js';
 
 export const MachineTerminalHostSettingKeySchema = z.string().check(z.trim(), z.minLength(1), z.refine((value) => value !== '__proto__', { message: 'Prototype setter keys are not valid machine ids' }));
 export const MachineTerminalHostSettingChangeSchema = z.strictObject({
-  host: z.optional(z.nullable(z.enum(['none', 'tmux', 'zellij', 'herdr']))),
+  host: z.optional(z.nullable(z.enum(MACHINE_TERMINAL_HOSTS))),
   tmux: z.optional(z.strictObject({
     sessionName: z.optional(z.string()),
     isolated: z.optional(z.boolean()),
@@ -12,12 +12,11 @@ export const MachineTerminalHostSettingChangeSchema = z.strictObject({
   }).check(z.refine(value => Object.keys(value).length > 0))),
 }).check(z.refine(value => Object.keys(value).length > 0));
 
-export function readMachineTerminalHostSetting(settings: Parameters<typeof resolveTerminalHost>[0]['settings'], machineId: string) {
-  const override = Object.hasOwn(settings.sessionTmuxByMachineId, machineId) ? settings.sessionTmuxByMachineId[machineId] : undefined;
-  const explicitHost = Object.hasOwn(settings.sessionTerminalHostByMachineId, machineId) ? settings.sessionTerminalHostByMachineId[machineId] : undefined;
+export function readMachineTerminalHostSetting(settings: Parameters<typeof readMachineTerminalHostOverride>[0], machineId: string) {
+  const { host, tmux } = readMachineTerminalHostOverride(settings, machineId);
   return {
-    host: override || explicitHost ? resolveTerminalHost({ settings, machineId }) : null,
-    tmux: override ? { sessionName: override.sessionName, isolated: override.isolated, tmpDir: override.tmpDir } : null,
+    host,
+    tmux: tmux ? { sessionName: tmux.sessionName, isolated: tmux.isolated, tmpDir: tmux.tmpDir } : null,
   };
 }
 

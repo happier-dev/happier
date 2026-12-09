@@ -4,7 +4,7 @@ import { isClaudeUnifiedTerminalSelected, readClaudeTerminalRuntimeSelection } f
 
 describe('readClaudeTerminalRuntimeSelection', () => {
   it('keeps every terminal host the runtime can realize', () => {
-    for (const host of ['tmux', 'zellij', 'herdr', 'windows_console'] as const) {
+    for (const host of ['tmux', 'zellij', 'herdr', 'herdr_core', 'windows_console'] as const) {
       expect(readClaudeTerminalRuntimeSelection({ v: 1, agentId: 'claude', agent: { backendMode: 'unifiedTerminal', terminalHostKind: host } }))
         .toEqual({ mode: 'unifiedTerminal', host });
     }

@@ -1,4 +1,5 @@
-import type { TerminalHostAdapter, TerminalHostHandle } from '@happier-dev/agents';
+import type { TerminalHostHandle } from '@happier-dev/agents';
+import type { TerminalHostAdapter } from '@/integrations/terminal/host/_types';
 import type { AgentTerminalHostDisposeIntent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { probeTerminalHostForRecovery } from '@/integrations/terminal/host/recoveryLiveness';
@@ -178,6 +179,17 @@ export async function executeTerminalHostDisposition(input: Readonly<{
     if (input.intent.kind === 'retire_confirmed_dead_attachment' || input.intent.kind === 'release_borrowed_host') {
       if (input.intent.kind === 'release_borrowed_host' && current.version !== 3) {
         return { status: 'parked', reason: 'attachment_mismatch' };
+      }
+      if (current.version === 2 && input.intent.kind === 'retire_confirmed_dead_attachment'
+        && input.adapter?.kind === current.handle.kind && input.adapter.releaseEndedHost) {
+        try {
+          await input.adapter.releaseEndedHost(current.handle);
+        } catch (error) {
+          logger.warn('[TERMINAL HOST] Failed to release ended terminal; retiring attachment', {
+            sessionId: input.sessionId, attachmentId: current.attachmentId, hostKind: current.handle.kind,
+            failureCause: projectActionFailureCauseV1(error, 'terminal_host.disposition.release_ended'),
+          });
+        }
       }
       try {
         if (current.version === 3 && current.nativeClientProcess) {

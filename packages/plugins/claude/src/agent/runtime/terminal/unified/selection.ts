@@ -71,6 +71,6 @@ export function readClaudeTerminalRuntimeSelection(descriptor: RuntimeDescriptor
   const host = agent?.terminalHostKind;
   return {
     mode,
-    ...(host === 'herdr' || host === 'tmux' || host === 'zellij' || host === 'windows_console' ? { host } : {}),
+    ...(host === 'herdr' || host === 'herdr_core' || host === 'tmux' || host === 'zellij' || host === 'agent_manager' || host === 'windows_console' ? { host } : {}),
   };
 }

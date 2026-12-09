@@ -423,6 +423,7 @@ describe('createClaudeNativeRuntime', () => {
   it.each([
     { unifiedTerminalEnabled: false, requestedHost: 'herdr' as const, placement: 'runner', installedVersion: '2.1.216', rollbackModes: ['workspace_only'] },
     { unifiedTerminalEnabled: true, requestedHost: 'herdr' as const, placement: 'runner', installedVersion: '2.1.216' },
+    { unifiedTerminalEnabled: true, requestedHost: 'herdr_core' as const, placement: 'managed_terminal' },
     { unifiedTerminalEnabled: true, requestedHost: 'tmux' as const, placement: 'managed_terminal' },
     { unifiedTerminalEnabled: true, requestedHost: 'tmux' as const, placement: 'managed_terminal', nativeModel: 'claude-haiku-4-5' },
     { unifiedTerminalEnabled: false, requestedHost: 'herdr' as const, placement: 'runner', nativeModel: 'claude-opus-5-5', nativeEffort: 'medium', installedVersion: '2.1.215' },

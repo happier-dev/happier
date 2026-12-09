@@ -299,6 +299,7 @@ async function stopSessionViaMarkersBestEffort(params: Readonly<{
       terminalHostAdapterInventoryPromise ??= createDefaultTerminalHostAdapterInventory({
         happyHomeDir: configuration.happyHomeDir,
         preference: process.platform === 'win32' ? 'zellij' : 'auto',
+        forExistingAttachments: true,
       });
       return (await terminalHostAdapterInventoryPromise).adapters;
     },

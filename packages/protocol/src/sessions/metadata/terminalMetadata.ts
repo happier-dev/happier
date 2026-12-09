@@ -15,7 +15,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Realized hosts the released ui-web-v0.2.12 terminal enum rejects; flat wire metadata carries them as `plain` + `hostKind`. */
-const WIRE_PROJECTED_HOST_MODES: readonly unknown[] = ['herdr', 'pty'];
+const EXTENDED_TERMINAL_HOSTS = ['herdr', 'herdr_core', 'agent_manager'] as const;
+const WIRE_PROJECTED_HOST_MODES: readonly unknown[] = [...EXTENDED_TERMINAL_HOSTS, 'pty'];
+const WIRE_PROJECTED_REQUESTED_HOSTS: readonly unknown[] = EXTENDED_TERMINAL_HOSTS;
 
 function normalizeTerminalWireSelectors(value: unknown): unknown {
   if (!isRecord(value)) return value;
@@ -25,8 +27,8 @@ function normalizeTerminalWireSelectors(value: unknown): unknown {
     ...(WIRE_PROJECTED_HOST_MODES.includes(hostKind)
       ? (terminal.mode === 'plain' ? { mode: hostKind } : {})
       : (hostKind === undefined ? {} : { hostKind })),
-    ...(requestedHostKind === 'herdr'
-      ? (terminal.requested === 'plain' ? { requested: 'herdr' } : {})
+    ...(WIRE_PROJECTED_REQUESTED_HOSTS.includes(requestedHostKind)
+      ? (terminal.requested === 'plain' ? { requested: requestedHostKind } : {})
       : (requestedHostKind === undefined ? {} : { requestedHostKind })),
   };
 }
@@ -53,14 +55,54 @@ export function createHerdrTerminalMetadataSchema(zod: typeof z, context: Termin
   return context === 'owner' ? zod.strictObject(shape) : zod.object(shape);
 }
 
+type HerdrCoreTerminalIdentity = Readonly<{
+  sessionName: string;
+  socketPath: string;
+  terminalId: string;
+}>;
+
+export function normalizeHerdrCoreTerminalIdentity(
+  identity: unknown,
+): HerdrCoreTerminalIdentity | null {
+  if (!isRecord(identity)) return null;
+  if (typeof identity.sessionName !== 'string'
+    || typeof identity.socketPath !== 'string'
+    || typeof identity.terminalId !== 'string') return null;
+  const sessionName = identity.sessionName.trim();
+  const socketPath = identity.socketPath.trim();
+  const terminalId = identity.terminalId.trim();
+  return sessionName && socketPath && terminalId ? { sessionName, socketPath, terminalId } : null;
+}
+
+export const AGENT_MANAGER_TERMINAL_ID_PATTERN = /^[0-9a-f]{8}$/;
+
+export type AgentManagerTerminalIdentity = Readonly<{
+  terminalId: string;
+  sessionName: string;
+  paneId: string;
+  socketPath: string;
+}>;
+
+export function readAgentManagerTerminalIdentity(identity: unknown): AgentManagerTerminalIdentity | null {
+  if (!isRecord(identity)) return null;
+  const { terminalId, sessionName, paneId, socketPath } = identity;
+  if (typeof terminalId !== 'string' || !AGENT_MANAGER_TERMINAL_ID_PATTERN.test(terminalId)
+    || sessionName !== `am_${terminalId}`
+    || typeof paneId !== 'string' || !/^@\d+$/.test(paneId)
+    || typeof socketPath !== 'string' || !socketPath.startsWith('/') || socketPath.includes('\0')) return null;
+  return { terminalId, sessionName, paneId, socketPath };
+}
+
+
+
 function createTerminalObjectSchema(zod: typeof z, context: TerminalMetadataContext) {
   // Owner envelopes retain their existing bounded, closed policy. Legacy flat
   // metadata remains a round-trip custodian with permissive presentation fields.
   const string = (ownerMax: number) => context === 'owner' ? zod.string().check(zod.maxLength(ownerMax)) : zod.string();
   const object = <T extends z.core.$ZodShape>(shape: T) => context === 'owner' ? zod.strictObject(shape) : zod.object(shape);
   // `pty`: the Agent runs in a Session-holder terminal (POSIX pty or Windows ConPTY), attached by Session id.
-  const terminalModeSchema = zod.enum(['plain', 'tmux', 'zellij', 'herdr', 'windows_terminal', 'windows_console', 'pty']);
-  const requestedModeSchema = zod.enum(['plain', 'tmux', 'zellij', 'herdr', ...WINDOWS_REMOTE_SESSION_LAUNCH_MODES]);
+  const terminalModeSchema = zod.enum(['plain', 'tmux', 'zellij', ...EXTENDED_TERMINAL_HOSTS, 'windows_terminal', 'windows_console', 'pty']);
+  const requestedModeSchema = zod.enum(['plain', 'tmux', 'zellij', ...EXTENDED_TERMINAL_HOSTS, ...WINDOWS_REMOTE_SESSION_LAUNCH_MODES]);
   return zod.object({
       mode: zod.optional(terminalModeSchema),
       requested: zod.optional(requestedModeSchema),
@@ -76,6 +118,17 @@ function createTerminalObjectSchema(zod: typeof z, context: TerminalMetadataCont
         socketDirV1: zod.optional(string(100_000)),
       })),
       herdr: zod.optional(createHerdrTerminalMetadataSchema(zod, context)),
+      herdrCore: zod.optional(object({
+        sessionName: string(20_000),
+        socketPath: string(100_000),
+        terminalId: string(2_000),
+      })),
+      agentManager: zod.optional(object({
+        sessionName: string(20_000),
+        socketPath: string(100_000),
+        terminalId: string(2_000),
+        paneId: string(2_000),
+      })),
       pty: zod.optional(object({ host: zod.enum(['holder']) })),
       windows: zod.optional(object({
         host: zod.enum(['windows_terminal', 'console']),
@@ -116,7 +169,7 @@ export function createSessionTerminalMetadataSchema(zod: typeof z, context: Term
 export const SessionTerminalMetadataSchema = createSessionTerminalMetadataSchema(z);
 export type SessionTerminalMetadata = z.infer<typeof SessionTerminalMetadataSchema>;
 
-/** Flat metadata only: the released ui-web-v0.2.12 terminal enums reject Herdr.
+/** Flat metadata only: the released ui-web-v0.2.12 terminal enums reject extended hosts.
  * Additive selectors preserve its reader and round-trip writes; domain readers
  * normalize them immediately. Account-owned envelopes keep their strict shape.
  */
@@ -129,7 +182,7 @@ export function projectSessionMetadataForWire(metadata: unknown): unknown {
     terminal: {
       ...terminal,
       ...(WIRE_PROJECTED_HOST_MODES.includes(terminal.mode) ? { mode: 'plain', hostKind: terminal.mode } : {}),
-      ...(terminal.requested === 'herdr' ? { requested: 'plain', requestedHostKind: 'herdr' } : {}),
+      ...(WIRE_PROJECTED_REQUESTED_HOSTS.includes(terminal.requested) ? { requested: 'plain', requestedHostKind: terminal.requested } : {}),
     },
   };
 }

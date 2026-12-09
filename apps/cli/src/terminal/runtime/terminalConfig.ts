@@ -1,8 +1,9 @@
 import { posix as pathPosix } from 'node:path';
 import type { SessionAuthoringTerminalV1 } from '@happier-dev/protocol/sessions/authoring/creationFieldsV1';
-import type { TerminalHostKind } from '@happier-dev/agents';
+import { MULTIPLEXER_TERMINAL_HOSTS, type TerminalHostKind } from '@happier-dev/agents';
 
-export const TERMINAL_MODES = ['plain', 'tmux', 'zellij', 'herdr', 'windows_terminal', 'windows_console', 'pty'] as const;
+
+export const TERMINAL_MODES = ['plain', ...MULTIPLEXER_TERMINAL_HOSTS, 'windows_terminal', 'windows_console', 'pty'] as const;
 
 export type TerminalMode = typeof TERMINAL_MODES[number];
 
@@ -66,6 +67,8 @@ export function projectSessionAuthoringTerminalForSpawn(
 export type ResolvedTerminalRequest =
   | { requested: 'plain' }
   | { requested: 'zellij' }
+  | { requested: 'agent_manager' }
+  | { requested: 'herdr_core' }
   | { requested: 'herdr'; herdr: { sessionName: string; socketPath?: string } }
   | {
     requested: 'tmux';
@@ -94,8 +97,8 @@ export function resolveTerminalRequestFromSpawnOptions(params: {
     return { requested: 'plain' };
   }
 
-  if (terminal?.mode === 'zellij') {
-    return { requested: 'zellij' };
+  if (terminal?.mode === 'zellij' || terminal?.mode === 'agent_manager' || terminal?.mode === 'herdr_core') {
+    return { requested: terminal.mode };
   }
 
   if (terminal?.mode === 'herdr') {

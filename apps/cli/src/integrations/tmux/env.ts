@@ -1,6 +1,18 @@
 import { buildPosixShellCommand } from '@happier-dev/agents/process/shellCommand';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
+/**
+ * Force UTF-8 so tmux preserves tabs and non-ASCII bytes in machine-readable
+ * output even when the daemon inherits a C locale.
+ */
+export function buildTmuxClientCommand(
+  server?: { socketPath: string },
+): [file: 'tmux', ...args: string[]] {
+  const command: [file: 'tmux', ...args: string[]] = ['tmux', '-u'];
+  if (server) command.push('-S', server.socketPath);
+  return command;
+}
+
 export function readNonNegativeIntegerEnv(name: string, fallback: number, environment: NodeJS.ProcessEnv = sessionProcessEnvironment()): number {
   const raw = environment[name];
   if (!raw) return fallback;

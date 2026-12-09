@@ -1,4 +1,4 @@
-import type { TerminalHostAdapter, TerminalHostPreference } from './_types';
+import type { TerminalHostAdapter, TerminalHostKind, TerminalHostPreference } from './_types';
 import type { TerminalPromptSubmitVerificationPolicy } from '../../terminalHost/promptSubmitVerification';
 
 import { createTmuxTerminalHostAdapter, isTmuxAvailable } from '../../tmux';
@@ -10,7 +10,12 @@ import {
 } from '../../zellij';
 import { createPtyTerminalHostAdapter } from '@/terminal/pty/hostAdapter';
 import { createHerdrTerminalHostAdapter } from '@/integrations/herdr/adapter';
+import { createHerdrCoreTerminalHostAdapter } from '@/integrations/herdrCore/adapter';
+import { resolveHerdrCoreSocketPath } from '@/integrations/herdrCore/endpoint';
 import { HERDR_ACTION_TIMEOUT_MS, HERDR_STARTUP_TIMEOUT_MS, resolveHerdrRuntimeBinary } from '@/integrations/herdr/runtimeBinary';
+import { createAgentManagerTerminalHostAdapter } from '@/integrations/agentManager/adapter';
+import { createAgentManagerClient, resolveAgentManagerRuntimeBinary } from '@/integrations/agentManager/client';
+import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createTerminalHostRegistry } from './registry';
 
 
@@ -34,10 +39,12 @@ export type DefaultTerminalHostAdapterInventory = Readonly<{
 
 export async function createDefaultTerminalHostAdapterInventory(params: Readonly<{
   happyHomeDir: string;
-  preference: TerminalHostPreference;
+  preference: TerminalHostPreference | TerminalHostKind;
+  forExistingAttachments?: boolean;
   herdrSessionName?: string;
   herdrSocketPath?: string;
   platform?: NodeJS.Platform;
+  environment?: NodeJS.ProcessEnv;
   promptSubmitVerification?: TerminalPromptSubmitVerificationPolicy;
   dependencies?: DefaultTerminalHostAdapterDependencies;
 }>): Promise<DefaultTerminalHostAdapterInventory> {
@@ -70,6 +77,23 @@ export async function createDefaultTerminalHostAdapterInventory(params: Readonly
     }));
   }
 
+  if (tmuxAvailable && (params.preference === 'agent_manager' || params.forExistingAttachments)) {
+    // The Machine's installation and row store must be consistent across launch and recovery.
+    const environment = process.env;
+    const binary = params.forExistingAttachments
+      ? null
+      : await resolveAgentManagerRuntimeBinary(environment);
+    if (binary || params.forExistingAttachments) {
+      adapters.push(createAgentManagerTerminalHostAdapter({
+        client: createAgentManagerClient({
+          binary: binary ?? (() => resolveAgentManagerRuntimeBinary(environment)),
+          environment,
+        }),
+        ...(params.promptSubmitVerification ? { promptSubmitVerification: params.promptSubmitVerification } : {}),
+      }));
+    }
+  }
+
   const shouldConfigureZellij = platform !== 'win32' || params.preference === 'zellij';
   const zellijBinary = shouldConfigureZellij
     ? await dependencies.resolveZellijRuntimeBinary()
@@ -86,9 +110,22 @@ export async function createDefaultTerminalHostAdapterInventory(params: Readonly
     }));
   }
 
-  if (params.preference === 'herdr' && platform !== 'win32') {
-    const herdrBinary = await dependencies.resolveHerdrRuntimeBinary({ actionTimeoutMs: HERDR_ACTION_TIMEOUT_MS });
-    if (herdrBinary) {
+  if (platform !== 'win32' && (params.preference === 'herdr_core' || params.forExistingAttachments)) {
+    adapters.push(createHerdrCoreTerminalHostAdapter({
+      socketPath: params.forExistingAttachments ? null : resolveHerdrCoreSocketPath({
+        env: params.environment ?? sessionProcessEnvironment(),
+        platform,
+        cwd: sessionWorkingDirectory(),
+      }),
+      ...(params.promptSubmitVerification ? { promptSubmitVerification: params.promptSubmitVerification } : {}),
+    }));
+  }
+
+  if (platform !== 'win32' && (params.preference === 'herdr' || params.forExistingAttachments)) {
+    const herdrBinary = params.forExistingAttachments
+      ? null
+      : await dependencies.resolveHerdrRuntimeBinary({ actionTimeoutMs: HERDR_ACTION_TIMEOUT_MS });
+    if (herdrBinary || params.forExistingAttachments) {
       adapters.push(dependencies.createHerdrTerminalHostAdapter({
         binary: herdrBinary,
         ...(params.herdrSessionName ? { sessionName: params.herdrSessionName } : {}),

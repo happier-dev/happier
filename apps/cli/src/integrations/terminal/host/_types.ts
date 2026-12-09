@@ -26,6 +26,8 @@ export type TerminalHostAdapter = Omit<AgentTerminalHostAdapter, 'createOrAttach
   nativePreambleTransport?: 'pty';
   /** `interruptTurn` writes exactly one Escape key to the live Agent (verified for this host). */
   interruptSendsEscape?: true;
+  /** Drop an ended program's retained host record without affecting a live program. */
+  releaseEndedHost?(handle: TerminalHostHandle): Promise<void>;
   /** Positive observations only: missing processes never prove native exit. */
   captureProcessObservations?(handle: TerminalHostHandle): Promise<readonly TerminalHostProcessObservation[] | null>;
   createOrAttachHost(opts: Parameters<AgentTerminalHostAdapter['createOrAttachHost']>[0] & Readonly<{
@@ -65,7 +67,9 @@ export type TerminalHostResolution =
     }>;
 
 export type ResolveTerminalHostParams = Readonly<{
-  preference: TerminalHostPreference;
+  /** Launch preference or the kind already bound to a retained Session. */
+  preference: TerminalHostPreference | Pick<TerminalHostHandle, 'kind'>;
+  managedTarget?: boolean;
   platform: TerminalHostResolverPlatform;
   adapters: Readonly<Partial<Record<TerminalHostKind, TerminalHostAdapter>>>;
   tmuxAvailable: boolean;

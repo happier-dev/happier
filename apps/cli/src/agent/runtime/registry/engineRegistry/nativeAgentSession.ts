@@ -1,3 +1,4 @@
+import { isProviderAttachTerminalHost } from '@happier-dev/agents';
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { readSessionModelSelectionProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import { createSessionHolderAdoptedTurnReader, hasSessionHolderAdoptToken } from '@/subprocess/supervision/sessionHolder';
@@ -6844,7 +6845,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     const currentHandle = currentTerminal ? buildActiveTerminalHostHandleFromMetadata(currentTerminal) : null;
                     let presentationAttachmentId: string | undefined;
                     const preparedOwner = !currentHandle
-                        && (preference === 'tmux' || preference === 'zellij' || preference === 'herdr')
+                        && isProviderAttachTerminalHost(preference)
                         ? createDefaultPreparedTerminalHostOwner({
                             happyHomeDir: happierConfiguration.happyHomeDir,
                             readSessionId: () => runtimeParams.session.sessionId,
@@ -6861,7 +6862,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         reportSessionMetadataToDaemon: params.reportSessionMetadataToDaemon ?? reportSessionToDaemonIfRunning,
                     }) : null;
                     const hostPresentation: HostProviderCliAttachRequest['hostPresentation'] = preparedOwner && preparedScope
-                        && (preference === 'tmux' || preference === 'zellij' || preference === 'herdr') ? {
+                        && isProviderAttachTerminalHost(preference) ? {
                         owner: { ...preparedOwner, dispose: preparedScope.service.dispose },
                         preference,
                         sessionName: preference === 'herdr' ? terminalRequest?.herdrSessionName ?? 'default'

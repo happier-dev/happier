@@ -186,6 +186,47 @@ describe('terminalAttachmentInfo', () => {
     }
   });
 
+  it('reads a 0.2 Core descriptor only when its saved terminal names the same core and runner', async () => {
+    const dir = tmp.dirSync({ unsafeCleanup: true });
+    const sessionId = 'session-predecessor-herdr-core';
+    const sessionsDir = join(dir.name, 'terminal', 'sessions');
+    const path = join(sessionsDir, `${sessionId}.json`);
+    const identity = { sessionName: 'work', socketPath: '/tmp/work.sock', terminalId: 't7' };
+    const handle = {
+      ...identity,
+      kind: 'herdr_core',
+      attachmentId: 'attachment-core',
+      attachMetadata: {
+        attachStrategy: 'terminal_host',
+        topology: 'shared',
+        locality: 'same_machine',
+        maxClients: null,
+        requiresLocalAttachmentInfo: true,
+        liveProbe: 'required',
+      },
+    };
+    // The 0.2 writer at 015e98ed stores the Core handle and terminal metadata in one v2 record.
+    const descriptor = { version: 2, attachmentId: handle.attachmentId, sessionId, handle, updatedAt: 1 };
+    const owner = { happyHomeDir: dir.name, sessionId };
+    try {
+      await mkdir(sessionsDir, { recursive: true });
+      const writePredecessor = (herdrCore: typeof identity) => writeFile(path, JSON.stringify({
+        ...descriptor,
+        terminal: { mode: 'herdr_core', herdrCore },
+      }), 'utf8');
+      await writePredecessor(identity);
+      await expect(readTerminalHostAttachmentState(owner)).resolves.toEqual({ status: 'present', info: descriptor });
+      await expect(readTerminalAttachmentInfo(owner)).resolves.toMatchObject({ terminal: { mode: 'herdr_core', herdrCore: identity } });
+
+      await writePredecessor({ ...identity, socketPath: '/tmp/other-core.sock' });
+      await expect(readTerminalHostAttachmentState(owner)).resolves.toEqual({ status: 'unreadable', reason: 'invalid' });
+      await writePredecessor({ ...identity, terminalId: 't8' });
+      await expect(readTerminalHostAttachmentState(owner)).resolves.toEqual({ status: 'unreadable', reason: 'invalid' });
+    } finally {
+      dir.removeCallback();
+    }
+  });
+
   it('persists a borrowed Herdr host as a fail-closed lifecycle descriptor', async () => {
     const dir = tmp.dirSync({ unsafeCleanup: true });
     const handle = {

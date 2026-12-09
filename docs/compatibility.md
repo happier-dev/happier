@@ -8705,6 +8705,15 @@ readback is unchanged. This seam
 preserves retained settings shapes, not older-client access to 0.3 Account
 envelopes or a mixed-version all-component upgrade.
 
+In current 0.3 development, the shared Protocol host enum accepts `herdr_core`
+and `agent_manager` for `sessionTerminalHost` and `sessionTerminalHostByMachineId`. Both settings use
+the existing precedence and tmux-field projection. The 0.2 development PR's
+`sessionExtendedTerminalHost` and `sessionExtendedTerminalHostByMachineId`
+fields were outside the released predecessor baseline and need no 0.3 migration.
+The 0.3 spawn request and its typed `terminal_host_unavailable` result use the
+same host values across the app, CLI, and SDK. Selecting either host requires
+0.3 components that understand these values.
+
 ### Current-Session presentation custody (development)
 
 Current-Session presentation bind, acknowledgement, and retirement are

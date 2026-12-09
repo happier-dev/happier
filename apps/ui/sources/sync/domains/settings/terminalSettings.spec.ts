@@ -147,6 +147,25 @@ describe('resolveTerminalSpawnOptions', () => {
         expect(tmux.sessionTmuxByMachineId.b).toEqual(original.sessionTmuxByMachineId.b);
     });
 
+    it.each(['agent_manager', 'herdr_core'] as const)('launches the account %s choice after clearing a machine override', (host) => {
+        const account = settingsParse({ sessionTerminalHost: host });
+        expect(resolveTerminalSpawnOptions({ settings: account, machineId: 'target' })).toEqual({ mode: host });
+
+        const disabled = applySettings(account, buildMachineTerminalSettingsPatch({ settings: account, machineId: 'target', host: 'none' }));
+        expect(resolveTerminalSpawnOptions({ settings: disabled, machineId: 'target' })).toBeNull();
+
+        const inherited = applySettings(disabled, buildMachineTerminalSettingsPatch({ settings: disabled, machineId: 'target', host: null }));
+        expect(resolveTerminalSpawnOptions({ settings: inherited, machineId: 'target' })).toEqual({ mode: host });
+    });
+
+    it.each(['agent_manager', 'herdr_core'] as const)('writes %s to the canonical machine override and preserves peers', (host) => {
+        const account = settingsParse({ sessionTerminalHost: 'zellij', sessionTerminalHostByMachineId: { peer: 'herdr' } });
+        const selected = applySettings(account, buildMachineTerminalSettingsPatch({ settings: account, machineId: 'target', host }));
+        expect(selected.sessionTerminalHostByMachineId).toEqual({ peer: 'herdr', target: host });
+        expect(resolveTerminalSpawnOptions({ settings: selected, machineId: 'target' })).toEqual({ mode: host });
+        expect(resolveTerminalSpawnOptions({ settings: selected, machineId: 'peer' })).toMatchObject({ mode: 'herdr' });
+    });
+
     it('preserves explicit global precedence and the released legacy boolean fallback', () => {
         const settings = settingsParse({ sessionTerminalHost: 'herdr', sessionUseTmux: true });
         expect(resolveTerminalHost({ settings, machineId: null })).toBe('herdr');

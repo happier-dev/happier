@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
-import type { TerminalHostAdapter } from '@happier-dev/agents';
+import type { TerminalAttachmentId, TerminalHostAdapter } from '@happier-dev/agents';
 import axios from 'axios';
 import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
 import { SessionMetadataTuplePatchV1Schema, SessionSystemSessionV1Schema } from '@happier-dev/protocol';
@@ -8,6 +8,9 @@ import { retireExactTerminalControlServiceability } from './retireTerminalContro
 import { createStopSession } from './stopSession';
 import { retireObservedSessionRunnerMetadata } from './plainRunnerRetirement';
 
+import { createHerdrCoreTerminalHostAdapter } from '@/integrations/herdrCore/adapter';
+import { managedHerdrCoreTerminal, withHerdrCoreApi } from '@/integrations/herdrCore/herdrCoreApi.testkit';
+import { readTerminalHostAttachmentInfo, writeTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -253,6 +256,97 @@ describe('recoverStrandedTerminalControlServiceability', () => {
       sessionId: 'session-1',
       attachmentId: 'attachment-1',
       terminalMode: 'tmux',
+    });
+  });
+
+  it.skipIf(process.platform === 'win32').each(['exact', 'missing', 'replaced', 'different_socket'] as const)(
+    'recovers stranded Core serviceability with the exact local descriptor (%s)', async (evidence) => {
+      await withConfiguredDaemonTestHome({ prefix: 'stop-core-stranded-' }, async ({ homeDir }) => {
+        await withHerdrCoreApi(async (api) => {
+          const sessionId = 'session-1';
+          const attachmentId = 'attachment-1' as TerminalAttachmentId;
+          const identity = { sessionName: 'managed-session', socketPath: api.socketPath, terminalId: 't1' };
+          api.addTerminal({ address: identity.terminalId, ...managedHerdrCoreTerminal(identity.sessionName), state: 'finished' });
+          if (evidence !== 'missing') {
+            await writeTerminalHostAttachmentInfo({ happyHomeDir: homeDir, sessionId,
+              handle: {
+                ...identity,
+                ...(evidence === 'replaced' ? {} : { attachmentId }),
+                kind: 'herdr_core', paneId: identity.terminalId,
+                attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine' },
+              },
+            });
+          }
+          const adapter = createHerdrCoreTerminalHostAdapter({ socketPath: null, actionTimeoutMs: 200 });
+          const adapters = { herdr_core: adapter };
+          const input = {
+            ...params({
+              evaluateLiveness: async () => ({ paneAlive: false, observedAt: 1 }),
+              expectedAttachmentId: attachmentId,
+              metadata: { machineId: 'machine-current', terminal: {
+                mode: 'herdr_core',
+                herdrCore: evidence === 'different_socket' ? { ...identity, socketPath: `${identity.socketPath}.other` } : identity,
+                controlServiceabilityV1: {
+                  v: 1, attachmentId, state: 'recoverable_unservable', observedAt: 100,
+                },
+              } },
+            }),
+            loadTerminalHostAdapters: async () => adapters,
+          };
+          if (evidence === 'exact') {
+            const stop = createStopSession({ trackedSessionsByKey: new Map(), terminalHostAdapters: adapters,
+              recoverStrandedTerminalControlServiceability: recovery => recoverStrandedTerminalControlServiceability({ ...input, ...recovery }),
+            });
+            await expect(stop(sessionId)).resolves.toEqual({ status: 'stopped' });
+            await expect(readTerminalHostAttachmentInfo({ happyHomeDir: homeDir, sessionId })).resolves.toBeNull();
+            expect(api.terminals.has(identity.terminalId)).toBe(false);
+            expect(input.retireExactTerminalControlServiceability).toHaveBeenCalledWith(expect.objectContaining({
+              sessionId, attachmentId, terminalMode: 'herdr_core',
+            }));
+          } else {
+            await expect(recoverStrandedTerminalControlServiceability(input)).resolves.toEqual({
+              status: 'incomplete', reason: evidence === 'missing' ? 'missing_topology_proof' : 'attachment_mismatch',
+            });
+            expect(api.requests).toEqual([]);
+            expect(input.retireExactTerminalControlServiceability).not.toHaveBeenCalled();
+          }
+        });
+      });
+    });
+
+  it('resolves an exact stranded Agent Manager descriptor before reporting the unavailable adapter', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'stop-agent-manager-stranded-' }, async ({ homeDir }) => {
+      const sessionId = 'session-1';
+      const attachmentId = 'attachment-1' as TerminalAttachmentId;
+      const identity = {
+        terminalId: '0123abcd', sessionName: 'am_0123abcd', paneId: '@1', socketPath: '/tmp/agentmgr',
+      };
+      const input = {
+        ...params({
+          evaluateLiveness: async () => ({ paneAlive: false, observedAt: 1 }),
+          expectedAttachmentId: attachmentId,
+          metadata: { machineId: 'machine-current', terminal: {
+            mode: 'agent_manager', agentManager: identity,
+            controlServiceabilityV1: {
+              v: 1, attachmentId, state: 'recoverable_unservable', observedAt: 100,
+            },
+          } },
+        }),
+        loadTerminalHostAdapters: async () => ({}),
+      };
+      await expect(recoverStrandedTerminalControlServiceability(input)).resolves.toEqual({
+        status: 'incomplete', reason: 'missing_topology_proof',
+      });
+      await writeTerminalHostAttachmentInfo({ happyHomeDir: homeDir, sessionId,
+        handle: {
+          ...identity, attachmentId, kind: 'agent_manager',
+          attachMetadata: { attachStrategy: 'terminal_host', topology: 'exclusive', locality: 'same_machine' },
+        },
+      });
+      await expect(recoverStrandedTerminalControlServiceability(input)).resolves.toEqual({
+        status: 'incomplete', reason: 'terminal_host_adapter_unavailable',
+      });
+      expect(input.retireExactTerminalControlServiceability).not.toHaveBeenCalled();
     });
   });
 

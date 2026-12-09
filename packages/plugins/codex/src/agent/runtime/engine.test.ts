@@ -33,9 +33,17 @@ function createConnectedAccountsBoundary() {
 }
 
 describe('createCodexAgentRuntime', () => {
-  it.each(['plain', undefined, 'herdr', 'zellij', 'tmux'] as const)(
+  it.each([
+    ['plain', 'remote'],
+    [undefined, 'remote'],
+    ['herdr_core', 'remote'],
+    ['herdr', 'terminal'],
+    ['zellij', 'terminal'],
+    ['tmux', 'terminal'],
+    ['agent_manager', 'terminal'],
+  ] as const)(
     'keeps shared attach available without starting an invisible client for host %s',
-    async (requestedHost) => {
+    async (requestedHost, startingMode) => {
       const runtime = await createCodexAgentRuntime({
         plugin: { id: 'happier.agent.codex', version: '0.0.0' },
         agent: { id: 'codex' }, signal: new AbortController().signal,
@@ -48,16 +56,15 @@ describe('createCodexAgentRuntime', () => {
         settings: { forScope() { throw new Error('Explicit Codex selection must not read account settings'); } },
         features: { isEnabled() { throw new Error('Explicit Codex selection must not read feature policy'); } },
       });
-      const hosted = requestedHost !== 'plain' && requestedHost !== undefined;
       expect(selected).toMatchObject({
-        kind: 'provider_attach', startingMode: hosted ? 'terminal' : 'remote',
+        kind: 'provider_attach', startingMode,
         runtimeDescriptorV1: { agentId: 'codex', agent: { backendMode: 'appServer' } },
         environmentOverlay: { HAPPIER_CODEX_BACKEND_MODE: 'appServer' },
       });
       // The real CLI consumer translates the selected public mode into its
       // host mode; plain daemon startup must not become a local native launch.
       expect(resolveCodexCliSessionExtraOptions({ startingMode: selected.startingMode, agentArgs: [] }))
-        .toEqual({ ok: true, options: { startingMode: hosted ? 'local' : 'remote' } });
+        .toEqual({ ok: true, options: { startingMode: startingMode === 'terminal' ? 'local' : 'remote' } });
     },
   );
 

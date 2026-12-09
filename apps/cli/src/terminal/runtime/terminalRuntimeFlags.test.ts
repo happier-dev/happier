@@ -20,6 +20,12 @@ describe('parseAndStripTerminalRuntimeFlags', () => {
     });
   });
 
+  it.each(['herdr_core', 'agent_manager'] as const)('preserves the admitted %s request independently of the runner mode', (requested) => {
+    expect(parseAndStripTerminalRuntimeFlags([
+      'claude', '--happy-terminal-mode', 'plain', '--happy-terminal-requested', requested,
+    ])).toEqual({ terminal: { mode: 'plain', requested }, argv: ['claude'] });
+  });
+
   it('extracts tmux runtime info and strips internal flags from argv', () => {
     const parsed = parseAndStripTerminalRuntimeFlags([
       'claude',

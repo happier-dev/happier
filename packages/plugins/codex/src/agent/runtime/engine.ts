@@ -11,7 +11,10 @@ import type {
   AgentSessionRuntimeContext,
   AgentSessionRuntimeFactory,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { createExecutionRunHostBackendFromConversationRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import {
+  createExecutionRunHostBackendFromConversationRuntime,
+  resolveProviderAttachStartingMode,
+} from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk';
 
 import { buildCodexNativeAcpRuntimeOptions } from '../acp/backend.js';
@@ -176,10 +179,7 @@ export const createCodexAgentRuntime = ((_context: Parameters<AgentRuntimeFactor
         if (readCanonicalCodexAgentRuntimeDescriptorV1(source)?.appServerTransport === 'cloud') {
           return { kind: 'none', runtimeDescriptorV1: source };
         }
-        const startingMode = selection.requestedHost === 'herdr'
-          || selection.requestedHost === 'zellij'
-          || selection.requestedHost === 'tmux'
-          ? 'terminal' : 'remote';
+        const startingMode = resolveProviderAttachStartingMode(selection.requestedHost);
         return {
           kind: backendMode === 'appServer' ? 'provider_attach' : 'none',
           ...(backendMode === 'appServer' ? { startingMode } : {}),

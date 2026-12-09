@@ -1,5 +1,6 @@
 import type { Metadata } from '@/api/types';
 import type { TerminalHostHandle } from '@happier-dev/agents';
+import { normalizeHerdrCoreTerminalIdentity, readAgentManagerTerminalIdentity } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import type { TerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 
 import { isHostedTerminalMode, isTerminalMode, terminalModesRealizedByHostKind, type HostedTerminalMode } from './terminalConfig';
@@ -104,6 +105,17 @@ export function buildTerminalHostHandleFromMetadata(
       ...common,
     };
   }
+  if (terminal.mode === 'herdr_core') {
+    const identity = normalizeHerdrCoreTerminalIdentity(terminal.herdrCore);
+    return identity ? { ...common, ...identity, kind: 'herdr_core' } : null;
+  }
+  if (terminal.mode === 'agent_manager') {
+    const identity = readAgentManagerTerminalIdentity(terminal.agentManager);
+    return identity ? {
+      ...common, ...identity, kind: 'agent_manager',
+      attachMetadata: { ...common.attachMetadata, topology: 'exclusive' },
+    } : null;
+  }
   if (terminal.mode === 'herdr') {
     const sessionName = terminal.herdr?.sessionName?.trim() ?? '';
     const socketPath = terminal.herdr?.socketPath?.trim() ?? '';
@@ -166,6 +178,16 @@ export function buildTerminalMetadataFromHostHandle(
     return { ...binding, mode: 'pty', pty: { host: 'holder' } };
   }
 
+  if (handle.kind === 'herdr_core') {
+    const herdrCore = normalizeHerdrCoreTerminalIdentity(handle);
+    if (!herdrCore) throw new Error('Herdr Core terminal identity is incomplete');
+    return { ...binding, mode: 'herdr_core', herdrCore };
+  }
+  if (handle.kind === 'agent_manager') {
+    const agentManager = readAgentManagerTerminalIdentity(handle);
+    if (!agentManager) throw new Error('Agent Manager terminal identity is incomplete');
+    return { ...binding, mode: 'agent_manager', agentManager };
+  }
   if (handle.kind === 'herdr') {
     if (!handle.socketPath?.trim() || !handle.terminalId?.trim()) {
       throw new Error('Herdr terminal identity is incomplete');
@@ -213,6 +235,8 @@ export function buildTerminalMetadataFromRuntimeFlags(
     || flags.requested === 'tmux'
     || flags.requested === 'zellij'
     || flags.requested === 'herdr'
+    || flags.requested === 'herdr_core'
+    || flags.requested === 'agent_manager'
     || flags.requested === 'windows_terminal'
     || flags.requested === 'console'
   ) {

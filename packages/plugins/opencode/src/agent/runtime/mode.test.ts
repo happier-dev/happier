@@ -4,9 +4,17 @@ import { resolveOpenCodeBackendMode } from './mode.js';
 import { createOpenCodeAgentRuntime } from './nativeRuntime.js';
 
 describe('resolveOpenCodeBackendMode for execution runs', () => {
-  it.each(['plain', undefined, 'herdr', 'zellij', 'tmux'] as const)(
+  it.each([
+    ['plain', 'remote'],
+    [undefined, 'remote'],
+    ['herdr_core', 'remote'],
+    ['herdr', 'terminal'],
+    ['zellij', 'terminal'],
+    ['tmux', 'terminal'],
+    ['agent_manager', 'terminal'],
+  ] as const)(
     'keeps shared attach available without starting an invisible client for host %s',
-    async (requestedHost) => {
+    async (requestedHost, startingMode) => {
       const runtime = await createOpenCodeAgentRuntime({
         plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
         agent: { id: 'opencode' }, signal: new AbortController().signal,
@@ -21,7 +29,7 @@ describe('resolveOpenCodeBackendMode for execution runs', () => {
       });
       expect(selected).toMatchObject({
         kind: 'provider_attach',
-        startingMode: requestedHost === 'plain' || requestedHost === undefined ? 'remote' : 'terminal',
+        startingMode,
         runtimeDescriptorV1: { agentId: 'opencode', agent: { backendMode: 'server' } },
         environmentOverlay: { HAPPIER_OPENCODE_BACKEND_MODE: 'server' },
       });

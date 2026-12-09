@@ -591,11 +591,13 @@ export function createStopSession(params: Readonly<{
           });
           if (recovered) {
             if (recovered.status !== 'stopped' || attachmentInfo?.version !== 2) return recovered;
+            const adapter = (await loadTerminalHostAdapters())?.[attachmentInfo.handle.kind];
             const disposition = await executeTerminalHostDisposition({
               happyHomeDir: configuration.happyHomeDir,
               sessionId: normalizedSessionId,
               expectedAttachmentId: attachmentInfo.attachmentId,
               intent: { kind: 'retire_confirmed_dead_attachment', reason: 'positive_dead_recovery' },
+              ...(adapter ? { adapter } : {}),
               readAttachmentInfo: readHostAttachmentInfo,
               removeAttachmentInfo: params.removeHostAttachmentInfo ?? removeTerminalHostAttachmentInfo,
             });

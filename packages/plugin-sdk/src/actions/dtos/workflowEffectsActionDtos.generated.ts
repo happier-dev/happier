@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_1bbd536cf0d74114, ActionDtoShape_cb38d6984dfaa674 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_0a6900a9bdcc228a, ActionDtoShape_1bbd536cf0d74114 } from './pluginActionDtoShapes.generated.js';
 
 export type WorkflowEffectsActionInputById = {
     readonly "webhooks.call": {
@@ -32,11 +32,11 @@ export type WorkflowEffectsActionResultById = {
     readonly "workflow.discussion.round.project": {
         allPassed: boolean;
         hasNext: boolean;
-        nextParticipants: (ActionDtoShape_cb38d6984dfaa674)[];
+        nextParticipants: (ActionDtoShape_0a6900a9bdcc228a)[];
         outcomeReferences: {
             runId: string;
             invocationRecordId: string;
-            participant: ActionDtoShape_cb38d6984dfaa674;
+            participant: ActionDtoShape_0a6900a9bdcc228a;
             kind: 'answer' | 'cancelled' | 'declined' | 'failed' | 'pass' | 'terminal_no_result';
             executionSessionId?: string | undefined;
             result?: JsonValue | undefined;

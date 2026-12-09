@@ -1,3 +1,7 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import type { TerminalHostAdapter } from './_types';
@@ -71,6 +75,37 @@ describe('default terminal host adapter inventory', () => {
       zellijBinary: '/managed/zellij',
       socketDir: '/tmp/happier/zellij',
     });
+  });
+
+  it.skipIf(process.platform === 'win32')('does not use a Session-only Agent Manager installation', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-agent-manager-installation-'));
+    const sessionBinary = join(directory, 'agent-manager');
+    try {
+      await writeFile(sessionBinary, '#!/bin/sh\nprintf "agent-manager 0.50.0\\n"\n', { mode: 0o700 });
+      vi.stubEnv('AGENT_MANAGER_BIN_PATH', process.execPath);
+
+      const inventory = await createDefaultTerminalHostAdapterInventory({
+        happyHomeDir: directory,
+        preference: 'agent_manager',
+        environment: { AGENT_MANAGER_BIN_PATH: sessionBinary },
+        dependencies: {
+          isTmuxAvailable: async () => true,
+          resolveZellijRuntimeBinary: async () => null,
+          prepareZellijSocketDir: async () => undefined,
+          resolveZellijSocketDir: () => directory,
+          createTmuxTerminalHostAdapter: () => adapter('tmux'),
+          createZellijTerminalHostAdapter: () => adapter('zellij'),
+          createPtyTerminalHostAdapter: () => adapter('pty'),
+          resolveHerdrRuntimeBinary: async () => null,
+          createHerdrTerminalHostAdapter: () => adapter('herdr'),
+        },
+      });
+
+      expect(inventory.adapters.agent_manager).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it('uses the Windows console adapter and skips unrequested zellij discovery on Windows', async () => {

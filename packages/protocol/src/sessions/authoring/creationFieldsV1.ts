@@ -30,7 +30,7 @@ const SessionAuthoringWindowsTerminalV1Schema = lazyZodSchema(() => z.strictObje
 }));
 
 export const SessionAuthoringTerminalModeV1Schema = lazyZodSchema(() => z.enum([
-  'integrated', 'plain', 'tmux', 'zellij', 'herdr', 'windows_terminal', 'windows_console',
+  'integrated', 'plain', 'tmux', 'zellij', 'herdr', 'herdr_core', 'agent_manager', 'windows_terminal', 'windows_console',
 ]));
 export const SessionAuthoringTmuxTerminalV1Schema = lazyZodSchema(() => z.strictObject({
   sessionName: z.optional(z.string()),

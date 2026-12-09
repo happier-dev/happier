@@ -799,6 +799,9 @@ export function resolveCoordinatorKeepDefault(preference: CoordinatorKeepDefault
 }
 
 export const DEFAULT_TRANSCRIPT_TOOL_CALLS_COLLAPSED_PREVIEW_COUNT = 3;
+const MACHINE_NON_TMUX_TERMINAL_HOSTS = ['zellij', 'herdr', 'agent_manager', 'herdr_core'] as const;
+export const MACHINE_TERMINAL_HOSTS = ['none', 'tmux', ...MACHINE_NON_TMUX_TERMINAL_HOSTS] as const;
+
 export const SessionTmuxMachineOverrideSchema = lazyZodSchema(() => classicZ.pipe(z.looseObject({
     useTmux: z.boolean(),
     sessionName: accountBoundedString(256),
@@ -1340,7 +1343,7 @@ const ACCOUNT_CORE_CATALOG_DEFINITIONS = {
     useProfiles: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'profile presentation'), trackAccountBoolean),
     sessionPermissionModeApplyTiming: withAccountSettingAnalytics(accountPolicy(z.enum(['immediate', 'next_prompt']), 'immediate', 'permission mediation'), trackAccountEnum),
     sessionUseTmux: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'session terminal defaults'), trackAccountBoolean),
-    sessionTerminalHost: withAccountSettingAnalytics(accountPreference(z.enum(['legacy', 'none', 'tmux', 'zellij', 'herdr']), 'legacy', 'session terminal defaults'), trackAccountEnum),
+    sessionTerminalHost: withAccountSettingAnalytics(accountPreference(z.enum(['legacy', ...MACHINE_TERMINAL_HOSTS]), 'legacy', 'session terminal defaults'), trackAccountEnum),
     sessionWindowsRemoteSessionLaunchMode: withAccountSettingAnalytics(accountPreference(z.enum(['hidden', 'windows_terminal', 'console']), 'hidden', 'session terminal defaults'), trackAccountEnum),
     sessionWindowsTerminalWindowName: accountPreference(z.string().check(z.maxLength(256)), 'happier', 'session terminal defaults'),
     // Machine lists run to dozens of machines; the picker leads with search (lab m-pick).
@@ -2286,7 +2289,7 @@ const ACCOUNT_RUNTIME_AND_WORKFLOW_CATALOG_DEFINITIONS = {
         identityScope: 'person',
         serializeCurrentProperties: buildSessionTmuxOverrideSummaryProperties,
     }),
-    sessionTerminalHostByMachineId: accountPreference(z._default(z.record(accountBoundedString(1024), z.enum(['zellij', 'herdr'])), {}), {}, 'session terminal defaults', 64 * 1024),
+    sessionTerminalHostByMachineId: accountPreference(z._default(z.record(accountBoundedString(1024), z.enum(MACHINE_NON_TMUX_TERMINAL_HOSTS)), {}), {}, 'session terminal defaults', 64 * 1024),
     sessionTmuxSessionName: accountPreference(accountBoundedString(256), 'happy', 'session terminal defaults'),
     sessionTmuxIsolated: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'session terminal defaults'), {
         trackCurrentState: true,

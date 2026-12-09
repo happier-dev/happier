@@ -1,3 +1,9 @@
+import {
+    buildMachineTerminalSettingsPatch as buildCanonicalMachineTerminalSettingsPatch,
+    readMachineTerminalHostOverride,
+    resolveTerminalHost,
+    type MachineTerminalHost,
+} from '@happier-dev/protocol/actions/settings/accountSettingBindings';
 import type { Settings } from './settings';
 
 export type TerminalSpawnOptions = {
@@ -7,16 +13,22 @@ export type TerminalSpawnOptions = {
         isolated: boolean;
         tmpDir: string | null;
     };
-} | { mode: 'zellij' } | { mode: 'herdr'; herdr: { sessionName: string } };
+} | { mode: Exclude<TerminalHost, 'none' | 'tmux' | 'herdr'> } | { mode: 'herdr'; herdr: { sessionName: string } };
 
-export type TerminalHost = 'none' | 'tmux' | 'zellij' | 'herdr';
+export type TerminalHost = MachineTerminalHost;
+
+export const TERMINAL_HOST_DISPLAY_NAMES = {
+    tmux: 'tmux',
+    zellij: 'Zellij',
+    herdr: 'Herdr',
+    agent_manager: 'Agent Manager',
+    herdr_core: 'Herdr Core (hc)',
+} as const satisfies Record<Exclude<TerminalHost, 'none'>, string>;
 
 export type TerminalSpawnSettings = Pick<Settings,
     | 'sessionTerminalHost' | 'sessionUseTmux' | 'sessionTmuxByMachineId' | 'sessionTerminalHostByMachineId'
     | 'sessionTmuxSessionName' | 'sessionTmuxIsolated' | 'sessionTmuxTmpDir'>;
 
-import { resolveTerminalHost } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
-import { buildMachineTerminalSettingsPatch as buildCanonicalMachineTerminalSettingsPatch } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
 export { resolveTerminalHost };
 
 export function buildMachineTerminalSettingsPatch(params: {
@@ -45,12 +57,12 @@ export function resolveTerminalSpawnOptions(params: {
 }): TerminalSpawnOptions | null {
     const { settings, machineId } = params;
 
-    const override = machineId ? settings.sessionTmuxByMachineId?.[machineId] : undefined;
+    const override = machineId ? readMachineTerminalHostOverride(settings, machineId).tmux : undefined;
 
     const selectedHost = resolveTerminalHost(params);
     if (selectedHost === 'none') return null;
-    if (selectedHost === 'zellij') return { mode: 'zellij' };
     if (selectedHost === 'herdr') return { mode: 'herdr', herdr: { sessionName: 'default' } };
+    if (selectedHost !== 'tmux') return { mode: selectedHost };
 
     // NOTE: empty string means "use current/most recent tmux session".
     const sessionName = (override ? normalizeTmuxSessionName(override.sessionName) : null)

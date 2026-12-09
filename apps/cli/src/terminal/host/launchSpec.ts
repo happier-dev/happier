@@ -1,5 +1,5 @@
 import { readFile, rmdir, unlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { createHappierTempDir, getHappierTempDirOwnerPath } from '@happier-dev/cli-common/tempDirs';
 
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
@@ -11,6 +11,14 @@ import { delay, delayUnrefAbortable } from '@/utils/time';
 
 function ignoreMissingFile(error: unknown): void {
   if (typeof error !== 'object' || error === null || !('code' in error) || error.code !== 'ENOENT') throw error;
+}
+
+const TERMINAL_LAUNCH_SPEC_RUNNER = 'terminal_launch_spec_runner.cjs';
+export const TERMINAL_ENV_PASSTHROUGH_KEYS = ['TERM', 'COLORTERM', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION'] as const;
+
+/** Recognize the runner in its exact slot in the launch argv returned below. */
+export function isTerminalLaunchSpecRunnerArgv(argv: readonly string[]): boolean {
+  return argv[1] !== undefined && basename(argv[1]) === TERMINAL_LAUNCH_SPEC_RUNNER;
 }
 
 export type TerminalLaunchSpec = Readonly<{
@@ -88,7 +96,7 @@ export async function createTerminalLaunchSpec(input: Readonly<{
     return discardFailedTerminalLaunch({ discard }, error, 'not_created');
   }
   return {
-    argv: [runtimeExecutable, resolveCliRuntimeAssetPath('scripts', 'terminal_launch_spec_runner.cjs'), specPath],
+    argv: [runtimeExecutable, resolveCliRuntimeAssetPath('scripts', TERMINAL_LAUNCH_SPEC_RUNNER), specPath],
     specPath, discard,
     ...(spawnResultPath ? { awaitNativeSpawnResult: async (deadline: number, pollIntervalMs = 100, signal?: AbortSignal): Promise<'spawned' | 'failed' | 'unknown'> => {
       const unknown = () => {

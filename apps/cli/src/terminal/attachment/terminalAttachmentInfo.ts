@@ -4,9 +4,11 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import type { Metadata } from '@/api/types';
-import type { TerminalHostHandle } from '@happier-dev/agents';
+import { isMultiplexerTerminalHost, type TerminalHostHandle } from '@happier-dev/agents';
+import { normalizeHerdrCoreTerminalIdentity, readAgentManagerTerminalIdentity } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
+import { isTerminalMode } from '@/terminal/runtime/terminalConfig';
 import type { BorrowedTerminalProcessIdentity } from '@/terminal/host/borrowedTerminalProcess';
 
 const TERMINAL_HOST_DESCRIPTOR_LOCK_TIMEOUT_MS = 5_000;
@@ -132,12 +134,14 @@ function parseTerminalHostHandle(value: unknown): TerminalHostHandle | null {
   const record = value as Record<string, unknown>;
   // Released 0.2 wrote the in-runner console host as `windows_console`; it is the `pty` host's kind now.
   if (record.kind === 'windows_console') return parseTerminalHostHandle({ ...record, kind: 'pty' });
-  if (record.kind !== 'tmux' && record.kind !== 'zellij' && record.kind !== 'herdr' && record.kind !== 'pty') return null;
+  if (!isMultiplexerTerminalHost(record.kind) && record.kind !== 'pty') return null;
   if (typeof record.sessionName !== 'string' || !record.sessionName.trim()) return null;
   if (record.kind === 'herdr' && (
     typeof record.socketPath !== 'string' || !record.socketPath.trim()
     || typeof record.terminalId !== 'string' || !record.terminalId.trim()
   )) return null;
+  if (record.kind === 'agent_manager' && !readAgentManagerTerminalIdentity(record)) return null;
+  if (record.kind === 'herdr_core' && !normalizeHerdrCoreTerminalIdentity(record)) return null;
   const attachMetadata = record.attachMetadata;
   if (!attachMetadata || typeof attachMetadata !== 'object' || Array.isArray(attachMetadata)) return null;
   const metadata = attachMetadata as Record<string, unknown>;
@@ -223,11 +227,29 @@ export function terminalMetadataMatchesHostHandle(
       && paneId === (handle.paneId?.trim() ?? '')
       && persistedSocketDir === socketDir;
   }
+  if (handle.kind === 'agent_manager') {
+    const identity = readAgentManagerTerminalIdentity(terminal.agentManager);
+    return terminal.mode === 'agent_manager'
+      && identity !== null
+      && identity.sessionName === handle.sessionName
+      && identity.socketPath === handle.socketPath
+      && identity.paneId === handle.paneId
+      && identity.terminalId === handle.terminalId;
+  }
   if (handle.kind === 'herdr') {
     return terminal.mode === 'herdr'
       && terminal.herdr?.sessionName === handle.sessionName.trim()
       && terminal.herdr?.socketPath === handle.socketPath?.trim()
       && terminal.herdr?.terminalId === handle.terminalId?.trim();
+  }
+  if (handle.kind === 'herdr_core') {
+    if (terminal.mode !== 'herdr_core') return false;
+    const recorded = normalizeHerdrCoreTerminalIdentity(terminal.herdrCore);
+    const expected = normalizeHerdrCoreTerminalIdentity(handle);
+    return recorded !== null && expected !== null
+      && recorded.sessionName === expected.sessionName
+      && recorded.socketPath === expected.socketPath
+      && recorded.terminalId === expected.terminalId;
   }
   if (handle.kind === 'pty') {
     // PTY metadata has no reconstructible host geometry; its committed ID is the binding.
@@ -554,17 +576,7 @@ function parseTerminalAttachmentInfo(
     if ((parsed.version !== 1 && parsed.version !== 2 && parsed.version !== 3) || parsed.sessionId !== sessionId) return null;
     if (!parsed.terminal || typeof parsed.terminal !== 'object') return null;
     const terminal = parsed.terminal as NonNullable<Metadata['terminal']>;
-    if (
-      terminal.mode !== 'plain'
-      && terminal.mode !== 'tmux'
-      && terminal.mode !== 'zellij'
-      && terminal.mode !== 'herdr'
-      && terminal.mode !== 'windows_terminal'
-      && terminal.mode !== 'windows_console'
-      && terminal.mode !== 'pty'
-    ) {
-      return null;
-    }
+    if (!isTerminalMode(terminal.mode)) return null;
     if (typeof parsed.updatedAt !== 'number' || !Number.isFinite(parsed.updatedAt)) return null;
     if ((parsed.version === 2 || parsed.version === 3) && !parseRemoteDevExactTerminalAttachmentInfo(raw, sessionId)) return null;
     return {

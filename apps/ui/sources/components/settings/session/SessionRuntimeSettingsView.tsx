@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { MACHINE_TERMINAL_HOSTS } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
 
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -9,7 +10,7 @@ import { SettingTextInput } from '@/components/settings/shell/SettingTextInput';
 import { Switch } from '@/components/ui/forms/Switch';
 import { t } from '@/text';
 import { useSetting } from '@/sync/domains/state/storage';
-import { resolveTerminalHost } from '@/sync/domains/settings/terminalSettings';
+import { resolveTerminalHost, TERMINAL_HOST_DISPLAY_NAMES, type TerminalHost } from '@/sync/domains/settings/terminalSettings';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor, SettingSection } from '@/components/settings/shell/SettingRow';
@@ -33,16 +34,14 @@ export const SessionRuntimeSettingsView = React.memo(function SessionRuntimeSett
             <SettingSection section={SESSION_RUNTIME_SETTINGS.sectionRefs.terminal}>
                 <ItemGroup title={t('settingsSessionPages.runtime.terminalSection')}>
                     <SettingAnchor setting={SESSION_RUNTIME_SETTINGS.settings.host}>
-                        <SegmentedChoiceItem<'none' | 'tmux' | 'zellij' | 'herdr'>
+                        <SegmentedChoiceItem<TerminalHost>
                             testID="settings-session-terminal-host-item"
                             testIDPrefix="settings-session-terminal-host"
                             title={t(SESSION_RUNTIME_SETTINGS.settings.host.titleKey)}
-                            options={[
-                                { id: 'none', label: t('settingsSessionPages.runtime.terminalHostNone') },
-                                { id: 'tmux', label: 'tmux' },
-                                { id: 'zellij', label: 'Zellij' },
-                                { id: 'herdr', label: 'Herdr' },
-                            ]}
+                            options={MACHINE_TERMINAL_HOSTS.map((id) => ({
+                                id,
+                                label: id === 'none' ? t('settingsSessionPages.runtime.terminalHostNone') : TERMINAL_HOST_DISPLAY_NAMES[id],
+                            }))}
                             value={selectedTerminalHost}
                             onChange={(next) => {
                                 void setSetting(SESSION_RUNTIME_SETTINGS.settings.host, next);

@@ -26,6 +26,18 @@ describe('createTerminalAttachPlan', () => {
     })).toEqual({ type: 'zellij', sessionName: 'happier', paneId: '9' });
   });
 
+  it('attaches Agent Manager only on the exact owning tmux server', () => {
+    const terminal: NonNullable<Metadata['terminal']> = {
+      mode: 'agent_manager',
+      agentManager: { sessionName: 'am_12345678', socketPath: '/tmp/agentmgr', paneId: '@7', terminalId: '12345678' },
+    };
+    const plan = createTerminalAttachPlan({ terminal, insideTmux: true, currentTmuxSocketPath: '/tmp/other' });
+    expect(plan).toMatchObject({ type: 'tmux', socketPath: '/tmp/agentmgr', target: '=am_12345678:@7', shouldAttach: true });
+    expect(createTerminalAttachPlan({ terminal, insideTmux: true, currentTmuxSocketPath: '/tmp/agentmgr' })).toMatchObject({
+      type: 'tmux', socketPath: '/tmp/agentmgr', attachSessionArgs: ['switch-client', '-t', '=am_12345678:@7'],
+    });
+  });
+
   it('returns not-attachable when terminal mode is plain', () => {
     const terminal: NonNullable<Metadata['terminal']> = { mode: 'plain' };
     const plan = createTerminalAttachPlan({ terminal, insideTmux: false });

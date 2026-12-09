@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { accountSettingsParse } from '../../account/settings/accountSettings.js';
-import { readPortableAccountSettingBindingV1, scmBackendDefaultDiffStorage, scmGitRoutingStorage } from './accountSettingBindings.js';
+import { readPortableAccountSettingBindingV1, resolveTerminalHost, scmBackendDefaultDiffStorage, scmGitRoutingStorage } from './accountSettingBindings.js';
+import { buildMachineTerminalHostSettingMutation, readMachineTerminalHostSetting } from './machineTerminalHostSetting.js';
 import { prepareDefaultProviderStateSharingChangeV1, readProviderStateSharingRiskAgentIdsV1 } from './providerStateSharingMutations.js';
 import { resolveUiFeatureToggleEnabled } from './featurePreferenceMutations.js';
 import { readBuiltInSettingDeclarationV1, buildBuiltInAccountSettingMutationV1, parseBuiltInAccountSettingValueV1 } from './settingsDeclarations.js';
@@ -389,6 +390,21 @@ describe('portable coupled Account setting mutations', () => {
         expect(binding('terminalHostStorage').read(settings)).toBe('tmux');
         expect(binding('terminalHostStorage').mutate(settings, 'zellij')).toEqual({ sessionTerminalHost: 'zellij', sessionUseTmux: false });
         expect(binding('sourceControl.commitMessageAgent').parse('x'.repeat(257)).success).toBe(false);
+    });
+    it.each(['herdr_core', 'agent_manager'] as const)('uses %s as a machine override and retains the account fallback', (host) => {
+        const settings = accountSettingsParse({ sessionTerminalHost: 'herdr' });
+        const patch = buildMachineTerminalHostSettingMutation(settings, 'target-machine', { host });
+        expect(patch).not.toBeNull();
+        const updated = accountSettingsParse({ ...settings, ...patch });
+        expect(readMachineTerminalHostSetting(updated, 'target-machine').host).toBe(host);
+        expect(resolveTerminalHost({ settings: updated, machineId: 'target-machine' })).toBe(host);
+        expect(resolveTerminalHost({ settings: updated, machineId: 'other-machine' })).toBe('herdr');
+
+        const reset = buildMachineTerminalHostSettingMutation(updated, 'target-machine', { host: null });
+        expect(reset).not.toBeNull();
+        const cleared = accountSettingsParse({ ...updated, ...reset });
+        expect(readMachineTerminalHostSetting(cleared, 'target-machine').host).toBeNull();
+        expect(resolveTerminalHost({ settings: cleared, machineId: 'target-machine' })).toBe('herdr');
     });
     it('keeps sibling prompt and recovery settings while editing their boolean controls', () => {
         const settings = accountSettingsParse({ codingPromptBehaviorV1: { responseOptions: 'agent', sessionTitleUpdates: 'initial' },

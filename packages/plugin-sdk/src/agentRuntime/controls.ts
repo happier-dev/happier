@@ -1,3 +1,4 @@
+import { isProviderAttachTerminalHost } from '@happier-dev/agents';
 import type { PluginDiagnosticData } from '../diagnostics.js';
 import type { SessionGoalControlFailureV1 } from '../actions/dtos/pluginActionDtoSupport.generated.js';
 import type { SkillCatalogItemV1 } from '@happier-dev/protocol/runtime/catalog/skills';
@@ -259,6 +260,12 @@ export interface AgentSessionContinuationControl {
     context: AgentSessionControlContext,
     options?: Readonly<{ signal?: AbortSignal }>,
   ): Promise<AgentSessionContinuationProbeResult>;
+}
+
+export function resolveProviderAttachStartingMode(
+  host: Exclude<TerminalHostPreference, 'auto'> | 'plain' | undefined,
+): 'terminal' | 'remote' {
+  return isProviderAttachTerminalHost(host) ? 'terminal' : 'remote';
 }
 
 export interface AgentSessionRuntimeFactory {

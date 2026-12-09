@@ -4,6 +4,9 @@ import { chmod, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type { TerminalHostAdapter, TerminalHostHandle } from '@happier-dev/agents';
+import { createHerdrCoreTerminalHostAdapter } from '@/integrations/herdrCore/adapter';
+import { managedHerdrCoreTerminal, withHerdrCoreApi } from '@/integrations/herdrCore/herdrCoreApi.testkit';
+import { withTempDir } from '@/testkit/fs/tempDir';
 import { createSessionHooksService } from '@/plugins/runtime/hooks/session/service';
 import { logger } from '@/ui/logger';
 import {
@@ -52,6 +55,34 @@ function buildAdapter(dispose: TerminalHostAdapter['dispose']): TerminalHostAdap
 }
 
 describe('executeTerminalHostDisposition', () => {
+  it.skipIf(process.platform === 'win32').each(['finished', 'live', 'unreachable'] as const)(
+    'retires the descriptor and only removes an owned finished Core terminal (%s)', async (status) => {
+      await withTempDir('herdr-core-disposition-', async (happyHomeDir) => {
+        await withHerdrCoreApi(async (api) => {
+          const sessionId = 'core-session';
+          const terminal = api.addTerminal({
+            address: 't1', ...managedHerdrCoreTerminal(sessionId), state: status === 'live' ? 'live' : 'finished',
+          });
+          if (status === 'unreachable') api.faults.set('terminal.rm', 'disconnect');
+          const attachment = await writeTerminalHostAttachmentInfo({
+            happyHomeDir, sessionId,
+            handle: { ...HANDLE, kind: 'herdr_core', sessionName: sessionId, paneId: terminal.address,
+              socketPath: api.socketPath, terminalId: terminal.address },
+          });
+          const adapter = createHerdrCoreTerminalHostAdapter({ socketPath: null, actionTimeoutMs: 200 });
+          await expect(executeTerminalHostDisposition({
+            happyHomeDir, sessionId, expectedAttachmentId: attachment.attachmentId,
+            intent: { kind: 'retire_confirmed_dead_attachment', reason: 'positive_dead_recovery' }, adapter,
+          })).resolves.toEqual({ status: 'retired', attachmentId: attachment.attachmentId });
+          await expect(readTerminalHostAttachmentInfo({ happyHomeDir, sessionId })).resolves.toBeNull();
+          expect(api.terminals.has(terminal.address)).toBe(status !== 'finished');
+          if (status === 'unreachable') {
+            expect(api.requests.some(({ method }) => method === 'terminal.rm')).toBe(true);
+          }
+        });
+      });
+    });
+
   it.each(['read', 'destroy', 'retirement', 'descriptor_retirement'] as const)(
     'retains the native cause when exact host %s fails', async phase => {
       const dir = tmp.dirSync({ unsafeCleanup: true });

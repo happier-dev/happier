@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { resolveTerminalHost } from './resolveTerminalHost';
 import type { TerminalHostAdapter, TerminalHostResolverPlatform } from './_types';
 
-function adapter(kind: 'tmux' | 'zellij' | 'herdr' | 'pty'): TerminalHostAdapter {
+function adapter(kind: TerminalHostAdapter['kind']): TerminalHostAdapter {
   return {
     kind,
     createOrAttachHost: async () => {
@@ -31,6 +31,48 @@ describe('resolveTerminalHost', () => {
       zellijAvailable: false,
     });
     expect(result).toMatchObject({ status: 'resolved', adapter: herdrAdapter, reason: 'herdr_forced' });
+  });
+
+  it('selects Agent Manager explicitly and refuses it without a supported installation', () => {
+    const agentManager = adapter('agent_manager');
+    const platform = { os: 'linux', arch: 'x64' } as const;
+    const tmux = adapter('tmux');
+    const available = { platform, adapters: { agent_manager: agentManager, tmux }, tmuxAvailable: true, zellijAvailable: false };
+    expect(resolveTerminalHost({ ...available, preference: 'agent_manager' })).toMatchObject({ status: 'resolved', adapter: agentManager });
+    expect(resolveTerminalHost({ ...available, preference: 'auto' })).toMatchObject({ status: 'resolved', adapter: tmux });
+    expect(resolveTerminalHost({ ...available, adapters: { tmux }, preference: 'agent_manager' })).toMatchObject({ status: 'disabled', reason: 'agent_manager_unavailable' });
+    expect(resolveTerminalHost({ ...available, platform: { os: 'win32', arch: 'x64' }, preference: 'agent_manager' })).toMatchObject({
+      status: 'disabled', reason: 'agent_manager_unsupported_on_windows',
+    });
+  });
+
+  it('resolves an explicit Herdr Core request on POSIX without making it an automatic fallback', () => {
+    const core = adapter('herdr_core');
+    const tmux = adapter('tmux');
+    const available = {
+      platform: { os: 'linux', arch: 'x64' } as const,
+      adapters: { herdr_core: core, tmux },
+      tmuxAvailable: true,
+      zellijAvailable: false,
+    };
+    expect(resolveTerminalHost({ ...available, preference: 'herdr_core' })).toMatchObject({ status: 'resolved', adapter: core });
+    expect(resolveTerminalHost({ ...available, preference: 'auto' })).toMatchObject({ status: 'resolved', adapter: tmux });
+    expect(resolveTerminalHost({ ...available, adapters: { tmux }, preference: 'herdr_core' })).toMatchObject({ status: 'disabled' });
+    expect(resolveTerminalHost({ ...available, platform: { os: 'win32', arch: 'x64' }, preference: 'herdr_core' })).toMatchObject({ status: 'disabled' });
+  });
+
+  it.each(['agent_manager', 'herdr_core'] as const)('refuses %s on a managed target even with a local adapter', (preference) => {
+    const installed = {
+      preference,
+      platform: { os: 'linux', arch: 'x64' } as const,
+      adapters: { [preference]: adapter(preference) },
+      tmuxAvailable: true,
+      zellijAvailable: false,
+      managedTarget: true,
+    };
+    expect(resolveTerminalHost(installed)).toMatchObject({
+      status: 'disabled', reason: 'external_terminal_unsupported_on_managed_target',
+    });
   });
 
   it('prefers tmux on POSIX auto when tmux is available', () => {
@@ -102,6 +144,41 @@ describe('resolveTerminalHost', () => {
       status: 'resolved',
       adapter: { kind: 'pty' },
       reason: 'windows_console_forced',
+    });
+  });
+
+  it('keeps a retained PTY binding on its original host when another adapter is available', () => {
+    const zellij = adapter('zellij');
+    const pty = adapter('pty');
+    const binding = {
+      preference: { kind: 'pty' } as const,
+      platform: { os: 'win32', arch: 'x64' } as const,
+      tmuxAvailable: false,
+      zellijAvailable: true,
+    };
+
+    expect(resolveTerminalHost({ ...binding, adapters: { pty, zellij } })).toMatchObject({
+      status: 'resolved', adapter: pty,
+    });
+    expect(resolveTerminalHost({ ...binding, adapters: { zellij } })).toMatchObject({
+      status: 'disabled', reason: 'windows_console_unavailable',
+    });
+  });
+
+  it('only falls back from Zellij when choosing a new host', () => {
+    const tmux = adapter('tmux');
+    const available = {
+      platform: { os: 'linux', arch: 'x64' } as const,
+      adapters: { tmux },
+      tmuxAvailable: true,
+      zellijAvailable: false,
+    };
+
+    expect(resolveTerminalHost({ ...available, preference: 'zellij' })).toMatchObject({
+      status: 'resolved', adapter: tmux, reason: 'zellij_unavailable_tmux_fallback',
+    });
+    expect(resolveTerminalHost({ ...available, preference: { kind: 'zellij' } })).toMatchObject({
+      status: 'disabled', reason: 'zellij_unavailable',
     });
   });
 

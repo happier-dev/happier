@@ -3,6 +3,26 @@ import { describe, it, expect } from 'vitest';
 import { getAttachCommandForSession, getTmuxFallbackReason, getTmuxTargetForSession } from './terminalSessionDetails';
 
 describe('terminalSessionDetails', () => {
+    it('offers attach for an exact, usable Agent Manager terminal identity', () => {
+        const agentManager = { sessionName: 'am_0123abcd', socketPath: '/tmp/agentmgr', paneId: '@7', terminalId: '0123abcd' };
+        expect(getAttachCommandForSession({ sessionId: 's-am', terminal: { mode: 'agent_manager', agentManager } }))
+            .toBe('happier attach s-am');
+        expect(getAttachCommandForSession({
+            sessionId: 's-am',
+            terminal: { mode: 'agent_manager', agentManager: { ...agentManager, sessionName: 'am_12345678' } },
+        })).toBeNull();
+    });
+
+    it('offers attach for a usable Herdr Core identity', () => {
+        const herdrCore = { sessionName: 'happier-dev', socketPath: ' /tmp/core.sock ', terminalId: 't7' };
+        expect(getAttachCommandForSession({ sessionId: 's-core', terminal: { mode: 'herdr_core', herdrCore } }))
+            .toBe('happier attach s-core');
+        expect(getAttachCommandForSession({
+            sessionId: 's-core',
+            terminal: { mode: 'herdr_core', herdrCore: { ...herdrCore, socketPath: '  ' } },
+        })).toBeNull();
+    });
+
     it('returns an attach command when tmux target exists', () => {
         expect(getAttachCommandForSession({
             sessionId: 's1',

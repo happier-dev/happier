@@ -1,4 +1,4 @@
-import { ACCOUNT_SETTING_DEFINITIONS, KeyboardShortcutRuleSchema, KeyboardShortcutRulesSchema, resolveNewSessionWizardSectionPresentation, type AccountSettings, type NewSessionWizardSelectionSectionId } from '../../account/settings/accountSettings.js';
+import { ACCOUNT_SETTING_DEFINITIONS, MACHINE_TERMINAL_HOSTS, KeyboardShortcutRuleSchema, KeyboardShortcutRulesSchema, resolveNewSessionWizardSectionPresentation, type AccountSettings, type NewSessionWizardSelectionSectionId } from '../../account/settings/accountSettings.js';
 import { GlassTintIntensitySchema } from '../../account/settings/glassTint.js';
 import type { SettingDomainValueV1 } from './settingsOwnerActions.js';
 import { normalizeActionsSettingsV1, setActionApprovalOverride, type ActionSurfaceKey } from '../actionSettings.js';
@@ -410,18 +410,30 @@ export function categoryBinding(category: MachineRetentionCategoryV1): PortableA
         return policy ? { machineRetentionDefaultsV1: updateMachineRetentionCategoryPreferenceV1(settings.machineRetentionDefaultsV1, category, policy) } : null;
     },
 }; }
-export function resolveTerminalHost(params: { settings: Pick<CoupledSettings, 'sessionTerminalHost' | 'sessionUseTmux' | 'sessionTmuxByMachineId' | 'sessionTerminalHostByMachineId'>; machineId: string | null }): 'none' | 'tmux' | 'zellij' | 'herdr' {
-    const { settings, machineId } = params;
-    const override = machineId && settings.sessionTmuxByMachineId && Object.hasOwn(settings.sessionTmuxByMachineId, machineId)
-        ? settings.sessionTmuxByMachineId[machineId] : undefined;
-    if (override?.useTmux) return 'tmux';
-    const host = machineId && settings.sessionTerminalHostByMachineId && Object.hasOwn(settings.sessionTerminalHostByMachineId, machineId)
-        ? settings.sessionTerminalHostByMachineId[machineId] : undefined;
-    if (host) return host;
-    if (override) return 'none';
-    return settings.sessionTerminalHost === 'legacy' ? settings.sessionUseTmux ? 'tmux' : 'none' : settings.sessionTerminalHost ?? 'none';
+export { MACHINE_TERMINAL_HOSTS };
+export type MachineTerminalHost = typeof MACHINE_TERMINAL_HOSTS[number];
+const terminalHostValueSchema = z.enum(MACHINE_TERMINAL_HOSTS);
+type MachineTerminalSettings = Pick<CoupledSettings, 'sessionTerminalHost' | 'sessionUseTmux' | 'sessionTmuxByMachineId' | 'sessionTerminalHostByMachineId'>;
+
+export function readMachineTerminalHostOverride(settings: MachineTerminalSettings, machineId: string) {
+    const tmuxByMachineId = settings.sessionTmuxByMachineId;
+    const tmux = tmuxByMachineId && Object.hasOwn(tmuxByMachineId, machineId) ? tmuxByMachineId[machineId] : undefined;
+    const hosts = settings.sessionTerminalHostByMachineId;
+    const host = hosts && Object.hasOwn(hosts, machineId) ? hosts[machineId] : undefined;
+    return {
+        host: tmux?.useTmux ? 'tmux' as const : host ?? (tmux ? 'none' as const : null),
+        tmux,
+    };
 }
-export type MachineTerminalHost = 'none' | 'tmux' | 'zellij' | 'herdr';
+
+export function resolveTerminalHost(params: { settings: MachineTerminalSettings; machineId: string | null }): MachineTerminalHost {
+    const { settings, machineId } = params;
+    const override = machineId ? readMachineTerminalHostOverride(settings, machineId).host : null;
+    if (override !== null) return override;
+    if (settings.sessionTerminalHost !== 'legacy') return settings.sessionTerminalHost ?? 'none';
+    if (settings.sessionUseTmux) return 'tmux';
+    return 'none';
+}
 export type MachineTerminalHostSettingChange = Readonly<{
     host?: MachineTerminalHost | null;
     tmux?: Readonly<Partial<NonNullable<CoupledSettings['sessionTmuxByMachineId'][string]>>>;
@@ -449,7 +461,7 @@ export function buildMachineTerminalSettingsPatch(params: Readonly<{
                 ...prior,
                 useTmux: change.host === 'tmux',
             } };
-            if (change.host === 'herdr' || change.host === 'zellij') hostByMachineId = { ...hostByMachineId, [machineId]: change.host };
+            if (change.host !== 'none' && change.host !== 'tmux') hostByMachineId = { ...hostByMachineId, [machineId]: change.host };
         }
     }
     if (change.tmux) {
@@ -463,10 +475,20 @@ export function buildMachineTerminalSettingsPatch(params: Readonly<{
     }
     return { sessionTmuxByMachineId: tmuxByMachineId, sessionTerminalHostByMachineId: hostByMachineId };
 }
-export const terminalHostStorage: PortableAccountSettingBindingV1 = { ...owner, allowedValues: ['none', 'tmux', 'zellij', 'herdr'],
+export const terminalHostStorage: PortableAccountSettingBindingV1 = { ...owner, allowedValues: MACHINE_TERMINAL_HOSTS,
     read: settings => resolveTerminalHost({ settings, machineId: null }),
-    parse: value => value === 'none' || value === 'tmux' || value === 'zellij' || value === 'herdr' ? { success: true, value } : { success: false },
-    mutate: (_settings, value) => value === 'none' || value === 'tmux' || value === 'zellij' || value === 'herdr' ? { sessionTerminalHost: value, sessionUseTmux: value === 'tmux' } : null,
+    parse: value => {
+        const host = terminalHostValueSchema.safeParse(value);
+        return host.success ? { success: true, value: host.data } : { success: false };
+    },
+    mutate: (_settings, value) => {
+        const host = terminalHostValueSchema.safeParse(value);
+        if (!host.success) return null;
+        return {
+            sessionTerminalHost: host.data,
+            sessionUseTmux: host.data === 'tmux',
+        };
+    },
 };
 const commandValueSchema = z.strictObject({ enabled: z.boolean(), binding: z.optional(z.nullable(z.string().check(z.trim()))),
     bindings: z.optional(z.pipe(z.array(z.lazy(() => z.strictObject(KeyboardShortcutRuleSchema.shape))), KeyboardShortcutRulesSchema)) });

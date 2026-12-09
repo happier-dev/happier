@@ -1,3 +1,9 @@
+import {
+    isSessionTerminalPermanentlyAbsent,
+    normalizeHerdrCoreTerminalIdentity,
+    readAgentManagerTerminalIdentity,
+} from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
+
 import type { Metadata } from '@happier-dev/session-core/state';
 
 export function getAttachCommandForSession(params: {
@@ -8,6 +14,10 @@ export function getAttachCommandForSession(params: {
     if (!terminal) return null;
     if (terminal.mode === 'tmux') {
         if (!terminal.tmux?.target) return null;
+    } else if (terminal.mode === 'agent_manager') {
+        if (!readAgentManagerTerminalIdentity(terminal.agentManager)) return null;
+    } else if (terminal.mode === 'herdr_core') {
+        if (!normalizeHerdrCoreTerminalIdentity(terminal.herdrCore)) return null;
     } else if (terminal.mode === 'windows_terminal') {
         if (!terminal.windows?.windowId) return null;
     } else if (terminal.mode === 'windows_console') {

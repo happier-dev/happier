@@ -130,6 +130,7 @@ export {
   type AgentStateRequestCoverageOptions,
   type AgentStateRequestCoverageRecord,
 } from './runtime/agentStateRequestCoverage.js';
+export { isMultiplexerTerminalHost, isProviderAttachTerminalHost, MULTIPLEXER_TERMINAL_HOSTS } from './runtime/terminal/inputInjection.js';
 export type {
   TerminalHostKind,
   TerminalInjectionDuplicateRisk,

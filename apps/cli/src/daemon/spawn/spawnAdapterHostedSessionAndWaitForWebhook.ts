@@ -62,9 +62,10 @@ export async function spawnAdapterHostedSessionAndWaitForWebhook(params: Readonl
   readSpawnFailureLimits?: SpawnFailureLimitsReader;
   onUntrackedHostedChild: () => void;
 }>): Promise<SpawnSessionResult | null> {
-  if (params.terminalRequest.requested !== 'zellij' && params.terminalRequest.requested !== 'herdr') return null;
+  if (params.terminalRequest.requested !== 'zellij' && params.terminalRequest.requested !== 'herdr'
+    && params.terminalRequest.requested !== 'agent_manager') return null;
   const hostKind = params.terminalRequest.requested;
-  const displayName = hostKind === 'zellij' ? 'Zellij' : 'Herdr';
+  const displayName = { zellij: 'Zellij', herdr: 'Herdr', agent_manager: 'Agent Manager' }[hostKind];
   const sanitizeDiagnosticText = params.sanitizeDiagnosticText ?? ((value: string) => value);
   const agentCommand = resolveDaemonCliSubcommandFromBackendTarget(params.effectiveBackendTargetV2);
   if (!agentCommand) {
@@ -141,7 +142,7 @@ export async function spawnAdapterHostedSessionAndWaitForWebhook(params: Readonl
       unsetEnvKeys: params.unsetEnvKeys?.filter(key => key.toUpperCase() !== PROCESS_OWNER_ENV_KEY),
       isolatedEnv: true,
     });
-    const createdHandle = handle;
+    const createdHandle = { ...handle, attachmentId };
     const liveness = await adapter.evaluateLiveness(createdHandle);
     if (!liveness.panePid) throw new Error(`${displayName} did not report the launched runner PID`);
     const terminal = buildTerminalMetadataFromHostHandle(createdHandle);
@@ -181,7 +182,7 @@ export async function spawnAdapterHostedSessionAndWaitForWebhook(params: Readonl
         await writeTerminalHostAttachmentInfo({
           happyHomeDir: params.happyHomeDir,
           sessionId: canonicalSessionId,
-          handle: { ...createdHandle, attachmentId },
+          handle: createdHandle,
         });
       },
       logDebug: params.logDebug,

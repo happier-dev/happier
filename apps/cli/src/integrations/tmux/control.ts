@@ -47,11 +47,12 @@ function sanitizeStderr(stderr: string): string {
 export function createTmuxTerminalControlPort(params: Readonly<{
   executor: TmuxControlCommandExecutor;
   target: string;
+  hostKind?: TerminalControlPort['hostKind'];
   chunkSize?: number;
   timeoutMs?: number;
   nowMs?: () => number;
 }>): TerminalControlPort {
-  const { executor, target } = params;
+  const { executor, target, hostKind = 'tmux' } = params;
   const chunkSize = Math.max(1, Math.trunc(params.chunkSize ?? resolveTmuxSendKeysChunkSize()));
   const nowMs = params.nowMs ?? Date.now;
 
@@ -87,7 +88,7 @@ export function createTmuxTerminalControlPort(params: Readonly<{
   }
 
   return {
-    hostKind: 'tmux',
+    hostKind,
     sendLiteralText(text) {
       return sendLiteralChunks(text);
     },
@@ -122,7 +123,7 @@ export function createTmuxTerminalControlPort(params: Readonly<{
         status: 'captured',
         capture: buildTerminalControlCapture({
           rawText: outcome.result.stdout,
-          hostKind: 'tmux',
+          hostKind,
           ...(cursor !== null ? { cursor } : {}),
           capturedAtMs: nowMs(),
         }),

@@ -11,6 +11,7 @@ import {
   type AgentSessionRuntimeFactory,
   type AgentSessionModelsSnapshot,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { resolveProviderAttachStartingMode } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk';
 
 import {
@@ -253,10 +254,7 @@ export const createOpenCodeAgentRuntime: AgentRuntimeFactory = () => {
       async resolveTerminalPresentation(selection) {
         const backendMode = readOpenCodeNativeMode(selection);
         const source = selection.runtimeDescriptorV1;
-        const startingMode = selection.requestedHost === 'herdr'
-          || selection.requestedHost === 'zellij'
-          || selection.requestedHost === 'tmux'
-          ? 'terminal' : 'remote';
+        const startingMode = resolveProviderAttachStartingMode(selection.requestedHost);
         return {
           kind: backendMode === 'server' ? 'provider_attach' : 'none',
           ...(backendMode === 'server' ? { startingMode } : {}),

@@ -1394,7 +1394,7 @@ export function createClaudeNativeRuntime(
         return {
           // A unified Windows hidden-console TUI runs in the Session holder's PTY (HOLDER-PTY A2), so
           // the runner views it like a tmux/zellij pane instead of owning it on its own console.
-          kind: unified && (host === 'tmux' || host === 'zellij' || host === 'windows_console') ? 'managed_terminal' : 'runner',
+          kind: unified && (host === 'tmux' || host === 'zellij' || host === 'herdr_core' || host === 'agent_manager' || host === 'windows_console') ? 'managed_terminal' : 'runner',
           startingMode: unified ? 'terminal' : 'remote',
           compaction: readClaudeSessionCompactionCapability(unified ? 'unifiedTerminal' : 'agentSdk'),
           ...(unified ? { retainedTerminalRecovery: 'adopt' as const } : {}),

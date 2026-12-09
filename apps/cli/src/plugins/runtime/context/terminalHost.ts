@@ -18,9 +18,9 @@ import {
 import type { CatalogAgentLookupId } from '@/agent/catalog/ids';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { resolveTerminalHost } from '@/integrations/terminal/host/resolveTerminalHost';
-import type { TerminalHostResolution } from '@/integrations/terminal/host/_types';
-import type { TerminalHostAdapter } from '@/integrations/terminal/host/_types';
-import type { TerminalHostNativeLaunch } from '@/integrations/terminal/host/_types';
+import type {
+    ResolveTerminalHostParams, TerminalHostAdapter, TerminalHostNativeLaunch, TerminalHostResolution,
+} from '@/integrations/terminal/host/_types';
 import {
     authorizeResolvedAgentNativeExecLaunchForHost,
     captureAgentNativeLaunchAuthorityForHost,
@@ -28,7 +28,7 @@ import {
     type HostAuthorizedPluginExecLaunch,
 } from '@/plugins/runtime/invocation/services/exec';
 import { readHostProcessOwnerTag, withHostProcessOwnerEnvironment } from '@/processes/ownerTag';
-import { createTerminalLaunchSpec, type TerminalLaunchSpec } from '@/terminal/host/launchSpec';
+import { TERMINAL_ENV_PASSTHROUGH_KEYS, createTerminalLaunchSpec, type TerminalLaunchSpec } from '@/terminal/host/launchSpec';
 import { createNativeProcessExitObserver } from '@/terminal/host/nativeProcessExit';
 import { matchesTerminalClientInvocation } from '@/terminal/host/terminalClientCustody';
 import { assertTerminalPreambleTransport, resolveTerminalHostCreationFailure, TerminalHostCreationError, TerminalPreambleTransportUnsupportedError } from '@/integrations/terminal/host/errors';
@@ -113,7 +113,7 @@ export type CreatePluginTerminalHostServiceParams = Readonly<{
     /** Host-owned child invocation identity; never a Happier Session identity. */
     executionRunId?: string;
     hasCapability: (capability: string) => boolean;
-    resolveTerminalHost: (preference: TerminalHostPreference) => TerminalHostResolution | Promise<TerminalHostResolution>;
+    resolveTerminalHost: (preference: ResolveTerminalHostParams['preference']) => TerminalHostResolution | Promise<TerminalHostResolution>;
     resolveAgentCliLaunch: (launch: AgentTerminalHostLaunchInput) => Pick<AgentCliLaunchSpec, 'command' | 'args' | 'providerExitOwnership'> & Readonly<{
         env?: Readonly<Record<string, string>>;
     }>;
@@ -308,7 +308,7 @@ function preparePromptInputForAdapter(input: TerminalPromptInput): TerminalPromp
 
 async function requireResolvedHost(
     params: CreatePluginTerminalHostServiceParams,
-    preference: TerminalHostPreference,
+    preference: ResolveTerminalHostParams['preference'],
 ): Promise<Extract<TerminalHostResolution, { status: 'resolved' }>> {
     const resolution = await params.resolveTerminalHost(preference);
     if (resolution.status === 'disabled') {
@@ -369,7 +369,7 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
         if (uncertainNativeLaunches.size > 0) throw new PluginTerminalHostError('PLUGIN_TERMINAL_HOST_HANDLE_NOT_ACTIVE',
             'An uncertain native terminal launch requires exact retirement before another can start');
         const current = await params.resolveCurrentHost?.() ?? null;
-        const resolution = await requireResolvedHost(params, current?.handle.kind ?? request.preference);
+        const resolution = await requireResolvedHost(params, current?.handle ?? request.preference);
         const currentHandle = current?.handle ?? null;
         if (currentHandle && currentHandle.kind !== resolution.adapter.kind) {
             throw new PluginTerminalHostError('PLUGIN_TERMINAL_HOST_HANDLE_KIND_MISMATCH',
@@ -547,7 +547,7 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
         async resolve(request: Parameters<AgentTerminalHostService['resolve']>[0]) {
             assertCapability(params);
             const current = await params.resolveCurrentHost?.() ?? null;
-            return toPublicResolution(await params.resolveTerminalHost(current?.handle.kind ?? request.preference));
+            return toPublicResolution(await params.resolveTerminalHost(current?.handle ?? request.preference));
         },
         async createOrAttachHost(request: AgentTerminalHostCreateOrAttachRequest) {
             assertCapability(params);
@@ -683,7 +683,7 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
             request.signal?.throwIfAborted();
             const prepared = await createTerminalLaunchSpec({
                 workingDirectory: request.workingDirectory, spawnArgv: request.spawnArgv, spawnEnv: request.spawnEnv,
-                envPassthroughKeys: ['TERM', 'COLORTERM', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION'],
+                envPassthroughKeys: TERMINAL_ENV_PASSTHROUGH_KEYS,
                 windowsVerbatimArguments: request.windowsVerbatimArguments, reportNativeSpawn: true,
             });
             const launch: TerminalLaunchSpec = { ...prepared, async discard() {
@@ -718,9 +718,10 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
 
 async function resolveDefaultTerminalHost(
     params: CreateDefaultPluginTerminalHostServiceParams,
-    preference: TerminalHostPreference,
+    selection: ResolveTerminalHostParams['preference'],
 ): Promise<TerminalHostResolution> {
     const platform = params.platform ?? process.platform;
+    const preference = typeof selection === 'string' ? selection : selection.kind;
     const promptSubmitVerification = await params.resolvePromptSubmitVerification?.() ?? null;
     const sessionId = params.executionRunId ? '' : params.readSessionId?.()?.trim() ?? '';
     const herdrContext = preference === 'herdr'
@@ -740,7 +741,7 @@ async function resolveDefaultTerminalHost(
     });
 
     return resolveTerminalHost({
-        preference,
+        preference: selection,
         platform: {
             os: platform,
             arch: params.arch ?? process.arch,
@@ -779,7 +780,11 @@ function createDefaultTerminalHostOwner(params: CreateDefaultPluginTerminalHostS
         ...(params.executionRunId ? { executionRunId: params.executionRunId } : {}),
         hasCapability: params.hasCapability,
         resolveTerminalHost: (preference) => targetAdapter
-            ? { status: 'resolved', adapter: targetAdapter, reason: 'windows_console_available' }
+            ? resolveTerminalHost({
+                preference, managedTarget: true, adapters: { pty: targetAdapter },
+                platform: { os: params.platform ?? process.platform, arch: params.arch ?? process.arch },
+                tmuxAvailable: false, zellijAvailable: false,
+            })
             : resolveDefaultTerminalHost(params, preference),
         resolveAgentCliLaunch: (launch) => requireAgentCliLaunchSpec(launch.agentId as CatalogAgentLookupId, {
             processEnv: buildProviderCliProcessEnv(launch),
@@ -823,7 +828,7 @@ function createDefaultTerminalHostOwner(params: CreateDefaultPluginTerminalHostS
                 || !terminalMetadataMatchesHostHandle(terminal, attachment.handle)) return reject();
             const ownership = await readSessionRunnerLockStatus({ happyHomeDir: params.happyHomeDir, sessionId });
             if (!ownership.ok || ownership.lock.pid !== process.pid) return reject();
-            const resolution = await resolveDefaultTerminalHost(params, attachment.handle.kind);
+            const resolution = await resolveDefaultTerminalHost(params, attachment.handle);
             if (resolution.status !== 'resolved') return reject();
             await resolution.adapter.validateExistingHostAdmission?.(attachment.handle);
             const probe = await probeTerminalHostForRecovery({ adapter: resolution.adapter, handle: attachment.handle });

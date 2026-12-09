@@ -1,4 +1,8 @@
 import type { Metadata } from '@/api/types';
+import {
+  normalizeHerdrCoreTerminalIdentity,
+  readAgentManagerTerminalIdentity,
+} from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { formatTmuxSessionIdentifier, parseTmuxSessionIdentifier } from '@/integrations/tmux';
 import { join } from 'node:path';
 
@@ -16,8 +20,10 @@ export type TerminalAttachPlan =
     }
   | { type: 'zellij'; sessionName: string; paneId?: string }
   | { type: 'herdr'; sessionName: string; socketPath: string; terminalId: string }
+  | { type: 'herdr_core'; sessionName: string; socketPath: string; terminalId: string }
   | {
       type: 'tmux';
+      socketPath?: string;
       sessionName: string;
       target: string;
       selectWindowArgs: string[];
@@ -103,6 +109,21 @@ export function createTerminalAttachPlan(params: {
     return { type: 'zellij', sessionName, ...(paneId ? { paneId } : {}) };
   }
 
+  if (params.terminal.mode === 'agent_manager') {
+    const identity = readAgentManagerTerminalIdentity(params.terminal.agentManager);
+    if (!identity) return { type: 'not-attachable', reason: 'Session does not include its Agent Manager terminal identity.' };
+    const { sessionName, socketPath, paneId } = identity;
+    const target = formatTmuxSessionIdentifier({ session: sessionName, window: paneId }, { exactSession: true });
+    const inOwningServer = params.insideTmux && params.currentTmuxSocketPath === socketPath;
+    return {
+      type: 'tmux', sessionName, socketPath, target,
+      selectWindowArgs: ['select-window', '-t', target],
+      attachSessionArgs: [inOwningServer ? 'switch-client' : 'attach-session', '-t', target],
+      tmuxCommandEnv: {},
+      shouldUnsetTmuxEnv: !inOwningServer,
+      shouldAttach: true,
+    };
+  }
   if (params.terminal.mode === 'herdr') {
     const sessionName = params.terminal.herdr?.sessionName?.trim();
     const socketPath = params.terminal.herdr?.socketPath?.trim();
@@ -111,6 +132,14 @@ export function createTerminalAttachPlan(params: {
       return { type: 'not-attachable', reason: 'Session does not include a complete Herdr terminal identity.' };
     }
     return { type: 'herdr', sessionName, socketPath, terminalId };
+  }
+
+  if (params.terminal.mode === 'herdr_core') {
+    const identity = normalizeHerdrCoreTerminalIdentity(params.terminal.herdrCore);
+    if (!identity) {
+      return { type: 'not-attachable', reason: 'Session does not include a complete herdr-core terminal identity.' };
+    }
+    return { type: 'herdr_core', ...identity };
   }
 
   const target = params.terminal.tmux?.target;

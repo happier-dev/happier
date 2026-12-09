@@ -67,12 +67,14 @@ The unified runtime needs a terminal host that can hold the Claude Code TUI and 
 - **tmux** — use your system `tmux` installation.
 - **zellij** — use Happier’s bundled zellij.
 - **Herdr** — use a supported local Herdr installation.
+- **Agent Manager** (0.3 development) — requires Agent Manager 0.50.0 or newer and tmux on macOS, Linux, or WSL2.
+- **Herdr Core (hc)** (0.3 development) — start a compatible Herdr Core server on the target machine before launching a session.
 
 ### macOS and Linux
 
-All three hosts work. **Auto** takes `tmux` when it is installed and falls back to the bundled zellij, so the runtime still works on a machine with no `tmux`. If you pick **zellij** explicitly and the bundled binary is unavailable, Happier falls back to `tmux` rather than failing the session. Herdr is explicit: selecting it requires a stable Herdr release, version `0.9.2` or newer.
+**Auto** takes `tmux` when it is installed and falls back to the bundled zellij, so the runtime still works on a machine with no `tmux`. If you pick **zellij** explicitly and the bundled binary is unavailable, Happier falls back to `tmux` rather than failing the session. Herdr is explicit: selecting it requires a stable Herdr release, version `0.9.2` or newer.
 
-All three hosts are attachable: `happier attach <session-id>` drops you into the same tmux window, zellij pane, or Herdr pane the app is driving.
+`happier attach <session-id>` opens the same tmux window, zellij pane, Herdr pane, Agent Manager terminal, or Herdr Core terminal that Happier is driving.
 
 <Callout type="info">
   Herdr support and same-pane Claude unified execution shipped in stable Happier CLI 0.2.16. They are also supported in the 0.3 development line.
@@ -89,6 +91,7 @@ On native Windows, **Auto** hosts the unified runtime in a **Windows console hos
 - **tmux** is refused outright — it is not supported on native Windows.
 - **zellij** works on native Windows x64 using the bundled build; it is refused on Windows ARM64 only, because no zellij binary ships for that architecture.
 - **Herdr** terminal attachment is not supported on native Windows.
+- **Agent Manager** and **Herdr Core (hc)** hosting use WSL2 when the machine runs Windows.
 
 The refusals name WSL2 as the way to get a `tmux`-hosted unified session, or a zellij-hosted one on ARM64. Leaving **Terminal host** on **Auto** keeps the Windows console host; picking **zellij** explicitly is supported on x64.
 

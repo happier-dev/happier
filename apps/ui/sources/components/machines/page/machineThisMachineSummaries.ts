@@ -1,4 +1,4 @@
-import type { resolveTerminalHost } from '@/sync/domains/settings/terminalSettings';
+import { TERMINAL_HOST_DISPLAY_NAMES, type TerminalHost } from '@/sync/domains/settings/terminalSettings';
 import type { InstallablesSummary } from '@/capabilities/installablesSummary';
 import { t } from '@/text';
 import type { ComputerUseSettingsV1 } from '@happier-dev/protocol/computer/v1';
@@ -29,11 +29,8 @@ export function describeMachineDoctorSummary(snapshot: Readonly<{ cachedAt: numb
 }
 
 /** The terminal multiplexer new sessions on this machine open in, by its own name. */
-export function describeMachineTerminalHost(host: ReturnType<typeof resolveTerminalHost>): string {
-    if (host === 'tmux') return 'tmux';
-    if (host === 'zellij') return 'Zellij';
-    if (host === 'herdr') return 'Herdr';
-    return t('machineDetailPage.summaries.terminalDirect');
+export function describeMachineTerminalHost(host: TerminalHost): string {
+    return host === 'none' ? t('machineDetailPage.summaries.terminalDirect') : TERMINAL_HOST_DISPLAY_NAMES[host];
 }
 
 /** "3 installed · 2 ready" from the inventory the Tools page already read; anything not yet observed leaves the row's title alone. */

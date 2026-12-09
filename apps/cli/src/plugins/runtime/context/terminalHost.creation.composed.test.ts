@@ -10,13 +10,17 @@ import { SessionMetadataTuplePatchV1Schema, V2SessionByIdResponseSchema } from '
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 const inventory = vi.hoisted(() => ({ socketPath: '', inheritedSpawns: 0, startedServers: [] as string[],
-    tmuxEnabled: false, tmuxSessions: new Map<string, string>(), tmuxLaunchScripts: [] as string[] }));
+    tmuxEnabled: false, tmuxSessions: new Map<string, string>(), tmuxLaunchScripts: [] as string[],
+    agentManager: null as { socketPath: string; live: boolean; command?: string; specPath?: string } | null }));
 // Observe the actual one-shot file handed to the external tmux server. The
 // prepared owner, native finalizer, adapter and shell-command producer stay real.
 vi.mock('node:fs/promises', async original => {
     const fs = await original<typeof import('node:fs/promises')>();
     return { ...fs, writeFile: async (...args: Parameters<typeof fs.writeFile>) => {
         await fs.writeFile(...args);
+        if (inventory.agentManager && /\/happier-terminal-launch-[^/]+\/launch\.json$/.test(String(args[0]))) {
+            inventory.agentManager.specPath = String(args[0]);
+        }
         if (/[/\\]tmux-window-[^/\\]+[/\\]launch\.sh$/.test(String(args[0])) && typeof args[1] === 'string') {
             inventory.tmuxLaunchScripts.push(args[1]);
         }
@@ -37,7 +41,8 @@ vi.mock('node:child_process', async (importOriginal) => {
                 const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(),
                     stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true });
                 setImmediate(() => {
-                    const command = args[0] === '-u' ? args[1] : args[0];
+                    const commandIndex = args[0] === '-u' ? 1 : 0;
+                    const command = args[commandIndex] === '-S' ? args[commandIndex + 2] : args[commandIndex];
                     let output = '';
                     let error = '';
                     if (command === 'new-session') {
@@ -48,6 +53,9 @@ vi.mock('node:child_process', async (importOriginal) => {
                             inventory.tmuxSessions.set(name, id);
                             output = `${id}\t${id}\t12345\n`;
                         }
+                    } else if (command === 'has-session' && inventory.agentManager
+                        && args.includes(inventory.agentManager.socketPath) && !inventory.agentManager.live) {
+                        error = 'can\'t find window: @5';
                     } else if (command === 'list-sessions') output = [...inventory.tmuxSessions.keys()].join('\n');
                     else if (command === 'display-message') output = '0|12345|claude';
                     else if (command === 'capture-pane') output = '> ';
@@ -113,6 +121,23 @@ vi.mock('node:child_process', async (importOriginal) => {
         }), {
             [Symbol.for('nodejs.util.promisify.custom')]: async (binary: string, args: readonly string[]) => {
                 if (binary === 'tmux' && !inventory.tmuxEnabled) throw Object.assign(new Error('not installed'), { code: 'ENOENT' });
+                const manager = inventory.agentManager;
+                if (manager && binary === 'agent-manager') {
+                    if (args[0] === '--version') return { stdout: 'agent-manager 0.50.0', stderr: '' };
+                    if (args[0] === 'terminal' && args[1] === 'create') {
+                        manager.live = true;
+                        return { stdout: '{"id":"0123abcd"}', stderr: '' };
+                    }
+                    if (args[0] === 'terminal' && args[2] === '0123abcd') {
+                        if (args[1] === 'send') manager.command = args[args.indexOf('--command') + 1];
+                        if (args[1] === 'close') manager.live = false;
+                        return { stdout: '', stderr: '' };
+                    }
+                    throw new Error('Unexpected Agent Manager command');
+                }
+                if (manager && binary === 'tmux' && args.includes('agentmgr') && manager.live) {
+                    return { stdout: `${manager.socketPath}\t@5`, stderr: '' };
+                }
                 return {
                     stdout: binary === 'herdr' && args[0] === '--version'
                         ? 'herdr 0.9.2'
@@ -127,6 +152,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 });
 
 import { createHerdrTerminalHostAdapter } from '@/integrations/herdr/adapter';
+import { withHerdrCoreApi } from '@/integrations/herdrCore/herdrCoreApi.testkit';
 import { withHerdrApi } from '@/integrations/herdr/herdrApi.testkit';
 import { resolveTerminalHost } from '@/integrations/terminal/host/resolveTerminalHost';
 import { requireAgentCliLaunchSpec } from '@/packagedRuntime/managedTools/requireAgentCliLaunchSpec';
@@ -909,6 +935,76 @@ describe('plugin terminal-host creation rollback', () => {
                 }
             }
         }));
+    });
+
+    it.skipIf(process.platform === 'win32')('creates and retires a Claude session terminal on the selected Core socket', async () => {
+        await withTempDir('plugin-herdr-core-', async happyHomeDir => await withHerdrCoreApi(async api => {
+            await runAddedHostedSession({ environment: { ...process.env, HC_SOCKET: api.socketPath },
+                workingDirectory: happyHomeDir, end() {} }, async () => {
+                const sessionId = 'claude-on-core';
+                const service = createDefaultPluginTerminalHostService({ happyHomeDir,
+                    hasCapability: capability => capability === 'terminalHost', readSessionId: () => sessionId });
+                const operations = createClaudeUnifiedTerminalTurnOperations({
+                    ctx: createPluginContextFixture(service, createEventsFixture().service), directory: happyHomeDir,
+                    happierSessionId: sessionId, hostPreference: 'herdr_core',
+                    launchEnv: { HAPPIER_CLAUDE_PATH: process.execPath }, permissionMode: 'default',
+                });
+                try {
+                    await expect(operations.startProviderSession()).resolves.toMatchObject({ hostKind: 'herdr_core' });
+                    await expect(readTerminalHostAttachmentInfo({ happyHomeDir, sessionId })).resolves.toMatchObject({
+                        version: 2, handle: { kind: 'herdr_core', socketPath: api.socketPath, terminalId: 't1' },
+                    });
+                } finally {
+                    await operations.disposeProviderSession('session_closed');
+                    const argv = api.requests.find(request => request.method === 'terminal.run')?.params.argv;
+                    if (Array.isArray(argv) && typeof argv[2] === 'string') {
+                        await unlink(argv[2]).catch(() => {});
+                        await rmdir(dirname(argv[2])).catch(() => {});
+                    }
+                }
+                expect(api.terminals.size).toBe(0);
+                await expect(readTerminalHostAttachmentInfo({ happyHomeDir, sessionId })).resolves.toBeNull();
+            });
+        }));
+    });
+
+    it.skipIf(process.platform === 'win32')('creates and retires a Claude session terminal in Agent Manager', async () => {
+        await withTempDir('plugin-agent-manager-', async happyHomeDir => {
+            const sessionId = 'claude-on-agent-manager';
+            const manager = { socketPath: join(happyHomeDir, 'agentmgr'), live: false,
+                command: undefined as string | undefined, specPath: undefined as string | undefined };
+            inventory.agentManager = manager;
+            inventory.tmuxEnabled = true;
+            const service = createDefaultPluginTerminalHostService({ happyHomeDir,
+                hasCapability: capability => capability === 'terminalHost', readSessionId: () => sessionId });
+            const operations = createClaudeUnifiedTerminalTurnOperations({
+                ctx: createPluginContextFixture(service, createEventsFixture().service), directory: happyHomeDir,
+                happierSessionId: sessionId, hostPreference: 'agent_manager',
+                launchEnv: { HAPPIER_CLAUDE_PATH: process.execPath }, permissionMode: 'default',
+            });
+            try {
+                await expect(operations.startProviderSession()).resolves.toMatchObject({ hostKind: 'agent_manager' });
+                expect(manager.live).toBe(true);
+                expect(manager.command).toContain('terminal_launch_spec_runner.cjs');
+                await expect(readTerminalHostAttachmentInfo({ happyHomeDir, sessionId })).resolves.toMatchObject({
+                    version: 2, handle: { kind: 'agent_manager', socketPath: manager.socketPath, terminalId: '0123abcd' },
+                });
+                await operations.disposeProviderSession('session_closed');
+                expect(manager.live).toBe(false);
+                await expect(readTerminalHostAttachmentInfo({ happyHomeDir, sessionId })).resolves.toBeNull();
+            } finally {
+                try {
+                    await operations.disposeProviderSession('session_closed');
+                } finally {
+                    if (manager.specPath) {
+                        await unlink(manager.specPath).catch(() => {});
+                        await rmdir(dirname(manager.specPath)).catch(() => {});
+                    }
+                    inventory.tmuxEnabled = false;
+                    inventory.agentManager = null;
+                }
+            }
+        });
     });
 
     it('retains persistence and host cleanup failures when a created pane cannot be stopped', async () => {

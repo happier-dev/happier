@@ -1455,6 +1455,7 @@ export async function startDaemon(
       terminalHostAdapterInventoryPromise ??= createDefaultTerminalHostAdapterInventory({
         happyHomeDir: configuration.happyHomeDir,
         preference: process.platform === 'win32' ? 'zellij' : 'auto',
+        forExistingAttachments: true,
       });
       return (await terminalHostAdapterInventoryPromise).adapters;
     };

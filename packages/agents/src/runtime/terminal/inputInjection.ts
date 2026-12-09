@@ -1,5 +1,16 @@
 /** A terminal host adapter's kind. `pty`: the Session holder's terminal (POSIX pty or Windows ConPTY). */
-export type TerminalHostKind = 'tmux' | 'zellij' | 'herdr' | 'pty';
+export const MULTIPLEXER_TERMINAL_HOSTS = ['tmux', 'zellij', 'herdr', 'agent_manager', 'herdr_core'] as const;
+type MultiplexerTerminalHost = typeof MULTIPLEXER_TERMINAL_HOSTS[number];
+export type TerminalHostKind = MultiplexerTerminalHost | 'pty';
+
+export function isMultiplexerTerminalHost(value: unknown): value is MultiplexerTerminalHost {
+    return (MULTIPLEXER_TERMINAL_HOSTS as readonly unknown[]).includes(value);
+}
+
+/** A multiplexer that can host a provider-owned optional native client. */
+export function isProviderAttachTerminalHost(value: unknown): value is Exclude<MultiplexerTerminalHost, 'herdr_core'> {
+    return value !== 'herdr_core' && isMultiplexerTerminalHost(value);
+}
 
 export type TerminalInjectionFailurePhase =
     | 'liveness'

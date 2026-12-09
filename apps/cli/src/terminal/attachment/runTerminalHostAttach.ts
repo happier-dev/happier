@@ -22,7 +22,7 @@ export async function runTerminalHostAttach(
   params: Readonly<{ sessionId: string; terminal: Terminal; refreshRemoteControl?: boolean }>,
   runners: TerminalHostAttachRunners,
 ): Promise<number | null> {
-  if (params.terminal.mode === 'tmux') {
+  if (params.terminal.mode === 'tmux' || params.terminal.mode === 'agent_manager') {
     return await runners.runTmuxAttachFn({
       sessionId: params.sessionId,
       terminal: params.terminal,
@@ -37,6 +37,10 @@ export async function runTerminalHostAttach(
   }
   if (params.terminal.mode === 'herdr') {
     return await runners.runHerdrAttachFn({ terminal: params.terminal });
+  }
+  if (params.terminal.mode === 'herdr_core') {
+    const { runHerdrCoreAttach } = await import('./herdrCoreAttach');
+    return await runHerdrCoreAttach({ terminal: params.terminal });
   }
   // The Session's Agent terminal on the PTY host, through the process holding the Session.
   if (params.terminal.mode === 'pty') {

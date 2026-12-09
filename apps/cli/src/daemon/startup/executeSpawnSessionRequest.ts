@@ -46,9 +46,14 @@ import type { TeamCredentialLaunchFailureCode, TeamCredentialLaunchFailurePhase 
 import { prepareSessionTeamCredentialLaunch } from './prepareSessionTeamCredentialLaunch';
 import { validateEnvVarRecordStrict } from '@/terminal/runtime/envVarSanitization';
 import { resolveTerminalRequestFromSpawnOptions } from '@/terminal/runtime/terminalConfig';
+import { createDefaultTerminalHostAdapterInventory } from '@/integrations/terminal/host/defaultAdapters';
+import { resolveTerminalHost, resolveTerminalHostPlacementRefusal } from '@/integrations/terminal/host/resolveTerminalHost';
 import { prepareHerdrTerminalContext } from '@/terminal/runtime/prepareHerdrTerminalContext';
 import { resolveDaemonSessionTerminalPresentation } from '../sessions/resolveTrackedSessionTerminalPresentation';
 import { resolveTerminalHostUnavailableSpawnErrorDetail } from '@/integrations/terminal/host/errors';
+import { admitHerdrCore } from '@/integrations/herdrCore/adapter';
+import { resolveHerdrCoreSocketPath } from '@/integrations/herdrCore/endpoint';
+import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 import { resolveBackendExecutionSurfaces } from '@/agent/runtime/registry/engineRegistry';
 import { logger } from '@/ui/logger';
 import { resolveConcreteBackendTargetRefV2 } from '@/session/backendTargets/resolveConcreteBackendTargetRefs';
@@ -1074,6 +1079,38 @@ export async function executeSpawnSessionRequest(
                 configuration: { options: Object.fromEntries(Object.entries(options.sessionConfigOptionOverrides?.overrides ?? {})
                     .map(([id, option]) => [id, { value: option.value, updatedAtMs: option.updatedAt }])) },
             }, normalizedExistingSessionId, params.retainedTerminalRecovery);
+            if (terminalPresentation.kind !== 'none') {
+                const placementRefusal = resolveTerminalHostPlacementRefusal(
+                    selectedTerminalRequest.requested, Boolean(prepared.managedTargetPlacement),
+                );
+                if (placementRefusal) {
+                    return await refuseSpawn({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+                        errorMessage: placementRefusal.message });
+                }
+            }
+            if (selectedTerminalRequest.requested === 'agent_manager' && terminalPresentation.kind !== 'none') {
+                const inventory = await createDefaultTerminalHostAdapterInventory({
+                    happyHomeDir: configuration.happyHomeDir,
+                    preference: 'agent_manager',
+                });
+                const admission = resolveTerminalHost({
+                    ...inventory, preference: 'agent_manager', platform: { os: process.platform, arch: process.arch },
+                });
+                if (admission.status === 'disabled') {
+                    return await refuseSpawn({
+                        type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, errorMessage: admission.message,
+                        errorDetail: { kind: 'terminal_host_unavailable', host: 'agent_manager', reason: 'installation_unavailable' },
+                    });
+                }
+            }
+            if (selectedTerminalRequest.requested === 'herdr_core'
+                && terminalPresentation.kind !== 'none' && terminalPresentation.kind !== 'managed_terminal') {
+                return await refuseSpawn({
+                    type: 'error',
+                    errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+                    errorMessage: 'Herdr Core hosts Claude sessions that use the unified terminal. Enable it for Claude or choose another terminal host.',
+                });
+            }
             if (selectedTerminalRequest.requested === 'herdr' && terminalPresentation.kind !== 'none') {
                 const context = await prepareHerdrTerminalContext({ happyHomeDir: configuration.happyHomeDir,
                     sessionName: selectedTerminalRequest.herdr.sessionName,
@@ -1683,6 +1720,27 @@ export async function executeSpawnSessionRequest(
                 return await refuseSpawn(childEnvironment.result);
             }
             connectedServiceCleanupHandledByChildEnv = true;
+            if (selectedTerminalRequest.requested === 'herdr_core' && terminalPresentation.kind === 'managed_terminal') {
+                try {
+                    const core = await admitHerdrCore({ socketPath: resolveHerdrCoreSocketPath({
+                        env: buildScopedProcessEnv({
+                            baseEnv: params.processEnv ?? process.env,
+                            explicitEnv: childEnvironment.extraEnvForChild,
+                            unsetEnvKeys: childEnvironment.spawnEnvironment.unsetEnvKeys,
+                        }),
+                        cwd: directory,
+                    }) });
+                    // The runtime creates the managed terminal using the admitted endpoint.
+                    childEnvironment.extraEnvForChild.HC_SOCKET = core.socketPath;
+                } catch (error) {
+                    return await refuseSpawn({
+                        type: 'error',
+                        errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+                        errorMessage: error instanceof Error ? error.message : 'Herdr Core is unavailable on this machine.',
+                        errorDetail: resolveTerminalHostUnavailableSpawnErrorDetail(error),
+                    });
+                }
+            }
             const agentLaunchMaterials = childEnvironment.agentLaunchMaterials;
             // Resolve/validate the Agent early, but write its private launch
             // carrier only after the Account owner has materialized exact refs.

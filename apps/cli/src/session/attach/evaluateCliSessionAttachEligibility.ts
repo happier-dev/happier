@@ -1,3 +1,4 @@
+import { isProviderAttachTerminalHost } from '@happier-dev/agents';
 import {
   readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata,
   resolveAgentIdFromSessionMetadata,
@@ -282,7 +283,7 @@ export async function evaluateCliSessionAttachEligibility(
   const selectedHost = selectedTerminal?.mode === 'plain' ? selectedTerminal.requested : selectedTerminal?.mode;
   if (agentId && selectedTerminal && localControl?.supported === true && localControl.topology === 'shared'
     && localControl.attachStrategy === 'provider_attach' && metadata.startedBy === 'daemon' && sameMachineIdentity
-    && (selectedHost === 'tmux' || selectedHost === 'zellij' || selectedHost === 'herdr')) {
+    && isProviderAttachTerminalHost(selectedHost)) {
     // The controller's Switch owner prepares the selected presentation. Merely
     // having an independent native attach surface is not managed custody.
     return { eligible: true, agentId, attachStrategy: 'managed_provider_attach', attachScope: 'local',

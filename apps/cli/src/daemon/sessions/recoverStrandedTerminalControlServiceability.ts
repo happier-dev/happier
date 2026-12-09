@@ -1,6 +1,6 @@
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { isPidProvablyAbsent } from '@happier-dev/cli-common/process';
-import type { TerminalHostAdapter } from '@happier-dev/agents';
+import type { TerminalHostAdapter, TerminalHostHandle } from '@happier-dev/agents';
 import { SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { probeTerminalHostForRecovery } from '@/integrations/terminal/host/recoveryLiveness';
@@ -12,7 +12,7 @@ import { incompleteStopSession, type StopSessionResult } from './stopSessionCont
 import { verifySessionMetadataMutationCurrentness, type SessionMetadataMutationCurrentness } from '@/session/metadata/updateSessionMetadataWithRetry';
 import type { TerminalControlServiceabilityRetirementTarget } from './retireTerminalControlServiceability';
 import { isUnrecordedPlainRunner, readRetiredPlainRunnerObservation } from './plainRunnerRetirement';
-import { readTerminalHostAttachmentState } from '@/terminal/attachment/terminalAttachmentInfo';
+import { readTerminalHostAttachmentState, terminalMetadataMatchesHostHandle } from '@/terminal/attachment/terminalAttachmentInfo';
 import { configuration } from '@/configuration';
 
 function readNonEmptyString(value: unknown): string | null {
@@ -122,7 +122,23 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
     return incompleteStopSession('attachment_mismatch');
   }
 
-  const handle = buildTerminalHostProbeHandleFromMetadata(terminal);
+  let handle: TerminalHostHandle | null;
+  if (terminal.mode === 'herdr_core' || terminal.mode === 'agent_manager') {
+    if (!expectedAttachmentId) return incompleteStopSession('missing_topology_proof');
+    const attachment = await readTerminalHostAttachmentState({
+      happyHomeDir: configuration.happyHomeDir, sessionId: params.sessionId,
+    });
+    if (attachment.status !== 'present' || attachment.info.version !== 2) {
+      return incompleteStopSession('missing_topology_proof');
+    }
+    if (attachment.info.attachmentId !== expectedAttachmentId
+      || !terminalMetadataMatchesHostHandle(terminal, attachment.info.handle, expectedAttachmentId)) {
+      return incompleteStopSession('attachment_mismatch');
+    }
+    handle = attachment.info.handle;
+  } else {
+    handle = buildTerminalHostProbeHandleFromMetadata(terminal);
+  }
   if (!handle) return incompleteStopSession('missing_topology_proof');
   const adapters = await params.loadTerminalHostAdapters().catch(() => null);
   const adapter = adapters?.[handle.kind] ?? null;

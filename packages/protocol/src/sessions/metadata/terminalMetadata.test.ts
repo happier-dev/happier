@@ -55,6 +55,26 @@ describe('sessionMetadata terminal metadata', () => {
     }
   });
 
+  it('rejects a malformed local Herdr Core attachment identity without throwing', () => {
+    expect(protocol.normalizeHerdrCoreTerminalIdentity({ sessionName: 'work', socketPath: 31337, terminalId: 't1' })).toBeNull();
+  });
+
+  it('round-trips an exact Herdr Core terminal through the released reader and strict owner metadata', () => {
+    const terminal = {
+      mode: 'herdr_core',
+      requested: 'herdr_core',
+      herdrCore: { sessionName: 'work', socketPath: '/tmp/hc.sock', terminalId: 't1' },
+    };
+    const wire = protocol.projectSessionMetadataForWire({ terminal });
+    expect(wire).toEqual({ terminal: { ...terminal, mode: 'plain', requested: 'plain', hostKind: 'herdr_core', requestedHostKind: 'herdr_core' } });
+    if (!wire || typeof wire !== 'object' || !('terminal' in wire)) throw new Error('Missing terminal projection');
+    const releasedTerminal = ReleasedUiTerminalSchema.parse(wire.terminal);
+    expect(protocol.normalizeSessionMetadataForRead({ terminal: releasedTerminal })).toEqual({ terminal });
+    const owner = protocol.createSessionTerminalMetadataSchema(z, 'owner');
+    expect(owner.parse(terminal)).toEqual(terminal);
+    expect(owner.safeParse({ ...terminal, herdrCore: { ...terminal.herdrCore, paneId: 'foreign' } }).success).toBe(false);
+  });
+
   it('removes recognized wire selectors before a canonical host change is written', () => {
     const domain = protocol.normalizeSessionMetadataForRead({ terminal: { mode: 'plain', hostKind: 'herdr', requested: 'plain', requestedHostKind: 'herdr' } });
     const wire = protocol.projectSessionMetadataForWire({ terminal: { ...domain.terminal, mode: 'tmux', requested: 'tmux', tmux: { target: 'work:1' } } });

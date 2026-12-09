@@ -10,6 +10,14 @@ describe('resolveTerminalRequestFromSpawnOptions', () => {
     })).toEqual({ requested: 'herdr', herdr: { sessionName: 'work' } });
   });
 
+  it('keeps an explicit Herdr Core request ahead of inherited tmux context', () => {
+    expect(resolveTerminalRequestFromSpawnOptions({
+      happyHomeDir: '/tmp/happier',
+      terminal: { mode: 'herdr_core' },
+      environmentVariables: { TMUX_SESSION_NAME: 'ambient' },
+    })).toEqual({ requested: 'herdr_core' });
+  });
+
   it('prefers typed terminal config over legacy TMUX_* env vars', () => {
     const resolved = resolveTerminalRequestFromSpawnOptions({
       happyHomeDir: '/home/user/.happy',

@@ -81,7 +81,7 @@ function createTmuxPromptBufferName(): string {
 
 function handleFields(handle: TerminalHostHandle): Pick<Extract<TerminalInputInjectionResult, { status: 'injected' }>, 'hostKind' | 'hostSessionName' | 'paneId'> {
   return {
-    hostKind: 'tmux',
+    hostKind: handle.kind,
     hostSessionName: handle.sessionName,
     ...(handle.paneId ? { paneId: handle.paneId } : {}),
   };
@@ -198,6 +198,7 @@ export function createTmuxTerminalHostAdapter(params?: Readonly<{
   function createControlPort(handle: TerminalHostHandle) {
     const handleTmux = tmuxForHandle(handle);
     return createTmuxTerminalControlPort({
+      hostKind: handle.kind,
       chunkSize: resolveTmuxSendKeysChunkSize(environment),
       target: targetFromHandle(handle),
       executor: (args, options) => handleTmux.executeTmuxCommand(

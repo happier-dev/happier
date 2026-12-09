@@ -8,10 +8,12 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { resolveTerminalHost } from '@/sync/domains/settings/terminalSettings';
+import { readMachineTerminalHostSetting } from '@happier-dev/protocol/actions/settings/machineTerminalHostSetting';
+import { type TerminalHost } from '@/sync/domains/settings/terminalSettings';
 import { useSettingsSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
-import { fireAndForget } from '@/utils/system/fireAndForget';
+
+import { machineTerminalHostLabel, useMachineTerminalHostChoice } from './useMachineTerminalHostChoice';
 
 /**
  * How new sessions on this machine use a terminal host (Terminal sub-page): follow the account's host,
@@ -26,32 +28,16 @@ export const MachineTerminalSettingsSection = React.memo(function MachineTermina
 }>) {
     const { machineId, tmuxAvailable } = props;
     const stopExecution = useMountedActionExecution(props.serverId);
-    const { tmuxOverride, tmuxOverrideEnabled, selectedGlobalTerminalHost, selectedMachineTerminalHost } = useSettingsSelector(settings => {
-        const tmuxOverride = machineId && Object.hasOwn(settings.sessionTmuxByMachineId, machineId)
-            ? settings.sessionTmuxByMachineId[machineId] : undefined;
-        return {
-            tmuxOverride,
-            tmuxOverrideEnabled: Boolean(tmuxOverride || (machineId && Object.hasOwn(settings.sessionTerminalHostByMachineId, machineId))),
-            selectedGlobalTerminalHost: resolveTerminalHost({ settings, machineId: null }),
-            selectedMachineTerminalHost: resolveTerminalHost({ settings, machineId }),
-        };
-    }, ['sessionTerminalHost', 'sessionUseTmux', 'sessionTerminalHostByMachineId', 'sessionTmuxByMachineId']);
-
-    const setTmuxOverrideEnabled = React.useCallback((enabled: boolean) => {
-        if (!machineId) return;
-        fireAndForget((async () => {
-            const result = await stopExecution.execute('settings.set', { anchor: 'machines.terminal.host', key: machineId,
-                value: { host: enabled ? selectedGlobalTerminalHost : null } });
-            if (!result.ok) Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(result, t('common.requestFailed')));
-        })(), { tag: 'MachineTerminalSettingsSection.setTerminalHostOverride' });
-    }, [machineId, stopExecution, selectedGlobalTerminalHost]);
+    const hostChoice = useMachineTerminalHostChoice({ serverId: props.serverId, machineId, tmuxAvailable });
+    const { overridden: tmuxOverrideEnabled, value: selectedMachineTerminalHost, setOverridden: setTmuxOverrideEnabled } = hostChoice;
+    const tmuxOverride = useSettingsSelector(settings => readMachineTerminalHostSetting(settings, machineId).tmux,
+        ['sessionTerminalHost', 'sessionUseTmux', 'sessionTerminalHostByMachineId', 'sessionTmuxByMachineId']);
 
     const updateTmuxOverride = React.useCallback(async (patch: Partial<NonNullable<typeof tmuxOverride>>) => {
         if (!machineId || !tmuxOverride) return false;
-        const { useTmux: _host, ...tmux } = patch;
         try {
             const result = await stopExecution.execute('settings.set', { anchor: 'machines.terminal.host', key: machineId,
-                value: { tmux } });
+                value: { tmux: patch } });
             if (!result.ok) Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(result, t('common.requestFailed')));
             return result.ok;
         } catch {
@@ -59,19 +45,6 @@ export const MachineTerminalSettingsSection = React.memo(function MachineTermina
             return false;
         }
     }, [machineId, stopExecution, tmuxOverride]);
-
-    const setTerminalHostOverride = React.useCallback((next: 'none' | 'tmux' | 'zellij' | 'herdr') => {
-        if (next === 'tmux' && tmuxAvailable === false) {
-            Modal.alert(t('common.error'), t('machine.tmux.notDetectedMessage'));
-            return;
-        }
-        if (!machineId) return;
-        fireAndForget((async () => {
-            const result = await stopExecution.execute('settings.set', { anchor: 'machines.terminal.host', key: machineId,
-                value: { host: next } });
-            if (!result.ok) Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(result, t('common.requestFailed')));
-        })(), { tag: 'MachineTerminalSettingsSection.setTerminalHost' });
-    }, [tmuxAvailable, machineId, stopExecution]);
 
     return (
         <ItemGroup title={t('settingsSessionPages.runtime.terminalSection')} description={t('settingsSessionPages.runtime.pageDescription')}>
@@ -87,10 +60,7 @@ export const MachineTerminalSettingsSection = React.memo(function MachineTermina
                 <Item
                     testID="machine-terminal-effective-host"
                     title={t('settingsSessionPages.runtime.terminalHostTitle')}
-                    subtitle={selectedMachineTerminalHost === 'none'
-                        ? t('settingsSessionPages.runtime.terminalHostNone')
-                        : selectedMachineTerminalHost === 'herdr' ? 'Herdr'
-                            : selectedMachineTerminalHost === 'zellij' ? 'Zellij' : 'tmux'}
+                    subtitle={machineTerminalHostLabel(selectedMachineTerminalHost)}
                     mode="info"
                     showChevron={false}
                 />
@@ -98,16 +68,11 @@ export const MachineTerminalSettingsSection = React.memo(function MachineTermina
 
             {tmuxOverrideEnabled && (
                 <>
-                    <SegmentedChoiceItem<'none' | 'tmux' | 'zellij' | 'herdr'>
+                    <SegmentedChoiceItem<TerminalHost>
                         title={t('settingsSessionPages.runtime.terminalHostTitle')}
-                        options={[
-                            { id: 'none', label: t('settingsSessionPages.runtime.terminalHostNone') },
-                            { id: 'tmux', label: 'tmux', unavailableReason: tmuxAvailable === false ? t('machine.tmux.notDetectedSubtitle') : undefined },
-                            { id: 'zellij', label: 'Zellij' },
-                            { id: 'herdr', label: 'Herdr' },
-                        ]}
+                        options={hostChoice.options}
                         value={selectedMachineTerminalHost}
-                        onChange={setTerminalHostOverride}
+                        onChange={hostChoice.select}
                     />
 
                     {selectedMachineTerminalHost === 'tmux' && tmuxOverride && (

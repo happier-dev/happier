@@ -9878,6 +9878,25 @@ headless and routes supported interactive runners into the selected host.
 and webhook completion for zellij and Herdr. Agent runtime factories supply the
 runtime and its local-control capabilities; `engineRegistry/nativeAgentSession.ts`
 binds their terminal or provider-attach surface into the existing mode loop.
+
+Agent Manager is an explicit terminal-host preference. Its adapter creates a terminal
+row, uses the one-shot private launch handoff, and records the row id, its tmux
+session and window, and the private server socket. The existing tmux transport
+services control and liveness against that exact socket. Cleanup closes the Agent
+Manager row and requires positive absence at the recorded tmux target.
+
+Herdr Core is an explicit terminal-host preference for the unified Claude
+runtime. The daemon checks the exact endpoint selected by the Session's launch
+environment and working directory against Herdr Core's generation and methods
+before starting the controller. The runtime adapter checks that same endpoint
+before creating the managed terminal, and hands off the private launch through
+the shared one-shot terminal launch spec. Headless runtimes keep their usual
+presentation. Managed Session targets cannot use the daemon machine's external
+terminal host. Herdr Core attach and control use the recorded socket and terminal
+address. The managed runner's command and session label distinguish it from a
+replacement shell at that address. Confirmed-dead retirement removes a finished
+owned terminal and leaves a live replacement shell available.
+
 Initial native configuration options combine persisted metadata and launch preferences
 through the canonical configuration-intent writer and snapshot reader, preserving
 per-option timestamp precedence. Initial model selection already uses the canonical

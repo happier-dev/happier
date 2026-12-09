@@ -13,7 +13,7 @@ import type { FeatureId } from '../../features/catalog.js';
 import { MCP_SERVER_TOOLS_SET_ACTION_ID_V1 } from '../../mcp/servers/serverActionIdsV1.js';
 import { McpToolLoadingV1Schema } from '../../mcp/servers/settingsV1.js';
 import { getUiFeatureDefinition } from './featurePreferenceMutations.js';
-import { machineDirectConnectionStorage } from './accountSettingBindings.js';
+import { MACHINE_TERMINAL_HOSTS, machineDirectConnectionStorage } from './accountSettingBindings.js';
 
 /** Keep shared search placement aligned with the registry that places UI feature switches. */
 function featureToggleSection(featureId: FeatureId) {
@@ -936,7 +936,11 @@ export const BUILT_IN_SETTINGS_METADATA_V1 = lazyActionSpecArray(() => ([
   {"anchor":"session.providerLimits","pageId":"session","sectionId":"session.detailedBehavior","titleKey":"settingsSession.providerLimits.title","title":"Limits and usage","descriptionKey":"settingsSession.providerLimits.entrySubtitle","description":"Usage-limit recovery and the usage gauge shown beside the composer.","sectionTitleKey":"settingsSession.detailedBehavior.title","targetKinds":[],"sensitive":false},
   {"anchor":"session.resume","pageId":"session","sectionId":"session.detailedBehavior","titleKey":"settingsSession.resume.title","title":"Resume and handoff","descriptionKey":"settingsSession.resume.entrySubtitle","description":"Replay-based resume and defaults for moving sessions between machines.","sectionTitleKey":"settingsSession.detailedBehavior.title","targetKinds":[],"sensitive":false},
   {"anchor":"session.runtime","pageId":"session","sectionId":"session.detailedBehavior","titleKey":"settingsSession.runtime.title","title":"Runtime and terminal","descriptionKey":"settingsSession.runtime.entrySubtitle","description":"Start new sessions inside tmux on your machines.","sectionTitleKey":"settingsSession.detailedBehavior.title","targetKinds":[],"sensitive":false},
-  {"anchor":"session.runtime.host","pageId":"session","sectionId":"session.runtime.terminal","titleKey":"settingsSessionPages.runtime.terminalHostTitle","title":"Terminal host for new sessions","sectionTitleKey":"settingsSessionPages.runtime.terminalSection","storage":{"scope":"account","kind":"owner","access":"read_write","allowedValues":["none","tmux","zellij","herdr"],"owner":"terminalHostStorage"},"targetKinds":[],"sensitive":false},
+  { anchor: 'session.runtime.host', pageId: 'session', sectionId: 'session.runtime.terminal',
+    titleKey: 'settingsSessionPages.runtime.terminalHostTitle', title: 'Terminal host for new sessions',
+    sectionTitleKey: 'settingsSessionPages.runtime.terminalSection',
+    storage: { scope: 'account', kind: 'owner', access: 'read_write', allowedValues: MACHINE_TERMINAL_HOSTS, owner: 'terminalHostStorage' },
+    targetKinds: [], sensitive: false },
   { anchor: 'machines.connection.direct', pageId: 'machines', sectionId: 'machines.connection', titleKey: 'settingsConnections.machineSettingTitle',
     title: 'Connection for this machine', description: 'Set the machine ID as key and choose default to follow the Account, direct, or relay for this machine only.',
     storage: { scope: 'account', kind: 'machineDirectConnection', key: 'peerMediationPreferencesV1', access: 'read_write',

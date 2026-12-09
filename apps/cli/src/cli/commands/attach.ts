@@ -181,9 +181,10 @@ export async function runTmuxAttach(params: {
     delete env.TMUX_PANE;
   }
   const spawnTmuxFn = deps?.spawnTmuxFn ?? spawnTmux;
+  const scopedArgs = (args: string[]) => plan.socketPath ? ['-S', plan.socketPath, ...args] : args;
 
   const selectExit = await spawnTmuxFn({
-    args: plan.selectWindowArgs,
+    args: scopedArgs(plan.selectWindowArgs),
     env,
     stdio: 'ignore',
   });
@@ -195,13 +196,16 @@ export async function runTmuxAttach(params: {
 
   if (params.refreshRemoteControl === true) {
     await spawnTmuxFn({
-      args: ['send-keys', '-t', plan.target, 'C-l'],
+      args: scopedArgs(['send-keys', '-t', plan.target, 'C-l']),
       env,
       stdio: 'ignore',
     });
   }
 
   if (!plan.shouldAttach) return 0;
+  if (plan.socketPath) {
+    return await spawnTmuxFn({ args: scopedArgs(plan.attachSessionArgs), env, stdio: 'inherit' });
+  }
 
   const singleWindowAttachPlan = createTmuxSingleWindowAttachPlan({
     sessionId: params.sessionId,

@@ -26,7 +26,7 @@ import { actionOperationStore } from '@/sync/domains/actionOperations/actionOper
 import { useAccountSettingsScope, useApplyAuthoringMemoryDelta } from '@/sync/store/settingsWriters';
 import { rememberLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
 import { storage, useSetting } from '@/sync/domains/state/storage';
-import { resolveTerminalSpawnOptions } from '@/sync/domains/settings/terminalSettings';
+import { resolveTerminalSpawnOptions, TERMINAL_HOST_DISPLAY_NAMES } from '@/sync/domains/settings/terminalSettings';
 import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveNewSessionServerTarget } from '@/sync/domains/server/selection/serverSelectionResolver';
 import { getMissingRequiredConfigEnvVarNames } from '@/utils/profiles/profileConfigRequirements';
@@ -2478,7 +2478,7 @@ export function useCreateNewSession(params: Readonly<{
                         launchDialogs.alert(
                             t('newSession.terminalHostUnavailableTitle'),
                             t('newSession.terminalHostUnavailableBody', {
-                                host: actionResult.result.terminalHostError.host === 'herdr' ? 'Herdr' : 'Zellij',
+                                host: TERMINAL_HOST_DISPLAY_NAMES[actionResult.result.terminalHostError.host],
                             }),
                         );
                         current.setIsCreating(false);

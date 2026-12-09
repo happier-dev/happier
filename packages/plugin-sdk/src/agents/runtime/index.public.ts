@@ -332,6 +332,7 @@ export type { AgentSessionRuntimeContext } from '../../agentRuntime/projections.
 export type { AgentSessionRuntimeEvent } from '../../agentRuntime/projections.js';
 export { AgentSessionRuntimeEventSchema } from '../../agentRuntime/projections.js';
 export type { AgentSessionRuntimeFactory } from '../../agentRuntime/projections.js';
+export { resolveProviderAttachStartingMode } from '../../agentRuntime/controls.js';
 export type { AgentSessionSendRequest } from '../../agentRuntime/projections.js';
 export type { AgentSessionSendResult } from '../../agentRuntime/projections.js';
 export type { AgentSessionStartupInstructions } from '../../agentRuntime/projections.js';
