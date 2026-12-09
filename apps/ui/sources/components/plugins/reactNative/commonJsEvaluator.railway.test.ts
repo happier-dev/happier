@@ -49,7 +49,7 @@ describe('Railway portable Account artifact', () => {
             const resource = result.resource.value;
             if (resource === undefined) throw new Error('Missing resource value');
             expect(await kit.invokeAction('bootstrap', { resource }, { surface: 'plugin' }))
-                .toMatchObject({ kind: 'native', guestHome: { daemonStartup: 'native-process' } });
+                .toMatchObject({ kind: 'native', daemonStartup: 'native-process' });
             const guestPath = join(vendor.home, 'portable-private');
             const bytesBase64 = 'AP9BQkM=';
             expect(await kit.invokeAction('put-file', { resource, guestPath, bytesBase64, mode: 0o600 }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
