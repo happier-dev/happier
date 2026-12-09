@@ -1309,9 +1309,11 @@ const ConnectedAccountServiceController = React.memo(
     }, [acceptAttemptResponse, accountLifetime, assertCapturedAccountCurrent, attempt, beginIntent, cancelDiscardedAttempt, errorPhase, executeAction, expectedActiveServer, isControllerCurrent, getLifecycleSignal,
         pendingIntent, refreshDescription, retryingDescription, serverId]);
 
+    const registryModes = accountDescriptionResponse && accountDescriptionResponse.status !== 'described'
+        ? undefined : registryEntry?.authenticationModes;
     const descriptorModes = React.useMemo(() => (
-        description?.descriptor.authentication.modes ?? declaredAuthentication?.modes ?? registryEntry?.authenticationModes ?? []
-    ).filter(offersMode), [description, declaredAuthentication, registryEntry?.authenticationModes, offersMode]);
+        description?.descriptor.authentication.modes ?? declaredAuthentication?.modes ?? registryModes ?? []
+    ).filter(offersMode), [description, declaredAuthentication, registryModes, offersMode]);
     const canReadActiveMode = description !== null || selectedModeIsPortable && pendingIntent?.kind === 'reconnect';
     const activeMode: PluginConnectedAccountAuthenticationModeV2 | null =
         configuration?.mode ?? (canReadActiveMode ? descriptorModes.find(candidate => candidate.id === activeModeId) : null)
