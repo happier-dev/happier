@@ -131,11 +131,11 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
 
     const rows = React.useMemo(() => {
         const inventoryRows = selectLocalServiceInventoryPresentationRows(feeds.inventoryState);
-        const launcherTargets = selectLocalServiceLaunchTargets(feeds.launcherState);
         return buildLocalServiceRows({
             inventoryRows,
-            launcherTargets,
+            launchTargets: feeds.launcherState ? selectLocalServiceLaunchTargets(feeds.launcherState) : [],
             sessionId,
+            scope: 'workspace',
         }).filter((row) => !row.internal && row.scope === 'thisSession');
     }, [feeds.inventoryState, feeds.launcherState, sessionId]);
 

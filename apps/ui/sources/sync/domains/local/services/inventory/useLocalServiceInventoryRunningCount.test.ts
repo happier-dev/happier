@@ -57,6 +57,22 @@ it('renders exact received Services counts in the passive rail badge and overflo
     } finally { await signal.unmount(); await badge.unmount(); }
 });
 
+it('keeps the Session header mounted when a received running summary precedes its launcher rows', async () => {
+    const { SessionHeaderRunningProgramsPill } = await import('@/components/sessions/localServices/SessionHeaderRunningProgramsPill');
+    const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+    const serverId = await homes.addHome({ name: 'Session header', serverUrl: 'https://session-header.example.test', accountId: 'owner', currentAccount: true });
+    storage.setState({ profileScope: { serverId, accountId: 'owner' } });
+    const machine = createMachineFixture({ id: 'machine-a', storageMode: 'plain', daemonStateVersion: 1,
+        daemonState: { status: 'running', localServices: { v: 1, state: 'ready', runningCount: 1 } } });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine]);
+    const screen = await renderScreen(React.createElement(AppPaneProvider, {
+        children: React.createElement(SessionHeaderRunningProgramsPill, { sessionId: 'session-a', serverId, machineId: machine.id }),
+    }));
+    try {
+        expect(screen.findHostByTestId('session-running-programs-pill')).toBeNull();
+    } finally { await screen.unmount(); }
+});
+
 it('passively reads received Machine summaries and does not render layout for positive count changes', async () => {
     const serverId = await homes.addHome({ name: 'Service counts', serverUrl: 'https://service-counts.example.test', accountId: 'owner', currentAccount: true });
     const machine = createMachineFixture({ id: 'machine-a', storageMode: 'plain', daemonStateVersion: 1,
