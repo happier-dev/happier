@@ -67,8 +67,8 @@ The unified runtime needs a terminal host that can hold the Claude Code TUI and 
 - **tmux** — use your system `tmux` installation.
 - **zellij** — use Happier’s bundled zellij.
 - **Herdr** — use a supported local Herdr installation.
-- **Agent Manager** (0.3 development) — requires Agent Manager 0.50.0 or newer and tmux on macOS, Linux, or WSL2.
-- **Herdr Core (hc)** (0.3 development) — start a compatible Herdr Core server on the target machine before launching a session.
+
+For app-started sessions in 0.3 development builds, the [Session settings or Machine override](/sessions/session-settings#terminal-host-for-new-sessions) also offers **Agent Manager** and **Herdr Core (hc)**. Agent Manager opens a separate terminal row and requires version 0.50.0 or newer and tmux on macOS, Linux, or WSL2.
 
 ### macOS and Linux
 
@@ -83,6 +83,16 @@ The unified runtime needs a terminal host that can hold the Claude Code TUI and 
 With Herdr selected, an app-created unified session puts the Happier runner and its Claude child in one Herdr pane. If `happier claude` starts inside an existing Herdr pane, Happier reuses that pane too instead of creating another provider pane. The Happier wrapper owns the Claude child process; a user-owned Herdr pane remains intact when the session stops.
 
 For these same-pane sessions, a private lifetime channel lets the surviving launcher attempt to clean up Claude and its descendants if the Happier controller exits abruptly. This does not close your shell pane. OS process-discovery or signalling failures can leave descendants running; unverified cleanup is reported in Happier’s default file log, or by a fixed diagnostic from the surviving launcher. Cleanup cannot run if the launcher itself is also killed or cannot run. Independently recoverable terminal hosts retain their existing lifecycle.
+
+### Herdr Core
+
+Herdr Core (`hc`) is a separate host in 0.3 development builds. Choose **Herdr Core (hc)** as the Account default or in a Machine override. **Auto** continues to use tmux or zellij on macOS and Linux.
+
+- Start a compatible core on the target machine with `hc server start` before launching a session. If Happier reports an unsupported Core API, run `hc update`. The daemon uses `HC_SOCKET` or `HC_SESSION` from its environment, or Core's default socket. If you set a custom socket in Core's `config.toml`, also set `HC_SOCKET` in the daemon's environment.
+- Enable the Claude unified terminal to host Claude on Core. Other Agents that open an interactive terminal require a different host. Headless Agents can start as usual with no Core terminal.
+- If a live local terminal has a Herdr space for the session's directory or an ancestor, Happier uses the closest matching space. Otherwise the session starts unplaced. Herdr shows the status reported by Claude Code.
+- Run `happier attach <session-id>` on the owning machine. From inside the same core, switch to the terminal named by Happier. If Claude is waiting for a permission answer, Happier holds your app prompt until the terminal can accept it. If you still have an unfinished terminal draft when the write budget expires, the app prompt fails and won't be delivered late.
+- Stop in Happier to close the owned terminal. Happier removes its terminal record when Claude exits. If Core has restarted a shell in that terminal, Happier leaves the shell open. If a Core restart removed the old terminal, resuming the session starts Claude in a new terminal.
 
 ### Windows
 

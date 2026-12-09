@@ -40,8 +40,8 @@ What happens depends on how that session was started:
 
 - **tmux-backed session**: Happier reattaches you to the live tmux session
 - **zellij- or Herdr-hosted session**: Happier opens the existing pane that owns the session
-- **Agent Manager-hosted session** (0.3 development): Happier opens the existing window on the recorded tmux server
-- **Herdr Core-hosted Claude session** (0.3 development): Happier attaches to its existing terminal on the recorded core
+- **Agent Manager-hosted session** (0.3 development): Happier opens the existing window on Agent Manager's tmux server. If your shell is already on that server, Happier switches the current client to the session window.
+- **Herdr Core-hosted Claude session** (0.3 development): Happier runs `hc attach` on the recorded core. If your shell is already on that core, Happier tells you which terminal to switch to in Herdr.
 - **Windows Terminal session**: Happier focuses the existing Windows Terminal host for that session
 - **Windows Console session**: Happier brings the existing console host to the foreground
 - **provider-native attach session**: Happier uses the provider’s own attach flow for that session
@@ -68,7 +68,7 @@ Attach support depends on the session type.
 
 Happier can host supported sessions in `tmux`, zellij, or Herdr on macOS and Linux. In 0.3 development builds, you can also choose **Agent Manager** as an account default or machine override. Agent Manager requires version 0.50.0 or newer and tmux on the selected machine. Run `happier attach <session-id>` on that machine to open the existing tmux window on Agent Manager's server.
 
-Herdr Core hosting in 0.3 development builds is available for [Claude unified terminal sessions](/sessions/claude-unified-terminal) with a compatible core already running on the target machine. Run the same attach command from that machine.
+Herdr Core hosting in 0.3 development builds is available for [Claude unified terminal sessions](/sessions/claude-unified-terminal#herdr-core) with a compatible core already running on the target machine. Run the same attach command from that machine with `hc` on your `PATH`.
 
 Requirements:
 

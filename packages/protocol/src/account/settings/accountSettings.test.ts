@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { buildSettingArtifacts } from '../../settings/registry/buildSettingArtifacts.js';
+import { readReleasedFlatPluginSettingValue } from './releasedFlatPluginSettings.js';
 
 describe('released Session row layout ingress', () => {
   it.each([
@@ -36,6 +37,7 @@ describe('released Session row layout ingress', () => {
 });
 
 import {
+  ACCOUNT_SETTING_ARTIFACTS,
   ACCOUNT_SETTING_DEFINITIONS,
   AccountSettingsSchema,
   ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION,
@@ -2262,5 +2264,19 @@ describe('retained Claude unified terminal response locations', () => {
       claudeUnifiedTerminalPermissionResponseLocation: 'terminal_only',
     });
     expect(accountSettingsParse({})).not.toHaveProperty('claudeUnifiedTerminalQuestionResponseLocation');
+  });
+});
+
+describe('released Claude terminal host preference', () => {
+  it('reads a 0.2 Core selection as Auto without rewriting the retained Account data', () => {
+    const stored = Object.freeze({ claudeUnifiedTerminalEnabled: true, claudeUnifiedTerminalHost: 'herdr_core' });
+    const settings = accountSettingsParse(stored);
+    const localId = 'claudeUnifiedTerminalHost';
+    const hostDefaults = ACCOUNT_SETTING_ARTIFACTS.defaults;
+
+    expect(readReleasedFlatPluginSettingValue({ settings, localId, hostDefaults })).toBe('auto');
+    expect(readReleasedFlatPluginSettingValue({ settings: stored, localId, hostDefaults })).toBe('auto');
+    expect(stored.claudeUnifiedTerminalHost).toBe('herdr_core');
+    expect(readReleasedFlatPluginSettingValue({ settings: { ...stored, claudeUnifiedTerminalHost: 'tmux' }, localId, hostDefaults })).toBe('tmux');
   });
 });

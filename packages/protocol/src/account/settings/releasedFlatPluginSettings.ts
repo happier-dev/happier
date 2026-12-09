@@ -21,5 +21,9 @@ export function readReleasedFlatPluginSettingValue(params: Readonly<{
     if (!isReleasedFlatPluginSettingKey({ localId, hostDefaults: params.hostDefaults })) return undefined;
     const settings = params.settings;
     if (!settings || typeof settings !== 'object' || !Object.hasOwn(settings, localId)) return undefined;
-    return settings[localId];
+    const value = settings[localId];
+    // The global Session/Machine selector now owns Core selection. Keep the
+    // released value intact in the Account document for older readers.
+    if (localId === 'claudeUnifiedTerminalHost' && value === 'herdr_core') return 'auto';
+    return value;
 }
