@@ -384,6 +384,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             editSettings: "Edita la configuració",
             starting: ({ name }: { name: string }) => `Iniciant ${name}`,
             startFailed: ({ name }: { name: string }) => `No s’ha pogut iniciar ${name}`,
+            startFailedQueued: 'No s’ha pogut iniciar · el teu missatge continua a la cua',
             readyIn: ({ name, time }: { name: string; time: string }) => `${name} a punt en ${time}`,
             ready: ({ name }: { name: string }) => `${name} és a punt`,
             setupFailedCause: "La màquina s’ha unit, però un pas de configuració no ha acabat. Tornar-ho a provar torna a executar la configuració a la mateixa màquina.",

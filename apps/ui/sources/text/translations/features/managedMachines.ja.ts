@@ -384,6 +384,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             editSettings: "設定を編集",
             starting: ({ name }: { name: string }) => `${name} を起動中`,
             startFailed: ({ name }: { name: string }) => `${name} を起動できませんでした`,
+            startFailedQueued: '起動できませんでした · メッセージはまだキュー内にあります',
             readyIn: ({ name, time }: { name: string; time: string }) => `${name} は ${time} で準備完了`,
             ready: ({ name }: { name: string }) => `${name} の準備ができました`,
             setupFailedCause: "マシンは参加しましたが、セットアップの手順が完了しませんでした。再試行すると同じマシンでセットアップをもう一度実行します。",

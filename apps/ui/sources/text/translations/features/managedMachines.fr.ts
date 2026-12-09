@@ -384,6 +384,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             editSettings: "Modifier les réglages",
             starting: ({ name }: { name: string }) => `Démarrage de ${name}`,
             startFailed: ({ name }: { name: string }) => `Impossible de démarrer ${name}`,
+            startFailedQueued: 'Impossible de démarrer · votre message est toujours en file d’attente',
             readyIn: ({ name, time }: { name: string; time: string }) => `${name} prête en ${time}`,
             ready: ({ name }: { name: string }) => `${name} est prête`,
             setupFailedCause: "La machine a rejoint, mais une étape de configuration ne s’est pas terminée. Une nouvelle tentative relance la configuration sur la même machine.",

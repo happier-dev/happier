@@ -384,6 +384,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             editSettings: "Изменить настройки",
             starting: ({ name }: { name: string }) => `Запуск ${name}`,
             startFailed: ({ name }: { name: string }) => `Не удалось запустить ${name}`,
+            startFailedQueued: 'Не удалось запустить · сообщение всё ещё в очереди',
             readyIn: ({ name, time }: { name: string; time: string }) => `${name} готова за ${time}`,
             ready: ({ name }: { name: string }) => `${name} готова`,
             setupFailedCause: "Машина подключилась, но шаг настройки не завершился. Повторная попытка снова запустит настройку на той же машине.",

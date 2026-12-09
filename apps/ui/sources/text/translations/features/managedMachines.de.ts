@@ -384,6 +384,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             editSettings: "Einstellungen bearbeiten",
             starting: ({ name }: { name: string }) => `${name} wird gestartet`,
             startFailed: ({ name }: { name: string }) => `${name} konnte nicht gestartet werden`,
+            startFailedQueued: 'Start fehlgeschlagen · deine Nachricht bleibt in der Warteschlange',
             readyIn: ({ name, time }: { name: string; time: string }) => `${name} in ${time} bereit`,
             ready: ({ name }: { name: string }) => `${name} ist bereit`,
             setupFailedCause: "Der Rechner ist beigetreten, aber ein Einrichtungsschritt wurde nicht abgeschlossen. Ein erneuter Versuch führt die Einrichtung auf demselben Rechner erneut aus.",

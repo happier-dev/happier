@@ -384,6 +384,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             editSettings: "编辑设置",
             starting: ({ name }: { name: string }) => `正在启动 ${name}`,
             startFailed: ({ name }: { name: string }) => `无法启动 ${name}`,
+            startFailedQueued: '无法启动 · 你的消息仍在队列中',
             readyIn: ({ name, time }: { name: string; time: string }) => `${name} 已就绪，用时 ${time}`,
             ready: ({ name }: { name: string }) => `${name} 已就绪`,
             setupFailedCause: "机器已加入，但有一个设置步骤未完成。重试会在同一台机器上重新运行设置。",

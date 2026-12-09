@@ -886,7 +886,7 @@ export const en = {
         graceTitle: 'History kept for',
         limitOnPlan: ({ limit, plan }: { limit: string; plan: string }) => `${limit} on ${plan}`,
         gigabytesUnit: 'GB',
-        daysUnit: ({ count }: { count: number }) => (count === 1 ? 'day' : `days`),
+        daysUnit: ({ count }: { count: number }): string => (count === 1 ? 'day' : `days`),
         meta: {
             allDefault: 'Every limit is on its default',
             changed: ({ count }: { count: number }) => (count === 1 ? '1 limit changed from its default' : `${count} limits changed from their defaults`),

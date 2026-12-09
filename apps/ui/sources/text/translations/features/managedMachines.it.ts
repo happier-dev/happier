@@ -384,6 +384,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             editSettings: "Modifica impostazioni",
             starting: ({ name }: { name: string }) => `Avvio di ${name}`,
             startFailed: ({ name }: { name: string }) => `Impossibile avviare ${name}`,
+            startFailedQueued: 'Impossibile avviare · il tuo messaggio è ancora in coda',
             readyIn: ({ name, time }: { name: string; time: string }) => `${name} pronta in ${time}`,
             ready: ({ name }: { name: string }) => `${name} è pronta`,
             setupFailedCause: "La macchina si è unita, ma un passaggio di configurazione non è terminato. Un nuovo tentativo riesegue la configurazione sulla stessa macchina.",
