@@ -342,9 +342,14 @@ export const RetainedPresentationPortalHost = React.memo(function RetainedPresen
     const geometryDemanded = entries.some(entry => entry.visible && entry.refreshGeometry !== undefined);
     React.useEffect(() => {
         if (!store || !geometryDemanded || Platform.OS !== 'web' || typeof window === 'undefined') return;
-        const refresh = (event: Event) => { store.refreshPortalGeometry(event.target); measureOrigin(); };
-        window.addEventListener('scroll', refresh, true);
-        window.addEventListener('resize', refresh);
+        const refresh = (event: Event) => {
+            store.refreshPortalGeometry(event.target);
+            if (event.type !== 'scroll' || scrollTargetCanMoveOverlay(event.target, overlayRef.current)) {
+                measureOrigin();
+            }
+        };
+        window.addEventListener('scroll', refresh, { capture: true, passive: true });
+        window.addEventListener('resize', refresh, { passive: true });
         return () => { window.removeEventListener('scroll', refresh, true); window.removeEventListener('resize', refresh); };
     }, [geometryDemanded, measureOrigin, store]);
     React.useLayoutEffect(() => {
@@ -353,13 +358,12 @@ export const RetainedPresentationPortalHost = React.memo(function RetainedPresen
     }, [geometryDemanded, measureOrigin]);
     // A destination can occupy a split pane rather than the whole window. Binders measure in
     // window coordinates; subtract this portal's live origin without moving its retained DOM.
-    // When no portal slots are mounted (`entries.length === 0`), `origin` is unused; skip the
-    // imperative `measureInWindow` bridge call on every root commit.
+    // Measure on initial entry activation; layout/resize/ancestor-scroll observers track moves thereafter.
     const hasEntries = entries.length > 0;
     React.useLayoutEffect(() => {
         if (!hasEntries) return;
         measureOrigin();
-    });
+    }, [hasEntries, measureOrigin]);
     if (entries.length === 0 && !props.floatingLayerRef) {
         return null;
     }
@@ -383,7 +387,16 @@ export const RetainedPresentationPortalHost = React.memo(function RetainedPresen
     );
 });
 
-function RetainedPresentationPortalSlot({ entry, origin }: Readonly<{ entry: RetainedPresentationSlotEntry; origin: Readonly<{ x: number; y: number }> }>) {
+function scrollTargetCanMoveOverlay(target: EventTarget | null, overlay: unknown): boolean {
+    if (typeof window !== 'undefined' && target === window) return true;
+    if (typeof document !== 'undefined' && target === document) return true;
+    if (typeof Node !== 'undefined' && target instanceof Node && overlay instanceof Node) {
+        return target === overlay || target.contains(overlay);
+    }
+    return false;
+}
+
+const RetainedPresentationPortalSlot = React.memo(function RetainedPresentationPortalSlot({ entry, origin }: Readonly<{ entry: RetainedPresentationSlotEntry; origin: Readonly<{ x: number; y: number }> }>) {
     const store = React.useContext(RetainedPresentationSlotsContext);
     const motion = entry.nativeMotion;
     // Keep React overlay elements and JS custody callbacks out of animated worklet closures.
@@ -431,7 +444,7 @@ function RetainedPresentationPortalSlot({ entry, origin }: Readonly<{ entry: Ret
         } : { flex: 1 }} pointerEvents={painted && !entry.inputPassthrough ? 'auto' : 'none'}>{body}</View>
         {painted ? motion?.overlay : null}
     </Animated.View>;
-}
+});
 
 const EMPTY_PORTAL_ENTRIES: readonly RetainedPresentationSlotEntry[] = [];
 

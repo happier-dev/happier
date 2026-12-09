@@ -314,12 +314,25 @@ export function EntityFlatReorderList(props: Readonly<{
     React.useEffect(() => {
         if (Platform.OS !== 'web' || typeof window === 'undefined') return;
         let detachWindow: (() => void) | null = null;
-        const refreshDuringCarry = () => { if (runtime.getSnapshot().phase === 'carrying') void measure(); };
+        const refreshDuringCarry = (event: Event) => {
+            if (runtime.getSnapshot().phase !== 'carrying') return;
+            if (event.type === 'scroll' && typeof Node !== 'undefined' && event.target instanceof Node) {
+                const target = event.target;
+                if (target !== document) {
+                    const listNode = node.current as unknown;
+                    const scrollDom = webScrollNode(scrollRef?.current);
+                    const touchesList = listNode instanceof Node && (target.contains(listNode) || listNode.contains(target));
+                    const touchesScroll = scrollDom instanceof Node && (target.contains(scrollDom) || scrollDom.contains(target));
+                    if (!touchesList && !touchesScroll) return;
+                }
+            }
+            void measure();
+        };
         const syncWindow = () => {
             const carrying = runtime.getSnapshot().phase === 'carrying';
             if (carrying && !detachWindow) {
-                window.addEventListener('scroll', refreshDuringCarry, true);
-                window.addEventListener('resize', refreshDuringCarry);
+                window.addEventListener('scroll', refreshDuringCarry, { capture: true, passive: true });
+                window.addEventListener('resize', refreshDuringCarry, { passive: true });
                 detachWindow = () => {
                     window.removeEventListener('scroll', refreshDuringCarry, true);
                     window.removeEventListener('resize', refreshDuringCarry);

@@ -22,7 +22,7 @@ const RETAINED_SCROLL_ROOT = 'data-retained-panel-surface';
 function useRetainedWebScroll(active: boolean, isWeb: boolean) {
     const presented = useLayoutPresentationActive() && active;
     const rootRef = React.useRef<HTMLElement | null>(null);
-    const positions = React.useRef(new Map<HTMLElement, Readonly<{ top: number; left: number }>>());
+    const positions = React.useRef(new Map<HTMLElement, { top: number; left: number }>());
     const attach = React.useCallback((node: React.ComponentRef<typeof View> | null) => {
         if (!isWeb || typeof HTMLElement === 'undefined' || !(node instanceof HTMLElement)) {
             rootRef.current = null;
@@ -43,7 +43,9 @@ function useRetainedWebScroll(active: boolean, isWeb: boolean) {
         };
         prune();
         if (!presented) return;
-        const pending = new Map(positions.current);
+        const pending = new Map<HTMLElement, Readonly<{ top: number; left: number }>>();
+        for (const [node, pos] of positions.current) pending.set(node, { top: pos.top, left: pos.left });
+        const nonOwned = new WeakSet<HTMLElement>();
         let observer: ResizeObserver | undefined;
         const inputEvents = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
         const cancelPending = (event: Event) => {
@@ -87,12 +89,23 @@ function useRetainedWebScroll(active: boolean, isWeb: boolean) {
         }
         const capture = (event: Event) => {
             const node = event.target;
-            if (!(node instanceof HTMLElement) || !owns(node) || pending.has(node)) return;
-            // Established scrollers stay O(1); new admission also releases removed descendants.
-            if (!positions.current.has(node)) prune();
+            if (!(node instanceof HTMLElement) || pending.has(node)) return;
+            // Established scrollers stay O(1) with zero closest() walks or per-frame allocations.
+            const existing = positions.current.get(node);
+            if (existing) {
+                existing.top = node.scrollTop;
+                existing.left = node.scrollLeft;
+                return;
+            }
+            if (nonOwned.has(node)) return;
+            if (!owns(node)) {
+                nonOwned.add(node);
+                return;
+            }
+            prune();
             positions.current.set(node, { top: node.scrollTop, left: node.scrollLeft });
         };
-        root.addEventListener('scroll', capture, true);
+        root.addEventListener('scroll', capture, { capture: true, passive: true });
         return () => {
             root.removeEventListener('scroll', capture, true);
             stopRestoring();

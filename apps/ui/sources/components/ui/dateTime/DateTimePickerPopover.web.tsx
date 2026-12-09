@@ -38,22 +38,64 @@ const MONDAY = new Date(2024, 0, 1, 12);
 const HOURS_24: readonly number[] = Object.freeze(Array.from({ length: 24 }, (_, value) => value));
 const MINUTES_60: readonly number[] = Object.freeze(Array.from({ length: 60 }, (_, value) => value));
 
-let cachedWeekdayFormatter: Intl.DateTimeFormat | null = null;
-let cachedMonthFormatter: Intl.DateTimeFormat | null = null;
-let cachedFullDateFormatter: Intl.DateTimeFormat | null = null;
-let cachedTimeHeaderFormatter: Intl.DateTimeFormat | null = null;
+let cachedDtfCtor: typeof Intl.DateTimeFormat | undefined;
+let cachedWeekdayFormatter: Intl.DateTimeFormat | null | undefined;
+let cachedMonthFormatter: Intl.DateTimeFormat | null | undefined;
+let cachedFullDateFormatter: Intl.DateTimeFormat | null | undefined;
+let cachedTimeHeaderFormatter: Intl.DateTimeFormat | null | undefined;
 
-function getWeekdayFormatter(): Intl.DateTimeFormat {
-    return (cachedWeekdayFormatter ??= new Intl.DateTimeFormat(undefined, { weekday: 'narrow' }));
+function resolveDateTimeFormatCtor(): typeof Intl.DateTimeFormat | null {
+    const Ctor = typeof Intl !== 'undefined' ? Intl.DateTimeFormat : undefined;
+    if (typeof Ctor !== 'function') return null;
+    if (cachedDtfCtor !== Ctor) {
+        cachedDtfCtor = Ctor;
+        cachedWeekdayFormatter = undefined;
+        cachedMonthFormatter = undefined;
+        cachedFullDateFormatter = undefined;
+        cachedTimeHeaderFormatter = undefined;
+    }
+    return Ctor;
 }
-function getMonthFormatter(): Intl.DateTimeFormat {
-    return (cachedMonthFormatter ??= new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' }));
+
+function formatWeekdayNarrow(date: Date): string {
+    const Ctor = resolveDateTimeFormatCtor();
+    if (Ctor) {
+        if (cachedWeekdayFormatter === undefined) {
+            try { cachedWeekdayFormatter = new Ctor(undefined, { weekday: 'narrow' }); } catch { cachedWeekdayFormatter = null; }
+        }
+        if (cachedWeekdayFormatter) return cachedWeekdayFormatter.format(date);
+    }
+    return date.toLocaleDateString(undefined, { weekday: 'narrow' });
 }
-function getFullDateFormatter(): Intl.DateTimeFormat {
-    return (cachedFullDateFormatter ??= new Intl.DateTimeFormat(undefined, { dateStyle: 'full' }));
+function formatMonthLong(date: Date): string {
+    const Ctor = resolveDateTimeFormatCtor();
+    if (Ctor) {
+        if (cachedMonthFormatter === undefined) {
+            try { cachedMonthFormatter = new Ctor(undefined, { month: 'long', year: 'numeric' }); } catch { cachedMonthFormatter = null; }
+        }
+        if (cachedMonthFormatter) return cachedMonthFormatter.format(date);
+    }
+    return date.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
 }
-function getTimeHeaderFormatter(): Intl.DateTimeFormat {
-    return (cachedTimeHeaderFormatter ??= new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }));
+function formatFullDate(date: Date): string {
+    const Ctor = resolveDateTimeFormatCtor();
+    if (Ctor) {
+        if (cachedFullDateFormatter === undefined) {
+            try { cachedFullDateFormatter = new Ctor(undefined, { dateStyle: 'full' }); } catch { cachedFullDateFormatter = null; }
+        }
+        if (cachedFullDateFormatter) return cachedFullDateFormatter.format(date);
+    }
+    return date.toLocaleDateString(undefined, { dateStyle: 'full' });
+}
+function formatTimeHeader(date: Date): string {
+    const Ctor = resolveDateTimeFormatCtor();
+    if (Ctor) {
+        if (cachedTimeHeaderFormatter === undefined) {
+            try { cachedTimeHeaderFormatter = new Ctor(undefined, { hour: 'numeric', minute: '2-digit' }); } catch { cachedTimeHeaderFormatter = null; }
+        }
+        if (cachedTimeHeaderFormatter) return cachedTimeHeaderFormatter.format(date);
+    }
+    return date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 }
 
 function dayOrdinal(value: Date): number {
@@ -92,12 +134,9 @@ function CalendarPicker(props: DateTimePickerPopoverProps) {
     const paintColor = useHappierMaterialColorResolver();
     const [visibleMonth, setVisibleMonth] = React.useState(() => new Date(props.value.getFullYear(), props.value.getMonth(), 1, 12));
     const days = React.useMemo(() => monthGrid(visibleMonth), [visibleMonth]);
-    const weekdayLabels = React.useMemo(() => {
-        const formatter = getWeekdayFormatter();
-        return Array.from({ length: 7 }, (_, index) =>
-            formatter.format(new Date(2024, 0, MONDAY.getDate() + index, 12)));
-    }, []);
-    const monthLabel = getMonthFormatter().format(visibleMonth);
+    const weekdayLabels = React.useMemo(() => Array.from({ length: 7 }, (_, index) =>
+        formatWeekdayNarrow(new Date(2024, 0, MONDAY.getDate() + index, 12))), []);
+    const monthLabel = formatMonthLong(visibleMonth);
     const selectedOrdinal = dayOrdinal(props.value);
     const minimumOrdinal = props.minimumDate === undefined ? undefined : dayOrdinal(props.minimumDate);
     const todayOrdinal = dayOrdinal(new Date());
@@ -121,7 +160,7 @@ function CalendarPicker(props: DateTimePickerPopoverProps) {
                     key={ordinal}
                     testID={`date-time-picker-calendar-day-${day.getFullYear()}-${day.getMonth() + 1}-${day.getDate()}`}
                     accessibilityRole="button"
-                    accessibilityLabel={getFullDateFormatter().format(day)}
+                    accessibilityLabel={formatFullDate(day)}
                     accessibilityState={{ selected, disabled }}
                     disabled={disabled}
                     onPress={() => {
@@ -187,7 +226,7 @@ function TimePicker(props: DateTimePickerPopoverProps) {
     const selectedMinute = props.value.getMinutes();
     return <View testID="date-time-picker-time-picker" style={styles.timePicker}>
         <View style={styles.timeInset}>
-            <PickerHeader title={getTimeHeaderFormatter().format(props.value)} />
+            <PickerHeader title={formatTimeHeader(props.value)} />
         </View>
         <View style={styles.timeColumns}>
             <TimeColumn label="HH" values={HOURS_24} selected={selectedHour} accentColor={props.accentColor} onSelect={(hour) => props.onChange(withTimePart(props.value, hour, selectedMinute))} />

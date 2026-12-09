@@ -98,7 +98,7 @@ function renderPopoverContent(
     return typeof content === 'function' ? content(args) : content;
 }
 
-export function AgentInputContentPopover(props: AgentInputContentPopoverProps) {
+function OpenAgentInputContentPopover(props: AgentInputContentPopoverProps) {
     const { width: windowWidth } = useWindowDimensions();
     const usesMobileWebBoundaryLayout = Platform.OS === 'web' && isMobileLayoutWidth(windowWidth);
     // A form's picker opened inside a floating form (Run now) spans the form's own column: it covers
@@ -181,6 +181,11 @@ export function AgentInputContentPopover(props: AgentInputContentPopoverProps) {
             }}
         </AgentInputSelectionPopover>
     );
+}
+
+export function AgentInputContentPopover(props: AgentInputContentPopoverProps) {
+    if (!props.open) return null;
+    return <OpenAgentInputContentPopover {...props} />;
 }
 
 const styles = StyleSheet.create((theme) => ({

@@ -64,11 +64,13 @@ export function serializeMarkdownTableCsv(table: Readonly<{
     ].join('\n');
 }
 
+let graphemeSegmenterCtor: typeof Intl.Segmenter | undefined;
 let graphemeSegmenter: Intl.Segmenter | undefined;
 
 function displayWidth(text: string): number {
     if (/^[\x00-\x7f]*$/u.test(text)) return text.length;
-    if (typeof Intl.Segmenter !== 'function') {
+    const SegmenterCtor = typeof Intl !== 'undefined' ? Intl.Segmenter : undefined;
+    if (typeof SegmenterCtor !== 'function') {
         // Older native runtimes lack Intl segmentation. Keep joined emoji together there too.
         let total = 0;
         let cluster = 0;
@@ -89,7 +91,10 @@ function displayWidth(text: string): number {
         }
         return total + cluster;
     }
-    graphemeSegmenter ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+    if (graphemeSegmenterCtor !== SegmenterCtor || !graphemeSegmenter) {
+        graphemeSegmenterCtor = SegmenterCtor;
+        graphemeSegmenter = new SegmenterCtor(undefined, { granularity: 'grapheme' });
+    }
     let total = 0;
     for (const { segment } of graphemeSegmenter.segment(text)) {
         let cells = 0;

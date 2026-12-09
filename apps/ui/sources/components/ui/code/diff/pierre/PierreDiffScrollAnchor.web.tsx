@@ -27,6 +27,58 @@ function contentLines(patch: string): CodeLine[] {
         .filter((line) => !line.renderIsHeaderLine);
 }
 
+function findFirstVisibleDiffLine(
+    lines: readonly HTMLElement[],
+    viewportTop: number,
+    viewportBottom: number,
+): Readonly<{ line: HTMLElement; rect: DOMRect }> | null {
+    const count = lines.length;
+    if (count === 0) return null;
+    const isVisible = (rect: DOMRect) => rect.height > 0 && rect.bottom > viewportTop && rect.top < viewportBottom;
+    const linearFallback = (): Readonly<{ line: HTMLElement; rect: DOMRect }> | null => {
+        for (let i = 0; i < count; i += 1) {
+            const line = lines[i]!;
+            const rect = line.getBoundingClientRect();
+            if (isVisible(rect)) return { line, rect };
+        }
+        return null;
+    };
+    if (count <= 16) return linearFallback();
+    const firstRect = lines[0]!.getBoundingClientRect();
+    if (isVisible(firstRect)) return { line: lines[0]!, rect: firstRect };
+    const lastRect = lines[count - 1]!.getBoundingClientRect();
+    // Split side-by-side diffs can render two stacked columns in DOM order; if non-monotonic, fall back safely.
+    if (lastRect.top < firstRect.top) return linearFallback();
+    if (lastRect.bottom <= viewportTop) return null;
+    let lo = 1;
+    let hi = count - 1;
+    let foundIndex = -1;
+    let foundRect: DOMRect | null = null;
+    while (lo <= hi) {
+        const mid = (lo + hi) >>> 1;
+        const rect = lines[mid]!.getBoundingClientRect();
+        if (rect.bottom > viewportTop) {
+            foundIndex = mid;
+            foundRect = rect;
+            hi = mid - 1;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    if (foundIndex < 0 || !foundRect) return null;
+    // Verify monotonicity at the boundary; a split second column could wrap back above viewportTop.
+    if (foundIndex > 0 && lines[foundIndex - 1]!.getBoundingClientRect().bottom > viewportTop) {
+        return linearFallback();
+    }
+    for (let i = foundIndex; i < count; i += 1) {
+        const line = lines[i]!;
+        const rect = i === foundIndex ? foundRect : line.getBoundingClientRect();
+        if (rect.top >= viewportBottom) break;
+        if (isVisible(rect)) return { line, rect };
+    }
+    return null;
+}
+
 function findScrollContainer(host: HTMLElement): HTMLElement | null {
     for (let node: HTMLElement | null = host; node; node = node.parentElement) {
         if (node.scrollHeight <= node.clientHeight || node.clientHeight === 0) continue;
@@ -64,12 +116,10 @@ export class PierreDiffScrollAnchor extends React.Component<Props, Record<string
         });
         if (firstVisibleHost && firstVisibleHost !== host) return null;
 
-        const visible = Array.from(queryRoot.querySelectorAll<HTMLElement>('[data-line]'))
-            .find((line) => {
-                const rect = line.getBoundingClientRect();
-                return rect.height > 0 && rect.bottom > viewport.top && rect.top < viewport.bottom;
-            });
-        if (!visible) return null;
+        const allLines = Array.from(queryRoot.querySelectorAll<HTMLElement>('[data-line]'));
+        const visibleHit = findFirstVisibleDiffLine(allLines, viewport.top, viewport.bottom);
+        if (!visibleHit) return null;
+        const visible = visibleHit.line;
         const deletionColumn = visible.closest('[data-deletions]') !== null;
         const lineNumber = Number(visible.dataset.line);
         const removal = visible.dataset.lineType === 'change-deletion';
@@ -83,7 +133,7 @@ export class PierreDiffScrollAnchor extends React.Component<Props, Record<string
         const nextIndex = mapCodeReadingAnchor(previousLines.map((line) => line.renderCodeText), nextLines.map((line) => line.renderCodeText), previousIndex);
         const target = nextLines[nextIndex];
         if (!target) return null;
-        const rect = visible.getBoundingClientRect();
+        const rect = visibleHit.rect;
         // Observe before child layout effects: a matching repeated line in the old DOM
         // must not be mistaken for the new patch's completed render.
         const observer = new MutationObserver(() => { this.restorePending?.(); });

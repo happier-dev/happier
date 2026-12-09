@@ -46,8 +46,10 @@ export function readWebRetainedPresentationGeometry(node: unknown): Readonly<{
         // The same walk reads the frame's paint state; an engine that reports no opacity draws it opaque.
         if (settled && style.opacity !== undefined && style.opacity !== '' && Number(style.opacity) < 1) settled = false;
         if (settled && parent.getAnimations?.().some(isFrameInMotion)) settled = false;
-        const clipsX = /^(auto|scroll|hidden|clip)$/.test(style.overflowX || style.overflow);
-        const clipsY = /^(auto|scroll|hidden|clip)$/.test(style.overflowY || style.overflow);
+        const overflowX = style.overflowX || style.overflow;
+        const overflowY = style.overflowY || style.overflow;
+        const clipsX = overflowX === 'auto' || overflowX === 'scroll' || overflowX === 'hidden' || overflowX === 'clip';
+        const clipsY = overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'hidden' || overflowY === 'clip';
         if (!clipsX && !clipsY) continue;
         const bounds = parent.getBoundingClientRect();
         clipGeometry = intersectRetainedPresentationRects(clipGeometry, {

@@ -48,9 +48,19 @@ export function recordComposerReferencePublication(input: Readonly<{
     workspace?: WorkspaceScopeBase | null;
     suggestions?: ReadonlyMap<string, AutocompleteSuggestion>;
 }>): void {
-    for (const ref of new Set(input.insertedRefs)) {
-        const reference = input.next.references.find(reference => reference.ref === ref
-            && input.next.text.slice(reference.start, reference.end) === reference.token);
+    if (input.insertedRefs.length === 0 || input.next.references.length === 0) return;
+    const insertedSet = new Set(input.insertedRefs);
+    const boundByRef = new Map<string, ComposerReference>();
+    for (let i = 0; i < input.next.references.length; i += 1) {
+        const candidate = input.next.references[i]!;
+        if (!insertedSet.has(candidate.ref) || boundByRef.has(candidate.ref)) continue;
+        if (input.next.text.slice(candidate.start, candidate.end) === candidate.token) {
+            boundByRef.set(candidate.ref, candidate);
+            if (boundByRef.size === insertedSet.size) break;
+        }
+    }
+    for (const ref of insertedSet) {
+        const reference = boundByRef.get(ref);
         if (!reference) continue;
         const { token: _token, start: _start, end: _end, ...payload } = reference;
         recordComposerReferenceInsertion(input.scope, { kind: reference.kind, ref: reference.ref,

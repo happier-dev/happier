@@ -35,47 +35,95 @@ function readWebKeyboardHeight(): number {
     });
 }
 
+const listeners = new Set<() => void>();
+let currentHeight = 0;
+let initialized = false;
+let detachSharedListeners: (() => void) | null = null;
+
+function publishHeight(next: number): void {
+    if (next === currentHeight) return;
+    currentHeight = next;
+    for (const listener of listeners) listener();
+}
+
+function attachSharedListeners(): () => void {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
+
+    let frame = 0;
+    const win = window;
+    const doc = document;
+    const visualViewport = win.visualViewport;
+
+    const scheduleUpdate = () => {
+        if (frame !== 0 && typeof win.cancelAnimationFrame === 'function') {
+            win.cancelAnimationFrame(frame);
+            frame = 0;
+        }
+        if (typeof win.requestAnimationFrame === 'function') {
+            frame = win.requestAnimationFrame(() => {
+                frame = 0;
+                publishHeight(readWebKeyboardHeight());
+            });
+            return;
+        }
+        publishHeight(readWebKeyboardHeight());
+    };
+
+    currentHeight = readWebKeyboardHeight();
+    initialized = true;
+    scheduleUpdate();
+
+    visualViewport?.addEventListener('resize', scheduleUpdate, { passive: true });
+    visualViewport?.addEventListener('scroll', scheduleUpdate, { passive: true });
+    win.addEventListener('resize', scheduleUpdate, { passive: true });
+    doc.addEventListener('focusin', scheduleUpdate);
+    doc.addEventListener('focusout', scheduleUpdate);
+
+    return () => {
+        if (frame !== 0 && typeof win.cancelAnimationFrame === 'function') {
+            win.cancelAnimationFrame(frame);
+            frame = 0;
+        }
+        visualViewport?.removeEventListener('resize', scheduleUpdate);
+        visualViewport?.removeEventListener('scroll', scheduleUpdate);
+        win.removeEventListener('resize', scheduleUpdate);
+        doc.removeEventListener('focusin', scheduleUpdate);
+        doc.removeEventListener('focusout', scheduleUpdate);
+    };
+}
+
+function subscribeKeyboardHeight(listener: () => void): () => void {
+    if (listeners.size === 0 && detachSharedListeners === null) {
+        detachSharedListeners = attachSharedListeners();
+    }
+    listeners.add(listener);
+    return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) {
+            detachSharedListeners?.();
+            detachSharedListeners = null;
+            initialized = false;
+            currentHeight = 0;
+        }
+    };
+}
+
+function getKeyboardHeightSnapshot(): number {
+    if (!initialized) {
+        currentHeight = readWebKeyboardHeight();
+        initialized = true;
+    }
+    return currentHeight;
+}
+
+function getServerKeyboardHeightSnapshot(): number {
+    return 0;
+}
+
 export function useKeyboardHeight(): number {
-    const [height, setHeight] = React.useState(() => readWebKeyboardHeight());
-
-    React.useEffect(() => {
-        if (typeof window === 'undefined' || typeof document === 'undefined') return;
-
-        let frame = 0;
-        const scheduleUpdate = () => {
-            if (frame !== 0 && typeof window.cancelAnimationFrame === 'function') {
-                window.cancelAnimationFrame(frame);
-            }
-            if (typeof window.requestAnimationFrame === 'function') {
-                frame = window.requestAnimationFrame(() => {
-                    frame = 0;
-                    setHeight(readWebKeyboardHeight());
-                });
-                return;
-            }
-            setHeight(readWebKeyboardHeight());
-        };
-
-        scheduleUpdate();
-
-        const visualViewport = window.visualViewport;
-        visualViewport?.addEventListener('resize', scheduleUpdate);
-        visualViewport?.addEventListener('scroll', scheduleUpdate);
-        window.addEventListener('resize', scheduleUpdate);
-        document.addEventListener('focusin', scheduleUpdate);
-        document.addEventListener('focusout', scheduleUpdate);
-
-        return () => {
-            if (frame !== 0 && typeof window.cancelAnimationFrame === 'function') {
-                window.cancelAnimationFrame(frame);
-            }
-            visualViewport?.removeEventListener('resize', scheduleUpdate);
-            visualViewport?.removeEventListener('scroll', scheduleUpdate);
-            window.removeEventListener('resize', scheduleUpdate);
-            document.removeEventListener('focusin', scheduleUpdate);
-            document.removeEventListener('focusout', scheduleUpdate);
-        };
-    }, []);
-
-    return height;
+    return React.useSyncExternalStore(
+        subscribeKeyboardHeight,
+        getKeyboardHeightSnapshot,
+        getServerKeyboardHeightSnapshot,
+    );
 }

@@ -3,7 +3,7 @@ import type { SessionListLayoutChoice } from '@/sync/domains/session/listing/ses
 
 import { buildSessionFolderAssignmentKey } from './assignmentKeys';
 import { buildSessionFolderCollapseKey } from './collapseKeys';
-import { buildSessionFolderTreeFromFilteredFolders, type SessionFolderTreeNode } from './tree';
+import { buildSessionFolderTreeFromFilteredFolders, getSessionFolderLocaleComparator, type SessionFolderTreeNode } from './tree';
 import type {
     SessionFolderList,
     SessionFolderListItem,
@@ -396,11 +396,12 @@ export function applySessionFolderTreeToSessionListIndex(params: Readonly<{
         return { items: out };
     }
 
+    const compareLocale = getSessionFolderLocaleComparator();
     remainingLockedFolders.sort((left, right) => {
         const leftSort = left.sortKey ?? '';
         const rightSort = right.sortKey ?? '';
-        return leftSort.localeCompare(rightSort)
-            || left.id.localeCompare(right.id);
+        if (leftSort !== rightSort) return compareLocale(leftSort, rightSort);
+        return left.id === right.id ? 0 : compareLocale(left.id, right.id);
     });
 
     const remainingByServer = new Map<string, Set<string>>();

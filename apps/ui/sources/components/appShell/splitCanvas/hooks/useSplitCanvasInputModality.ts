@@ -51,9 +51,9 @@ export function SplitCanvasInputModalityProvider(props: React.PropsWithChildren<
         };
 
         maybeWindow.addEventListener('keydown', onKeyDown);
-        maybeWindow.addEventListener('pointerdown', onPointerDown);
-        maybeWindow.addEventListener('mousedown', onPointerDown);
-        maybeWindow.addEventListener('touchstart', onPointerDown);
+        maybeWindow.addEventListener('pointerdown', onPointerDown, { passive: true });
+        maybeWindow.addEventListener('mousedown', onPointerDown, { passive: true });
+        maybeWindow.addEventListener('touchstart', onPointerDown, { passive: true });
 
         return () => {
             maybeWindow.removeEventListener('keydown', onKeyDown);

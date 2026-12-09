@@ -8,6 +8,46 @@ export type CodeViewReadingLine = Readonly<{
   top: Readonly<{ line: number; offset: number }>;
 }>;
 
+/** Binary-searches vertically ordered DOM rows for the first row intersecting the viewport. */
+export function findFirstVisibleDomRow(
+  rows: readonly HTMLElement[],
+  viewportTop: number,
+  viewportBottom?: number,
+): Readonly<{ row: HTMLElement; rect: DOMRect }> | null {
+  const count = rows.length;
+  if (count === 0) return null;
+  const firstRect = rows[0]!.getBoundingClientRect();
+  if (firstRect.bottom > viewportTop) {
+    if (viewportBottom === undefined || firstRect.top < viewportBottom) {
+      return { row: rows[0]!, rect: firstRect };
+    }
+    return null;
+  }
+  if (count === 1) return null;
+  const lastRect = rows[count - 1]!.getBoundingClientRect();
+  if (lastRect.bottom <= viewportTop && lastRect.bottom >= firstRect.bottom) {
+    return null;
+  }
+  let lo = 1;
+  let hi = count - 1;
+  let foundIndex = -1;
+  let foundRect: DOMRect | null = null;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const rect = rows[mid]!.getBoundingClientRect();
+    if (rect.bottom > viewportTop) {
+      foundIndex = mid;
+      foundRect = rect;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  if (foundIndex < 0 || !foundRect) return null;
+  if (viewportBottom !== undefined && foundRect.top >= viewportBottom) return null;
+  return { row: rows[foundIndex]!, rect: foundRect };
+}
+
 /** The nearest ancestor that scrolls vertically (the code view's own scroller or the page's). */
 export function findVerticalScroller(element: HTMLElement): HTMLElement | null {
   let scroller: HTMLElement | null = element;
@@ -39,14 +79,14 @@ export function readCodeViewReadingLine(
   if (rows.length === 0) return null;
   const scroller = findVerticalScroller(rows[0]!);
   const viewport = (scroller ?? root).getBoundingClientRect();
-  const first =
-    rows.find((row) => row.getBoundingClientRect().bottom > viewport.top) ??
-    rows[0]!;
+  const hit = findFirstVisibleDomRow(rows, viewport.top);
+  const first = hit?.row ?? rows[0]!;
+  const firstRect = hit?.rect ?? first.getBoundingClientRect();
   const topLine = readDiffLineFromDomNode(first)?.newLine;
   if (!topLine) return null;
   const top = {
     line: topLine,
-    offset: first.getBoundingClientRect().top - viewport.top,
+    offset: firstRect.top - viewport.top,
   };
   const selection =
     typeof window !== 'undefined' ? window.getSelection?.() : null;

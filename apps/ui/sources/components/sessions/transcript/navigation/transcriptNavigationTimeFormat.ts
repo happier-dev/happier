@@ -2,14 +2,29 @@ import { t } from '@/text';
 
 const DAY_MS = 86_400_000;
 
+let cachedDtfCtor: typeof Intl.DateTimeFormat | undefined;
 let cachedClockTimeFormatter: Intl.DateTimeFormat | null | undefined;
 let cachedDayFormatterShort: Intl.DateTimeFormat | null | undefined;
 let cachedDayFormatterWithYear: Intl.DateTimeFormat | null | undefined;
 
+function resolveDateTimeFormatCtor(): typeof Intl.DateTimeFormat | null {
+    const Ctor = typeof Intl !== 'undefined' ? Intl.DateTimeFormat : undefined;
+    if (typeof Ctor !== 'function') return null;
+    if (cachedDtfCtor !== Ctor) {
+        cachedDtfCtor = Ctor;
+        cachedClockTimeFormatter = undefined;
+        cachedDayFormatterShort = undefined;
+        cachedDayFormatterWithYear = undefined;
+    }
+    return Ctor;
+}
+
 function getClockTimeFormatter(): Intl.DateTimeFormat | null {
+    const Ctor = resolveDateTimeFormatCtor();
+    if (!Ctor) return null;
     if (cachedClockTimeFormatter !== undefined) return cachedClockTimeFormatter;
     try {
-        cachedClockTimeFormatter = new Intl.DateTimeFormat(undefined, {
+        cachedClockTimeFormatter = new Ctor(undefined, {
             hour: '2-digit',
             minute: '2-digit',
             hourCycle: 'h23',
@@ -21,10 +36,12 @@ function getClockTimeFormatter(): Intl.DateTimeFormat | null {
 }
 
 function getDayFormatter(includeYear: boolean): Intl.DateTimeFormat | null {
+    const Ctor = resolveDateTimeFormatCtor();
+    if (!Ctor) return null;
     if (includeYear) {
         if (cachedDayFormatterWithYear !== undefined) return cachedDayFormatterWithYear;
         try {
-            cachedDayFormatterWithYear = new Intl.DateTimeFormat(undefined, {
+            cachedDayFormatterWithYear = new Ctor(undefined, {
                 weekday: 'short',
                 day: 'numeric',
                 month: 'short',
@@ -37,7 +54,7 @@ function getDayFormatter(includeYear: boolean): Intl.DateTimeFormat | null {
     }
     if (cachedDayFormatterShort !== undefined) return cachedDayFormatterShort;
     try {
-        cachedDayFormatterShort = new Intl.DateTimeFormat(undefined, {
+        cachedDayFormatterShort = new Ctor(undefined, {
             weekday: 'short',
             day: 'numeric',
             month: 'short',

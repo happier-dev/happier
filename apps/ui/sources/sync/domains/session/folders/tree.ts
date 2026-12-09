@@ -21,11 +21,25 @@ export type SessionFolderTree<TItem extends SessionFolderTreeItem = SessionFolde
     nodesById: ReadonlyMap<string, SessionFolderTreeNode<TItem>>;
 }>;
 
-function compareFolders<TItem extends SessionFolderTreeItem>(a: TItem, b: TItem): number {
-    const sortA = a.sortKey ?? a.name.toLocaleLowerCase();
-    const sortB = b.sortKey ?? b.name.toLocaleLowerCase();
-    if (sortA !== sortB) return sortA.localeCompare(sortB);
-    return a.id.localeCompare(b.id);
+let cachedFolderCollatorCtor: typeof Intl.Collator | undefined;
+let cachedFolderCollator: Intl.Collator | null = null;
+
+const fallbackLocaleCompare = (left: string, right: string): number => left.localeCompare(right);
+
+export function getSessionFolderLocaleComparator(): (left: string, right: string) => number {
+    const Ctor = typeof Intl !== 'undefined' ? Intl.Collator : undefined;
+    if (typeof Ctor === 'function') {
+        if (cachedFolderCollatorCtor !== Ctor) {
+            cachedFolderCollatorCtor = Ctor;
+            try {
+                cachedFolderCollator = new Ctor();
+            } catch {
+                cachedFolderCollator = null;
+            }
+        }
+        if (cachedFolderCollator) return cachedFolderCollator.compare;
+    }
+    return fallbackLocaleCompare;
 }
 
 const EMPTY_ROOT_NODES: readonly SessionFolderTreeNode<never>[] = Object.freeze([]);
@@ -41,9 +55,31 @@ export function buildSessionFolderTreeFromFilteredFolders<TItem extends SessionF
     if (filteredFolders.length === 0) {
         return EMPTY_FOLDER_TREE as unknown as SessionFolderTree<TItem>;
     }
-    const workspaceFolders = filteredFolders.length > 1
-        ? filteredFolders.slice().sort(compareFolders)
-        : filteredFolders;
+    let workspaceFolders: readonly TItem[];
+    if (filteredFolders.length > 1) {
+        const compare = getSessionFolderLocaleComparator();
+        const count = filteredFolders.length;
+        const sortKeys = new Array<string>(count);
+        const indices = new Array<number>(count);
+        for (let i = 0; i < count; i += 1) {
+            const folder = filteredFolders[i]!;
+            sortKeys[i] = folder.sortKey ?? folder.name.toLocaleLowerCase();
+            indices[i] = i;
+        }
+        indices.sort((ia, ib) => {
+            const ka = sortKeys[ia]!;
+            const kb = sortKeys[ib]!;
+            if (ka !== kb) return compare(ka, kb);
+            const idA = filteredFolders[ia]!.id;
+            const idB = filteredFolders[ib]!.id;
+            return idA === idB ? 0 : compare(idA, idB);
+        });
+        const sorted = new Array<TItem>(count);
+        for (let i = 0; i < count; i += 1) sorted[i] = filteredFolders[indices[i]!]!;
+        workspaceFolders = sorted;
+    } else {
+        workspaceFolders = filteredFolders;
+    }
     const childFoldersByParentId = new Map<string | null, TItem[]>();
     for (let i = 0; i < workspaceFolders.length; i += 1) {
         const folder = workspaceFolders[i]!;

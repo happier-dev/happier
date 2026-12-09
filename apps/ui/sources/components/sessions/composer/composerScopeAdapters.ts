@@ -238,9 +238,14 @@ export function hydrateComposerDraftReferencesFromMessage(input: Readonly<{
         buildMentionRefV1(INLINE_REFERENCE_ATTACHMENT_SCHEME_V1, attachment.instanceId), attachment,
     ]));
     const attachmentReferences: ComposerMentionRef[] = [];
+    // Both `scanInlineReferenceTokensV1` tokens and `references` are sorted ascending by `start`.
+    let refCursor = 0;
     for (const token of scanInlineReferenceTokensV1(input.text)) {
         const attachment = attachmentByRef.get(token.ref);
-        if (!attachment || references.some(reference => token.start < reference.end && token.end > reference.start)) continue;
+        if (!attachment) continue;
+        while (refCursor < references.length && references[refCursor]!.end <= token.start) refCursor += 1;
+        const nextReference = references[refCursor];
+        if (nextReference && nextReference.start < token.end) continue;
         attachmentReferences.push({ kind: 'happier.attachment', ref: token.ref,
             token: input.text.slice(token.start, token.end), label: attachment.presentation.label, start: token.start, end: token.end });
     }
@@ -335,7 +340,11 @@ export function placePositionlessComposerReferences(input: Readonly<{
     /** Message admission binds every equal exact token; editable drafts retain their own ranges. */
     allOccurrences?: boolean;
 }>): readonly ComposerMentionRef[] {
+    // Maintain occupied ranges sorted ascending by `start` so overlap checks run in O(log R).
     const occupied: Array<Readonly<{ start: number; end: number }>> = [...(input.occupied ?? [])];
+    if (occupied.length > 1) {
+        occupied.sort((left, right) => left.start - right.start || left.end - right.end);
+    }
     const placed: ComposerMentionRef[] = [];
     for (const reference of input.references) {
         if (reference.token.length === 0) continue;
@@ -344,11 +353,22 @@ export function placePositionlessComposerReferences(input: Readonly<{
             const index = input.text.indexOf(reference.token, searchFrom);
             if (index < 0) break;
             const end = index + reference.token.length;
-            const overlaps = occupied.some((range) => index < range.end && end > range.start);
+            let lo = 0;
+            let hi = occupied.length;
+            while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if (occupied[mid]!.end <= index) lo = mid + 1;
+                else hi = mid;
+            }
+            const candidate = occupied[lo];
+            const overlaps = candidate !== undefined && candidate.start < end;
             if (!overlaps) {
-                occupied.push({ start: index, end });
+                if (lo === occupied.length) occupied.push({ start: index, end });
+                else occupied.splice(lo, 0, { start: index, end });
                 placed.push({ ...reference, start: index, end });
                 if (!input.allOccurrences) break;
+                searchFrom = end;
+                continue;
             }
             searchFrom = index + 1;
         }

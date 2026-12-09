@@ -379,11 +379,15 @@ function buildStringListSignature(values: ReadonlyArray<string> | null | undefin
     return JSON.stringify(values);
 }
 
+function compareCodeUnits(left: string, right: string): number {
+    return left < right ? -1 : left > right ? 1 : 0;
+}
+
 function buildStringRecordSignature(value: Readonly<Record<string, string>> | null | undefined): string {
     if (!value) return '';
     const entries = Object.entries(value);
     if (entries.length === 0) return '';
-    return JSON.stringify(entries.sort(([left], [right]) => left.localeCompare(right)));
+    return JSON.stringify(entries.sort(([left], [right]) => compareCodeUnits(left, right)));
 }
 
 /**
@@ -398,7 +402,7 @@ function buildAttentionStandingSignature(policy: SessionAttentionStandingPolicy)
     if (overrides.length === 0) return defaultPart;
     return JSON.stringify([
         defaultPart,
-        ...overrides.sort(([left], [right]) => left.localeCompare(right)),
+        ...overrides.sort(([left], [right]) => compareCodeUnits(left, right)),
     ]);
 }
 
@@ -406,38 +410,38 @@ function buildStringArrayRecordSignature(value: Readonly<Record<string, readonly
     if (!value) return '';
     const entries = Object.entries(value);
     if (entries.length === 0) return '';
-    return JSON.stringify(entries.sort(([left], [right]) => left.localeCompare(right)));
+    return JSON.stringify(entries.sort(([left], [right]) => compareCodeUnits(left, right)));
 }
 
-function buildSessionFolderWorkspaceSignature(workspace: SessionFolderWorkspaceRefV1): string {
+function buildSessionFolderWorkspaceSignatureParts(workspace: SessionFolderWorkspaceRefV1): readonly (string | null)[] {
     if (workspace.t === 'managedSessions') {
-        return JSON.stringify([workspace.t, workspace.serverId, workspace.machineId]);
+        return [workspace.t, workspace.serverId, workspace.machineId];
     }
     if (workspace.t === 'workspaceScope') {
-        return JSON.stringify([
+        return [
             workspace.t,
             workspace.serverId ?? '',
             workspace.machineId ?? '',
             workspace.rootPath,
-        ]);
+        ];
     }
-    return JSON.stringify([
+    return [
         workspace.t,
         workspace.serverId ?? '',
         workspace.workspaceRefId,
-    ]);
+    ];
 }
 
 function buildSessionFoldersSignature(value: SessionFoldersV1): string {
     if (value.folders.length === 0) return '';
     return JSON.stringify(value.folders.map((folder) => [
-            folder.id,
-            folder.name,
-            folder.parentId ?? '',
-            folder.renderWorkspaceKey ?? '',
-            buildSessionFolderWorkspaceSignature(folder.workspace),
-            folder.sortKey ?? '',
-        ]));
+        folder.id,
+        folder.name,
+        folder.parentId ?? '',
+        folder.renderWorkspaceKey ?? '',
+        buildSessionFolderWorkspaceSignatureParts(folder.workspace),
+        folder.sortKey ?? '',
+    ]));
 }
 
 /** A stable empty Home selection: not searching follows no Home's rows. */
@@ -2731,7 +2735,7 @@ export const SessionListViewportDemandPublisher = React.memo(function SessionLis
             const address = item ? normalizeSessionAddress(item.serverId, item.sessionId) : null;
             if (address) addresses.push(address);
         }
-        addresses.sort((a, b) => a.serverId.localeCompare(b.serverId) || a.sessionId.localeCompare(b.sessionId));
+        addresses.sort((a, b) => compareCodeUnits(a.serverId, b.serverId) || compareCodeUnits(a.sessionId, b.sessionId));
         const previous = visibleAddressesRef.current;
         if (previous.length === addresses.length && addresses.every((address, index) => (
             address.serverId === previous[index].serverId && address.sessionId === previous[index].sessionId

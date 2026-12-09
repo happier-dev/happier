@@ -1,7 +1,7 @@
 import React from 'react';
 import type { CodeLine } from '../model/codeLineTypes';
 import { mapCodeReadingAnchor } from '../model/mapCodeReadingAnchor';
-import { findVerticalScroller, readCodeViewReadingLine } from './readCodeViewReadingLine';
+import { findFirstVisibleDomRow, findVerticalScroller, readCodeViewReadingLine } from './readCodeViewReadingLine';
 
 export type NativeCodeReadingAnchor = Readonly<{ index: number; offset: number }>;
 type Props = Readonly<{
@@ -55,12 +55,13 @@ export class CodeLinesReadingAnchor extends React.Component<Props, object, Snaps
             const viewportBottom = viewportTop + scroller.clientHeight;
             const bounds = root.getBoundingClientRect();
             if (bounds.top > viewportTop || bounds.bottom <= viewportTop) return null;
-            const row = Array.from(root.querySelectorAll<HTMLElement>(`[id^="${this.props.viewId}-"]`)).find((candidate) => {
-                const rect = candidate.getBoundingClientRect();
-                return rect.bottom > viewportTop && rect.top < viewportBottom;
-            });
-            if (!row) return null;
-            anchor = { index: previous.lines.findIndex((line) => row.id === `${this.props.viewId}-${line.id}`), offset: row.getBoundingClientRect().top - viewportTop, scroller };
+            const prefix = `${this.props.viewId}-`;
+            const candidates = Array.from(root.querySelectorAll<HTMLElement>(`[id^="${prefix}"]`));
+            const hit = findFirstVisibleDomRow(candidates, viewportTop, viewportBottom);
+            if (!hit) return null;
+            const targetLineId = hit.row.id.startsWith(prefix) ? hit.row.id.slice(prefix.length) : null;
+            const foundIndex = targetLineId === null ? -1 : previous.lines.findIndex((line) => line.id === targetLineId);
+            anchor = { index: foundIndex, offset: hit.rect.top - viewportTop, scroller };
         }
         if (!anchor) return null;
         const index = mapCodeReadingAnchor(
@@ -85,7 +86,11 @@ export class CodeLinesReadingAnchor extends React.Component<Props, object, Snaps
         const restore = () => {
             const root = this.props.getRoot();
             if (!(root instanceof HTMLElement) || scroller.clientHeight === 0) return false;
-            const row = Array.from(root.querySelectorAll<HTMLElement>(`[id^="${this.props.viewId}-"]`)).find((row) => row.id === `${this.props.viewId}-${this.props.lines[index]?.id}`);
+            const targetId = `${this.props.viewId}-${this.props.lines[index]?.id}`;
+            const direct = root.ownerDocument?.getElementById?.(targetId) ?? null;
+            const row = direct && root.contains(direct)
+                ? direct
+                : Array.from(root.querySelectorAll<HTMLElement>(`[id^="${this.props.viewId}-"]`)).find((candidate) => candidate.id === targetId);
             if (!row) return false;
             scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - offset;
             return true;

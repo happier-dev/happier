@@ -28,7 +28,7 @@ export type AgentInputChipPickerPopoverProps = Readonly<{
     maxWidthCap?: number;
 }>;
 
-export function AgentInputChipPickerPopover(props: AgentInputChipPickerPopoverProps) {
+function OpenAgentInputChipPickerPopover(props: AgentInputChipPickerPopoverProps) {
     const { width: windowWidth } = useWindowDimensions();
     const portalTopBottomLayout =
         Platform.OS === 'web' && isMobileLayoutWidth(windowWidth)
@@ -75,4 +75,9 @@ export function AgentInputChipPickerPopover(props: AgentInputChipPickerPopoverPr
             )}
         </AgentInputSelectionPopover>
     );
+}
+
+export function AgentInputChipPickerPopover(props: AgentInputChipPickerPopoverProps) {
+    if (!props.open) return null;
+    return <OpenAgentInputChipPickerPopover {...props} />;
 }
