@@ -959,7 +959,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         expect(JSON.stringify(result.machine)).not.toContain(registration.token);
     });
 
-    it('exposes authenticated placement pin with frozen revision and requires bound signInId before Restricted ready placement', async () => {
+    it('exposes the authenticated Restricted placement but refuses a Home-owned Run bind without controller custody', async () => {
         writerSelection.enabled = true;
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const presetId = randomUUID();
@@ -1168,6 +1168,29 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 signIn: { signInId: randomUUID(), tokenEpoch: accountRow.tokenEpoch },
             },
         }))).rejects.toBeInstanceOf(MachineRegistrationReplacementError);
+
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            onError: vi.fn(),
+            provisionSandbox: async () => {
+                throw new Error('The existing guest is already enrolled');
+            },
+        });
+        try {
+            await worker.settled();
+            const refused = await db.automationRun.findUniqueOrThrow({
+                where: { id: admittedRun.run.id },
+                include: { assignments: true },
+            });
+            expect(refused).toMatchObject({
+                state: 'failed',
+                errorCode: 'no_trusted_machine_online',
+                managedCreationId: null,
+                assignments: [],
+            });
+        } finally {
+            await worker.stop();
+        }
     });
 
     it('F1+F2: rescanning processJob while a reused stopped Machine boots does not throw request_conflict and retries failed power: start', async () => {

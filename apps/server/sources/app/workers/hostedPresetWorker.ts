@@ -680,6 +680,26 @@ export function startHostedPresetWorker(options: Readonly<{
         }
     }
 
+    async function settleUnassignedRunRefusal(input: Readonly<{
+        runId: string;
+        requesterAccountId: string;
+    }>, errorCode: string): Promise<void> {
+        try {
+            await inTx(tx => failAutomationRunWithoutContentInTx({
+                tx,
+                runId: input.runId,
+                accountId: input.requesterAccountId,
+                previousState: 'queued',
+                errorCode,
+                settleWorkflowCustody: true,
+                where: { claimedByMachineId: null, assignments: { none: {} } },
+                now: clockNow(),
+            }));
+        } catch (settlementError) {
+            onError(settlementError);
+        }
+    }
+
     async function tryEmitReadyPlacementAndBind(input: Readonly<{
         homeId: string;
         managedId: string;
@@ -704,22 +724,7 @@ export function startHostedPresetWorker(options: Readonly<{
             if (signal.aborted) return 'not_bound';
             const errorCode = error instanceof HostedTermsOptInRequiredError ? 'terms_acceptance_required'
                 : readActionErrorCodeV1(error);
-            if (errorCode) {
-                try {
-                    await inTx(tx => failAutomationRunWithoutContentInTx({
-                        tx,
-                        runId: input.runId,
-                        accountId: input.requesterAccountId,
-                        previousState: 'queued',
-                        errorCode,
-                        settleWorkflowCustody: true,
-                        where: { claimedByMachineId: null, assignments: { none: {} } },
-                        now: clockNow(),
-                    }));
-                } catch (settlementError) {
-                    onError(settlementError);
-                }
-            }
+            if (errorCode) await settleUnassignedRunRefusal(input, errorCode);
             throw error;
         }
         if (signal.aborted) return 'not_bound';
@@ -729,23 +734,31 @@ export function startHostedPresetWorker(options: Readonly<{
             requestId: input.runId,
             presetId: input.presetId,
         }));
-        return await inTx(async tx => {
-            if (signal.aborted) return 'not_bound' as const;
-            const current = await readHostedPresetReadyPlacementInTx(tx, {
-                homeId: input.homeId,
-                managedId: input.managedId,
-                runId: input.runId,
+        try {
+            return await inTx(async tx => {
+                if (signal.aborted) return 'not_bound' as const;
+                const current = await readHostedPresetReadyPlacementInTx(tx, {
+                    homeId: input.homeId,
+                    managedId: input.managedId,
+                    runId: input.runId,
+                });
+                if (!current || current.machineId !== placement.machineId || current.installationId !== placement.installationId) {
+                    return 'not_bound' as const;
+                }
+                const binding = await bindHostedPresetSandboxToAutomationRunInTx(tx, {
+                    job,
+                    managedId: current.managedId,
+                    enrolledMachineId: current.machineId,
+                });
+                return binding.bound ? 'bound' as const : 'not_bound' as const;
             });
-            if (!current || current.machineId !== placement.machineId || current.installationId !== placement.installationId) {
-                return 'not_bound' as const;
+        } catch (error) {
+            if (signal.aborted) return 'not_bound';
+            if (error instanceof ManagedMachineError && error.code === 'no_trusted_machine_online') {
+                await settleUnassignedRunRefusal(input, error.code);
             }
-            const binding = await bindHostedPresetSandboxToAutomationRunInTx(tx, {
-                job,
-                managedId: current.managedId,
-                enrolledMachineId: current.machineId,
-            });
-            return binding.bound ? 'bound' as const : 'not_bound' as const;
-        });
+            throw error;
+        }
     }
 
     async function wakeStoppedHostedMachine(input: Readonly<{

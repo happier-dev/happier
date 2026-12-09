@@ -356,7 +356,7 @@ async function requireManagedPresetBindAuthorityInTx(tx: Tx, input: Readonly<{
     }
     const guest = await tx.machine.findUnique({
         where: { id: input.enrolledMachineId },
-        select: { id: true, accountId: true, installationId: true, revokedAt: true, replacedByMachineId: true },
+        select: { id: true, accountId: true, installationId: true, accessClass: true, revokedAt: true, replacedByMachineId: true },
     });
     if (!guest || classifyMachineAvailabilityState(guest) !== 'available' || !guest.installationId) {
         throw new ManagedMachineError('enrollment_retired');
@@ -418,6 +418,10 @@ export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input
     }
     if (run.state !== 'queued' || run.claimedByMachineId !== null || run.assignments.length > 0) {
         return { bound: false };
+    }
+    // The alpha requires a user-controlled controller to deliver a Restricted Run box.
+    if (!input.controller && guest.accessClass === 'restricted') {
+        throw new ManagedMachineError('no_trusted_machine_online');
     }
     const updated = await tx.automationRun.updateMany({
         where: {
