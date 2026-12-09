@@ -9,7 +9,6 @@ import type {
   AgentExternalSessionHookResolveInstallationResult,
   AgentExternalSessionHookResolveInstallationValue,
   AgentExternalSessionHooksContribution,
-  AgentExternalSessionsFailureCode,
   AgentExternalSessionsResult,
 } from '@happier-dev/plugin-sdk/sessions/external';
 
@@ -163,39 +162,6 @@ function ignored(): AgentExternalSessionHookMapEventResult {
 
 function ok<T>(value: T): AgentExternalSessionsResult<T> {
   return { ok: true, value };
-}
-
-function failed(
-  code: AgentExternalSessionsFailureCode,
-  message: string,
-  retryable?: boolean,
-): AgentExternalSessionsResult<never> {
-  return {
-    ok: false,
-    code,
-    message,
-    ...(retryable === undefined ? {} : { retryable }),
-  };
-}
-
-function invocationFailure(
-  request: AgentExternalSessionHookResolveInstallationRequest,
-  context: PluginInvocationContext,
-): AgentExternalSessionsResult<never> | null {
-  if (context.signal.aborted || request.signal.aborted) {
-    return failed(
-      'cancelled',
-      'Codex External Session hook readiness probe was cancelled.',
-    );
-  }
-  if (Date.now() >= request.deadlineAtMs) {
-    return failed(
-      'timeout',
-      'Codex External Session hook readiness probe exceeded its deadline.',
-      true,
-    );
-  }
-  return null;
 }
 
 function isExactRecord(
@@ -518,8 +484,6 @@ export function createCodexExternalSessionHooksContribution(
         };
       }
 
-      const stopped = invocationFailure(request, context);
-      if (stopped) return stopped;
       if (!request.custody) {
         return ok(supportedValue(request, options, { kind: 'ready' }));
       }
@@ -533,8 +497,6 @@ export function createCodexExternalSessionHooksContribution(
           signal: context.signal,
         });
         const response = await client.request('hooks/list', { cwds: [] });
-        const afterProbe = invocationFailure(request, context);
-        if (afterProbe) return afterProbe;
         const hooks = parseHooksListResponse(response);
         return ok(supportedValue(
           request,
@@ -547,8 +509,6 @@ export function createCodexExternalSessionHooksContribution(
             },
         ));
       } catch {
-        const afterFailure = invocationFailure(request, context);
-        if (afterFailure) return afterFailure;
         return ok(supportedValue(request, options, {
           kind: 'needs_attention',
           diagnostic: READINESS_DIAGNOSTIC,

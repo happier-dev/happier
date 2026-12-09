@@ -547,28 +547,4 @@ describe('Claude External Session hooks', () => {
         await expect(access(settingsPath)).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
-    it('cooperatively rejects both callbacks after cancellation', async () => {
-        const controller = new AbortController();
-        controller.abort();
-
-        await expect(Promise.resolve(
-            claudeExternalSessionHooksContribution.resolveInstallation({
-                ...resolveInstallationRequest(),
-                signal: controller.signal,
-            }),
-        )).resolves.toMatchObject({ ok: false, code: 'cancelled' });
-        await expect(Promise.resolve(
-            claudeExternalSessionHooksContribution.mapHookEvent({
-                ...mapHookEventRequest({
-                    eventId: CLAUDE_EXTERNAL_SESSION_HOOK_SESSION_START_EVENT_ID,
-                    observedAtMs: 7_000,
-                    nativePayload: {
-                        hook_event_name: 'SessionStart',
-                        session_id: 'claude-session-a',
-                    },
-                }),
-                signal: controller.signal,
-            }),
-        )).resolves.toMatchObject({ ok: false, code: 'cancelled' });
-    });
 });

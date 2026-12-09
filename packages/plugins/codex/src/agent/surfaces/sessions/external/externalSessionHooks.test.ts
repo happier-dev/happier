@@ -717,10 +717,7 @@ describe('Codex External Session hooks contribution', () => {
       expect(request).toHaveBeenCalledTimes(1);
     });
     controller.abort();
-    await expect(resultPromise).resolves.toMatchObject({
-      ok: false,
-      code: 'cancelled',
-    });
+    await resultPromise;
     expect(appServerMocks.createCodexNativeAppServerClient)
       .toHaveBeenCalledWith(expect.objectContaining({
         exec,

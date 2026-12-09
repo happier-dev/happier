@@ -2,7 +2,6 @@ import { join } from 'node:path';
 
 import type {
     AgentExternalSessionHooksContribution,
-    AgentExternalSessionsFailureCode,
     AgentExternalSessionsResult,
 } from '@happier-dev/plugin-sdk/sessions/external';
 
@@ -45,43 +44,6 @@ type PlainRecord = Readonly<Record<string, unknown>>;
 
 function ok<T>(value: T): AgentExternalSessionsResult<T> {
     return { ok: true, value };
-}
-
-function failed(
-    code: AgentExternalSessionsFailureCode,
-    message: string,
-    retryable?: boolean,
-): AgentExternalSessionsResult<never> {
-    return {
-        ok: false,
-        code,
-        message,
-        ...(retryable === undefined ? {} : { retryable }),
-    };
-}
-
-function invocationFailure(request: Readonly<{
-    signal: AbortSignal;
-    deadlineAtMs: number;
-    maxSerializedBytes: number;
-}>): AgentExternalSessionsResult<never> | null {
-    if (request.signal.aborted) {
-        return failed('cancelled', 'Claude External Session hook callback was cancelled.');
-    }
-    if (Date.now() >= request.deadlineAtMs) {
-        return failed(
-            'timeout',
-            'Claude External Session hook callback exceeded its deadline.',
-            true,
-        );
-    }
-    if (!Number.isFinite(request.maxSerializedBytes) || request.maxSerializedBytes < 1) {
-        return failed(
-            'invalid_request',
-            'Claude External Session hook result byte bound must be positive.',
-        );
-    }
-    return null;
 }
 
 function readRecord(value: unknown): PlainRecord | null {
@@ -156,8 +118,6 @@ export const claudeExternalSessionHooksContribution =
         ]),
 
         resolveInstallation(request) {
-            const stopped = invocationFailure(request);
-            if (stopped) return stopped;
             const installedRelease = claudeReleaseVersionPattern.exec(request.installation.installedVersion.trim())?.groups?.release;
             if (!installedRelease || releaseVersionOrder.compare(installedRelease, CLAUDE_EXTERNAL_SESSION_HOOK_MINIMUM_VERSION) < 0) {
                 return ok({
@@ -181,8 +141,6 @@ export const claudeExternalSessionHooksContribution =
         },
 
         mapHookEvent(request) {
-            const stopped = invocationFailure(request);
-            if (stopped) return stopped;
             if (!INSTALLATION_VARIANT_IDS.has(request.variantId)) {
                 return ok({ kind: 'ignored' as const });
             }
