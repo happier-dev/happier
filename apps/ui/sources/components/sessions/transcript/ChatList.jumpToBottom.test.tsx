@@ -18,8 +18,10 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { storage } from '@/sync/domains/state/storage';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
+import { resolveTranscriptMessageItemId } from './events/contextCompactionLifecycleProjection';
 import type { Message } from '@happier-dev/session-core/messages';
 import type { CapturingLegendListMockState } from '@/dev/testkit/mocks/legendList';
+import type { LegendListProps } from '@legendapp/list/react-native';
 
 vi.mock('react-native', async () =>
     (await import('@/dev/testkit/harness/chatListHarness')).createChatListHarnessReactNativeMock({ platformOs: 'web' }));
@@ -162,11 +164,13 @@ describe('ChatList (jump-to-bottom)', () => {
         }
 
         const releasedScrollTop = scroller.scrollTop;
+        const previousContentHeight = scroller.scrollHeight;
         scroller.scrollHeight = 3600;
         chatListHarnessState.legendListState = {
             ...chatListHarnessState.legendListState,
             contentLength: 3600,
         };
+        const list = chatListHarnessState.legendListRefHandle as CapturingLegendListMockState['refHandle'];
         await act(async () => {
             source.update({
                 messages: [messages[0]!, {
@@ -175,6 +179,13 @@ describe('ChatList (jump-to-bottom)', () => {
                 }],
                 metadata: null, agentState: null, reducerState: null,
             });
+            // Legend publishes the physical row growth independently of scroll events.
+            const legendProps = chatListHarnessState.legendListProps as LegendListProps<unknown>;
+            const streamedRowKey = resolveTranscriptMessageItemId(messages[1]!);
+            const index = legendProps.data!.findIndex((item, itemIndex) => legendProps.keyExtractor?.(item, itemIndex) === streamedRowKey);
+            expect(index).toBeGreaterThanOrEqual(0);
+            const previous = list.getState().sizeAtIndex(index);
+            legendProps.onItemSizeChanged?.({ index, previous, size: previous + scroller.scrollHeight - previousContentHeight });
         });
 
         expect(screen.getTextContent()).toContain('Third streamed line');
@@ -182,7 +193,6 @@ describe('ChatList (jump-to-bottom)', () => {
         expect(screen.findAllByTestId('transcript-jump-to-bottom').length).toBeGreaterThan(0);
         onViewportChange.mockClear();
         // The third-party list boundary applies its requested physical landing.
-        const list = chatListHarnessState.legendListRefHandle as CapturingLegendListMockState['refHandle'];
         list.scrollToEnd.mockImplementation(() => {
             scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
             return Promise.resolve();
