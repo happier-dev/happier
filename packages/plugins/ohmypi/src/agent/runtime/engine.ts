@@ -1,3 +1,4 @@
+import { isRecord } from '@happier-dev/plugin-sdk';
 import type {
   AgentAcpRuntimeDefinition,
   AgentExecutionRunOpenRequest,
@@ -23,6 +24,23 @@ const OH_MY_PI_ACP_RUNTIME_DEFINITION = Object.freeze({
   acceptsVerifiedImageInput: true,
   modelConfigOptionId: 'model',
   mcp: { policy: 'pass_through' as const },
+  delivery: {
+    steer: {
+      method: '_session/steering',
+      isSupported(_capabilities, metadata) {
+        return isRecord(metadata) && isRecord(metadata.steering) && metadata.steering.supported === true;
+      },
+      buildParams({ providerSessionId, content }) {
+        return { sessionId: providerSessionId, prompt: [...content] };
+      },
+      isAccepted(response) {
+        return isRecord(response) && response.outcome === 'injected';
+      },
+      isRejected(response) {
+        return isRecord(response) && response.outcome === 'promptRequired';
+      },
+    },
+  },
 }) satisfies AgentAcpRuntimeDefinition;
 
 async function openOhMyPiExecutionRun(

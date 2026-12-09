@@ -106,8 +106,10 @@ const steer: AgentAcpInFlightSteerDefinition = {
 };
 ```
 
-Require the native advertised capability in `isSupported`. Return `null` from
-`buildParams` for content the native method cannot represent, before any write.
+Require the native advertised capability in `isSupported`. The host passes
+`initialize.agentCapabilities` as the first argument and `initialize._meta` as
+the second. Return `null` from `buildParams` before any write if the native
+method cannot represent the content.
 `isRejected` is for a definite refusal: the host surfaces it through its existing
 retry/resend contract without ending the running turn. Other unaccepted replies
 or transport failures leave custody unknown; they must not trigger a blind resend.

@@ -132,7 +132,7 @@ export const OH_MY_PI_PLUGIN = definePlugin({
           surfaces: ['externalSessions'],
           sessions: {
             open: ['create', 'resume'],
-            delivery: ['newTurn'],
+            delivery: ['newTurn', 'steer'],
             cancel: true,
             configuration: true,
             executionRunContext: { versions: [1] },

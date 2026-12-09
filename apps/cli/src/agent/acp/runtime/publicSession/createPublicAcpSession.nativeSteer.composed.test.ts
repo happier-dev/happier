@@ -1,10 +1,12 @@
-import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpRuntimeOptions, AgentSessionOpenRequest, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { ConnectedAccountBindingEvent } from '@happier-dev/plugin-sdk/connected-accounts';
 import { expect, it } from 'vitest';
 
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { buildGrokAcpRuntimeDefinition } from '../../../../../../../packages/plugins/grok/src/agent/acp/definition';
 import { KIRO_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/kiro/src/agent/acp/runtimeDefinition';
+import { createOhMyPiAgentRuntime } from '../../../../../../../packages/plugins/ohmypi/src/agent/runtime/engine';
 
 import { createPublicAcpSession } from './createPublicAcpSession';
 
@@ -12,6 +14,8 @@ it.each([
   { engine: 'kiro', advertise: true },
   { engine: 'kiro', advertise: false },
   { engine: 'grok', advertise: true },
+  { engine: 'ohmypi', advertise: true },
+  { engine: 'ohmypi', advertise: false },
 ] as const)('uses the $engine ACP steer codec with advertisement $advertise', async ({ engine, advertise }) => {
   await withTempDir('acp-native-steering-', async cwd => {
     const marker = `steer-${engine}-applied-to-incumbent`;
@@ -31,7 +35,7 @@ it.each([
           send({ id, result: { protocolVersion: 1, authMethods: engine === 'grok'
             ? [{ id: 'cached_token', name: 'Cached credentials' }] : [], agentCapabilities: { _meta: {
             kiro: { extensionMethods: advertise ? ['_session/steer'] : [] },
-          } } } });
+          } }, ...(engine === 'ohmypi' ? { _meta: { steering: { supported: advertise } } } : {}) } });
         } else if (method === 'authenticate') {
           send({ id, result: {} });
         } else if (method === 'session/new') {
@@ -42,28 +46,47 @@ it.each([
         } else if (advertise && original !== undefined && params?.sessionId === sessionId && (
           (engine === 'kiro' && method === '_session/steer' && typeof params.message === 'string') ||
           (engine === 'grok' && method === 'x.ai/interject' && params.interjectionId === 'input-steer' &&
-            params.content?.[0]?.type === 'text' && params.content[0].text === params.text)
+            params.content?.[0]?.type === 'text' && params.content[0].text === params.text) ||
+          (engine === 'ohmypi' && method === '_session/steering' && params.prompt?.[0]?.type === 'text')
         )) {
-          send({ id, result: engine === 'kiro' ? { queued: true } : { status: 'queued' } });
-          chunk(params.message ?? params.text);
+          const result = engine === 'kiro' ? { queued: true } : engine === 'grok' ? { status: 'queued' }
+            : { outcome: 'injected', queue: 'steering' };
+          send({ id, result });
+          chunk(params.message ?? params.text ?? params.prompt[0].text);
           send({ id: original, result: { stopReason: 'end_turn' } });
         } else if (id !== undefined) {
           send({ id, error: { code: -32601, message: 'Unexpected vendor method or request shape' } });
         }
       }
     ` });
-    const session = await createPublicAcpSession({ kind: 'create', sessionId: 'native-steer', cwd }, {
-      transport: { kind: 'stdio', executable: { kind: 'systemTool', id: engine } },
-      definition: engine === 'kiro' ? KIRO_ACP_RUNTIME_DEFINITION : buildGrokAcpRuntimeDefinition({}),
-    }, {
-      pluginId: engine, agentId: engine, signal: new AbortController().signal, isCurrent: () => true,
-      systemTools: { resolve: async () => ({ toolId: engine, launch: {
+    const signal = new AbortController().signal;
+    const open = (request: AgentSessionOpenRequest, options: AgentAcpRuntimeOptions) => createPublicAcpSession(request, options, {
+      pluginId: engine, agentId: engine, signal, isCurrent: () => true,
+      systemTools: { resolve: async ({ toolId }) => ({ toolId, launch: {
         kind: 'binary', executablePath: process.execPath, args: [script],
       } }) },
       interactions: { async request() { throw new Error('Unexpected interaction'); } },
       media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
       models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
     });
+    const request = { kind: 'create', sessionId: 'native-steer', cwd } as const;
+    const session = engine === 'ohmypi'
+      ? await (await createOhMyPiAgentRuntime({ plugin: { id: 'happier.agent.ohmypi', version: '0.0.0' }, agent: { id: engine }, signal }))
+        .sessions.open(request, {
+          signal,
+          protocols: { acp: { open } },
+          services: { connectedAccounts: {
+            getBinding: async () => null,
+            watch(_purpose: string, listener: (event: ConnectedAccountBindingEvent) => void | Promise<void>) {
+              queueMicrotask(() => void listener({ kind: 'resync', authorityChanged: false }));
+              return { dispose() {} };
+            },
+          } },
+        } as unknown as AgentSessionRuntimeContext)
+      : await open(request, {
+        transport: { kind: 'stdio', executable: { kind: 'systemTool', id: engine } },
+        definition: engine === 'kiro' ? KIRO_ACP_RUNTIME_DEFINITION : buildGrokAcpRuntimeDefinition({}),
+      });
     const events: AgentSessionRuntimeEvent[] = [];
     const subscription = session.watch(event => events.push(event));
     try {

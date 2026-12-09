@@ -530,6 +530,7 @@ export class AcpBackend implements CatalogAcpBackend {
 
   private sessionModeState: SessionModeState | null = null;
   private agentCapabilities: JsonValue = null;
+  private agentInitializationMetadata: JsonValue = null;
   private sessionModelState: SessionModelState | null = null;
   private sessionModelsDerivedFromConfigOptions = false;
   private sessionConfigOptionsState: ReadonlyArray<SessionConfigOption> | null = null;
@@ -569,6 +570,10 @@ export class AcpBackend implements CatalogAcpBackend {
 
   getAgentCapabilities(): JsonValue {
     return this.agentCapabilities;
+  }
+
+  getAgentInitializationMetadata(): JsonValue {
+    return this.agentInitializationMetadata;
   }
 
   getNegotiatedSessionCapabilities(): AcpNegotiatedSessionCapabilities {
@@ -888,6 +893,7 @@ export class AcpBackend implements CatalogAcpBackend {
     this.sessionHolderAdoption = null;
     this.adoptingHeldAgent = false;
     this.acceptsImageInput = false;
+    this.agentInitializationMetadata = null;
     this.negotiatedAgentVersion = undefined;
     this.negotiatedSessionCapabilities = Object.freeze({
       loadSession: false,
@@ -1498,6 +1504,7 @@ export class AcpBackend implements CatalogAcpBackend {
     const agentCapabilities = asRecord((initResponse as InitializeResponse).agentCapabilities);
     // The SDK response came from JSON-RPC; keep opaque extension leaves for plugin codecs.
     this.agentCapabilities = agentCapabilities as JsonValue;
+    this.agentInitializationMetadata = asRecord(asRecord(initResponse)?._meta) as JsonValue;
     const promptCapabilities = asRecord(agentCapabilities?.promptCapabilities);
     const sessionCapabilities = asRecord(agentCapabilities?.sessionCapabilities);
     this.acceptsImageInput = promptCapabilities?.image === true;

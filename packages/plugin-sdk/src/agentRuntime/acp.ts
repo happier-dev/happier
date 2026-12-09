@@ -221,7 +221,7 @@ export type AgentAcpModelControls = Readonly<{
 export type AgentAcpInFlightSteerDefinition = Readonly<{
   method: string;
   /** Optional native capability negotiation; false refuses delivery before a transport write. */
-  isSupported?(agentCapabilities: JsonValue): boolean;
+  isSupported?(agentCapabilities: JsonValue, initializeMetadata?: JsonValue): boolean;
   /** Return null when the native steer cannot represent this input; the host retains custody. */
   buildParams(input: Readonly<{
     providerSessionId: string;

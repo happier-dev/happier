@@ -3004,7 +3004,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     assertComposerCurrent(dependencies);
     providerSessionId = opened.sessionId;
     inFlightSteerSupported = providerSteer !== undefined
-      && (providerSteer.isSupported?.(backend.getAgentCapabilities()) ?? true);
+      && (providerSteer.isSupported?.(backend.getAgentCapabilities(), backend.getAgentInitializationMetadata()) ?? true);
     await commitPendingExtensionNotifications();
     assertComposerCurrent(dependencies);
     if (request.kind === 'resume' && dependencies.resumeHistorySession && replay) {
