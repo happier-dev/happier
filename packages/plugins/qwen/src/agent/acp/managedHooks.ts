@@ -30,7 +30,7 @@ export const QWEN_ACP_MANAGED_HOOKS: NonNullable<AgentAcpRuntimeDefinition['mana
           source: 'Qwen Code Session',
           scope: 'session',
           enabled: hook.enabled && !disabled,
-          policyReadOnly: true,
+          policyReadOnly: false,
           restartRequired: false,
         };
       }) };

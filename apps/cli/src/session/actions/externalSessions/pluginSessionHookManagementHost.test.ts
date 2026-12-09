@@ -59,6 +59,23 @@ describe('managed Session hook control', () => {
         });
     });
 
+    it('reports list-only hook sources as read-only and refuses toggles before vendor effects', async () => {
+        const control = createManagedSessionHookControl({
+            sessionId: 'live-session',
+            operations: {
+                list: async () => ({ ok: true, hooks: [{
+                    id: 'vendor:notification', name: 'Notification', event: 'Stop',
+                    source: 'native', scope: 'user', enabled: false, policyReadOnly: false, restartRequired: false,
+                }] }),
+            },
+        });
+        await expect(control({ operation: 'list' })).resolves.toMatchObject({
+            ok: true, sessionId: 'live-session', hooks: [{ enabled: false, policyReadOnly: true }],
+        });
+        await expect(control({ operation: 'set_enabled', hookId: 'vendor:notification', enabled: true }))
+            .resolves.toEqual({ ok: false, diagnostic: { code: 'unsupported', retryable: false } });
+    });
+
     it('preserves the vendor policy refusal and the accepted toggle effect', async () => {
         const seen: Array<{ hookId: string; enabled: boolean }> = [];
         const control = createManagedSessionHookControl({

@@ -287,7 +287,7 @@ export type AgentAcpRuntimeDefinition = Readonly<{
     list: AgentAcpHookOperation<Readonly<{ providerSessionId: string }>, Awaited<ReturnType<ManagedSessionHooks['list']>>>;
     setEnabled?: AgentAcpHookOperation<
       Readonly<{ providerSessionId: string; hookId: string; enabled: boolean }>,
-      Awaited<ReturnType<ManagedSessionHooks['setEnabled']>>
+      Awaited<ReturnType<NonNullable<ManagedSessionHooks['setEnabled']>>>
     >;
   }>;
   /** Native JSON hook locations and vendor definitions, applied by the Session hook host. */

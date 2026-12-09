@@ -66,8 +66,14 @@ export function createManagedSessionHookControl(input: Readonly<{
             if (request.operation === 'list') {
                 const result = await operations.list(options);
                 if (!result.ok) return result;
-                const hooks = result.hooks.map(hook => ManagedSessionHookInventoryRowV1Schema.parse(hook));
+                const hooks = result.hooks.map(hook => {
+                    const row = ManagedSessionHookInventoryRowV1Schema.parse(hook);
+                    return operations.setEnabled ? row : { ...row, policyReadOnly: true };
+                });
                 return { ok: true, operation: 'list', sessionId, hooks };
+            }
+            if (!operations.setEnabled) {
+                return { ok: false, diagnostic: { code: 'unsupported', retryable: false } };
             }
             const result = await operations.setEnabled(request, options);
             if (!result.ok) return result;

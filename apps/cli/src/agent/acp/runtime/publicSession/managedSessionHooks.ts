@@ -36,10 +36,12 @@ export function createAcpManagedSessionHooks(
     }
   }
 
+  const toggle = definition.setEnabled;
+  const setEnabled: ManagedHooks['setEnabled'] = toggle
+    ? ({ hookId, enabled }, options) => apply(toggle, { hookId, enabled }, options)
+    : undefined;
   return {
     list: (options) => apply(definition.list, {}, options),
-    setEnabled: async ({ hookId, enabled }, options) => definition.setEnabled
-      ? apply(definition.setEnabled, { hookId, enabled }, options)
-      : unsupported,
+    ...(setEnabled ? { setEnabled } : {}),
   };
 }

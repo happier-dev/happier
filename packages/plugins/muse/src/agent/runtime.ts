@@ -12,6 +12,7 @@ import { MUSE_AGENT } from './definition.js';
 import { createMuseEventProjection, readMuseRecord } from './events.js';
 import { openMuseMsp, type MuseMsp } from './msp.js';
 import { createMuseInteractions } from './interactions.js';
+import { createMuseManagedHooks } from './managedHooks.js';
 import { museNativeSkillCatalogItem, readMuseNativeSkills, resolveMuseTurnInput } from './inputs.js';
 import { readMuseHistoryItems, replayMusePagedHistory } from './externalSessions.js';
 import { reconcileMuseHistoryNotification } from './historyRecovery.js';
@@ -510,6 +511,7 @@ async function openMuseConversation<SessionId extends string | undefined>(
     }
     return {
       runtimeCapabilities: { sessionCapabilities: MUSE_AGENT.core.sessionCapabilities },
+      ...(sessionServices && sessionId ? { managedSessionHooks: createMuseManagedHooks(msp.client, nativeSessionId) } : {}),
       runtimeDescriptorV1: { v: 1, agentId: MUSE_AGENT.id, agent: { providerSessionId: nativeSessionId,
         ...(typeof native.path === 'string' ? { sessionFile: native.path } : {}),
         ...(request.kind === 'fork' && native.forkedFrom ? { forkedFrom: native.forkedFrom } : {}) } },

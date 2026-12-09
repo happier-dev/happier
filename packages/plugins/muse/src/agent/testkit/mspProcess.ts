@@ -327,6 +327,12 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         if (message.method === 'session/start') modelSelections.push({
             providerId: message.params?.providerId, modelId: message.params?.modelId,
         });
+        if (message.method === 'hook/list' && message.params?.sessionId !== resultFor('session/start')?.session?.sessionId) {
+            send({ jsonrpc: '2.0', id: message.id, error: { code: -32602,
+                message: 'Invalid hook/list Session', data: { kind: 'invalidParams', retryable: false } } });
+            writeAudit();
+            return;
+        }
         if ((message.method === 'session/start' || message.method === 'session/resume') && process.env.MUSE_TEST_EXPECTED_MCP) {
             const expected = JSON.parse(process.env.MUSE_TEST_EXPECTED_MCP);
             const received = message.params?.config?.mcpServers;

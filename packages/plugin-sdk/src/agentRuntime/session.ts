@@ -966,7 +966,8 @@ export interface AgentSessionRuntime extends Disposable {
       ok: true;
       hooks: readonly ManagedSessionHookInventoryRow[];
     }>>;
-    setEnabled(
+    /** Omit where the vendor only exposes inventory. */
+    setEnabled?(
       request: ManagedSessionHookToggleInput,
       options?: Readonly<{ signal?: AbortSignal }>,
     ): Promise<ManagedSessionHookFailure | Readonly<{

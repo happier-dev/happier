@@ -54,19 +54,21 @@ it('lists hooks for the loaded Codex thread and changes only the reported unmana
 
   try {
     await startCodexAppServerRuntime(core);
-    const inventory = await session.managedSessionHooks?.list();
+    const hooks = session.managedSessionHooks;
+    if (!hooks?.setEnabled) throw new Error('Managed Codex hook toggle is unavailable');
+    const inventory = await hooks.list();
     expect(inventory).toMatchObject({ ok: true, hooks: [
       { id: localKey, enabled: true, scope: 'workspace', policyReadOnly: false },
       { id: managedKey, enabled: true, scope: 'managed', policyReadOnly: true },
     ] });
     expect(JSON.stringify(inventory)).not.toContain('secret-command');
-    await expect(session.managedSessionHooks!.setEnabled({ hookId: managedKey, enabled: false }))
+    await expect(hooks.setEnabled({ hookId: managedKey, enabled: false }))
       .resolves.toMatchObject({ ok: false, diagnostic: { code: 'permission_denied' } });
-    await expect(session.managedSessionHooks!.setEnabled({ hookId: 'forged-hook', enabled: false }))
+    await expect(hooks.setEnabled({ hookId: 'forged-hook', enabled: false }))
       .resolves.toMatchObject({ ok: false, diagnostic: { code: 'hook_not_found' } });
-    await expect(session.managedSessionHooks!.setEnabled({ hookId: localKey, enabled: false }))
+    await expect(hooks.setEnabled({ hookId: localKey, enabled: false }))
       .resolves.toEqual({ ok: true, enabled: false, restartRequired: false });
-    await expect(session.managedSessionHooks!.list()).resolves.toMatchObject({ ok: true, hooks: [
+    await expect(hooks.list()).resolves.toMatchObject({ ok: true, hooks: [
       { id: localKey, enabled: false }, { id: managedKey, enabled: true },
     ] });
     expect(requests.filter(({ method }) => method === 'config/batchWrite')).toHaveLength(1);
