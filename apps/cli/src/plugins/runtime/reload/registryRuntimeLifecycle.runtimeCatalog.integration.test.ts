@@ -61,10 +61,14 @@ import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSe
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createLanguageServerHost } from '@/lsp/languageServerHost';
 import { createLanguageServerProtocolOpener } from '@/lsp/managedProtocol';
+import { createDaemonPluginDevelopmentRootsOwner } from '@/plugins/daemon/developmentRoots';
+
+const { createBundledPluginPublicationFsFixture } = await vi.hoisted(
+  () => import('@/plugins/projection/registry/builtIn/locators.testkit'),
+);
 
 vi.mock('node:fs', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs')>();
-  const { createBundledPluginPublicationFsFixture } = await import('@/plugins/projection/registry/builtIn/locators.testkit');
   const { PluginUiArtifactsManifestV2Schema } = await import('@happier-dev/protocol/plugins/ui');
   const { computePluginUiArtifactSha256DigestV1, computePluginUiArtifactFileSetSha256DigestV1 } = await import('@happier-dev/protocol/plugins/ui/artifactIntegrity');
   const { normalizePluginManifestV2 } = await import('@/plugins/manifest/normalize');
@@ -984,12 +988,38 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
     }
   });
 
-  it('revalidates a single-file candidate by its registered file identity rather than its load directory', async () => {
+  it('retains a single-file Agent by its registered file identity after adopting a peer', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-development-single-file-currentness-'));
     const sourcePath = join(happyHomeDir, 'plugin.ts');
     await writeFile(sourcePath, [
+      "import { runnerFactory } from './runner.mjs';",
       'export const manifest = {',
       "  schemaVersion: 2, id: 'acme.development.single-file', version: '1.0.0', displayName: 'single file',",
+      "  engines: { happier: '>=0.0.0' }, runtime: { apiVersion: 1 },",
+      '  hostAccess: { required: [], optional: [] }, contributes: { agents: [{',
+      "    id: 'agent', title: 'Single-file Agent', runtime: { kind: 'custom' }, primary: 'sessions',",
+      "    capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },",
+      '  }] },',
+      '};',
+      'export function activate(api) {',
+      "  api.agents.register('agent', runnerFactory, {",
+      "    sessionRunnerFactory: { module: './runner.mjs', export: 'runnerFactory', runtimeApiVersion: 1 },",
+      '  });',
+      '}',
+      '',
+    ].join('\n'), 'utf8');
+    await writeFile(join(happyHomeDir, 'runner.mjs'), [
+      'export function runnerFactory() { return { sessions: { open() { return {',
+      "  async send() { return { status: 'admitted' }; },",
+      "  async cancel() { return { status: 'notRunning' }; },",
+      '  watch() { return { dispose() {} }; }, async dispose() {},',
+      '} } } }; }',
+      '',
+    ].join('\n'), 'utf8');
+    const peerPath = join(happyHomeDir, 'peer.ts');
+    await writeFile(peerPath, [
+      'export const manifest = {',
+      "  schemaVersion: 2, id: 'acme.development.peer', version: '1.0.0', displayName: 'peer',",
       "  engines: { happier: '>=0.0.0' }, runtime: { apiVersion: 1 },",
       '  hostAccess: { required: [], optional: [] }, contributes: {},',
       '};',
@@ -999,34 +1029,56 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
     const reloadController = createPluginReloadController({
       resolveRuntimeRegistry: async () => await resolveExecutablePluginRuntimeRegistry(),
     });
-    const queriedRoots: string[] = [];
-    const authority = bindPluginRuntimeSourceAuthority({
-      custody: { kind: 'development', registeredRootId: sourcePath },
-      resolvedRoot: happyHomeDir,
-      observedRevision: 1,
+    const developmentRoots = createDaemonPluginDevelopmentRootsOwner({
+      happyHomeDir,
+      submitObservation: async observation => {
+        const locator = observation.request.projectRoot;
+        const authority = developmentRoots.resolveDevelopmentSourceAuthority({
+          pluginId: observation.request.pluginId ?? '', rootPath: locator,
+        });
+        if (!authority) throw new Error('Expected registered development authority');
+        const evaluated = await evaluatePluginDevelopmentCandidate({ locator, sourceAuthority: authority });
+        const manifest = projectEvaluatedPluginDevelopmentSource(evaluated.evaluated).manifest;
+        const prepared = await lifecycle.prepareDevelopment!({
+          pluginId: manifest.id, manifest, sourceAuthority: authority, preparedActivationGraph: evaluated.graph,
+        });
+        await prepared.adopt();
+        return { kind: 'committed', pluginId: manifest.id,
+          occurrenceId: reloadController.readCurrentPluginOccurrenceId?.(manifest.id) ?? undefined };
+      },
     });
-    if (authority.kind !== 'development') throw new Error('Expected development authority');
     const lifecycle = createDaemonPluginRegistryRuntimeLifecycle({
       happyHomeDir,
       reloadController,
-      resolveDevelopmentSourceAuthority: ({ rootPath }) => {
-        queriedRoots.push(rootPath);
-        return rootPath === sourcePath ? authority : null;
-      },
+      resolveDevelopmentSourceAuthority: developmentRoots.resolveDevelopmentSourceAuthority,
+      isDevelopmentSourceRegistered: developmentRoots.isDevelopmentSourceRegistered,
     });
-    const evaluated = await evaluatePluginDevelopmentCandidate({ locator: sourcePath, sourceAuthority: authority });
-    const prepared = await lifecycle.prepareDevelopment!({
-      pluginId: 'acme.development.single-file',
-      manifest: projectEvaluatedPluginDevelopmentSource(evaluated.evaluated).manifest,
-      sourceAuthority: authority,
-      preparedActivationGraph: evaluated.graph,
-    });
+    const adopt = async (locator: string) => {
+      await expect(developmentRoots.control({ kind: 'registerExplicit', rootPath: locator }))
+        .resolves.toMatchObject({ kind: 'status' });
+    };
+    try {
+      await developmentRoots.initialize();
+      await adopt(sourcePath);
+      const initial = reloadController.getState().activeRegistry;
+      const binding = initial?.agentRuntimesByAgentId.get('acme.development.single-file/agent')?.sessionRunnerFactoryBinding;
+      if (!binding || !initial) throw new Error('Expected an activated single-file Agent binding');
+      const occurrence = reloadController.readCurrentPluginOccurrenceId?.('acme.development.single-file');
+      const control = await initial.reserveManagedDependencyRetention(binding);
+      control.release();
 
-    await expect(prepared.adopt()).resolves.toBeUndefined();
-    expect(queriedRoots.length).toBeGreaterThan(0);
-    expect(queriedRoots.every(root => root === sourcePath)).toBe(true);
-    await reloadController.shutdown();
-    await rm(happyHomeDir, { recursive: true, force: true });
+      await adopt(peerPath);
+      const replacement = reloadController.getState().activeRegistry;
+      if (!replacement) throw new Error('Expected the peer registry to be adopted');
+      expect(replacement).not.toBe(initial);
+      expect(reloadController.readCurrentPluginOccurrenceId?.('acme.development.single-file')).toBe(occurrence);
+      const retained = await replacement.reserveManagedDependencyRetention(binding);
+      retained.release();
+    } finally {
+      await developmentRoots.stop();
+      await reloadController.shutdown();
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
   });
 
   it('publishes source development candidates, preserves peers, and isolates activation failure', async () => {

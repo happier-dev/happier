@@ -99,7 +99,7 @@ async function projectDevelopmentContributes(
         manifest: candidate.manifest,
         sourceSpec: Object.freeze({
           kind: 'path' as const,
-          locator: candidate.preparedActivationGraph.rootPath,
+          locator: candidate.sourceAuthority.registeredRootId,
           trustPolicy: 'local_trusted' as const,
           installPolicy: 'link' as const,
           resolvedVersion: candidate.manifest.version,
