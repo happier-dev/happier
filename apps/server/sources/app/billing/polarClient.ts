@@ -197,8 +197,9 @@ type PolarAccountSessionClient = Readonly<{
 
 export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch = fetch):
     PolarClient & PolarTeamClient & PolarAccountSessionClient & PolarRefundClient & Readonly<{
-        listSubscriptionTeamIdsForProduct(
-            productId: string, statuses: ReadonlySet<string>, shouldStop: () => boolean,
+        listSubscriptionOwnerIdsForProducts(
+            productIds: readonly string[], ownerKey: "reference_id" | "team_id",
+            statuses: ReadonlySet<string>, shouldStop: () => boolean,
         ): Promise<string[]>;
     }> {
     async function request(path: string, options: Readonly<{
@@ -317,17 +318,18 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
         listSubscriptionsForTeam: async (teamId) => await listAll(
             "/v1/subscriptions/", [["metadata[team_id]", teamId]], PolarUnitSubscriptionSchema, POLAR_API_VERSION,
         ),
-        async listSubscriptionTeamIdsForProduct(productId, statuses, shouldStop) {
+        async listSubscriptionOwnerIdsForProducts(productIds, ownerKey, statuses, shouldStop) {
+            if (productIds.length === 0 || shouldStop()) return [];
             const subscriptions = await listAll("/v1/subscriptions/", [
-                ["product_id", productId],
+                ...productIds.map(productId => ["product_id", productId] as const),
                 ...Array.from(statuses, status => ["status", status] as const),
             ], z.object({ metadata: MetadataSchema }), POLAR_API_VERSION, shouldStop);
-            const teamIds = new Set<string>();
+            const ownerIds = new Set<string>();
             for (const subscription of subscriptions) {
-                const teamId = subscription.metadata?.team_id;
-                if (typeof teamId === "string" && teamId) teamIds.add(teamId);
+                const ownerId = subscription.metadata?.[ownerKey];
+                if (typeof ownerId === "string" && ownerId) ownerIds.add(ownerId);
             }
-            return [...teamIds];
+            return [...ownerIds];
         },
         async createCheckout({ accountId, productId, successUrl, amountCents, units, affonsoReferral }) {
             const parsed = PolarCheckoutSchema.safeParse(await request("/v1/checkouts/", {

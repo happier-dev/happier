@@ -1,4 +1,5 @@
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
+import { listBackupVaultPolarProductIds, readBackupVaultConfig } from "@/app/plans/backupVaultConfig";
 import { readHostedTeamOffer } from "@/app/teams/memberships/teamGrowth";
 import { db } from "@/storage/db";
 import { acquireGlobalLock, MIN_GLOBAL_LOCK_TTL_MS, readGlobalLockExpiryMs, startGlobalLockLeaseMaintenance } from "@/storage/globalLock";
@@ -49,18 +50,32 @@ export function startBillingReconciliationWorker(input: Readonly<{
             }
         };
 
-        let cancellationDrainComplete = true;
+        let sweepComplete = true;
         if (polar) {
             try {
                 await drainTeamBillingCancellationOutbox(polar, shouldStop);
             } catch (error) {
-                cancellationDrainComplete = false;
+                sweepComplete = false;
                 log({ module: "billing", level: "warn" }, "Daily Team billing cancellation drain deferred",
                     error instanceof Error ? error.name : "Error");
             }
         }
 
-        for await (const id of readDueAccountBillingIds(now, polar !== null)) {
+        const vault = polar ? readBackupVaultConfig(env) : null;
+        const vaultProductIds = vault?.ok ? listBackupVaultPolarProductIds(vault.config) : [];
+        const discoverPaidVaultAccounts = polar && vaultProductIds.length > 0 ? async () => {
+            try {
+                return await polar.listSubscriptionOwnerIdsForProducts(
+                    vaultProductIds, "reference_id", LIVE_SUBSCRIPTION_STATUSES, shouldStop,
+                );
+            } catch (error) {
+                sweepComplete = false;
+                log({ module: "billing", level: "warn" }, "Daily first Vault payment discovery deferred",
+                    error instanceof Error ? error.name : "Error");
+                return [];
+            }
+        } : undefined;
+        for await (const id of readDueAccountBillingIds(now, polar !== null, discoverPaidVaultAccounts)) {
             if (shouldStop()) return false;
             await apply("account", id, () => reconcileBillingForRef(id, {
                 env, polar, revenueCat,
@@ -86,11 +101,11 @@ export function startBillingReconciliationWorker(input: Readonly<{
         } while (teamAfterId && !shouldStop());
         if (shouldStop()) return false;
         const offer = readHostedTeamOffer(env);
-        if (!offer) return cancellationDrainComplete;
+        if (!offer) return sweepComplete;
         try {
             // Recover a paid first checkout when its webhook never established a local paid plan.
-            const discovered = await polar.listSubscriptionTeamIdsForProduct(
-                offer.polarProductId, LIVE_SUBSCRIPTION_STATUSES, shouldStop,
+            const discovered = await polar.listSubscriptionOwnerIdsForProducts(
+                [offer.polarProductId], "team_id", LIVE_SUBSCRIPTION_STATUSES, shouldStop,
             );
             for (const teamIds of portableQueryChunks({ values: discovered, bindingsPerValue: 1, fixedBindings: 1 })) {
                 if (shouldStop()) return false;
@@ -111,7 +126,7 @@ export function startBillingReconciliationWorker(input: Readonly<{
                 error instanceof Error ? error.name : "Error");
             return false;
         }
-        return cancellationDrainComplete && !shouldStop();
+        return sweepComplete && !shouldStop();
     };
 
     const run = async (): Promise<number> => {

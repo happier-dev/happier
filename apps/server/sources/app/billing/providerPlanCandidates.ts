@@ -1,10 +1,11 @@
 import { z } from "zod/mini";
+import { isAccountIdForStorageKey } from "@happier-dev/protocol/auth/accountIdForStorageKey";
 
 import { readKnownBackupVaultAccountIds } from "@/app/plans/accountPlanAddOns";
 import { admittedAlwaysOnChangePhases } from "@/app/plans/alwaysOnAddOnChange";
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
-import { portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
+import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 
 import type { DerivedPlanFacts } from "./reconcileBilling";
 
@@ -94,18 +95,20 @@ async function* readPendingAlwaysOnAddOnAccountIds(): AsyncGenerator<string> {
 }
 
 /** Select each Account for one provider reconciliation even when several billing facts are due. */
-export async function* readDueAccountBillingIds(now: Date, canVerifyPolar: boolean): AsyncGenerator<string> {
-    const polarAccountIds = new Set<string>();
+export async function* readDueAccountBillingIds(
+    now: Date, canVerifyPolar: boolean, discoverPaidVaultAccounts?: () => Promise<readonly string[]>,
+): AsyncGenerator<string> {
+    const visitedAccountIds = new Set<string>();
     if (canVerifyPolar) {
         // The Vault readback has no period end. Check it first so a Vault discovered
         // during base-plan recovery does not trigger a second provider read.
         for await (const id of readKnownBackupVaultAccountIds(db, BILLING_RECONCILE_PAGE_SIZE)) {
-            polarAccountIds.add(id);
+            visitedAccountIds.add(id);
             yield id;
         }
         for await (const id of readPendingAlwaysOnAddOnAccountIds()) {
-            if (polarAccountIds.has(id)) continue;
-            polarAccountIds.add(id);
+            if (visitedAccountIds.has(id)) continue;
+            visitedAccountIds.add(id);
             yield id;
         }
     }
@@ -115,10 +118,21 @@ export async function* readDueAccountBillingIds(now: Date, canVerifyPolar: boole
     do {
         const page = await readDueAccountBillingPage(afterId, nowMs);
         for (const id of page.accountIds) {
-            if (!polarAccountIds.has(id)) yield id;
+            if (visitedAccountIds.has(id)) continue;
+            if (discoverPaidVaultAccounts) visitedAccountIds.add(id);
+            yield id;
         }
         afterId = page.nextAfterId;
     } while (afterId);
+
+    if (!discoverPaidVaultAccounts) return;
+    const candidates = (await discoverPaidVaultAccounts())
+        .filter(id => isAccountIdForStorageKey(id) && !visitedAccountIds.has(id));
+    for (const ids of portableQueryChunks({ values: candidates, bindingsPerValue: 1 })) {
+        // A provider checkout may outlive its Account. Reconcile only existing Accounts.
+        const accounts = await db.account.findMany({ where: { id: { in: [...ids] } }, select: { id: true } });
+        for (const { id } of accounts) yield id;
+    }
 }
 
 /** Verified provider candidates are persisted only after their provider snapshot wins Billing's freshness check. */

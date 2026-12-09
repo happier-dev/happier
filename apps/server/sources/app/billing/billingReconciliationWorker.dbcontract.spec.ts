@@ -56,9 +56,12 @@ it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat dr
     await account("caaaaaaaaaaaaaaaaaaaaaaa5");
     const vaultOnly = await account("caaaaaaaaaaaaaaaaaaaaaaa6");
     const deletedVault = await account("caaaaaaaaaaaaaaaaaaaaaaa7");
+    const firstVault = await account("caaaaaaaaaaaaaaaaaaaaaaa8");
     const vaultConfig = readBackupVaultConfig(env);
     if (!vaultConfig.ok || !vaultConfig.config) throw new Error("expected valid Vault configuration");
     const readVault = () => inReadSnapshot(tx => readAccountBackupVaultInTx(tx, vaultOnly.id, vaultConfig.config),
+        { singleStatementRead: true });
+    const readFirstVault = () => inReadSnapshot(tx => readAccountBackupVaultInTx(tx, firstVault.id, vaultConfig.config),
         { singleStatementRead: true });
     const readVaultLapse = () => inReadSnapshot(async tx => (await readBackupVaultLapsesInTx(tx, [vaultOnly.id])).get(vaultOnly.id),
         { singleStatementRead: true });
@@ -92,6 +95,12 @@ it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat dr
         if (url.pathname === "/v1/subscriptions/" && url.searchParams.get("product_id") === teamProductId) {
             return Response.json({ items: [{ metadata: { team_id: team.id } }], pagination: { max_page: 1, total_count: 1 } });
         }
+        if (url.pathname === "/v1/subscriptions/" && url.searchParams.get("product_id") === vaultProductId) {
+            const items = [firstVault, vaultOnly, overdue, deletedVault].map(account => ({
+                metadata: { reference_id: account.id },
+            }));
+            return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+        }
         if (!ref) return new Response(null, { status: 404 });
         if (url.pathname === "/v1/subscriptions/") reads.push(ref);
         if (ref === failing.id && fail) return new Response(null, { status: 503 });
@@ -100,7 +109,8 @@ it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat dr
             current_period_end: renewed.toISOString(), metadata: { team_id: team.id },
             product: { metadata: { happier_kind: "team" } },
             pending_update: pendingUnits === null ? null : { units: pendingUnits },
-        }] : ref === deletedVault.id || (ref === vaultOnly.id && vaultLive) ? [vaultSubscription]
+        }] : ref === firstVault.id ? [{ ...vaultSubscription, id: "first-vault-subscription", current_period_end: renewed.toISOString() }]
+            : ref === deletedVault.id || (ref === vaultOnly.id && vaultLive) ? [vaultSubscription]
             : ref === vaultOnly.id || ref === archived.id ? [] : [{
             id: `subscription-${ref}`, status: "active", recurring_interval: "month",
             current_period_end: (ref === overdue.id ? accountPeriodEnd : renewed).toISOString(),
@@ -124,6 +134,7 @@ it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat dr
     expect(await db.account.findUniqueOrThrow({ where: { id: vaultOnly.id } })).toMatchObject({ plan: null });
     expect(await readVault()).toMatchObject({ productId: vaultProductId, subscriptionId: "vault-subscription" });
     expect(await readVaultLapse()).toMatchObject({ state: "none" });
+    expect(await readFirstVault()).toBeNull();
     vaultLive = false;
     expect(await db.account.findUniqueOrThrow({ where: { id: overdue.id } })).toMatchObject({ planEndsAt: expired });
     expect(await db.account.findUniqueOrThrow({ where: { id: fresh.id } })).toMatchObject({ planEndsAt: renewed });
@@ -148,7 +159,11 @@ it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat dr
         expect(await db.account.findUniqueOrThrow({ where: { id: failing.id } })).toMatchObject({ planEndsAt: expired });
         expect(await readVaultLapse()).toMatchObject({ state: "lapsed" });
         expect(await readVault()).toBeNull();
-        expect(reads.slice().sort()).toEqual([failing.id, overdue.id, recovery.id, team.id, vaultOnly.id].sort());
+        await vi.waitFor(async () => {
+            expect(await readFirstVault()).toMatchObject({ productId: vaultProductId, subscriptionId: "first-vault-subscription" });
+        });
+        expect(await db.account.findUniqueOrThrow({ where: { id: firstVault.id } })).toMatchObject({ plan: null });
+        expect(reads.slice().sort()).toEqual([failing.id, overdue.id, recovery.id, team.id, vaultOnly.id, firstVault.id].sort());
 
         // Wait until both workers schedule the next UTC day before jumping the test clock.
         await vi.waitFor(() => expect(dailyWakes()).toBeGreaterThanOrEqual(1), { timeout: 5_000 });

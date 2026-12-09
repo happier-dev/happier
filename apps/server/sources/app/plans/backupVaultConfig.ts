@@ -26,6 +26,10 @@ export type BackupVaultConfigRead =
     | Readonly<{ ok: true; config: BackupVaultConfig | null }>
     | Readonly<{ ok: false; error: string }>;
 
+export function listBackupVaultPolarProductIds(config: BackupVaultConfig | null): string[] {
+    return config?.tiers.flatMap(tier => [tier.polarProductId, ...(tier.legacyPolarProductIds ?? [])]) ?? [];
+}
+
 /** One operator catalog owns Backup Vault checkout selection and verified storage-byte grants. */
 export function readBackupVaultConfig(env: NodeJS.ProcessEnv): BackupVaultConfigRead {
     const raw = env.HAPPIER_BACKUP_VAULT__CONFIG?.trim();
@@ -39,7 +43,7 @@ export function readBackupVaultConfig(env: NodeJS.ProcessEnv): BackupVaultConfig
     const parsed = BackupVaultConfigSchema.safeParse(value);
     if (!parsed.success) return { ok: false, error: "HAPPIER_BACKUP_VAULT__CONFIG is invalid" };
     const { tiers } = parsed.data;
-    const productIds = tiers.flatMap(tier => [tier.polarProductId, ...(tier.legacyPolarProductIds ?? [])]);
+    const productIds = listBackupVaultPolarProductIds(parsed.data);
     if (
         new Set(tiers.map(tier => tier.id)).size !== tiers.length
         || new Set(productIds).size !== productIds.length
