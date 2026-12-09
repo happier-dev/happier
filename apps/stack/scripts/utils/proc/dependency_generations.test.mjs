@@ -9,7 +9,8 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import * as dependencies from './dependency_refresh.mjs';
-import { moveInPlaceInstallationIntoGeneration, readCurrentDependencyGeneration } from './dependency_generations.mjs';
+import { createDependencyGeneration, flipDependencyGeneration, moveInPlaceInstallationIntoGeneration, readCurrentDependencyGeneration, retargetGenerationWorkspaceLinks } from './dependency_generations.mjs';
+import { execPnpm } from '../../../../../scripts/workspaces/execPnpmCommand.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { writeRunningStackState } from '../../testkit/core/running_stack_owner.mjs';
 import { observePidLiveness } from './pids.mjs';
@@ -49,6 +50,32 @@ const readInstalled = installDir => [
   readFileSync(join(installDir, 'node_modules', 'dep', 'index.js'), 'utf8'),
   readFileSync(join(installDir, 'packages', 'a', 'node_modules', 'dep2', 'index.js'), 'utf8'),
 ];
+
+test('a frozen pnpm install can publish workspace links from a dependency generation', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-generation-pnpm-' });
+  const root = fixture.path('repo');
+  const project = join(root, 'packages', 'a');
+  await mkdir(project, { recursive: true });
+  await writeFile(join(root, 'package.json'), JSON.stringify({ private: true, dependencies: { '@fixture/a': 'workspace:^' } }));
+  await writeFile(join(root, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\nnodeLinker: hoisted\nlinkWorkspacePackages: true\n');
+  await writeFile(join(project, 'package.json'), JSON.stringify({ name: '@fixture/a', version: '1.0.0' }));
+
+  const install = (cwd, lockfileFlag) => execPnpm([
+    'install', '--offline', '--ignore-scripts', '--store-dir', fixture.path('store'), lockfileFlag,
+  ], { cwd, preferPath: true });
+  install(root, '--lockfile-only');
+  install(root, '--frozen-lockfile');
+
+  const generation = await createDependencyGeneration(root);
+  install(generation.genRoot, '--frozen-lockfile');
+  await retargetGenerationWorkspaceLinks(root, generation);
+  await flipDependencyGeneration(root, generation);
+
+  assert.equal(await realpath(join(root, 'node_modules', '@fixture', 'a')), await realpath(project));
+  assert.equal(readCurrentDependencyGeneration(root), generation.name);
+});
 
 test('readers keep resolving, without waiting, while a generation-managed tree installs and switches', async t => {
   const { env, installDir } = await setup(t);
@@ -355,7 +382,7 @@ test('a Stack process started on the checkout keeps the generation it started on
 
 test('malformed readers do not retain all generations and dead holders release their generation', async t => {
   const { fixture, installDir } = await setup(t);
-  const { pruneDependencyGenerations, retainDependencyGeneration, createDependencyGeneration } = await import('./dependency_generations.mjs');
+  const { pruneDependencyGenerations, retainDependencyGeneration } = await import('./dependency_generations.mjs');
   await moveInPlaceInstallationIntoGeneration(installDir);
   const readersDir = fixture.path('readers');
   await mkdir(readersDir);

@@ -188,10 +188,9 @@ async function verifyRevisionInstallLinks(staging) {
   });
 }
 
-/** Frozen install of the base's lockfile in a generation shadow (its project
- * paths real, every other entry linked to the base), then only the installed
- * trees stay: the shadow's source links and workspace links are dropped, so an
- * installation shared by bases never points into one base's sources. */
+/** Frozen install of the base's lockfile in a generation shadow. Keep only the
+ * installed trees so an installation shared by bases never points into one
+ * base's sources. */
 async function installRevisionDependencies({ baseDir, staging, workspaceDirs, workspaceLinks, env, signal }) {
   const { projects } = await createDependencyGeneration(baseDir, { genRoot: staging });
   const { ensureUiPostinstallOutputs, installFrozenDependencies } = await import('../utils/proc/pm.mjs');

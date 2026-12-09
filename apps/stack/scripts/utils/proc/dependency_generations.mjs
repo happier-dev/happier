@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, unlinkSync } from 'node:fs';
-import { lstat, mkdir, readdir, readlink, rename, rm, symlink } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readdir, readlink, rename, rm, symlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { observePidLiveness } from './pids.mjs';
@@ -9,7 +9,7 @@ import { writeJsonAtomicSync } from '../fs/json.mjs';
 
 // Atomic dependency installs (owner ruling 2026-11-17). Each installation is a
 // generation: a shadow workspace under `<root>/.happier/deps/node_modules/<generation>/`
-// whose project directories link the real sources, with its own installed
+// with copied project manifests, links to the real sources and its own installed
 // `node_modules` trees. Every nested `<project>/node_modules` path of the checkout
 // is a relative symlink into the current generation. The root `node_modules`
 // stays a real directory (pnpm 12 refuses `pnpm run`/`exec` when it is a link:
@@ -76,19 +76,19 @@ async function readProjectDirs(installDir) {
   return [...new Set(dirs)].sort();
 }
 
-/** Lay out a new, empty generation: real directories along every project path,
- * with every other entry linked to the checkout's own (so installed lifecycle
- * scripts read and write the real sources). `genRoot` lays it out elsewhere
- * (a revision base installs from its own manifests and lockfile). */
 export function newDependencyGenerationName() {
   return `g${Date.now().toString(36).padStart(9, '0')}-${randomUUID().slice(0, 8)}`;
 }
 
+/** Lay out a new, empty generation with real project directories and manifests.
+ * Link the source entries so lifecycle scripts can access the real sources.
+ * A revision base can set `genRoot` to stage the install elsewhere. */
 export async function createDependencyGeneration(installDir, { genRoot: target, name = newDependencyGenerationName() } = {}) {
   const root = resolve(installDir);
   const genRoot = target ? resolve(target) : join(resolveDependencyGenerationContainer(root), name);
   const projects = await readProjectDirs(root);
-  const spine = new Set(['']);
+  const projectRoots = new Set(['', ...projects]);
+  const spine = new Set(projectRoots);
   // Publication locks and generation records belong to the staging install.
   // Keep the basis's tracked .project inputs without borrowing its scratch.
   if (existsSync(join(root, '.project'))) spine.add('.project');
@@ -102,7 +102,12 @@ export async function createDependencyGeneration(installDir, { genRoot: target, 
       if (dir === '.project' && entry === 'tmp') continue;
       const child = dir ? join(dir, entry) : entry;
       if (spine.has(child)) continue;
-      await symlink(join(root, child), join(genRoot, child));
+      const source = join(root, child);
+      const destination = join(genRoot, child);
+      // pnpm checks that a frozen workspace link's manifest resolves inside
+      // the install workspace. A symlink here resolves back to the checkout.
+      if (entry === 'package.json' && projectRoots.has(dir)) await copyFile(source, destination);
+      else await symlink(source, destination);
     }
   }
   return { name, genRoot, projects };

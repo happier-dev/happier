@@ -604,9 +604,10 @@ there and refuses `pnpm run`/`pnpm exec` when it is a link. Only its pnpm entrie
 move, each leaving a symlink. Caches, pnpm's task-run state and Happier's markers
 stay real there and survive every switch, as they did in-place installs. The
 `.happier-dependency-generation` link names the current generation.
-From then on, a refresh installs into a new generation: a shadow workspace whose
-project directories link the real sources. Readers keep entering and are never
-drained while it installs. When the install succeeds, the owner points workspace
+From then on, a refresh installs into a new generation. Its shadow workspace
+copies each project's `package.json` and links the source files. pnpm checks
+that a locked workspace link's manifest resolves inside the install workspace.
+Readers keep entering throughout the install. When it succeeds, the owner points workspace
 links at the real projects and closes reader entry. It then marks the mutation
 and switches each project link, then each root entry, then the current-generation
 link (one rename per path, so every path always names a complete generation).
