@@ -6,6 +6,7 @@ import type { ProviderCatalogProbeModelV1 } from './merge.js';
 import { ProviderModelLoadStateV1Schema } from '../runtimeState/v1.js';
 import type { ProviderModelLoadStateV1 } from '../runtimeState/v1.js';
 import { parseAnthropicModelCatalog } from './anthropic.js';
+import { readProviderCatalogReasoningModelOptions } from './reasoningEffort.js';
 
 export { providerCatalogFields } from './fields.js';
 
@@ -64,14 +65,18 @@ function parseOpenAiModels(input: unknown): ParsedProviderCatalogResponse {
       const architecture = providerCatalogFields.optionalData(row, 'architecture');
       const imageInput = readCatalogListCapability(providerCatalogFields.optionalData(architecture, 'input_modalities'), 'image');
       const toolRoundTrips = readCatalogListCapability(providerCatalogFields.optionalData(row, 'supported_parameters'), 'tools');
+      const modelOptions = readProviderCatalogReasoningModelOptions(providerCatalogFields.optionalData(row, 'reasoning'));
+      const reasoningControls = modelOptions.length > 0 ? 'supported' as const : undefined;
       const capabilities = {
         ...(imageInput === undefined ? {} : { imageInput }),
         ...(toolRoundTrips === undefined ? {} : { toolRoundTrips }),
+        ...(reasoningControls === undefined ? {} : { reasoningControls }),
       };
       return { id, ...(name === undefined ? {} : { name }),
         ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
         ...(upstream ? { upstreamRef: { vendor: upstream[1]!, vendorModelId: upstream[2]! } } : {}),
-        ...(imageInput === undefined && toolRoundTrips === undefined ? {} : { capabilities }),
+        ...(Object.keys(capabilities).length > 0 ? { capabilities } : {}),
+        ...(modelOptions.length > 0 ? { modelOptions: [...modelOptions] } : {}),
         ...(connectedAccountPurposes === undefined ? {} : { connectedAccountPurposes }) };
     })),
     loadStates: [],

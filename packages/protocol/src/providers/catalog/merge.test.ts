@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ProviderManualModelV1Schema } from '../settings/v1.js';
 import type { ProviderCatalogProbeModelV1 } from './merge.js';
 import { parseProviderCatalogResponse } from './response.js';
+import { readProviderReasoningEffortOption } from './reasoningEffort.js';
 import type { ProviderModelDescriptorV1 } from '../../models/descriptor.js';
 import { resolveProviderModelCapabilityCompatibilityV1 } from '../compatibility/resolve.js';
 
@@ -35,6 +36,33 @@ describe('provider catalog merge', () => {
       unreported: { incompatible: false, reasons: ['model_capability_toolRoundTrips_unknown'] },
     });
     expect(rows.find(({ descriptor }) => descriptor.id === 'tool-model')?.descriptor.capabilities?.imageInput).toBe('supported');
+  });
+
+  it('projects exact gateway reasoning choices without inventing options or disabling mandatory reasoning', () => {
+    const { models } = parseProviderCatalogResponse('openai-models', { data: [
+      { id: 'optional', reasoning: { supported_efforts: ['high', 'minimal', 'none'], default_effort: 'minimal' } },
+      { id: 'mandatory', reasoning: { supported_efforts: ['high', 'medium', 'none'], default_effort: 'none', mandatory: true } },
+      { id: 'all', reasoning: { supported_efforts: null, default_enabled: false } },
+      { id: 'budget-only', reasoning: { supports_max_tokens: true } },
+      { id: 'invalid-metadata', reasoning: { supported_efforts: ['high', false] } },
+      { id: 'router' },
+    ] });
+    const probeState = applyProviderCatalogRefreshV1({ snapshot: null, staleProbeModels: [] }, {
+      status: 'success', observedAt: 1, models,
+    });
+    const { rows } = mergeProviderCatalogV1({ staticModels: [], manualModels: [], probeState });
+    const choices = Object.fromEntries(rows.map(({ descriptor }) => {
+      const effort = readProviderReasoningEffortOption(descriptor);
+      return [descriptor.id, effort && { values: effort.options?.map(option => option.value), current: effort.currentValue }];
+    }));
+    expect(choices).toEqual({
+      optional: { values: ['none', 'minimal', 'high'], current: 'minimal' },
+      mandatory: { values: ['medium', 'high'], current: 'high' },
+      all: { values: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], current: 'none' },
+      'budget-only': null,
+      'invalid-metadata': null,
+      router: null,
+    });
   });
 
   it('retains exact gateway upstream identities through the catalog, without inferring from opaque ids', () => {

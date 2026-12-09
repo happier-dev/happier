@@ -2,6 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { AgentModelOptionValueIdSchema, type AgentModelOption, type ProviderModelDescriptorV1 } from '../../models/descriptor.js';
 import type { AgentProviderRequirementsV1 } from '../compatibility/v1.js';
+import { providerCatalogFields } from './fields.js';
 
 export const REASONING_EFFORT_NOT_ALLOWED = 'reasoning_effort_not_allowed' as const;
 export const ReasoningEffortValuesV1Schema = lazyZodSchema(() => z.array(AgentModelOptionValueIdSchema));
@@ -103,16 +104,35 @@ export function formatReasoningEffortTierLabel(tier: string): string {
   }
 }
 
+const catalogReasoningEffortLevels = ['none', 'minimal', ...PROVIDER_REASONING_EFFORT_LEVELS_V1] as const;
+
+function projectProviderReasoningModelOptions(levels: readonly string[], defaultEffort: unknown): readonly AgentModelOption[] {
+  if (levels.length === 0) return [];
+  const currentValue = typeof defaultEffort === 'string' && levels.includes(defaultEffort)
+    ? defaultEffort : levels.includes('high') ? 'high' : levels[levels.length - 1]!;
+  return [{ id: PROVIDER_REASONING_EFFORT_OPTION_ID, name: 'Thinking', type: 'select', currentValue,
+    options: levels.map(level => ({ value: level, name: formatReasoningEffortTierLabel(level) })) }];
+}
+
 /** One effort-select projection for endpoint evidence, static facts and user declarations. */
 export function buildProviderReasoningModelOptions(input: Readonly<{
   supportedLevels: readonly ProviderReasoningEffortLevelV1[];
   defaultEffort?: ProviderReasoningEffortLevelV1 | null;
 }>): readonly AgentModelOption[] {
-  const supported = new Set(input.supportedLevels);
-  const levels = PROVIDER_REASONING_EFFORT_LEVELS_V1.filter(level => supported.has(level));
-  if (levels.length === 0) return [];
-  const currentValue = input.defaultEffort && supported.has(input.defaultEffort)
-    ? input.defaultEffort : supported.has('high') ? 'high' : levels[levels.length - 1]!;
-  return [{ id: PROVIDER_REASONING_EFFORT_OPTION_ID, name: 'Thinking', type: 'select', currentValue,
-    options: levels.map(level => ({ value: level, name: formatProviderReasoningEffortLevelLabel(level) })) }];
+  return projectProviderReasoningModelOptions(
+    PROVIDER_REASONING_EFFORT_LEVELS_V1.filter(level => input.supportedLevels.includes(level)),
+    input.defaultEffort,
+  );
+}
+
+/** An OpenAI-compatible catalog may declare explicit tiers or null for all tiers. */
+export function readProviderCatalogReasoningModelOptions(reasoning: unknown): readonly AgentModelOption[] {
+  const advertised = providerCatalogFields.optionalData(reasoning, 'supported_efforts');
+  if (advertised !== null && (!Array.isArray(advertised) || !advertised.every(value => typeof value === 'string'))) return [];
+  const mandatory = providerCatalogFields.optionalData(reasoning, 'mandatory') === true;
+  const levels = catalogReasoningEffortLevels.filter(level => (level !== 'none' || !mandatory)
+    && (advertised === null || advertised.includes(level)));
+  const disabledByDefault = providerCatalogFields.optionalData(reasoning, 'default_enabled') === false;
+  return projectProviderReasoningModelOptions(levels,
+    disabledByDefault ? 'none' : providerCatalogFields.optionalData(reasoning, 'default_effort'));
 }
