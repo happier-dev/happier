@@ -71,8 +71,10 @@ function assertNotAborted(signal: AbortSignal | undefined): void {
     if (signal?.aborted === true) throw createAbortError();
 }
 
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+
 function byteLength(value: string): number {
-    return new TextEncoder().encode(value).byteLength;
+    return Buffer.byteLength(value, 'utf8');
 }
 
 function readBoundedPositiveInteger(
@@ -330,7 +332,7 @@ function messageFromDriverData(data: unknown, isBinary: boolean): PluginWebSocke
     try {
         return Object.freeze({
             kind: 'text' as const,
-            text: new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+            text: UTF8_FATAL_DECODER.decode(bytes),
         });
     } catch (error) {
         throw pluginWebSocketError(
@@ -440,7 +442,8 @@ export async function createPluginWebSocketConnection(
     let closeIntent: CloseIntent | null = null;
     let openFailureCause: unknown;
     let queuedBytes = 0;
-    const queuedMessages: PluginWebSocketMessage[] = [];
+    const queuedMessages: Array<PluginWebSocketMessage | undefined> = [];
+    let queuedHead = 0;
     let pendingReceive: Readonly<{
         resolve(value: PluginWebSocketMessage | Readonly<{ kind: 'closed'; close: PluginWebSocketClose }>): void;
         reject(error: unknown): void;
@@ -506,6 +509,7 @@ export async function createPluginWebSocketConnection(
         // Forced terminal paths revoke the handle's authority immediately:
         // messages admitted before retirement must not be disclosed afterward.
         queuedMessages.length = 0;
+        queuedHead = 0;
         queuedBytes = 0;
         // Publish the single terminal state before touching the driver so any
         // re-entrant error/close event cannot overwrite lifecycle truth.
@@ -583,8 +587,18 @@ export async function createPluginWebSocketConnection(
         },
         async receive(receiveOptions: PluginCancellationOptions = {}) {
             assertNotAborted(receiveOptions.signal);
-            const queued = queuedMessages.shift();
-            if (queued) {
+            if (queuedHead < queuedMessages.length) {
+                const queued = queuedMessages[queuedHead]!;
+                queuedMessages[queuedHead] = undefined;
+                queuedHead += 1;
+                if (queuedHead === queuedMessages.length) {
+                    queuedMessages.length = 0;
+                    queuedHead = 0;
+                } else if (queuedHead >= 64 && queuedHead * 2 >= queuedMessages.length) {
+                    queuedMessages.copyWithin(0, queuedHead);
+                    queuedMessages.length -= queuedHead;
+                    queuedHead = 0;
+                }
                 queuedBytes -= messageByteLength(queued);
                 return queued;
             }
@@ -688,7 +702,7 @@ export async function createPluginWebSocketConnection(
             return;
         }
         if (
-            queuedMessages.length >= normalized.maxPendingMessages
+            queuedMessages.length - queuedHead >= normalized.maxPendingMessages
             || queuedBytes + bytes > normalized.maxPendingBytes
         ) {
             forceClose(Object.freeze({

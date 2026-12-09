@@ -1,7 +1,7 @@
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, type Dirent } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { builtinModules, createRequire } from 'node:module';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import type ts from 'typescript';
@@ -37,19 +37,46 @@ export const PLUGIN_SDK_PACKAGE_NAME = '@happier-dev/plugin-sdk';
 const PROTOCOL_PACKAGE_NAME = '@happier-dev/protocol';
 const requireFromHost = createRequire(import.meta.url);
 
-/** Source dependency/tool resolution is available only at the package's canonical workspace root. */
-export function resolvePluginAuthorSourceWorkspace(projectRoot: string): string | null {
+const DIRECT_SOURCE_EXTENSIONS = ['.ts', '.mts', '.mjs'] as const;
+const SHADOW_CANDIDATE_EXTENSIONS = [
+  '.ts', '.mts', '.mjs', '.js', '.cjs', '.cts', '.tsx', '.jsx', '.json', '.node',
+] as const;
+
+function resolvePackageNameFromSpecifier(specifier: string): string {
+  if (specifier.startsWith('@')) {
+    const firstSlash = specifier.indexOf('/');
+    if (firstSlash < 0) return specifier;
+    const secondSlash = specifier.indexOf('/', firstSlash + 1);
+    return secondSlash < 0 ? specifier : specifier.slice(0, secondSlash);
+  }
+  const slash = specifier.indexOf('/');
+  return slash < 0 ? specifier : specifier.slice(0, slash);
+}
+
+function resolvePluginAuthorSourceWorkspaceInfo(projectRoot: string): Readonly<{
+  repoRoot: string;
+  physicalRoot: string;
+  packageName: string;
+  manifest: Record<string, unknown>;
+}> | null {
   try {
     const physicalRoot = realpathSync(projectRoot);
-    const packageJson = readPackageJsonRecord(join(physicalRoot, 'package.json'), 'The plugin workspace');
-    if (typeof packageJson.name !== 'string' || !packageJson.name.startsWith('@happier-dev/plugins-')) return null;
+    const manifest = readPackageJsonRecord(join(physicalRoot, 'package.json'), 'The plugin workspace');
+    if (typeof manifest.name !== 'string' || !manifest.name.startsWith('@happier-dev/plugins-')) return null;
     const repoRoot = realpathSync(findRepoRoot(physicalRoot));
-    const workspaceRoot = realpathSync(resolveWorkspaceSourceDir({ repoRoot, packageName: packageJson.name }));
+    const workspaceRoot = realpathSync(resolveWorkspaceSourceDir({ repoRoot, packageName: manifest.name }));
     return isCanonicalAbsolutePathInsideRoot(repoRoot, physicalRoot)
-      && canonicalAbsolutePathsEqual(physicalRoot, workspaceRoot) ? repoRoot : null;
+      && canonicalAbsolutePathsEqual(physicalRoot, workspaceRoot)
+      ? { repoRoot, physicalRoot, packageName: manifest.name, manifest }
+      : null;
   } catch {
     return null;
   }
+}
+
+/** Source dependency/tool resolution is available only at the package's canonical workspace root. */
+export function resolvePluginAuthorSourceWorkspace(projectRoot: string): string | null {
+  return resolvePluginAuthorSourceWorkspaceInfo(projectRoot)?.repoRoot ?? null;
 }
 
 /** Feed the source host's existing export projection to the single module evaluator. */
@@ -57,48 +84,111 @@ export async function resolvePluginAuthorWorkspaceLoadOptions(
   projectRoot: string,
   aliases: Readonly<Record<string, string>> = {},
 ): Promise<PluginSourceDependencyResolution & Readonly<{ aliases: Readonly<Record<string, string>> }>> {
-  const repoRoot = resolvePluginAuthorSourceWorkspace(projectRoot);
-  if (!repoRoot) return { aliases };
+  const workspaceInfo = resolvePluginAuthorSourceWorkspaceInfo(projectRoot);
+  if (!workspaceInfo) return { aliases };
+  const { repoRoot, packageName, manifest: pluginManifest } = workspaceInfo;
   // Candidates execute the runtime dependency closure, not repository tooling
   // or unrelated plugins. Keep public subpaths for lazy runtime imports, but
   // never project every workspace export into each candidate.
-  const packageName = readPackageJsonRecord(join(projectRoot, 'package.json'), 'The plugin workspace').name;
-  if (typeof packageName !== 'string') throw new Error('The plugin workspace must declare its package name');
   const closure = resolveInternalWorkspacePackageNameClosure({ repoRoot, packageNames: [packageName] });
   const packages = new Map(closure.map(name => {
     const root = resolveWorkspaceSourceDir({ repoRoot, packageName: name });
-    return [name, { root, manifest: readPackageJsonRecord(join(root, 'package.json'), 'The runtime workspace') }] as const;
+    const manifest = name === packageName
+      ? pluginManifest
+      : readPackageJsonRecord(join(root, 'package.json'), 'The runtime workspace');
+    return [name, { root, manifest }] as const;
   }));
   const paths = workspaceSourceCompilerPaths(packages);
+  const sourceRootByPackage = new Map<string, string>();
+  for (const [name, { root }] of packages) {
+    sourceRootByPackage.set(name, join(root, 'src'));
+  }
+
+  // Read each unique parent directory at most once instead of issuing up to
+  // 11 existsSync/statSync syscalls per exported specifier.
+  const dirEntriesCache = new Map<string, ReadonlyMap<string, Dirent> | null>();
+  const getDirEntries = (dirPath: string): ReadonlyMap<string, Dirent> | null => {
+    const cached = dirEntriesCache.get(dirPath);
+    if (cached !== undefined) return cached;
+    try {
+      const entries = new Map<string, Dirent>();
+      for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+        entries.set(entry.name, entry);
+      }
+      dirEntriesCache.set(dirPath, entries);
+      return entries;
+    } catch {
+      dirEntriesCache.set(dirPath, null);
+      return null;
+    }
+  };
+  const isExistingRegularFile = (filePath: string): boolean => {
+    const entry = getDirEntries(dirname(filePath))?.get(basename(filePath));
+    if (!entry) return false;
+    if (entry.isFile()) return true;
+    if (entry.isSymbolicLink()) return existsSync(filePath) && statSync(filePath).isFile();
+    return false;
+  };
+  const candidateExists = (filePath: string): boolean => {
+    const entry = getDirEntries(dirname(filePath))?.get(basename(filePath));
+    if (!entry) return false;
+    if (entry.isSymbolicLink()) return existsSync(filePath);
+    return true;
+  };
+
   const exact: Record<string, string> = { ...aliases };
   const prefixes: Record<string, string> = {};
-  for (const [name, { root }] of packages) {
-    const sourceRoot = join(root, 'src');
-    for (const [specifier, targets] of Object.entries(paths)) {
-      if (specifier !== name && !specifier.startsWith(`${name}/`)) continue;
-      const target = targets[0];
-      const suffix = specifier.slice(name.length + 1);
-      const stem = join(sourceRoot, suffix);
-      const directTargets = ['.ts', '.mts', '.mjs'].map(extension => stem + extension);
-      const indexTarget = join(stem, 'index.ts');
-      // Retain explicit file targets when extensionless resolution could pick
-      // a sibling file; in particular foo.ts must not shadow foo/index.ts.
-      const shadowed = (existsSync(stem) && statSync(stem).isFile()) || [...directTargets, stem + '.js', stem + '.cjs', stem + '.cts',
-        stem + '.tsx', stem + '.jsx', stem + '.json', stem + '.node']
-        .some(candidate => candidate !== target && existsSync(candidate));
-      if (suffix && !specifier.includes('*') && !shadowed
-        && (directTargets.includes(target) || target === indexTarget)) {
-        prefixes[`${name}/`] = sourceRoot;
-      } else {
-        exact[specifier] = target;
+  const pathEntries = Object.entries(paths);
+  for (const [specifier, targets] of pathEntries) {
+    const name = resolvePackageNameFromSpecifier(specifier);
+    const sourceRoot = sourceRootByPackage.get(name);
+    if (!sourceRoot) continue;
+    const target = targets[0];
+    const suffix = specifier.slice(name.length + 1);
+    const stem = join(sourceRoot, suffix);
+    const indexTarget = join(stem, 'index.ts');
+    let matchesDirectTarget = false;
+    for (const extension of DIRECT_SOURCE_EXTENSIONS) {
+      if (stem + extension === target) {
+        matchesDirectTarget = true;
+        break;
       }
+    }
+    // Retain explicit file targets when extensionless resolution could pick
+    // a sibling file; in particular foo.ts must not shadow foo/index.ts.
+    let shadowed = isExistingRegularFile(stem);
+    if (!shadowed) {
+      for (const extension of SHADOW_CANDIDATE_EXTENSIONS) {
+        const candidate = stem + extension;
+        if (candidate !== target && candidateExists(candidate)) {
+          shadowed = true;
+          break;
+        }
+      }
+    }
+    if (suffix && !specifier.includes('*') && !shadowed && (matchesDirectTarget || target === indexTarget)) {
+      prefixes[`${name}/`] = sourceRoot;
+    } else {
+      exact[specifier] = target;
     }
   }
   // Pathe also matches children of an exact alias. Keep their declarations
   // ahead of irregular parent exports such as hooks -> catalog.ts.
-  const parents = Object.keys(exact).filter(specifier => specifier.split('/').length > 2);
-  for (const [specifier, targets] of Object.entries(paths)) {
-    if (parents.some(parent => specifier.startsWith(`${parent}/`))) exact[specifier] = targets[0];
+  const parentSet = new Set<string>();
+  for (const specifier of Object.keys(exact)) {
+    if (specifier.split('/').length > 2) parentSet.add(specifier);
+  }
+  if (parentSet.size > 0) {
+    for (const [specifier, targets] of pathEntries) {
+      let slashIndex = specifier.indexOf('/');
+      while (slashIndex >= 0) {
+        if (parentSet.has(specifier.slice(0, slashIndex))) {
+          exact[specifier] = targets[0];
+          break;
+        }
+        slashIndex = specifier.indexOf('/', slashIndex + 1);
+      }
+    }
   }
   const resolvedAliases = { ...exact, ...prefixes };
   if (!Object.values(resolvedAliases).every(target => isAbsolute(target))) {

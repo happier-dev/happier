@@ -1,36 +1,62 @@
 import { readAvailableRelayAccessDescriptors, showRelayAccessHelp } from './accessHelp';
 export { showRelayAccessHelp } from './accessHelp';
-import { spawnSync } from 'node:child_process';
 
-import { wantsJson, printJsonEnvelope } from "@/cli/output/jsonEnvelope";
-import { safeBashSingleQuote, type SshAuth } from '@/capabilities/systemTasks/ssh/sshTransport';
-import { answerSshHostTrustPrompt } from '@/cli/commands/sshHostTrustPrompt';
-import { isInteractiveTerminal, promptInput } from '@/terminal/prompts/promptInput';
-import { promptSecret } from '@/terminal/prompts/promptSecret';
-import { resolveHappyHomeDirFromEnvironment } from "@happier-dev/cli-common/agents";
-import { definitionList, ok, renderHelpPage, sectionTitle, warn } from "@happier-dev/cli-common/output";
-import {
-    getRelayAccessProvider,
-    getRelayAccessProviderDescriptor,
-    parseRelayAccessConfig,
-    relayAccessProviderDescriptors,
-    normalizeRelayAccessCanonicalPublicServerUrl,
-    readLocalRelayAccessConfig,
-    resolveRelayAccessConfiguredCanonicalPublicServerUrl,
-    writeLocalRelayAccessConfig,
-} from "@happier-dev/cli-common/relayAccess";
+import type { SshAuth } from '@/capabilities/systemTasks/ssh/sshTransport';
 import type { RelayAccessConfig, RelayAccessExecutionContext, RelayAccessProviderId } from "@happier-dev/cli-common/relayAccess";
-import {
-    readKnownHostsTextSync,
-    runOpenSshRemoteCommand,
-    sshKeyscanSync,
-    writeKnownHostsTextSync,
-} from '@happier-dev/cli-common/ssh';
-import * as systemTasks from '@happier-dev/cli-common/systemTasks';
+import type * as systemTasks from '@happier-dev/cli-common/systemTasks';
 import type { SystemTaskJsonObject } from '@happier-dev/protocol';
-import { getActiveServerProfile } from '@/server/serverProfiles';
-import { isLocalishServerUrl } from '@/server/serverUrlClassification';
+import type { getActiveServerProfile } from '@/server/serverProfiles';
 import type { ServerSelectionMutationMode } from '../backgroundServiceFollowUp';
+
+let relayAccessRuntimePromise: Promise<Readonly<{
+    jsonEnvelope: typeof import('@/cli/output/jsonEnvelope');
+    agents: typeof import('@happier-dev/cli-common/agents');
+    output: typeof import('@happier-dev/cli-common/output');
+    relayAccess: typeof import('@happier-dev/cli-common/relayAccess');
+    systemTasks: typeof import('@happier-dev/cli-common/systemTasks');
+}>> | null = null;
+
+function loadRelayAccessRuntime() {
+    relayAccessRuntimePromise ??= Promise.all([
+        import('@/cli/output/jsonEnvelope'),
+        import('@happier-dev/cli-common/agents'),
+        import('@happier-dev/cli-common/output'),
+        import('@happier-dev/cli-common/relayAccess'),
+        import('@happier-dev/cli-common/systemTasks'),
+    ]).then(([jsonEnvelope, agents, output, relayAccess, systemTasksMod]) => ({
+        jsonEnvelope,
+        agents,
+        output,
+        relayAccess,
+        systemTasks: systemTasksMod,
+    }));
+    return relayAccessRuntimePromise;
+}
+
+let relayAccessSshRuntimePromise: Promise<Readonly<{
+    childProcess: typeof import('node:child_process');
+    sshTransport: typeof import('@/capabilities/systemTasks/ssh/sshTransport');
+    sshHostTrustPrompt: typeof import('@/cli/commands/sshHostTrustPrompt');
+    promptInput: typeof import('@/terminal/prompts/promptInput');
+    ssh: typeof import('@happier-dev/cli-common/ssh');
+}>> | null = null;
+
+function loadRelayAccessSshRuntime() {
+    relayAccessSshRuntimePromise ??= Promise.all([
+        import('node:child_process'),
+        import('@/capabilities/systemTasks/ssh/sshTransport'),
+        import('@/cli/commands/sshHostTrustPrompt'),
+        import('@/terminal/prompts/promptInput'),
+        import('@happier-dev/cli-common/ssh'),
+    ]).then(([childProcess, sshTransport, sshHostTrustPrompt, promptInput, ssh]) => ({
+        childProcess,
+        sshTransport,
+        sshHostTrustPrompt,
+        promptInput,
+        ssh,
+    }));
+    return relayAccessSshRuntimePromise;
+}
 
 type RelayAccessSubcommandOptions = Readonly<{
     selectionMutationMode?: ServerSelectionMutationMode;
@@ -124,15 +150,19 @@ function ensureNonEmptyString(value: string | null, label: string): string {
     return text;
 }
 
-function ensureCanonicalHttpUrl(value: string | null, label: string): string {
-    const normalized = normalizeRelayAccessCanonicalPublicServerUrl(value);
+async function ensureCanonicalHttpUrl(value: string | null, label: string): Promise<string> {
+    const { relayAccess } = await loadRelayAccessRuntime();
+    const normalized = relayAccess.normalizeRelayAccessCanonicalPublicServerUrl(value);
     if (!normalized) {
         throw new Error(`Invalid ${label}: expected an http(s) URL`);
     }
     return normalized;
 }
 
-function resolveActiveLocalRelayUrl(active: Awaited<ReturnType<typeof getActiveServerProfile>> | null): string | null {
+function resolveActiveLocalRelayUrl(
+    active: Awaited<ReturnType<typeof getActiveServerProfile>> | null,
+    isLocalishServerUrl: (url: string) => boolean,
+): string | null {
     if (!active || active.id === 'cloud') return null;
     if (active.localServerUrl && isLocalishServerUrl(active.localServerUrl)) return active.localServerUrl;
     return isLocalishServerUrl(active.serverUrl) ? active.serverUrl : null;
@@ -140,20 +170,25 @@ function resolveActiveLocalRelayUrl(active: Awaited<ReturnType<typeof getActiveS
 
 async function resolveRelayAccessUpstreamUrl(explicitValue: string | null): Promise<string> {
     if (explicitValue) {
-        return ensureCanonicalHttpUrl(explicitValue, '--upstream-url');
+        return await ensureCanonicalHttpUrl(explicitValue, '--upstream-url');
     }
 
+    const [{ getActiveServerProfile }, { isLocalishServerUrl }] = await Promise.all([
+        import('@/server/serverProfiles'),
+        import('@/server/serverUrlClassification'),
+    ]);
     const activeProfile = await getActiveServerProfile().catch(() => null);
-    const localRelayUrl = resolveActiveLocalRelayUrl(activeProfile);
+    const localRelayUrl = resolveActiveLocalRelayUrl(activeProfile, isLocalishServerUrl);
     if (localRelayUrl) {
-        return ensureCanonicalHttpUrl(localRelayUrl, 'active relay local URL');
+        return await ensureCanonicalHttpUrl(localRelayUrl, 'active relay local URL');
     }
 
     throw new Error('Missing required upstream URL: pass --upstream-url <url> or activate a server profile with a local URL.');
 }
 
-function parseConfigFromArgs(providerId: RelayAccessProviderId, args: string[]): RelayAccessConfig {
-    const descriptor = getRelayAccessProviderDescriptor({ kind: 'builtin', id: providerId });
+async function parseConfigFromArgs(providerId: RelayAccessProviderId, args: string[]): Promise<RelayAccessConfig> {
+    const { relayAccess } = await loadRelayAccessRuntime();
+    const descriptor = relayAccess.getRelayAccessProviderDescriptor({ kind: 'builtin', id: providerId });
     const configArg = takeFlagValue(args, '--config');
     const refsArg = takeFlagValue(configArg.rest, '--credential-refs');
     let rest = refsArg.rest;
@@ -180,20 +215,22 @@ function parseConfigFromArgs(providerId: RelayAccessProviderId, args: string[]):
     } catch {
         throw new Error('Invalid relay access JSON');
     }
-    const selection = parseRelayAccessConfig({ provider: descriptor.provider, config, credentialRefs });
+    const selection = relayAccess.parseRelayAccessConfig({ provider: descriptor.provider, config, credentialRefs });
     if (!selection) throw new Error('Invalid relay access selection');
     return selection;
 }
 
-function parsePersistedConfigFromJson(raw: string): RelayAccessConfig | null {
-    try { return parseRelayAccessConfig(JSON.parse(raw), relayAccessProviderDescriptors.filter(descriptor =>
+async function parsePersistedConfigFromJson(raw: string): Promise<RelayAccessConfig | null> {
+    const { relayAccess } = await loadRelayAccessRuntime();
+    try { return relayAccess.parseRelayAccessConfig(JSON.parse(raw), relayAccess.relayAccessProviderDescriptors.filter(descriptor =>
         descriptor.definition.targets.includes('homeRelay'))); }
     catch { return null; }
 }
 
 async function readPersistedConfig(): Promise<RelayAccessConfig | null> {
-    const record = await readLocalRelayAccessConfig(resolveHappyHomeDirFromEnvironment(process.env));
-    return parseRelayAccessConfig(record?.selection, relayAccessProviderDescriptors.filter(descriptor =>
+    const { agents, relayAccess } = await loadRelayAccessRuntime();
+    const record = await relayAccess.readLocalRelayAccessConfig(agents.resolveHappyHomeDirFromEnvironment(process.env));
+    return relayAccess.parseRelayAccessConfig(record?.selection, relayAccess.relayAccessProviderDescriptors.filter(descriptor =>
         descriptor.definition.targets.includes('homeRelay')));
 }
 
@@ -213,6 +250,10 @@ async function resolveRelayAccessSshPassword(sshTarget: string): Promise<string>
     if (envPassword) {
         return envPassword;
     }
+    const [{ isInteractiveTerminal }, { promptSecret }] = await Promise.all([
+        import('@/terminal/prompts/promptInput'),
+        import('@/terminal/prompts/promptSecret'),
+    ]);
     if (!isInteractiveTerminal()) {
         throw new Error('Password SSH auth requires an interactive terminal or HAPPIER_SSH_PASSWORD.');
     }
@@ -305,12 +346,16 @@ type RelayAccessSshRunner = Readonly<{
     runRemoteText: (remoteCommand: string) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
 }>;
 
-function createRelayAccessSshRunner(params: Readonly<{
+async function createRelayAccessSshRunner(params: Readonly<{
     ssh: systemTasks.SystemTaskSshConnectionConfig;
     auth: SshAuth;
     assumeYes: boolean;
-    interactive: boolean;
-}>): RelayAccessSshRunner {
+}>): Promise<RelayAccessSshRunner> {
+    const [{ systemTasks: systemTasksMod }, sshRuntime] = await Promise.all([
+        loadRelayAccessRuntime(),
+        loadRelayAccessSshRuntime(),
+    ]);
+    const interactive = sshRuntime.promptInput.isInteractiveTerminal();
     const ssh = params.ssh;
     const knownHostsPath = String(ssh.knownHostsPath ?? '').trim();
     const knownHostsMode: 'app' | 'system' = knownHostsPath ? 'app' : 'system';
@@ -319,7 +364,7 @@ function createRelayAccessSshRunner(params: Readonly<{
         if (knownHostsMode !== 'app') return;
         const trustedHostKey = String(ssh.trustedHostKey ?? '').trim();
         if (!trustedHostKey) return;
-        writeKnownHostsTextSync(knownHostsPath, existing => {
+        sshRuntime.ssh.writeKnownHostsTextSync(knownHostsPath, existing => {
             if (existing.includes(trustedHostKey)) return existing;
             const suffix = existing.length > 0 && !existing.endsWith('\n') ? '\n' : '';
             return `${existing}${suffix}${trustedHostKey}`;
@@ -327,7 +372,7 @@ function createRelayAccessSshRunner(params: Readonly<{
     };
 
     function resolveSshEndpointForKeyscan(): Readonly<{ host: string; port?: number }> {
-        const parsedTarget = systemTasks.parseSshTarget(ssh.target);
+        const parsedTarget = systemTasksMod.parseSshTarget(ssh.target);
         const explicitPort = typeof ssh.port === 'number' && Number.isFinite(ssh.port) && ssh.port > 0
             ? Math.floor(ssh.port)
             : undefined;
@@ -341,7 +386,7 @@ function createRelayAccessSshRunner(params: Readonly<{
             };
         }
 
-        const result = spawnSync('ssh', ['-G', '-F', sshConfigFile, ssh.target], { encoding: 'utf8', windowsHide: true });
+        const result = sshRuntime.childProcess.spawnSync('ssh', ['-G', '-F', sshConfigFile, ssh.target], { encoding: 'utf8', windowsHide: true });
         if (result.error) {
             throw result.error;
         }
@@ -390,21 +435,21 @@ function createRelayAccessSshRunner(params: Readonly<{
                 return;
             }
 
-            const parsedTarget = systemTasks.parseSshTarget(ssh.target);
+            const parsedTarget = systemTasksMod.parseSshTarget(ssh.target);
             const host = parsedTarget.host.trim();
             if (!host) {
                 throw new Error('Missing required SSH host.');
             }
 
             const endpoint = resolveSshEndpointForKeyscan();
-            const scannedOutput = sshKeyscanSync({
+            const scannedOutput = sshRuntime.ssh.sshKeyscanSync({
                 host: endpoint.host,
                 ...(typeof endpoint.port === 'number' ? { port: endpoint.port } : {}),
                 timeoutSec: 10,
             });
-            const scanned = systemTasks.extractFirstScannedSshKnownHostLine(scannedOutput);
-            const trust = systemTasks.resolveSshKnownHostTrust({
-                knownHostsText: readKnownHostsTextSync(knownHostsPath),
+            const scanned = systemTasksMod.extractFirstScannedSshKnownHostLine(scannedOutput);
+            const trust = systemTasksMod.resolveSshKnownHostTrust({
+                knownHostsText: sshRuntime.ssh.readKnownHostsTextSync(knownHostsPath),
                 scannedHostKeyLine: scanned.line,
             });
 
@@ -413,10 +458,10 @@ function createRelayAccessSshRunner(params: Readonly<{
             }
 
             if (trust.status === 'prompt') {
-                if (!params.assumeYes && !params.interactive) {
+                if (!params.assumeYes && !interactive) {
                     throw new Error('Non-interactive mode requires --yes for SSH host trust prompts.');
                 }
-                const answer = await answerSshHostTrustPrompt({
+                const answer = await sshRuntime.sshHostTrustPrompt.answerSshHostTrustPrompt({
                     prompt: {
                         kind: trust.promptKind,
                         data: {
@@ -427,21 +472,21 @@ function createRelayAccessSshRunner(params: Readonly<{
                         },
                     },
                     assumeYes: params.assumeYes,
-                    interactive: params.interactive,
+                    interactive,
                     confirm: async (message) => /^y(?:es)?$/i.test(
-                        (await promptInput(`${message}\nTrust this host key? [y/N]: `)).trim(),
+                        (await sshRuntime.promptInput.promptInput(`${message}\nTrust this host key? [y/N]: `)).trim(),
                     ),
                 });
                 if (!answer.trusted) {
                     throw new Error('SSH host trust was declined.');
                 }
 
-                systemTasks.persistSshKnownHostTrust({ knownHostsPath, trust });
+                systemTasksMod.persistSshKnownHostTrust({ knownHostsPath, trust });
                 resolved = true;
                 return;
             }
 
-            systemTasks.persistSshKnownHostTrust({ knownHostsPath, trust });
+            systemTasksMod.persistSshKnownHostTrust({ knownHostsPath, trust });
             resolved = true;
         };
     })();
@@ -449,10 +494,10 @@ function createRelayAccessSshRunner(params: Readonly<{
     return {
         runRemoteText: async (remoteCommand: string) => {
             await ensureHostTrusted();
-            return await runOpenSshRemoteCommand({
+            return await sshRuntime.ssh.runOpenSshRemoteCommand({
                 sshBin: 'ssh',
                 target: ssh.target,
-                remoteCommand: ['bash', '-lc', safeBashSingleQuote(remoteCommand)],
+                remoteCommand: ['bash', '-lc', sshRuntime.sshTransport.safeBashSingleQuote(remoteCommand)],
                 knownHostsMode,
                 ...(knownHostsMode === 'app' ? { knownHostsPath } : {}),
                 auth: params.auth,
@@ -489,7 +534,7 @@ async function readRelayAccessConfig(params: Readonly<{ target: systemTasks.Rela
         }
         const raw = result.stdout.trim();
         if (!raw) return null;
-        return parsePersistedConfigFromJson(raw);
+        return await parsePersistedConfigFromJson(raw);
     }
 
     return await readPersistedConfig();
@@ -530,7 +575,8 @@ async function writeRelayAccessConfig(params: Readonly<{ target: systemTasks.Rel
         return;
     }
 
-    await writeLocalRelayAccessConfig(resolveHappyHomeDirFromEnvironment(process.env),
+    const { agents, relayAccess } = await loadRelayAccessRuntime();
+    await relayAccess.writeLocalRelayAccessConfig(agents.resolveHappyHomeDirFromEnvironment(process.env),
         params.config ? { selection: params.config } : null);
 }
 
@@ -542,15 +588,14 @@ function createRelayAccessExecutionContext(params: Readonly<{ target: systemTask
         };
     }
 
-    const ssh = params.target.ssh;
-
     return {
         env: { NODE_ENV: process.env.NODE_ENV },
         upstreamUrl: params.upstreamUrl ?? null,
         runCommand: async (request) => {
+            const { sshTransport } = await loadRelayAccessSshRuntime();
             const command = String(request.command ?? '').trim();
             const args = Array.isArray(request.args) ? request.args.map((value) => String(value)) : [];
-            const shellCommand = [command, ...args].map((token) => safeBashSingleQuote(token)).join(' ');
+            const shellCommand = [command, ...args].map((token) => sshTransport.safeBashSingleQuote(token)).join(' ');
             if (!params.runner) {
                 throw new Error('Missing SSH runner for relay access remote execution');
             }
@@ -568,6 +613,7 @@ function createRelayAccessExecutionContext(params: Readonly<{ target: systemTask
             };
         },
         resolveCommandOnPath: async (command) => {
+            const { sshTransport } = await loadRelayAccessSshRuntime();
             const name = String(command ?? '').trim();
             if (!name) return null;
             if (!params.runner) {
@@ -575,7 +621,7 @@ function createRelayAccessExecutionContext(params: Readonly<{ target: systemTask
             }
             const result = await runSshCapture(
                 params.runner,
-                `command -v ${safeBashSingleQuote(name)} || true`,
+                `command -v ${sshTransport.safeBashSingleQuote(name)} || true`,
             );
             if (result.status !== 0) return null;
             const resolved = result.stdout.trim().split(/\r?\n/u)[0]?.trim() ?? '';
@@ -585,13 +631,14 @@ function createRelayAccessExecutionContext(params: Readonly<{ target: systemTask
 }
 
 async function cmdStatus(args: string[]): Promise<void> {
+    const { jsonEnvelope, output, relayAccess, systemTasks: systemTasksMod } = await loadRelayAccessRuntime();
     let rest = [...args];
     const jsonFlag = takeFlag(rest, '--json');
     rest = jsonFlag.rest;
     const yesFlag = takeFlag(rest, '--yes');
     rest = yesFlag.rest;
     const assumeYes = yesFlag.present;
-    const json = jsonFlag.present || wantsJson(args);
+    const json = jsonFlag.present || jsonEnvelope.wantsJson(args);
     const resolvedTarget = await resolveRelayAccessSshTarget(rest);
     const target = resolvedTarget.target;
     rest = resolvedTarget.rest;
@@ -600,12 +647,12 @@ async function cmdStatus(args: string[]): Promise<void> {
     }
     const sshAuth = target.kind === 'ssh' ? await resolveRelayAccessSshAuth(target.ssh) : null;
     const sshRunner = target.kind === 'ssh'
-        ? createRelayAccessSshRunner({ ssh: target.ssh, auth: sshAuth ?? { mode: 'agent' }, assumeYes, interactive: isInteractiveTerminal() })
+        ? await createRelayAccessSshRunner({ ssh: target.ssh, auth: sshAuth ?? { mode: 'agent' }, assumeYes })
         : null;
 
-    const kind = systemTasks.createRelayAccessStatusTaskKind({
+    const kind = systemTasksMod.createRelayAccessStatusTaskKind({
         readConfig: async (params) => await readRelayAccessConfig({ ...params, ...(sshRunner ? { runner: sshRunner } : {}) }),
-        getProvider: (providerId) => getRelayAccessProvider(providerId),
+        getProvider: (providerId) => relayAccess.getRelayAccessProvider(providerId),
         createExecutionContext: (params) => createRelayAccessExecutionContext({ ...params, ...(sshRunner ? { runner: sshRunner } : {}) }),
     });
 
@@ -620,11 +667,11 @@ async function cmdStatus(args: string[]): Promise<void> {
     if (!snapshot.configured) {
         const payload: RelayAccessJsonResult = { configured: false, providerId: null, shareUrl: null, state: "disabled" };
         if (json) {
-            await printJsonEnvelope({ ok: true, kind: "relay_access_status", data: payload });
+            await jsonEnvelope.printJsonEnvelope({ ok: true, kind: "relay_access_status", data: payload });
             return;
         }
-        console.log(sectionTitle("Relay access"));
-        console.log(warn("No relay access method configured."));
+        console.log(output.sectionTitle("Relay access"));
+        console.log(output.warn("No relay access method configured."));
         return;
     }
 
@@ -635,7 +682,7 @@ async function cmdStatus(args: string[]): Promise<void> {
         state: snapshot.status.state,
     };
     if (json) {
-        await printJsonEnvelope({
+        await jsonEnvelope.printJsonEnvelope({
             ok: true,
             kind: "relay_access_status",
             data: {
@@ -647,8 +694,8 @@ async function cmdStatus(args: string[]): Promise<void> {
         return;
     }
 
-    console.log(sectionTitle("Relay access"));
-    console.log(definitionList(
+    console.log(output.sectionTitle("Relay access"));
+    console.log(output.definitionList(
         [
             { label: "Method", value: snapshot.providerId ?? '' },
             { label: "State", value: snapshot.status.state },
@@ -659,19 +706,20 @@ async function cmdStatus(args: string[]): Promise<void> {
 }
 
 async function cmdConfigure(args: string[]): Promise<void> {
+    const { jsonEnvelope, output, relayAccess, systemTasks: systemTasksMod } = await loadRelayAccessRuntime();
     let rest = [...args];
     const jsonFlag = takeFlag(rest, '--json');
     rest = jsonFlag.rest;
     const yesFlag = takeFlag(rest, '--yes');
     rest = yesFlag.rest;
     const assumeYes = yesFlag.present;
-    const json = jsonFlag.present || wantsJson(args);
+    const json = jsonFlag.present || jsonEnvelope.wantsJson(args);
     const resolvedTarget = await resolveRelayAccessSshTarget(rest);
     const target = resolvedTarget.target;
     rest = resolvedTarget.rest;
     const sshAuth = target.kind === 'ssh' ? await resolveRelayAccessSshAuth(target.ssh) : null;
     const sshRunner = target.kind === 'ssh'
-        ? createRelayAccessSshRunner({ ssh: target.ssh, auth: sshAuth ?? { mode: 'agent' }, assumeYes, interactive: isInteractiveTerminal() })
+        ? await createRelayAccessSshRunner({ ssh: target.ssh, auth: sshAuth ?? { mode: 'agent' }, assumeYes })
         : null;
 
     const upstream = takeFlagValue(rest, '--upstream-url');
@@ -680,16 +728,16 @@ async function cmdConfigure(args: string[]): Promise<void> {
     rest = provider.rest;
     const providerId = normalizeProviderId(provider.value);
 
-    const config = parseConfigFromArgs(providerId, rest);
-    const descriptor = getRelayAccessProviderDescriptor(config.provider);
+    const config = await parseConfigFromArgs(providerId, rest);
+    const descriptor = relayAccess.getRelayAccessProviderDescriptor(config.provider);
     const upstreamUrl = descriptor.requiresUpstreamUrl
         ? await resolveRelayAccessUpstreamUrl(upstream.value)
         : null;
-    const kind = systemTasks.createRelayAccessConfigureTaskKind({
+    const kind = systemTasksMod.createRelayAccessConfigureTaskKind({
         writeConfig: async (params) => {
             await writeRelayAccessConfig({ target: params.target, config: params.config, ...(sshRunner ? { runner: sshRunner } : {}) });
         },
-        getProvider: (providerIdInner) => getRelayAccessProvider(providerIdInner),
+        getProvider: (providerIdInner) => relayAccess.getRelayAccessProvider(providerIdInner),
         createExecutionContext: (params) => createRelayAccessExecutionContext({ ...params, ...(sshRunner ? { runner: sshRunner } : {}) }),
     });
 
@@ -713,7 +761,7 @@ async function cmdConfigure(args: string[]): Promise<void> {
     };
 
     if (json) {
-        await printJsonEnvelope({
+        await jsonEnvelope.printJsonEnvelope({
             ok: true,
             kind: "relay_access_configure",
             data: {
@@ -725,40 +773,41 @@ async function cmdConfigure(args: string[]): Promise<void> {
         return;
     }
 
-    console.log(ok(`Saved relay access method: ${providerId}`));
+    console.log(output.ok(`Saved relay access method: ${providerId}`));
     if (snapshot.status.shareUrl) {
         console.log(`  ${snapshot.status.shareUrl}`);
     } else {
-        console.log(warn("Share URL not available yet. Complete the required setup and retry `happier relay access status`."));
+        console.log(output.warn("Share URL not available yet. Complete the required setup and retry `happier relay access status`."));
     }
 
 }
 
 async function cmdDisable(args: string[]): Promise<void> {
+    const { jsonEnvelope, output, relayAccess, systemTasks: systemTasksMod } = await loadRelayAccessRuntime();
     let rest = [...args];
     const jsonFlag = takeFlag(rest, '--json');
     rest = jsonFlag.rest;
     const yesFlag = takeFlag(rest, '--yes');
     rest = yesFlag.rest;
     const assumeYes = yesFlag.present;
-    const json = jsonFlag.present || wantsJson(args);
+    const json = jsonFlag.present || jsonEnvelope.wantsJson(args);
     const resolvedTarget = await resolveRelayAccessSshTarget(rest);
     const target = resolvedTarget.target;
     rest = resolvedTarget.rest;
     const sshAuth = target.kind === 'ssh' ? await resolveRelayAccessSshAuth(target.ssh) : null;
     const sshRunner = target.kind === 'ssh'
-        ? createRelayAccessSshRunner({ ssh: target.ssh, auth: sshAuth ?? { mode: 'agent' }, assumeYes, interactive: isInteractiveTerminal() })
+        ? await createRelayAccessSshRunner({ ssh: target.ssh, auth: sshAuth ?? { mode: 'agent' }, assumeYes })
         : null;
     if (rest.length > 0) {
         throw new Error(`Unknown relay access disable arguments: ${rest.join(' ')}`);
     }
 
-    const kind = systemTasks.createRelayAccessDisableTaskKind({
+    const kind = systemTasksMod.createRelayAccessDisableTaskKind({
         readConfig: async (params) => await readRelayAccessConfig({ ...params, ...(sshRunner ? { runner: sshRunner } : {}) }),
         writeConfig: async (params) => {
             await writeRelayAccessConfig({ target: params.target, config: params.config, ...(sshRunner ? { runner: sshRunner } : {}) });
         },
-        getProvider: (providerId) => getRelayAccessProvider(providerId),
+        getProvider: (providerId) => relayAccess.getRelayAccessProvider(providerId),
         createExecutionContext: (params) => createRelayAccessExecutionContext({ ...params, ...(sshRunner ? { runner: sshRunner } : {}) }),
     });
 
@@ -772,10 +821,10 @@ async function cmdDisable(args: string[]): Promise<void> {
 
     if (json) {
         const payload: RelayAccessJsonResult = { configured: false, providerId: null, shareUrl: null, state: "disabled" };
-        await printJsonEnvelope({ ok: true, kind: "relay_access_disable", data: payload });
+        await jsonEnvelope.printJsonEnvelope({ ok: true, kind: "relay_access_disable", data: payload });
         return;
     }
-    console.log(ok("Relay access disabled."));
+    console.log(output.ok("Relay access disabled."));
 }
 
 export async function runRelayAccessSubcommand(

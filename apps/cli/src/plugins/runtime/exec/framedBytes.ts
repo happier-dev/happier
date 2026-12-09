@@ -52,10 +52,10 @@ function toBuffer(chunk: unknown): Buffer {
 }
 
 function encodeFrame(frame: Uint8Array): Buffer {
-    const payload = Buffer.from(frame);
-    const prefix = Buffer.allocUnsafe(LENGTH_PREFIX_BYTES);
-    prefix.writeUInt32BE(payload.byteLength, 0);
-    return Buffer.concat([prefix, payload]);
+    const encoded = Buffer.allocUnsafe(LENGTH_PREFIX_BYTES + frame.byteLength);
+    encoded.writeUInt32BE(frame.byteLength, 0);
+    encoded.set(frame, LENGTH_PREFIX_BYTES);
+    return encoded;
 }
 
 export function createFramedBytesProcessClient(params: CreateFramedBytesProcessClientParams): FramedBytesProcessClient {
@@ -64,10 +64,93 @@ export function createFramedBytesProcessClient(params: CreateFramedBytesProcessC
     const maxFrameBytes = params.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES;
     let disposedError: Error | null = null;
     let closedSettled = false;
-    let buffer = Buffer.alloc(0);
+    const chunks: Buffer[] = [];
+    let headIndex = 0;
+    let headOffset = 0;
+    let bufferedBytes = 0;
     let resolveClosed: () => void = () => undefined;
     let rejectClosed: (error: Error) => void = () => undefined;
     let detachContentLengthReader: () => void = () => undefined;
+
+    const compactChunksIfNeeded = (): void => {
+        if (headIndex === chunks.length) {
+            chunks.length = 0;
+            headIndex = 0;
+            headOffset = 0;
+        } else if (headIndex >= 64 && headIndex * 2 >= chunks.length) {
+            chunks.copyWithin(0, headIndex);
+            chunks.length -= headIndex;
+            headIndex = 0;
+        }
+    };
+
+    const clearBuffer = (): void => {
+        chunks.length = 0;
+        headIndex = 0;
+        headOffset = 0;
+        bufferedBytes = 0;
+    };
+
+    const peekUInt32BE = (): number => {
+        const first = chunks[headIndex]!;
+        if (first.byteLength - headOffset >= LENGTH_PREFIX_BYTES) {
+            return first.readUInt32BE(headOffset);
+        }
+        let value = 0;
+        let remaining = LENGTH_PREFIX_BYTES;
+        let idx = headIndex;
+        let offset = headOffset;
+        while (remaining > 0) {
+            const current = chunks[idx]!;
+            const available = current.byteLength - offset;
+            const take = Math.min(available, remaining);
+            for (let i = 0; i < take; i += 1) {
+                value = (value * 256) + current[offset + i]!;
+            }
+            remaining -= take;
+            idx += 1;
+            offset = 0;
+        }
+        return value;
+    };
+
+    const skipBytes = (count: number): void => {
+        let remaining = count;
+        while (remaining > 0 && headIndex < chunks.length) {
+            const current = chunks[headIndex]!;
+            const available = current.byteLength - headOffset;
+            if (remaining < available) {
+                headOffset += remaining;
+                bufferedBytes -= remaining;
+                remaining = 0;
+            } else {
+                remaining -= available;
+                bufferedBytes -= available;
+                headIndex += 1;
+                headOffset = 0;
+            }
+        }
+        compactChunksIfNeeded();
+    };
+
+    const consumeInto = (target: Uint8Array, length: number): void => {
+        let written = 0;
+        while (written < length && headIndex < chunks.length) {
+            const current = chunks[headIndex]!;
+            const available = current.byteLength - headOffset;
+            const take = Math.min(available, length - written);
+            target.set(current.subarray(headOffset, headOffset + take), written);
+            written += take;
+            bufferedBytes -= take;
+            if (take < available) {
+                headOffset += take;
+            } else {
+                headIndex += 1;
+                headOffset = 0;
+            }
+        }
+        compactChunksIfNeeded();
+    };
 
     const closed = new Promise<void>((resolve, reject) => {
         resolveClosed = resolve;
@@ -90,7 +173,7 @@ export function createFramedBytesProcessClient(params: CreateFramedBytesProcessC
         stdout.off('close', onEnd);
         stdout.off('error', onError);
         detachContentLengthReader();
-        buffer = Buffer.alloc(0);
+        clearBuffer();
         if (error) {
             disposedError = error;
             rejectClosed(error);
@@ -148,20 +231,21 @@ export function createFramedBytesProcessClient(params: CreateFramedBytesProcessC
 
     function processBuffer(): void {
         for (;;) {
-            if (buffer.byteLength < LENGTH_PREFIX_BYTES) {
+            if (bufferedBytes < LENGTH_PREFIX_BYTES) {
                 return;
             }
-            const frameLength = buffer.readUInt32BE(0);
+            const frameLength = peekUInt32BE();
             if (frameLength > maxFrameBytes) {
                 failClient(createPluginExecClientProtocolError('Framed-bytes frame exceeded the configured size limit', undefined, readStderrPreview()));
                 return;
             }
             const totalLength = LENGTH_PREFIX_BYTES + frameLength;
-            if (buffer.byteLength < totalLength) {
+            if (bufferedBytes < totalLength) {
                 return;
             }
-            const frame = Uint8Array.from(buffer.subarray(LENGTH_PREFIX_BYTES, totalLength));
-            buffer = buffer.subarray(totalLength);
+            skipBytes(LENGTH_PREFIX_BYTES);
+            const frame = new Uint8Array(frameLength);
+            consumeInto(frame, frameLength);
             enqueueFrame(frame);
         }
     }
@@ -170,7 +254,11 @@ export function createFramedBytesProcessClient(params: CreateFramedBytesProcessC
         if (closedSettled) {
             return;
         }
-        buffer = Buffer.concat([buffer, toBuffer(chunk)]);
+        const bytes = toBuffer(chunk);
+        if (bytes.byteLength > 0) {
+            chunks.push(bytes);
+            bufferedBytes += bytes.byteLength;
+        }
         processBuffer();
     }
 
@@ -178,7 +266,7 @@ export function createFramedBytesProcessClient(params: CreateFramedBytesProcessC
         if (closedSettled) {
             return;
         }
-        if (buffer.byteLength > 0) {
+        if (bufferedBytes > 0) {
             failClient(createPluginExecClientProtocolError('Framed-bytes stream ended with a trailing partial frame', undefined, readStderrPreview()));
             return;
         }

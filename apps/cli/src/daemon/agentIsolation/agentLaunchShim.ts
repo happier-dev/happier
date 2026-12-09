@@ -22,12 +22,47 @@ import { AgentLaunchDiagnosticError, type AgentLaunchFailure, type AgentLaunchFa
 // without pulling daemon/packagedRuntime into the slim agent-launch bundle.
 const DEFAULT_PROCESS_TREE_GRACE_MS = 1_000;
 const DESCENDANT_POLL_INTERVAL_MS = 25;
+const PROCFS_IO_CONCURRENCY = 8;
 
 type LinuxPidTarget = Readonly<{ pid: number; startTicks: string | null }>;
 
-async function readLinuxPidStartTicks(pid: number): Promise<Readonly<{ live: boolean; startTicks: string | null }>> {
+export type LinuxProcfsIo = Readonly<{
+  readDir(path: string): Promise<readonly string[]>;
+  readText(path: string): Promise<string>;
+}>;
+
+const DEFAULT_LINUX_PROCFS_IO: LinuxProcfsIo = {
+  readDir: (path) => readdir(path),
+  readText: (path) => readFile(path, 'utf8'),
+};
+
+async function mapWithBoundedConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const runWorker = async (): Promise<void> => {
+    for (;;) {
+      const index = nextIndex;
+      if (index >= items.length) return;
+      nextIndex += 1;
+      results[index] = await worker(items[index]!);
+    }
+  };
+  const workerCount = Math.min(Math.max(1, concurrency), items.length);
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  return results;
+}
+
+async function readLinuxPidStartTicks(
+  pid: number,
+  readText: (path: string) => Promise<string> = DEFAULT_LINUX_PROCFS_IO.readText,
+): Promise<Readonly<{ live: boolean; startTicks: string | null }>> {
   try {
-    const statText = await readFile(`/proc/${pid}/stat`, 'utf8');
+    const statText = await readText(`/proc/${pid}/stat`);
     const closeParen = statText.lastIndexOf(')');
     if (closeParen < 0) return { live: false, startTicks: null };
     const fields = statText.slice(closeParen + 2).trim().split(/\s+/u);
@@ -39,31 +74,59 @@ async function readLinuxPidStartTicks(pid: number): Promise<Readonly<{ live: boo
   }
 }
 
-async function collectLinuxDescendantTargets(rootPid: number): Promise<LinuxPidTarget[]> {
+export async function collectLinuxDescendantTargets(
+  rootPid: number,
+  io: LinuxProcfsIo = DEFAULT_LINUX_PROCFS_IO,
+): Promise<LinuxPidTarget[]> {
   const seen = new Set<number>([rootPid]);
   const order: number[] = [];
-  const queue: number[] = [rootPid];
-  for (let cursor = 0; cursor < queue.length; cursor += 1) {
-    const pid = queue[cursor]!;
-    const tasks = await readdir(`/proc/${pid}/task`).catch(() => [] as string[]);
-    for (const tid of tasks) {
-      if (!/^\d+$/u.test(tid)) continue;
-      const children = await readFile(`/proc/${pid}/task/${tid}/children`, 'utf8').catch(() => '');
-      for (const token of children.trim().split(/\s+/u)) {
+  let frontier: number[] = [rootPid];
+
+  while (frontier.length > 0) {
+    const tasksByPid = await mapWithBoundedConcurrency(
+      frontier,
+      PROCFS_IO_CONCURRENCY,
+      (pid) => io.readDir(`/proc/${pid}/task`).catch(() => [] as readonly string[]),
+    );
+    const taskPaths: string[] = [];
+    for (let i = 0; i < frontier.length; i += 1) {
+      const pid = frontier[i]!;
+      for (const tid of tasksByPid[i]!) {
+        if (!/^\d+$/u.test(tid)) continue;
+        taskPaths.push(`/proc/${pid}/task/${tid}/children`);
+      }
+    }
+    const childrenOutputs = await mapWithBoundedConcurrency(
+      taskPaths,
+      PROCFS_IO_CONCURRENCY,
+      (path) => io.readText(path).catch(() => ''),
+    );
+    const nextFrontier: number[] = [];
+    for (const children of childrenOutputs) {
+      const trimmed = children.trim();
+      if (!trimmed) continue;
+      for (const token of trimmed.split(/\s+/u)) {
         if (!/^\d+$/u.test(token)) continue;
         const childPid = Number(token);
         if (!Number.isSafeInteger(childPid) || childPid <= 0 || seen.has(childPid)) continue;
         seen.add(childPid);
         order.push(childPid);
-        queue.push(childPid);
+        nextFrontier.push(childPid);
       }
     }
+    frontier = nextFrontier;
   }
+
   const reversed = order.reverse();
+  const observedList = await mapWithBoundedConcurrency(
+    reversed,
+    PROCFS_IO_CONCURRENCY,
+    (descPid) => readLinuxPidStartTicks(descPid, io.readText),
+  );
   const targets: LinuxPidTarget[] = [];
-  for (const descPid of reversed) {
-    const observed = await readLinuxPidStartTicks(descPid);
-    if (observed.live) targets.push({ pid: descPid, startTicks: observed.startTicks });
+  for (let i = 0; i < reversed.length; i += 1) {
+    const observed = observedList[i]!;
+    if (observed.live) targets.push({ pid: reversed[i]!, startTicks: observed.startTicks });
   }
   return targets;
 }
@@ -95,8 +158,11 @@ async function terminateNativeChildTree(child: ChildProcess): Promise<void> {
 
   const isChildExited = () => child.exitCode !== null || child.signalCode !== null;
   const anyTrackedDescendantLive = async (): Promise<boolean> => {
-    for (const target of trackedDescendants.values()) {
-      if (await isTrackedTargetStillLive(target)) return true;
+    const targets = [...trackedDescendants.values()];
+    for (let offset = 0; offset < targets.length; offset += PROCFS_IO_CONCURRENCY) {
+      const batch = targets.slice(offset, offset + PROCFS_IO_CONCURRENCY);
+      const statuses = await Promise.all(batch.map((target) => isTrackedTargetStillLive(target)));
+      if (statuses.some(Boolean)) return true;
     }
     return false;
   };

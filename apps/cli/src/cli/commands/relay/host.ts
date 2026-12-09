@@ -3,42 +3,14 @@ export { showRelayHostHelp } from './hostHelp';
 import { existsSync, lstatSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
-import chalk from 'chalk';
-
-import { wantsJson, printJsonEnvelope } from '@/cli/output/jsonEnvelope';
-import { configuration, reloadConfiguration } from '@/configuration';
-import { isInteractiveTerminal, promptInput } from '@/terminal/prompts/promptInput';
-import { listCurrentMachineNetworkAddressCandidates } from '@/server/reachability/currentMachineReachableServerUrlCandidates';
-import { buildServerUrlReachabilityHintLines } from '@/server/reachability/serverUrlReachabilityHint';
-import { getActiveServerProfile, upsertServerProfileByUrl, type ServerProfile } from '@/server/serverProfiles';
-import {
-  completeServerSelectionMutation,
-  type ServerSelectionMutationMode,
-} from '../backgroundServiceFollowUp';
-
-import {
-  prepareFirstPartyComponentPayloadFromGitHubRelease,
-  resolveManagedCliReleaseChannelSync,
-} from '@happier-dev/cli-common/firstPartyRuntime';
-import { createRelayHostEngine } from '@happier-dev/cli-common/relayHost';
-import {
-  installRemoteFirstPartyComponent,
-  normalizeRemoteReleaseArch,
-  normalizeRemoteReleaseOs,
-  type RelayRuntimeStatusSnapshot,
-  type RelayRuntimeTaskParams,
-  type SystemTaskSshConnectionConfig,
+import type { ServerProfile } from '@/server/serverProfiles';
+import type { ServerSelectionMutationMode } from '../backgroundServiceFollowUp';
+import type {
+  RelayRuntimeStatusSnapshot,
+  RelayRuntimeTaskParams,
+  SystemTaskSshConnectionConfig,
 } from '@happier-dev/cli-common/systemTasks';
-import {
-  runOpenSshRemoteCommand,
-  transferOpenSshFile,
-  writeKnownHostsTextSync,
-} from '@happier-dev/cli-common/ssh';
-import { createStepPrinter, definitionList, ok, renderHelpPage, sectionTitle, warn } from '@happier-dev/cli-common/output';
-import { getReleaseRingPublicLabel, normalizePublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
-import { defaultNameFromUrl, defaultWebappUrlFromServerUrl } from '../server/commandUtilities';
-import { resolveRelayHostReachableServerUrl } from './hostReachability';
-import { buildSshCommand, type SshAuth } from '@/capabilities/systemTasks/ssh/sshTransport';
+import type { SshAuth } from '@/capabilities/systemTasks/ssh/sshTransport';
 
 type RelayHostStatusJson = Readonly<{
   installed: boolean;
@@ -87,13 +59,18 @@ function relayUrlsMatch(left: string, right: string): boolean {
 
 function resolveInstalledRelayProfileTarget(params: Readonly<{
   relayUrl: string;
-  activeProfileBeforeInstall: Awaited<ReturnType<typeof getActiveServerProfile>> | null;
+  activeProfileBeforeInstall: ServerProfile | null;
   /**
    * The address other devices should use, when it differs from the bind URL.
    * Only consulted once the existing configuration has failed to supply a
    * canonical URL of its own, so an already-configured relay keeps its answer.
    */
   reachableServerUrl?: string | null;
+  configuredServerUrl: string;
+  configuredApiServerUrl: string;
+  configuredWebappUrl: string;
+  defaultNameFromUrl: (url: string) => string;
+  defaultWebappUrlFromServerUrl: (url: string) => string;
 }>): Readonly<{
   name: string;
   serverUrl: string;
@@ -101,9 +78,9 @@ function resolveInstalledRelayProfileTarget(params: Readonly<{
   webappUrl: string;
 }> {
   const relayUrl = params.relayUrl;
-  const configuredServerUrl = configuration.serverUrl;
-  const configuredApiServerUrl = configuration.apiServerUrl;
-  const configuredWebappUrl = configuration.webappUrl;
+  const configuredServerUrl = params.configuredServerUrl;
+  const configuredApiServerUrl = params.configuredApiServerUrl;
+  const configuredWebappUrl = params.configuredWebappUrl;
   const active = params.activeProfileBeforeInstall;
   const activeMatchesInstalledRelay =
     active && active.id !== 'cloud' && (
@@ -117,10 +94,10 @@ function resolveInstalledRelayProfileTarget(params: Readonly<{
     !relayUrlsMatch(configuredServerUrl, relayUrl)
   ) {
     return {
-      name: active && active.id !== 'cloud' ? active.name : defaultNameFromUrl(configuredServerUrl),
+      name: active && active.id !== 'cloud' ? active.name : params.defaultNameFromUrl(configuredServerUrl),
       serverUrl: configuredServerUrl,
       localServerUrl: relayUrl,
-      webappUrl: configuredWebappUrl || defaultWebappUrlFromServerUrl(configuredServerUrl),
+      webappUrl: configuredWebappUrl || params.defaultWebappUrlFromServerUrl(configuredServerUrl),
     };
   }
 
@@ -136,17 +113,17 @@ function resolveInstalledRelayProfileTarget(params: Readonly<{
   const reachableServerUrl = String(params.reachableServerUrl ?? '').trim();
   if (reachableServerUrl && !relayUrlsMatch(reachableServerUrl, relayUrl)) {
     return {
-      name: active && active.id !== 'cloud' ? active.name : defaultNameFromUrl(reachableServerUrl),
+      name: active && active.id !== 'cloud' ? active.name : params.defaultNameFromUrl(reachableServerUrl),
       serverUrl: reachableServerUrl,
       localServerUrl: relayUrl,
-      webappUrl: defaultWebappUrlFromServerUrl(reachableServerUrl),
+      webappUrl: params.defaultWebappUrlFromServerUrl(reachableServerUrl),
     };
   }
 
   return {
-    name: active && active.id !== 'cloud' ? active.name : defaultNameFromUrl(relayUrl),
+    name: active && active.id !== 'cloud' ? active.name : params.defaultNameFromUrl(relayUrl),
     serverUrl: relayUrl,
-    webappUrl: defaultWebappUrlFromServerUrl(relayUrl),
+    webappUrl: params.defaultWebappUrlFromServerUrl(relayUrl),
   };
 }
 
@@ -243,13 +220,15 @@ function normalizeMode(raw: unknown): 'user' | 'system' {
   return String(raw ?? '').trim().toLowerCase() === 'system' ? 'system' : 'user';
 }
 
-function normalizeChannel(raw: unknown): 'stable' | 'preview' | 'dev' {
+async function normalizeChannel(raw: unknown): Promise<'stable' | 'preview' | 'dev'> {
+  const { getReleaseRingPublicLabel, normalizePublicReleaseRingId } = await import('@happier-dev/release-runtime/releaseRings');
   const explicit = String(raw ?? '').trim();
   if (explicit) {
     const normalized = normalizePublicReleaseRingId(explicit);
     if (!normalized) return 'stable';
     return getReleaseRingPublicLabel(normalized);
   }
+  const { resolveManagedCliReleaseChannelSync } = await import('@happier-dev/cli-common/firstPartyRuntime');
   const inferred = resolveManagedCliReleaseChannelSync({
     processEnv: process.env,
     argv: process.argv,
@@ -333,7 +312,8 @@ function resolveOpenSshAuth(ssh: SystemTaskSshConnectionConfig): SshAuth {
   return { mode: 'agent' };
 }
 
-function assertValidSshInvocationConfig(ssh: SystemTaskSshConnectionConfig): void {
+async function assertValidSshInvocationConfig(ssh: SystemTaskSshConnectionConfig): Promise<void> {
+  const { buildSshCommand } = await import('@/capabilities/systemTasks/ssh/sshTransport');
   try {
     buildSshCommand({
       sshBin: 'ssh',
@@ -357,7 +337,11 @@ function resolveKnownHostsMode(ssh: SystemTaskSshConnectionConfig): 'app' | 'sys
   return ssh.knownHostsPath ? 'app' : 'system';
 }
 
-function ensureTrustedHostKeySeeded(ssh: SystemTaskSshConnectionConfig, knownHostsMode: 'app' | 'system'): void {
+function ensureTrustedHostKeySeeded(
+  ssh: SystemTaskSshConnectionConfig,
+  knownHostsMode: 'app' | 'system',
+  writeKnownHostsTextSync: typeof import('@happier-dev/cli-common/ssh').writeKnownHostsTextSync,
+): void {
   if (knownHostsMode !== 'app') return;
   const knownHostsPath = String(ssh.knownHostsPath ?? '').trim();
   const trustedHostKey = String(ssh.trustedHostKey ?? '').trim();
@@ -375,13 +359,14 @@ function createInvalidArgumentsError(message: string): Error & { code: 'invalid_
   return error;
 }
 
-function buildSshRunner(ssh: SystemTaskSshConnectionConfig, signal?: AbortSignal) {
+async function buildSshRunner(ssh: SystemTaskSshConnectionConfig, signal?: AbortSignal) {
+  const { runOpenSshRemoteCommand, transferOpenSshFile, writeKnownHostsTextSync } = await import('@happier-dev/cli-common/ssh');
   const knownHostsMode = resolveKnownHostsMode(ssh);
   const auth = resolveOpenSshAuth(ssh);
   return {
     knownHostsMode,
     runRemoteText: async (remoteCommand: string) => {
-      ensureTrustedHostKeySeeded(ssh, knownHostsMode);
+      ensureTrustedHostKeySeeded(ssh, knownHostsMode, writeKnownHostsTextSync);
       return await runOpenSshRemoteCommand({
         sshBin: 'ssh',
         target: ssh.target,
@@ -400,7 +385,7 @@ function buildSshRunner(ssh: SystemTaskSshConnectionConfig, signal?: AbortSignal
       });
     },
     copyLocalDirectoryToRemote: async (localPath: string, remotePath: string) => {
-      ensureTrustedHostKeySeeded(ssh, knownHostsMode);
+      ensureTrustedHostKeySeeded(ssh, knownHostsMode, writeKnownHostsTextSync);
       await transferOpenSshFile({
         scpBin: 'scp',
         direction: 'upload',
@@ -422,10 +407,11 @@ function buildSshRunner(ssh: SystemTaskSshConnectionConfig, signal?: AbortSignal
   };
 }
 
-function createMemoizedResolveRemoteReleaseTarget(runner: ReturnType<typeof buildSshRunner>) {
+function createMemoizedResolveRemoteReleaseTarget(runner: Awaited<ReturnType<typeof buildSshRunner>>) {
   let cached: Readonly<{ os: 'linux' | 'darwin'; arch: 'x64' | 'arm64' }> | null = null;
   return async () => {
     if (cached) return cached;
+    const { normalizeRemoteReleaseArch, normalizeRemoteReleaseOs } = await import('@happier-dev/cli-common/systemTasks');
     const result = await runner.runRemoteText([
       "printf '{\"platform\":\"%s\",\"arch\":\"%s\"}\\n'",
       '"$(uname -s | tr \'[:upper:]\' \'[:lower:]\')"',
@@ -450,13 +436,14 @@ function createMemoizedResolveRemoteReleaseTarget(runner: ReturnType<typeof buil
   };
 }
 
-function createLocalRelayHostEngine(params: Readonly<{
+async function createLocalRelayHostEngine(params: Readonly<{
   resolveLocalInstallVersion?: (params: Readonly<{
     channel: 'stable' | 'preview' | 'publicdev';
     mode: 'user' | 'system';
     serverBinaryPath: string;
   }>) => Promise<string | null>;
 }>) {
+  const { createRelayHostEngine } = await import('@happier-dev/cli-common/relayHost');
   return createRelayHostEngine({
     installRemoteComponent: async () => {
       throw new Error('Remote component installation is not available for local relay host commands.');
@@ -498,6 +485,7 @@ export async function runRelayHostSubcommand(
     showRelayHostHelp(op === '--help' || op === '-h' ? undefined : op);
     return;
   }
+  const { wantsJson, printJsonEnvelope } = await import('@/cli/output/jsonEnvelope');
   const json = wantsJson(args);
   if (!op) {
     throw new Error('Usage: happier relay host <install|status|start|stop|restart|uninstall> [--ssh <user@host>] [--mode user|system] [--channel stable|preview|dev] [--env KEY=VALUE]... [--server-binary <path>] [--lan | --expose | --host <ip>] [--preserve-active-server] [--yes] [--json]');
@@ -554,7 +542,7 @@ export async function runRelayHostSubcommand(
     throw createInvalidArgumentsError('--lan, --expose, and --host can only be used with the install subcommand.');
   }
 
-  const channel = normalizeChannel(channelFlag.value);
+  const channel = await normalizeChannel(channelFlag.value);
   const mode = normalizeMode(modeFlag.value);
   const preserveActiveServer = preserveActiveServerFlag.present;
   const normalizedTrustedHostKey = trustedHostKey.value?.trim() ?? '';
@@ -581,7 +569,7 @@ export async function runRelayHostSubcommand(
     throw createInvalidArgumentsError('Missing required flag: --ssh <user@host>');
   }
   if (ssh) {
-    assertValidSshInvocationConfig(ssh);
+    await assertValidSshInvocationConfig(ssh);
   }
   if (serverBinaryFlag.value && selfHostServerBinaryFlag.value) {
     throw createInvalidArgumentsError('Do not combine --server-binary with --self-host-server-binary.');
@@ -593,12 +581,16 @@ export async function runRelayHostSubcommand(
   const taskParams = resolveRelayRuntimeTaskParams({ channel, mode, ssh });
   const env = envFlag.values.length > 0 ? parseEnvOverrides(envFlag.values) : null;
   const selfHostRelayBinaryOverride = String(serverBinaryFlag.value ?? selfHostServerBinaryFlag.value ?? '').trim() || null;
-  const localEngine = createLocalRelayHostEngine({});
+  const [{ createRelayHostEngine }, { createStepPrinter, definitionList, sectionTitle, warn }] = await Promise.all([
+    import('@happier-dev/cli-common/relayHost'),
+    import('@happier-dev/cli-common/output'),
+  ]);
+  const localEngine = await createLocalRelayHostEngine({});
 
   if (op === 'status') {
     const engine = ssh
-      ? (() => {
-          const runner = buildSshRunner(ssh, options.signal);
+      ? await (async () => {
+          const runner = await buildSshRunner(ssh, options.signal);
           const resolveRemoteReleaseTarget = createMemoizedResolveRemoteReleaseTarget(runner);
           return createRelayHostEngine({
             resolveRemoteReleaseTarget: async () => await resolveRemoteReleaseTarget(),
@@ -647,10 +639,30 @@ export async function runRelayHostSubcommand(
   }
 
   if (op === 'install') {
+    const [
+      { default: chalk },
+      configMod,
+      { isInteractiveTerminal, promptInput },
+      { buildServerUrlReachabilityHintLines },
+      { getActiveServerProfile, upsertServerProfileByUrl },
+      { completeServerSelectionMutation },
+      { prepareFirstPartyComponentPayloadFromGitHubRelease },
+      { defaultNameFromUrl, defaultWebappUrlFromServerUrl },
+    ] = await Promise.all([
+      import('chalk'),
+      import('@/configuration'),
+      import('@/terminal/prompts/promptInput'),
+      import('@/server/reachability/serverUrlReachabilityHint'),
+      import('@/server/serverProfiles'),
+      import('../backgroundServiceFollowUp'),
+      import('@happier-dev/cli-common/firstPartyRuntime'),
+      import('../server/commandUtilities'),
+    ]);
     let bindHost: string | null = null;
     if (exposeFlag.present || hostFlag.value?.trim() === '0.0.0.0') {
       bindHost = '0.0.0.0';
     } else if (lanFlag.present) {
+      const { listCurrentMachineNetworkAddressCandidates } = await import('@/server/reachability/currentMachineReachableServerUrlCandidates');
       const entries = listCurrentMachineNetworkAddressCandidates().filter((entry) => entry.family === 4);
       if (entries.length === 0) {
         throw new Error('No LAN/Tailscale network interfaces detected. Use --host <ip> to specify a bind address explicitly.');
@@ -693,7 +705,10 @@ export async function runRelayHostSubcommand(
     const steps = createStepPrinter({ enabled: !json });
     const result = ssh
       ? (async () => {
-          const runner = buildSshRunner(ssh, options.signal);
+          const [{ installRemoteFirstPartyComponent }, runner] = await Promise.all([
+            import('@happier-dev/cli-common/systemTasks'),
+            buildSshRunner(ssh, options.signal),
+          ]);
           const resolveRemoteReleaseTarget = createMemoizedResolveRemoteReleaseTarget(runner);
           const override = resolveTestFirstPartyPayloadOverride();
           const engine = createRelayHostEngine({
@@ -784,7 +799,7 @@ export async function runRelayHostSubcommand(
               throw new Error('Unable to resolve relay binary (happier-server) from prepared payload.');
             }
 
-            const engine = createLocalRelayHostEngine({
+            const engine = await createLocalRelayHostEngine({
               resolveLocalInstallVersion: async ({ serverBinaryPath: candidate }) => {
                 if (candidate === serverBinaryPath) {
                   return localServerPayloadOverride?.versionId || prepared.versionId || null;
@@ -822,11 +837,16 @@ export async function runRelayHostSubcommand(
     const configuredProfile = resolveInstalledRelayProfileTarget({
       relayUrl: payload.relayUrl,
       activeProfileBeforeInstall,
+      configuredServerUrl: configMod.configuration.serverUrl,
+      configuredApiServerUrl: configMod.configuration.apiServerUrl,
+      configuredWebappUrl: configMod.configuration.webappUrl,
+      defaultNameFromUrl,
+      defaultWebappUrlFromServerUrl,
     });
     const shouldResolveReachableUrl =
       !json && !ssh && relayUrlsMatch(configuredProfile.serverUrl, payload.relayUrl);
     const reachable = shouldResolveReachableUrl
-      ? await resolveRelayHostReachableServerUrl({
+      ? await (await import('./hostReachability')).resolveRelayHostReachableServerUrl({
           relayUrl: payload.relayUrl,
           interactive: isInteractiveTerminal() && !yesFlag.present,
         })
@@ -856,12 +876,17 @@ export async function runRelayHostSubcommand(
       relayUrl: payload.relayUrl,
       activeProfileBeforeInstall,
       reachableServerUrl: reachable?.kind === 'selected' ? reachable.url : null,
+      configuredServerUrl: configMod.configuration.serverUrl,
+      configuredApiServerUrl: configMod.configuration.apiServerUrl,
+      configuredWebappUrl: configMod.configuration.webappUrl,
+      defaultNameFromUrl,
+      defaultWebappUrlFromServerUrl,
     });
     const activeProfileAfterInstall = await upsertServerProfileByUrl({
       ...installedProfile,
       use: !preserveActiveServer,
     });
-    reloadConfiguration();
+    configMod.reloadConfiguration();
 
     if (json) {
       await printJsonEnvelope({
@@ -892,8 +917,8 @@ export async function runRelayHostSubcommand(
 
   if (op === 'start' || op === 'stop' || op === 'restart' || op === 'uninstall') {
     const engine = ssh
-      ? (() => {
-          const runner = buildSshRunner(ssh, options.signal);
+      ? await (async () => {
+          const runner = await buildSshRunner(ssh, options.signal);
           const resolveRemoteReleaseTarget = createMemoizedResolveRemoteReleaseTarget(runner);
           return createRelayHostEngine({
             resolveRemoteReleaseTarget: async () => await resolveRemoteReleaseTarget(),

@@ -426,9 +426,14 @@ export function encodeBrokerCommandFrame(command: MutagenControlCommandV1): Buff
   return frame;
 }
 
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+
 /** Incremental decoder for u32be + UTF-8 JSON control frames. */
 export class BrokerControlFrameDecoder {
-  private pending = Buffer.alloc(0);
+  private readonly chunks: Uint8Array[] = [];
+  private headIndex = 0;
+  private headOffset = 0;
+  private totalBytes = 0;
   private readonly maxFrameBytes: number;
 
   constructor(options: Readonly<{ maxFrameBytes?: typeof WORKSPACE_SYNC_BROKER_MAX_FRAME_BYTES | typeof WORKSPACE_SYNC_BROKER_MAX_REQUEST_FRAME_BYTES }> = {}) {
@@ -439,17 +444,117 @@ export class BrokerControlFrameDecoder {
     }
   }
 
+  private compactIfNeeded(): void {
+    if (this.headIndex === this.chunks.length) {
+      this.chunks.length = 0;
+      this.headIndex = 0;
+      this.headOffset = 0;
+    } else if (this.headIndex >= 64 && this.headIndex * 2 >= this.chunks.length) {
+      this.chunks.copyWithin(0, this.headIndex);
+      this.chunks.length -= this.headIndex;
+      this.headIndex = 0;
+    }
+  }
+
+  private peekUInt32BE(): number {
+    const first = this.chunks[this.headIndex]!;
+    if (first.byteLength - this.headOffset >= 4) {
+      return (
+        ((first[this.headOffset]! << 24)
+        | (first[this.headOffset + 1]! << 16)
+        | (first[this.headOffset + 2]! << 8)
+        | first[this.headOffset + 3]!) >>> 0
+      );
+    }
+    let value = 0;
+    let remaining = 4;
+    let idx = this.headIndex;
+    let offset = this.headOffset;
+    while (remaining > 0) {
+      const current = this.chunks[idx]!;
+      const available = current.byteLength - offset;
+      const take = Math.min(available, remaining);
+      for (let i = 0; i < take; i += 1) {
+        value = (value * 256) + current[offset + i]!;
+      }
+      remaining -= take;
+      idx += 1;
+      offset = 0;
+    }
+    return value;
+  }
+
+  private skipBytes(count: number): void {
+    let remaining = count;
+    while (remaining > 0 && this.headIndex < this.chunks.length) {
+      const current = this.chunks[this.headIndex]!;
+      const available = current.byteLength - this.headOffset;
+      if (remaining < available) {
+        this.headOffset += remaining;
+        this.totalBytes -= remaining;
+        remaining = 0;
+      } else {
+        remaining -= available;
+        this.totalBytes -= available;
+        this.headIndex += 1;
+        this.headOffset = 0;
+      }
+    }
+    this.compactIfNeeded();
+  }
+
+  private readPayload(length: number): Uint8Array {
+    const first = this.chunks[this.headIndex]!;
+    const available = first.byteLength - this.headOffset;
+    if (available >= length) {
+      const slice = first.subarray(this.headOffset, this.headOffset + length);
+      this.totalBytes -= length;
+      if (length < available) {
+        this.headOffset += length;
+      } else {
+        this.headIndex += 1;
+        this.headOffset = 0;
+      }
+      this.compactIfNeeded();
+      return slice;
+    }
+    const target = new Uint8Array(length);
+    let written = 0;
+    while (written < length && this.headIndex < this.chunks.length) {
+      const current = this.chunks[this.headIndex]!;
+      const avail = current.byteLength - this.headOffset;
+      const take = Math.min(avail, length - written);
+      target.set(current.subarray(this.headOffset, this.headOffset + take), written);
+      written += take;
+      this.totalBytes -= take;
+      if (take < avail) {
+        this.headOffset += take;
+      } else {
+        this.headIndex += 1;
+        this.headOffset = 0;
+      }
+    }
+    this.compactIfNeeded();
+    return target;
+  }
+
   push(chunk: Uint8Array): BrokerControlV1[] {
-    this.pending = Buffer.concat([this.pending, Buffer.from(chunk)]);
+    if (chunk.byteLength > 0) {
+      // Copy incoming chunk once so caller buffer reuse never mutates queued bytes.
+      const copy = new Uint8Array(chunk.byteLength);
+      copy.set(chunk);
+      this.chunks.push(copy);
+      this.totalBytes += copy.byteLength;
+    }
     const out: BrokerControlV1[] = [];
-    while (this.pending.byteLength >= 4) {
-      const length = this.pending.readUInt32BE(0);
+    while (this.totalBytes >= 4) {
+      const length = this.peekUInt32BE();
       if (length === 0 || length > this.maxFrameBytes) throw new Error('invalid broker frame length');
-      if (this.pending.byteLength < length + 4) break;
-      const payload = this.pending.subarray(4, length + 4);
-      this.pending = this.pending.subarray(length + 4);
+      if (this.totalBytes < length + 4) break;
+      this.skipBytes(4);
+      const payload = this.readPayload(length);
       let value: unknown;
-      try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(payload)); } catch { throw new Error('malformed broker control JSON'); }
+      try { value = JSON.parse(UTF8_FATAL_DECODER.decode(payload)); } catch { throw new Error('malformed broker control JSON'); }
       if (length > WORKSPACE_SYNC_BROKER_MAX_CONTROL_FRAME_BYTES
         && (!isRecord(value) || value.t !== 'command')) {
         throw new Error('oversized broker frame is not a manager command');
@@ -458,17 +563,24 @@ export class BrokerControlFrameDecoder {
     }
     return out;
   }
-  get bufferedBytes(): number { return this.pending.byteLength; }
-}
-
-function transcriptPart(value: string | number): Buffer {
-  const bytes = Buffer.from(String(value), 'utf8');
-  const prefix = Buffer.allocUnsafe(4); prefix.writeUInt32BE(bytes.byteLength, 0);
-  return Buffer.concat([prefix, bytes]);
+  get bufferedBytes(): number { return this.totalBytes; }
 }
 
 function proofTranscript(label: string, protocol: number, instance: string, nonce: string, pid: number): Buffer {
-  return Buffer.concat([transcriptPart(label), transcriptPart(protocol), transcriptPart(instance), transcriptPart(nonce), transcriptPart(pid)]);
+  const parts = [label, String(protocol), instance, nonce, String(pid)];
+  const byteLengths = parts.map((part) => Buffer.byteLength(part, 'utf8'));
+  let total = 0;
+  for (const len of byteLengths) total += 4 + len;
+  const out = Buffer.allocUnsafe(total);
+  let offset = 0;
+  for (let i = 0; i < parts.length; i += 1) {
+    const len = byteLengths[i]!;
+    out.writeUInt32BE(len, offset);
+    offset += 4;
+    out.write(parts[i]!, offset, len, 'utf8');
+    offset += len;
+  }
+  return out;
 }
 
 export function createBrokerHelloProof(secret: Uint8Array, hello: Pick<Extract<BrokerControlV1, { t: 'hello' }>, 'protocol' | 'brokerInstanceId' | 'launchNonce' | 'sidecarPid'>): string {

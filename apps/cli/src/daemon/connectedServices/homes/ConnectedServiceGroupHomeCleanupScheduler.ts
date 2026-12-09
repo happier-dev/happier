@@ -66,6 +66,42 @@ function targetKey(input: Readonly<{
 }
 
 
+const CLEANUP_IO_CONCURRENCY = 6;
+
+async function mapWithBoundedConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  let failed = false;
+  let firstError: unknown;
+
+  const runner = async (): Promise<void> => {
+    while (!failed) {
+      const index = nextIndex;
+      if (index >= items.length) return;
+      nextIndex += 1;
+      try {
+        results[index] = await worker(items[index]!, index);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          firstError = error;
+        }
+        return;
+      }
+    }
+  };
+
+  const workerCount = Math.min(Math.max(1, concurrency), items.length);
+  await Promise.all(Array.from({ length: workerCount }, () => runner()));
+  if (failed) throw firstError;
+  return results;
+}
+
 function authorityFromLegacyGroupExists(exists: boolean): ConnectedServiceGroupDeletionAuthority {
   return exists ? { status: 'exists' } : { status: 'unknown' };
 }
@@ -94,13 +130,18 @@ export class ConnectedServiceGroupHomeCleanupScheduler {
         if (this.hasLiveAccountTarget(target.account)) return false;
         let pending = false;
         const serviceId = buildQualifiedPluginContributionKey(target.account.service);
-        for (const home of await listNativeHomeCredentialTargets({ activeServerDir: target.activeServerDir, account: target.account })) {
+        const homes = await listNativeHomeCredentialTargets({ activeServerDir: target.activeServerDir, account: target.account });
+        const removableHomes: typeof homes[number][] = [];
+        for (const home of homes) {
           if (home.groupId !== null && this.hasLiveTarget({ serviceId, groupId: home.groupId, agentId: home.agentId })) {
             pending = true;
             continue;
           }
-          await removeConnectedServiceNativeHomeCredentials({ targetRoot: home.path, declaredSecretEntries: home.secretEntries });
+          removableHomes.push(home);
         }
+        await mapWithBoundedConcurrency(removableHomes, CLEANUP_IO_CONCURRENCY, async (home) => {
+          await removeConnectedServiceNativeHomeCredentials({ targetRoot: home.path, declaredSecretEntries: home.secretEntries });
+        });
         if (pending) return false;
       } else {
         await this.removePath(target.path, { recursive: true, force: true });
@@ -130,10 +171,12 @@ export class ConnectedServiceGroupHomeCleanupScheduler {
     });
     // A failed removal leaves every remaining known root in the existing cleanup queue.
     for (const { key, target } of targets) this.pendingDeletedTargetsByKey.set(key, target);
-    let pending = false;
-    for (const { key, target } of targets) {
-      if (!await this.removeHome(key, target)) pending = true;
-    }
+    const cleanedFlags = await mapWithBoundedConcurrency(
+      targets,
+      CLEANUP_IO_CONCURRENCY,
+      ({ key, target }) => this.removeHome(key, target),
+    );
+    const pending = cleanedFlags.some(cleaned => !cleaned);
     return pending ? { cleaned: false, pending: true, path } : { cleaned: true, path };
   }
 
@@ -167,17 +210,28 @@ export class ConnectedServiceGroupHomeCleanupScheduler {
   }
 
   private async listExistingGroupHomeTargets(): Promise<ReadonlyArray<GroupHomeTarget>> {
-    const targets: GroupHomeTarget[] = [];
-    for (const selection of await listExistingConnectedServiceHomeSelections(this.deps.activeServerDir)) {
+    const selections = await listExistingConnectedServiceHomeSelections(this.deps.activeServerDir);
+    const validGroupSelections: Array<Readonly<{ serviceId: ConnectedServiceId; groupId: string; directory: string }>> = [];
+    for (const selection of selections) {
       if (selection.kind !== 'group') continue;
       const serviceId = ConnectedServiceIdSchema.safeParse(selection.serviceDirectoryName);
       if (!serviceId.success) continue;
-      for (const agentDirName of await readConnectedServiceHomeDirectoryNames(selection.directory)) {
-        const agentId = resolveCatalogAgentId(agentDirName);
-        if (agentId) targets.push({ serviceId: serviceId.data, groupId: selection.selectionId, agentId });
-      }
+      validGroupSelections.push({ serviceId: serviceId.data, groupId: selection.selectionId, directory: selection.directory });
     }
-    return targets;
+    const perSelection = await mapWithBoundedConcurrency(
+      validGroupSelections,
+      CLEANUP_IO_CONCURRENCY,
+      async (selection) => {
+        const agentDirNames = await readConnectedServiceHomeDirectoryNames(selection.directory);
+        const found: GroupHomeTarget[] = [];
+        for (const agentDirName of agentDirNames) {
+          const agentId = resolveCatalogAgentId(agentDirName);
+          if (agentId) found.push({ serviceId: selection.serviceId, groupId: selection.groupId, agentId });
+        }
+        return found;
+      },
+    );
+    return perSelection.flat();
   }
 
   async reconcileDeletedGroupHomes(input: Readonly<{
@@ -187,44 +241,52 @@ export class ConnectedServiceGroupHomeCleanupScheduler {
     const resolveGroupDeletionAuthority = input.resolveGroupDeletionAuthority ?? this.deps.resolveGroupDeletionAuthority;
     const groupExists = input.groupExists ?? this.deps.groupExists;
     if (!resolveGroupDeletionAuthority && !groupExists) return [];
-    const results: DeletedHomeCleanupResult[] = [];
-    for (const target of await this.listExistingGroupHomeTargets()) {
-      const authority = resolveGroupDeletionAuthority
+    const existingTargets = await this.listExistingGroupHomeTargets();
+    const authorities = await mapWithBoundedConcurrency(
+      existingTargets,
+      CLEANUP_IO_CONCURRENCY,
+      async (target) => resolveGroupDeletionAuthority
         ? await resolveGroupDeletionAuthority(target)
-        : authorityFromLegacyGroupExists(await groupExists!(target));
-      if (authority.status !== 'deleted') continue;
-      results.push(await this.scheduleDeletedGroupCleanup(target));
-    }
-    return results;
+        : authorityFromLegacyGroupExists(await groupExists!(target)),
+    );
+    const deletedTargets = existingTargets.filter((_target, index) => authorities[index]?.status === 'deleted');
+    return await mapWithBoundedConcurrency(
+      deletedTargets,
+      CLEANUP_IO_CONCURRENCY,
+      (target) => this.scheduleDeletedGroupCleanup(target),
+    );
   }
 
   async cleanupPendingDeletedGroupHomes(): Promise<ReadonlyArray<Readonly<{ cleaned: true; path: string }>>> {
-    const cleaned: Array<Readonly<{ cleaned: true; path: string }>> = [];
-    for (const [key, target] of this.pendingDeletedTargetsByKey.entries()) {
-      if ('account' in target) {
-        if (!await this.removeHome(key, target)) continue;
-        cleaned.push({ cleaned: true, path: target.path });
-        continue;
-      }
-      if (this.hasLiveTarget(target)) continue;
-      if (this.deps.resolveGroupDeletionAuthority) {
-        const authority = await this.deps.resolveGroupDeletionAuthority(target);
-        if (authority.status === 'exists') {
-          this.pendingDeletedTargetsByKey.delete(key);
-          continue;
+    const snapshot = [...this.pendingDeletedTargetsByKey.entries()];
+    const outcomes = await mapWithBoundedConcurrency(
+      snapshot,
+      CLEANUP_IO_CONCURRENCY,
+      async ([key, target]): Promise<Readonly<{ cleaned: true; path: string }> | null> => {
+        if ('account' in target) {
+          if (!await this.removeHome(key, target)) return null;
+          return { cleaned: true, path: target.path };
         }
-        if (authority.status === 'unknown') continue;
-      } else if (this.deps.groupExists) {
-        const authority = authorityFromLegacyGroupExists(await this.deps.groupExists(target));
-        if (authority.status === 'exists') {
-          this.pendingDeletedTargetsByKey.delete(key);
-          continue;
+        if (this.hasLiveTarget(target)) return null;
+        if (this.deps.resolveGroupDeletionAuthority) {
+          const authority = await this.deps.resolveGroupDeletionAuthority(target);
+          if (authority.status === 'exists') {
+            this.pendingDeletedTargetsByKey.delete(key);
+            return null;
+          }
+          if (authority.status === 'unknown') return null;
+        } else if (this.deps.groupExists) {
+          const authority = authorityFromLegacyGroupExists(await this.deps.groupExists(target));
+          if (authority.status === 'exists') {
+            this.pendingDeletedTargetsByKey.delete(key);
+            return null;
+          }
+          if (authority.status === 'unknown') return null;
         }
-        if (authority.status === 'unknown') continue;
-      }
-      await this.removeHome(key, target);
-      cleaned.push({ cleaned: true, path: target.path });
-    }
-    return cleaned;
+        await this.removeHome(key, target);
+        return { cleaned: true, path: target.path };
+      },
+    );
+    return outcomes.filter((entry): entry is Readonly<{ cleaned: true; path: string }> => entry !== null);
   }
 }

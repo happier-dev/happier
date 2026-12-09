@@ -1,42 +1,18 @@
-import { pluginSettingsHelpRows, renderPluginSettingsHelp } from './pluginSettingsHelp';
+import { renderPluginSettingsHelp } from './pluginSettingsHelp';
 export { pluginSettingsHelpRows } from './pluginSettingsHelp';
-import { randomUUID } from 'node:crypto';
 
-import { PluginSettingsAdministrationActionOutputV1Schema } from '@happier-dev/protocol/plugins/settingsAdministration';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import type { ActionExecuteResult, ActionSpec, PluginSettingsAdministrationActionIdV1, PluginSettingsAdministrationActionOutputV1, PluginSettingsAdministrationDaemonTargetV1 } from '@happier-dev/protocol';
-import { renderHelpPage } from '@happier-dev/cli-common/output';
 
-import {
-  compileActionCliFieldsFromJsonSchema,
-  type ActionCliField,
-} from '@/cli/actions/compiledCommands';
-import {
-  composeActionCliInput,
-  parseActionCliInput,
-  stripCliOwnedFlags,
-  type ActionCliParseTarget,
-} from '@/cli/actions/parseCommandInput';
-import { argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
+import type { ActionCliField } from '@/cli/actions/compiledCommands';
+import type { ActionCliParseTarget } from '@/cli/actions/parseCommandInput';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
-import { resolveInvokerName } from '@/cli/runtime/resolveInvokerName';
-import {
-  normalizeActionExecuteResult,
-  unwrapCliActionSuccessPayload,
-  type NormalizedCliActionExecuteResult,
-} from '@/cli/commands/session/shared/normalizeActionExecuteResult';
-import { tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
-import { readStoredCredentials, type StoredCredentials } from '@/persistence';
-import {
-  resolvePluginInvocationLogTarget,
-  type PluginInvocationLogTargetResolution,
-} from './pluginInvocationLogsMachine';
+import type { NormalizedCliActionExecuteResult } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
+import type { StoredCredentials } from '@/persistence';
+import type { PluginInvocationLogTargetResolution } from './pluginInvocationLogsMachine';
 import type { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 
 type Executor = Pick<ReturnType<typeof createCliActionExecutorFromCredentials>, 'execute'>;
 type ExecutorParams = Parameters<typeof createCliActionExecutorFromCredentials>[0];
-import { errorFrame } from '@happier-dev/cli-common/output';
 
 export type PluginsSettingsCommandDeps = Readonly<{
   readCredentialsFn?: () => Promise<StoredCredentials | null>;
@@ -52,7 +28,7 @@ export type PluginsSettingsCommandRuntime = Readonly<{
 }>;
 
 const DEFAULT_EXECUTION_DEPS = {
-  readCredentialsFn: readStoredCredentials,
+  readCredentialsFn: async () => (await import('@/persistence')).readStoredCredentials(),
   createExecutorFn: async (params: ExecutorParams) => (
     await import('@/session/actions/createCliActionExecutorFromCredentials')
   ).createCliActionExecutorFromCredentials(params),
@@ -119,10 +95,28 @@ function settingsActionIdForCommand(
   }
 }
 
-function compileSettingsCommand(
+const SETTINGS_COMMAND_POSITIONAL_PATHS: Readonly<Record<string, readonly [PluginSettingsAdministrationActionIdV1, readonly string[]]>> = {
+  'list': ['plugins.settings.list', ['pluginId']],
+  'get': ['plugins.settings.get', ['pluginId', 'localId']],
+  'set': ['plugins.settings.set', ['pluginId', 'localId']],
+  'reset': ['plugins.settings.reset', ['pluginId', 'localId']],
+  'secret status': ['plugins.settings.secret.status', ['pluginId', 'localId']],
+  'secret bind': ['plugins.settings.secret.bind', ['pluginId', 'localId']],
+  'secret unbind': ['plugins.settings.secret.unbind', ['pluginId', 'localId']],
+  'secret delete': ['plugins.settings.secret.delete', ['pluginId', 'localId']],
+};
+
+const settingsCommandShapesCache = new Map<string, SettingsCommandShape>();
+
+async function compileSettingsCommand(
   actionId: PluginSettingsAdministrationActionIdV1,
   positionalPaths: readonly string[],
-): SettingsCommandShape {
+): Promise<SettingsCommandShape> {
+  const [{ getActionSpec }, { zodSchemaToJsonSchemaObject }, { compileActionCliFieldsFromJsonSchema }] = await Promise.all([
+    import('@happier-dev/protocol/actions/actionSpecs'),
+    import('@happier-dev/protocol/actions/actionInputJsonSchema'),
+    import('@/cli/actions/compiledCommands'),
+  ]);
   const spec = getActionSpec(actionId);
   const fields = compileActionCliFieldsFromJsonSchema({
     jsonSchema: zodSchemaToJsonSchemaObject(spec.inputSchema),
@@ -145,21 +139,15 @@ function compileSettingsCommand(
   });
 }
 
-let settingsCommandShapesCache: ReadonlyMap<string, SettingsCommandShape> | null = null;
-
-/** One compiled shape per settings command, derived from the canonical Action specs. */
-function settingsCommandShapes(): ReadonlyMap<string, SettingsCommandShape> {
-  settingsCommandShapesCache ??= new Map(Object.entries({
-    'list': compileSettingsCommand('plugins.settings.list', ['pluginId']),
-    'get': compileSettingsCommand('plugins.settings.get', ['pluginId', 'localId']),
-    'set': compileSettingsCommand('plugins.settings.set', ['pluginId', 'localId']),
-    'reset': compileSettingsCommand('plugins.settings.reset', ['pluginId', 'localId']),
-    'secret status': compileSettingsCommand('plugins.settings.secret.status', ['pluginId', 'localId']),
-    'secret bind': compileSettingsCommand('plugins.settings.secret.bind', ['pluginId', 'localId']),
-    'secret unbind': compileSettingsCommand('plugins.settings.secret.unbind', ['pluginId', 'localId']),
-    'secret delete': compileSettingsCommand('plugins.settings.secret.delete', ['pluginId', 'localId']),
-  }));
-  return settingsCommandShapesCache;
+/** One compiled shape per requested settings command, derived on demand from the canonical Action specs. */
+async function resolveSettingsCommandShape(commandKey: string): Promise<SettingsCommandShape | undefined> {
+  const cached = settingsCommandShapesCache.get(commandKey);
+  if (cached) return cached;
+  const entry = SETTINGS_COMMAND_POSITIONAL_PATHS[commandKey];
+  if (!entry) return undefined;
+  const compiled = await compileSettingsCommand(entry[0], entry[1]);
+  settingsCommandShapesCache.set(commandKey, compiled);
+  return compiled;
 }
 
 /**
@@ -282,6 +270,10 @@ async function executeThroughCanonicalActionExecutor(params: Readonly<{
   const createExecutorFn = params.deps.createExecutorFn ?? DEFAULT_EXECUTION_DEPS.createExecutorFn;
   const executor = await createExecutorFn({ credentials });
   params.signal?.throwIfAborted();
+  const [{ randomUUID }, { normalizeActionExecuteResult }] = await Promise.all([
+    import('node:crypto'),
+    import('@/cli/commands/session/shared/normalizeActionExecuteResult'),
+  ]);
   const actionResult: ActionExecuteResult = await executor.execute(params.actionId, params.input, {
     surface: 'cli',
     defaultSessionId: null,
@@ -311,6 +303,7 @@ async function printOutcome(args: readonly string[], outcome: PluginSettingsAdmi
     return;
   }
   if (!outcome.ok) {
+    const { errorFrame } = await import('@happier-dev/cli-common/output');
     console.error(errorFrame(outcome.error ?? 'Plugin Settings administration is unavailable.'));
     process.exitCode = 1;
     return;
@@ -346,8 +339,14 @@ async function parseSettingsInvocation(params: Readonly<{
   if (!actionId) {
     throw new PluginSettingsCommandInputError('plugins.settings.list', 'invalid_arguments', `Unknown Plugin Settings command: ${command}`);
   }
-  const shape = settingsCommandShapes().get(secretCommand ? `secret ${secretCommand}` : command);
+  const shape = await resolveSettingsCommandShape(secretCommand ? `secret ${secretCommand}` : command);
   if (!shape) throw new Error(`Uncompiled Plugin Settings command: ${secretCommand ? `secret ${secretCommand}` : command}`);
+
+  const [{ argvBeforeOptionTerminator }, { composeActionCliInput, parseActionCliInput, stripCliOwnedFlags }, { randomUUID }] = await Promise.all([
+    import('@/cli/commands/shared/argvFlags'),
+    import('@/cli/actions/parseCommandInput'),
+    import('node:crypto'),
+  ]);
 
   // Workflow-only target selection stays visibly separate from Action fields.
   // Option scanning stops at the first `--`, exactly like the shared parser.
@@ -443,7 +442,9 @@ export async function handlePluginsSettingsCommand(
     console.log(help);
     return;
   }
-  const resolveTarget = deps.resolvePluginInvocationLogTarget ?? resolvePluginInvocationLogTarget;
+  const resolveTarget: NonNullable<PluginsSettingsCommandDeps['resolvePluginInvocationLogTarget']> =
+    deps.resolvePluginInvocationLogTarget
+    ?? (async (targetParams) => (await import('./pluginInvocationLogsMachine')).resolvePluginInvocationLogTarget(targetParams));
   let invocation: Awaited<ReturnType<typeof parseSettingsInvocation>>;
   try {
     invocation = await parseSettingsInvocation({
@@ -481,6 +482,11 @@ export async function handlePluginsSettingsCommand(
         if (receipt.success) outcome = receipt.data;
       }
     } else {
+      const [{ unwrapCliActionSuccessPayload }, { tryHandleApprovalRequestCreated }, { PluginSettingsAdministrationActionOutputV1Schema }] = await Promise.all([
+        import('@/cli/commands/session/shared/normalizeActionExecuteResult'),
+        import('@/cli/commands/session/shared/tryHandleApprovalRequestCreated'),
+        import('@happier-dev/protocol/plugins/settingsAdministration'),
+      ]);
       const approvalPayload = unwrapCliActionSuccessPayload(result.data);
       if (await tryHandleApprovalRequestCreated({
         envelopeKind: invocation.actionId,
