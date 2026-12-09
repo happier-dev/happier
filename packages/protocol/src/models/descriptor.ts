@@ -219,7 +219,11 @@ export function fitsNextEditContext(model: ProviderModelDescriptorV1, prompt: st
   return context?.prefix === prompt;
 }
 
-export type AgentModelDescriptor = ProviderModelDescriptorV1;
+/** Optional Agent-owned priority for equally relevant search results. Lower values sort first. */
+export const AgentModelSearchRankSchema = z.optional(z.number());
+export type AgentModelDescriptor = ProviderModelDescriptorV1 & Readonly<{
+  searchRank?: number;
+}>;
 
 /** Display-only lookup over contributed facts; never rewrites a request id or infers an alias. */
 export function resolveModelDisplayName(

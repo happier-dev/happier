@@ -24,6 +24,7 @@ export type ModelOption = Readonly<{
     label: string;
     upstreamRef?: ProviderModelDescriptorV1['upstreamRef'];
     description: string;
+    searchRank?: number;
     extendedContextModelId?: string;
     modelOptions?: readonly AcpConfigOption[];
 }>;
@@ -34,6 +35,7 @@ export type PreflightModelList = Readonly<{
         id: string;
         name: string;
         description?: string;
+        searchRank?: number;
         extendedContextModelId?: string;
         modelOptions?: readonly AcpConfigOption[];
         capabilities?: ProviderModelDescriptorV1['capabilities'];
@@ -178,6 +180,7 @@ export function getModelOptionsForPreflightModelList(list: PreflightModelList): 
                 value,
                 label,
                 description: typeof m.description === 'string' ? m.description : '',
+                ...(m.searchRank === undefined ? {} : { searchRank: m.searchRank }),
                 ...(m.upstreamRef ? { upstreamRef: m.upstreamRef } : {}),
                 ...(readExtendedContextModelId(m.extendedContextModelId)
                     ? { extendedContextModelId: readExtendedContextModelId(m.extendedContextModelId) }
@@ -297,6 +300,7 @@ function getStaticModelOptionsForAgentType(
             value,
             label: model.name,
             description: typeof model.description === 'string' ? model.description : '',
+            ...(model.searchRank === undefined ? {} : { searchRank: model.searchRank }),
             ...(model.upstreamRef ? { upstreamRef: model.upstreamRef } : {}),
             ...(readExtendedContextModelId(model.extendedContextModelId)
                 ? { extendedContextModelId: readExtendedContextModelId(model.extendedContextModelId) }

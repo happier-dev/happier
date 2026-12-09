@@ -21,7 +21,7 @@ if (args[0] === '--version') { process.stdout.write('1.0.0\\n'); process.exit(0)
 if (args[0] === '--mode' && args[1] === 'json' && args.includes('--no-session') && args.includes('--extension')) {
   process.stderr.write('Pi diagnostic before catalog\\n');
   process.stderr.write(JSON.stringify({ type: 'happier-pi-model-catalog', models: [
-    { provider: 'openai-codex', id: 'gpt-5.4', name: 'GPT-5.4', reasoning: true },
+    { provider: 'openai-codex', id: 'gpt-5.4', name: 'GPT-5.4', rank: 2, reasoning: true },
     { provider: 'anthropic', id: 'claude-3-7-sonnet-latest', name: 'Claude 3.7 Sonnet', reasoning: true },
   ] }) + '\\n');
   process.exit(0);
@@ -49,9 +49,9 @@ process.exit(1);
       const result = await withAgentPreflightCatalog({ agentId: 'pi' }, async context =>
         await probeAgentModelsBestEffort({ agentId: 'pi', cwd: fixture.dir, timeoutMs: 2_000,
           catalogEntry: context.catalogEntry, runtimeCacheKey: context.runtimeCacheKey }));
-      expect(result.source).toBe('dynamic');
+      expect(result.source).toBe('static');
       const ids = result.availableModels.map((m) => m.id);
-      expect(ids).toContain('openai-codex/gpt-5.4');
+      expect(result.availableModels.find(model => model.id === 'openai-codex/gpt-5.4')).toMatchObject({ searchRank: 2 });
       expect(ids).toContain('anthropic/claude-3-7-sonnet-latest');
     } finally {
       await runtime?.dispose();

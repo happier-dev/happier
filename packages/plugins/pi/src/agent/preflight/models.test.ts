@@ -13,10 +13,10 @@ import { PI_REQUEST_AUTH_CAPABILITY_PATH_ENV, resolvePiRequestAuthExtensionPath 
 const observation = (models: unknown[]) => JSON.stringify({ type: 'happier-pi-model-catalog', models });
 
 describe('Pi structured preflight model discovery', () => {
-  it('displays the vendor label on the unchanged model identity', async () => {
+  it('preserves the vendor label and rank on the unchanged model identity', async () => {
     const models = [
       { provider: 'llama.cpp', id: 'my-model', name: 'My Model', label: 'preset' },
-      { provider: 'llama.cpp', id: 'my-model-gguf', name: 'My Model', label: 'hf cache' },
+      { provider: 'llama.cpp', id: 'my-model-gguf', name: 'My Model', label: 'hf cache', rank: 2 },
     ];
     const registry = {
       getAll: () => models,
@@ -39,7 +39,7 @@ describe('Pi structured preflight model discovery', () => {
     })).toMatchObject({
       availableModels: [
         { id: 'llama.cpp/my-model', name: 'My Model (preset)' },
-        { id: 'llama.cpp/my-model-gguf', name: 'My Model (hf cache)' },
+        { id: 'llama.cpp/my-model-gguf', name: 'My Model (hf cache)', searchRank: 2 },
       ],
     });
   });

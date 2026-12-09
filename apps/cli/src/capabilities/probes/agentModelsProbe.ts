@@ -21,7 +21,7 @@ import {
   legacyCustomAcpCompat,
 } from '@happier-dev/agents';
 import { AsyncTtlCache } from '@happier-dev/protocol/common/asyncTtlCache';
-import { ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
+import { AgentModelSearchRankSchema, ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
 import { projectNativeModelStructuredOutputCapabilities } from './nativeCatalogModels';
 import type { ProviderModelDescriptorV1, BackendTargetRefV1 } from '@happier-dev/protocol';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
@@ -86,6 +86,7 @@ const ProbeDynamicModelInputSchema = lazyZodSchema(() => z.object({
   modelId: z.optional(NonBlankOpaqueIdentifierSchema),
   name: NonBlankOpaqueIdentifierSchema,
   description: z.optional(ProbeDescriptionSchema),
+  searchRank: AgentModelSearchRankSchema,
   contextWindowTokens: z.optional(z.number().check(z.int(), z.positive(), z.maximum(100_000_000))),
   extendedContextModelId: z.optional(NonBlankOpaqueIdentifierSchema),
   modelOptions: z.optional(z.array(z.unknown())),
@@ -199,6 +200,7 @@ function normalizeProbeModel(modelRaw: unknown): ProbedAgentModel | null {
     id,
     name: parsed.data.name,
     ...(parsed.data.description ? { description: parsed.data.description } : {}),
+    ...(parsed.data.searchRank === undefined ? {} : { searchRank: parsed.data.searchRank }),
     ...(parsed.data.contextWindowTokens === undefined
       ? {}
       : { contextWindowTokens: parsed.data.contextWindowTokens }),

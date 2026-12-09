@@ -250,6 +250,11 @@ describe('createSessionRuntimeModelsPublisher', () => {
       await publisher.flush();
       expect(session.updateCount() - written).toBe(1);
       expect(session.getMetadataSnapshot().sessionModelsV1).toMatchObject({ updatedAt: 50 });
+      source.publish({ observedAt: 60, currentModelId: 'listed', models: [{ id: 'listed', name: 'Listed', searchRank: 2 }, { id: 'new', name: 'New' }] });
+      await publisher.flush();
+      expect(session.updateCount() - written).toBe(2);
+      expect(session.getMetadataSnapshot().sessionModelsV1).toMatchObject({ updatedAt: 60,
+        availableModels: [{ id: 'listed', name: 'Listed', searchRank: 2 }, { id: 'new', name: 'New' }] });
     } finally { publisher.dispose(); }
   });
 

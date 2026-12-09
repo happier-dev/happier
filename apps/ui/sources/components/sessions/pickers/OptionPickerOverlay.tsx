@@ -126,6 +126,7 @@ export type OptionPickerOption<TValue = string> = Readonly<{
     labelSuffix?: string;
     /** Search aliases that need not be displayed, such as a model's exact native id. */
     searchText?: string;
+    searchRank?: number;
     icon?: React.ReactNode;
     /** Informational content beside the title, through SelectionList's measured title slot. */
     titleAccessory?: React.ReactNode;

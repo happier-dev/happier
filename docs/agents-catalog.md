@@ -1428,7 +1428,9 @@ membership, so catalog refresh does not silently change a saved selection.
 
 
 Pi model discovery (development source) uses one plugin-owned extension to read structured model
-names and reasoning support from Pi's registry. Preflight runs a no-input, no-session print command;
+names, search priorities, and reasoning support from Pi's registry. The model picker uses Pi’s
+priority between equally relevant search results and preserves catalog order when browsing.
+Preflight runs a no-input, no-session print command;
 the host materializes its declared temporary extension and selected request-auth extension arguments
 through the existing scoped execution lifecycle. Runtime discovery runs in the background on Pi's
 session-start event. Both use Pi's registry refresh and cache; explicit refresh forwards `force`,

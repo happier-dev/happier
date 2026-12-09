@@ -44,6 +44,7 @@ export function useOptionPickerSections<TValue>(input: Readonly<{
                     label: option.label,
                     ...(option.labelSuffix ? { titleQualifier: option.labelSuffix } : {}),
                     searchText: [option.searchText, option.labelSuffix].filter(Boolean).join(' '),
+                    searchRank: option.searchRank,
                     onPressIn,
                     subtitle: option.description,
                     subtitleLines: option.descriptionLines,

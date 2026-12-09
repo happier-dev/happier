@@ -47,6 +47,7 @@ export function createPiModelCatalogEntry(params: Readonly<{
   modelId: unknown;
   name?: unknown;
   label?: unknown;
+  rank?: unknown;
   supportsThinking?: boolean;
   thinkingEffort?: unknown;
 }>): AgentSessionModel | null {
@@ -60,6 +61,7 @@ export function createPiModelCatalogEntry(params: Readonly<{
     id,
     name: label ? `${name} (${label})` : name,
     description: provider,
+    ...(typeof params.rank === 'number' && Number.isFinite(params.rank) ? { searchRank: params.rank } : {}),
     ...(params.supportsThinking === true ? {
       modelOptions: [{
         id: 'reasoning_effort',
@@ -104,6 +106,7 @@ export function buildPiRuntimeModelsSnapshot(params: Readonly<{
         modelId: model.id,
         name: model.name,
         label: model.label,
+        rank: model.rank,
         supportsThinking: model.reasoning === true,
         thinkingEffort,
       });
@@ -111,6 +114,7 @@ export function buildPiRuntimeModelsSnapshot(params: Readonly<{
       const previous = previousById.get(entry.id);
       // These are the variable fields produced by this catalog; option labels and values are fixed above.
       return previous && previous.name === entry.name && previous.description === entry.description
+        && previous.searchRank === entry.searchRank
         && previous.modelOptions?.[0]?.currentValue === entry.modelOptions?.[0]?.currentValue
         ? [previous] : [entry];
     });

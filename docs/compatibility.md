@@ -12070,6 +12070,13 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a native Agent model observation can include the optional
+finite `searchRank` supplied by that Agent. It breaks search relevance ties
+and carries no selection or eligibility authority. Earlier strict model-probe
+and metadata writers require a matching Protocol build to emit it. Stored
+metadata readers retain the model when the optional field is absent. Existing
+models and Provider connection descriptors need no backfill.
+
 In unreleased 0.3, the private Session subagent custody list accepts a
 `contentFor` selector for one exact child. The selected response includes the
 stored Plain or encrypted envelope under the usual Account and Session

@@ -117,6 +117,7 @@ function mergeState(params: Readonly<{
       id: model.id,
       name: model.name,
       ...(model.description === undefined ? {} : { description: model.description }),
+      ...(model.searchRank === undefined ? {} : { searchRank: model.searchRank }),
       ...(model.contextWindowTokens === undefined ? {} : { contextWindowTokens: model.contextWindowTokens }),
       ...(model.extendedContextModelId === undefined
         ? {}
@@ -141,6 +142,9 @@ function mergeState(params: Readonly<{
       ...existing,
       ...(existing.description === undefined && model.description !== undefined
         ? { description: model.description }
+        : {}),
+      ...(existing.searchRank === undefined && model.searchRank !== undefined
+        ? { searchRank: model.searchRank }
         : {}),
       ...(
         existing.contextWindowTokens === undefined

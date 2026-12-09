@@ -47,6 +47,18 @@ describe('Pi model catalog projection', () => {
     });
   });
 
+  it('retains a changed native model search rank when the rest of the catalog is stable', () => {
+    const row = { provider: 'openai', id: 'gpt-4o-mini', name: 'GPT-4o mini', rank: 2 };
+    const previous = buildPiRuntimeModelsSnapshot({
+      state: {}, availableModels: { models: [row] },
+    });
+    const refreshed = buildPiRuntimeModelsSnapshot({
+      state: {}, previous: previous!, availableModels: { models: [{ ...row, rank: 4 }] },
+    });
+    expect(previous?.models).toMatchObject([{ id: 'openai/gpt-4o-mini', searchRank: 2 }]);
+    expect(refreshed?.models).toMatchObject([{ id: 'openai/gpt-4o-mini', searchRank: 4 }]);
+  });
+
   it('projects Pi runtime state using the same identities as preflight', () => {
     expect(buildPiRuntimeModelsSnapshot({
       state: {

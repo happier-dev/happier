@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { ProviderModelDescriptorV1Schema } from '../models/descriptor.js';
+import { AgentModelSearchRankSchema, ProviderModelDescriptorV1Schema } from '../models/descriptor.js';
 import { ProbedCatalogOptionSchema } from './probedCatalogOption.js';
 import { SpawnFailureV1Schema } from '../machines/processes/spawnFailureV1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -11,6 +11,7 @@ export const AgentProbeModelSchema = lazyZodSchema(() => z.strictObject({
   id: NonBlankOpaqueIdentifierSchema,
   name: NonBlankOpaqueIdentifierSchema,
   description: z.optional(z.string()),
+  searchRank: AgentModelSearchRankSchema,
   contextWindowTokens: z.optional(z.number().check(z.int(), z.positive(), z.maximum(100_000_000))),
   /** Native per-input text bound in Unicode scalar values, independent of context tokens. */
   extendedContextModelId: z.optional(NonBlankOpaqueIdentifierSchema),

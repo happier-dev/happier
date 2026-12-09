@@ -8,6 +8,8 @@ export type HappierQueryText = Readonly<{
   subtitle?: string;
   searchText?: string;
   exactSearchText?: string;
+  /** Optional preference within one relevance band. Missing ranks have priority zero. */
+  searchRank?: number;
 }>;
 
 export type HappierQueryRankOptions = Readonly<{
@@ -136,7 +138,7 @@ function hasPreparedExactMatch(entry: PreparedQueryText, raw: string | undefined
 
 /**
  * The one query ranking for searchable lists (core pickers and the public List). A case-insensitive query
- * keeps matching items in four bands, each in the caller's order:
+ * keeps matching items in four bands, ordered by ascending rank and then by caller order:
  *   1. the label starts with the query, or an exact identity equals it;
  *   2. the label contains it;
  *   3. the subtitle contains it;
@@ -157,9 +159,14 @@ export function rankHappierQueryMatches<Item>(
   const band1: Item[] = [];
   const band2: Item[] = [];
   const band3: Item[] = [];
+  let ranks: Map<Item, number> | undefined;
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i]!;
     const text = textOf(item);
+    if (text.searchRank) {
+      ranks ??= new Map();
+      ranks.set(item, text.searchRank);
+    }
     const cacheKey = item !== null && typeof item === 'object'
       ? (item as object)
       : (text !== null && typeof text === 'object' ? (text as object) : null);
@@ -202,6 +209,11 @@ export function rankHappierQueryMatches<Item>(
         band3.push(item);
       }
     }
+  }
+  if (ranks) {
+    const ranksByItem = ranks;
+    const compareRank = (a: Item, b: Item) => (ranksByItem.get(a) ?? 0) - (ranksByItem.get(b) ?? 0);
+    for (const band of [band0, band1, band2, band3]) band.sort(compareRank);
   }
   if (band1.length === 0 && band2.length === 0 && band3.length === 0) return band0;
   for (let i = 0; i < band1.length; i += 1) band0.push(band1[i]!);

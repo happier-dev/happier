@@ -345,6 +345,30 @@ describe('SessionModelPicker', () => {
         expect(onSelect).toHaveBeenCalledWith(selected);
         expect(screen.findByTestId('provider-error:provider_catalog_unavailable')).toBeNull();
     });
+    it('uses native search rank within equally relevant model matches', async () => {
+        const nativeModels = [
+            { value: 'mirror/model', label: 'Qwen Mirror', searchRank: 4 },
+            { value: 'primary/model', label: 'Qwen Primary' },
+            { value: 'experimental/model', label: 'Experimental Qwen', searchRank: -2 },
+            ...Array.from({ length: 8 }, (_, i) => ({ value: `other/${i}`, label: `Other model ${i}` })),
+        ];
+        const screen = await renderScreen(<SessionModelPicker
+            agentTargetKey="agent:acme.agent/reviewer"
+            nativeModels={nativeModels}
+            providerGroups={[]}
+            providerProjectionAuthoritative
+            selected={null}
+            onSelect={() => {}}
+        />);
+
+        const labels = () => screen.getTextContent();
+        expect(labels().indexOf('Qwen Mirror')).toBeLessThan(labels().indexOf('Qwen Primary'));
+        act(() => screen.changeTextByTestId('model-picker-overlay-search', 'Qwen'));
+        expect(labels()).toContain('Experimental Qwen');
+        expect(labels().indexOf('Qwen Primary')).toBeLessThan(labels().indexOf('Qwen Mirror'));
+        expect(labels().indexOf('Qwen Mirror')).toBeLessThan(labels().indexOf('Experimental Qwen'));
+    });
+
     it('retains an unavailable Provider catalog diagnostic for a Provider selection or no discovered native catalog', async () => {
         const agentTargetKey = 'agent:acme.agent/reviewer';
         for (const scenario of ['selection', 'no-native']) {

@@ -3,7 +3,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { z } from "zod/mini";
 import * as zMini from 'zod/mini';
 import { applyRuntimeDescriptorSessionMetadata, normalizeLegacyAgentVocabularySessionMetadata } from "@happier-dev/agents/session/state/metadataWriters";
-import { AgentModelOptionOverrideRuleReadSchema } from '@happier-dev/protocol/models/descriptor';
+import { AgentModelOptionOverrideRuleReadSchema, AgentModelSearchRankSchema } from '@happier-dev/protocol/models/descriptor';
 import { SessionOwnerCompatibilityViewV1Schema, SessionOwnerModeCatalogV2Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionWorkspaceLocationV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import { SessionForkVisualsV1Schema } from '@happier-dev/protocol/sessions/board/forkVisualCopies';
@@ -157,6 +157,7 @@ const MetadataObjectSchema = lazyZodSchema(() => z.looseObject({
             name: z.string(),
             description: z.optional(z.string()),
             contextWindowTokens: z.optional(z.number().check(z.int(), z.nonnegative())),
+            searchRank: AgentModelSearchRankSchema,
             extendedContextModelId: z.optional(z.string()),
             modelOptions: z.optional(z.array(StoredModelOptionSchema)),
         })),
@@ -172,6 +173,7 @@ const MetadataObjectSchema = lazyZodSchema(() => z.looseObject({
             name: z.string(),
             description: z.optional(z.string()),
             contextWindowTokens: z.optional(z.number().check(z.int(), z.nonnegative())),
+            searchRank: AgentModelSearchRankSchema,
             extendedContextModelId: z.optional(z.string()),
             modelOptions: z.optional(z.array(StoredModelOptionSchema)),
         })),

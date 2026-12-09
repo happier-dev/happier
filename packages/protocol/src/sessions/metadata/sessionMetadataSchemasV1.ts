@@ -34,7 +34,7 @@ export type { SessionDisplayProjectionV1 } from './sessionDisplaySchemasV1.js';
 
 import type { AccountEncryptionMode } from '../../features/payload/capabilities/encryptionCapabilities.js';
 import { readAccountScopedCiphertextKindByte } from '../../crypto/accountScopedCipherEnvelope.js';
-import { AgentModelOptionOverrideRuleSchema } from '../../models/descriptor.js';
+import { AgentModelOptionOverrideRuleSchema, AgentModelSearchRankSchema } from '../../models/descriptor.js';
 import { AgentNativeResumeIdentityV1Schema } from '../../agents/nativeResumeIdentityV1.js';
 import {
   GENERATED_SESSION_PRESENTATION_COMPAT_V1,
@@ -981,6 +981,7 @@ const SessionOwnerModelCatalogItemV1Schema = lazyZodSchema(() => z.strictObject(
   name: SessionOwnerCatalogNameV1Schema,
   description: z.optional(z.string().check(z.maxLength(20_000))),
   contextWindowTokens: z.optional(z.number().check(z.int(), z.positive())),
+  searchRank: AgentModelSearchRankSchema,
   extendedContextModelId: z.optional(SessionOwnerCatalogIdentifierV1Schema),
   modelOptions: z.optional(z.array(SessionOwnerModelOptionV1Schema).check(z.maxLength(2_048))),
 }));

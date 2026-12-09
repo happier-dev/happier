@@ -16,10 +16,12 @@ export function parsePreflightModelListFromProbeModelsResult(raw: unknown): Pref
             .flatMap((m) => {
                 const descriptor = AgentProbeModelSchema.safeParse({ id: m.id, name: m.name, capabilities: m.capabilities, costTier: m.costTier, upstreamRef: m.upstreamRef });
                 if (!descriptor.success) return [];
+                const rank = AgentProbeModelSchema.shape.searchRank.safeParse(m.searchRank);
                 return [{
                 id: String(m.id),
                 name: String(m.name),
                 ...(typeof m.description === 'string' ? { description: m.description } : {}),
+                ...(rank.success && rank.data !== undefined ? { searchRank: rank.data } : {}),
                 ...(typeof m.extendedContextModelId === 'string' && m.extendedContextModelId.trim().length > 0
                     ? { extendedContextModelId: m.extendedContextModelId }
                     : {}),

@@ -77,6 +77,7 @@ export type SessionNativeModelOption = Readonly<{
     value: string;
     label: string;
     description?: string;
+    searchRank?: number;
     upstreamRef?: ProviderModelDescriptorV1['upstreamRef'];
     /** The options this model declares (its effort tiers), so its card can offer them before it is chosen. */
     modelOptions?: readonly AcpConfigOption[];
@@ -249,6 +250,7 @@ export function buildSessionModelPickerSections(input: Readonly<{
                 value,
                 label: presentation.label,
                 searchText: model.value,
+                searchRank: model.searchRank,
                 description: presentation.description,
                 disabled: true,
                 source: nativeSource,
@@ -260,7 +262,8 @@ export function buildSessionModelPickerSections(input: Readonly<{
         }
         // The Agent's own description can be a disclosure ("Your content … may be used for product
         // improvement"), so it is read in full rather than cut mid-sentence.
-        return [{ value, label: model.label, searchText: model.value, description: model.description, source: nativeSource,
+        return [{ value, label: model.label, searchText: model.value, searchRank: model.searchRank,
+            description: model.description, source: nativeSource,
             ...(model.description ? { descriptionLines: 0 } : {}),
             upstreamRef: model.upstreamRef,
             availability: 'available', unavailableReason: null }];

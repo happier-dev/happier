@@ -82,6 +82,8 @@ type SelectionListOptionBase = Readonly<{
      * ranked after visible label and subtitle matches and is never rendered.
      */
     searchText?: string;
+    /** Optional rank within equal search relevance. Lower values appear first. */
+    searchRank?: number;
     /** Newline-delimited canonical identities that enter the first match band only on exact equality. */
     exactSearchText?: string;
     /**

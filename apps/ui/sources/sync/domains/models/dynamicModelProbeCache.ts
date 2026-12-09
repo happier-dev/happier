@@ -68,10 +68,12 @@ function normalizePersistedModelList(input: unknown): PreflightModelList | null 
             upstreamRef: modelRecord.upstreamRef,
         });
         if (!descriptor.success) return [];
+        const rank = AgentProbeModelSchema.shape.searchRank.safeParse(modelRecord.searchRank);
         return [{
             id: modelRecord.id,
             name: modelRecord.name,
             ...(typeof modelRecord.description === 'string' ? { description: modelRecord.description } : {}),
+            ...(rank.success && rank.data !== undefined ? { searchRank: rank.data } : {}),
             ...(typeof modelRecord.extendedContextModelId === 'string'
                 && modelRecord.extendedContextModelId.trim().length > 0
                 ? { extendedContextModelId: modelRecord.extendedContextModelId }
