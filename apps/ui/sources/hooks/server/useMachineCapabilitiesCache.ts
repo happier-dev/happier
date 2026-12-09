@@ -140,15 +140,20 @@ function toLatestKey(machineId: string, serverId: string | null | undefined, cap
     return JSON.stringify([resolveServerId(serverId) || null, String(machineId ?? '').trim(), capabilityId, accountId ?? null]);
 }
 
-function recordLatestAnswers(cacheKey: string, state: MachineCapabilitiesCacheState) {
+function recordLatestAnswers(cacheKey: string, state: MachineCapabilitiesCacheState, stateChanged: boolean) {
     const snapshot = 'snapshot' in state ? state.snapshot : undefined;
     if (!snapshot) return;
     const parsed = JSON.parse(cacheKey) as [string, string | null, string, unknown, string | null];
     const notifications = new Set<() => void>();
     for (const capabilityId of Object.keys(snapshot.response.results ?? {})) {
         const latestKey = toLatestKey(parsed[2], parsed[1], capabilityId, parsed[4]);
-        latestKeyByCapability.set(latestKey, cacheKey);
-        for (const listener of latestListeners.get(latestKey) ?? []) notifications.add(listener);
+        const previousKey = latestKeyByCapability.get(latestKey);
+        if (previousKey !== cacheKey) {
+            latestKeyByCapability.set(latestKey, cacheKey);
+        }
+        if (stateChanged || previousKey !== cacheKey) {
+            for (const listener of latestListeners.get(latestKey) ?? []) notifications.add(listener);
+        }
     }
     for (const notify of notifications) notify();
 }
@@ -159,9 +164,10 @@ function setEntry(cacheKey: string, entry: CacheEntry) {
     }
     const previous = cache.get(cacheKey);
     const state = retainDeep(previous?.state, entry.state);
+    const stateChanged = state !== previous?.state;
     cache.set(cacheKey, { ...entry, state });
-    if (state !== previous?.state) notify(cacheKey);
-    recordLatestAnswers(cacheKey, state);
+    if (stateChanged) notify(cacheKey);
+    recordLatestAnswers(cacheKey, state, stateChanged);
 }
 
 /** The newest answer in the requested Account namespace, whatever salt it was asked under. */

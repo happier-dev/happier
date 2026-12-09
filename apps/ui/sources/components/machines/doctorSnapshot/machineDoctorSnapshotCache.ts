@@ -17,6 +17,16 @@ function getStorage(): MMKV {
 }
 const CACHE_PREFIX = 'system-status.machineDoctorSnapshot.v1';
 
+// In-memory decoded projection keyed by cache key and verified against exact MMKV raw bytes.
+// Eliminates O(M) repeated JSON.parse + Zod DoctorSnapshotSchema.safeParse work during fleet
+// re-seeds while preserving exact referential identity for unchanged entries.
+const decodedCache = new Map<string, Readonly<{ raw: string; value: CachedMachineDoctorSnapshot }>>();
+
+(globalThis as unknown as { [key: symbol]: Map<string, () => void> | undefined })[Symbol.for('happier.vitest.testResets')]
+    ?.set('machineDoctorSnapshotCache', () => {
+        decodedCache.clear();
+    });
+
 export function buildMachineDoctorSnapshotCacheKey(input: Readonly<{ serverId: string; machineId: string }>): string {
     return `${CACHE_PREFIX}:${input.serverId}:${input.machineId}`;
 }
@@ -34,12 +44,21 @@ export function useCachedMachineDoctorSnapshot(serverId: string | undefined, mac
 }
 
 function decodeMachineDoctorSnapshot(key: string, raw: string | undefined): CachedMachineDoctorSnapshot | null {
-    if (!raw) return null;
+    if (!raw) {
+        decodedCache.delete(key);
+        return null;
+    }
+
+    const cached = decodedCache.get(key);
+    if (cached && cached.raw === raw) {
+        return cached.value;
+    }
 
     let parsed: unknown;
     try {
         parsed = JSON.parse(raw);
     } catch {
+        decodedCache.delete(key);
         getStorage().delete(key);
         return null;
     }
@@ -47,20 +66,24 @@ function decodeMachineDoctorSnapshot(key: string, raw: string | undefined): Cach
     const cachedAt = (parsed as { cachedAt?: unknown }).cachedAt;
     const snapshot = (parsed as { snapshot?: unknown }).snapshot;
     if (typeof cachedAt !== 'number') {
+        decodedCache.delete(key);
         getStorage().delete(key);
         return null;
     }
 
     const result = DoctorSnapshotSchema.safeParse(snapshot);
     if (!result.success) {
+        decodedCache.delete(key);
         getStorage().delete(key);
         return null;
     }
 
-    return {
+    const value: CachedMachineDoctorSnapshot = {
         cachedAt,
         snapshot: sanitizeDoctorSnapshotUrls(result.data),
     };
+    decodedCache.set(key, { raw, value });
+    return value;
 }
 
 export function writeCachedMachineDoctorSnapshot(input: Readonly<{ serverId: string; machineId: string; cachedAt: number; snapshot: DoctorSnapshot }>): void {
@@ -68,12 +91,17 @@ export function writeCachedMachineDoctorSnapshot(input: Readonly<{ serverId: str
     const result = DoctorSnapshotSchema.safeParse(input.snapshot);
     if (!result.success) return;
 
-    getStorage().set(key, JSON.stringify({
+    const snapshot = sanitizeDoctorSnapshotUrls(result.data);
+    const raw = JSON.stringify({
         cachedAt: input.cachedAt,
-        snapshot: sanitizeDoctorSnapshotUrls(result.data),
-    }));
+        snapshot,
+    });
+    getStorage().set(key, raw);
+    decodedCache.set(key, { raw, value: { cachedAt: input.cachedAt, snapshot } });
 }
 
 export function clearCachedMachineDoctorSnapshot(input: Readonly<{ serverId: string; machineId: string }>): void {
-    getStorage().delete(buildMachineDoctorSnapshotCacheKey(input));
+    const key = buildMachineDoctorSnapshotCacheKey(input);
+    decodedCache.delete(key);
+    getStorage().delete(key);
 }

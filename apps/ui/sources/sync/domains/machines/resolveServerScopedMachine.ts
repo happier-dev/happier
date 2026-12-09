@@ -1,6 +1,13 @@
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { resolveExactServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachines';
-import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import { getActiveServerSnapshot, subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
+import {
+    areServerProfileIdentifiersEquivalent,
+    captureServerProfileScopeResolver,
+    getServerProfileById,
+    getServerProfileLegacyServerIds,
+    subscribeServerProfiles,
+} from '@/sync/domains/server/serverProfiles';
+import { resolveExactServerScopedMachine, resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines/resolveServerScopedMachines';
+import { subscribeStoragePaths, type StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
 type ServerScopedMachineState = Readonly<{
@@ -10,10 +17,105 @@ type ServerScopedMachineState = Readonly<{
     machineListStatusByServerId?: Readonly<Record<string, 'idle' | 'loading' | 'signedOut' | 'error' | undefined>>;
 }>;
 
+export type ServerScopedMachineTarget = Readonly<{ serverId?: string | null; machineId: string }>;
+
 /** Subscribe to the exact active rows and the scoped inventory inputs used by the resolver. */
 export function serverScopedMachineSubscription(machineIds: readonly string[]): StorageSubscriptionScope {
     return { machines: machineIds.map(id => id.trim()), machineListByServerId: true,
         machineRecordsByServerId: true, machineListStatusByServerId: true };
+}
+
+function collectCandidateServerKeysForTarget(
+    state: ServerScopedMachineState,
+    serverId: string,
+    resolveScopeId: ReturnType<typeof captureServerProfileScopeResolver>,
+): readonly string[] {
+    const keys = new Set<string>();
+    if (!serverId) return [];
+    keys.add(serverId);
+    const canonical = resolveScopeId(serverId);
+    if (canonical) keys.add(canonical);
+    const profile = getServerProfileById(serverId) ?? (canonical ? getServerProfileById(canonical) : null);
+    if (profile) {
+        if (profile.id) keys.add(profile.id);
+        if (profile.serverIdentityId) keys.add(profile.serverIdentityId);
+        for (const legacyId of getServerProfileLegacyServerIds(profile)) {
+            if (legacyId) keys.add(legacyId);
+        }
+    }
+    for (const existingKey of resolveServerScopedMachineInventoryKeys({
+        serverId,
+        machineListByServerId: state.machineListByServerId ?? {},
+    }, resolveScopeId)) {
+        if (existingKey) keys.add(existingKey);
+    }
+    return [...keys];
+}
+
+/**
+ * Key-scoped subscription for exact `(serverId, machineId)` rows. Routes through the storage path
+ * trie (`machineRecordsByServerId[home][machineId]` + `machines[machineId]`) so updating one
+ * machine in a multi-machine fleet wakes only subscribers of that machine (`O(1)` vs `O(M)`).
+ */
+export function subscribeServerScopedMachineTargets(
+    getState: () => ServerScopedMachineState,
+    targets: readonly ServerScopedMachineTarget[],
+    listener: () => void,
+    options?: Readonly<{ includeProfileScope?: boolean }>,
+): () => void {
+    const normalizedTargets = targets
+        .map((target) => ({
+            serverId: typeof target.serverId === 'string' ? target.serverId.trim() : '',
+            machineId: typeof target.machineId === 'string' ? target.machineId.trim() : '',
+        }))
+        .filter((target) => target.machineId.length > 0);
+    if (normalizedTargets.length === 0) return () => {};
+
+    const bind = () => {
+        const state = getState();
+        const activeServerId = getActiveServerSnapshot().serverId;
+        const resolveScopeId = captureServerProfileScopeResolver();
+        const paths: PropertyKey[][] = [];
+        const seen = new Set<string>();
+        const addPath = (path: PropertyKey[]) => {
+            const key = path.join('\0');
+            if (seen.has(key)) return;
+            seen.add(key);
+            paths.push(path);
+        };
+        for (const target of normalizedTargets) {
+            const effectiveServerId = target.serverId || activeServerId;
+            const serverKeys = collectCandidateServerKeysForTarget(state, effectiveServerId, resolveScopeId);
+            for (const serverKey of serverKeys) {
+                addPath(['state', 'machineRecordsByServerId', serverKey, target.machineId]);
+                addPath(['state', 'machineListStatusByServerId', serverKey]);
+            }
+            if (!target.serverId
+                || (activeServerId.length > 0 && areServerProfileIdentifiersEquivalent(effectiveServerId, activeServerId, resolveScopeId))) {
+                addPath(['state', 'machines', target.machineId]);
+            }
+        }
+        if (options?.includeProfileScope) {
+            addPath(['state', 'profileScope']);
+        }
+        return subscribeStoragePaths(paths, (event) => {
+            if (event.kind === 'state') listener();
+        });
+    };
+
+    let stop = bind();
+    const rebind = () => {
+        stop();
+        stop = bind();
+        listener();
+    };
+    const stopHome = subscribeActiveServer(rebind);
+    const stopProfiles = subscribeServerProfiles(rebind);
+    return () => {
+        stop();
+        stopHome();
+        stopProfiles();
+    };
 }
 
 export function resolveServerScopedMachine(

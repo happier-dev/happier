@@ -1,11 +1,11 @@
 import * as React from 'react';
 
-import { resolveServerScopedMachine, serverScopedMachineSubscription } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { resolveServerScopedMachine, subscribeServerScopedMachineTargets } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { useServerCredentialAccountScopeStates, type ServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBindingState, type ServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getServerProfilesGeneration, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { storage, useStorage } from '@/sync/domains/state/storageStore';
+import { storage } from '@/sync/domains/state/storageStore';
 import { useMachinePresenceSummary, useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
@@ -47,7 +47,7 @@ export function useMachineDaemonRevisionObserver(
             report(next);
         };
         publish();
-        return storage.subscribe(publish, serverScopedMachineSubscription([machineId]));
+        return subscribeServerScopedMachineTargets(storage.getState, [{ serverId, machineId }], publish);
     }, [expectedAccountId, machineId, report, serverId]);
 }
 
@@ -83,6 +83,11 @@ function projectMachineDaemonReadIdentity(
 export function useMachineDaemonReadIdentities(inputs: readonly MachineDaemonReadTargetInput[]): readonly MachineDaemonReadIdentity[] {
     const activeServerId = getActiveServerSnapshot().serverId;
     const profileGeneration = getServerProfilesGeneration();
+    const normalized = React.useMemo(() => {
+        void activeServerId;
+        void profileGeneration;
+        return new WeakMap<MachineDaemonReadTargetInput, Readonly<{ semanticKey: string; target: IdentityTarget }>>();
+    }, [activeServerId, profileGeneration]);
     const retainedTargets = React.useRef<{
         byKey: Map<string, IdentityTarget>;
         previousTargets: readonly IdentityTarget[];
@@ -91,16 +96,20 @@ export function useMachineDaemonReadIdentities(inputs: readonly MachineDaemonRea
         previousTargets: [],
     });
     const targets = React.useMemo(() => {
-        void profileGeneration;
         const cache = retainedTargets.current;
         const previousByKey = cache.byKey;
         const nextByKey = new Map<string, IdentityTarget>();
         const nextTargets = inputs.map(input => {
-            const candidate = readIdentityTarget(input, activeServerId);
-            const semanticKey = `${candidate.serverId}\0${candidate.machineId}\0${candidate.expectedAccountId ?? ''}\0${candidate.enabled ? '1' : '0'}`;
-            const reused = nextByKey.get(semanticKey) ?? previousByKey.get(semanticKey);
-            const target = reused ?? candidate;
-            nextByKey.set(semanticKey, target);
+            let entry = normalized.get(input);
+            if (entry === undefined) {
+                const candidate = readIdentityTarget(input, activeServerId);
+                const semanticKey = `${candidate.serverId}\0${candidate.machineId}\0${candidate.expectedAccountId ?? ''}\0${candidate.enabled ? '1' : '0'}`;
+                const target = nextByKey.get(semanticKey) ?? previousByKey.get(semanticKey) ?? candidate;
+                entry = { semanticKey, target };
+                normalized.set(input, entry);
+            }
+            const target = nextByKey.get(entry.semanticKey) ?? previousByKey.get(entry.semanticKey) ?? entry.target;
+            nextByKey.set(entry.semanticKey, target);
             return target;
         });
         cache.byKey = nextByKey;
@@ -110,7 +119,7 @@ export function useMachineDaemonReadIdentities(inputs: readonly MachineDaemonRea
         }
         cache.previousTargets = nextTargets;
         return nextTargets;
-    }, [inputs, activeServerId, profileGeneration]);
+    }, [inputs, activeServerId, normalized]);
     const serverIds = React.useMemo(() => [...new Set(targets.map(input => input.serverId))], [targets]);
     const states = useServerCredentialAccountScopeStates(serverIds);
     const hostViewed = useHostActivelyViewed();
@@ -163,11 +172,18 @@ export function useMachineDaemonReadTarget(input: MachineDaemonReadTargetInput):
     const { key, accountBinding: binding } = identity;
     const serverId = key.serverId;
     const presence = useMachinePresenceSummary(serverId, input.machineId);
-    const selectVersion = React.useCallback((state: Parameters<typeof resolveServerScopedMachine>[0]) => input.observeDaemonStateVersion === false
-        ? undefined : resolveServerScopedMachine(state, serverId, input.machineId)?.daemonStateVersion,
-    [input.machineId, input.observeDaemonStateVersion, serverId]);
-    const subscription = React.useMemo(() => serverScopedMachineSubscription([input.machineId]), [input.machineId]);
-    const reportedVersion = useStorage(selectVersion, input.observeDaemonStateVersion === false ? undefined : subscription);
+    const observeDaemonStateVersion = input.observeDaemonStateVersion !== false;
+    const subscribeVersion = React.useCallback((listener: () => void) => (
+        observeDaemonStateVersion
+            ? subscribeServerScopedMachineTargets(storage.getState, [{ serverId, machineId: input.machineId }], listener)
+            : () => {}
+    ), [input.machineId, observeDaemonStateVersion, serverId]);
+    const readVersion = React.useCallback(() => (
+        observeDaemonStateVersion
+            ? resolveServerScopedMachine(storage.getState(), serverId, input.machineId)?.daemonStateVersion
+            : undefined
+    ), [input.machineId, observeDaemonStateVersion, serverId]);
+    const reportedVersion = React.useSyncExternalStore(subscribeVersion, readVersion, readVersion);
     const online = input.online !== false && input.online !== null && presence.reachability === 'reachable';
     const enabled = identity.enabled && online;
     return { key, enabled, offline: presence.reachability === 'unreachable', accountBinding: binding,

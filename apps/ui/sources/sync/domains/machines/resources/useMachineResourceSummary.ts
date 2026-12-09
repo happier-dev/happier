@@ -2,9 +2,7 @@ import * as React from 'react';
 import type { MachineResourceAttentionV1, MachineResourceSummaryV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import { readMachineVitalsResourcesProjectionV1 } from '@happier-dev/protocol/machines/vitals/listMachineVitalsSummariesV1';
 import { storage } from '@/sync/domains/state/storageStore';
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
-import { subscribeServerProfiles } from '@/sync/domains/server/serverProfiles';
+import { resolveServerScopedMachine, subscribeServerScopedMachineTargets } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { useMachineDaemonReadIdentities, useMachineDaemonRevisionObserver } from '../useMachineDaemonReadTarget';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { EMPTY_MACHINE_RESOURCE_STATE, isMachineResourceStateStale, machineResourceStore } from './machineResourceStore';
@@ -48,23 +46,16 @@ export function useMachineResourceSummary(input: MachineResourceKey): MachineRes
     const presence = useMachinePresenceSummary(target.key.serverId, input.machineId);
     const serverId = target.key.serverId;
     const machineId = input.machineId;
-    // Single machine-scoped subscription: never invoked on unrelated chat/session/settings store writes,
+    // Single machine-scoped subscription: never invoked on unrelated chat/session/settings/machine store writes,
     // and decoupled from live vitals ticks so `lastResources` is preserved across sample arrivals.
-    const subscribeMachineFacts = React.useCallback((listener: () => void) => {
-        const stopStore = storage.subscribe(listener, {
-            machines: [machineId],
-            machineListByServerId: true,
-            machineListStatusByServerId: true,
-            profileScope: true,
-        });
-        const stopHome = subscribeActiveServer(listener);
-        const stopProfiles = subscribeServerProfiles(listener);
-        return () => {
-            stopStore();
-            stopHome();
-            stopProfiles();
-        };
-    }, [machineId]);
+    const subscribeMachineFacts = React.useCallback((listener: () => void) => (
+        subscribeServerScopedMachineTargets(
+            storage.getState,
+            [{ serverId, machineId }],
+            listener,
+            { includeProfileScope: true },
+        )
+    ), [machineId, serverId]);
     const getMachineFactsSnapshot = React.useMemo(() => {
         let lastMachine: unknown = Symbol('uninitialized');
         let lastResources: unknown = Symbol('uninitialized');

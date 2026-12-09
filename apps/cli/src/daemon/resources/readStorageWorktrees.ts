@@ -11,6 +11,25 @@ import type { StorageWorktree } from '@/storage/categories/types';
 import { dirname, join } from 'node:path';
 import { WORKTREE_RELATIVE_PARENT_DIR } from '@happier-dev/protocol/scm/worktreeName';
 
+const STORAGE_WORKTREE_SCAN_CONCURRENCY = 4;
+
+async function runBounded<T>(
+    items: readonly T[],
+    limit: number,
+    work: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+    if (items.length === 0) return;
+    let cursor = 0;
+    const workerCount = Math.min(limit, items.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        for (;;) {
+            const index = cursor++;
+            if (index >= items.length) return;
+            await work(items[index]!, index);
+        }
+    }));
+}
+
 export function readStorageWorktreePullRequestState(pr: ScmWorkingSnapshot['pullRequestStatus']): StorageWorktree['pullRequestState'] {
     const state = pr?.openPullRequest?.state;
     if (state === 'draft' || state === 'open') return 'open';
@@ -79,19 +98,23 @@ export async function readStorageWorktrees(input: Readonly<{
             return current;
         };
         const worktrees = new Map<string, StorageWorktree>(unavailable.map(item => [item.path, item]));
-        const anchors: string[] = [];
-        for (const path of candidates) {
+        const candidateList = [...candidates];
+        for (const path of candidateList) {
             // Unavailable/older classifiers leave an explicit Check item; no filesystem bypass.
             worktrees.set(path, { path, repositoryRoot: path });
-            const selected = await registry.selectBackend({ cwd: path, workingDirectory: path, includeRetainedWorktrees: true }).catch(() => null);
-            if (selected?.detection.rootPath) anchors.push(selected.detection.rootPath);
         }
+        const anchorByIndex = new Array<string | undefined>(candidateList.length);
+        await runBounded(candidateList, STORAGE_WORKTREE_SCAN_CONCURRENCY, async (path, index) => {
+            const selected = await registry.selectBackend({ cwd: path, workingDirectory: path, includeRetainedWorktrees: true }).catch(() => null);
+            if (selected?.detection.rootPath) anchorByIndex[index] = selected.detection.rootPath;
+        });
+        const anchors = anchorByIndex.filter((root): root is string => root !== undefined);
         const visited = new Set<string>();
-        for (const cwd of new Set([...input.cwds, ...anchors])) {
+        await runBounded([...new Set([...input.cwds, ...anchors])], STORAGE_WORKTREE_SCAN_CONCURRENCY, async (cwd) => {
             const result = await readSnapshot(cwd);
-            if (!result.success || !result.snapshot?.repo.rootPath) continue;
+            if (!result.success || !result.snapshot?.repo.rootPath) return;
             const repositoryRoot = result.snapshot.repo.worktrees.find(worktree => worktree.isMain)?.path ?? result.snapshot.repo.rootPath;
-            if (visited.has(repositoryRoot)) continue;
+            if (visited.has(repositoryRoot)) return;
             visited.add(repositoryRoot);
             const managedParent = join(repositoryRoot, WORKTREE_RELATIVE_PARENT_DIR);
             const registered = result.snapshot.repo.worktrees.filter(worktree =>
@@ -147,7 +170,7 @@ export async function readStorageWorktrees(input: Readonly<{
                         retentionKind: 'common' });
                 }
             }
-        }
+        });
         return [...worktrees.values()];
     }, { happyHomeDir: input.happyHomeDir });
 }

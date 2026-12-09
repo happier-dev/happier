@@ -1,6 +1,6 @@
 import { getActiveServerSnapshot, subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolver, subscribeServerProfiles } from '@/sync/domains/server/serverProfiles';
-import { serverScopedMachineSubscription } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { serverScopedMachineSubscription, subscribeServerScopedMachineTargets } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { subscribeStoragePaths } from '@/sync/domains/state/storageSubscriptions';
 import type { ScopedStorage } from '@/sync/domains/state/scopedStorage';
@@ -11,13 +11,22 @@ export type ServerScopedMachineRecordTarget = Readonly<{ serverId?: string | nul
 
 /** Record readers skip unrelated indexed replacements before resolving rows. Structural inputs still wake them. */
 export function subscribeServerScopedMachineRecords(
-    store: Pick<ScopedStorage, 'subscribe'>,
+    store: Pick<ScopedStorage, 'subscribe'> & Partial<Pick<ScopedStorage, 'getState'>>,
     targets: readonly ServerScopedMachineRecordTarget[],
     listener: () => void,
     observeInventoryNames = false,
 ): () => void {
     const records = targets.filter(target => target.machineId.trim());
     if (records.length === 0) return () => {};
+
+    if (!observeInventoryNames && typeof store.getState === 'function') {
+        return subscribeServerScopedMachineTargets(
+            store.getState,
+            records,
+            listener,
+            { includeProfileScope: true },
+        );
+    }
 
     let activeHome: string;
     let resolveScopeId: ReturnType<typeof captureServerProfileScopeResolver>;

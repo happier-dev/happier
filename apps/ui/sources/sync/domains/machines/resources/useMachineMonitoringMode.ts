@@ -5,8 +5,8 @@ import {
 } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { resolveServerScopedMachine, serverScopedMachineSubscription } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { storage, useStorage } from '@/sync/domains/state/storageStore';
+import { resolveServerScopedMachine, subscribeServerScopedMachineTargets } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { storage } from '@/sync/domains/state/storageStore';
 
 import type { MachineResourceKey } from './machineRpc';
 
@@ -27,15 +27,14 @@ export function useMachineMonitoringMode(
 ): MachineMonitoringPolicyV1['mode'] | null {
   const active = useActiveServerSnapshot(!input.serverId);
   const serverId = input.serverId?.trim() || active.serverId;
-  const subscription = React.useMemo(() => serverScopedMachineSubscription([input.machineId]), [input.machineId]);
-  const metadata: unknown = useStorage(
-    React.useCallback(
-      (state: ReturnType<typeof storage.getState>) =>
-        resolveServerScopedMachine(state, serverId, input.machineId)
-          ?.metadata ?? null,
-      [serverId, input.machineId],
-    ),
-    subscription,
+  const subscribe = React.useCallback(
+    (listener: () => void) => subscribeServerScopedMachineTargets(storage.getState, [{ serverId, machineId: input.machineId }], listener),
+    [serverId, input.machineId],
   );
+  const readMetadata = React.useCallback(
+    (): unknown => resolveServerScopedMachine(storage.getState(), serverId, input.machineId)?.metadata ?? null,
+    [serverId, input.machineId],
+  );
+  const metadata: unknown = React.useSyncExternalStore(subscribe, readMetadata, readMetadata);
   return React.useMemo(() => readMachineMonitoringMode(metadata), [metadata]);
 }
