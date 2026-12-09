@@ -36,6 +36,7 @@ import {
 } from '@happier-dev/plugin-sdk/sessions';
 import {
   createAgentSessionPreAdmissionBuffer,
+  publishAgentSessionInputCustody,
   type AgentSessionPreAdmissionBuffer,
   type AgentSessionPreAdmissionBufferResult,
   readAgentInputImageReferences,
@@ -1386,52 +1387,8 @@ function createPiConversationRuntime(params: Readonly<{
     }
   }, false);
 
-  const publishInputRejected = (request: AgentSessionSendRequest, reason: PluginDiagnosticData): void => {
-    params.operations.publishRuntimeEvent({
-      kind: 'input-rejected',
-      emittedAtMs: Date.now(),
-      inputIds: request.inputIds,
-      diagnostic: reason,
-      retryable: false,
-    });
-  };
-
-  const publishInputAccepted = (request: AgentSessionSendRequest): void => {
-    params.operations.publishRuntimeEvent({
-      kind: 'input-accepted',
-      emittedAtMs: Date.now(),
-      inputIds: request.inputIds,
-      delivery: request.delivery,
-    });
-  };
-
-  const publishInputCustodyUnknown = (request: AgentSessionSendRequest, issue: PluginDiagnosticData): void => {
-    params.operations.publishRuntimeEvent({
-      kind: 'input-custody-unknown',
-      emittedAtMs: Date.now(),
-      inputIds: request.inputIds,
-      issue,
-    });
-  };
-
-  const publishInputDeliveryFailed = (request: AgentSessionSendRequest, issue: PluginDiagnosticData): void => {
-    if (request.delivery.kind === 'steer') {
-      params.operations.publishRuntimeEvent({
-        kind: 'input-custody-unknown',
-        emittedAtMs: Date.now(),
-        inputIds: request.inputIds,
-        issue,
-      });
-      return;
-    }
-    params.operations.publishRuntimeEvent({
-      kind: 'input-delivery-failed',
-      emittedAtMs: Date.now(),
-      inputIds: request.inputIds,
-      delivery: request.delivery,
-      issue,
-      duplicateRisk: 'unknown',
-    });
+  const publishCustody: Parameters<typeof publishAgentSessionInputCustody>[2] = event => {
+    params.operations.publishRuntimeEvent({ ...event, emittedAtMs: Date.now() });
   };
 
   return {
@@ -1440,12 +1397,12 @@ function createPiConversationRuntime(params: Readonly<{
       const references = readAgentInputImageReferences(request.input.structuredInput);
       if (!prompt && references?.length === 0) {
         const reason = diagnostic('pi_input_missing_text', 'Pi runtime input did not include text');
-        publishInputRejected(request, reason);
+        publishAgentSessionInputCustody(request, { kind: 'rejected', diagnostic: reason, retryable: false }, publishCustody);
         return { status: 'rejected', diagnostic: reason, retryable: false };
       }
       if (options?.signal?.aborted === true) {
         const reason = diagnostic('pi_input_aborted', 'Pi runtime input was aborted before delivery');
-        publishInputRejected(request, reason);
+        publishAgentSessionInputCustody(request, { kind: 'rejected', diagnostic: reason, retryable: false }, publishCustody);
         return { status: 'rejected', diagnostic: reason, retryable: false };
       }
       let accepted = false;
@@ -1454,7 +1411,7 @@ function createPiConversationRuntime(params: Readonly<{
           ? null : await resolveVerifiedAgentInputImages(references, params.inputFiles, options);
         if (!verified) {
           const reason = diagnostic('session_media_unavailable', 'The Session image could not be verified.');
-          publishInputRejected(request, reason);
+          publishAgentSessionInputCustody(request, { kind: 'rejected', diagnostic: reason, retryable: false }, publishCustody);
           return { status: 'rejected', diagnostic: reason, retryable: false };
         }
         options?.signal?.throwIfAborted();
@@ -1469,7 +1426,7 @@ function createPiConversationRuntime(params: Readonly<{
         );
         if (request.delivery.kind === 'steer') {
           await params.operations.steerInFlightTurn(prompt, images);
-          publishInputAccepted(request);
+          publishAgentSessionInputCustody(request, { kind: 'accepted' }, publishCustody);
           accepted = true;
         } else {
           await params.operations.sendTurnPrompt(
@@ -1477,7 +1434,7 @@ function createPiConversationRuntime(params: Readonly<{
             request.delivery.turnId,
             request.delivery.kind === 'followUp' ? 'followUp' : undefined,
             () => {
-              publishInputAccepted(request);
+              publishAgentSessionInputCustody(request, { kind: 'accepted' }, publishCustody);
               accepted = true;
             },
           );
@@ -1503,9 +1460,11 @@ function createPiConversationRuntime(params: Readonly<{
             error instanceof Error ? error.message : String(error),
             error,
           );
-        if (accepted) publishInputDeliveryFailed(request, reason);
-        else if (outcomeUnknown) publishInputCustodyUnknown(request, reason);
-        else publishInputRejected(request, reason);
+        publishAgentSessionInputCustody(request, accepted
+          ? { kind: 'deliveryFailed', diagnostic: reason, duplicateRisk: 'unknown' }
+          : outcomeUnknown
+            ? { kind: 'unknown', diagnostic: reason }
+            : { kind: 'rejected', diagnostic: reason, retryable: false }, publishCustody);
         return {
           status: 'rejected',
           diagnostic: reason,

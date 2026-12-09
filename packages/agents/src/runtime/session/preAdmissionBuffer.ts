@@ -4,8 +4,9 @@ import type { AgentSessionRuntimeEventV1 } from '@happier-dev/protocol/runtime/a
 type InputAccepted = Extract<AgentSessionRuntimeEventV1, { kind: 'input-accepted' }>;
 type InputRejected = Extract<AgentSessionRuntimeEventV1, { kind: 'input-rejected' }>;
 type InputCustodyUnknown = Extract<AgentSessionRuntimeEventV1, { kind: 'input-custody-unknown' }>;
+type InputDeliveryFailed = Extract<AgentSessionRuntimeEventV1, { kind: 'input-delivery-failed' }>;
 type InputCustodyEvent = {
-  [Event in InputAccepted | InputRejected | InputCustodyUnknown as Event['kind']]:
+  [Event in InputAccepted | InputRejected | InputCustodyUnknown | InputDeliveryFailed as Event['kind']]:
     Omit<Event, 'sequence' | 'sessionId' | 'emittedAtMs'>;
 };
 type RuntimeEventInput<Event = AgentSessionRuntimeEventV1> = Event extends AgentSessionRuntimeEventV1
@@ -15,7 +16,8 @@ type RuntimeEventInput<Event = AgentSessionRuntimeEventV1> = Event extends Agent
 type InputCustody =
   | Readonly<{ kind: 'accepted' }>
   | Readonly<{ kind: 'rejected'; diagnostic: InputRejected['diagnostic']; retryable: boolean }>
-  | Readonly<{ kind: 'unknown'; diagnostic: InputCustodyUnknown['issue'] }>;
+  | Readonly<{ kind: 'unknown'; diagnostic: InputCustodyUnknown['issue'] }>
+  | Readonly<{ kind: 'deliveryFailed'; diagnostic: InputDeliveryFailed['issue']; duplicateRisk: InputDeliveryFailed['duplicateRisk'] }>;
 
 /** Deliver the receipt before the buffered events. A steer can never revoke the incumbent turn's events. */
 export function publishAgentSessionInputCustody(
@@ -31,6 +33,16 @@ export function publishAgentSessionInputCustody(
       break;
     case 'rejected':
       emit({ kind: 'input-rejected', inputIds, diagnostic: custody.diagnostic, retryable: custody.retryable });
+      break;
+    case 'deliveryFailed':
+      if (delivery.kind === 'steer') {
+        emit({ kind: 'input-custody-unknown', inputIds, issue: custody.diagnostic });
+      } else {
+        emit({
+          kind: 'input-delivery-failed', inputIds, delivery: { kind: delivery.kind, turnId: delivery.turnId },
+          issue: custody.diagnostic, duplicateRisk: custody.duplicateRisk,
+        });
+      }
       break;
     case 'unknown':
       emit({ kind: 'input-custody-unknown', inputIds, issue: custody.diagnostic });

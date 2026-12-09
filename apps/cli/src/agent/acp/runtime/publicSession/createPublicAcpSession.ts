@@ -2567,22 +2567,17 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         try {
           await backend.sendSteerPrompt(steerProviderSessionId, promptContent);
         } catch (error) {
-          publish({
-            kind: 'input-custody-unknown',
-            inputIds: sendRequest.inputIds,
-            issue: diagnostic(
+          publishAgentSessionInputCustody(sendRequest, {
+            kind: 'unknown',
+            diagnostic: diagnostic(
               'acp_steer_custody_unknown',
               error instanceof Error ? error.message : undefined,
               error,
             ),
-          });
+          }, publish);
           return { status: 'admitted' as const };
         }
-        publish({
-          kind: 'input-accepted',
-          inputIds: sendRequest.inputIds,
-          delivery: sendRequest.delivery,
-        });
+        publishAgentSessionInputCustody(sendRequest, { kind: 'accepted' }, publish);
         return { status: 'admitted' as const };
       }
       if (activeTurn) {
@@ -2672,17 +2667,16 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         bufferedMessages?.dispose();
         bufferedMessages = null;
         bufferedMessageFailure = null;
-        publish({
-          kind: 'input-custody-unknown',
-          inputIds: sendRequest.inputIds,
-          issue: diagnostic(
+        publishAgentSessionInputCustody(sendRequest, {
+          kind: 'unknown',
+          diagnostic: diagnostic(
             admissionFailure ? 'acp_pre_admission_buffer_failed' : 'acp_input_custody_unknown',
             admissionFailure
               ? `ACP pre-admission buffer rejected a provider message (${admissionFailure.status}${admissionFailure.status === 'overflow' ? `:${admissionFailure.reason}` : ''})`
               : error instanceof Error ? error.message : 'ACP prompt admission failed',
             error,
           ),
-        });
+        }, publish);
         if (pendingTransportTermination) {
           const termination = pendingTransportTermination;
           pendingTransportTermination = null;
@@ -2699,14 +2693,13 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         bufferedMessages?.dispose();
         bufferedMessages = null;
         bufferedMessageFailure = null;
-        publish({
-          kind: 'input-custody-unknown',
-          inputIds: sendRequest.inputIds,
-          issue: diagnostic(
+        publishAgentSessionInputCustody(sendRequest, {
+          kind: 'unknown',
+          diagnostic: diagnostic(
             'acp_pre_admission_buffer_failed',
             `ACP pre-admission buffer rejected a provider message (${admissionFailure.status}${admissionFailure.status === 'overflow' ? `:${admissionFailure.reason}` : ''})`,
           ),
-        });
+        }, publish);
         if (pendingTransportTermination) {
           const termination = pendingTransportTermination;
           pendingTransportTermination = null;
@@ -2720,16 +2713,15 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         bufferedMessages?.dispose();
         bufferedMessages = null;
         bufferedMessageFailure = null;
-        publish({
-          kind: 'input-rejected',
-          inputIds: sendRequest.inputIds,
+        publishAgentSessionInputCustody(sendRequest, {
+          kind: 'rejected',
           diagnostic: diagnostic(
             'acp_input_rejected_before_effect',
             settledResult.error.message,
             settledResult.error,
           ),
           retryable: true,
-        });
+        }, publish);
         if (pendingTransportTermination) {
           const termination = pendingTransportTermination;
           pendingTransportTermination = null;
@@ -2739,15 +2731,14 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
 
       if (settledResult.kind === 'effect_may_have_occurred') {
-        publish({
-          kind: 'input-custody-unknown',
-          inputIds: sendRequest.inputIds,
-          issue: diagnostic(
+        publishAgentSessionInputCustody(sendRequest, {
+          kind: 'unknown',
+          diagnostic: diagnostic(
             'acp_input_custody_unknown',
             settledResult.error.message,
             settledResult.error,
           ),
-        });
+        }, publish);
         // Unknown input custody alone supplies no provider-turn evidence.
         activeTurn = null;
         bufferedMessages?.dispose();
@@ -2763,13 +2754,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         // Exact prompt-correlated provider effect proves consumption even when
         // session/prompt has not answered. Retire Pending through the existing
         // acceptance path before projecting output or a terminal turn failure.
-        publish({
-          kind: 'input-accepted',
-          inputIds: sendRequest.inputIds,
-          delivery: sendRequest.delivery.kind === 'followUp'
-            ? { kind: 'followUp', turnId: turn.turnId }
-            : sendRequest.delivery,
-        });
+        publishAgentSessionInputCustody(sendRequest, { kind: 'accepted' }, publish);
       }
       turn.submissionSettled = true;
       publish({

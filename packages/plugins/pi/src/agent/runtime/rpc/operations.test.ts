@@ -2136,7 +2136,7 @@ describe('createPiRuntimeOperations', () => {
     expect(ids[0]).not.toBe(ids[1]);
   });
 
-  it('publishes typed provider acceptance from the exact Pi prompt RPC response before turn evidence', async () => {
+  it.each(['newTurn', 'followUp'] as const)('publishes a valid %s receipt before Pi turn evidence', async (kind) => {
     const capture: Capture = { specs: [], written: [] };
     const runtime = await createRuntime(capture);
     const events: AgentSessionRuntimeEvent[] = [];
@@ -2144,7 +2144,9 @@ describe('createPiRuntimeOperations', () => {
 
     const prompt = sendPrompt(runtime, 'hello', {
       inputIds: ['pi-input-42'],
-      delivery: { kind: 'newTurn', turnId: 'pi-turn-42' },
+      delivery: kind === 'followUp'
+        ? { kind, turnId: 'pi-turn-42', afterTurnId: 'pi-turn-41' }
+        : { kind, turnId: 'pi-turn-42' },
     });
     await waitForWrittenCount(capture, 1);
     await ackLastCommand(capture);
@@ -2153,8 +2155,10 @@ describe('createPiRuntimeOperations', () => {
     expect(events.filter((event) => event.kind === 'input-accepted')).toEqual([expect.objectContaining({
       kind: 'input-accepted',
       inputIds: ['pi-input-42'],
-      delivery: { kind: 'newTurn', turnId: 'pi-turn-42' },
+      delivery: { kind, turnId: 'pi-turn-42' },
     })]);
+    expect(AgentSessionRuntimeEventSchema.parse(events.find((event) => event.kind === 'input-accepted')))
+      .toMatchObject({ kind: 'input-accepted', delivery: { kind, turnId: 'pi-turn-42' } });
 
     await emit(capture, {
       type: 'message_update',
@@ -2170,7 +2174,7 @@ describe('createPiRuntimeOperations', () => {
     expect(events.filter((event) => event.kind === 'input-accepted')).toHaveLength(1);
   });
 
-  it('preserves exact prompt acceptance when pre-admission record buffering fails', async () => {
+  it.each(['newTurn', 'followUp'] as const)('preserves exact %s acceptance when pre-admission record buffering fails', async (kind) => {
     const capture: Capture = { specs: [], written: [] };
     const runtime = await createRuntime(capture);
     const events: AgentSessionRuntimeEvent[] = [];
@@ -2178,7 +2182,9 @@ describe('createPiRuntimeOperations', () => {
 
     const prompt = sendPrompt(runtime, 'accepted before observation failure', {
       inputIds: ['pi-input-buffer-failure'],
-      delivery: { kind: 'newTurn', turnId: 'pi-turn-buffer-failure' },
+      delivery: kind === 'followUp'
+        ? { kind, turnId: 'pi-turn-buffer-failure', afterTurnId: 'pi-prior-turn' }
+        : { kind, turnId: 'pi-turn-buffer-failure' },
     });
     await waitForWrittenCount(capture, 1);
     await emit(capture, {
@@ -2195,15 +2201,14 @@ describe('createPiRuntimeOperations', () => {
     expect(events.filter((event) => event.kind === 'input-accepted')).toEqual([
       expect.objectContaining({
         inputIds: ['pi-input-buffer-failure'],
-        delivery: { kind: 'newTurn', turnId: 'pi-turn-buffer-failure' },
+        delivery: { kind, turnId: 'pi-turn-buffer-failure' },
       }),
     ]);
-    expect(events).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        kind: 'input-delivery-failed',
-        inputIds: ['pi-input-buffer-failure'],
-      }),
-    ]));
+    expect(AgentSessionRuntimeEventSchema.parse(events.find((event) => event.kind === 'input-delivery-failed')))
+      .toMatchObject({
+        kind: 'input-delivery-failed', inputIds: ['pi-input-buffer-failure'],
+        delivery: { kind, turnId: 'pi-turn-buffer-failure' },
+      });
     expect(events.some((event) => event.kind === 'input-rejected')).toBe(false);
     expect(events.some((event) => event.kind === 'message-delta')).toBe(false);
     await runtime.dispose();
