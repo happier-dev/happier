@@ -35,6 +35,9 @@ describe('AGENT_CLI_RUNTIME_SPECS', () => {
 
   it('projects the official Cursor install recipes and copyable Windows guidance', () => {
     const cursor = getAgentCliRuntimeSpec('cursor');
+    expect(cursor.knownEnvironmentBinDirs).toContainEqual({ envVar: 'LOCALAPPDATA', relativeDir: 'cursor-agent' });
+    expect(cursor.nativeUpdate).toEqual({ args: ['update', '--channel', 'cursor'],
+      installPaths: ['.local/share/cursor-agent', 'AppData/Local/cursor-agent'] });
     expect(cursor.manualInstallRecipes?.win32?.[0]).toEqual({
       cmd: 'powershell.exe',
       args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "irm 'https://cursor.com/install?win32=true' | iex"],
@@ -47,6 +50,19 @@ describe('AGENT_CLI_RUNTIME_SPECS', () => {
     expect(getProviderCliManualInstallSummaryLines('cursor')).toContain(
       "  Windows (PowerShell): irm 'https://cursor.com/install?win32=true' | iex",
     );
+  });
+
+  it('uses the explicit unified stable Grok channel for fresh installs and existing vendor installs', () => {
+    const grok = getAgentCliRuntimeSpec('grok');
+    for (const platform of ['darwin', 'linux'] as const) {
+      expect(grok.manualInstallRecipes?.[platform]?.[0]?.args.at(-1)).toMatch(
+        /https:\/\/x\.ai\/cli\/unified\/install\.sh.*GROK_CHANNEL=stable/,
+      );
+    }
+    expect(grok.manualInstallRecipes?.win32?.[0]?.args.at(-1)).toMatch(
+      /GROK_CHANNEL = 'stable'.*https:\/\/x\.ai\/cli\/unified\/install\.ps1/,
+    );
+    expect(grok.nativeUpdate).toEqual({ recipe: true, installPaths: ['.grok'] });
   });
 
   it('does not invent native CLI facts when an Agent has no declared executable', () => {

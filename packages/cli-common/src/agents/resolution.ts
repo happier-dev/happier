@@ -444,7 +444,6 @@ function resolveAgentCliSystemCommand(
 ): string | null {
   const binaryNames = [runtimeSpec.binaryName, ...(runtimeSpec.alternativeBinaryNames ?? [])];
   const candidates = binaryNames.map((binaryName) => ({
-    binaryName,
     knownUserCommand: resolveCommandInKnownUserDirs(runtimeSpec, binaryName, processEnv),
     pathCommand: resolveExecutableCommand(binaryName, { env: processEnv, cwd: runtimeOptions.cwd }),
   }));
@@ -455,10 +454,9 @@ function resolveAgentCliSystemCommand(
       : [candidate.pathCommand, candidate.knownUserCommand];
     for (const command of commands) {
       if (!command) continue;
-      if (candidate.binaryName !== runtimeSpec.binaryName) {
-        // Alternative names are aliases of the declared CLI, not independent
-        // products. Cursor's installer, for example, links `agent` to
-        // `cursor-agent`; another product can also own `agent` on PATH.
+      if (runtimeSpec.alternativeBinaryNames?.length) {
+        // A CLI declaring competing executable names uses the primary filename
+        // as its filesystem identity. Another product can own any of the names.
         // Resolve filesystem identity without executing a potentially
         // interactive program during detection, install checks or startup.
         try {

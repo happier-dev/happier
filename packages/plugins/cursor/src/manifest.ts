@@ -98,6 +98,7 @@ export const CURSOR_PLUGIN = definePlugin({
             alternativeBinaryNames: ['agent'],
             alternativeBinaryFallbackEnabledEnvVar: 'HAPPIER_CURSOR_AGENT_FALLBACK_ENABLED',
             knownUserBinDirSuffixes: ['.local/bin'],
+            knownEnvironmentBinDirs: [{ envVar: 'LOCALAPPDATA', relativeDir: 'cursor-agent' }],
             sourcePreference: 'system-first',
           },
           install: {
@@ -115,11 +116,10 @@ export const CURSOR_PLUGIN = definePlugin({
             },
             guideUrl: 'https://cursor.com/docs/cli/installation',
             docsUrl: 'https://cursor.com/docs/cli',
-            // https://cursor.com/docs/cli/installation ("agent update"); `agent` and `cursor-agent`
-            // are the same installed executable under ~/.local/share/cursor-agent/versions/.
+            // https://docs.grok.com/build/whats-new#how-to-update documents the standalone cursor channel.
             nativeUpdate: {
-              args: ['update'],
-              installPaths: ['.local/share/cursor-agent'],
+              args: ['update', '--channel', 'cursor'],
+              installPaths: ['.local/share/cursor-agent', 'AppData/Local/cursor-agent'],
             },
           },
           auth: {

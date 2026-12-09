@@ -2172,6 +2172,12 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
         "agent"
       ],
       "binaryName": "cursor-agent",
+      "knownEnvironmentBinDirs": [
+        {
+          "envVar": "LOCALAPPDATA",
+          "relativeDir": "cursor-agent"
+        }
+      ],
       "knownUserBinDirSuffixes": [
         ".local/bin"
       ],
@@ -2218,10 +2224,13 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       },
       "nativeUpdate": {
         "args": [
-          "update"
+          "update",
+          "--channel",
+          "cursor"
         ],
         "installPaths": [
-          ".local/share/cursor-agent"
+          ".local/share/cursor-agent",
+          "AppData/Local/cursor-agent"
         ]
       }
     }
@@ -3130,7 +3139,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     },
     "install": {
       "docsUrl": "https://x.ai",
-      "guideUrl": "https://x.ai/cli",
+      "guideUrl": "https://docs.grok.com/build/overview",
       "managed": null,
       "manual": {
         "kind": "vendor_recipe",
@@ -3139,7 +3148,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
             {
               "args": [
                 "-lc",
-                "curl -fsSL https://x.ai/cli/install.sh | bash"
+                "curl -fsSL https://x.ai/cli/unified/install.sh | GROK_CHANNEL=stable bash"
               ],
               "cmd": "bash"
             }
@@ -3148,7 +3157,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
             {
               "args": [
                 "-lc",
-                "curl -fsSL https://x.ai/cli/install.sh | bash"
+                "curl -fsSL https://x.ai/cli/unified/install.sh | GROK_CHANNEL=stable bash"
               ],
               "cmd": "bash"
             }
@@ -3160,12 +3169,18 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
                 "-ExecutionPolicy",
                 "Bypass",
                 "-Command",
-                "irm https://x.ai/cli/install.ps1 | iex"
+                "$env:GROK_CHANNEL = 'stable'; irm https://x.ai/cli/unified/install.ps1 | iex"
               ],
               "cmd": "powershell.exe"
             }
           ]
         }
+      },
+      "nativeUpdate": {
+        "installPaths": [
+          ".grok"
+        ],
+        "recipe": true
       }
     }
   },

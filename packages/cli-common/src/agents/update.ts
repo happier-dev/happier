@@ -71,6 +71,14 @@ function resolveUserHomeDir(env: NodeJS.ProcessEnv, platform: AgentCliInstallPla
   return fromEnv.trim() || homedir();
 }
 
+function realPathOrOriginal(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
 function packageManagerFacts(
   installSource: Extract<AgentCliInstallSource, 'npm' | 'pnpm' | 'bun' | 'brew'>,
   updateCommand: string,
@@ -136,25 +144,24 @@ export function classifyAgentCliInstall(params: Readonly<{
   if (params.source === 'override') return OTHER;
 
   const env = params.env ?? process.env;
-  const realPath = (() => {
-    try {
-      return realpathSync(params.command);
-    } catch {
-      return params.command;
-    }
-  })();
+  const realPath = realPathOrOriginal(params.command);
   const paths = [params.command, realPath].map((path) => toComparablePath(path, platform));
-  const home = toComparablePath(resolveUserHomeDir(env, platform), platform);
 
   const nativeUpdate = runtimeSpec.nativeUpdate ?? null;
   if (nativeUpdate) {
-    const roots = nativeUpdate.installPaths.map((relative) => toComparablePath(`${home}/${relative}`, platform));
+    const home = resolveUserHomeDir(env, platform);
+    // Both sides of the ownership check must use the same home spelling when a link is resolved.
+    const homes = new Set([home, realPathOrOriginal(home)].map(path => toComparablePath(path, platform)));
+    const roots = [...homes].flatMap(root => nativeUpdate.installPaths.map(relative => toComparablePath(`${root}/${relative}`, platform)));
     if (paths.some((path) => roots.some((root) => isSameOrWithin(path, root)))) {
+      const args = 'args' in nativeUpdate ? nativeUpdate.args : null;
+      const hasRecipe = runtimeSpec.managedInstall === null && runtimeSpec.manualInstallKind === 'vendor_recipe'
+        && Boolean(runtimeSpec.manualInstallRecipes?.[platform]?.length);
       return {
         installSource: 'native',
-        updateSupported: true,
-        updateCommand: [quoteCommandPath(params.command, platform), ...nativeUpdate.args].join(' '),
-        nativeUpdateArgs: [...nativeUpdate.args],
+        updateSupported: args !== null || hasRecipe,
+        updateCommand: args ? [quoteCommandPath(params.command, platform), ...args].join(' ') : null,
+        nativeUpdateArgs: args,
       };
     }
   }

@@ -83,13 +83,19 @@ entering the CLI; child processes resolve their own installed payload. The
 installer keeps the existing command arguments for older Bun-compiled CLIs.
 
 In 0.3 development source, native Agent CLI detection, install checks and launch
-share `resolveAgentCliCommandForRuntime` in `cli-common`. An alternative binary
-name must resolve through the filesystem to the declared primary filename.
-Cursor's `agent` alias therefore selects its vendor-installed `cursor-agent`
-target, while an unrelated `agent` on PATH leaves Cursor unavailable. This
-qualification starts no process and opens no terminal; explicit binary overrides
-remain deliberate user selections. The vendor layout is documented by the
-[Cursor installer](https://cursor.com/install).
+share `resolveAgentCliCommandForRuntime` in `cli-common`. For an Agent that
+declares executable aliases, each candidate must resolve to the declared primary
+filename. This keeps standalone Cursor's `cursor-agent` and `agent` names bound
+to the Cursor executable when Grok Build also publishes those names. Detection
+checks the filesystem without starting a process. Explicit binary overrides
+remain deliberate user selections. [Cursor installer](https://cursor.com/install)
+
+The shared installer can run the vendor updater or reuse the vendor install
+recipe on explicit update after consent and install ownership checks. Grok Build
+uses the public unified stable recipe for both acquisition and update because
+the legacy updater's channel switch can require sign-in. Cursor uses its own
+standalone channel. Both report the detected executable version through the
+existing Agent CLI snapshot. [Vendor channel migration](https://docs.grok.com/build/whats-new#how-to-update)
 
 In current development source, `scripts/pipeline/release/bun-standalone.entitlements.plist`
 owns the macOS hardened-runtime permissions for shipped standalone executables: the

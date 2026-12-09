@@ -70,13 +70,12 @@ export type AgentCliManagedInstallSpec =
     }>;
 
 /**
- * The vendor's own updater (manifest `cli.install.nativeUpdate`): run against the resolved
- * executable only when it lives under one of `installPaths` (home-relative, `/`-separated).
+ * A vendor updater or reuse of the vendor recipe, limited to a resolved install owned by the vendor.
  */
-export type AgentCliNativeUpdateSpec = Readonly<{
-  args: ReadonlyArray<string>;
-  installPaths: ReadonlyArray<string>;
-}>;
+export type AgentCliNativeUpdateSpec = Readonly<{ installPaths: ReadonlyArray<string> }> & (
+  | Readonly<{ args: ReadonlyArray<string> }>
+  | Readonly<{ recipe: true }>
+);
 
 export type AgentCliRuntimeSpec = Readonly<{
   id: BundledAgentId;

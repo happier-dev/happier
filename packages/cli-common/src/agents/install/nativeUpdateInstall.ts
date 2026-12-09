@@ -7,7 +7,7 @@ import {
   createRuntimeInstallLifecycleContext,
   disposeRuntimeInstallLifecycleContext,
 } from './runtimeInstallLifecycleContext.js';
-import { runLoggedAgentCommand } from './vendorRecipeInstall.js';
+import { runVendorRecipeInstall } from './vendorRecipeInstall.js';
 import type { AgentInstallProgressCallback } from '../installProgress.js';
 
 /**
@@ -31,7 +31,7 @@ export async function updateInstalledAgentCli(params: Readonly<{
 }>): Promise<InstallAgentCliResult> {
   const { runtimeSpec, plan, facts } = params;
   params.signal?.throwIfAborted();
-  if (!facts.updateSupported || !facts.nativeUpdateArgs) {
+  if (!facts.updateSupported) {
     return {
       ok: false,
       errorCode: 'update-not-available',
@@ -49,7 +49,7 @@ export async function updateInstalledAgentCli(params: Readonly<{
     return {
       ok: false,
       errorCode: 'vendor-recipe-disallowed',
-      errorMessage: `Updating ${runtimeSpec.title} runs its vendor updater (${facts.updateCommand}). Re-run with allowVendorRecipeExecution=true after confirming.`,
+      errorMessage: `Updating ${runtimeSpec.title} runs ${facts.updateCommand ?? 'its vendor installation recipe'}. Re-run with allowVendorRecipeExecution=true after confirming.`,
       plan,
       logPath: null,
     };
@@ -63,9 +63,9 @@ export async function updateInstalledAgentCli(params: Readonly<{
     onProgress: params.onProgress,
   });
   try {
-    const result = await runLoggedAgentCommand({
+    const result = await runVendorRecipeInstall({
       runtimeSpec,
-      command: { cmd: params.command, args: facts.nativeUpdateArgs },
+      commands: facts.nativeUpdateArgs ? [{ cmd: params.command, args: facts.nativeUpdateArgs }] : plan.commands,
       env: params.env,
       logPath: lifecycleContext.logPath,
       vendorScratchDir: lifecycleContext.vendorScratchDir,

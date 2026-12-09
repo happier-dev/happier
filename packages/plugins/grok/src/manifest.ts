@@ -12,7 +12,7 @@ import { grokExternalSessionsContribution } from './agent/externalSessions/contr
 import { GROK_PROVIDER_BINDING_ADAPTER_V1, GROK_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding.js';
 
 
-const installScript = 'curl -fsSL https://x.ai/cli/install.sh | bash';
+const installScript = 'curl -fsSL https://x.ai/cli/unified/install.sh | GROK_CHANNEL=stable bash';
 
 export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   id: GROK_CONNECTED_ACCOUNT_SERVICE.pluginId,
@@ -151,12 +151,14 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
                     '-ExecutionPolicy',
                     'Bypass',
                     '-Command',
-                    'irm https://x.ai/cli/install.ps1 | iex',
+                    "$env:GROK_CHANNEL = 'stable'; irm https://x.ai/cli/unified/install.ps1 | iex",
                   ],
                 }],
               },
             },
-            guideUrl: 'https://x.ai/cli',
+            // Legacy public installs can use the unified recipe before any native sign-in.
+            nativeUpdate: { recipe: true, installPaths: ['.grok'] },
+            guideUrl: 'https://docs.grok.com/build/overview',
             docsUrl: 'https://x.ai',
           },
           auth: {

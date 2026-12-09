@@ -5,6 +5,7 @@ import { readAgentCommandTitle } from './agentCommandTitle';
 export function projectNativeAgentCliRuntimeDescriptor(params: Readonly<{ agentId: string; title: unknown; cli: PluginAgentCliMetadata }>): AgentCliRuntimeDescriptor {
     const { executable, install } = params.cli;
     const manualInstallRecipes = install.manual.kind === 'none' ? null : (install.manual.recipes ?? null);
+    const nativeUpdate = install.nativeUpdate;
     return Object.freeze({
         id: params.agentId,
         title: readAgentCommandTitle(params),
@@ -24,6 +25,10 @@ export function projectNativeAgentCliRuntimeDescriptor(params: Readonly<{ agentI
         ...(install.guideUrl !== undefined ? { installGuideUrl: install.guideUrl } : {}),
         ...(install.docsUrl !== undefined ? { docsUrl: install.docsUrl } : {}),
         ...(install.npmPackageName !== undefined ? { npmPackageName: install.npmPackageName } : {}),
-        ...(install.nativeUpdate !== undefined ? { nativeUpdate: install.nativeUpdate === null ? null : Object.freeze({ args: Object.freeze([...install.nativeUpdate.args]), installPaths: Object.freeze([...install.nativeUpdate.installPaths]) }) } : {}),
+        ...(nativeUpdate !== undefined ? { nativeUpdate: nativeUpdate === null ? null : Object.freeze({
+            ...nativeUpdate,
+            ...('args' in nativeUpdate ? { args: Object.freeze([...nativeUpdate.args]) } : {}),
+            installPaths: Object.freeze([...nativeUpdate.installPaths]),
+        }) } : {}),
     });
 }

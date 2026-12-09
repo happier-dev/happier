@@ -7,7 +7,12 @@ Happier runs **Grok Build** as a native Agent plugin through the local `grok` CL
 
 ## Install Grok Build
 
-Open **Settings → Agents → Grok** to check the selected machine and run the built-in vendor installation recipe. You can also follow [xAI's Grok Build CLI guide](https://x.ai/cli) and verify the result directly:
+Open **Settings → Agents → Grok** to install or update Grok Build on the
+selected Machine. In Happier 0.3 development builds, both actions use the public
+Grok Build unified stable installer. The same update path works for an existing
+vendor-installed legacy Grok CLI. [Grok Build installation](https://docs.grok.com/build/overview)
+
+To check the installed version, run:
 
 ```bash
 grok --version
@@ -76,7 +81,10 @@ Text-plus-image and image-only prompts use Happier's trusted attachment resolver
 
 Happier persists the provider session identity and can request resume after the Grok process restarts. Cancellation uses the shared ACP lifecycle, and the runtime accepts a later turn after cancellation instead of treating the whole Happier session as finished.
 
-In Happier 0.3 development, the External Sessions browser reads local Grok Build 2.0.15 unified sessions alongside older Grok CLI histories. Select the Machine where Grok wrote the session to find it by title or transcript text. Linked history follows new records committed to the local session.
+In Happier 0.3 development, the External Sessions browser reads local unified
+Grok Build sessions alongside older Grok CLI histories. Select the Machine where
+Grok wrote the session to find it by title or transcript text. Linked history
+follows new records committed to the local session.
 
 Follow-ups sent while a managed Grok turn is active queue for the next turn. **Send now** cancels the active turn and sends the follow-up as a new turn. Happier also projects Grok workflow, goal, and subagent notifications through its existing activity and work-state surfaces, including the live and replay notification names used after resume.
 

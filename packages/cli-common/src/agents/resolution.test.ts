@@ -21,6 +21,29 @@ import {
 } from './resolution';
 
 describe('Agent CLI alternative executable identity', () => {
+  it.skipIf(process.platform === 'win32')('does not resolve the Grok Build shim as standalone Cursor', () => {
+    const home = mkdtempSync(join(tmpdir(), 'happier-cursor-with-grok-'));
+    const bin = join(home, '.local', 'bin');
+    const grok = join(home, '.grok', 'downloads', 'agent-host-2.0.15-linux-x86_64');
+    const cursor = join(home, '.local', 'share', 'cursor-agent', 'versions', 'fixture', 'cursor-agent');
+    const primary = join(bin, 'cursor-agent');
+    const alternative = join(bin, 'agent');
+    const resolve = () => resolveAgentCliCommand('cursor', { processEnv: { HOME: home, PATH: bin } });
+    try {
+      for (const executable of [grok, cursor]) {
+        mkdirSync(dirname(executable), { recursive: true });
+        writeFileSync(executable, '#!/bin/sh\nexit 99\n', { mode: 0o755 });
+      }
+      mkdirSync(bin, { recursive: true });
+      symlinkSync(grok, primary);
+      symlinkSync(grok, alternative);
+      expect(resolve()).toBeNull();
+      rmSync(primary);
+      symlinkSync(cursor, primary);
+      expect(resolve()).toEqual({ source: 'system', command: primary });
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
   it.skipIf(process.platform === 'win32')('rejects an unrelated agent and accepts the vendor alias to cursor-agent', () => {
     const root = mkdtempSync(join(tmpdir(), 'cursor-executable-identity-'));
     const bin = join(root, 'bin');

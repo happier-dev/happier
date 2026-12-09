@@ -107,15 +107,13 @@ export const PluginAgentCliManagedInstallSchema = lazyZodSchema(() => z.discrimi
 export type PluginAgentCliManagedInstall = z.infer<typeof PluginAgentCliManagedInstallSchema>;
 
 /**
- * The vendor's own updater, verified from vendor documentation or source. The host runs it against
- * the executable it resolved only when that executable (or its real path) equals or sits under one
- * of `installPaths` (home-relative, `/`-separated), so a vendor updater is never asked to replace
- * an install a package manager owns. It never names a command: the host owns executable resolution.
+ * The vendor's updater arguments or an explicit reuse of its installation recipe. The host only
+ * updates an executable under one of `installPaths` (home-relative, `/`-separated).
  */
-export const PluginAgentCliNativeUpdateSchema = lazyZodSchema(() => z.strictObject({
-  args: z.array(NonEmptyStringSchema).check(z.minLength(1)),
-  installPaths: UniqueNonEmptyStringsSchema,
-}));
+export const PluginAgentCliNativeUpdateSchema = lazyZodSchema(() => z.union([
+  z.strictObject({ args: z.array(NonEmptyStringSchema).check(z.minLength(1)), installPaths: UniqueNonEmptyStringsSchema }),
+  z.strictObject({ recipe: z.literal(true), installPaths: UniqueNonEmptyStringsSchema }),
+]));
 export type PluginAgentCliNativeUpdate = z.infer<typeof PluginAgentCliNativeUpdateSchema>;
 
 export const PluginAgentCliInstallMetadataSchema = lazyZodSchema(() => z.strictObject({

@@ -81,6 +81,39 @@ describe('installAgentCliForRuntime intent update (K6)', () => {
     }
   });
 
+  posixOnly('updates a proven vendor install with its stable recipe and reports a failed recipe despite an existing executable', async () => {
+    const command = await writeNativeClaude();
+    const updateTarget = { command, source: 'system' as const };
+    const install = (recipe: string, allowVendorRecipeExecution = true) => installAgentCliForRuntime({
+      runtimeSpec: vendorSpec({
+        nativeUpdate: { recipe: true, installPaths: ['.local/share/claude'] },
+        manualInstallRecipes: { [platform]: [{ cmd: 'sh', args: ['-c', recipe] }] },
+      }),
+      platform, env, intent: 'update', updateTarget, allowVendorRecipeExecution,
+    });
+
+    await expect(install('exit 0', false)).resolves.toMatchObject({ ok: false, errorCode: 'vendor-recipe-disallowed' });
+    await expect(install('exit 12')).resolves.toMatchObject({ ok: false, errorCode: 'command-failed' });
+    await expect(install('printf updated > "$HOME/updated"')).resolves.toMatchObject({ ok: true, alreadyInstalled: false });
+    await expect(readFile(join(home, 'updated'), 'utf8')).resolves.toBe('updated');
+  });
+
+  posixOnly('updates the resolved vendor executable when the home directory is a symbolic link', async () => {
+    await writeNativeClaude();
+    const linkedHome = join(home, 'linked-home');
+    await symlink(home, linkedHome, 'dir');
+    const result = await installAgentCliForRuntime({
+      runtimeSpec: vendorSpec(),
+      platform,
+      env: { ...env, HOME: linkedHome },
+      intent: 'update',
+      updateTarget: { command: join(linkedHome, '.local', 'bin', 'claude'), source: 'system' },
+      allowVendorRecipeExecution: true,
+    });
+    expect(result).toMatchObject({ ok: true, alreadyInstalled: false });
+    await expect(readFile(join(home, 'updated'), 'utf8')).resolves.toContain('updated');
+  });
+
   posixOnly('never installs a managed copy beside a package-manager install; names its command instead', async () => {
     const packageDir = join(home, 'prefix', 'lib', 'node_modules', 'opencode-ai');
     await mkdir(packageDir, { recursive: true });
