@@ -106,13 +106,18 @@ async function createPreviewSource(input: Readonly<{
             if (maxBytes !== null && byteLength > maxBytes) {
                 throw new Error(PREVIEW_TOO_LARGE_ERROR);
             }
-            const copy = new Uint8Array(bytes);
             if (shouldCollectChunks) {
+                const copy = new Uint8Array(bytes);
                 chunks.push(copy);
+                if (Platform.OS !== 'web') {
+                    if (!nativeSink) throw new Error('Preview cache sink unavailable');
+                    await nativeSink.writeBytes(copy);
+                }
+                return;
             }
             if (Platform.OS !== 'web') {
                 if (!nativeSink) throw new Error('Preview cache sink unavailable');
-                await nativeSink.writeBytes(copy);
+                await nativeSink.writeBytes(bytes);
             }
         },
         close: async () => {
@@ -157,16 +162,23 @@ async function createPreviewSource(input: Readonly<{
 
         let retainedBytes: Uint8Array | undefined;
         if (input.retainBytes) {
-            retainedBytes = new Uint8Array(byteLength);
-            let offset = 0;
-            for (const chunk of chunks) {
-                retainedBytes.set(chunk, offset);
-                offset += chunk.byteLength;
+            if (chunks.length === 1) {
+                retainedBytes = chunks[0]!;
+            } else {
+                retainedBytes = new Uint8Array(byteLength);
+                let offset = 0;
+                for (const chunk of chunks) {
+                    retainedBytes.set(chunk, offset);
+                    offset += chunk.byteLength;
+                }
             }
         }
 
         if (Platform.OS === 'web') {
-            const blob = new Blob(chunks as BlobPart[], { type: mimeType });
+            const blob = new Blob(
+                (retainedBytes ? [retainedBytes] : chunks) as BlobPart[],
+                { type: mimeType },
+            );
             chunks.length = 0;
             const uri = URL.createObjectURL(blob);
             return {

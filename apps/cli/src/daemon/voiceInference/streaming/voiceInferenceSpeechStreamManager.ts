@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { appendFile, mkdir, open, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, rm, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT, DaemonVoiceInferenceSttAppendDiagnosticSchema } from '@happier-dev/protocol/daemon/voiceInference';
@@ -54,14 +54,17 @@ type BaseStreamSession = {
   expiryTimer: ReturnType<typeof setTimeout> | null;
   diagnostics: VoiceSpeechDiagnosticsCaptureContextV1 | null;
   diagnosticWavFilePath: string | null;
+  diagnosticWavHandle: FileHandle | null;
+  diagnosticWavWrittenBytes: number;
   diagnosticCapturePromise: Promise<void> | null;
   streamKey: StreamKeySession | null;
 };
 
-type UploadBridgeStreamSession = BaseStreamSession & Readonly<{
-  mode: 'upload_bridge';
-  wavFilePath: string;
-}>;
+type UploadBridgeStreamSession = BaseStreamSession & {
+  readonly mode: 'upload_bridge';
+  readonly wavFilePath: string;
+  wavHandle: FileHandle | null;
+};
 
 type RuntimeStreamSession = BaseStreamSession & Readonly<{
   mode: 'runtime';
@@ -214,14 +217,38 @@ function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
   return mismatch === 0;
 }
 
-async function finalizePcm16WavFile(filePath: string, dataBytes: number): Promise<void> {
-  const handle = await open(filePath, 'r+');
+async function writeFullBuffer(handle: FileHandle, buffer: Buffer, position: number): Promise<void> {
+  let offset = 0;
+  while (offset < buffer.byteLength) {
+    const { bytesWritten } = await handle.write(buffer, offset, buffer.byteLength - offset, position + offset);
+    if (bytesWritten <= 0) {
+      throw new Error('voice_inference_stream_wav_write_incomplete');
+    }
+    offset += bytesWritten;
+  }
+}
+
+async function openPcm16WavFile(filePath: string): Promise<FileHandle> {
+  const handle = await open(filePath, 'wx+', 0o600);
+  try {
+    await writeFullBuffer(handle, encodeWavHeader(0), 0);
+    return handle;
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    await rm(filePath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function finalizePcm16WavHandle(
+  existingHandle: FileHandle | null,
+  filePath: string,
+  dataBytes: number,
+): Promise<void> {
+  const handle = existingHandle ?? await open(filePath, 'r+');
   try {
     const header = encodeWavHeader(dataBytes);
-    const { bytesWritten } = await handle.write(header, 0, header.byteLength, 0);
-    if (bytesWritten !== header.byteLength) {
-      throw new Error('voice_inference_stream_wav_header_write_incomplete');
-    }
+    await writeFullBuffer(handle, header, 0);
   } finally {
     await handle.close();
   }
@@ -297,6 +324,16 @@ export function createVoiceInferenceSpeechStreamManager(
     session.compatibilityChunks.clear();
     await session.tail.catch(() => undefined);
     session.streamKey?.key.fill(0);
+    if (session.mode === 'upload_bridge' && session.wavHandle) {
+      const handle = session.wavHandle;
+      session.wavHandle = null;
+      await handle.close().catch(() => undefined);
+    }
+    if (session.diagnosticWavHandle) {
+      const handle = session.diagnosticWavHandle;
+      session.diagnosticWavHandle = null;
+      await handle.close().catch(() => undefined);
+    }
     if (session.mode === 'runtime') {
       if (closeOptions?.cancelWorker === true) {
         await session.runtimeSession.cancel().catch(() => undefined);
@@ -330,13 +367,17 @@ export function createVoiceInferenceSpeechStreamManager(
 
   async function appendRuntimeDiagnosticPcm(session: RuntimeStreamSession, pcm: Buffer): Promise<void> {
     const filePath = session.diagnosticWavFilePath;
-    if (!filePath) return;
+    const handle = session.diagnosticWavHandle;
+    if (!filePath || !handle) return;
     try {
-      await appendFile(filePath, pcm);
+      await writeFullBuffer(handle, pcm, 44 + session.diagnosticWavWrittenBytes);
+      session.diagnosticWavWrittenBytes += pcm.byteLength;
     } catch {
       // Diagnostics must never make otherwise healthy STT delivery fail. Stop retaining this
       // capture and remove the incomplete daemon-owned staging file.
       session.diagnosticWavFilePath = null;
+      session.diagnosticWavHandle = null;
+      await handle.close().catch(() => undefined);
       await rm(filePath, { force: true }).catch(() => undefined);
     }
   }
@@ -344,8 +385,10 @@ export function createVoiceInferenceSpeechStreamManager(
   async function finalizeRuntimeDiagnosticCapture(session: RuntimeStreamSession): Promise<void> {
     const filePath = session.diagnosticWavFilePath;
     if (!filePath) return;
+    const handle = session.diagnosticWavHandle;
+    session.diagnosticWavHandle = null;
     try {
-      await finalizePcm16WavFile(filePath, session.totalBytes);
+      await finalizePcm16WavHandle(handle, filePath, session.diagnosticWavWrittenBytes);
       captureCompletedStream(session, filePath);
     } catch {
       // Keep the transcription result independent from best-effort diagnostic persistence.
@@ -448,15 +491,19 @@ export function createVoiceInferenceSpeechStreamManager(
             expiryTimer: null,
             diagnostics,
             diagnosticWavFilePath,
+            diagnosticWavHandle: null,
+            diagnosticWavWrittenBytes: 0,
             diagnosticCapturePromise: null,
             streamKey,
           };
           if (diagnosticWavFilePath) {
             await mkdir(streamRoot, { recursive: true });
-            await writeFile(diagnosticWavFilePath, encodeWavHeader(0), { flag: 'wx', mode: 0o600 });
+            session.diagnosticWavHandle = await openPcm16WavFile(diagnosticWavFilePath);
           }
         } else {
           await mkdir(streamRoot, { recursive: true });
+          const wavFilePath = join(streamRoot, `${streamId}.wav`);
+          const wavHandle = await openPcm16WavFile(wavFilePath);
           session = {
             mode: 'upload_bridge',
             requestId: input.requestId,
@@ -465,7 +512,8 @@ export function createVoiceInferenceSpeechStreamManager(
             generation: 0,
             packId: input.packId,
             language: input.language,
-            wavFilePath: join(streamRoot, `${streamId}.wav`),
+            wavFilePath,
+            wavHandle,
             ackSeq: -1,
             admittedSeq: -1,
             totalBytes: 0,
@@ -480,10 +528,11 @@ export function createVoiceInferenceSpeechStreamManager(
             expiryTimer: null,
             diagnostics,
             diagnosticWavFilePath: null,
+            diagnosticWavHandle: null,
+            diagnosticWavWrittenBytes: 0,
             diagnosticCapturePromise: null,
             streamKey,
           };
-          await writeFile(session.wavFilePath, encodeWavHeader(0), { flag: 'wx', mode: 0o600 });
         }
         const createdSession = session;
         if (!createdSession) {
@@ -682,7 +731,10 @@ export function createVoiceInferenceSpeechStreamManager(
           if (events.some(event => event.type === 'endpoint' && event.transcript)) session.recognizerEndpointObserved = true;
           await appendRuntimeDiagnosticPcm(session, pcm);
         } else {
-          await appendFile(session.wavFilePath, pcm);
+          if (!session.wavHandle) {
+            throw new Error('voice_inference_stream_wav_handle_closed');
+          }
+          await writeFullBuffer(session.wavHandle, pcm, 44 + session.totalBytes);
         }
         session.ackSeq = input.seq;
         session.totalBytes = nextTotalBytes;
@@ -791,7 +843,9 @@ export function createVoiceInferenceSpeechStreamManager(
             events: includeFinishEndpoint(events),
           };
         }
-        await finalizePcm16WavFile(session.wavFilePath, session.totalBytes);
+        const wavHandle = session.wavHandle;
+        session.wavHandle = null;
+        await finalizePcm16WavHandle(wavHandle, session.wavFilePath, session.totalBytes);
         const transcribed = await options.voiceInferenceWorker.transcribeAudio({
           requestId: session.requestId,
           uploadId: session.streamId,

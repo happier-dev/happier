@@ -10,8 +10,32 @@ const MIN_SPEED = 0.5;
 const MAX_SPEED = 2;
 const SPEED_STEP = 0.1;
 
+type CachedSpeedFormatter = Readonly<{
+    ctor: typeof Intl.NumberFormat;
+    locale: string | undefined;
+    formatter: Intl.NumberFormat;
+}>;
+
+let cachedSpeedFormatter: CachedSpeedFormatter | null = null;
+
 function formatSpeed(speed: number): string {
-    return `${new Intl.NumberFormat(getPreferredLanguage(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(speed)}×`;
+    const NumberFormatCtor = typeof Intl === 'object' && Intl !== null ? Intl.NumberFormat : undefined;
+    if (typeof NumberFormatCtor !== 'function') {
+        return `${speed.toFixed(1)}×`;
+    }
+    const locale = getPreferredLanguage();
+    if (
+        !cachedSpeedFormatter
+        || cachedSpeedFormatter.ctor !== NumberFormatCtor
+        || cachedSpeedFormatter.locale !== locale
+    ) {
+        cachedSpeedFormatter = {
+            ctor: NumberFormatCtor,
+            locale,
+            formatter: new NumberFormatCtor(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
+        };
+    }
+    return `${cachedSpeedFormatter.formatter.format(speed)}×`;
 }
 
 /**

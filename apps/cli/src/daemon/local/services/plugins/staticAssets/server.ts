@@ -132,30 +132,56 @@ function requestPathForDeclaredFile(input: Readonly<{
     return `/${relativePath}`;
 }
 
+const VERIFY_READ_CONCURRENCY = 16;
+
 async function readVerifiedArtifactFiles(
     input: StartHostedWebStaticAssetServerInput,
 ): Promise<readonly Readonly<{ relativePath: string; bytes: Uint8Array }>[]> {
-    const files: Readonly<{ relativePath: string; bytes: Uint8Array }>[] = [];
-    for (const relativePath of input.files) {
-        const resolved = await resolveHostedWebStaticAssetRequest({
-            ...input,
-            sourceMaps: {
-                enabled: true,
-                allowedDigests: new Set([input.digest]),
-            },
-            requestPath: requestPathForDeclaredFile({
-                assetRootId: input.assetRootId,
-                entryPath: input.entryPath,
-                relativePath,
-            }),
-        });
-        if (!resolved.ok) {
-            throw new Error(`Hosted-web static asset verification could not resolve '${relativePath}'`);
+    const declaredFiles = input.files;
+    const files = new Array<Readonly<{ relativePath: string; bytes: Uint8Array }>>(declaredFiles.length);
+    const sourceMaps = {
+        enabled: true,
+        allowedDigests: new Set([input.digest]),
+    };
+    let nextIndex = 0;
+    let firstFailure: Readonly<{ index: number; error: unknown }> | null = null;
+    const workerCount = Math.min(VERIFY_READ_CONCURRENCY, declaredFiles.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (true) {
+            const index = nextIndex;
+            if (index >= declaredFiles.length || (firstFailure !== null && index > firstFailure.index)) {
+                return;
+            }
+            nextIndex += 1;
+            const relativePath = declaredFiles[index]!;
+            try {
+                const resolved = await resolveHostedWebStaticAssetRequest({
+                    ...input,
+                    sourceMaps,
+                    requestPath: requestPathForDeclaredFile({
+                        assetRootId: input.assetRootId,
+                        entryPath: input.entryPath,
+                        relativePath,
+                    }),
+                });
+                if (!resolved.ok) {
+                    throw new Error(`Hosted-web static asset verification could not resolve '${relativePath}'`);
+                }
+                const bytes = await readFile(resolved.filePath);
+                files[index] = Object.freeze({
+                    relativePath: resolved.relativePath,
+                    bytes,
+                });
+            } catch (error) {
+                if (firstFailure === null || index < firstFailure.index) {
+                    firstFailure = { index, error };
+                }
+                return;
+            }
         }
-        files.push(Object.freeze({
-            relativePath: resolved.relativePath,
-            bytes: await readFile(resolved.filePath),
-        }));
+    }));
+    if (firstFailure !== null) {
+        throw (firstFailure as Readonly<{ index: number; error: unknown }>).error;
     }
 
     const verification = await input.verifyArtifact({

@@ -379,13 +379,16 @@ export function createVoiceHistoryConsumer<
     assertOperationCurrent(epoch);
     if (sessionId !== expectedSessionId || !capturedScope || !isScopeCurrent()) return null;
     const operationScope = capturedScope;
+    const eligibleIds = sessionIds.filter(id => pagesBySession.get(id) !== false);
+    const settled = await Promise.all(eligibleIds.map(async (id) => ({
+      id,
+      result: await deps.loadOlderMessages(id, operationScope),
+    })));
+    assertOperationCurrent(epoch);
+    if (sessionId !== expectedSessionId) throw new VoiceHistoryOperationSupersededError();
+    if (!isScopeCurrent()) return null;
     let loaded = 0;
-    for (const id of sessionIds) {
-      if (pagesBySession.get(id) === false) continue;
-      const result = await deps.loadOlderMessages(id, operationScope);
-      assertOperationCurrent(epoch);
-      if (sessionId !== expectedSessionId) throw new VoiceHistoryOperationSupersededError();
-      if (!isScopeCurrent()) return null;
+    for (const { id, result } of settled) {
       if (result.status === 'retryable_error') {
         // The canonical pager ATTEMPTED the read and it FAILED, retaining rows and
         // the older cursor so the same read can be retried. Returning it as an
@@ -407,11 +410,13 @@ export function createVoiceHistoryConsumer<
   };
 
   const refreshMessages = async (epoch: number): Promise<void> => {
-    if (!capturedScope) return;
-    for (const id of sessionIds) {
-      await deps.refreshSessionMessages(id, capturedScope);
+    if (!capturedScope || sessionIds.length === 0) return;
+    const operationScope = capturedScope;
+    await Promise.all(sessionIds.map(async (id) => {
+      await deps.refreshSessionMessages(id, operationScope);
       assertOperationCurrent(epoch);
-    }
+    }));
+    assertOperationCurrent(epoch);
   };
 
   const load = async (query: string): Promise<VoiceHistorySnapshot> => {

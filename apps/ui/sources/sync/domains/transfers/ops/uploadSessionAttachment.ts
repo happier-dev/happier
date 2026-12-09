@@ -66,13 +66,47 @@ export async function sessionAttachmentsUploadFile(args: SessionAttachmentUpload
             if (!root) return { success: false, error: 'Invalid attachment relativePath', errorCode: 'attachment_source_unavailable' };
             const entries = folder.entries.map(entry => ({ ...entry, path: resolveUploadRelativePath(root, entry.relativePath) }));
             if (entries.some(entry => !entry.path)) return { success: false, error: 'Invalid attachment relativePath', errorCode: 'attachment_source_unavailable' };
+            const FOLDER_PREFLIGHT_CONCURRENCY = 16;
+            const sizes = new Array<number>(entries.length);
+            let nextIndex = 0;
+            let preflightFailure: Readonly<{ index: number; result: SessionAttachmentsUploadFileResult }> | null = null;
+            const workerCount = Math.min(FOLDER_PREFLIGHT_CONCURRENCY, entries.length);
+            await Promise.all(Array.from({ length: workerCount }, async () => {
+                while (true) {
+                    const index = nextIndex;
+                    if (index >= entries.length || (preflightFailure !== null && index > preflightFailure.index)) return;
+                    nextIndex += 1;
+                    assertCurrent();
+                    const size = await resolveLocalUploadSourceSizeBytes(entries[index]!.source);
+                    assertCurrent();
+                    if (size == null || size < 0) {
+                        if (preflightFailure === null || index < preflightFailure.index) {
+                            preflightFailure = {
+                                index,
+                                result: { success: false, error: 'Unknown attachment size', errorCode: 'attachment_source_unavailable' },
+                            };
+                        }
+                        return;
+                    }
+                    if (size > args.config.maxFileBytes) {
+                        if (preflightFailure === null || index < preflightFailure.index) {
+                            preflightFailure = {
+                                index,
+                                result: { success: false, error: 'File exceeds maximum allowed size', errorCode: 'attachment_too_large' },
+                            };
+                        }
+                        return;
+                    }
+                    sizes[index] = size;
+                }
+            }));
+            assertCurrent();
+            if (preflightFailure !== null) {
+                return (preflightFailure as Readonly<{ index: number; result: SessionAttachmentsUploadFileResult }>).result;
+            }
             let totalBytes = 0;
-            for (const entry of entries) {
-                const size = await resolveLocalUploadSourceSizeBytes(entry.source);
-                assertCurrent();
-                if (size == null || size < 0) return { success: false, error: 'Unknown attachment size', errorCode: 'attachment_source_unavailable' };
-                if (size > args.config.maxFileBytes) return { success: false, error: 'File exceeds maximum allowed size', errorCode: 'attachment_too_large' };
-                totalBytes += size;
+            for (let index = 0; index < sizes.length; index += 1) {
+                totalBytes += sizes[index]!;
             }
             const directories = folder.directories ?? [];
             if (directories.some(directory => !resolveUploadRelativePath(root, directory))) return { success: false, error: 'Invalid attachment directory path', errorCode: 'attachment_source_unavailable' };

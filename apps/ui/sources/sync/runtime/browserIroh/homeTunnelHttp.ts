@@ -98,6 +98,7 @@ const RESPONSE_HOP_BY_HOP_HEADERS: readonly string[] = [
 const CRLF = '\r\n';
 const EMPTY_BYTES = new Uint8Array(0);
 const ENCODER = new TextEncoder();
+const FINAL_CHUNK_BYTES = ENCODER.encode(`0${CRLF}${CRLF}`);
 const DECODER = new TextDecoder();
 const HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/u;
 const STATUS_LINE_PATTERN = /^HTTP\/1\.[01] (\d{3})(?: (.*))?$/u;
@@ -557,7 +558,7 @@ async function writeChunkedBody(
                 ));
             }
         }
-        await write(ENCODER.encode(`0${CRLF}${CRLF}`));
+        await write(FINAL_CHUNK_BYTES);
     } catch (error) {
         // The source may own a file, generator, or network reader. Once this
         // carrier cannot consume it, cancellation is part of releasing that
@@ -575,7 +576,8 @@ function encodeChunk(payload: Uint8Array): Uint8Array {
     const framed = new Uint8Array(header.byteLength + payload.byteLength + 2);
     framed.set(header, 0);
     framed.set(payload, header.byteLength);
-    framed.set(ENCODER.encode(CRLF), header.byteLength + payload.byteLength);
+    framed[header.byteLength + payload.byteLength] = 13;
+    framed[header.byteLength + payload.byteLength + 1] = 10;
     return framed;
 }
 
@@ -587,41 +589,132 @@ function encodeChunk(payload: Uint8Array): Uint8Array {
  * cancellation/cleanup path, rather than imposing a guessed HTTP size quota.
  */
 class ResponseByteReader {
-    private buffered: Uint8Array = EMPTY_BYTES;
+    private chunks: Uint8Array[] = [];
+    private chunkIndex = 0;
+    private chunkOffset = 0;
+    private bufferedBytes = 0;
     private ended = false;
 
     constructor(private readonly read: (maxBytes: number) => Promise<Readonly<{ bytes: Uint8Array; done: boolean }>>) {}
 
     /** Bounded inspection of bytes already admitted by the one parser read. */
     hasBufferedBytes(): boolean {
-        return this.buffered.byteLength > 0;
+        return this.bufferedBytes > 0;
+    }
+
+    private compactQueue(): void {
+        if (this.chunkIndex === this.chunks.length) {
+            this.chunks.length = 0;
+            this.chunkIndex = 0;
+            this.chunkOffset = 0;
+        } else if (this.chunkIndex >= 64 && this.chunkIndex * 2 >= this.chunks.length) {
+            this.chunks = this.chunks.slice(this.chunkIndex);
+            this.chunkIndex = 0;
+        }
     }
 
     private async fill(): Promise<void> {
         if (this.ended) return;
         const { bytes, done } = await this.read(RESPONSE_READ_CHUNK_BYTES);
         if (bytes.byteLength > 0) {
-            if (this.buffered.byteLength === 0) {
-                this.buffered = bytes;
-            } else {
-                const merged = new Uint8Array(this.buffered.byteLength + bytes.byteLength);
-                merged.set(this.buffered, 0);
-                merged.set(bytes, this.buffered.byteLength);
-                this.buffered = merged;
-            }
+            this.chunks.push(bytes);
+            this.bufferedBytes += bytes.byteLength;
         }
         if (done) this.ended = true;
     }
 
+    private consume(count: number): Uint8Array {
+        if (count === 0) return EMPTY_BYTES;
+        const head = this.chunks[this.chunkIndex]!;
+        const headAvailable = head.byteLength - this.chunkOffset;
+        if (count <= headAvailable) {
+            const slice = head.subarray(this.chunkOffset, this.chunkOffset + count);
+            this.chunkOffset += count;
+            this.bufferedBytes -= count;
+            if (this.chunkOffset === head.byteLength) {
+                this.chunkIndex += 1;
+                this.chunkOffset = 0;
+                this.compactQueue();
+            }
+            return slice;
+        }
+        const out = new Uint8Array(count);
+        let written = 0;
+        while (written < count) {
+            const current = this.chunks[this.chunkIndex]!;
+            const available = current.byteLength - this.chunkOffset;
+            const toCopy = Math.min(count - written, available);
+            out.set(current.subarray(this.chunkOffset, this.chunkOffset + toCopy), written);
+            written += toCopy;
+            this.chunkOffset += toCopy;
+            this.bufferedBytes -= toCopy;
+            if (this.chunkOffset === current.byteLength) {
+                this.chunkIndex += 1;
+                this.chunkOffset = 0;
+            }
+        }
+        this.compactQueue();
+        return out;
+    }
+
+    private skip(count: number): void {
+        let remaining = count;
+        while (remaining > 0) {
+            const current = this.chunks[this.chunkIndex]!;
+            const available = current.byteLength - this.chunkOffset;
+            const toSkip = Math.min(remaining, available);
+            remaining -= toSkip;
+            this.chunkOffset += toSkip;
+            this.bufferedBytes -= toSkip;
+            if (this.chunkOffset === current.byteLength) {
+                this.chunkIndex += 1;
+                this.chunkOffset = 0;
+            }
+        }
+        this.compactQueue();
+    }
+
     /** Reads through the next CRLFCRLF and returns the block before it. */
     async readHeadBlock(): Promise<string> {
-        let searchFrom = 0;
+        let scanChunkIdx = this.chunkIndex;
+        let scanOffset = this.chunkOffset;
+        let scannedBytes = 0;
+        let matched = 0;
         for (;;) {
-            const terminator = indexOfHeadTerminator(this.buffered, searchFrom);
-            if (terminator >= 0) {
-                const block = DECODER.decode(this.buffered.subarray(0, terminator));
-                this.buffered = this.buffered.subarray(terminator + 4);
-                return block;
+            while (scanChunkIdx < this.chunks.length) {
+                const chunk = this.chunks[scanChunkIdx]!;
+                let offset = scanOffset;
+                while (offset < chunk.byteLength) {
+                    if (matched === 0) {
+                        const cr = chunk.indexOf(13, offset);
+                        if (cr === -1) {
+                            scannedBytes += chunk.byteLength - offset;
+                            offset = chunk.byteLength;
+                            break;
+                        }
+                        scannedBytes += cr - offset + 1;
+                        offset = cr + 1;
+                        matched = 1;
+                        continue;
+                    }
+                    const byte = chunk[offset]!;
+                    scannedBytes += 1;
+                    offset += 1;
+                    if (matched === 1) {
+                        matched = byte === 10 ? 2 : byte === 13 ? 1 : 0;
+                    } else if (matched === 2) {
+                        matched = byte === 13 ? 3 : 0;
+                    } else if (byte === 10) {
+                        const headLength = scannedBytes - 4;
+                        const block = DECODER.decode(this.consume(headLength));
+                        this.skip(4);
+                        return block;
+                    } else {
+                        matched = byte === 13 ? 1 : 0;
+                    }
+                }
+                scanChunkIdx += 1;
+                scanOffset = 0;
             }
             if (this.ended) {
                 throw new BrowserIrohHttpError(
@@ -629,20 +722,41 @@ class ResponseByteReader {
                     'Browser Iroh stream ended inside the response head',
                 );
             }
-            searchFrom = Math.max(0, this.buffered.byteLength - 3);
             await this.fill();
         }
     }
 
     /** Reads one CRLF-terminated line, without the terminator. */
     async readLine(): Promise<string> {
-        let searchFrom = 0;
+        let scanChunkIdx = this.chunkIndex;
+        let scanOffset = this.chunkOffset;
+        let scannedBytes = 0;
+        let prevWasCr = false;
         for (;;) {
-            const terminator = indexOfCrlf(this.buffered, searchFrom);
-            if (terminator >= 0) {
-                const line = DECODER.decode(this.buffered.subarray(0, terminator));
-                this.buffered = this.buffered.subarray(terminator + 2);
-                return line;
+            while (scanChunkIdx < this.chunks.length) {
+                const chunk = this.chunks[scanChunkIdx]!;
+                let offset = scanOffset;
+                while (offset < chunk.byteLength) {
+                    const lf = chunk.indexOf(10, offset);
+                    if (lf === -1) {
+                        prevWasCr = chunk[chunk.byteLength - 1] === 13;
+                        scannedBytes += chunk.byteLength - offset;
+                        offset = chunk.byteLength;
+                        break;
+                    }
+                    const isCrlf = lf === offset ? prevWasCr : chunk[lf - 1] === 13;
+                    if (isCrlf) {
+                        const lineLength = scannedBytes + (lf - offset) - 1;
+                        const line = DECODER.decode(this.consume(lineLength));
+                        this.skip(2);
+                        return line;
+                    }
+                    scannedBytes += lf - offset + 1;
+                    offset = lf + 1;
+                    prevWasCr = false;
+                }
+                scanChunkIdx += 1;
+                scanOffset = 0;
             }
             if (this.ended) {
                 throw new BrowserIrohHttpError(
@@ -650,20 +764,27 @@ class ResponseByteReader {
                     'Browser Iroh stream ended inside a framed response body',
                 );
             }
-            searchFrom = Math.max(0, this.buffered.byteLength - 1);
             await this.fill();
         }
     }
 
     /** Up to `maxBytes` buffered bytes; empty means the peer stopped sending. */
     async take(maxBytes: number): Promise<Uint8Array> {
-        while (this.buffered.byteLength === 0) {
+        while (this.bufferedBytes === 0) {
             if (this.ended) return EMPTY_BYTES;
             await this.fill();
         }
-        const size = Math.min(maxBytes, this.buffered.byteLength);
-        const taken = this.buffered.subarray(0, size);
-        this.buffered = this.buffered.subarray(size);
+        const head = this.chunks[this.chunkIndex]!;
+        const available = head.byteLength - this.chunkOffset;
+        const size = Math.min(maxBytes, available);
+        const taken = head.subarray(this.chunkOffset, this.chunkOffset + size);
+        this.chunkOffset += size;
+        this.bufferedBytes -= size;
+        if (this.chunkOffset === head.byteLength) {
+            this.chunkIndex += 1;
+            this.chunkOffset = 0;
+            this.compactQueue();
+        }
         return taken;
     }
 
@@ -684,22 +805,6 @@ class ResponseByteReader {
             if (line.length === 0) return;
         }
     }
-}
-
-function indexOfHeadTerminator(bytes: Uint8Array, from: number): number {
-    for (let index = from; index + 3 < bytes.byteLength; index += 1) {
-        if (bytes[index] === 13 && bytes[index + 1] === 10 && bytes[index + 2] === 13 && bytes[index + 3] === 10) {
-            return index;
-        }
-    }
-    return -1;
-}
-
-function indexOfCrlf(bytes: Uint8Array, from: number): number {
-    for (let index = from; index + 1 < bytes.byteLength; index += 1) {
-        if (bytes[index] === 13 && bytes[index + 1] === 10) return index;
-    }
-    return -1;
 }
 
 type ResponseHead = Readonly<{
