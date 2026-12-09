@@ -236,6 +236,7 @@ import { createDaemonMachineReachabilityRoutes } from '@/machines/reachability/c
 import { createMachineVitalsSampler, type MachineVitalsSampler } from './vitals/createMachineVitalsSampler';
 import { registerMachineVitalsLiveStream } from './vitals/registerMachineVitalsLiveStream';
 import { machineNativeEffectAdmission } from './local/services/launch/machineNativeEffectAdmission';
+import { machineServiceAdmissionFailure } from './local/services/launch/machineServiceFailure';
 import { createMachineVitalsReader } from './vitals/createMachineVitalsReader';
 import { createMinuteHistoryStore } from './vitals/history/minuteHistoryStore';
 import { createMachineResourceSummary, type MachineResourceSummary } from './resources/machineResourceSummary';
@@ -2160,6 +2161,9 @@ export async function startDaemon(
       executeClientAction: createClientActionMachineRpcExecutor(() => apiMachineForSessions),
       machineActionDirectTargetTransport: {
         machineId,
+        machineServiceAction: request => apiMachineForSessions
+          ? apiMachineForSessions.executeMachineServiceAction(request)
+          : Promise.resolve(machineServiceAdmissionFailure('service.runtime.port')),
         invoke: async (method, request, options) => {
           const machine = apiMachineForSessions;
           if (!machine) throw Object.assign(new Error('Machine transport is unavailable'), { code: 'machine_transport_unavailable' });
