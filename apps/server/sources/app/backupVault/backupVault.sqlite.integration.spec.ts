@@ -763,13 +763,18 @@ describe('Backup Vault B2 admission', () => {
         expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.b2-attached.v1:${accountId}` } })).toBeNull();
     });
 
-    it('allows a paid renewal after expired Vault cleanup fails', async () => {
+    it.each(['provider failure', 'process exit'] as const)('allows a paid renewal after Vault cleanup stops on %s', async (failure) => {
         await markBackupVaultAttached(accountId);
         await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`,
             value: new Date(Date.now() - 31 * 86_400_000).toISOString() } });
         await deliverRecordedLapseNotices();
-        const unavailableEnv = { ...process.env, HAPPIER_BACKUP_VAULT__B2: '' };
-        expect(await eraseExpiredBackupVaultForAccount(accountId, unavailableEnv)).toBe(false);
+        if (failure === 'process exit') {
+            await db.simpleCache.create({ data: { key: `backup-vault.deleting.v1:${accountId}`,
+                value: 'interrupted-worker', createdAt: new Date(Date.now() - 3_600_000) } });
+        } else {
+            const unavailableEnv = { ...process.env, HAPPIER_BACKUP_VAULT__B2: '' };
+            expect(await eraseExpiredBackupVaultForAccount(accountId, unavailableEnv)).toBe(false);
+        }
         expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.b2-attached.v1:${accountId}` } })).not.toBeNull();
         const polar: PolarClient = { listSubscriptionsForRef: async () => [{ id: 'renewed-vault', product_id: productId,
             status: 'active', recurring_interval: 'month', units: 1 }], listOrdersForRef: async () => [] };
@@ -777,6 +782,34 @@ describe('Backup Vault B2 admission', () => {
         expect(await db.simpleCache.findUnique({ where: { key: `billing.polar-backup-vault.v1:${accountId}` } })).not.toBeNull();
         expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.lapsed-at.v1:${accountId}` } })).toBeNull();
         expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.deleting.v1:${accountId}` } })).toBeNull();
+    });
+
+    it('rechecks Polar before resuming destructive cleanup after a process exit', async () => {
+        await markBackupVaultAttached(accountId);
+        await db.simpleCache.createMany({ data: [
+            { key: `backup-vault.lapsed-at.v1:${accountId}`, value: new Date(Date.now() - 31 * 86_400_000).toISOString() },
+            { key: `backup-vault.deleting.v1:${accountId}`, value: 'interrupted-worker', createdAt: new Date(Date.now() - 3_600_000) },
+        ] });
+        await db.globalLock.create({ data: { key: `backup-vault.deleting.v1:${accountId}`,
+            value: 'expired-lease', expiresAt: new Date(Date.now() - 3_600_000) } });
+        await deliverRecordedLapseNotices();
+        const fetchImpl = vi.fn<typeof fetch>(async input => {
+            const path = new URL(String(input)).pathname;
+            if (path.endsWith('/b2_authorize_account')) return Response.json({ accountId: 'operator-account',
+                apiInfo: { storageApi: { apiUrl: 'https://api001.backblazeb2.com' } }, authorizationToken: 'operator-token' });
+            if (path.endsWith('/b2_list_keys')) return Response.json({ keys: [] });
+            if (path.endsWith('/b2_list_file_versions')) return Response.json({ files: [] });
+            throw new Error(`unexpected B2 operation: ${path}`);
+        });
+        vi.stubGlobal('fetch', fetchImpl);
+        const renewed: Pick<PolarClient, 'listSubscriptionsForRef'> = { listSubscriptionsForRef: async () => [{
+            id: 'renewed-vault', product_id: productId, status: 'active', recurring_interval: 'month', units: 1,
+        }] };
+        expect(await eraseExpiredBackupVaultForAccount(accountId, process.env, new Date(), renewed)).toBeNull();
+        expect(fetchImpl).not.toHaveBeenCalled();
+        const lapsed = { listSubscriptionsForRef: async () => [] };
+        expect(await eraseExpiredBackupVaultForAccount(accountId, process.env, new Date(), lapsed)).toBe(true);
+        expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.b2-attached.v1:${accountId}` } })).toBeNull();
     });
 
     it('keeps a cleanup claim exclusive until its B2 attempt finishes', async () => {
@@ -803,7 +836,6 @@ describe('Backup Vault B2 admission', () => {
         let secondResult: boolean | null;
         try {
             secondResult = await eraseExpiredBackupVaultForAccount(accountId, process.env, new Date(), lapsedPolar);
-            expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.deleting.v1:${accountId}` } })).not.toBeNull();
             await expect(reconcileBillingForRef(accountId, { env: process.env, polar }))
                 .rejects.toThrow('backup_vault_cleanup_in_progress');
         } finally {

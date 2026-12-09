@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { acquireGlobalLock, isGlobalLockHeldInTx, MIN_GLOBAL_LOCK_TTL_MS, startGlobalLockLeaseMaintenance } from '@/storage/globalLock';
 import { afterTx, inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { createPolarClient, readPolarConfig, type PolarClient } from '@/app/billing/polarClient';
 import { isPossibleActiveBackupVaultSubscription } from '@/app/billing/polarProductFacts';
@@ -54,8 +54,13 @@ export async function markBackupVaultLapsedInTx(tx: Tx, accountId: string, now: 
 }
 
 export async function clearBackupVaultLapseInTx(tx: Tx, accountId: string): Promise<void> {
-    const deleting = await tx.simpleCache.findUnique({ where: { key: deletingKey(accountId) }, select: { key: true } });
-    if (deleting) throw new Error('backup_vault_cleanup_in_progress');
+    if (await isGlobalLockHeldInTx(tx, deletingKey(accountId))) throw new Error('backup_vault_cleanup_in_progress');
+    await clearLapseRecordsInTx(tx, accountId);
+}
+
+async function clearLapseRecordsInTx(tx: Tx, accountId: string): Promise<void> {
+    // Pre-lease workers could leave this legacy marker indefinitely after exiting.
+    await tx.simpleCache.deleteMany({ where: { key: deletingKey(accountId) } });
     await tx.simpleCache.deleteMany({ where: { key: lapseKey(accountId) } });
     await tx.simpleCache.deleteMany({ where: { key: lapsePurchaseKey(accountId) } });
     await tx.simpleCache.deleteMany({ where: { key: { startsWith: `backup-vault.notice.v1:${accountId}:` } } });
@@ -86,26 +91,26 @@ export async function markBackupVaultAttached(accountId: string): Promise<void> 
 /** Idempotent cancellation/erasure cleanup. A failed B2 call retains custody for the next retry. */
 export async function eraseBackupVaultForAccount(accountId: string, env: NodeJS.ProcessEnv,
     fetchImpl: typeof fetch = fetch): Promise<boolean> {
+    return eraseAttachedBackupVault(accountId, env, fetchImpl, tx => clearLapseRecordsInTx(tx, accountId));
+}
+
+async function eraseAttachedBackupVault(accountId: string, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch,
+    finalize: (tx: Tx) => Promise<void>, signal?: AbortSignal): Promise<boolean> {
     const key = markerKey(accountId);
     const attached = await inReadSnapshot(tx => tx.simpleCache.findUnique({ where: { key }, select: { key: true } }),
         { singleStatementRead: true });
-    if (!attached) {
-        await inTx(async tx => {
-            await tx.simpleCache.deleteMany({ where: { key: deletingKey(accountId) } });
-            await clearBackupVaultLapseInTx(tx, accountId);
-        });
-        return true;
-    }
-    const config = readBackupVaultB2Config(env);
-    if (!config) return false;
     try {
-        const b2 = await openBackupVaultB2(config, fetchImpl);
-        await b2.erasePrefix(backupVaultPrefix(accountId));
+        if (attached) {
+            const config = readBackupVaultB2Config(env);
+            if (!config) return false;
+            const b2 = await openBackupVaultB2(config, fetchImpl, signal);
+            await b2.erasePrefix(backupVaultPrefix(accountId));
+        }
         await inTx(async tx => {
-            await tx.simpleCache.deleteMany({ where: { key } });
-            await tx.simpleCache.deleteMany({ where: { key: deletingKey(accountId) } });
-            await clearBackupVaultLapseInTx(tx, accountId);
-        });
+            signal?.throwIfAborted();
+            await finalize(tx);
+            if (attached) await tx.simpleCache.deleteMany({ where: { key } });
+        }, { isolationLevel: 'Serializable', signal });
         return true;
     } catch { return false; }
 }
@@ -113,7 +118,6 @@ export async function eraseBackupVaultForAccount(accountId: string, env: NodeJS.
 /** Claim destructive cleanup before contacting B2; a renewal must wait until it finishes. */
 export async function eraseExpiredBackupVaultForAccount(accountId: string, env: NodeJS.ProcessEnv,
     now = new Date(), polar?: Pick<PolarClient, 'listSubscriptionsForRef'>): Promise<boolean | null> {
-    const claimId = randomUUID();
     const claimed = await inTx(async tx => {
         const [lapse, active, purchase] = await Promise.all([
             tx.simpleCache.findUnique({ where: { key: lapseKey(accountId) }, select: { value: true } }),
@@ -125,13 +129,11 @@ export async function eraseExpiredBackupVaultForAccount(accountId: string, env: 
         if (!Number.isFinite(lapsedAt) || now.getTime() < lapsedAt + BACKUP_VAULT_GRACE_MS) return null;
         const noticeFloor = await readBackupVaultNoticesEraseFloorInTx(tx, accountId, lapse.value);
         if (noticeFloor === null || now.getTime() < noticeFloor) return null;
-        const key = deletingKey(accountId);
-        const claim = await tx.simpleCache.upsert({ where: { key }, create: { key, value: claimId },
-            update: {}, select: { value: true } });
-        return claim.value === claimId ? { purchase: parseBackupVaultLapsePurchase(purchase?.value) } : null;
+        const lease = await acquireGlobalLock({ key: deletingKey(accountId), ttlMs: MIN_GLOBAL_LOCK_TTL_MS }, tx);
+        return lease ? { lease, purchase: parseBackupVaultLapsePurchase(purchase?.value) } : null;
     }, { isolationLevel: 'Serializable' });
     if (!claimed) return null;
-    let erased = false;
+    const maintenance = startGlobalLockLeaseMaintenance(claimed.lease);
     try {
         const catalog = readBackupVaultConfig(env);
         const polarConfig = readPolarConfig(env);
@@ -145,10 +147,15 @@ export async function eraseExpiredBackupVaultForAccount(accountId: string, env: 
             warn({ module: 'backup-vault', reason: 'polar_cleanup_proof_unavailable' }, 'Vault cleanup deferred');
             return false;
         }
-        erased = await eraseBackupVaultForAccount(accountId, env);
-        return erased;
+        return await eraseAttachedBackupVault(accountId, env, fetch, async tx => {
+            if (!await claimed.lease.isHeldInTx(tx)) throw new Error('backup_vault_cleanup_lease_lost');
+            await clearLapseRecordsInTx(tx, accountId);
+        }, maintenance.signal);
     } finally {
-        if (!erased) await inTx(tx => tx.simpleCache.deleteMany({ where: { key: deletingKey(accountId), value: claimId } }));
+        maintenance.abort();
+        await claimed.lease.release().catch(() => {
+            warn({ module: 'backup-vault', reason: 'cleanup_lease_release_failed' }, 'Vault cleanup lease will expire');
+        });
     }
 }
 

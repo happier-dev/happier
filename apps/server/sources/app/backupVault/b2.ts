@@ -54,9 +54,11 @@ export function backupVaultPrefix(accountId: string): string {
 }
 
 /** B2 Native API v4 boundary; it never handles the restic repository password. */
-export async function openBackupVaultB2(config: BackupVaultB2Config, fetchImpl: typeof fetch = fetch) {
+export async function openBackupVaultB2(config: BackupVaultB2Config, fetchImpl: typeof fetch = fetch, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const auth = AuthorizeSchema.parse(await (async () => {
         const response = await fetchImpl('https://api.backblazeb2.com/b2api/v4/b2_authorize_account', {
+            signal,
             headers: { authorization: `Basic ${Buffer.from(`${config.applicationKeyId}:${config.applicationKey}`).toString('base64')}` },
         });
         if (!response.ok) throw new Error('backup_vault_b2_authorization_failed');
@@ -67,9 +69,10 @@ export async function openBackupVaultB2(config: BackupVaultB2Config, fetchImpl: 
         throw new Error('backup_vault_b2_api_url_invalid');
     }
     const call = async (method: string, body: Record<string, unknown>) => {
+        signal?.throwIfAborted();
         const response = await fetchImpl(new URL(`/b2api/v4/${method}`, apiUrl).href, {
             method: 'POST', headers: { authorization: auth.authorizationToken, 'content-type': 'application/json' },
-            body: JSON.stringify(body),
+            body: JSON.stringify(body), signal,
         });
         if (!response.ok) throw new Error(`backup_vault_b2_${method}_failed`);
         return await response.json() as unknown;
