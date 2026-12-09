@@ -172,8 +172,8 @@ describe('createPiJsonStreamRpcClient', () => {
       writeStarted.resolve();
       throw new PluginError({
         code: 'PLUGIN_EXEC_CLIENT_DISPOSED',
-        message: 'Plugin exec client stream is closed',
-        details: { jsonStreamWriteOutcome: 'rejected_before_write' },
+        message: 'The transport finished reading records',
+        details: { jsonStreamCloseReason: 'eof' },
       });
     });
 
@@ -183,6 +183,16 @@ describe('createPiJsonStreamRpcClient', () => {
 
     await expect(request).rejects.toThrow(/signal SIGTERM/u);
     expect(harness.wait).toHaveBeenCalledOnce();
+  });
+
+  it('settles explicit disposal promptly before a process result is available', async () => {
+    const disposed = new PluginError({
+      code: 'PLUGIN_EXEC_CLIENT_DISPOSED',
+      message: 'Plugin exec client stream is closed',
+    });
+    const harness = createHarness(async () => { throw disposed; });
+
+    await expect(harness.client.send({ type: 'get_state' }, 100)).rejects.toBe(disposed);
   });
 
   it('keeps a non-clean write failure authoritative when process termination races first', async () => {

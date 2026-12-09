@@ -1,7 +1,7 @@
 /** @moduleRealm daemon */
 import { randomUUID } from 'node:crypto';
 
-import { PluginError } from '../errors.js';
+import { isPluginError, PluginError } from '../errors.js';
 import { isRecord, type JsonValue } from '../identity.js';
 import type { PluginProcessResult, PluginProtocolClientHandle } from '../services/io.js';
 
@@ -19,7 +19,8 @@ type PendingCommand = {
 function awaitsProcessResult(error: unknown): boolean {
   if (!(error instanceof Error) || !('code' in error)) return false;
   return error.code === 'PLUGIN_EXEC_CLIENT_EXITED'
-    || (error.code === 'PLUGIN_EXEC_CLIENT_DISPOSED' && error.message === 'Plugin exec client stream is closed');
+    || (error.code === 'PLUGIN_EXEC_CLIENT_DISPOSED' && isPluginError(error)
+      && isRecord(error.details) && error.details.jsonStreamCloseReason === 'eof');
 }
 
 /** Correlate `{type, id}` commands with native `{type: 'response', id}` records. */

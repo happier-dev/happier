@@ -39,7 +39,9 @@ export type JsonStreamProcessClient = Readonly<{
 export const DEFAULT_JSON_STREAM_MAX_FRAME_BYTES = 1024 * 1024;
 
 function createClosedError(): PluginExecClientError {
-    return new PluginExecClientError('PLUGIN_EXEC_CLIENT_DISPOSED', 'Plugin exec client stream is closed');
+    return new PluginExecClientError('PLUGIN_EXEC_CLIENT_DISPOSED', 'Plugin exec client stream is closed', {
+        details: { jsonStreamCloseReason: 'eof' },
+    });
 }
 
 export function createJsonStreamProcessClient(params: CreateJsonStreamProcessClientParams): JsonStreamProcessClient {

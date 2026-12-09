@@ -146,6 +146,7 @@ describe('A.13p.1 stream protocol clients', () => {
             kind: 'rejected_before_write',
             error: {
                 code: 'PLUGIN_EXEC_CLIENT_DISPOSED',
+                details: { jsonStreamCloseReason: 'eof' },
             },
         });
         expect(writes).toEqual([]);
