@@ -21,7 +21,7 @@ function staticallyImportsReleaseRuntime(entry, seen = new Set()) {
 }
 
 function releaseRuntimeScripts(run) {
-  return [...String(run ?? '').matchAll(/\bnode\s+"?[^\s"]*?(scripts\/[\w./-]+\.mjs)/g)]
+  return [...String(run ?? '').matchAll(/\bnode\s+(?:(?:--conditions=[^\s]+|--import\s+[^\s]+)\s+)*"?[^\s"]*?(scripts\/[\w./-]+\.mjs)/g)]
     .map((match) => match[1])
     .filter((script) => staticallyImportsReleaseRuntime(join(repoRoot, script)));
 }
@@ -34,7 +34,7 @@ function localActionRuns(uses) {
 }
 
 function providesReleaseRuntime(step) {
-  if (step.uses === './.github/actions/install-signing-dependencies') return true;
+  if (/\.github\/actions\/install-signing-dependencies$/.test(String(step.uses ?? ''))) return true;
   if (!/\.github\/actions\/install-pnpm-dependencies$/.test(String(step.uses ?? ''))) return false;
   if (step.with?.['release-tooling'] === 'true' || step.with?.['prepared-artifact']) return true;
   // A full install runs release-runtime's own postinstall build.

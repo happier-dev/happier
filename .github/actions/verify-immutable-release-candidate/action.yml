@@ -37,7 +37,7 @@ runs:
         control_dir="$GITHUB_WORKSPACE/.release-control"
         # The candidate inspector owns each product's immutable tag and signed checksum envelope.
         identity_output="$(mktemp "$RUNNER_TEMP/happier-candidate-identity-XXXXXX")"
-        node "$control_dir/scripts/pipeline/release/lib/immutable-release-candidate.mjs" \
+        node --conditions=happier-source --import "$control_dir/packages/cli-common/registerSourceRuntime.mjs" "$control_dir/scripts/pipeline/release/lib/immutable-release-candidate.mjs" \
           --describe \
           --product "$CANDIDATE_PRODUCT" \
           --version "$CANDIDATE_VERSION" \
@@ -46,7 +46,7 @@ runs:
         test -n "$candidate_tag"
         # The tag is observed before and after the download, so a retarget in between fails closed.
         verify_candidate_tag_identity() {
-          node "$control_dir/scripts/pipeline/release/verify-release-candidate-identity.mjs" \
+          node --conditions=happier-source --import "$control_dir/packages/cli-common/registerSourceRuntime.mjs" "$control_dir/scripts/pipeline/release/verify-release-candidate-identity.mjs" \
             --repository "$REPOSITORY" \
             --channel "$RELEASE_CHANNEL" \
             --candidate-source-sha "$CANDIDATE_SOURCE_SHA" \
@@ -56,7 +56,7 @@ runs:
         verify_candidate_tag_identity
 
         candidate_dir="$(mktemp -d "$RUNNER_TEMP/happier-verify-${CANDIDATE_PRODUCT}-XXXXXX")"
-        node "$control_dir/scripts/pipeline/github/download-release-assets.mjs" \
+        node --conditions=happier-source --import "$control_dir/packages/cli-common/registerSourceRuntime.mjs" "$control_dir/scripts/pipeline/github/download-release-assets.mjs" \
           --repository "$REPOSITORY" \
           --tag "$candidate_tag" \
           --directory "$candidate_dir"
@@ -74,13 +74,13 @@ runs:
         control_dir="$GITHUB_WORKSPACE/.release-control"
         # Bind the downloaded files to the tag's own signed envelope; no unsigned asset may ride along.
         inspection_output="$(mktemp "$RUNNER_TEMP/happier-candidate-inspection-XXXXXX")"
-        node "$control_dir/scripts/pipeline/release/lib/immutable-release-candidate.mjs" \
+        node --conditions=happier-source --import "$control_dir/packages/cli-common/registerSourceRuntime.mjs" "$control_dir/scripts/pipeline/release/lib/immutable-release-candidate.mjs" \
           --directory "$CANDIDATE_DIR" \
           --source-tag "$CANDIDATE_TAG" \
           --github-output "$inspection_output"
         checksums="$(sed -n 's/^checksums=//p' "$inspection_output")"
         test -n "$checksums"
-        node "$control_dir/scripts/pipeline/release/verify-artifacts.mjs" \
+        node --conditions=happier-source --import "$control_dir/packages/cli-common/registerSourceRuntime.mjs" "$control_dir/scripts/pipeline/release/verify-artifacts.mjs" \
           --artifacts-dir "$CANDIDATE_DIR" \
           --checksums "$checksums" \
           --public-key "$control_dir/scripts/release/installers/happier-release.pub" \

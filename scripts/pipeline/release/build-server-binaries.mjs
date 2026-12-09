@@ -2,7 +2,7 @@
 
 // @ts-check
 
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { mkdir, rm, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 
@@ -64,7 +64,8 @@ async function main() {
     process.env.HAPPIER_BUILD_DB_PROVIDERS ?? process.env.HAPPY_BUILD_DB_PROVIDERS ?? 'all',
   ).trim() || 'all';
   // The embedded ui-web/current must match the server's channel (#846).
-  const uiWebDistPath = await prepareUiWebDist({
+  const preparedUiWebDist = String(kv.get('--ui-web-dist') ?? '').trim();
+  const uiWebDistPath = preparedUiWebDist ? resolve(repoRoot, preparedUiWebDist) : await prepareUiWebDist({
     repoRoot,
     env: { ...process.env, ...resolveUiWebBuildEnvForChannel(channel, process.env) },
   });

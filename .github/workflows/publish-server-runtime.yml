@@ -301,10 +301,71 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
         if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
 
+  prepare_ui:
+    # Preserve the GitHub-hosted job default used before extracting this phase.
+    timeout-minutes: 360
+    name: Prepare embedded server UI once
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
+    needs: [prepare]
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Download exact candidate source transport
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: server-runtime-source-${{ needs.prepare.outputs.source_sha }}
+          path: ${{ runner.temp }}/server-runtime-source
+      - name: Materialize candidate source without repository authority
+        env:
+          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/server-runtime-source/server-runtime-source-${SOURCE_SHA}.tar.gz"
+          test -f "$archive"
+          tar -xzf "$archive" -C "$GITHUB_WORKSPACE"
+          test -f "$GITHUB_WORKSPACE/apps/server/package.json"
+          test -f "$GITHUB_WORKSPACE/scripts/pipeline/run.mjs"
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: apps/stack/scripts/provision/.bun-version
+      - name: Install dependencies
+        env:
+          HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
+        uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          args: --frozen-lockfile
+      - name: Export and precompress the channel-specific embedded UI
+        shell: bash
+        env:
+          HAPPIER_EMBEDDED_POLICY_ENV: ${{ needs.prepare.outputs.embedded_policy_env }}
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { prepareUiWebDist } from './scripts/pipeline/release/lib/binary-release.mjs';
+          import { resolveUiWebBuildEnvForChannel } from './scripts/pipeline/release/lib/public-release-rings.mjs';
+          await prepareUiWebDist({ repoRoot: process.cwd(), env: {
+            ...process.env, ...resolveUiWebBuildEnvForChannel(process.env.RELEASE_CHANNEL, process.env),
+          } });
+          NODE
+      - name: Upload source-bound embedded UI
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: server-runtime-ui-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
+          path: apps/ui/dist
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 2
+
   build_native:
     name: Build and verify server (${{ matrix.platform_key }})
     if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
-    needs: [prepare]
+    needs: [prepare, prepare_ui]
     runs-on: ${{ matrix.runner }}
     permissions: {}
     strategy:
@@ -396,6 +457,11 @@ jobs:
         if: matrix.platform_key == 'windows-x64'
         shell: bash
         run: pnpm --filter @happier-dev/iroh-native run verify:native:windows
+      - name: Download source-bound embedded UI
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: server-runtime-ui-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
+          path: apps/ui/dist
       - name: Build exact native server archive
         shell: bash
         env:
@@ -411,7 +477,8 @@ jobs:
           node scripts/pipeline/release/build-server-binaries.mjs \
             --channel "$RELEASE_CHANNEL" \
             --version "$RELEASE_VERSION" \
-            --targets "$SERVER_TARGET"
+            --targets "$SERVER_TARGET" \
+            --ui-web-dist apps/ui/dist
       - name: Verify extracted server archive loads its packaged Iroh addon
         shell: bash
         env:
@@ -497,33 +564,49 @@ jobs:
         with:
           name: server-runtime-native-darwin-arm64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: dist/release-assets/server
+      - name: Download unsigned candidate
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: server-runtime-native-darwin-x64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
+          path: dist/release-assets/server
       - name: Sign, notarize, and verify exact server archive
         env:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
           APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          SERVER_TARGET: darwin-arm64
-          PLATFORM_KEY: darwin-arm64
           APPLE_SIGNING_IDENTITY: ${{ steps.apple_id.outputs.identity }}
+        shell: bash
         run: |
           set -euo pipefail
-          ARCHIVE="${GITHUB_WORKSPACE}/dist/release-assets/server/happier-server-v${RELEASE_VERSION}-${SERVER_TARGET}.tar.gz"
-          PAYLOAD="happier-server-v${RELEASE_VERSION}-${SERVER_TARGET}"
-          EVIDENCE="${GITHUB_WORKSPACE}/dist/notary/${PLATFORM_KEY}.server.json"
-          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs \
-            --archive "${ARCHIVE}" \
-            --expected-payload "${PAYLOAD}" \
-            --identity "${APPLE_SIGNING_IDENTITY}" \
-            --out "${EVIDENCE}"
-          VERIFY_DIR="${RUNNER_TEMP}/server-verify-${PLATFORM_KEY}"
-          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/node-archive.mjs \
-            --extract-archive-path "${ARCHIVE}" \
-            --extract-dir "${VERIFY_DIR}"
-          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs \
-            --verify-evidence \
-            --payload "${VERIFY_DIR}/${PAYLOAD}" \
-            --evidence "${EVIDENCE}"
+          finalize_archive() (
+            SERVER_TARGET="$1"
+            PLATFORM_KEY="$1"
+            ARCHIVE="${GITHUB_WORKSPACE}/dist/release-assets/server/happier-server-v${RELEASE_VERSION}-${SERVER_TARGET}.tar.gz"
+            PAYLOAD="happier-server-v${RELEASE_VERSION}-${SERVER_TARGET}"
+            EVIDENCE="${GITHUB_WORKSPACE}/dist/notary/${PLATFORM_KEY}.server.json"
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs \
+              --archive "${ARCHIVE}" \
+              --expected-payload "${PAYLOAD}" \
+              --identity "${APPLE_SIGNING_IDENTITY}" \
+              --out "${EVIDENCE}"
+            VERIFY_DIR="${RUNNER_TEMP}/server-verify-${PLATFORM_KEY}"
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/node-archive.mjs \
+              --extract-archive-path "${ARCHIVE}" \
+              --extract-dir "${VERIFY_DIR}"
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs \
+              --verify-evidence \
+              --payload "${VERIFY_DIR}/${PAYLOAD}" \
+              --evidence "${EVIDENCE}"
+          )
+          finalize_archive darwin-arm64 &
+          arm64_pid=$!
+          finalize_archive darwin-x64 &
+          x64_pid=$!
+          status=0
+          wait "$arm64_pid" || status=$?
+          wait "$x64_pid" || status=$?
+          exit "$status"
       - name: Assemble signed Darwin leaf handoff
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
@@ -543,38 +626,6 @@ jobs:
           path: dist/signed-leaf
           if-no-files-found: error
           retention-days: 2
-      - name: Download unsigned candidate
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: server-runtime-native-darwin-x64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
-          path: dist/release-assets/server
-      - name: Sign, notarize, and verify exact server archive
-        env:
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
-          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          SERVER_TARGET: darwin-x64
-          PLATFORM_KEY: darwin-x64
-          APPLE_SIGNING_IDENTITY: ${{ steps.apple_id.outputs.identity }}
-        run: |
-          set -euo pipefail
-          ARCHIVE="${GITHUB_WORKSPACE}/dist/release-assets/server/happier-server-v${RELEASE_VERSION}-${SERVER_TARGET}.tar.gz"
-          PAYLOAD="happier-server-v${RELEASE_VERSION}-${SERVER_TARGET}"
-          EVIDENCE="${GITHUB_WORKSPACE}/dist/notary/${PLATFORM_KEY}.server.json"
-          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs \
-            --archive "${ARCHIVE}" \
-            --expected-payload "${PAYLOAD}" \
-            --identity "${APPLE_SIGNING_IDENTITY}" \
-            --out "${EVIDENCE}"
-          VERIFY_DIR="${RUNNER_TEMP}/server-verify-${PLATFORM_KEY}"
-          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/node-archive.mjs \
-            --extract-archive-path "${ARCHIVE}" \
-            --extract-dir "${VERIFY_DIR}"
-          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs \
-            --verify-evidence \
-            --payload "${VERIFY_DIR}/${PAYLOAD}" \
-            --evidence "${EVIDENCE}"
       - name: Assemble signed Darwin leaf handoff
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
@@ -632,12 +683,8 @@ jobs:
           bun-version-file: apps/stack/scripts/provision/.bun-version
       - name: Install minisign
         uses: ./.github/actions/bootstrap-minisign
-      - name: Install dependencies
-        env:
-          HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
-        uses: ./.github/actions/install-pnpm-dependencies
-        with:
-          args: --frozen-lockfile
+      - name: Install isolated signing dependencies
+        uses: ./.github/actions/install-signing-dependencies
       - name: Download exact unsigned native server leaves
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -684,7 +731,7 @@ jobs:
           PUBLISH_PHASE: ${{ inputs.publish_rolling == false && 'publish-immutable' || 'publish' }}
         run: |
           set -euo pipefail
-          node scripts/pipeline/release/publish-server-runtime.mjs \
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/publish-server-runtime.mjs \
             --channel "$RELEASE_CHANNEL" \
             --allow-stable "$ALLOW_STABLE" \
             --release-message="$RELEASE_MESSAGE" \

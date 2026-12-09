@@ -323,10 +323,9 @@ jobs:
 
       - name: Install trusted verification dependencies
         if: ${{ steps.resume_proof.outputs.needs_verification != 'false' && (inputs.candidate_cli_version != '' || inputs.candidate_stack_version != '' || inputs.candidate_server_version != '' || inputs.candidate_runner_version != '' || inputs.candidate_ui_web_version != '' ) }}
-        uses: ./.release-control/.github/actions/install-pnpm-dependencies
+        uses: ./.release-control/.github/actions/install-signing-dependencies
         with:
           working-directory: .release-control
-          release-tooling: 'true'
 
       - name: Verify release candidate identity
         if: ${{ inputs.verify_channel_ref || inputs.verify_deploy_ui || inputs.verify_deploy_server || inputs.verify_deploy_website || inputs.verify_deploy_docs || !(inputs.candidate_cli_version != '' || inputs.candidate_stack_version != '' || inputs.candidate_server_version != '' || inputs.candidate_runner_version != '' || inputs.candidate_ui_web_version != '') }}
@@ -360,7 +359,7 @@ jobs:
           VERIFY_UI_WEB_RELEASE: ${{ inputs.verify_ui_web_release }}
         run: |
           set -euo pipefail
-          node "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/verify-release-candidate-identity.mjs" \
+          node --conditions=happier-source --import "$GITHUB_WORKSPACE/.release-control/packages/cli-common/registerSourceRuntime.mjs" "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/verify-release-candidate-identity.mjs" \
             --repository "$REPOSITORY" \
             --channel "$RELEASE_CHANNEL" \
             --candidate-source-sha "$CANDIDATE_SOURCE_SHA" \
@@ -422,7 +421,7 @@ jobs:
           VERIFY_UI_WEB_RELEASE: "false"
         run: |
           set -euo pipefail
-          node "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/verify-release-candidate-identity.mjs" \
+          node --conditions=happier-source --import "$GITHUB_WORKSPACE/.release-control/packages/cli-common/registerSourceRuntime.mjs" "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/verify-release-candidate-identity.mjs" \
             --repository "$REPOSITORY" \
             --channel "$RELEASE_CHANNEL" \
             --candidate-source-sha "$CANDIDATE_SOURCE_SHA" \
@@ -484,7 +483,7 @@ jobs:
           VERIFY_UI_WEB_RELEASE: "false"
         run: |
           set -euo pipefail
-          node "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/verify-release-candidate-identity.mjs" \
+          node --conditions=happier-source --import "$GITHUB_WORKSPACE/.release-control/packages/cli-common/registerSourceRuntime.mjs" "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/verify-release-candidate-identity.mjs" \
             --repository "$REPOSITORY" \
             --channel "$RELEASE_CHANNEL" \
             --candidate-source-sha "$CANDIDATE_SOURCE_SHA" \
@@ -546,7 +545,7 @@ jobs:
           VERIFY_UI_WEB_RELEASE: "false"
         run: |
           set -euo pipefail
-          node "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/verify-release-candidate-identity.mjs" \
+          node --conditions=happier-source --import "$GITHUB_WORKSPACE/.release-control/packages/cli-common/registerSourceRuntime.mjs" "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/verify-release-candidate-identity.mjs" \
             --repository "$REPOSITORY" \
             --channel "$RELEASE_CHANNEL" \
             --candidate-source-sha "$CANDIDATE_SOURCE_SHA" \
@@ -608,7 +607,7 @@ jobs:
           VERIFY_UI_WEB_RELEASE: "false"
         run: |
           set -euo pipefail
-          node "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/verify-release-candidate-identity.mjs" \
+          node --conditions=happier-source --import "$GITHUB_WORKSPACE/.release-control/packages/cli-common/registerSourceRuntime.mjs" "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/verify-release-candidate-identity.mjs" \
             --repository "$REPOSITORY" \
             --channel "$RELEASE_CHANNEL" \
             --candidate-source-sha "$CANDIDATE_SOURCE_SHA" \
@@ -670,7 +669,7 @@ jobs:
           VERIFY_UI_WEB_RELEASE: ${{ inputs.verify_ui_web_release }}
         run: |
           set -euo pipefail
-          node "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/verify-release-candidate-identity.mjs" \
+          node --conditions=happier-source --import "$GITHUB_WORKSPACE/.release-control/packages/cli-common/registerSourceRuntime.mjs" "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/verify-release-candidate-identity.mjs" \
             --repository "$REPOSITORY" \
             --channel "$RELEASE_CHANNEL" \
             --candidate-source-sha "$CANDIDATE_SOURCE_SHA" \

@@ -1052,6 +1052,33 @@ continues through its existing signed-bundle and exact-ref verification path.
 Public SDK publishers still produce their individual integrity evidence and
 cannot be skipped through generic npm completion.
 
+### Release scheduling and dependency caches
+
+On the next dispatch, desktop finalization and setup validation may overlap
+candidate verification; desktop publication and rolling promotion wait for both.
+Unsigned candidate preparation may overlap source validation; signing,
+candidate verification and publication retain their source-validation gates.
+Docker publication consumes verified immutable candidates independently of their
+rolling channel promotions.
+
+Dependency caches retain the pnpm store, keyed by runner OS/architecture,
+`pnpm-lock.yaml`, workspace/configuration files and patches. Workspace version
+bumps do not invalidate this cache; the frozen install still runs on a cache hit.
+
+### Server runtime build and signing
+
+On the next release dispatch, the server binary builder exports and precompresses
+the channel-specific embedded UI once in `prepare_ui`. Every native target
+builder downloads the same source/version-bound UI artifact and passes it through
+`--ui-web-dist` when staging its archive. Both Darwin archives are signed, notarized and verified
+concurrently on one macOS signing runner. The job waits for both results before
+uploading either signed handoff; either failure prevents publication.
+
+Trusted server and CLI publication, and candidate verification, reuse the
+isolated signing dependency installer. Candidate builds retain their full build
+dependencies and no publication credentials. Source identity, notarization
+evidence and Minisign verification remain required before publication.
+
 ### Reusing an exact CLI native candidate
 
 Use **PUBLISH — CLI Binaries (GitHub)** with `candidate_only=true` to build,

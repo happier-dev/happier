@@ -47,11 +47,13 @@ if (process.env.TEST_GH_FAILURE === 'persistent' || (attempt === 1 && process.en
 if (endpoint.endsWith('/assets/42')) { process.stdout.write('complete-bytes'); process.exit(0); }
 process.stdout.write(JSON.stringify({id: 7, tag_name: 'cli-v1.2.3', draft: false, assets: [{id: 42, name: process.env.TEST_GH_FAILURE === 'snapshot-changed' && endpoint.endsWith('/releases/7') ? 'changed.tar.gz' : 'candidate.tar.gz'}]}));
 `, { mode: 0o755 });
-    writeFileSync(path.join(bin, 'node'), `#!/usr/bin/env bash
-case "$1" in *verify-release-candidate-identity.mjs) exit 0 ;; esac
-script="$(readlink -f "$1")"
-shift
-exec ${JSON.stringify(process.execPath)} "$script" "$@"
+    writeFileSync(path.join(bin, 'node'), `#!${process.execPath}
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+if (args.some(arg => arg.endsWith('/verify-release-candidate-identity.mjs'))) process.exit(0);
+const result = spawnSync(${JSON.stringify(process.execPath)}, args, { stdio: 'inherit' });
+if (result.error) throw result.error;
+process.exit(result.status ?? 1);
 `, { mode: 0o755 });
     const workspace = path.join(tmp, 'workspace'); mkdirSync(workspace);
     symlinkSync(repoRoot, path.join(workspace, '.release-control'));

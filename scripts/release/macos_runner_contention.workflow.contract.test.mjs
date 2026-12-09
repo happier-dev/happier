@@ -8,7 +8,7 @@ const job=YAML.parse(readFileSync(`${root}/.github/workflows/${name}`,'utf8')).j
 assert.equal(job['runs-on'],'macos-15');assert.equal(job.strategy,undefined);
 assert.ok(job.steps.some(s=>s.uses==='./.github/actions/install-signing-dependencies'));
 for(const arch of ['darwin-arm64','darwin-x64']){
-const signing=job.steps.find(s=>s.name?.includes('Sign, notarize')&&Object.values(s.env??{}).includes(arch));assert.ok(signing,arch);assert.match(signing.run,/--verify-evidence/);
+const signing=job.steps.find(s=>s.name?.includes('Sign, notarize')&&(Object.values(s.env??{}).includes(arch)||s.run?.includes(`finalize_archive ${arch} &`)));assert.ok(signing,arch);assert.match(signing.run,/--verify-evidence/);
 assert.ok(job.steps.some(s=>s.uses?.startsWith('actions/upload-artifact@')&&s.with.name.includes(arch)));
 }
 assert.doesNotMatch(JSON.stringify(job),/install-yarn-dependencies|install-pnpm-dependencies/);

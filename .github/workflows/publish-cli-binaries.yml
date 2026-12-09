@@ -1080,15 +1080,8 @@ jobs:
       - name: Install minisign
         uses: ./.github/actions/bootstrap-minisign
 
-      - name: Install dependencies
-        env:
-          npm_config_production: "false"
-          HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
-          HAPPIER_EMBEDDED_POLICY_ENV: ${{ needs.prepare.outputs.embedded_policy_env }}
-        uses: ./.github/actions/install-pnpm-dependencies
-        with:
-          release-tooling: 'true'
-
+      - name: Install isolated signing dependencies
+        uses: ./.github/actions/install-signing-dependencies
       - name: Download exact unsigned native leaves
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -1150,13 +1143,13 @@ jobs:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          node scripts/pipeline/release/publishing/prepare-binary-assets.mjs \
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/publishing/prepare-binary-assets.mjs \
             --finalize-prepared-only \
             --product cli \
             --channel "$RELEASE_CHANNEL" \
             --version "$RELEASE_VERSION" \
             --artifacts-dir "${GITHUB_WORKSPACE}/dist/release-assets/cli"
-          node scripts/pipeline/release/verify-artifacts.mjs \
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/verify-artifacts.mjs \
             --artifacts-dir "${GITHUB_WORKSPACE}/dist/release-assets/cli" \
             --checksums "${GITHUB_WORKSPACE}/dist/release-assets/cli/checksums-happier-v${RELEASE_VERSION}.txt" \
             --public-key apps/website/public/happier-release.pub \
@@ -1215,7 +1208,7 @@ jobs:
             2) ;;
             *) echo "Unable to resolve deployed server migration baseline ${deploy_branch}." >&2; exit "$baseline_status" ;;
           esac
-          node scripts/release/qualified-connected-accounts-v4-activation-admission.mjs \
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/release/qualified-connected-accounts-v4-activation-admission.mjs \
             --admission-kind payload-publication \
             --baseline-ref "$baseline_ref" \
             --candidate-ref "$candidate_ref" \
@@ -1255,15 +1248,8 @@ jobs:
       - name: Install minisign
         uses: ./.github/actions/bootstrap-minisign
 
-      - name: Install dependencies
-        env:
-          npm_config_production: "false"
-          HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
-          HAPPIER_EMBEDDED_POLICY_ENV: ${{ needs.prepare.outputs.embedded_policy_env }}
-        uses: ./.github/actions/install-pnpm-dependencies
-        with:
-          release-tooling: 'true'
-
+      - name: Install isolated signing dependencies
+        uses: ./.github/actions/install-signing-dependencies
       - name: Download exact unsigned native matrix
         if: inputs.candidate_run_id == ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -1343,7 +1329,7 @@ jobs:
           test "$(find "$CANDIDATE_DATA_DIR" -mindepth 1 -maxdepth 1 -type f -name '*.json' | wc -l | tr -d ' ')" = "8"
           test "$(find "$CANDIDATE_DATA_DIR" -mindepth 1 -maxdepth 1 -type f | wc -l | tr -d ' ')" = "36"
           test "$(find "$CANDIDATE_DATA_DIR" -mindepth 1 -maxdepth 1 ! -type f | wc -l | tr -d ' ')" = "0"
-          node scripts/pipeline/release/verify-artifacts.mjs \
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/verify-artifacts.mjs \
             --artifacts-dir "$CANDIDATE_DATA_DIR" \
             --checksums "$CANDIDATE_DATA_DIR/checksums-happier-v${RELEASE_VERSION}.txt" \
             --public-key apps/website/public/happier-release.pub \
@@ -1392,7 +1378,7 @@ jobs:
           PUBLISH_PHASE: ${{ inputs.publish_rolling == false && 'publish-immutable' || 'publish' }}
         run: |
           set -euo pipefail
-          node scripts/pipeline/release/publish-cli-binaries.mjs \
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/publish-cli-binaries.mjs \
             --channel "$RELEASE_CHANNEL" \
             --allow-stable "$ALLOW_STABLE" \
             --release-message="$RELEASE_MESSAGE" \
@@ -1421,7 +1407,7 @@ jobs:
           PUBLISH_PHASE: ${{ inputs.publish_rolling == false && 'publish-immutable' || 'publish' }}
         run: |
           set -euo pipefail
-          node scripts/pipeline/release/publish-cli-binaries.mjs \
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/publish-cli-binaries.mjs \
             --channel "$RELEASE_CHANNEL" \
             --allow-stable "$ALLOW_STABLE" \
             --release-message="$RELEASE_MESSAGE" \
