@@ -333,14 +333,14 @@ export const ArtifactActionOutputSchemasV1 = {
   'artifact.revisions.restore': acknowledgement,
   [STORAGE_INVENTORY_READ_ACTION_ID_V1]: StorageInventoryResultV1Schema,
   'artifact.public_link.create': lazyZodSchema(() => z.strictObject({ publicShare: StoredContentPublicShareV1Schema, url: z.optional(z.string().check(z.url())) })),
-  'artifact.public_link.update': ArtifactPublicShareUpdateResponseV1Schema,
+  'artifact.public_link.update': lazyZodSchema(() => ArtifactPublicShareUpdateResponseV1Schema),
   'artifact.public_link.list': lazyZodSchema(() => StoredContentPublicSharesListResponseV1Schema),
   'artifact.public_link.join': ArtifactSignedInLinkJoinResultV1Schema,
   'artifact.revisions.trim': ArtifactRevisionTrimResultV1Schema,
   'artifact.public_link.revoke': (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { shareId: z.string().check(z.minLength(1)), revoked: z.literal(true) })),
-  'artifact.public_link.comments.set_hidden': PublicShareReviewMutationResultV1Schema,
-  'artifact.public_link.comments.delete': PublicShareReviewMutationResultV1Schema,
-  'artifact.public_link.comments.reply': PublicShareReviewCommentResultV1Schema,
+  'artifact.public_link.comments.set_hidden': lazyZodSchema(() => PublicShareReviewMutationResultV1Schema),
+  'artifact.public_link.comments.delete': lazyZodSchema(() => PublicShareReviewMutationResultV1Schema),
+  'artifact.public_link.comments.reply': lazyZodSchema(() => PublicShareReviewCommentResultV1Schema),
   'artifact.public_link.audit': lazyZodSchema(() => StoredContentPublicShareAccessLogResponseV1Schema),
 } as const;
 export type ArtifactActionInputV1<T extends ArtifactActionIdV1> = z.input<(typeof ArtifactActionInputSchemasV1)[T]>;
