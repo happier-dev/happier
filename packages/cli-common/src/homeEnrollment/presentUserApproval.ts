@@ -4,7 +4,7 @@ export class PresentUserApprovalRequiredError extends Error {
   readonly code = PRESENT_USER_REQUIRED;
 
   constructor() {
-    super('This sign-in needs a person to approve it. Approve on your phone, or if this Machine has Restricted access, set it to Full in the app.');
+    super("This sign-in needs you to approve it. Open the link below or scan the code with the Happier app on your phone. Restricted Machines can't approve sign-ins themselves.");
     this.name = 'PresentUserApprovalRequiredError';
   }
 }
