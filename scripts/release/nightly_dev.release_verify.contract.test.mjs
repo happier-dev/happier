@@ -117,8 +117,13 @@ esac
   await assert.rejects(run(selection, { ...manual, REQUESTED_CI_RUN_ID: '45;6', RUN_FACTS: '' }));
   const manualWithoutCi = await run(releaseNeed, { EVENT_NAME: 'workflow_dispatch', SOURCE_SHA: head, CI_AVAILABLE: 'false' });
   assert.deepEqual(manualWithoutCi, { release_needed: 'false', waiting_for_ci: 'true', decision: 'blocked_ci' });
-  const manualCertified = await run(releaseNeed, { EVENT_NAME: 'workflow_dispatch', SOURCE_SHA: head, CI_AVAILABLE: 'true' });
+  const manualCertified = await run(releaseNeed, { EVENT_NAME: 'workflow_dispatch', SOURCE_SHA: head, CI_AVAILABLE: 'true', ROLLING_SHA: old, COMPARE_RESULT: 'ahead' });
   assert.deepEqual(manualCertified, { release_needed: 'true', waiting_for_ci: 'false', decision: 'publish' });
+  // A manual request (or a rerun of an older one) must never move dev tags backwards.
+  await assert.rejects(run(releaseNeed, { EVENT_NAME: 'workflow_dispatch', SOURCE_SHA: old, CI_AVAILABLE: 'true', ROLLING_SHA: head, COMPARE_RESULT: 'behind' }));
+  // Re-requesting the current release republishes it, so a partial failure can be repaired.
+  const manualRepair = await run(releaseNeed, { EVENT_NAME: 'workflow_dispatch', SOURCE_SHA: head, CI_AVAILABLE: 'true', ROLLING_SHA: head, COMPARE_RESULT: 'identical' });
+  assert.deepEqual(manualRepair, { release_needed: 'true', waiting_for_ci: 'false', decision: 'publish' });
 });
 
 test('shared channel verifies exact immutable candidates before rolling promotion and native publication', async () => {
