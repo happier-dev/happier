@@ -1,0 +1,482 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import * as privacyKit from 'privacy-kit';
+import tweetnacl from 'tweetnacl';
+import {
+    ARTIFACT_PLAIN_DATA_KEY_MARKER,
+    encodePlainArtifactStoredContent,
+    sealPublicShareDataKeyV1,
+    sealSessionDataKeyBundleV0,
+    StoredContentPublicShareCreateResponseV1Schema,
+} from '@happier-dev/protocol';
+import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
+import type { MessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+
+import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { setDiscussionMessageReaction } from '@/app/discussions/setDiscussionMessageReaction';
+import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
+import { db } from '@/storage/db';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { publicShareRoutes } from './publicShareRoutes';
+
+describe('public-share guest review comment reactions (real SQLite)', () => {
+    let harness: LightSqliteHarness;
+
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: 'happier-public-share-guest-reactions-',
+            initEncrypt: true,
+            initFiles: true,
+            env: {
+                HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test',
+                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.org',
+                HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER: '1',
+            },
+        });
+    }, 180_000);
+
+    afterAll(async () => {
+        if (harness) await harness.close();
+    });
+
+    async function createPlainReviewLink(app: Parameters<Parameters<typeof withAuthenticatedTestApp>[1]>[0], ownerId: string) {
+        const artifactId = crypto.randomUUID();
+        const lookupId = crypto.randomUUID();
+        const header = { kind: 'design_preview.v1', title: 'Review' };
+        expect(await createArtifact({
+            artifactId,
+            actorUserId: ownerId,
+            kind: tryDeriveArtifactStoredKindV1(header),
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent(header)),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: 'Review' })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        })).toMatchObject({ ok: true });
+
+        const created = await app.inject({
+            method: 'POST',
+            url: '/v1/public-shares',
+            headers: { 'x-test-user-id': ownerId },
+            payload: {
+                subject: { kind: 'artifact', id: artifactId },
+                lookupId,
+                keyDerivation: 'fragment_v1',
+                commentMode: 'open',
+                commentVisibility: 'everyone',
+            },
+        });
+        expect(created.statusCode, created.body).toBe(200);
+        const { publicShare, viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(created.json());
+        return { artifactId, lookupId, publicShare, viewerOrigin };
+    }
+
+    it('lets a guest add, replace, and remove plain reactions and projects them alongside owner reactions', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await withAuthenticatedTestApp(publicShareRoutes, async app => {
+            const { artifactId, lookupId, publicShare, viewerOrigin } = await createPlainReviewLink(app, owner.id);
+            const url = `/v1/public-shares/${lookupId}`;
+            const guestA = { host: new URL(viewerOrigin).host, 'x-public-share-guest-secret': 'A'.repeat(43) };
+            const guestB = { host: new URL(viewerOrigin).host, 'x-public-share-guest-secret': 'B'.repeat(43) };
+
+            expect((await app.inject({ method: 'GET', url: `${url}/content`, headers: guestA })).statusCode).toBe(200);
+            expect((await app.inject({ method: 'GET', url: `${url}/content`, headers: guestB })).statusCode).toBe(200);
+
+            const posted = await app.inject({
+                method: 'POST',
+                url: `${url}/comments`,
+                headers: guestA,
+                payload: {
+                    localId: crypto.randomUUID(),
+                    content: {
+                        t: 'plain',
+                        v: { v: 1, parts: [{ t: 'text', text: 'Ship it' }], publicReview: { name: 'Ada' } },
+                    },
+                },
+            });
+            expect(posted.statusCode, posted.body).toBe(200);
+            const commentId: string = posted.json().comment.id;
+
+            const commentsA0 = await app.inject({ method: 'GET', url: `${url}/comments`, headers: guestA });
+            expect(commentsA0.statusCode, commentsA0.body).toBe(200);
+            const guestAActorId: string = commentsA0.json().guestActorId;
+            expect(typeof guestAActorId).toBe('string');
+            expect(guestAActorId.length).toBeGreaterThan(0);
+
+            // Owner adds an authenticated MessageReaction on the same Discussion message
+            const shareRow = await db.publicSessionShare.findUniqueOrThrow({ where: { id: publicShare.id } });
+            const ownerReaction: MessageReactionV1 = { kind: 'unicode', emoji: '🎉' };
+            const ownerToken = deriveMessageReactionEqualityTokenV1(
+                { targetKind: 'discussion_message', targetId: commentId, actorId: owner.id },
+                ownerReaction,
+                null,
+            );
+            const ownerReacted = await setDiscussionMessageReaction({
+                discussionId: shareRow.reviewDiscussionId!,
+                messageId: commentId,
+                actorAccountId: owner.id,
+                authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user' }),
+                request: {
+                    operation: 'add',
+                    equalityToken: ownerToken,
+                    encryptedPayload: { t: 'plain', v: ownerReaction },
+                },
+            });
+            expect(ownerReacted).toMatchObject({ ok: true });
+
+            // Guest A adds 👍
+            const thumbsUp: MessageReactionV1 = { kind: 'unicode', emoji: '👍' };
+            const thumbsUpToken = deriveMessageReactionEqualityTokenV1(
+                { targetKind: 'discussion_message', targetId: commentId, actorId: guestAActorId },
+                thumbsUp,
+                null,
+            );
+
+            // Wrong equality token is rejected with typed 400
+            const badToken = await app.inject({
+                method: 'PUT',
+                url: `${url}/comments/${commentId}/reactions`,
+                headers: guestA,
+                payload: {
+                    operation: 'add',
+                    equalityToken: ownerToken,
+                    encryptedPayload: { t: 'plain', v: thumbsUp },
+                },
+            });
+            expect(badToken.statusCode, badToken.body).toBe(400);
+            expect(badToken.json()).toEqual({ error: 'reaction_equality_token_mismatch' });
+
+            // Add 👍
+            const added = await app.inject({
+                method: 'PUT',
+                url: `${url}/comments/${commentId}/reactions`,
+                headers: guestA,
+                payload: {
+                    operation: 'add',
+                    equalityToken: thumbsUpToken,
+                    encryptedPayload: { t: 'plain', v: thumbsUp },
+                },
+            });
+            expect(added.statusCode, added.body).toBe(200);
+            expect(added.json().facts).toEqual(expect.arrayContaining([
+                expect.objectContaining({
+                    targetKind: 'discussion_message',
+                    targetId: commentId,
+                    actorId: guestAActorId,
+                    equalityToken: thumbsUpToken,
+                    encryptedPayload: { t: 'plain', v: thumbsUp },
+                    mine: true,
+                }),
+                expect.objectContaining({
+                    targetKind: 'discussion_message',
+                    targetId: commentId,
+                    actorId: owner.id,
+                    equalityToken: ownerToken,
+                    encryptedPayload: { t: 'plain', v: ownerReaction },
+                    mine: false,
+                }),
+            ]));
+
+            // Guest A sees mine: true on own reaction and mine: false on owner reaction
+            const commentsA1 = await app.inject({ method: 'GET', url: `${url}/comments`, headers: guestA });
+            expect(commentsA1.statusCode, commentsA1.body).toBe(200);
+            expect(commentsA1.json().comments[0].reactions).toEqual(expect.arrayContaining([
+                expect.objectContaining({ actorId: guestAActorId, equalityToken: thumbsUpToken, mine: true }),
+                expect.objectContaining({ actorId: owner.id, equalityToken: ownerToken, mine: false }),
+            ]));
+
+            // Guest B sees mine: false on both reactions
+            const commentsB1 = await app.inject({ method: 'GET', url: `${url}/comments`, headers: guestB });
+            expect(commentsB1.statusCode, commentsB1.body).toBe(200);
+            expect(commentsB1.json().comments[0].reactions).toEqual(expect.arrayContaining([
+                expect.objectContaining({ actorId: guestAActorId, equalityToken: thumbsUpToken, mine: false }),
+                expect.objectContaining({ actorId: owner.id, equalityToken: ownerToken, mine: false }),
+            ]));
+
+            // Owner review-comments projection includes both reactions with mine: true only for owner
+            const ownerComments = await app.inject({
+                method: 'GET',
+                url: `/v1/public-shares/${publicShare.id}/review-comments?artifactId=${artifactId}`,
+                headers: { 'x-test-user-id': owner.id },
+            });
+            expect(ownerComments.statusCode, ownerComments.body).toBe(200);
+            expect(ownerComments.json().comments[0].reactions).toEqual(expect.arrayContaining([
+                expect.objectContaining({ actorId: guestAActorId, equalityToken: thumbsUpToken, mine: false }),
+                expect.objectContaining({ actorId: owner.id, equalityToken: ownerToken, mine: true }),
+            ]));
+
+            // Guest A replaces 👍 with 🔥
+            const fire: MessageReactionV1 = { kind: 'unicode', emoji: '🔥' };
+            const fireToken = deriveMessageReactionEqualityTokenV1(
+                { targetKind: 'discussion_message', targetId: commentId, actorId: guestAActorId },
+                fire,
+                null,
+            );
+            const replaced = await app.inject({
+                method: 'PUT',
+                url: `${url}/comments/${commentId}/reactions`,
+                headers: guestA,
+                payload: {
+                    operation: 'add',
+                    equalityToken: fireToken,
+                    replacesEqualityToken: thumbsUpToken,
+                    encryptedPayload: { t: 'plain', v: fire },
+                },
+            });
+            expect(replaced.statusCode, replaced.body).toBe(200);
+            expect(replaced.json().facts.some((f: { equalityToken: string }) => f.equalityToken === thumbsUpToken)).toBe(false);
+            expect(replaced.json().facts).toEqual(expect.arrayContaining([
+                expect.objectContaining({ actorId: guestAActorId, equalityToken: fireToken, mine: true }),
+                expect.objectContaining({ actorId: owner.id, equalityToken: ownerToken, mine: false }),
+            ]));
+
+            // Guest A removes 🔥
+            const removed = await app.inject({
+                method: 'PUT',
+                url: `${url}/comments/${commentId}/reactions`,
+                headers: guestA,
+                payload: {
+                    operation: 'remove',
+                    equalityToken: fireToken,
+                },
+            });
+            expect(removed.statusCode, removed.body).toBe(200);
+            expect(removed.json().facts.some((f: { actorId: string }) => f.actorId === guestAActorId)).toBe(false);
+            expect(removed.json().facts).toEqual([
+                expect.objectContaining({ actorId: owner.id, equalityToken: ownerToken, mine: false }),
+            ]);
+        });
+    });
+
+    it('lets a guest add, replace, and remove E2EE reactions and cascades on link deletion', async () => {
+        const ownerBox = tweetnacl.box.keyPair();
+        const owner = await db.account.create({
+            data: { ...createSignedAccountContentBinding(ownerBox.publicKey), encryptionMode: 'e2ee' },
+        });
+        const artifactId = crypto.randomUUID();
+        const lookupId = crypto.randomUUID();
+        const fragmentSecret = 'a'.repeat(43);
+        const artifactKey = crypto.getRandomValues(new Uint8Array(32));
+        const discussionKey = crypto.getRandomValues(new Uint8Array(32));
+        const randomBytes = (size: number) => crypto.getRandomValues(new Uint8Array(size));
+        const header = { kind: 'design_preview.v1', title: 'Encrypted Review' };
+        expect(await createArtifact({
+            artifactId,
+            actorUserId: owner.id,
+            kind: tryDeriveArtifactStoredKindV1(header),
+            header: await sealSessionDataKeyBundleV0(header, artifactKey),
+            body: await sealSessionDataKeyBundleV0({ body: 'Encrypted' }, artifactKey),
+            dataEncryptionKey: Uint8Array.of(31),
+        })).toMatchObject({ ok: true });
+
+        const sealed = async (value: unknown) => ({
+            t: 'encrypted' as const,
+            c: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, discussionKey)),
+        });
+        const wrapGuest = (dataKey: Uint8Array) => sealPublicShareDataKeyV1({ dataKey, secret: fragmentSecret, randomBytes });
+
+        await withAuthenticatedTestApp(publicShareRoutes, async app => {
+            const ownerHeaders = { 'x-test-user-id': owner.id };
+            const reviewKeys = {
+                sealedDiscussionKey: wrapGuest(discussionKey),
+                dataEncryptionKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                    dataKey: discussionKey,
+                    recipientPublicKey: ownerBox.publicKey,
+                    randomBytes,
+                })),
+                expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(ownerBox.publicKey),
+                titleContent: await sealed({ v: 1, title: 'Review' }),
+            };
+            const created = await app.inject({
+                method: 'POST',
+                url: '/v1/public-shares',
+                headers: ownerHeaders,
+                payload: {
+                    subject: { kind: 'artifact', id: artifactId },
+                    lookupId,
+                    keyDerivation: 'fragment_v1',
+                    encryptedDataKey: wrapGuest(artifactKey),
+                    commentMode: 'open',
+                    commentVisibility: 'everyone',
+                    reviewKeys,
+                },
+            });
+            expect(created.statusCode, created.body).toBe(200);
+            const { publicShare, viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(created.json());
+            const url = `/v1/public-shares/${lookupId}`;
+            const guestA = { host: new URL(viewerOrigin).host, 'x-public-share-guest-secret': 'C'.repeat(43) };
+
+            expect((await app.inject({ method: 'GET', url: `${url}/content`, headers: guestA })).statusCode).toBe(200);
+            const posted = await app.inject({
+                method: 'POST',
+                url: `${url}/comments`,
+                headers: guestA,
+                payload: {
+                    localId: crypto.randomUUID(),
+                    content: await sealed({ v: 1, parts: [{ t: 'text', text: 'Secret note' }], publicReview: { name: 'Ada' } }),
+                },
+            });
+            expect(posted.statusCode, posted.body).toBe(200);
+            const commentId: string = posted.json().comment.id;
+
+            const comments0 = await app.inject({ method: 'GET', url: `${url}/comments`, headers: guestA });
+            const guestActorId: string = comments0.json().guestActorId;
+
+            const heart: MessageReactionV1 = { kind: 'unicode', emoji: '❤️' };
+            const heartToken = deriveMessageReactionEqualityTokenV1(
+                { targetKind: 'discussion_message', targetId: commentId, actorId: guestActorId },
+                heart,
+                discussionKey,
+            );
+            const heartPayload = await sealed(heart);
+
+            // Plain payload rejected on E2EE link with typed 409
+            const wrongMode = await app.inject({
+                method: 'PUT',
+                url: `${url}/comments/${commentId}/reactions`,
+                headers: guestA,
+                payload: {
+                    operation: 'add',
+                    equalityToken: heartToken,
+                    encryptedPayload: { t: 'plain', v: heart },
+                },
+            });
+            expect(wrongMode.statusCode, wrongMode.body).toBe(409);
+            expect(wrongMode.json()).toEqual({ error: 'reaction_content_mode_mismatch' });
+
+            // Add encrypted reaction
+            const added = await app.inject({
+                method: 'PUT',
+                url: `${url}/comments/${commentId}/reactions`,
+                headers: guestA,
+                payload: {
+                    operation: 'add',
+                    equalityToken: heartToken,
+                    encryptedPayload: heartPayload,
+                },
+            });
+            expect(added.statusCode, added.body).toBe(200);
+            expect(added.json().facts).toEqual([
+                expect.objectContaining({
+                    targetKind: 'discussion_message',
+                    targetId: commentId,
+                    actorId: guestActorId,
+                    equalityToken: heartToken,
+                    encryptedPayload: heartPayload,
+                    mine: true,
+                }),
+            ]);
+
+            // Comments projection includes encrypted reaction with mine: true
+            const comments1 = await app.inject({ method: 'GET', url: `${url}/comments`, headers: guestA });
+            expect(comments1.statusCode, comments1.body).toBe(200);
+            expect(comments1.json().comments[0].reactions).toEqual([
+                expect.objectContaining({
+                    actorId: guestActorId,
+                    equalityToken: heartToken,
+                    encryptedPayload: heartPayload,
+                    mine: true,
+                }),
+            ]);
+
+            expect(await db.publicShareGuestReaction.count({ where: { targetId: commentId } })).toBe(1);
+
+            // Deleting/revoking the public share cascades PublicShareGuestGrant -> PublicShareGuestReaction
+            const deleted = await app.inject({
+                method: 'DELETE',
+                url: `/v1/public-shares/${publicShare.id}`,
+                headers: ownerHeaders,
+            });
+            expect(deleted.statusCode, deleted.body).toBe(200);
+            expect(await db.publicShareGuestGrant.count({ where: { publicShareId: publicShare.id } })).toBe(0);
+            expect(await db.publicShareGuestReaction.count({ where: { targetId: commentId } })).toBe(0);
+        });
+    });
+
+    it('refuses guest reaction mutations when commentMode is view_only or off, or when target message is outside this link Discussion', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await withAuthenticatedTestApp(publicShareRoutes, async app => {
+            const ownerHeaders = { 'x-test-user-id': owner.id };
+            const link1 = await createPlainReviewLink(app, owner.id);
+            const link2 = await createPlainReviewLink(app, owner.id);
+
+            const url1 = `/v1/public-shares/${link1.lookupId}`;
+            const url2 = `/v1/public-shares/${link2.lookupId}`;
+            const guest1 = { host: new URL(link1.viewerOrigin).host, 'x-public-share-guest-secret': 'D'.repeat(43) };
+            const guest2 = { host: new URL(link2.viewerOrigin).host, 'x-public-share-guest-secret': 'E'.repeat(43) };
+
+            expect((await app.inject({ method: 'GET', url: `${url1}/content`, headers: guest1 })).statusCode).toBe(200);
+            expect((await app.inject({ method: 'GET', url: `${url2}/content`, headers: guest2 })).statusCode).toBe(200);
+
+            const postComment = (url: string, headers: typeof guest1) => app.inject({
+                method: 'POST',
+                url: `${url}/comments`,
+                headers,
+                payload: {
+                    localId: crypto.randomUUID(),
+                    content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Comment' }], publicReview: { name: 'Guest' } } },
+                },
+            });
+            const comment1Id: string = (await postComment(url1, guest1)).json().comment.id;
+            const comment2Id: string = (await postComment(url2, guest2)).json().comment.id;
+
+            const guest1ActorId: string = (await app.inject({ method: 'GET', url: `${url1}/comments`, headers: guest1 })).json().guestActorId;
+            const reaction: MessageReactionV1 = { kind: 'unicode', emoji: '👍' };
+            const makePayload = (targetId: string) => ({
+                operation: 'add' as const,
+                equalityToken: deriveMessageReactionEqualityTokenV1(
+                    { targetKind: 'discussion_message', targetId, actorId: guest1ActorId },
+                    reaction,
+                    null,
+                ),
+                encryptedPayload: { t: 'plain' as const, v: reaction },
+            });
+
+            // Foreign message ID from link2's Discussion is refused on link1
+            const foreign = await app.inject({
+                method: 'PUT',
+                url: `${url1}/comments/${comment2Id}/reactions`,
+                headers: guest1,
+                payload: makePayload(comment2Id),
+            });
+            expect(foreign.statusCode, foreign.body).toBe(404);
+            expect(foreign.json()).toEqual({ error: 'discussion_not_found' });
+
+            // Switch link1 to view_only -> refuses guest reaction mutation with typed 403
+            expect((await app.inject({
+                method: 'PATCH',
+                url: `/v1/public-shares/${link1.publicShare.id}`,
+                headers: ownerHeaders,
+                payload: { artifactId: link1.artifactId, commentMode: 'view_only' },
+            })).statusCode).toBe(200);
+
+            const viewOnly = await app.inject({
+                method: 'PUT',
+                url: `${url1}/comments/${comment1Id}/reactions`,
+                headers: guest1,
+                payload: makePayload(comment1Id),
+            });
+            expect(viewOnly.statusCode, viewOnly.body).toBe(403);
+            expect(viewOnly.json()).toEqual({ error: 'public_share_comments_disabled' });
+
+            // Switch link1 to off -> refuses guest reaction mutation with typed 403
+            expect((await app.inject({
+                method: 'PATCH',
+                url: `/v1/public-shares/${link1.publicShare.id}`,
+                headers: ownerHeaders,
+                payload: { artifactId: link1.artifactId, commentMode: 'off' },
+            })).statusCode).toBe(200);
+
+            const off = await app.inject({
+                method: 'PUT',
+                url: `${url1}/comments/${comment1Id}/reactions`,
+                headers: guest1,
+                payload: makePayload(comment1Id),
+            });
+            expect(off.statusCode, off.body).toBe(403);
+            expect(off.json()).toEqual({ error: 'public_share_comments_disabled' });
+        });
+    });
+});

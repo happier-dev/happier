@@ -7,6 +7,7 @@ import {
     type ReactionFactV1,
     type ReactionTargetKindV1,
 } from '@happier-dev/protocol/expressions/reactionsV1';
+import type { PublicShareReviewCommentReactionV1, PublicShareReviewReactionMutationResponseV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { resolveStoredContentKindForSessionEncryptionMode, type SessionEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { normalizeSessionStoredMessageContentForStorage } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import type { EnqueuePendingMessageResult } from '@/app/session/pending/pendingMessageService';
@@ -151,4 +152,133 @@ export async function mutateMessageReactionInTx(tx: Tx, input: Readonly<{
         facts: [...facts.filter(value => value !== replaced?.fact), fact],
         ...(wakeStatus ? { wakeStatus } : {}),
     } };
+}
+
+/** Batch-read anonymous public-share guest reactions scoped to review Discussion messages. */
+export async function readPublicShareGuestReactionsForTargetsInTx(
+    tx: Tx, targetIds: readonly string[], options?: { failOnMalformed?: true },
+): Promise<Map<string, ReactionFactV1[]>> {
+    const factsByTarget = new Map<string, ReactionFactV1[]>();
+    for (const ids of portableQueryChunks({ values: [...new Set(targetIds)], bindingsPerValue: 1, fixedBindings: 0 })) {
+        const rows = await tx.publicShareGuestReaction.findMany({
+            where: { targetId: { in: [...ids] } },
+            orderBy: [{ targetId: 'asc' }, { guestGrantId: 'asc' }, { equalityToken: 'asc' }],
+            select: { targetId: true, guestGrantId: true, equalityToken: true, encryptedPayload: true },
+        });
+        for (const row of rows) {
+            const parsed = ReactionFactV1Schema.safeParse({
+                targetKind: 'discussion_message',
+                targetId: row.targetId,
+                actorId: row.guestGrantId,
+                equalityToken: row.equalityToken,
+                encryptedPayload: row.encryptedPayload,
+            });
+            if (!parsed.success) {
+                if (options?.failOnMalformed) throw new Error('Stored guest reaction fact unavailable');
+                continue;
+            }
+            const existing = factsByTarget.get(row.targetId);
+            if (existing) existing.push(parsed.data);
+            else factsByTarget.set(row.targetId, [parsed.data]);
+        }
+    }
+    return factsByTarget;
+}
+
+/** Project authenticated Account reactions alongside public-share guest reactions with caller-relative ownership. */
+export function projectPublicShareReviewReactions(input: Readonly<{
+    accountFacts?: readonly ReactionFactV1[];
+    guestFacts?: readonly ReactionFactV1[];
+    contentKind: ReactionFactV1['encryptedPayload']['t'];
+    viewerAccountId?: string;
+    viewerGuestGrantId?: string;
+}>): { reactions?: PublicShareReviewCommentReactionV1[] } {
+    const reactions: PublicShareReviewCommentReactionV1[] = [];
+    for (const fact of input.accountFacts ?? []) {
+        if (fact.encryptedPayload.t !== input.contentKind) continue;
+        reactions.push({ ...fact, mine: input.viewerAccountId !== undefined && fact.actorId === input.viewerAccountId });
+    }
+    for (const fact of input.guestFacts ?? []) {
+        if (fact.encryptedPayload.t !== input.contentKind) continue;
+        reactions.push({ ...fact, mine: input.viewerGuestGrantId !== undefined && fact.actorId === input.viewerGuestGrantId });
+    }
+    return reactions.length ? { reactions } : {};
+}
+
+/** Apply one admitted public-share guest's reaction edit using the canonical reaction codec and equality rules. */
+export async function mutatePublicShareGuestReactionInTx(tx: Tx, input: Readonly<{
+    targetId: string;
+    guestGrantId: string;
+    mode: SessionEncryptionMode;
+    request: MessageReactionMutationV1;
+}>): Promise<Readonly<{
+    ok: false; error: MessageReactionMutationError;
+}> | Readonly<{
+    ok: true; changed: boolean; value: PublicShareReviewReactionMutationResponseV1;
+}>> {
+    const { targetId, guestGrantId, request } = input;
+    if (request.operation === 'add' && request.wake !== undefined) {
+        return { ok: false, error: 'reaction_invalid_content' };
+    }
+    const expectedContent = resolveStoredContentKindForSessionEncryptionMode(input.mode);
+    const accountFactsByTarget = await readMessageReactionsForTargetsInTx(tx, 'discussion_message', [targetId]);
+    const guestFactsByTarget = await readPublicShareGuestReactionsForTargetsInTx(tx, [targetId]);
+    const accountFacts = (accountFactsByTarget.get(targetId) ?? []).filter(fact => fact.encryptedPayload.t === expectedContent);
+    const guestFacts = (guestFactsByTarget.get(targetId) ?? []).filter(fact => fact.encryptedPayload.t === expectedContent);
+    const owned = (token: string) => guestFacts.find(fact => fact.actorId === guestGrantId && fact.equalityToken === token);
+    const existing = owned(request.equalityToken);
+
+    const projectFacts = (updatedGuestFacts: readonly ReactionFactV1[]): PublicShareReviewReactionMutationResponseV1 => ({
+        facts: projectPublicShareReviewReactions({
+            accountFacts,
+            guestFacts: updatedGuestFacts,
+            contentKind: expectedContent,
+            viewerGuestGrantId: guestGrantId,
+        }).reactions ?? [],
+    });
+
+    if (request.operation === 'remove') {
+        if (!existing) return { ok: true, changed: false, value: projectFacts(guestFacts) };
+        await tx.publicShareGuestReaction.delete({
+            where: { targetId_guestGrantId_equalityToken: { targetId, guestGrantId, equalityToken: existing.equalityToken } },
+        });
+        return { ok: true, changed: true, value: projectFacts(guestFacts.filter(fact => fact !== existing)) };
+    }
+
+    const fact: ReactionFactV1 = {
+        targetKind: 'discussion_message',
+        targetId,
+        actorId: guestGrantId,
+        equalityToken: request.equalityToken,
+        encryptedPayload: request.encryptedPayload,
+    };
+    const invalid = classifyReactionRepresentation(fact, input.mode);
+    if (invalid) return { ok: false, error: invalid };
+    const replaced = request.replacesEqualityToken !== undefined && request.replacesEqualityToken !== request.equalityToken
+        ? owned(request.replacesEqualityToken) : undefined;
+    if (existing) {
+        if (replaced) return { ok: false, error: 'reaction_replacement_target_exists' };
+        return { ok: true, changed: false, value: projectFacts(guestFacts) };
+    }
+    if (request.replacesEqualityToken !== undefined && !replaced) {
+        return { ok: false, error: 'reaction_replacement_source_missing' };
+    }
+    if (replaced) {
+        await tx.publicShareGuestReaction.delete({
+            where: { targetId_guestGrantId_equalityToken: { targetId, guestGrantId, equalityToken: replaced.equalityToken } },
+        });
+    }
+    await tx.publicShareGuestReaction.create({
+        data: {
+            targetId,
+            guestGrantId,
+            equalityToken: fact.equalityToken,
+            encryptedPayload: fact.encryptedPayload,
+        },
+    });
+    return {
+        ok: true,
+        changed: true,
+        value: projectFacts([...guestFacts.filter(value => value !== replaced), fact]),
+    };
 }

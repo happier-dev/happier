@@ -10,6 +10,7 @@ import { SessionTranscriptSurfaceItemReferenceInputV1Schema, SessionTranscriptSu
 import { DiscussionLocalIdSchema, DiscussionMessageIdSchema, DiscussionTextMessageContentV1Schema } from '../discussions/content.js';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '../sessions/messages/sessionStoredMessageContent.js';
 import { SessionMessageRoleSchema } from '../sessions/messages/sessionMessageRole.js';
+import { ReactionFactV1Schema } from '../expressions/reactionsV1.js';
 
 /** Closed authority-bearing HTTP objects; no fragment secret is a transport field. */
 export const StoredContentPublicShareSubjectV1Schema = lazyZodSchema(() => z.strictObject({
@@ -88,14 +89,25 @@ export const PublicShareReviewOpenV1Schema = lazyZodSchema(() => z.strictObject(
 }));
 export type PublicShareReviewOpenV1 = z.infer<typeof PublicShareReviewOpenV1Schema>;
 
+export const PublicShareReviewCommentReactionV1Schema = lazyZodSchema(() => z.extend(ReactionFactV1Schema, {
+  mine: z.boolean(),
+}));
+export type PublicShareReviewCommentReactionV1 = z.infer<typeof PublicShareReviewCommentReactionV1Schema>;
+export const PublicShareReviewReactionMutationResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  facts: z.array(PublicShareReviewCommentReactionV1Schema),
+}));
+export type PublicShareReviewReactionMutationResponseV1 = z.infer<typeof PublicShareReviewReactionMutationResponseV1Schema>;
+
 export const PublicShareReviewCommentV1Schema = lazyZodSchema(() => z.strictObject({
   id: DiscussionMessageIdSchema,
   content: StrictSessionStoredMessageContentEnvelopeSchema,
   replyTo: z.optional(DiscussionMessageIdSchema),
   mine: z.boolean(),
   createdAt: z.number().check(z.nonnegative(), z.int()),
+  reactions: z.optional(z.array(PublicShareReviewCommentReactionV1Schema)),
 }));
 export const PublicShareReviewGuestCommentsV1Schema = lazyZodSchema(() => z.extend(PublicShareReviewOpenV1Schema, {
+  guestActorId: z.optional(z.string().check(z.minLength(1))),
   comments: z.array(PublicShareReviewCommentV1Schema),
   nextBeforeSeq: z.nullable(z.number().check(z.int(), z.positive())),
 }));

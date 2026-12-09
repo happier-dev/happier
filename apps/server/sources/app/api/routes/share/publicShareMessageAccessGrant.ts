@@ -11,11 +11,16 @@ export function hashPublicShareGuestSecret(header: string | string[] | undefined
 
 // The caller reads the active share by its current lookup within this transaction.
 // Rotation clears the recorded capabilities along with resetting the counted visits.
-export async function hasPublicShareGuestContinuationInTx(tx: Tx, publicShareId: string, guestSecretHash: string): Promise<boolean> {
-    return await tx.publicShareGuestGrant.findUnique({
+export async function readPublicShareGuestGrantIdInTx(tx: Tx, publicShareId: string, guestSecretHash: string): Promise<string | null> {
+    const row = await tx.publicShareGuestGrant.findUnique({
         where: { publicShareId_guestSecretHash: { publicShareId, guestSecretHash } },
-        select: { publicShareId: true },
-    }) !== null;
+        select: { id: true },
+    });
+    return row?.id ?? null;
+}
+
+export async function hasPublicShareGuestContinuationInTx(tx: Tx, publicShareId: string, guestSecretHash: string): Promise<boolean> {
+    return await readPublicShareGuestGrantIdInTx(tx, publicShareId, guestSecretHash) !== null;
 }
 
 export async function recordPublicShareGuestContinuationInTx(tx: Tx, publicShareId: string, guestSecretHash: string): Promise<void> {

@@ -3,10 +3,12 @@ import { decodeStoredSessionMessage, decodeStoredSessionMessages } from "@/stora
 import { type Fastify } from "../../types";
 import { z } from "zod/mini";
 import { DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_MAX_PAGE_SIZE_V1 } from '@happier-dev/protocol/discussions/api';
+import { MessageReactionMutationV1Schema } from '@happier-dev/protocol/expressions/reactionsV1';
 import { ArtifactPublicShareUpdateRequestV1Schema, ArtifactPublicShareUpdateResponseV1Schema, PublicShareReviewCommentEditV1Schema, PublicShareReviewCommentInputV1Schema,
     PublicShareReviewOwnerCommentTargetV1Schema, PublicShareReviewOwnerModerationV1Schema, PublicShareReviewOwnerReplyV1Schema,
     PublicShareReviewGuestCommentsV1Schema, PublicShareReviewOwnerCommentsV1Schema, PublicShareReviewCommentResultV1Schema,
-    PublicShareReviewMutationResultV1Schema, PublicShareReviewDiscussionHistoryV1Schema, StoredContentPublicShareCreateRequestV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+    PublicShareReviewMutationResultV1Schema, PublicShareReviewDiscussionHistoryV1Schema, PublicShareReviewReactionMutationResponseV1Schema,
+    StoredContentPublicShareCreateRequestV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { createHash } from "node:crypto";
@@ -32,8 +34,11 @@ import { SessionTranscriptSurfaceItemReferenceInputV1Schema, readSessionTranscri
 import { readPublishedSessionSurfaceItemInTx } from '@/app/session/systemRecords/sessionSystemRecordService';
 import { isSessionSystemRecordRevisionAtLeastAcknowledged } from '@/app/session/systemRecords/sessionSystemRecordRevision';
 import { readGuestArtifactReviewInTx, readGuestReviewCommentsInTx, postGuestReviewCommentInTx, modifyGuestReviewCommentInTx,
-    projectPublicArtifactReview, readOwnedArtifactReviewShareInTx, readOwnerReviewCommentsInTx, modifyOwnerReviewCommentInTx, replyAsReviewOwnerInTx, listOwnedArtifactReviewDiscussionsInTx,
+    setGuestReviewCommentReactionInTx, projectPublicArtifactReview, readOwnedArtifactReviewShareInTx, readOwnerReviewCommentsInTx,
+    modifyOwnerReviewCommentInTx, replyAsReviewOwnerInTx, listOwnedArtifactReviewDiscussionsInTx,
 } from '@/app/share/publicArtifactReview';
+import type { MessageReactionMutationError } from '@/app/expressions/messageReactions';
+import { isMessageReactionMutationError, statusForMessageReactionMutationError } from '../messageReactionHttpResponse';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { statusForDiscussionFailure } from '@/app/api/routes/discussions/registerDiscussionRoutes';
 import { discussionFailure, discussionSuccess, type DiscussionFailureCode } from '@/app/discussions/serviceTypes';
@@ -75,7 +80,7 @@ async function admitFragmentPublicShareInTx(tx: Tx, input: Readonly<{
 type ReviewRequest = Pick<import('fastify').FastifyRequest, 'headers' | 'hostname' | 'ip'>
     & { params: { lookupId: string }; query: { consent?: string } };
 
-type ReviewResult<T> = { ok: true; value: T } | { ok: false; error: DiscussionFailureCode | 'public_share_review_email_invalid' };
+type ReviewResult<T> = { ok: true; value: T } | { ok: false; error: DiscussionFailureCode | MessageReactionMutationError | 'public_share_review_email_invalid' };
 
 async function withGuestReview<T>(request: ReviewRequest, writable: boolean,
     operation: (tx: Tx, access: NonNullable<Awaited<ReturnType<typeof readGuestArtifactReviewInTx>>>) => Promise<ReviewResult<T>>) {
@@ -107,7 +112,9 @@ function sendGuestReview<T>(reply: import('fastify').FastifyReply, result: Await
 
 function sendReviewResult<T>(reply: import('fastify').FastifyReply, result: ReviewResult<T>) {
     if (result.ok) return reply.send(result.value);
-    const status = result.error === 'public_share_review_email_invalid' ? 400 : statusForDiscussionFailure(result.error);
+    const status = result.error === 'public_share_review_email_invalid' ? 400
+        : isMessageReactionMutationError(result.error) ? statusForMessageReactionMutationError(result.error)
+        : statusForDiscussionFailure(result.error);
     return reply.code(status).send({ error: result.error });
 }
 
@@ -135,6 +142,14 @@ function registerArtifactReviewRoutes(app: Fastify): void {
         response: { 200: PublicShareReviewMutationResultV1Schema },
     } }, async (request, reply) => sendGuestReview(reply,
         await withGuestReview(request, true, (tx, access) => modifyGuestReviewCommentInTx(tx, access, request.params.commentId))));
+    app.put('/v1/public-shares/:lookupId/comments/:messageId/reactions', { schema: {
+        params: z.object({ lookupId: lookupParams.shape.lookupId, messageId: commentId }),
+        querystring: guestConsent,
+        body: MessageReactionMutationV1Schema,
+        response: { 200: PublicShareReviewReactionMutationResponseV1Schema },
+    } }, async (request, reply) => sendGuestReview(reply,
+        await withGuestReview(request, true, (tx, access) =>
+            setGuestReviewCommentReactionInTx(tx, access, request.params.messageId, request.body))));
 
     app.get('/v1/artifacts/:artifactId/public-review-discussions', { preHandler: app.authenticate, schema: {
         params: z.object(exactArtifact), querystring: z.object({ after: z.optional(commentId), limit: pageQueryShape.limit }),

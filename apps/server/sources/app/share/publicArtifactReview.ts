@@ -5,17 +5,25 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/ar
 import { BOX_BUNDLE_MIN_BYTES, BOX_BUNDLE_PUBLIC_KEY_BYTES, isValidBoxBundlePublicKey } from '@happier-dev/protocol/crypto/boxBundle';
 import { DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1, PublicShareCommentModeV1Schema, PublicShareCommentVisibilityV1Schema, PublicShareReviewCommentV1Schema, PublicShareReviewEmailV1Schema, type PublicShareReviewCommentInputV1,
     type PublicShareReviewCommentV1, type PublicShareReviewKeyMaterialV1, type PublicShareReviewOpenV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import type { MessageReactionMutationV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 
 import { artifactVisibleWhere } from '@/app/artifacts/artifactClassification';
 import { validateInitialDiscussionGrantsInTx } from '@/app/discussions/accessService';
+import { markDiscussionReadersChangedInTx } from '@/app/discussions/changes';
 import { appendPublicReviewDiscussionMessageInTx, changePublicReviewDiscussionMessageInTx } from '@/app/discussions/mutations';
 import { discussionFailure, discussionSuccess } from '@/app/discussions/serviceTypes';
 import { initializeDiscussionReadBaselinesInTx } from '@/app/discussions/readState';
 import { admitDiscussionStoredContent } from '@/app/discussions/projection';
+import {
+    mutatePublicShareGuestReactionInTx,
+    projectPublicShareReviewReactions,
+    readMessageReactionsForTargetsInTx,
+    readPublicShareGuestReactionsForTargetsInTx,
+} from '@/app/expressions/messageReactions';
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
-import { hasPublicShareGuestContinuationInTx } from '@/app/api/routes/share/publicShareMessageAccessGrant';
+import { readPublicShareGuestGrantIdInTx } from '@/app/api/routes/share/publicShareMessageAccessGrant';
 import { tryParseEncryptedDataKeyV0 } from '@/app/api/routes/share/encryptedDataKeyValidation';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
@@ -68,7 +76,7 @@ export async function bindEncryptedArtifactReviewInTx(tx: Tx, shareId: string, a
 
 type ReviewShare = Awaited<ReturnType<typeof readOwnedArtifactReviewShareInTx>>;
 type ReviewAccess = Readonly<{
-    share: NonNullable<ReviewShare>; mode: 'plain' | 'e2ee'; guestHash: string;
+    share: NonNullable<ReviewShare>; mode: 'plain' | 'e2ee'; guestHash: string; guestGrantId: string;
     review: PublicShareReviewOpenV1;
 }>;
 
@@ -96,14 +104,16 @@ export function projectPublicArtifactReview(share: NonNullable<ReviewShare>, mod
 }
 
 export async function readGuestArtifactReviewInTx(tx: Tx, share: NonNullable<ReviewShare>, guestHash: string): Promise<ReviewAccess | null> {
-    if (!share.artifactId || share.sessionId || !await hasPublicShareGuestContinuationInTx(tx, share.id, guestHash)) return null;
+    if (!share.artifactId || share.sessionId) return null;
+    const guestGrantId = await readPublicShareGuestGrantIdInTx(tx, share.id, guestHash);
+    if (!guestGrantId) return null;
     const artifact = await tx.artifact.findFirst({ where: { id: share.artifactId, accountId: share.createdByUserId, ...artifactVisibleWhere },
         select: { account: { select: RECIPIENT_READINESS_SELECT } } });
     if (!artifact) return null;
     const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(artifact.account);
     if (mode.status !== 'ready') return null;
     const review = projectPublicArtifactReview(share, mode.mode, artifact.account);
-    return review ? { share, mode: mode.mode, guestHash, review } : null;
+    return review ? { share, mode: mode.mode, guestHash, guestGrantId, review } : null;
 }
 
 const reviewMessageSelect = {
@@ -145,10 +155,61 @@ export async function readGuestReviewCommentsInTx(tx: Tx, access: ReviewAccess, 
         select: reviewMessageSelect, orderBy: { seq: 'desc' }, take: page.limit + 1,
     }) : [];
     const selected = rows.slice(0, page.limit);
-    return { ...access.review, comments: selected.flatMap(row => {
+    const matching = selected.flatMap(row => {
         const comment = projectReviewComment(row, access.guestHash);
         return (comment.content.t === 'plain') === (access.mode === 'plain') ? [comment] : [];
-    }), nextBeforeSeq: rows.length > page.limit ? selected.at(-1)!.seq : null };
+    });
+    const targetIds = matching.map(comment => comment.id);
+    const accountFactsByTarget = targetIds.length > 0
+        ? await readMessageReactionsForTargetsInTx(tx, 'discussion_message', targetIds)
+        : new Map();
+    const guestFactsByTarget = targetIds.length > 0
+        ? await readPublicShareGuestReactionsForTargetsInTx(tx, targetIds)
+        : new Map();
+    return {
+        ...access.review,
+        guestActorId: access.guestGrantId,
+        comments: matching.map(comment => ({
+            ...comment,
+            ...projectPublicShareReviewReactions({
+                accountFacts: accountFactsByTarget.get(comment.id),
+                guestFacts: guestFactsByTarget.get(comment.id),
+                contentKind: comment.content.t,
+                viewerGuestGrantId: access.guestGrantId,
+            }),
+        })),
+        nextBeforeSeq: rows.length > page.limit ? selected.at(-1)!.seq : null,
+    };
+}
+
+export async function setGuestReviewCommentReactionInTx(
+    tx: Tx,
+    access: ReviewAccess,
+    messageId: string,
+    request: MessageReactionMutationV1,
+) {
+    const discussionId = access.share.reviewDiscussionId;
+    if (!discussionId) return discussionFailure('discussion_not_found');
+    const target = await tx.discussionMessage.findFirst({
+        where: { id: messageId, discussionId, ...visibleGuestMessages(access) },
+        select: { id: true, seq: true },
+    });
+    if (!target) return discussionFailure('discussion_not_found');
+    const edited = await mutatePublicShareGuestReactionInTx(tx, {
+        targetId: target.id,
+        guestGrantId: access.guestGrantId,
+        mode: access.mode,
+        request,
+    });
+    if (edited.ok && edited.changed) {
+        await markDiscussionReadersChangedInTx({
+            tx,
+            discussionId,
+            messageSeq: target.seq,
+            audienceAccountIds: [access.share.createdByUserId],
+        });
+    }
+    return edited;
 }
 
 export async function postGuestReviewCommentInTx(tx: Tx, access: ReviewAccess, comment: PublicShareReviewCommentInputV1) {
@@ -198,9 +259,31 @@ export async function readOwnerReviewCommentsInTx(tx: Tx, share: NonNullable<Rev
         orderBy: { seq: 'desc' }, take: page.limit + 1,
     }) : [];
     const selected = rows.slice(0, page.limit);
-    return { comments: selected.map(row => ({ ...projectReviewComment(row), hidden: row.publicReviewHidden,
-        ...(row.publicReviewEmail ? { email: PublicShareReviewEmailV1Schema.parse(row.publicReviewEmail) } : {}) })),
-        discussionId: share.reviewDiscussionId, nextBeforeSeq: rows.length > page.limit ? selected.at(-1)!.seq : null };
+    const targetIds = selected.map(row => row.id);
+    const accountFactsByTarget = targetIds.length > 0
+        ? await readMessageReactionsForTargetsInTx(tx, 'discussion_message', targetIds)
+        : new Map();
+    const guestFactsByTarget = targetIds.length > 0
+        ? await readPublicShareGuestReactionsForTargetsInTx(tx, targetIds)
+        : new Map();
+    return {
+        comments: selected.map(row => {
+            const comment = projectReviewComment(row);
+            return {
+                ...comment,
+                ...projectPublicShareReviewReactions({
+                    accountFacts: accountFactsByTarget.get(comment.id),
+                    guestFacts: guestFactsByTarget.get(comment.id),
+                    contentKind: comment.content.t,
+                    viewerAccountId: share.createdByUserId,
+                }),
+                hidden: row.publicReviewHidden,
+                ...(row.publicReviewEmail ? { email: PublicShareReviewEmailV1Schema.parse(row.publicReviewEmail) } : {}),
+            };
+        }),
+        discussionId: share.reviewDiscussionId,
+        nextBeforeSeq: rows.length > page.limit ? selected.at(-1)!.seq : null,
+    };
 }
 
 export async function modifyOwnerReviewCommentInTx(tx: Tx, share: NonNullable<ReviewShare>, id: string, hidden?: boolean) {

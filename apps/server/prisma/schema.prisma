@@ -5872,11 +5872,25 @@ model PublicSessionShare {
 
 /// Browser continuation outlives the independently retained access audit.
 model PublicShareGuestGrant {
+    id              String                     @id @default(cuid())
     publicShareId   String
-    publicShare     PublicSessionShare @relation(fields: [publicShareId], references: [id], onDelete: Cascade)
+    publicShare     PublicSessionShare         @relation(fields: [publicShareId], references: [id], onDelete: Cascade)
     guestSecretHash String
+    guestReactions  PublicShareGuestReaction[]
 
-    @@id([publicShareId, guestSecretHash])
+    @@unique([publicShareId, guestSecretHash])
+}
+
+/// One reaction from an anonymous public-share guest on a review Discussion message.
+model PublicShareGuestReaction {
+    targetId         String
+    guestGrantId     String
+    equalityToken    String
+    encryptedPayload Json
+    guestGrant       PublicShareGuestGrant @relation(fields: [guestGrantId], references: [id], onDelete: Cascade)
+
+    @@id([targetId, guestGrantId, equalityToken])
+    @@index([guestGrantId, targetId], map: "PublicShareGuestReaction_guest_target_idx")
 }
 
 /// Access log for public session shares
