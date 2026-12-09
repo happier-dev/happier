@@ -18,7 +18,7 @@ import { deepEqual } from '@/utils/deterministicJson';
 import { bindToTranscriptSecretScope, redactAgentStatePermissionChoiceOffer, redactPermissionGrants, redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { isAgentStateRequestCoveredByCompletedRequests, type AgentStateRequestCoverageOptions } from '@happier-dev/agents';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
-import { SessionPermissionApprovalReviewerClaimV1Schema, SessionPermissionAccountUserDecisionActorV1Schema, SessionPermissionExternalHumanDecisionActorV1Schema, SessionPermissionIdempotencyKeyV1Schema, SessionPermissionSourceRefV1Schema, SessionPermissionSourceRevisionOrEpochV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
+import { SessionPermissionApprovalReviewerClaimV1Schema, SessionPermissionAccountUserDecisionActorV1Schema, SessionPermissionAutomationDecisionActorV1Schema, SessionPermissionExternalHumanDecisionActorV1Schema, SessionPermissionIdempotencyKeyV1Schema, SessionPermissionSourceRefV1Schema, SessionPermissionSourceRevisionOrEpochV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { TurnIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE, NATIVE_TOOL_APPROVAL_REQUEST_SOURCE, SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
@@ -31,7 +31,7 @@ import type { SessionQuestionContextV1, SessionQuestionHandlerV1 } from '@happie
 import type { StructuredQuestionAnswerDetailsV1, StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { ResolvedMcpToolIdentityV1Schema, type ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import type { AccountSettings, SessionPermissionApprovalReviewerClaimV1, SessionPermissionAccountUserDecisionActorV1, SessionPermissionExternalHumanDecisionActorV1, SessionTurnsProjectionV1 } from '@happier-dev/protocol';
+import type { AccountSettings, SessionPermissionApprovalReviewerClaimV1, SessionPermissionAccountUserDecisionActorV1, SessionPermissionAutomationDecisionActorV1, SessionPermissionExternalHumanDecisionActorV1, SessionTurnsProjectionV1 } from '@happier-dev/protocol';
 import {
     getSessionNotificationAgentDisplayName,
     getSessionNotificationTitle,
@@ -79,7 +79,7 @@ export type PermissionResponseClaim =
         version: 1;
         origin: 'presentUser';
         nativeChoice?: NativePermissionChoiceAnswerV1;
-        actor: SessionPermissionAccountUserDecisionActorV1;
+        actor: SessionPermissionAccountUserDecisionActorV1 | SessionPermissionAutomationDecisionActorV1;
         /** Exact host turn for current stamped requests; absent only for released legacy rows. */
         turnId?: string;
         decision: 'approved' | 'approved_for_session' | 'approved_execpolicy_amendment' | 'denied' | 'abort';
@@ -983,7 +983,11 @@ export class AgentStateRequestStore {
 
         const hasActor = Object.prototype.hasOwnProperty.call(entry, 'permissionDecisionActorV1');
         if (!hasActor) return { status: 'not_settled' };
-        const actor = getStoredAccountUserDecisionActorSchema().safeParse(entry.permissionDecisionActorV1);
+        const actorSchema = z.discriminatedUnion('kind', [
+            SessionPermissionAccountUserDecisionActorV1Schema,
+            SessionPermissionAutomationDecisionActorV1Schema,
+        ]);
+        const actor = createStoredReadSchema(actorSchema).safeParse(entry.permissionDecisionActorV1);
         if (!actor.success) return { status: 'conflict' };
         const turnId = TurnIdSchema.safeParse(entry.turnId);
 
@@ -2385,7 +2389,11 @@ function readPermissionResponseClaim(value: unknown, source: 'input' | 'stored' 
                 ? ['version', 'origin', 'actor', 'turnId', 'decision', 'scope']
                 : ['version', 'origin', 'actor', 'decision', 'scope']), ...(hasNativeChoice ? ['nativeChoice'] : [])],
         )) return null;
-        const actor = (source === 'stored' ? getStoredAccountUserDecisionActorSchema() : SessionPermissionAccountUserDecisionActorV1Schema).safeParse(record.actor);
+        const actorSchema = z.discriminatedUnion('kind', [
+            SessionPermissionAccountUserDecisionActorV1Schema,
+            SessionPermissionAutomationDecisionActorV1Schema,
+        ]);
+        const actor = (source === 'stored' ? createStoredReadSchema(actorSchema) : actorSchema).safeParse(record.actor);
         const turnId = hasTurnId ? TurnIdSchema.safeParse(record.turnId) : null;
         if (!actor.success) return null;
         if (turnId && !turnId.success) return null;

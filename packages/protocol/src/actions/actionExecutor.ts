@@ -5686,6 +5686,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
 
       if (actionId === 'workflow.discussion.round.project') return await executeWorkflowDiscussionRoundProjectV1(parsed.data, ctx, deps);
       if (actionId === 'webhooks.call' || actionId === 'machines.command.run') {
+        if (actionId === 'machines.command.run'
+          && ctx.approvedActionReplay?.artifactId
+          && ctx.actionCaller?.kind === 'workflowRun'
+          && (parsed.data as z.infer<typeof WorkflowMachineCommandInputV1Schema>).command.startsWith('happier-workflow-code:')) {
+          // Deferred approval for a Workflow Code step gates worker launch without
+          // executing the synthetic command placeholder on the machine shell.
+          return { ok: true, result: { exitCode: 0, stdout: '', stderr: '' } };
+        }
         const result = actionId === 'webhooks.call'
           ? await deps.webhookCall?.((parsed.data as z.infer<typeof WorkflowWebhookInputV1Schema>), ctx)
           : await deps.machineCommandRun?.((parsed.data as z.infer<typeof WorkflowMachineCommandInputV1Schema>), ctx);

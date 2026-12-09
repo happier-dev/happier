@@ -643,6 +643,126 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       expect(relay.calls).toBe(0);
     } finally { await first.retire(); await second.retire(); }
   });
+
+  it('routes Workflow cliPermissionActionDeps permission and user-action answers locally with verified automation attribution', async () => {
+    const { BasePermissionHandler } = await import('@/agent/permissions/BasePermissionHandler');
+    const { createCliPermissionActionDeps } = await import('@/session/services/cliPermissionActionDeps');
+    const person = token('acct-owner', 'account');
+    const live = await host(SESSION, person);
+    const state: { requests: Record<string, any>; completedRequests: Record<string, any> } = { requests: {}, completedRequests: {} };
+    const sessionStub = {
+      sessionId: SESSION,
+      rpcHandlerManager: live.manager,
+      getAgentStateSnapshot: () => state,
+      getMetadataSnapshot: () => null,
+      updateAgentState: (update: (current: any) => any) => { Object.assign(state, update(state)); },
+      updateAgentStateRequestSettlement: async (update: (current: any) => any) => { Object.assign(state, update(state)); },
+      getServerFeaturesSnapshot: () => undefined,
+    };
+    class TestPermissionHandler extends BasePermissionHandler {
+      protected getLogPrefix() { return '[test-local-perm]'; }
+      requestPermission(id: string, toolName: string, input: unknown) {
+        return new Promise((resolve, reject) => {
+          this.pendingRequests.set(id, { resolve, reject, toolName, input });
+          this.addPendingRequestToState(id, toolName, input);
+        });
+      }
+    }
+    const handler = new TestPermissionHandler(sessionStub as never);
+    const deps = createCliPermissionActionDeps(
+      { credentials: { token: person, encryption: { type: 'legacy', secret: key } }, sessionId: SESSION } as never,
+      {
+        callSessionActionRpc: async () => { throw new Error('unexpected callSessionActionRpc'); },
+        readSessionActionRpcOrigin: () => { throw new Error('unexpected readSessionActionRpcOrigin'); },
+        resolveServerRequestHeaders: () => null,
+        resolveTransportForSession: async () => ({
+          ok: true as const, sessionId: SESSION, mode: 'e2ee' as const, ctx, rawSession: { agentState: null },
+        }),
+        resumeInactiveSessionTransport: async () => ({ ok: true as const }),
+        withProjectHome: async fn => await fn(),
+      },
+    );
+    const workflowContext = {
+      surface: 'agent' as const,
+      authority: 'account_automation' as const,
+      actionRequestId: 'wf-perm-req-1',
+      executionRunWorkflowRunId: 'wf-run-1',
+      actionCaller: {
+        kind: 'workflowRun' as const,
+        runId: 'wf-run-1',
+        workflowId: 'wf-def-1',
+        authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const },
+      },
+    };
+    try {
+      const pendingPerm = handler.requestPermission('perm-1', 'Read', { path: 'README.md' });
+      const permRes = await deps.sessionPermissionRespond({
+        sessionId: SESSION,
+        context: workflowContext,
+        requestId: 'perm-1',
+        decision: 'approved',
+        reason: 'Allowed by workflow',
+      });
+      expect(permRes).toEqual({ ok: true });
+      await expect(pendingPerm).resolves.toMatchObject({ decision: 'approved' });
+      expect(state.completedRequests['perm-1']).toMatchObject({
+        status: 'approved',
+        permissionDecisionActorV1: {
+          kind: 'automation',
+          accountId: 'acct-owner',
+          workflowRunId: 'wf-run-1',
+          workflowDefinitionId: 'wf-def-1',
+        },
+      });
+
+      const raiseHandler = (live.manager as any).handlers.get(`${SESSION}:${SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE}`);
+      const raised = await raiseHandler(
+        { type: 'decision', questions: [{ id: 'q1', type: 'text', prompt: 'Proceed?' }], mode: 'continue', assumption: 'Yes' },
+        {
+          signal: new AbortController().signal,
+          sessionActionOrigin: {
+            v: 1,
+            caller: { kind: 'session', sessionId: SESSION, starterDepth: 0, turnDepth: 0 },
+            sourceTurnId: 'turn-1',
+            sourceInputId: 'input-1',
+            callerPermissionMode: 'default',
+            requestId: 'q-1',
+          },
+        },
+      );
+      expect(raised).toMatchObject({ ok: true, requestId: 'q-1' });
+      const questionRes = await deps.sessionUserActionAnswer({
+        sessionId: SESSION,
+        context: workflowContext,
+        requestId: 'q-1',
+        answers: [{ question: 'q1', values: ['Yes'] }],
+      });
+      expect(questionRes).toEqual({ ok: true });
+      expect(state.completedRequests['q-1']).toMatchObject({
+        status: 'approved',
+        permissionDecisionActorV1: {
+          kind: 'automation',
+          accountId: 'acct-owner',
+          workflowRunId: 'wf-run-1',
+          workflowDefinitionId: 'wf-def-1',
+        },
+      });
+      expect(relay.calls).toBe(0);
+
+      // Present-user localActionContext spoof on permission RPC must be refused on the local channel.
+      await expect(call(RPC_METHODS.SESSION_PERMISSION_RESPOND, { id: 'perm-spoof', approved: true }, {
+        token: person,
+        localActionContext: { surface: 'cli', authority: 'present_user' },
+      })).rejects.toMatchObject({ code: 'execution_run_target_unavailable' });
+      // Cross-account Workflow caller must also be refused on the local channel.
+      await expect(call(RPC_METHODS.SESSION_PERMISSION_RESPOND, { id: 'perm-other', approved: true }, {
+        token: token('acct-other', 'account'),
+        authorityCeiling: 'account_automation',
+        localActionContext: { surface: 'agent', authority: 'account_automation', actionCaller: workflowContext.actionCaller },
+      })).rejects.toMatchObject({ code: 'execution_run_target_unavailable' });
+      expect(relay.calls).toBe(0);
+    } finally { await live.retire(); }
+  });
 });
 
 async function findDescriptors(root: string): Promise<string[]> {

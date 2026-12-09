@@ -17,7 +17,7 @@ import { readAuthTokenProvenance, type AuthTokenKind } from '@happier-dev/protoc
 import { resolveSocketRpcCallerAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { EXTERNAL_ACTION_SOCKET_MIN_BUFFER_BYTES_V2 } from '@happier-dev/protocol/actions/externalActionLimits';
 import { projectSocketRpcTargetAcknowledgementV1, SOCKET_RPC_EVENTS, SocketRpcCancellationPayloadSchema } from '@happier-dev/protocol/rpc/socketTransport';
-import { resolveSocketRpcSameAccountSessionAuthorizationV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
+import { resolveSocketRpcSameAccountSessionAuthorizationV1, SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import type { SocketRpcSocket } from '@happier-dev/sync-client';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -28,7 +28,7 @@ import { observeLocalIpcPeerIdentity, resolveProcessCustodyPeerIdentityExecutabl
   type ProcessCustodyPeerIdentity } from '@/subprocess/supervision/processCustody';
 import type { ProcessBirthWitness } from '@/daemon/processIdentity';
 import type { RpcLocalActionContext } from '@/api/rpc/types';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { AgentRuntimeRunnerBootstrapV1 } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import { createLocalSessionRpcAgent, LOCAL_SESSION_RPC_SERVER_KEEP_ALIVE_TIMEOUT_MS } from './localSessionRpcAgent';
 
@@ -236,6 +236,21 @@ function reply(response: ServerResponse, status: number, body: unknown): void {
   response.end(text);
 }
 
+const LOCAL_ACTION_CONTEXT_PERMISSION_METHODS = new Set<string>([
+  RPC_METHODS.SESSION_PERMISSION_RESPOND,
+  RPC_METHODS.SESSION_USER_ACTION_ANSWER,
+]);
+
+function isAdmittedAutomationPermissionLocalContext(
+  method: string,
+  localActionContext: LocalSessionRpcActionContext | undefined,
+): boolean {
+  if (!LOCAL_ACTION_CONTEXT_PERMISSION_METHODS.has(method) || !localActionContext) return false;
+  const callerKind = localActionContext.actionCaller?.kind;
+  return localActionContext.authority === 'account_automation'
+    && (callerKind === 'workflowRun' || callerKind === 'automationRun');
+}
+
 /** Admit one local packet into the exact shape the server forwards to a Session for its own Account. */
 function admitLocalPacket(current: Ingress, body: unknown): Readonly<{ registered: RegisteredTarget; request: SocketRpcRequestPayload }>
   | Readonly<{ status: number; error: string; errorCode: string }> {
@@ -254,8 +269,15 @@ function admitLocalPacket(current: Ingress, body: unknown): Readonly<{ registere
   const sessionId = separator > 0 ? method.slice(0, separator) : '';
   const registered = current.targets.get(sessionId);
   if (!registered?.rpcCalls) return { status: 404, error: 'Session is not hosted on this local channel', errorCode: 'local_session_unavailable' };
-  const authorization = resolveSocketRpcSameAccountSessionAuthorizationV1(method.slice(separator + 1), sessionId,
-    { admittedAgentStart: Boolean(localActionContext) });
+  const unscopedMethod = method.slice(separator + 1);
+  const authorization = isAdmittedAutomationPermissionLocalContext(unscopedMethod, localActionContext)
+    ? (registered.accountId ? {
+        kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_PERMISSION_RESPOND,
+        sessionId,
+        actor: { kind: 'accountUser' as const, accountId: registered.accountId, relationship: 'owner' as const },
+      } : null)
+    : resolveSocketRpcSameAccountSessionAuthorizationV1(unscopedMethod, sessionId,
+        { admittedAgentStart: Boolean(localActionContext) });
   if (!authorization) return forbidden;
   const request: SocketRpcRequestPayload = {
     method,
@@ -333,8 +355,10 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
   }
   // This outer body belongs to the peer-admitted daemon, never the public RPC packet.
   const admittedContext = (body as { localActionContext?: unknown }).localActionContext;
-  if (admittedContext !== undefined && (packet.method !== `${registered.target.sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`
-    || !admittedContext || typeof admittedContext !== 'object' || Array.isArray(admittedContext))) {
+  const unscopedPacketMethod = packet.method.slice(registered.target.sessionId.length + 1);
+  if (admittedContext !== undefined && (!admittedContext || typeof admittedContext !== 'object' || Array.isArray(admittedContext)
+    || (unscopedPacketMethod !== SESSION_RPC_METHODS.EXECUTION_RUN_START
+      && !isAdmittedAutomationPermissionLocalContext(unscopedPacketMethod, admittedContext as LocalSessionRpcActionContext)))) {
     reply(response, 403, { error: 'Invalid local Action context', errorCode: 'RPC_FORBIDDEN' });
     return;
   }
@@ -701,7 +725,8 @@ export function resolveLocalSessionRpcRoute(input: Readonly<{
 }>): LocalSessionRpcRoute | null {
   // Hosts admit only their daemon (kernel peer identity); other processes keep the server path.
   if (!localSessionRpcCallerEnabled) return null;
-  if (!resolveSocketRpcSameAccountSessionAuthorizationV1(input.method, input.sessionId,
+  const admittedAutomationPermission = isAdmittedAutomationPermissionLocalContext(input.method, input.localActionContext);
+  if (!admittedAutomationPermission && !resolveSocketRpcSameAccountSessionAuthorizationV1(input.method, input.sessionId,
     { admittedAgentStart: Boolean(input.localActionContext) })) return null;
   // Only credentials whose server admission is exactly "Account + Session access" go local. Restricted
   // kinds (ephemeral Session runners, API tokens) keep the server's extra principal checks.
@@ -710,7 +735,7 @@ export function resolveLocalSessionRpcRoute(input: Readonly<{
   const descriptor = readDescriptor(input.sessionId);
   if (!descriptor || descriptor.rpcCalls === false || descriptor.accountId !== readAccountIdFromToken(input.token)) return null;
   if (input.localActionContext && (descriptor.admittedStartContextVersion !== 1
-    || input.method !== SESSION_RPC_METHODS.EXECUTION_RUN_START)) return null;
+    || (input.method !== SESSION_RPC_METHODS.EXECUTION_RUN_START && !admittedAutomationPermission))) return null;
   const callerAuthority = resolveSocketRpcCallerAuthority({ credentialKind, authorityCeiling: input.authorityCeiling });
   const socket: SocketRpcSocket = {
     emit: (event: string, payload?: unknown) => {

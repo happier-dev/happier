@@ -2576,12 +2576,16 @@ async function executeCodeBlock(
     if (holdReadiness(admitted) === 'generate') throw new WorkflowLeafFailure('interrupted', 'continuation_unavailable');
   }
   if (admitted?.lifecycle === 'completed') return;
+  const pendingPreSpawnApproval = admitted?.lifecycle === 'waiting_for_approval' && admitted.execution?.kind === 'action'
+    ? ActionApprovalRequestCreatedResultSchema.safeParse(admitted.execution.output)
+    : null;
   if (admitted) {
     const priorFailure = persistedFailure(admitted, context.automationCause);
     if (priorFailure) throw priorFailure;
-    // A reclaimed in-flight Code invocation may already have started side effects;
-    // settle as outcome_uncertain through the canonical store owner instead of relaunching.
-    if (admitted.lifecycle !== 'pending') {
+    // A reclaimed in-flight Code invocation that already launched its worker may
+    // have started side effects; settle as outcome_uncertain instead of relaunching.
+    // A pre-spawn pending or waiting_for_approval row never launched a Code worker.
+    if (admitted.lifecycle !== 'pending' && !pendingPreSpawnApproval?.success) {
       await context.deps.store.commitFact({
         key: admitted.key,
         lifecycle: 'outcome_uncertain',
@@ -2677,63 +2681,87 @@ async function executeCodeBlock(
     actionContext = context.hasApprovedOperation === false
       ? withWorkflowStepAdmissionWitness(rawActionContext, { kind: 'absent_approved_operation', runId: context.runId })
       : rawActionContext;
-    const prepared = await context.holds.track(() =>
-      context.deps.action!.executor.prepare(
-        'machines.command.run',
-        { command: `happier-workflow-code:${block.id}` },
-        actionContext!,
-        { resolveWorkflowApproval: true },
-      ),
-    );
-    if (prepared.kind === 'settled') {
-      if (!prepared.result.ok) {
+    const awaitCodeApproval = async (approvalData: Readonly<{ artifactId: string; actionId?: string }>, requestId: string) => {
+      if (!context.deps.action!.observeApproval) {
         await context.deps.store.commitFact({
-          key: admitted.key,
+          key: admitted!.key,
           lifecycle: 'failed',
-          reason: prepared.result.errorCode,
-          reasonMessage: prepared.result.error,
-          ...('failureCause' in prepared.result && prepared.result.failureCause
-            ? { failureCause: prepared.result.failureCause }
-            : {}),
-        });
-        throw new WorkflowLeafFailure('failed', prepared.result.errorCode, true);
-      }
-      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(prepared.result.result);
-      if (approval.success) {
-        await context.deps.store.commitFact({
-          key: admitted.key,
-          lifecycle: 'waiting_for_approval',
           reason: 'approval_required',
         });
-        if (!context.deps.action.observeApproval) {
+        throw new WorkflowLeafFailure('failed', 'approval_required', true);
+      }
+      const observed = await context.holds.track(() => context.deps.action!.observeApproval!({
+        artifactId: approvalData.artifactId,
+        actionRequestId: requestId,
+        actionId: approvalData.actionId ?? 'machines.command.run',
+        authorization: context.authorization,
+        signal: context.signal ?? new AbortController().signal,
+      }));
+      assertWorkflowAbortSignal(context);
+      if (!observed.ok) {
+        await context.deps.store.commitFact({
+          key: admitted!.key,
+          lifecycle: 'failed',
+          reason: observed.errorCode,
+          reasonMessage: observed.error,
+          ...('failureCause' in observed && observed.failureCause ? { failureCause: observed.failureCause } : {}),
+        });
+        throw new WorkflowLeafFailure('failed', observed.errorCode, true);
+      }
+    };
+    if (pendingPreSpawnApproval?.success && admitted.execution?.kind === 'action') {
+      await awaitCodeApproval(pendingPreSpawnApproval.data, admitted.execution.actionRequestId);
+    } else {
+      const codeApprovalInput = { command: `happier-workflow-code:${block.id}` };
+      const prepared = await context.holds.track(() =>
+        context.deps.action!.executor.prepare(
+          'machines.command.run',
+          codeApprovalInput,
+          actionContext!,
+          { resolveWorkflowApproval: true },
+        ),
+      );
+      if (prepared.kind === 'settled') {
+        if (!prepared.result.ok) {
           await context.deps.store.commitFact({
             key: admitted.key,
             lifecycle: 'failed',
+            reason: prepared.result.errorCode,
+            reasonMessage: prepared.result.error,
+            ...('failureCause' in prepared.result && prepared.result.failureCause
+              ? { failureCause: prepared.result.failureCause }
+              : {}),
+          });
+          throw new WorkflowLeafFailure('failed', prepared.result.errorCode, true);
+        }
+        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(prepared.result.result);
+        if (approval.success) {
+          const localInputId = `workflow:${createHash('sha256').update(admitted.recordId).digest('hex')}:code`;
+          admitted = await context.deps.store.commitFact({
+            key: admitted.key,
+            lifecycle: 'waiting_for_approval',
             reason: 'approval_required',
+            execution: {
+              kind: 'action',
+              actionId: 'machines.command.run',
+              actionRequestId,
+              localInputId,
+              input: codeApprovalInput,
+              output: approval.data,
+            },
           });
-          throw new WorkflowLeafFailure('failed', 'approval_required', true);
+          await awaitCodeApproval(approval.data, actionRequestId);
         }
-        const observed = await context.holds.track(() => context.deps.action!.observeApproval!({
-          artifactId: approval.data.artifactId,
-          actionRequestId,
-          actionId: 'machines.command.run',
-          authorization: context.authorization,
-          signal: context.signal ?? new AbortController().signal,
-        }));
-        if (!observed.ok) {
-          await context.deps.store.commitFact({
-            key: admitted.key,
-            lifecycle: 'failed',
-            reason: observed.errorCode,
-            reasonMessage: observed.error,
-            ...('failureCause' in observed && observed.failureCause ? { failureCause: observed.failureCause } : {}),
-          });
-          throw new WorkflowLeafFailure('failed', observed.errorCode, true);
-        }
-        await context.deps.store.commitFact({ key: admitted.key, lifecycle: 'running' });
       }
     }
   }
+  admitted = await context.deps.store.commitFact({
+    key: admitted.key,
+    lifecycle: 'running',
+    ...(admitted.execution?.kind === 'action'
+      ? { execution: { ...admitted.execution, output: { approved: true } } }
+      : {}),
+  });
 
   // Populate visible prior completed step/code/action outputs for `steps.<blockId>`,
   // resolving each outer frame's producers in their own owning frame.

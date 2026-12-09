@@ -40,10 +40,17 @@ export type McpWatchNotificationOptions = Readonly<{
   subscriptionId?: string;
 }>;
 
+export type McpWatchListChangedFlags = Readonly<{
+  toolsListChanged?: true;
+  promptsListChanged?: true;
+  resourcesListChanged?: true;
+}>;
+
 export type McpWatchSession = {
   signal: AbortSignal;
   subscriptions: Map<string, Observation>;
   subscriptionUris: Map<string, Set<string>>;
+  subscriptionListChanged?: Map<string, McpWatchListChangedFlags>;
   attachNotificationStream(send: (uri: string, options?: McpWatchNotificationOptions) => Promise<void>): void;
   notify(uri: string, options?: McpWatchNotificationOptions): Promise<void>;
   close(): Promise<void>;
@@ -56,11 +63,13 @@ export function createMcpWatchSession(
   const controller = new AbortController();
   const subscriptions = new Map<string, Observation>();
   const subscriptionUris = new Map<string, Set<string>>();
+  const subscriptionListChanged = new Map<string, McpWatchListChangedFlags>();
   let notify = initialNotify;
   return {
     signal: controller.signal,
     subscriptions,
     subscriptionUris,
+    subscriptionListChanged,
     attachNotificationStream(send: (uri: string, options?: McpWatchNotificationOptions) => Promise<void>) { notify = send; },
     async notify(uri: string, options?: McpWatchNotificationOptions) { if (!controller.signal.aborted) await notify?.(uri, options); },
     async close() {
@@ -68,6 +77,7 @@ export function createMcpWatchSession(
       const observations = [...subscriptions.values()];
       subscriptions.clear();
       subscriptionUris.clear();
+      subscriptionListChanged.clear();
       for (const observation of observations) observation.controller.abort();
       await Promise.all(observations.map(observation => observation.done.catch(() => undefined)));
     },
@@ -106,6 +116,7 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
     await server.server.sendResourceUpdated({ uri });
   });
   const { subscriptions, subscriptionUris } = session;
+  const subscriptionListChanged = session.subscriptionListChanged ?? new Map<string, McpWatchListChangedFlags>();
   const connection = new AbortController();
   const previousClose = server.server.onclose;
   server.server.onclose = () => {
@@ -237,13 +248,32 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
 
   // 2026-07-28 subscriptions/listen & subscriptions/unlisten on the same McpWatchSession
   server.server.setRequestHandler(McpSubscriptionsListenRequestSchema, async (request, extra) => {
+    if (options.supportsSubscriptions === false) {
+      throw new McpError(
+        ErrorCode.InvalidRequest,
+        'Watch subscriptions require a persistent MCP notification session (initialize with Mcp-Session-Id or use a persistent transport)',
+        {
+          code: 'watch_subscriptions_unavailable',
+          reason: 'no_persistent_notification_session',
+        },
+      );
+    }
     const uris = [
       ...(request.params.notifications?.resourceSubscriptions ?? []),
       ...(request.params.resourceSubscriptions ?? []),
       ...(request.params.uri ? [request.params.uri] : []),
     ];
-    if (uris.length === 0) {
-      throw new McpError(ErrorCode.InvalidParams, 'subscriptions/listen requires at least one resourceSubscriptions URI');
+    const toolsListChanged = (request.params.notifications?.toolsListChanged ?? request.params.toolsListChanged) === true;
+    const promptsListChanged = (request.params.notifications?.promptsListChanged ?? request.params.promptsListChanged) === true;
+    const resourcesListChanged = (request.params.notifications?.resourcesListChanged ?? request.params.resourcesListChanged) === true;
+    const listChangedFlags: McpWatchListChangedFlags = {
+      ...(toolsListChanged ? { toolsListChanged: true as const } : {}),
+      ...(promptsListChanged ? { promptsListChanged: true as const } : {}),
+      ...(resourcesListChanged ? { resourcesListChanged: true as const } : {}),
+    };
+    const hasListChangedFlag = toolsListChanged || promptsListChanged || resourcesListChanged;
+    if (uris.length === 0 && !hasListChangedFlag) {
+      throw new McpError(ErrorCode.InvalidParams, 'subscriptions/listen requires at least one resourceSubscriptions URI or list-changed flag');
     }
     const metaSubId = request.params._meta?.[MCP_SUBSCRIPTION_ID_META_KEY];
     const subscriptionId = typeof metaSubId === 'string' && metaSubId.trim().length > 0
@@ -261,14 +291,21 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
       }
       throw error;
     }
-    subscriptionUris.set(subscriptionId, new Set(subscribedUris));
+    if (subscribedUris.length > 0) {
+      subscriptionUris.set(subscriptionId, new Set(subscribedUris));
+    }
+    if (hasListChangedFlag) {
+      subscriptionListChanged.set(subscriptionId, listChangedFlags);
+    }
+    const acknowledgedFilter = {
+      ...(subscribedUris.length > 0 ? { resourceSubscriptions: subscribedUris } : {}),
+      ...listChangedFlags,
+    };
     await server.server.notification({
       method: 'notifications/subscriptions/acknowledged',
       params: {
-        notifications: {
-          resourceSubscriptions: subscribedUris,
-        },
-        resourceSubscriptions: subscribedUris,
+        notifications: acknowledgedFilter,
+        ...acknowledgedFilter,
         _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: subscriptionId },
       },
     });
@@ -292,6 +329,7 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
         for (const uri of tracked) uris.add(uri);
         subscriptionUris.delete(subscriptionId);
       }
+      subscriptionListChanged.delete(subscriptionId);
     }
     for (const uri of uris) {
       await unsubscribeWatchUri(uri);

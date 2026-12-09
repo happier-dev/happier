@@ -1427,4 +1427,228 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       code: 'requester_account_context_unavailable',
     });
   });
+
+  it('W6B-D1-PRESPAWN-RECOVERY: reclaims a pre-spawn Code waiting_for_approval hold without settling outcome_uncertain and launches once approved', async () => {
+    const { createActionExecutor, ActionsSettingsV1Schema } = await import('@happier-dev/protocol');
+    const store = createInMemoryWorkflowCoordinatorStore();
+    let approvalCreatedCount = 0;
+    const firstObserveAbort = new AbortController();
+    let firstObserveStarted!: () => void;
+    const firstObserveReady = new Promise<void>((resolve) => { firstObserveStarted = resolve; });
+
+    const makeAction = (observeApproval: NonNullable<Parameters<typeof createTestWorkflowCoordinator>[0]['action']>['observeApproval']) => ({
+      executor: createActionExecutor({
+        readApprovedOperation: async () => null,
+        approvalsCreate: async () => {
+          approvalCreatedCount += 1;
+          return { artifactId: `code-prespawn-art-${approvalCreatedCount}` };
+        },
+        machineCommandRun: async () => {
+          throw new Error('placeholder command must not execute');
+        },
+      } as never),
+      buildContext: async (execution: any) => ({
+        surface: 'agent' as const,
+        authority: 'account_automation' as const,
+        serverId: 'home-1',
+        runtimeAccountId: 'acct-1',
+        executionRunTargetMachineId: execution.workspace.machineId,
+        executionRunWorkflowRunId: execution.runId,
+        actionCaller: {
+          kind: 'workflowRun' as const,
+          runId: execution.runId,
+          authorization: execution.authorization,
+          authenticatedStarterV1: {
+            requestRef: 'authenticated-start',
+            requester: { serverId: 'home-1', accountId: 'acct-1' },
+          },
+        },
+        actionsSettings: ActionsSettingsV1Schema.parse({
+          v: 1,
+          actions: { 'machines.command.run': { approvalRequiredSurfaces: ['agent'] } },
+        }),
+      }),
+      observeApproval,
+      observeRun: async () => ({ kind: 'outcome_uncertain' as const, code: 'unused' }),
+    });
+
+    const definition = {
+      version: 1 as const,
+      inputs: [],
+      defaults: { agentTarget },
+      blocks: [
+        {
+          kind: 'code' as const,
+          id: 'guarded-code',
+          code: 'return { outcome: "continue", summary: "launched-after-reclaim" };',
+          timeoutMs: 10_000,
+          input: [],
+        },
+      ],
+      finalOutput: { kind: 'result' as const, producer: { blockId: 'guarded-code', scope: { kind: 'current' as const } }, path: [] },
+    };
+
+    // First coordinator enters pre-spawn waiting_for_approval, then gets interrupted/reclaimed before worker launch.
+    const firstCoordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      action: makeAction(async ({ signal }) => {
+        firstObserveStarted();
+        return await new Promise((resolve) => {
+          signal.addEventListener('abort', () => resolve({ ok: false, errorCode: 'cancelled', error: 'cancelled' }), { once: true });
+        });
+      }),
+    });
+
+    const firstRunPromise = firstCoordinator.run({
+      runId: 'w6b-d1-prespawn-reclaim',
+      inputs: {},
+      definition,
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+      signal: firstObserveAbort.signal,
+    });
+    await firstObserveReady;
+    firstObserveAbort.abort();
+    await expect(firstRunPromise).rejects.toThrow();
+    expect(approvalCreatedCount).toBe(1);
+
+    // Second coordinator reclaims the same durable store while still in pre-spawn waiting_for_approval.
+    const observedArtifacts: string[] = [];
+    const secondCoordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      action: makeAction(async ({ artifactId }) => {
+        observedArtifacts.push(artifactId);
+        return { ok: true, result: { exitCode: 0, stdout: '', stderr: '' } };
+      }),
+    });
+
+    const reclaimedOutcome = await secondCoordinator.run({
+      runId: 'w6b-d1-prespawn-reclaim',
+      inputs: {},
+      definition,
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    });
+    expect(reclaimedOutcome.state, JSON.stringify(reclaimedOutcome)).toBe('succeeded');
+    expect(approvalCreatedCount).toBe(1);
+    expect(observedArtifacts).toEqual(['code-prespawn-art-1']);
+    if (reclaimedOutcome.state === 'succeeded') {
+      expect(reclaimedOutcome.finalOutput).toEqual({ outcome: 'continue', summary: 'launched-after-reclaim' });
+    }
+  });
+
+  it('W6B-D1-DEFERRED-APPROVAL: resolves deferred Code approval via approval.request.decide without executing placeholder shell command', async () => {
+    const { createActionExecutor, ActionsSettingsV1Schema } = await import('@happier-dev/protocol');
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const storedApprovals = new Map<string, any>();
+    const machineCommandCalls: unknown[] = [];
+
+    const executor = createActionExecutor({
+      readApprovedOperation: async () => null,
+      approvalsCreate: async ({ request }) => {
+        const artifactId = 'code-deferred-art-1';
+        storedApprovals.set(artifactId, request);
+        return { artifactId };
+      },
+      approvalsGet: async ({ artifactId }) => storedApprovals.get(artifactId) ?? null,
+      approvalsUpdate: async ({ artifactId, request }) => {
+        storedApprovals.set(artifactId, request);
+        return { ok: true };
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+      machineCommandRun: async (input) => {
+        machineCommandCalls.push(input);
+        return { ok: false, errorCode: 'command_failed', error: 'placeholder command should never run' };
+      },
+    } as never);
+
+    const coordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      action: {
+        executor,
+        buildContext: async (execution) => ({
+          surface: 'agent',
+          authority: 'account_automation',
+          serverId: 'home-1',
+          serverIdentityId: 'home-1',
+          runtimeAccountId: 'acct-1',
+          executionRunTargetMachineId: execution.workspace.machineId,
+          executionRunWorkflowRunId: execution.runId,
+          actionCaller: {
+            kind: 'workflowRun',
+            runId: execution.runId,
+            authorization: execution.authorization,
+            authenticatedStarterV1: {
+              requestRef: 'authenticated-start',
+              requester: { serverId: 'home-1', accountId: 'acct-1' },
+            },
+          },
+          actionsSettings: ActionsSettingsV1Schema.parse({
+            v: 1,
+            actions: { 'machines.command.run': { approvalRequiredSurfaces: ['agent'] } },
+          }),
+        }),
+        observeApproval: async ({ artifactId }) => {
+          // Real human approval decision through canonical approval.request.decide!
+          const decided = await executor.execute(
+            'approval.request.decide',
+            { artifactId, decision: 'approve' },
+            {
+              surface: 'ui',
+              authority: 'present_user',
+              serverId: 'home-1',
+              serverIdentityId: 'home-1',
+              runtimeAccountId: 'acct-1',
+            },
+          );
+          if (!decided.ok) return decided;
+          const updated = storedApprovals.get(artifactId);
+          return updated?.execution?.ok
+            ? { ok: true, result: updated.execution.result }
+            : { ok: false, errorCode: updated?.execution?.errorCode ?? 'approval_execution_missing', error: 'missing execution receipt' };
+        },
+        observeRun: async () => ({ kind: 'outcome_uncertain', code: 'unused' }),
+      },
+    });
+
+    const outcome = await coordinator.run({
+      runId: 'w6b-d1-deferred-approval',
+      inputs: {},
+      definition: {
+        version: 1,
+        inputs: [],
+        defaults: { agentTarget },
+        blocks: [
+          {
+            kind: 'code',
+            id: 'guarded-code',
+            code: 'return { outcome: "continue", summary: "ran-cleanly" };',
+            timeoutMs: 10_000,
+            input: [],
+          },
+        ],
+        finalOutput: { kind: 'result', producer: { blockId: 'guarded-code', scope: { kind: 'current' } }, path: [] },
+      },
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    });
+
+    expect(machineCommandCalls).toEqual([]);
+    expect(outcome.state, JSON.stringify(outcome)).toBe('succeeded');
+    if (outcome.state === 'succeeded') {
+      expect(outcome.finalOutput).toEqual({ outcome: 'continue', summary: 'ran-cleanly' });
+    }
+  });
 });

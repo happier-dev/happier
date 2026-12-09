@@ -398,4 +398,108 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
     });
     await server.close();
   });
+
+  it('MCP-W6B: supports list-change-only subscriptions/listen and retains list-change flags alongside resource URIs', async () => {
+    const owner = createActionExecutor({
+      sessionActivityGet: async () => projectSessionAwarenessV1({
+        nowMs: 1_800_000_000_000,
+        sessionId: 'session',
+        lifecycle: {},
+        runtime: { presence: 'online', active: true, thinking: false, thinkingAtMs: 1_800_000_000_000 },
+        pending: {},
+        content: { mode: 'plain' },
+        currentness: { lifecycle: 'observed', runtime: 'observed', pending: 'observed' },
+      }),
+      sessionAwarenessWait: async ({ input: request, options, readAwareness }) => waitForSessionAwarenessV1({
+        condition: request.condition,
+        deadlineMs: options.deadlineMs,
+        signal: options.signal,
+        onSnapshot: options.onSnapshot,
+        read: async () => ({ awareness: SessionAwarenessProjectionV1Schema.parse(await readAwareness()) }),
+        open: () => ({
+          currentRevision: () => 0,
+          close: async () => {},
+          waitForChange: async (_previous, { signal }) => new Promise<boolean>((resolve) => {
+            if (signal?.aborted) { resolve(false); return; }
+            signal?.addEventListener('abort', () => resolve(false), { once: true });
+          }),
+        }),
+      }),
+    } satisfies Pick<ActionExecutorDeps, 'sessionActivityGet' | 'sessionAwarenessWait'> as unknown as ActionExecutorDeps);
+    const bridge = createActionToolExecutorBridge({
+      surface: 'mcp',
+      executor: { execute: (id, value, context) => owner.execute(id, value, { ...context, serverId: 'home' }) },
+    });
+    const server = new McpServer({ name: 'list-change-watch', version: '1' }, { capabilities: { resources: { subscribe: true } } });
+    registerHappierMcpResources(server, {
+      surface: 'mcp',
+      watch: { server, execute: bridge.executeActionByToolName, defaultSessionId: 'session', isEnabled: () => true },
+    });
+    const client = new Client({ name: 'list-change-client', version: '1' });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(a);
+    await client.connect(b);
+
+    try {
+      const acks: Array<Record<string, unknown>> = [];
+      client.setNotificationHandler(McpSubscriptionAcknowledgedNotificationSchema, (n) => {
+        acks.push(n.params as Record<string, unknown>);
+      });
+
+      // 1) List-change-only subscription (no resourceSubscriptions URIs).
+      const listOnlyRes = await client.request(
+        { method: 'subscriptions/listen', params: { notifications: { toolsListChanged: true, resourcesListChanged: true } } },
+        z.looseObject({}),
+      );
+      expect(listOnlyRes.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
+      const listOnlySubId = (listOnlyRes._meta as Record<string, unknown> | undefined)?.[MCP_SUBSCRIPTION_ID_META_KEY];
+      expect(typeof listOnlySubId).toBe('string');
+      await expect.poll(() => acks.length).toBe(1);
+      expect(acks[0]).toMatchObject({
+        notifications: { toolsListChanged: true, resourcesListChanged: true },
+        toolsListChanged: true,
+        resourcesListChanged: true,
+        _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: listOnlySubId },
+      });
+
+      // 2) Combined resourceSubscriptions + list-change flags.
+      const watchResult = await client.callTool({
+        name: 'watch',
+        arguments: { target: { kind: 'session', serverId: 'home', sessionId: 'session' }, condition: { kind: 'terminal' } },
+      });
+      const text = CallToolResultSchema.parse(watchResult).content.find(c => c.type === 'text');
+      if (!text || text.type !== 'text') throw new Error('Expected watch result text');
+      const uri = JSON.parse(text.text).resourceUri as string;
+
+      const combinedRes = await client.request(
+        {
+          method: 'subscriptions/listen',
+          params: { notifications: { resourceSubscriptions: [uri], promptsListChanged: true, toolsListChanged: true } },
+        },
+        z.looseObject({}),
+      );
+      expect(combinedRes.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
+      const combinedSubId = (combinedRes._meta as Record<string, unknown> | undefined)?.[MCP_SUBSCRIPTION_ID_META_KEY];
+      await expect.poll(() => acks.length).toBe(2);
+      expect(acks[1]).toMatchObject({
+        notifications: { resourceSubscriptions: [uri], promptsListChanged: true, toolsListChanged: true },
+        resourceSubscriptions: [uri],
+        promptsListChanged: true,
+        toolsListChanged: true,
+        _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: combinedSubId },
+      });
+
+      await client.request(
+        { method: 'subscriptions/unlisten', params: { subscriptionId: String(listOnlySubId) } },
+        z.looseObject({}),
+      );
+      await client.request(
+        { method: 'subscriptions/unlisten', params: { subscriptionId: String(combinedSubId) } },
+        z.looseObject({}),
+      );
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
 });

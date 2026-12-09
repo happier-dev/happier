@@ -173,6 +173,18 @@ export function assembleAutomationRuntime(input: Readonly<{
                 if ('ok' in result && result.ok === false) {
                     return { kind: 'unsettled' as const, reason: result.errorCode };
                 }
+                if ('results' in result && Array.isArray(result.results)) {
+                    const unsettled = result.results.find((item) => item.checkpointSafe !== true);
+                    if (unsettled) {
+                        const reason = 'reason' in unsettled && typeof unsettled.reason === 'string'
+                            ? unsettled.reason
+                            : 'unsettled_admission';
+                        return { kind: 'unsettled' as const, reason };
+                    }
+                    if (result.results.length === 0) {
+                        return { kind: 'unsettled' as const, reason: 'unsettled_admission' as const };
+                    }
+                }
             }
             return matchedAny
                 ? { kind: 'checkpointSafe' as const }
