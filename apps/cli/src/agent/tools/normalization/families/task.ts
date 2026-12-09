@@ -46,13 +46,6 @@ function coerceTextFromContentBlocks(content: unknown): string | null {
     return parts.length > 0 ? parts.join('\n') : null;
 }
 
-function stripTaskMetadataBlocks(text: string): string {
-    // ACP task tools can embed display metadata in a pseudo-XML block:
-    // <task_metadata>\n...\n</task_metadata>
-    // Strip this for display output.
-    return text.replace(/<task_metadata>[\s\S]*?<\/task_metadata>/g, '').trim();
-}
-
 export function normalizeTaskResult(rawOutput: unknown): UnknownRecord {
     if (Array.isArray(rawOutput)) {
         const fromBlocks = coerceTextFromContentBlocks(rawOutput);
@@ -61,29 +54,21 @@ export function normalizeTaskResult(rawOutput: unknown): UnknownRecord {
     }
 
     if (typeof rawOutput === 'string') {
-        const content = stripTaskMetadataBlocks(rawOutput);
+        const content = rawOutput.trim();
         if (content.length === 0) return {};
         return { content };
     }
 
-    const fromBlocks = coerceTextFromContentBlocks(rawOutput);
-    if (fromBlocks) return { content: fromBlocks };
-
     const record = asRecord(rawOutput);
     if (!record) return { value: rawOutput };
 
-    // ACP task results commonly return { output: string, metadata: {...} }.
-    // Normalize into Task.content (while keeping the original output field for backward compatibility).
-    if (typeof (record as any).output === 'string') {
-        const content = stripTaskMetadataBlocks(String((record as any).output));
-        if (content.length > 0) return { ...record, content };
-    }
-
-    const nested = coerceTextFromContentBlocks((record as any).content);
+    const nested = coerceTextFromContentBlocks(record.content);
     if (nested) return { ...record, content: nested };
 
-    const tasks = (record as any).tasks;
-    if (Array.isArray(tasks)) return { ...record, tasks };
+    if (typeof record.output === 'string') {
+        const content = record.output.trim();
+        if (content.length > 0) return { ...record, content };
+    }
 
     return { ...record };
 }

@@ -31,6 +31,18 @@ export function projectAcpSessionUpdate(
 
 type TurnContext = Readonly<{ providerSessionId: string | null; turnText?: string }>;
 
+export function projectAcpCompletedChildReplay(
+  codec: UpdateCodec | undefined,
+  result: Parameters<NonNullable<UpdateCodec['readCompletedChildReplay']>>[0],
+): ReturnType<NonNullable<UpdateCodec['readCompletedChildReplay']>> {
+  try {
+    return codec?.readCompletedChildReplay?.(result) ?? null;
+  } catch {
+    logger.debug('[ACP] Completed child replay projection failed');
+    return null;
+  }
+}
+
 export function projectAcpOutputDiagnostic(codec: UpdateCodec | undefined, text: string, turn: TurnContext) {
   const projected = codec?.projectOutputDiagnostic?.(text, turn);
   if (!projected) return null;

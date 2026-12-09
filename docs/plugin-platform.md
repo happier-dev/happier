@@ -1985,7 +1985,10 @@ Custom ACP composition in 0.3 development can provide
 `AgentAcpRuntimeDefinition.sessionUpdates`: a plugin-owned native metadata codec
 and optional stop-reason translation. The host consumes explicit tool provenance
 through its single ACP accumulator and publishes diagnostics through the bound
-Session transcript event owner. This adds no runtime event discriminator,
+Session transcript event owner. The optional `sessionUpdates.readCompletedChildReplay`
+codec returns the native child session ID and display text from a successful
+delegation result. The host resolves the parent tool's sidechain and owns the
+detached transcript read. This adds no runtime event discriminator,
 lifecycle state, retry owner or polling. Unknown prompt reasons retain an
 unclassified end and their raw value. ACP remains wire v1; this unpublished
 executable SDK contract requires matching host/plugin source under the direct-cut

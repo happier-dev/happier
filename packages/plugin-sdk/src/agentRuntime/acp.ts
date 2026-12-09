@@ -356,7 +356,7 @@ export type AgentAcpRuntimeDefinition = Readonly<{
   }>;
   sanitizeToolUpdateContent?: AgentAcpToolUpdateContentSanitizer;
   toolUpdates?: AgentAcpToolUpdatePolicy;
-  /** Native metadata codec only; the host retains tool accumulation and lifecycle ownership. */
+  /** Native update codecs; the host owns tool accumulation, transcript replay and session lifecycle. */
   sessionUpdates?: Readonly<{
     /**
      * Interpret an exact native diagnostic emitted as assistant text, once at terminal completion.
@@ -376,6 +376,8 @@ export type AgentAcpRuntimeDefinition = Readonly<{
     projectStopReason?(stopReason: string): 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled' | null;
     /** Extract an ACP message chunk's vendor-native launch ID, if any. */
     readMessageLaunchToolCallId?(update: unknown): string | null;
+    /** Decode a completed native launch's child session ID and display text. */
+    readCompletedChildReplay?(result: JsonValue): Readonly<{ providerSessionId: string; text: string }> | null;
     project(update: JsonValue): Readonly<{
       toolMetadata?: Readonly<{
         internal?: boolean;

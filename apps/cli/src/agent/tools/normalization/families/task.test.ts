@@ -15,22 +15,20 @@ describe('normalizeTaskInput', () => {
 });
 
 describe('normalizeTaskResult', () => {
-  it('strips <task_metadata> blocks from string output', () => {
-    const normalized = normalizeTaskResult('hello\n<task_metadata>\nsecret\n</task_metadata>\nworld');
-    expect(normalized).toEqual({ content: 'hello\n\nworld' });
+  it('preserves ordinary Task text containing literal metadata tags', () => {
+    const output = 'hello\n<task_metadata>\nexample\n</task_metadata>\nworld';
+    const normalized = normalizeTaskResult(output);
+    expect(normalized).toEqual({ content: output });
     expect(normalized).not.toHaveProperty('_raw');
   });
 
-  it('returns empty object when metadata-only blocks normalize to empty text', () => {
-    const normalized = normalizeTaskResult('<task_metadata>\nsecret\n</task_metadata>');
-    expect(normalized).toEqual({});
+  it('keeps already projected Task content when normalizing retained output', () => {
+    const output = 'result\n<task_metadata>\nsession_id: provider-child\n</task_metadata>';
+    const normalized = normalizeTaskResult({ output, content: 'result', status: 'ok' });
+    expect(normalized).toMatchObject({ output, content: 'result', status: 'ok' });
   });
 
   it('normalizes output wrappers and preserves side fields', () => {
-    const normalized = normalizeTaskResult({
-      output: 'result\n<task_metadata>\nsecret\n</task_metadata>',
-      status: 'ok',
-    });
-    expect(normalized).toMatchObject({ content: 'result', status: 'ok' });
+    expect(normalizeTaskResult({ output: 'result', status: 'ok' })).toMatchObject({ content: 'result', status: 'ok' });
   });
 });

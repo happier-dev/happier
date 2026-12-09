@@ -30,6 +30,7 @@ import { createGeminiAgentRuntime } from '../../../../../../../packages/plugins/
 import { createCustomAcpAgentRuntime } from '../../../../../../../packages/plugins/custom-acp/src/agent/runtime/factory';
 import { createKiloAgentRuntime } from '../../../../../../../packages/plugins/kilo/src/agent/runtime/factory';
 import { PLUGIN_MANIFEST as KILO_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/kilo/src/manifest';
+import { KILO_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/kilo/src/agent/acp/definition';
 import { createDroidAgentRuntime } from '../../../../../../../packages/plugins/droid/src/agent/runtime/factory';
 import { PLUGIN_MANIFEST as DROID_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/droid/src/manifest';
 import { createFxAgentRuntime } from '../../../../../../../packages/plugins/fx/src/agent/runtime/factory';
@@ -967,12 +968,15 @@ function writePublicComposerAgent(dir: string): string {
               } });
               const countPath = process.env.PUBLIC_ACP_PROMPT_COUNT_PATH;
               if (countPath) writeFileSync(countPath, String((existsSync(countPath) ? Number(readFileSync(countPath, 'utf8')) : 0) + 1));
-            } else if (scenario === 'sidechain-kilo') {
+            } else if (scenario === 'sidechain-kilo' || scenario === 'sidechain-kilo-legacy') {
               // Kilo v7.8.40 ACP encodes task as think and exposes the child ID on completion.
               const rawInput = { prompt: 'Check the README', description: 'Check the README', subagent_type: 'explore' };
               updateRaw(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'call_kilo123', title: 'Check the README', kind: 'think', status: 'pending', rawInput });
               updateRaw(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'call_kilo123', title: 'Check the README', kind: 'think', status: 'in_progress', rawInput });
-              updateRaw(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'call_kilo123', status: 'completed', rawOutput: { output: 'child fallback output', metadata: { sessionId: 'provider-child' } } });
+              const rawOutput = scenario === 'sidechain-kilo-legacy'
+                ? { output: 'child fallback output\\n\\n<task_metadata>\\nsession_id: provider-child\\n</task_metadata>' }
+                : { output: 'child fallback output', metadata: { sessionId: 'provider-child' } };
+              updateRaw(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'call_kilo123', status: 'completed', rawOutput });
               update(sessionId, 'parent output');
               ok(request.id, { stopReason: 'end_turn' });
             } else if (scenario.startsWith('sidechain-')) {
@@ -6427,7 +6431,7 @@ describe('createPublicAcpSession', () => {
       const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-parent', cwd: dir }, {
         ...fixture.options,
         transport: { ...fixture.options.transport, env: { ...fixture.options.transport.env, REPLAY_PERMISSION_EVIDENCE: dir } },
-        definition: { mcp: { policy: 'drop' }, toolNameResolver: () => toolName },
+        definition: { mcp: { policy: 'drop' }, toolNameResolver: () => toolName, sessionUpdates: KILO_ACP_RUNTIME_DEFINITION.sessionUpdates },
       }, {
         ...fixture.dependencies,
         sidechainSession: {
@@ -6475,9 +6479,9 @@ describe('createPublicAcpSession', () => {
     });
   });
 
-  it('imports completed Kilo native task replay into its own child transcript', async () => {
+  it.each(['sidechain-kilo', 'sidechain-kilo-legacy'] as const)('imports %s native task replay with safe display output', async scenario => {
     await withTempDir('happier-public-kilo-child-', async dir => {
-      const fixture = createFixture(dir, 'sidechain-kilo');
+      const fixture = createFixture(dir, scenario);
       const pluginId = KILO_PLUGIN_MANIFEST.id;
       const { signal } = fixture.dependencies;
       const sessionId = 'host-kilo-parent';
@@ -6520,10 +6524,42 @@ describe('createPublicAcpSession', () => {
           });
           await waitForCondition(() => imported.length > 0, { timeoutMs: 5_000, intervalMs: 10, label: 'Kilo child replay import' });
           expect(imported).toEqual([{ type: 'message', message: 'child replay output', sidechainId: callLocalId }]);
+          expect(events.find(event => event.kind === 'tool-result' && event.toolCallId === 'call_kilo123')).toMatchObject({
+            output: expect.objectContaining({ output: 'child fallback output' }),
+          });
           expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', turnId, text: 'parent output' }));
           expect(events).not.toContainEqual(expect.objectContaining({ kind: 'message-delta', turnId, text: 'child replay output' }));
         } finally { subscription.dispose(); await session.dispose(); }
       } finally { await context.dispose(); }
+    });
+  });
+
+  it('does not open a child from an unrecognized ACP Task result', async () => {
+    await withTempDir('happier-public-acp-unrecognized-child-', async dir => {
+      const fixture = createFixture(dir, 'sidechain-Task');
+      const imported: unknown[] = [];
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-parent', cwd: dir }, {
+        ...fixture.options,
+        definition: { mcp: { policy: 'drop' }, toolNameResolver: () => 'Task' },
+      }, {
+        ...fixture.dependencies,
+        sidechainSession: {
+          enqueueAgentMessageCommitted: async (_provider, body) => {
+            imported.push(body);
+            return { persisted: true, delivered: false };
+          },
+        },
+      });
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+      try {
+        const turnId = 'parent-turn';
+        await expect(session.send({ inputIds: ['parent-input'], delivery: { kind: 'newTurn', turnId }, input: { text: 'work' } })).resolves.toEqual({ status: 'admitted' });
+        await collectUntil(events, 'turn-complete');
+        await session.drainPendingPublications();
+        expect(imported).toEqual([]);
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', turnId, text: 'parent output' }));
+      } finally { subscription.dispose(); await session.dispose(); }
     });
   });
 

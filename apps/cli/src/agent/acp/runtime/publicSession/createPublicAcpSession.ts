@@ -130,7 +130,7 @@ import {
 import { createPublicAcpPreAcknowledgementBuffer } from './publicAcpPreAcknowledgementBuffer';
 import { deliverAcpSteer, observeAcpSteerReceipt, prepareAcpSteer } from './deliverAcpSteer';
 import { createAcpToolUpdatePolicy } from './acpToolUpdatePolicy';
-import { projectAcpOutputDiagnostic, projectAcpSessionUpdate, projectAcpTerminalEvidence, publishAcpSessionUpdateDiagnostic, type AcpSessionDiagnosticPublisher } from './sessionUpdateProjection';
+import { projectAcpCompletedChildReplay, projectAcpOutputDiagnostic, projectAcpSessionUpdate, projectAcpTerminalEvidence, publishAcpSessionUpdateDiagnostic, type AcpSessionDiagnosticPublisher } from './sessionUpdateProjection';
 import { buildUsageObservedMeasurementFromTokenCountMessage } from '../tokenCountForwarding';
 import { createPublicAcpSessionCatalogs } from './publicAcpSessionCatalogs';
 import { createAcpSessionInfoTitleUpdater, type AcpSessionTitleTarget } from './sessionInfoTitle';
@@ -1082,20 +1082,25 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       const sidechainId = isGenericSubAgentToolName(canonicalizeToolNameV2({ protocol: 'acp', toolName }))
         ? parentLaunchSidechainId(turnId, message.callId)
         : null;
+      const childReplay = sidechainId && !message.isError
+        ? projectAcpCompletedChildReplay(options.definition?.sessionUpdates, output.data)
+        : null;
       publish({
         kind: 'tool-result',
         turnId,
         toolCallId: message.callId,
-        output: sidechainId && isRecord(output.data) ? { ...output.data, sidechainId } : output.data,
+        output: sidechainId && isRecord(output.data)
+          ? { ...output.data, sidechainId, ...(childReplay ? { output: childReplay.text, content: childReplay.text } : {}) }
+          : output.data,
         ...(message.isError === undefined ? {} : { isError: message.isError }),
       }, message);
-      if (dependencies.sidechainSession && sidechainId) {
+      if (dependencies.sidechainSession && sidechainId && childReplay) {
         let replayBackend: AcpBackend | null = null;
         const importPromise = importToolSidechain({
           agentId: dependencies.agentId,
-          toolName,
           sidechainId,
-          result: output.data,
+          remoteSessionId: childReplay.providerSessionId,
+          fallbackText: childReplay.text,
           session: dependencies.sidechainSession,
           isCurrent: () => !disposed && !runtimeEnded && !dependencies.signal.aborted && dependencies.isCurrent(),
           createReplayBackend() {

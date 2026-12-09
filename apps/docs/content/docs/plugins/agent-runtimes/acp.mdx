@@ -235,6 +235,12 @@ heuristics. This optional executable contract requires the matching development
 host; it is separate from the ACP wire epoch and a declarative manifest's
 data-only definition.
 
+An Agent that identifies a replayable child in its completed delegation
+result can provide `sessionUpdates.readCompletedChildReplay(result)`. Return
+`{ providerSessionId, text }` when the result identifies that exact child, or
+`null` when it does not. Use `text` for the displayable result. The host reads
+the child transcript and attaches it to the existing parent tool sidechain.
+
 In 0.3 development, `toolNameResolver` can return a tool-name string or a
 `{ toolName, input }` projection when your native wrapper also changes the input.
 The host applies that same projection to tool updates and permission requests,
