@@ -71,10 +71,10 @@ export type CliAccountServiceSessionOwner = Readonly<{
   readCredential(service: CliAccountServiceSelectionAuthority): Promise<CliAccountServiceRestrictedCredential | null>;
   selectService(service: CliAccountServiceSelection): Promise<CliAccountServiceSelection>;
   replaceCredential(input: Readonly<{
-    service: CliAccountServiceSelection;
+    service: CliAccountServiceSelectionAuthority;
     credential: CliAccountServiceRestrictedCredential;
   }>): Promise<void>;
-  rejectCredential(service: CliAccountServiceSelection): Promise<void>;
+  rejectCredential(service: CliAccountServiceSelectionAuthority): Promise<void>;
   authenticate(input: Readonly<{
     service: CliAccountServiceSelection;
     timeoutMs: number;
@@ -359,7 +359,7 @@ function selectionsHaveSameCredentialAuthority(
 
 function requireSelectedService(
   record: StoredCliAccountServiceSessionV1 | null,
-  service: CliAccountServiceSelection,
+  service: CliAccountServiceSelectionAuthority,
 ): StoredCliAccountServiceSessionV1 {
   if (!record || !selectionsHaveSameCredentialAuthority(record.selectedService, service)) {
     throw new CliAccountServiceSessionError('account_service_selection_mismatch');
@@ -565,7 +565,7 @@ export function createCliAccountServiceSessionOwner(input: Readonly<{
     },
 
     async replaceCredential({ service: serviceInput, credential: credentialInput }) {
-      const service = requireSelection(serviceInput);
+      const service = requireSelectionAuthority(serviceInput);
       const credential = requireCredential(credentialInput);
       await serialize(async () => {
         const record = requireSelectedService(await readStoredRecord(), service);
@@ -575,7 +575,7 @@ export function createCliAccountServiceSessionOwner(input: Readonly<{
     },
 
     async rejectCredential(serviceInput) {
-      const service = requireSelection(serviceInput);
+      const service = requireSelectionAuthority(serviceInput);
       await serialize(async () => {
         const record = requireSelectedService(await readStoredRecord(), service);
         cancelPending({ kind: 'cancelled' });

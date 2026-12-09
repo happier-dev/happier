@@ -18,6 +18,7 @@ import {
   type CliAccountServiceRestrictedCredential,
   type CliAccountServiceSelectionAuthority,
 } from './cliAccountServiceSession';
+import { renewAccountServiceCredential } from './renewAccountServiceCredential';
 
 export type CliHomeLinkUnavailableReason =
   | 'home_profile_unavailable'
@@ -131,6 +132,24 @@ export async function linkCliHomeToAccountService(input: Readonly<{
   }
   if (!accountServiceCredential) {
     return { kind: 'unavailable', reason: 'account_service_credentials_unavailable', selectedEndpoint: selection.endpoint };
+  }
+
+  const renewal = await renewAccountServiceCredential({
+    requestOrigin: selection.endpoint,
+    credential: accountServiceCredential,
+    ...(input.signal ? { signal: input.signal } : {}),
+  });
+  if (renewal.kind === 'cancelled') return { kind: 'cancelled' };
+  if (renewal.kind === 'unavailable') {
+    return { kind: 'unavailable', reason: 'account_service_credentials_unavailable', selectedEndpoint: selection.endpoint };
+  }
+  if (renewal.kind === 'rejected') {
+    await session.rejectCredential(selection);
+    return { kind: 'unavailable', reason: 'account_service_credentials_unavailable', selectedEndpoint: selection.endpoint };
+  }
+  if (renewal.credential !== accountServiceCredential) {
+    await session.replaceCredential({ service: selection, credential: renewal.credential });
+    accountServiceCredential = renewal.credential;
   }
 
   const snapshot = await fetchServerFeaturesSnapshot({

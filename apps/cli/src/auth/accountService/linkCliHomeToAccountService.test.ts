@@ -28,6 +28,7 @@ const readSelectionMock = vi.hoisted(() => vi.fn(async () => ({
 })));
 const readCredentialMock = vi.hoisted(() => vi.fn(async (): Promise<CliAccountServiceRestrictedCredential | null> =>
   ({ token: 'account-service-token' })));
+const replaceCredentialMock = vi.hoisted(() => vi.fn(async () => {}));
 
 const descriptor = {
   v: 1 as const,
@@ -74,6 +75,7 @@ vi.mock('./cliAccountServiceSession', () => ({
   createCliAccountServiceSessionOwner: () => ({
     readSelection: readSelectionMock,
     readCredential: readCredentialMock,
+    replaceCredential: replaceCredentialMock,
   }),
 }));
 
@@ -241,6 +243,48 @@ describe('linkCliHomeToAccountService production adapter', () => {
       connectionDescriptor: descriptor,
     });
     expect(closeRuntimeMock).toHaveBeenCalledOnce();
+  });
+
+  it('renews an expired protected Account Service token before publishing a Home link', async () => {
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const oldToken = ['header', Buffer.from(JSON.stringify({ sub: 'account-1', exp: nowSeconds - 60 })).toString('base64url'), 'signature'].join('.');
+    const newToken = ['header', Buffer.from(JSON.stringify({ sub: 'account-1', exp: nowSeconds + 86_400 })).toString('base64url'), 'signature'].join('.');
+    readCredentialMock.mockResolvedValueOnce({ token: oldToken, refreshCredential: 'old-refresh-credential' });
+    census.post('/v1/account-directory/private-labels/recipient-census', async request => {
+      expect(request.headers.authorization).toBe(`Bearer ${newToken}`);
+      return { contentEncryptionMode: 'plain', recipients: [] };
+    });
+    const seen: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (urlInput: string | URL | Request, init?: RequestInit) => {
+      const url = String(urlInput);
+      seen.push(url);
+      if (url.endsWith('/v1/auth/refresh-credential')) {
+        expect(JSON.parse(String(init?.body))).toEqual({ refreshCredential: 'old-refresh-credential' });
+        return Response.json({ token: newToken, refreshCredential: 'new-refresh-credential' });
+      }
+      if (new Headers(init?.headers).get('Authorization') === `Bearer ${oldToken}`) {
+        return new Response(null, { status: 401 });
+      }
+      if (url.endsWith('/v1/account-directory/me')) {
+        return Response.json({ v: 1, accountId: 'account-1', encryptionMode: 'plain', displayName: null, avatar: null, linkedAuthenticationMethods: [] });
+      }
+      if (url.includes('/v1/account/directory-links/')) {
+        return Response.json({ v: 1, issuerServerIdentityId: 'srv_account_service', issuerSubjectId: 'account-1', issuerSigningKeyId: 'a'.repeat(64), issuerSigningPublicKeyBase64Url: 'A'.repeat(43) });
+      }
+      return Response.json({
+        v: 1, homeServerIdentityId: descriptor.homeServerIdentityId, canonicalServerUrl: descriptor.canonicalServerUrl,
+        label: { content: { t: 'plain', v: 'Home A' }, recipientEnvelope: null }, preferred: false,
+        connectionDescriptor: descriptor, createdAtMs: 1_700_000_000_000, updatedAtMs: 1_700_000_000_001,
+      });
+    }));
+
+    await expect(linkCliHomeToAccountService({ homeServerIdentityId: descriptor.homeServerIdentityId, relink: false }))
+      .resolves.toEqual({ kind: 'linked', homeServerIdentityId: descriptor.homeServerIdentityId });
+    expect(seen).toContain('https://accounts.example.test/v1/auth/refresh-credential');
+    expect(replaceCredentialMock).toHaveBeenCalledWith({
+      service: expect.objectContaining({ serverIdentityId: 'srv_account_service' }),
+      credential: { token: newToken, refreshCredential: 'new-refresh-credential' },
+    });
   });
 
   it('seals the Home name for the Account census before publishing its Directory row', async () => {
