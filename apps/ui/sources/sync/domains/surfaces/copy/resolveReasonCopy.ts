@@ -204,6 +204,7 @@ const BROWSER_SURFACE_KEYS = {
 } as const satisfies Record<BrowserSurfaceUnavailableReason, BrowserSurfaceMessageKey>;
 
 const LOCAL_SERVICE_LAUNCHER_KEYS = {
+    local_services_machine_unavailable: 'localServices.launcher.unavailableReason.machineRequired',
     launch_unavailable: 'localServices.launcher.unavailableReason.launchUnavailable',
     launcher_start_declaration_unavailable: 'localServices.launcher.unavailableReason.declarationUnavailable',
     preview_registration_unavailable: 'localServices.launcher.unavailableReason.previewRegistrationUnavailable',
@@ -795,6 +796,7 @@ function resolvePluginSurfaceRecoveryAction(
 }
 
 type LocalServiceLauncherMessageKey =
+    | 'localServices.launcher.unavailableReason.machineRequired'
     | 'localServices.rowStatus.stopping'
     | 'localServices.rowStatus.stopped'
     | 'localServices.rowStatus.failed'
@@ -929,10 +931,9 @@ function resolveKnownMessage(kind: ReasonCopyKind, reasonCode: string, servicesA
             if (reasonCode === 'local_service_preview_refresh_failed') {
                 return t('browserLaunchpad.error.previewRefreshFailed');
             }
-            // Launchpad disabledReason/detail are free-form strings; a known browser
-            // adapter code still maps cleanly, anything else uses the generic fallback.
+            // The launchpad consumes the Services feed's refusal unchanged, alongside browser adapter codes.
             const key = BROWSER_REASON_KEYS[reasonCode as keyof typeof BROWSER_REASON_KEYS];
-            return key ? t(key) : null;
+            return key ? t(key) : resolveKnownMessage('localServiceLauncher', reasonCode, servicesActionOffered);
         }
     }
 }

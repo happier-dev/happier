@@ -12519,6 +12519,7 @@ export const zhHans: TranslationStructure = {
         unavailableGeneric: "此服务当前不可用。",
       },
       unavailableReason: {
+        machineRequired: '此处未关联机器。请在已连接的机器上打开会话或工作区，以发现其服务。',
         launchUnavailable: "无法从这里启动此服务。",
         declarationUnavailable: "此已停止的服务不再在此处声明。请恢复其项目定义以重新启动。",
         bindingUnavailableOnMachine: ({ machine }: { machine: string }) => `无法检查 ${machine} 上的服务。请重新连接该机器后重试。`,

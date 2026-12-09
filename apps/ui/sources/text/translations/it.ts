@@ -13110,6 +13110,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         unavailableGeneric: "Questo servizio non è disponibile al momento.",
       },
       unavailableReason: {
+        machineRequired: 'Nessuna macchina è collegata qui. Apri una sessione o uno spazio di lavoro su una macchina connessa per scoprirne i servizi.',
         launchUnavailable: "Questo servizio non può essere avviato da qui.",
         declarationUnavailable: "Questo servizio arrestato non è più dichiarato qui. Ripristina la sua definizione nel progetto per avviarlo di nuovo.",
         bindingUnavailableOnMachine: ({ machine }: { machine: string }) => `Impossibile verificare i servizi su ${machine}. Riconnetti la macchina e riprova.`,

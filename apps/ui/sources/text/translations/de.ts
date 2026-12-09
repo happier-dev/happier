@@ -12769,6 +12769,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
                 unavailableGeneric: 'Dieser Dienst ist gerade nicht verfügbar.',
             },
             unavailableReason: {
+                machineRequired: 'Hier ist kein Rechner verknüpft. Öffne eine Sitzung oder einen Arbeitsbereich auf einem verbundenen Rechner, um dessen Dienste zu finden.',
                 launchUnavailable: "Dieser Dienst lässt sich von hier aus nicht starten.",
                 declarationUnavailable: "Dieser gestoppte Dienst ist hier nicht mehr definiert. Stelle seine Projektdefinition wieder her, um ihn erneut zu starten.",
                 bindingUnavailableOnMachine: ({ machine }: { machine: string }) => `Die Dienste auf ${machine} können nicht geprüft werden. Verbinde den Rechner erneut und versuche es noch einmal.`,

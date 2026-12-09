@@ -12718,6 +12718,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         unavailableGeneric: "Ta usługa jest obecnie niedostępna.",
       },
       unavailableReason: {
+        machineRequired: 'Nie powiązano tu żadnej maszyny. Otwórz sesję lub obszar roboczy na połączonej maszynie, aby wykryć jej usługi.',
         launchUnavailable: "Tej usługi nie można uruchomić z tego miejsca.",
         declarationUnavailable: "Ta zatrzymana usługa nie jest już tutaj zadeklarowana. Przywróć jej definicję w projekcie, aby uruchomić ją ponownie.",
         bindingUnavailableOnMachine: ({ machine }: { machine: string }) => `Nie można sprawdzić usług na ${machine}. Połącz maszynę ponownie i spróbuj jeszcze raz.`,

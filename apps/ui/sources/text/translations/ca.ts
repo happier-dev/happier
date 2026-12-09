@@ -12079,6 +12079,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                 unavailableGeneric: 'Aquest servei no està disponible ara mateix.',
             },
               unavailableReason: {
+                machineRequired: 'Aquí no hi ha cap màquina vinculada. Obre una sessió o un espai de treball en una màquina connectada per descobrir-ne els serveis.',
                 launchUnavailable: 'Aquest servei no es pot iniciar des d\'aquí.',
                 declarationUnavailable: "Aquest servei aturat ja no està declarat aquí. Restaura'n la definició del projecte per tornar-lo a iniciar.",
                 bindingUnavailableOnMachine: ({ machine }: { machine: string }) => `No es poden comprovar els serveis de ${machine}. Torna a connectar-la i prova-ho de nou.`,

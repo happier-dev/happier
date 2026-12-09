@@ -30,7 +30,7 @@ export type LocalServiceLauncherSnapshotClient = (
 const UNAVAILABLE_LOCAL_SERVICE_LAUNCHER_STATE: LocalServiceLauncherState = {
     ...EMPTY_LOCAL_SERVICE_LAUNCHER_STATE,
     refreshStatus: 'error',
-    refreshError: 'unavailable',
+    refreshError: 'local_services_machine_unavailable',
 };
 
 export type UseLocalServiceLauncherStateInput = Readonly<{

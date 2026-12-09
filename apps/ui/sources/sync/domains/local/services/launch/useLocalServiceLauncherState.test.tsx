@@ -57,6 +57,30 @@ async function createHookHome() {
 }
 
 describe('useLocalServiceLauncherState', () => {
+    it('keeps the missing-Machine cause through Browser presentation and recovers when a Machine is linked', async () => {
+        const serverId = await createHookHome();
+        const { resolveReasonCopy } = await import('@/sync/domains/surfaces/copy');
+        let machineId: string | null = null;
+        const snapshotClient = vi.fn<LocalServiceLauncherSnapshotClient>(async () => ({ ok: true, snapshot: initialSnapshot }));
+        const hook = await renderHook(() => useLocalServiceLauncherStateController({
+            machineId, serverId, sessionId: 'session-a', snapshotClient,
+        }));
+        expect(hook.getCurrent().state.refreshError).toBe('local_services_machine_unavailable');
+        expect(hook.getCurrent().refresh).toBeUndefined();
+        const cause = hook.getCurrent().state.refreshError;
+        const browser = resolveReasonCopy({ kind: 'browserLaunchpad', reasonCode: cause });
+        const services = resolveReasonCopy({ kind: 'localServiceLauncher', reasonCode: cause });
+        expect(browser.diagnosticCode).toBe(cause);
+        expect(browser.body).toBe(services.body);
+        expect(browser.body).not.toBe(resolveReasonCopy({ kind: 'browserLaunchpad', reasonCode: null }).body);
+        expect(services.body).not.toBe(resolveReasonCopy({ kind: 'localServiceLauncher', reasonCode: null }).body);
+        machineId = 'machine-a';
+        await hook.rerender();
+        await vi.waitFor(() => expect(hook.getCurrent().state.targetsById.get('managed:preview')?.title).toBe('Preview'));
+        expect(hook.getCurrent().state.refreshError).toBeNull();
+        await hook.unmount();
+    });
+
     beforeEach(() => {
         // Only daemon transport is substituted; qualified subscription lifecycle remains real.
         vi.spyOn(inventoryMachineRpc, 'fetchLocalServiceInventorySnapshotViaMachineRpc').mockResolvedValue({

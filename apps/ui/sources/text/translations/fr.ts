@@ -12723,6 +12723,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         unavailableGeneric: "Ce service est indisponible pour le moment.",
       },
       unavailableReason: {
+        machineRequired: 'Aucune machine n’est liée ici. Ouvre une session ou un espace de travail sur une machine connectée pour découvrir ses services.',
         launchUnavailable: "Ce service ne peut pas être démarré d’ici.",
         declarationUnavailable: "Ce service arrêté n’est plus déclaré ici. Restaurez sa définition dans le projet pour le redémarrer.",
         bindingUnavailableOnMachine: ({ machine }: { machine: string }) => `Impossible de vérifier les services sur ${machine}. Reconnecte cette machine et réessaie.`,

@@ -13002,6 +13002,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         unavailableGeneric: "Este serviço está indisponível no momento.",
       },
       unavailableReason: {
+        machineRequired: 'Nenhuma máquina está vinculada aqui. Abra uma sessão ou um espaço de trabalho em uma máquina conectada para descobrir seus serviços.',
         launchUnavailable: "Este serviço não pode ser iniciado aqui.",
         declarationUnavailable: "Este serviço parado já não está declarado aqui. Restaure a sua definição no projeto para o iniciar novamente.",
         bindingUnavailableOnMachine: ({ machine }: { machine: string }) => `Não é possível verificar os serviços em ${machine}. Volte a conectar a máquina e tente novamente.`,

@@ -10550,6 +10550,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 unavailableGeneric: '此服務目前不可用。',
             },
               unavailableReason: {
+                machineRequired: '此處未關聯機器。請在已連線的機器上開啟工作階段或工作區，以探索其服務。',
                 launchUnavailable: '無法從這裡啟動此服務。',
                 declarationUnavailable: "此已停止的服務不再於此處宣告。請還原其專案定義以重新啟動。",
                 bindingUnavailableOnMachine: ({ machine }: { machine: string }) => `無法檢查 ${machine} 上的服務。請重新連線該機器後再試。`,

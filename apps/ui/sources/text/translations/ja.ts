@@ -13185,6 +13185,7 @@ localTailscale: {
         unavailableGeneric: "このサービスは現在利用できません。",
       },
       unavailableReason: {
+        machineRequired: 'ここにはマシンが紐付けられていません。接続済みのマシンでセッションまたはワークスペースを開くと、そのサービスを検出できます。',
         launchUnavailable: "このサービスはここから開始できません。",
         declarationUnavailable: "この停止中のサービスは、ここでは定義されていません。再起動するには、プロジェクト内の定義を復元してください。",
         bindingUnavailableOnMachine: ({ machine }: { machine: string }) => `${machine} のサービスを確認できません。再接続して、もう一度お試しください。`,

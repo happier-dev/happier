@@ -14094,6 +14094,7 @@ const enLocalServices = {
       unavailableGeneric: 'This service is unavailable right now.',
     },
     unavailableReason: {
+      machineRequired: 'No Machine is linked here. Open a Session or workspace on a connected Machine to discover its services.',
       launchUnavailable: "This service can't be started from here.",
       declarationUnavailable: "This stopped service is no longer declared here. Restore its project definition to start it again.",
       bindingUnavailableOnMachine: ({ machine }: { machine: string }) => `Can't check services on ${machine}. Reconnect it and try again.`,
