@@ -215,6 +215,7 @@ export function registerDiscussionRoutes(app: Fastify) {
             ...(request.query.anchorTask === undefined ? {} : { anchorTask: request.query.anchorTask }),
             ...(request.query.creationLocalId === undefined ? {} : { creationLocalId: request.query.creationLocalId }),
             ...(request.query.sharedWithTeamId === undefined ? {} : { sharedWithTeamId: request.query.sharedWithTeamId }),
+            ...(request.query.publicReviewArtifactId === undefined ? {} : { publicReviewArtifactId: request.query.publicReviewArtifactId }),
             ...(request.query.limit === undefined ? {} : { limit: request.query.limit }),
             authentication: readSessionAccessAuthenticationFromRequest(request),
         });

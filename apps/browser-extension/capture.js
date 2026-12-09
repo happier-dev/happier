@@ -114,10 +114,37 @@
     return [...values];
   }
 
-  function sanitizeSubtreeInLockstep(liveEl, cloneEl) {
+  function expandHtmlEscapedSensitiveValues(sensitiveValues) {
+    const expanded = new Set();
+    for (const secret of sensitiveValues) {
+      if (typeof secret !== 'string' || secret.length === 0) continue;
+      expanded.add(secret);
+      const baseEscaped = secret
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      expanded.add(baseEscaped);
+      expanded.add(baseEscaped.replace(/"/g, '&quot;'));
+      expanded.add(baseEscaped.replace(/'/g, '&#39;'));
+      expanded.add(baseEscaped.replace(/'/g, '&#x27;'));
+      expanded.add(baseEscaped.replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
+      expanded.add(baseEscaped.replace(/"/g, '&quot;').replace(/'/g, '&#x27;'));
+    }
+    return [...expanded];
+  }
+
+  function sanitizeSubtreeInLockstep(liveEl, cloneEl, sensitiveValues) {
     if (!(liveEl instanceof Element) || !(cloneEl instanceof Element)) return;
+    const hasSensitiveValues = Array.isArray(sensitiveValues) && sensitiveValues.length > 0;
     if (isSensitiveElement(liveEl)) {
       if (cloneEl.hasAttribute('value')) cloneEl.setAttribute('value', '[REDACTED]');
+      if (hasSensitiveValues && cloneEl.attributes) {
+        for (const attr of Array.from(cloneEl.attributes)) {
+          if (attr.name === 'value') continue;
+          const maskedAttr = maskSensitiveText(attr.value, sensitiveValues);
+          if (maskedAttr !== attr.value) cloneEl.setAttribute(attr.name, maskedAttr);
+        }
+      }
       if (cloneEl.tagName.toLowerCase() !== 'input') {
         cloneEl.textContent = '[REDACTED]';
       }
@@ -131,19 +158,33 @@
         }
       }
     }
+    if (hasSensitiveValues && cloneEl.attributes) {
+      for (const attr of Array.from(cloneEl.attributes)) {
+        const maskedAttr = maskSensitiveText(attr.value, sensitiveValues);
+        if (maskedAttr !== attr.value) cloneEl.setAttribute(attr.name, maskedAttr);
+      }
+    }
+    if (hasSensitiveValues && cloneEl.childNodes) {
+      for (const child of Array.from(cloneEl.childNodes)) {
+        if ((child.nodeType === 3 || child.nodeType === 8) && typeof child.nodeValue === 'string') {
+          const maskedText = maskSensitiveText(child.nodeValue, sensitiveValues);
+          if (maskedText !== child.nodeValue) child.nodeValue = maskedText;
+        }
+      }
+    }
     const liveChildren = liveEl.children;
     const cloneChildren = cloneEl.children;
     const len = Math.min(liveChildren.length, cloneChildren.length);
     for (let i = 0; i < len; i += 1) {
-      sanitizeSubtreeInLockstep(liveChildren[i], cloneChildren[i]);
+      sanitizeSubtreeInLockstep(liveChildren[i], cloneChildren[i], sensitiveValues);
     }
   }
 
-  function createSanitizedClone(target) {
+  function createSanitizedClone(target, sensitiveValues) {
     try {
       const clone = target.cloneNode(true);
       if (clone instanceof Element) {
-        sanitizeSubtreeInLockstep(target, clone);
+        sanitizeSubtreeInLockstep(target, clone, sensitiveValues);
         return clone;
       }
     } catch {
@@ -154,7 +195,8 @@
 
   function sanitizeOuterHtml(target, sensitiveValues, sanitizedClone) {
     const rawHtml = sanitizedClone ? sanitizedClone.outerHTML || '' : target.outerHTML || '';
-    return redactTextBeforeTruncate(rawHtml, sensitiveValues, 8000);
+    const htmlSensitiveValues = expandHtmlEscapedSensitiveValues(sensitiveValues);
+    return redactTextBeforeTruncate(rawHtml, htmlSensitiveValues, 8000);
   }
 
   function captureCurrentTab() {
@@ -288,7 +330,7 @@
           return;
         }
         const sensitiveValues = collectSensitiveFieldValues();
-        const sanitizedClone = createSanitizedClone(target);
+        const sanitizedClone = createSanitizedClone(target, sensitiveValues);
         const rawElementText = ((sanitizedClone ? sanitizedClone.textContent : target.textContent) || '').trim();
         resolve({
           kind: 'element',

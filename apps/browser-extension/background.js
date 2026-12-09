@@ -960,6 +960,11 @@ export function createExtensionController(chromeApi) {
                   url: tab?.url,
                 });
                 if (!allowed || attachedTabs.has(tabId)) return;
+                const currentTab = await chromeApi.tabs.get(tabId);
+                const activeGroup = sessionGroups.get(ownerSessionId);
+                if (!currentTab || currentTab.groupId !== newGroupId || activeGroup?.groupId !== newGroupId) {
+                  return;
+                }
                 const record = await attachDebuggerToTab({
                   tabId,
                   ownerSessionId,
@@ -975,7 +980,7 @@ export function createExtensionController(chromeApi) {
                   sessionId: record.sessionId,
                   browserSessionId: record.ownerSessionId,
                   mine: false,
-                  url: tab?.url,
+                  url: currentTab.url ?? tab?.url,
                 });
               })().catch(() => {
                 // Non-fatal: tab may be restricted (e.g. chrome://) or closed before attach completes.

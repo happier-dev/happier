@@ -804,4 +804,39 @@ describe("Session discussion HTTP transport (SQLite)", () => {
             await app.close();
         }
     });
+
+    it("forwards publicReviewArtifactId on GET /v1/discussions so Work A excludes Work B discussions", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const workAId = crypto.randomUUID();
+        const workBId = crypto.randomUUID();
+        const createReviewDiscussion = async (title: string, publicReviewArtifactId: string) => {
+            const created = await createDiscussion({ authentication, actorAccountId: owner.id, request: {
+                creationLocalId: crypto.randomUUID(),
+                titleContent: plainTitle(title),
+                firstMessage: { localId: crypto.randomUUID(), content: plainBody(`Review ${title}`), mentionedAccountIds: [] },
+            } });
+            if (!created.ok) throw new Error(created.error);
+            await db.discussion.update({
+                where: { id: created.value.discussion.id },
+                data: { publicReviewArtifactId },
+            });
+            return created.value.discussion.id;
+        };
+        const workADiscussionId = await createReviewDiscussion("Work A review", workAId);
+        const workBDiscussionId = await createReviewDiscussion("Work B review", workBId);
+
+        const { app } = createApp(owner.id);
+        try {
+            const response = await app.inject({
+                method: "GET",
+                url: `${DISCUSSION_HTTP_PATHS_V1.collection}?publicReviewArtifactId=${encodeURIComponent(workAId)}`,
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            const listedIds = (response.json().discussions as Array<{ id: string }>).map((d) => d.id);
+            expect(listedIds).toEqual([workADiscussionId]);
+            expect(listedIds).not.toContain(workBDiscussionId);
+        } finally {
+            await app.close();
+        }
+    });
 });

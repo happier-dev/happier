@@ -1110,4 +1110,222 @@ describe('daemon live extension bridge wiring (composed)', () => {
       extensionBridge.dispose();
     }
   });
+
+  it('resolves unbound active_session from pin/target in ui.current_context.read and invokes ui.side_chat.open when no Side Chat is open (AUDIT-W6A)', async () => {
+    const custodianAccountId = 'acct-w6a-routing';
+    const extensionBridge = createExtensionCdpControlTransport({ custodianAccountId });
+    const stagedMessages: Array<Record<string, unknown>> = [];
+    const clientRpcCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+    let currentContextSnapshot: Record<string, unknown> = {
+      navigation: { area: 'session', screen: 'session/:id', presentation: 'screen' },
+      detail: { pin: { kind: 'session', id: 'sess-from-pin' } },
+      commands: [],
+    };
+    let sideChatOpenStatus: 'applied' | 'unavailable' = 'applied';
+
+    const fakeApiMachine = {
+      hasConnectedClientRpcHandler: () => true,
+      callConnectedClientRpc: async (method: string, params: unknown) => {
+        const req = params as Record<string, unknown>;
+        clientRpcCalls.push({ method, params: req });
+        const actionId = String(req.actionId ?? '');
+        if (actionId === 'ui.current_context.read') {
+          return {
+            ok: true as const,
+            result: {
+              v: 1,
+              execution: {
+                ok: true,
+                result: currentContextSnapshot,
+              },
+            },
+          };
+        }
+        if (actionId === 'ui.side_chat.list') {
+          return {
+            ok: true as const,
+            result: {
+              v: 1,
+              execution: {
+                ok: true,
+                result: { status: 'ready', chats: [] },
+              },
+            },
+          };
+        }
+        if (actionId === 'ui.side_chat.open') {
+          return {
+            ok: true as const,
+            result: {
+              v: 1,
+              execution: {
+                ok: true,
+                result: { status: sideChatOpenStatus },
+              },
+            },
+          };
+        }
+        if (actionId === 'session.draft.append') {
+          const input = req.input as { sessionId: string; text: string };
+          return {
+            ok: true as const,
+            result: {
+              v: 1,
+              execution: {
+                ok: true,
+                result: {
+                  status: 'appended',
+                  sessionId: input.sessionId,
+                  createdAtMs: Date.now(),
+                },
+              },
+            },
+          };
+        }
+        return { ok: false as const, errorCode: 'method_not_found' };
+      },
+    };
+
+    const publication = createBrowserRoutePublication({
+      readSessionAccountId: (sessionId) =>
+        sessionId === 'sess-from-pin' || sessionId === 'sess-from-target'
+          ? custodianAccountId
+          : null,
+      params: {
+        machineId: 'machine-w6a-routing',
+        serverId: 'home-w6a',
+        credentials: {
+          token: 'test-token',
+          encryption: { type: 'legacy', secret: new Uint8Array(32) },
+        },
+        serverBaseUrl: 'https://api.happier.example.test',
+        daemonSessionMutationCustody: {
+          stageTranscriptEvent: async () => ({ persisted: true, delivered: true }),
+          stageTranscriptMessage: async (mutation) => {
+            stagedMessages.push(mutation as unknown as Record<string, unknown>);
+          },
+        },
+        getApiMachineForSessions: () => fakeApiMachine as unknown as import('@/api/apiMachine').ApiMachineClient,
+        extensionBridge,
+        extensionBridgeCustodianAccountId: custodianAccountId,
+        processEnv: {},
+      },
+      runtimeActionRouteProviderTarget: {},
+      resolveServerFeaturesSnapshot: () => undefined,
+      setGuardBrowserResourceOwner: () => {},
+      shutdownSignal: new AbortController().signal,
+    });
+
+    try {
+      // 1. Unbound active_session resolves canonical sessionId from snapshot.pin
+      const pinCapture = await extensionBridge.handleCaptureSubmit({
+        kind: 'capture_submit',
+        mode: 'tab',
+        destination: 'active_session',
+        url: 'https://app.example.com/pin',
+        title: 'Pin Session',
+        payload: { kind: 'tab', textExcerpt: 'Pin body' },
+      });
+      expect(pinCapture).toEqual({ captured: true });
+      expect(clientRpcCalls).toContainEqual(
+        expect.objectContaining({
+          params: expect.objectContaining({
+            actionId: 'session.draft.append',
+            input: expect.objectContaining({ sessionId: 'sess-from-pin' }),
+          }),
+        }),
+      );
+
+      // 2. Unbound active_session resolves canonical sessionId from entity.reference.target
+      clientRpcCalls.length = 0;
+      currentContextSnapshot = {
+        navigation: { area: 'session', screen: 'session/:id', presentation: 'screen' },
+        entity: {
+          kind: 'session',
+          label: 'Target Session',
+          reference: { target: { serverId: 'home-w6a', sessionId: 'sess-from-target' } },
+        },
+        commands: [],
+      };
+      const targetCapture = await extensionBridge.handleCaptureSubmit({
+        kind: 'capture_submit',
+        mode: 'tab',
+        destination: 'active_session',
+        url: 'https://app.example.com/target',
+        title: 'Target Session',
+        payload: { kind: 'tab', textExcerpt: 'Target body' },
+      });
+      expect(targetCapture).toEqual({ captured: true });
+      expect(clientRpcCalls).toContainEqual(
+        expect.objectContaining({
+          params: expect.objectContaining({
+            actionId: 'session.draft.append',
+            input: expect.objectContaining({ sessionId: 'sess-from-target' }),
+          }),
+        }),
+      );
+
+      // 3. New Side Chat when no open Side Chat exists invokes ui.side_chat.open and delivers into it
+      clientRpcCalls.length = 0;
+      const newSideChat = await extensionBridge.handleCaptureSubmit({
+        kind: 'capture_submit',
+        mode: 'tab',
+        destination: 'side_chat',
+        url: 'https://app.example.com/new-side',
+        title: 'New Side Chat',
+        payload: { kind: 'tab', textExcerpt: 'Open new side chat' },
+      });
+      expect(newSideChat).toEqual({ captured: true });
+      expect(clientRpcCalls).toContainEqual(
+        expect.objectContaining({
+          params: expect.objectContaining({
+            actionId: 'ui.side_chat.open',
+            input: {
+              target: { serverId: 'home-w6a', sessionId: 'sess-from-target' },
+            },
+          }),
+        }),
+      );
+      expect(clientRpcCalls).toContainEqual(
+        expect.objectContaining({
+          params: expect.objectContaining({
+            actionId: 'session.draft.append',
+            input: expect.objectContaining({ sessionId: 'sess-from-target' }),
+          }),
+        }),
+      );
+
+      // 4. When ui.side_chat.open returns unavailable, fail closed without staging transcript messages
+      clientRpcCalls.length = 0;
+      sideChatOpenStatus = 'unavailable';
+      const unavailableSideChat = await extensionBridge.handleCaptureSubmit({
+        kind: 'capture_submit',
+        mode: 'tab',
+        destination: 'side_chat',
+        url: 'https://app.example.com/new-side-fail',
+        title: 'Unavailable Side Chat',
+        payload: { kind: 'tab', textExcerpt: 'Should fail closed' },
+      });
+      expect(unavailableSideChat).toMatchObject({ captured: false, errorCode: 'capture_target_unavailable' });
+
+      // 5. Non-session current context fails closed for unbound active_session
+      currentContextSnapshot = {
+        navigation: { area: 'settings', screen: 'settings', presentation: 'screen' },
+        commands: [],
+      };
+      const nonSessionActive = await extensionBridge.handleCaptureSubmit({
+        kind: 'capture_submit',
+        mode: 'tab',
+        destination: 'active_session',
+        url: 'https://app.example.com/settings',
+        title: 'Settings',
+        payload: { kind: 'tab', textExcerpt: 'No active session' },
+      });
+      expect(nonSessionActive).toMatchObject({ captured: false, errorCode: 'capture_target_unavailable' });
+      expect(stagedMessages).toHaveLength(0);
+    } finally {
+      await publication.dispose();
+      extensionBridge.dispose();
+    }
+  });
 });

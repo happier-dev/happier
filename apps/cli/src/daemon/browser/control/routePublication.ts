@@ -226,6 +226,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
       ...(params.extensionBridgeCustodianAccountId
         ? { runtimeAccountId: params.extensionBridgeCustodianAccountId }
         : {}),
+      ...(params.serverId ? { serverId: params.serverId } : {}),
       ...(sessionId ? { defaultSessionId: sessionId } : {}),
       signal: shutdownSignal,
     };
@@ -261,29 +262,37 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     return bodyParts.join('\n\n');
   }
 
+  function extractSessionIdFromRecord(value: unknown, depth = 0): string | undefined {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || depth > 2) return undefined;
+    const record = value as Record<string, unknown>;
+    if (typeof record.sessionId === 'string' && record.sessionId.trim()) {
+      return record.sessionId.trim();
+    }
+    if (record.kind === 'session') {
+      if (typeof record.id === 'string' && record.id.trim()) return record.id.trim();
+      if (typeof record.reference === 'string' && record.reference.trim()) return record.reference.trim();
+    }
+    for (const nestedKey of ['pin', 'recordPin', 'recordRef', 'target', 'reference'] as const) {
+      const nested = extractSessionIdFromRecord(record[nestedKey], depth + 1);
+      if (nested) return nested;
+    }
+    return undefined;
+  }
+
   function extractSessionIdFromCurrentUiContext(result: unknown): string | undefined {
     if (!result || typeof result !== 'object' || Array.isArray(result)) return undefined;
     const snapshot = result as Record<string, unknown>;
-    const entity =
-      snapshot.entity && typeof snapshot.entity === 'object' && !Array.isArray(snapshot.entity)
-        ? (snapshot.entity as Record<string, unknown>)
-        : null;
-    if (entity) {
-      const ref = entity.reference;
-      if (ref && typeof ref === 'object' && !Array.isArray(ref)) {
-        const refSessionId = (ref as Record<string, unknown>).sessionId;
-        if (typeof refSessionId === 'string' && refSessionId.trim()) return refSessionId.trim();
-      }
-      if (entity.kind === 'session' && typeof ref === 'string' && ref.trim()) {
-        return ref.trim();
-      }
-    }
-    const detail =
-      snapshot.detail && typeof snapshot.detail === 'object' && !Array.isArray(snapshot.detail)
-        ? (snapshot.detail as Record<string, unknown>)
-        : null;
-    if (detail && typeof detail.sessionId === 'string' && detail.sessionId.trim()) {
-      return detail.sessionId.trim();
+    for (const candidate of [
+      snapshot.pin,
+      snapshot.recordPin,
+      snapshot.recordRef,
+      snapshot.target,
+      snapshot.entity,
+      snapshot.detail,
+      snapshot,
+    ]) {
+      const sessionId = extractSessionIdFromRecord(candidate);
+      if (sessionId) return sessionId;
     }
     return undefined;
   }
@@ -321,6 +330,38 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     return typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : undefined;
   }
 
+  async function openSideChatForSession(sessionId: string): Promise<string | undefined> {
+    if (!params.getApiMachineForSessions()) return undefined;
+    const serverId = params.serverId?.trim();
+    if (!serverId) return undefined;
+    const outcome = await extensionBridgeClientActionDispatch({
+      actionId: 'ui.side_chat.open',
+      input: {
+        target: {
+          serverId,
+          sessionId,
+        },
+      },
+      context: buildExtensionBridgeReverseContext(sessionId),
+    });
+    if (!outcome.ok || !outcome.result || typeof outcome.result !== 'object' || Array.isArray(outcome.result)) {
+      return undefined;
+    }
+    const openResult = outcome.result as {
+      status?: unknown;
+      sessionId?: unknown;
+      target?: { sessionId?: unknown };
+    };
+    if (openResult.status !== 'applied') return undefined;
+    if (typeof openResult.sessionId === 'string' && openResult.sessionId.trim()) {
+      return openResult.sessionId.trim();
+    }
+    if (typeof openResult.target?.sessionId === 'string' && openResult.target.sessionId.trim()) {
+      return openResult.target.sessionId.trim();
+    }
+    return sessionId;
+  }
+
   async function deliverCaptureToSessionDraft(sessionId: string, text: string, destinationLabel: string): Promise<void> {
     const outcome = await extensionBridgeClientActionDispatch({
       actionId: 'session.draft.append',
@@ -351,7 +392,27 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
           await params.deliverExtensionBridgeSideChatCapture(capture);
           return;
         }
-        const sideChatSessionId = explicitSessionId || (await resolveOpenSideChatSessionId());
+        let sideChatSessionId: string | undefined;
+        if (explicitSessionId) {
+          sideChatSessionId = (await openSideChatForSession(explicitSessionId)) ?? explicitSessionId;
+        } else {
+          sideChatSessionId = await resolveOpenSideChatSessionId();
+          if (!sideChatSessionId) {
+            const activeSessionId =
+              (await params.resolveActiveSessionCaptureTarget?.())?.trim() ||
+              (await resolveActiveSessionFromCurrentUi()) ||
+              undefined;
+            if (activeSessionId) {
+              if (params.extensionBridgeCustodianAccountId) {
+                const sessionOwnerAccountId = readSessionAccountId(activeSessionId);
+                if (sessionOwnerAccountId && sessionOwnerAccountId !== params.extensionBridgeCustodianAccountId) {
+                  throw new Error('Capture target session does not belong to the Machine custodian account.');
+                }
+              }
+              sideChatSessionId = await openSideChatForSession(activeSessionId);
+            }
+          }
+        }
         if (!sideChatSessionId) {
           throw new Error('No open Side Chat target is available for capture delivery.');
         }
