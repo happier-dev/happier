@@ -594,7 +594,7 @@ describe('ActionSpec-generated plugin action types', () => {
     expect(PublicActionIdSchema.safeParse('devices.simulator.input.orientation').success).toBe(false);
     expect(PublicActionIdSchema.safeParse('approval.request.decide').success).toBe(true);
     expect(PublicActionIdSchema.safeParse('session.permission.respond').success).toBe(true);
-    expect(PublicActionIdSchema.safeParse('plugins.install').success).toBe(false);
+    expect(PublicActionIdSchema.safeParse('plugins.install').success).toBe(true);
     expect(SignedRootActionIdSchema.safeParse('approval.request.decide').success).toBe(true);
     expect(SignedRootActionIdSchema.safeParse('plugins.install').success).toBe(true);
     expect(Object.hasOwn(PUBLIC_ACTION_INPUT_SCHEMAS, 'session.spawn_new')).toBe(true);
@@ -603,8 +603,8 @@ describe('ActionSpec-generated plugin action types', () => {
     expect(Object.hasOwn(PUBLIC_ACTION_INPUT_SCHEMAS, 'sessions.external.materialize.start')).toBe(false);
     expect(Object.hasOwn(PUBLIC_ACTION_INPUT_SCHEMAS, 'plugins.permissions.grants.revoke')).toBe(false);
     expect(Object.hasOwn(PUBLIC_ACTION_INPUT_SCHEMAS, 'devices.simulator.input.orientation')).toBe(false);
-    expect(Object.hasOwn(PUBLIC_ACTION_INPUT_SCHEMAS, 'plugins.install')).toBe(false);
-    expect(Object.hasOwn(PUBLIC_ACTION_OUTPUT_SCHEMAS, 'plugins.install')).toBe(false);
+    expect(Object.hasOwn(PUBLIC_ACTION_INPUT_SCHEMAS, 'plugins.install')).toBe(true);
+    expect(Object.hasOwn(PUBLIC_ACTION_OUTPUT_SCHEMAS, 'plugins.install')).toBe(true);
 
     expectTypeOf<Extract<PublicActionId, 'session.spawn_new'>>().toEqualTypeOf<'session.spawn_new'>();
     expectTypeOf<Extract<PublicActionId, 'sessions.subagents.list'>>()
@@ -621,7 +621,7 @@ describe('ActionSpec-generated plugin action types', () => {
     expectTypeOf<Extract<PublicActionId, 'session.permission.respond'>>()
       .toEqualTypeOf<'session.permission.respond'>();
     expectTypeOf<Extract<PublicActionId, 'plugins.install'>>()
-      .toEqualTypeOf<never>();
+      .toEqualTypeOf<'plugins.install'>();
     expectTypeOf<Extract<PublicActionId, 'identity.providers.create'>>().toEqualTypeOf<never>();
     expectTypeOf<Extract<PublicActionId, 'identity.providers.list'>>()
       .toEqualTypeOf<'identity.providers.list'>();

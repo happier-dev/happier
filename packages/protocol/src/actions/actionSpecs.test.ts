@@ -1290,13 +1290,13 @@ describe('Action Spec Registry', () => {
     expect(parsed.surfaceBindings?.plugin?.projectOutput).toBe(transform);
   });
 
-  it('keeps plugin installation on signed roots and out of the public API catalog', () => {
-    expect(getActionSpec('plugins.install').surfaces.api).toBe(false);
+  it('projects plugin installation for signed roots and the public API', () => {
+    expect(getActionSpec('plugins.install').surfaces.api).toBe(true);
     expect(SIGNED_ROOT_ACTION_IDS).toContain('plugins.install');
-    expect(PUBLIC_ACTION_IDS).not.toContain('plugins.install');
-    expect(PublicActionIdSchema.safeParse('plugins.install').success).toBe(false);
-    expect(Object.hasOwn(PUBLIC_ACTION_INPUT_SCHEMAS, 'plugins.install')).toBe(false);
-    expect(Object.hasOwn(PUBLIC_ACTION_OUTPUT_SCHEMAS, 'plugins.install')).toBe(false);
+    expect(PUBLIC_ACTION_IDS).toContain('plugins.install');
+    expect(PublicActionIdSchema.safeParse('plugins.install').success).toBe(true);
+    expect(Object.hasOwn(PUBLIC_ACTION_INPUT_SCHEMAS, 'plugins.install')).toBe(true);
+    expect(Object.hasOwn(PUBLIC_ACTION_OUTPUT_SCHEMAS, 'plugins.install')).toBe(true);
   });
 
   it('exposes stable action specs', () => {
@@ -1508,7 +1508,7 @@ describe('Action Spec Registry', () => {
           && (!isRuntimeActionIdV1(spec.id) || isRuntimeActionExecutorReal(spec.id))
           && !['computer.secret.fill', 'plugins.settings.secret.bind', 'plugins.settings.secret.unbind', 'plugins.settings.secret.delete',
             'plugin.webhook.delivery.movePending', 'account.apiTokens.list', 'account.signIns.list', 'account.signIns.revoke',
-            'account.signIns.revokeLegacy', 'plugins.install'].includes(spec.id)
+            'account.signIns.revokeLegacy'].includes(spec.id)
           && (spec.requiredAuthority === 'account_automation'
             || ['approval.request.decide', 'session.permission.respond', 'session.user_action.answer'].includes(spec.id)),
       );
@@ -1536,7 +1536,7 @@ describe('Action Spec Registry', () => {
     expect(SIGNED_ROOT_ACTION_IDS).toContain('automation.conversation.targets.list');
     expect(PUBLIC_ACTION_IDS).not.toContain('automation.conversation.targets.list');
     expect(PUBLIC_ACTION_IDS).toContain('approval.request.decide');
-    expect(PUBLIC_ACTION_IDS).not.toContain('plugins.install');
+    expect(PUBLIC_ACTION_IDS).toContain('plugins.install');
     for (const actionId of PUBLIC_ACTION_IDS) {
       expect(getActionSpec(actionId).requiredAuthority, actionId).toBe(
         ['approval.request.decide', 'session.user_action.answer'].includes(actionId)
