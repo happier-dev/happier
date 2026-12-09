@@ -43,6 +43,7 @@ export function useContextBarSelection(args: UseContextBarSelectionArgs) {
 
     const { machineScope, selectionKey } = args;
     const scoped = machineScope !== undefined;
+    const scopeServerId = machineScope?.serverId ?? null;
     const [scopedMachine, setScopedMachine] = React.useState<{
         selectionKey: string;
         serverId: string | null;
@@ -97,15 +98,21 @@ export function useContextBarSelection(args: UseContextBarSelectionArgs) {
     }, [args.selectionKey, contextSelectionsV1?.selectionsByKey, setContextSelectionsV1]);
 
     const setMachineId = React.useCallback((nextMachineId: string | null) => {
-        if ((scoped ? storedMachineId : machineId) === nextMachineId) {
+        if (machineId === nextMachineId && (!scoped || storedMachineId === nextMachineId)) {
             return;
         }
-        setMachineIdState(nextMachineId);
+        if (scoped) {
+            setScopedMachine(nextMachineId === null
+                ? null
+                : { selectionKey, serverId: scopeServerId, storedId: storedMachineId, id: nextMachineId });
+        } else {
+            setMachineIdState(nextMachineId);
+        }
         persistSelection({
             machineId: nextMachineId,
             workspacePath,
         });
-    }, [machineId, persistSelection, scoped, storedMachineId, workspacePath]);
+    }, [machineId, persistSelection, scoped, scopeServerId, selectionKey, storedMachineId, workspacePath]);
 
     const setWorkspacePath = React.useCallback((nextWorkspacePath: string) => {
         if (workspacePath === nextWorkspacePath) {

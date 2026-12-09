@@ -762,6 +762,13 @@ describe('ProviderSettingsScreen', () => {
         });
 
         expect(screen.findByType('AppPaneScopeHost' as any).props.bottomPane?.props.machineId).toBe('m1');
+
+        await act(async () => {
+            screen.findByType('ContextBar' as any).props.machine.onSelect('m2');
+        });
+
+        expect(screen.findByType('ContextBar' as any).props.machine.selectedId).toBe('m2');
+        expect(screen.findByType('AppPaneScopeHost' as any).props.bottomPane).toBeFalsy();
     });
 
     it('prefers an online machine when the machine of the newest session is offline', async () => {

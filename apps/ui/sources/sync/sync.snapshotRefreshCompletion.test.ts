@@ -104,6 +104,60 @@ describe('snapshot refresh completion', () => {
         );
     });
 
+    it('publishes the initial session list readiness after cold encrypted rows have machine identity', async () => {
+        const { sync } = await import('./sync');
+        const { storage } = await import('./domains/state/storage');
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        const { getActiveServerSnapshot, upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+        const serverId = getActiveServerSnapshot().serverId;
+        const id = 'recent-encrypted-session';
+        const cipher = await Encryption.create(new Uint8Array(32).fill(7));
+        const key = new Uint8Array(32).fill(11);
+        const dataEncryptionKey = encodeBase64(await cipher.encryptEncryptionKey(key), 'base64');
+        await cipher.initializeSessions(new Map([[id, key]]), { serverId });
+        const metadata = await cipher.getSessionEncryption(id)!.encryptMetadata({
+            path: '/workspace', host: 'test', machineId: 'm2',
+        });
+        runtime.encryption = cipher;
+        const row = {
+            id, seq: 1, createdAt: 1, updatedAt: 1, active: false, activeAt: 0, archivedAt: null,
+            encryptionMode: 'e2ee' as const, metadataVersion: 1, agentState: null, agentStateVersion: 0,
+            dataEncryptionKey, metadata,
+        };
+        vi.stubGlobal('fetch', vi.fn(createServerFetchWithReachabilityProbe(async (input) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            if (url.pathname === '/v2/session-organization') return Response.json({ snapshot: {
+                schemaVersion: 1, version: 1, pins: [], folders: [], folderAssignments: [],
+                tags: [], tagAssignments: [], orderEntries: [], labels: [],
+            } });
+            if (url.pathname === '/v2/sessions') {
+                return Response.json({ sessions: [row], nextCursor: null, hasNext: false, includedActive: true });
+            }
+            throw new Error(`Unexpected request: ${url.pathname}`);
+        })));
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const machineAtReadiness: Array<string | null | undefined> = [];
+        const unsubscribe = sync.subscribeSessionListSnapshot(() => {
+            if (sync.isSessionListSnapshotReady()) {
+                machineAtReadiness.push(storage.getState().sessionListRenderables[id]?.metadata?.machineId);
+            }
+        });
+        try {
+            await runtime.sessionsSync.invalidateAndAwait();
+            expect(storage.getState().sessionListRenderables[id]?.metadata).toBeNull();
+            expect(sync.isSessionListSnapshotReady()).toBe(false);
+
+            await vi.waitFor(() => expect(machineAtReadiness).toEqual(['m2']));
+
+            const nextServer = upsertAndActivateServer({ serverUrl: 'http://alternate.test:53289', scope: 'device' });
+            expect(nextServer.id).not.toBe(serverId);
+            expect(getActiveServerSnapshot().serverId).toBe(nextServer.id);
+            expect(sync.isSessionListSnapshotReady()).toBe(false);
+        } finally {
+            unsubscribe();
+        }
+    });
+
     it('hydrates only demanded cold list rows through the targeted snapshot', async () => {
         const { sync } = await import('./sync');
         const { storage } = await import('./domains/state/storage');
