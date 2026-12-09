@@ -11,6 +11,7 @@ import {
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 
 import { approveTerminalAuthRequest } from '@/auth/terminalAuthApproval';
+import { presentPhoneApprovalInTerminal } from '@/auth/presentUserApproval';
 import { readTerminalAuthHomeIdentity } from '@/auth/terminalAuthEnrollmentClient';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -197,6 +198,7 @@ export async function handleAuthPairRemote(
       }
       await approveTerminalAuthRequest({
         publicKey: request.publicKey,
+        presentPhoneApproval: presentPhoneApprovalInTerminal,
         pairing: request.pairing,
         supportsTokenOnly: true,
         target: resolvedHomeTarget,

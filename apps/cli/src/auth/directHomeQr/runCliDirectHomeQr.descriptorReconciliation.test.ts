@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   computeHomeQrBindingProofV2,
+  createHomeQrReverseInviteV2,
   decodeBase64,
   encodeBase64,
   parseHomeQrInviteV2Payload,
@@ -53,11 +54,12 @@ describe('CLI direct Home QR descriptor reconciliation', () => {
     ({ runCliDirectHomeQr } = await import('./runCliDirectHomeQr'));
   });
 
-  let envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL'] as const);
+  const envKeys = ['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_ACTIVE_SERVER_ID'] as const;
+  let envScope = createEnvKeyScope(envKeys);
 
   afterEach(() => {
     envScope.restore();
-    envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL'] as const);
+    envScope = createEnvKeyScope(envKeys);
     featureBoundary.read.mockReset();
     carrierBoundary.acquire.mockReset();
     carrierBoundary.close.mockClear();
@@ -75,6 +77,7 @@ describe('CLI direct Home QR descriptor reconciliation', () => {
       observationProvenance?: 'authenticated' | 'public';
       /** Let the requester claim the invite and drive the pairing through completion. */
       completePairing?: boolean;
+      refuseApprovalAt?: string;
       transientModeFailure?: boolean;
       redirectPath?: string;
       requests?: string[];
@@ -86,6 +89,7 @@ describe('CLI direct Home QR descriptor reconciliation', () => {
         HAPPIER_HOME_DIR: homeDir,
         HAPPIER_SERVER_URL: undefined,
         HAPPIER_WEBAPP_URL: undefined,
+        HAPPIER_ACTIVE_SERVER_ID: undefined,
       });
       // Configuration is a live binding re-derived from HAPPIER_HOME_DIR; the module graph stays warm.
       reloadConfiguration();
@@ -151,14 +155,19 @@ describe('CLI direct Home QR descriptor reconciliation', () => {
       }
 
       const expiresAt = new Date(Date.now() + 60_000).toISOString();
-      const requesterPublicKey = new Uint8Array(32).fill(8);
       let resolveEmittedInvite!: (invite: HomeQrInviteV2) => void;
       const emittedInvite = new Promise<HomeQrInviteV2>((resolve) => { resolveEmittedInvite = resolve; });
       const accountResponseBodies: unknown[] = [];
+      const reverse = options.refuseApprovalAt ? await createHomeQrReverseInviteV2({
+        home: stored, nowMs: Date.now(), recipientProfile: 'xwing-other',
+      }) : null;
+      const requesterPublicKey = reverse?.requesterPublicKey ?? new Uint8Array(32).fill(8);
       let modeFailurePending = options.transientModeFailure === true;
       vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
         const path = new URL(String(url)).pathname;
         options.requests?.push(path);
+        if (path === options.refuseApprovalAt) return Response.json({ error: 'present_user_required' }, { status: 403 });
+        if (path === '/v1/account/profile') return Response.json({ id: 'fixture-account' });
         const redirected = new URL(String(url)).origin === 'https://other.example.test';
         if (path === options.redirectPath && !redirected) {
           return new Response(null, { status: 307, headers: { Location: `https://other.example.test${path}` } });
@@ -174,13 +183,14 @@ describe('CLI direct Home QR descriptor reconciliation', () => {
           return Response.json({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 });
         }
         if (path === '/v1/auth/pairing/start') {
+          if (reverse) return Response.json({ pairId: reverse.invite.pairId, expiresAt: new Date(reverse.invite.expiresAtMs).toISOString() });
           return new Response(JSON.stringify({ pairId: 'pair-1', expiresAt }), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           });
         }
-        if (path === '/v1/auth/pairing/status' && options.completePairing) {
-          const invite = await emittedInvite;
+        if (path === '/v1/auth/pairing/status' && (options.completePairing || reverse)) {
+          const invite = reverse?.invite ?? await emittedInvite;
           return new Response(JSON.stringify({
             state: 'requested',
             pairId: invite.pairId,
@@ -219,6 +229,13 @@ describe('CLI direct Home QR descriptor reconciliation', () => {
       }));
 
       let inviteDescriptor: HomeConnectionDescriptorV1 | null = null;
+      if (reverse) {
+        envScope.patch({ HAPPIER_ACTIVE_SERVER_ID: profile.id });
+        reloadConfiguration();
+        const { approveCliDirectHomeQr } = await import('./runCliDirectHomeQr');
+        const result = await approveCliDirectHomeQr({ invite: reverse.invite, confirm: async () => true });
+        return { result, inviteDescriptor, accountResponseBodies, profile: await profiles.getServerProfile(profile.id), reverseInvite: reverse.invite };
+      }
       const result = await runCliDirectHomeQr({
         profileRef: profile.id,
         copyLink: true,
@@ -244,6 +261,20 @@ describe('CLI direct Home QR descriptor reconciliation', () => {
       };
     });
   }
+
+  it.each(['/v1/auth/pairing/start', '/v1/auth/pairing/status', '/v1/auth/account/response'])('hands the exact device code to the phone after a refusal from %s', async refuseApprovalAt => {
+    const stored = descriptor({ revision: 2 });
+    const requests: string[] = [];
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const outcome = await runCase(stored, stored, true, { refuseApprovalAt, requests });
+    expect(outcome.result).toEqual({ kind: 'handed_off' });
+    const output = stderr.mock.calls.flat().join('\n');
+    expect(output).toContain('Restricted');
+    const link = new URL(output.split('\n').find(line => line.startsWith('happier:///pair?'))!);
+    expect(parseHomeQrInviteV2Payload(link.searchParams.get('payload')!, { nowMs: Date.now() })).toEqual(outcome.reverseInvite);
+    expect(requests).toContain(refuseApprovalAt);
+    expect(requests).not.toContain('/v1/auth/pairing/consume');
+  });
 
   it('uses the authenticated newer descriptor generation in the emitted invite', async () => {
     const current = descriptor({ revision: 2 });

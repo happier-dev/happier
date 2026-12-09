@@ -4,6 +4,7 @@ import {
   approveTerminalAuthRequest,
   TerminalPairingContextRequiredError,
 } from '@/auth/terminalAuthApproval';
+import { presentPhoneApprovalInTerminal } from '@/auth/presentUserApproval';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { parseHomeTargetInput } from '@happier-dev/cli-common/homeTarget';
@@ -97,7 +98,7 @@ export async function handleAuthApprove(argsRaw: string[], signal?: AbortSignal)
     if (!confirmed && !isInteractiveTerminal('stderr')) {
       throw new CliHomeQrApprovalError('HOME_QR_APPROVAL_CONFIRMATION_REQUIRED', 'Use an interactive terminal or pass --confirm to approve the device code.');
     }
-    await approveCliDirectHomeQr({
+    const approval = await approveCliDirectHomeQr({
       invite: result.invite,
       signal,
       confirm: async ({ deviceLabel, homeUrl, accountLabel, accountId }) => {
@@ -115,6 +116,10 @@ export async function handleAuthApprove(argsRaw: string[], signal?: AbortSignal)
         });
       },
     });
+    if (approval.kind === 'handed_off') {
+      if (json) await writeJsonStdout({ success: false, status: 'handed_off', code: 'present_user_required' });
+      return;
+    }
     if (json) await writeJsonStdout({ success: true });
     else console.log('Device approved.');
     return;
@@ -185,6 +190,7 @@ export async function handleAuthApprove(argsRaw: string[], signal?: AbortSignal)
   try {
     await approveTerminalAuthRequest({
       publicKey: String(publicKeyRaw),
+      presentPhoneApproval: presentPhoneApprovalInTerminal,
       ...(pairing ? { pairing } : {}),
       ...(supportsTokenOnly ? { supportsTokenOnly: true } : {}),
       ...(target ? { target } : {}),

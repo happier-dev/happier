@@ -18,6 +18,8 @@ import { createManagedEnrollmentPairingDelivery } from './enrollmentPairing';
 import { installManagedNativePayload } from './enrollmentPayload';
 import { resolveManagedEnrollmentSshTrust } from './enrollmentSshTrust';
 import type { StoredCredentials } from '@/persistence';
+import { configuration } from '@/configuration';
+import { presentPhoneApprovalInTerminal } from '@/auth/presentUserApproval';
 import { createAccountServerMachineMetadataClient } from '@/api/machine/accountServerMachineMetadata';
 import { getMachineMetadataFieldV1, mutateMachineMetadataFieldV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
 import { MachinePublishedMetadataV1Schema, type DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -70,7 +72,9 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
     input.signal?.throwIfAborted();
     const { approveTerminalAuthRequest } = await import('@/auth/terminalAuthApproval');
     await approveTerminalAuthRequest({ publicKey, pairing, supportsTokenOnly, target: input.target,
-      accountCredentials: input.accountCredentials, invocationAuthority: 'account_automation', signal });
+      accountCredentials: input.accountCredentials, invocationAuthority: 'account_automation', signal,
+      ...(!configuration.isDaemonProcess ? { presentPhoneApproval: presentPhoneApprovalInTerminal } : {}),
+    });
   };
   let responseOwner: Parameters<typeof createManagedEnrollmentPairingDelivery>[0] | undefined;
   const taskRunner = createManagedBootstrapTaskRunner({ ...input, readResponseOwner: () => responseOwner });

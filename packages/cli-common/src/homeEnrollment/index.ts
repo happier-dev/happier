@@ -3,3 +3,4 @@ export * from './homeCarrierPolicy.js';
 export * from './homeQrPairLink.js';
 export * from './directHomeQrLifecycle.js';
 export * from './enrollmentPollingBackoff.js';
+export * from './presentUserApproval.js';

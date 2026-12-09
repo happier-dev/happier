@@ -24,6 +24,7 @@ import {
 } from '@happier-dev/release-runtime/releaseRings';
 
 import { approveTerminalAuthRequest } from '@/auth/terminalAuthApproval';
+import { presentPhoneApprovalInTerminal } from '@/auth/presentUserApproval';
 import {
   parseCliDirectHomeQrTaskStreamEvent,
   presentCliDirectHomeQrInvite,
@@ -940,6 +941,9 @@ export function createLiveRemoteSshBootstrapTaskKind(options: Pick<systemTasks.R
       // claim secret or any persisted credential.
       const approvalRequest: Parameters<typeof approveTerminalAuthRequest>[0] = {
         publicKey,
+        ...(!configuration.isDaemonProcess
+          ? { presentPhoneApproval: presentPhoneApprovalInTerminal }
+          : { invocationAuthority: 'account_automation' }),
         ...(pairing !== undefined && pairing !== null
           ? { pairing }
           : {}),

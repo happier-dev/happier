@@ -22,6 +22,9 @@ import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { withUserScopedRpcSocket } from '@/session/transport/rpc/withUserScopedRpcSocket';
 import { resolveSessionControlSocketConnectTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import { approveTerminalAuthRequest } from '@/auth/terminalAuthApproval';
+import { PresentUserApprovalRequiredError } from '@happier-dev/cli-common/homeEnrollment';
+import { presentPhoneApprovalInTerminal } from '@/auth/presentUserApproval';
+import { configuration } from '@/configuration';
 import { observeServerProfileHomeConnection } from '@/server/profileObservation';
 import { logger } from '@/ui/logger';
 
@@ -44,8 +47,9 @@ export function createCliManagedInstallationRespond(params: Readonly<{
         const parseResponse = (raw: unknown) => parseCapabilitiesInvokeResponse(raw)
             ?? { ok: false as const, error: { code: 'managed_response_invalid', message: 'Invalid managed installation response' } };
         const provenance = readAuthTokenProvenance(decodeJwtPayload(params.credentials.token), { allowLegacyHome: true })?.provenance;
+        const presentUser = isPresentUserHostInvocation(context);
         const terminalPairingAuthority = provenance?.kind === 'terminal'
-            && hasStoredSessionCredentialProvenance(params.credentials) && isPresentUserHostInvocation(context)
+            && hasStoredSessionCredentialProvenance(params.credentials) && presentUser
             && input.purpose === 'approve' && input.prompt.kind === 'auth.approveRemoteProvisioning';
         return respondToManagedInstallation(input, context, {
             accountId, homeId: params.serverIdentityId,
@@ -82,10 +86,16 @@ export function createCliManagedInstallationRespond(params: Readonly<{
                 const descriptor = profile.homeConnectionDescriptor;
                 if (descriptor?.homeServerIdentityId !== input.homeId) return 'server_target_mismatch';
                 const target = resolveHomeTargetFromDescriptor({ descriptor, authority: 'saved_profile', profile });
-                await approveTerminalAuthRequest({ publicKey: pairing.publicKey, pairing: pairing.pairing,
-                    supportsTokenOnly: pairing.supportsTokenOnly, target, accountCredentials: params.credentials,
-                    invocationAuthority: isPresentUserHostInvocation(context) ? 'present_user' : 'account_automation',
-                    signal });
+                try {
+                    await approveTerminalAuthRequest({ publicKey: pairing.publicKey, pairing: pairing.pairing,
+                        supportsTokenOnly: pairing.supportsTokenOnly, target, accountCredentials: params.credentials, signal,
+                        invocationAuthority: presentUser ? 'present_user' : 'account_automation',
+                        ...(presentUser && !configuration.isDaemonProcess ? { presentPhoneApproval: presentPhoneApprovalInTerminal } : {}),
+                    });
+                } catch (error) {
+                    if (error instanceof PresentUserApprovalRequiredError) return error.code;
+                    throw error;
+                }
                 return undefined;
             },
         });

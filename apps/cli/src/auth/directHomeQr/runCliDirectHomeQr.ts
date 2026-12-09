@@ -7,6 +7,8 @@ import {
   completeHomeQrRequest,
   DirectHomeQrCompletionError,
   inspectHomeQrPairLink,
+  isPresentUserApprovalRefusal,
+  PresentUserApprovalRequiredError,
   runDirectHomeQrCompletion,
   startDirectHomeQrLifecycle,
   type DirectHomeQrLifecycleAdapters,
@@ -17,6 +19,7 @@ import qrcode from 'qrcode-terminal';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
+import { presentPhoneApprovalInTerminal } from '@/auth/presentUserApproval';
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import { resolveAuthenticatedExactHomeConnectionDescriptorObservation, verifyTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentClient';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -63,6 +66,10 @@ function exactKeys(value: Record<string, unknown>, expected: readonly string[]):
   const keys = Object.keys(value).sort();
   const sorted = [...expected].sort();
   return keys.length === sorted.length && keys.every((key, index) => key === sorted[index]);
+}
+
+function buildCliHomeQrPairLink(invite: HomeQrInviteV2): string {
+  return `happier:///pair?v=2&payload=${encodeURIComponent(encodeHomeQrInviteV2Payload(invite))}`;
 }
 
 function renderTerminalQr(link: string): string | null {
@@ -266,6 +273,9 @@ function createCliHomeQrAdapters(runtime: CliHomeQrTarget):
         body: JSON.stringify(body),
         signal,
       });
+      if (response.status === 403 && isPresentUserApprovalRefusal(response.status, await readJson(response))) {
+        throw new PresentUserApprovalRequiredError();
+      }
       if (!response.ok) return { ok: false, status: response.status };
       const payload = await readJson(response);
       if (!isRecord(payload) || !exactKeys(payload, ['pairId', 'expiresAt']) || typeof payload.pairId !== 'string' || typeof payload.expiresAt !== 'string') {
@@ -282,6 +292,9 @@ function createCliHomeQrAdapters(runtime: CliHomeQrTarget):
       } catch (error) {
         if (error instanceof CredentialRequestRedirectError) throw error;
         return { ok: false, reason: 'transient', status: 0 };
+      }
+      if (response.status === 403 && isPresentUserApprovalRefusal(response.status, await readJson(response))) {
+        throw new PresentUserApprovalRequiredError();
       }
       if (response.status === 404) return { ok: false, reason: 'not_found', status: 404 };
       if (!response.ok) {
@@ -349,7 +362,7 @@ export async function approveCliDirectHomeQr(input: Readonly<{
   invite: Extract<HomeQrInviteV2, { direction: 'requester_displays' }>;
   confirm: (facts: Readonly<{ deviceLabel: string | null; homeUrl: string; accountLabel: string; accountId: string }>) => Promise<boolean>;
   signal?: AbortSignal;
-}>): Promise<void> {
+}>): Promise<Readonly<{ kind: 'completed' | 'handed_off' }>> {
   const { invite, signal } = input;
   const profile = await readSavedCliHomeProfile(configuration.activeServerId);
   const runtime = await acquireCliHomeQrTarget(profile, signal);
@@ -412,7 +425,13 @@ export async function approveCliDirectHomeQr(input: Readonly<{
     if (outcome.kind !== 'completed' && outcome.kind !== 'already_completed') {
       throw new CliHomeQrApprovalError('HOME_QR_APPROVAL_INCOMPLETE', `Device-code pairing did not complete (${outcome.kind}).`);
     }
+    return { kind: 'completed' };
   } catch (error) {
+    if (error instanceof PresentUserApprovalRequiredError) {
+      signal?.throwIfAborted();
+      presentPhoneApprovalInTerminal(buildCliHomeQrPairLink(invite));
+      return { kind: 'handed_off' };
+    }
     if (error instanceof PairingContentRelinkRequiredError) {
       throw new CliHomeQrApprovalError(PAIRING_CONTENT_RELINK_REQUIRED,
         "This CLI hasn't finished the security upgrade. Open the Happier app to complete it, or sign this CLI in with the recovery key.");
@@ -464,7 +483,7 @@ export async function runCliDirectHomeQr(input: Readonly<{
     buildRenderableInvite: (invite) => {
       let link: string;
       try {
-        link = `happier:///pair?v=2&payload=${encodeURIComponent(encodeHomeQrInviteV2Payload(invite))}`;
+        link = buildCliHomeQrPairLink(invite);
       } catch {
         return { ok: false, reason: 'invalid_invite' };
       }
@@ -494,6 +513,7 @@ export async function runCliDirectHomeQr(input: Readonly<{
     return await started.completion;
   } catch (error) {
     if (error instanceof TerminalProvisioningMaterialInvalidError) return { kind: 'invalid_request' };
+    if (error instanceof PresentUserApprovalRequiredError) return { kind: 'failed', status: 403 };
     throw error;
   }
 }

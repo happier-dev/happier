@@ -5,6 +5,7 @@ import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabl
 import type { FeaturesResponse, HomeConnectionDescriptorV1, HomeQrInviteV2, HomeQrPairingStatusV2 } from '@happier-dev/protocol';
 
 import { ENROLLMENT_POLL_IDLE_DELAY_MS, enrollmentPollingBackoffMs } from './enrollmentPollingBackoff.js';
+import { PresentUserApprovalRequiredError } from './presentUserApproval.js';
 import { CredentialRequestRedirectError } from '../homeTarget/credentialRequestRedirectPolicy.js';
 
 const DIRECT_HOME_QR_CLEANUP_TIMEOUT_MS = 5_000;
@@ -155,7 +156,7 @@ export async function startDirectHomeQrLifecycle(input: Readonly<{
     if (error instanceof CredentialRequestRedirectError) throw error;
     return input.signal?.aborted
       ? { kind: 'cancelled' }
-      : { kind: 'failed', status: 0, reason: 'start_failed' };
+      : { kind: 'failed', status: error instanceof PresentUserApprovalRequiredError ? 403 : 0, reason: 'start_failed' };
   }
   if (input.signal?.aborted) {
     try {
@@ -306,7 +307,7 @@ export function runDirectHomeQrCompletion(input: Readonly<{
             timeoutMs: Math.max(1, expiresAtMs - adapters.now()),
           });
         } catch (error) {
-          if (error instanceof CredentialRequestRedirectError) throw error;
+          if (error instanceof CredentialRequestRedirectError || error instanceof PresentUserApprovalRequiredError) throw error;
           result = { ok: false, reason: 'transient', status: 0 };
         }
         const pendingCancellation = cancellationRequested ? readPendingCancellation() : null;
@@ -390,6 +391,7 @@ export function runDirectHomeQrCompletion(input: Readonly<{
                 continue;
               }
               if (cancelled) return { kind: 'cancelled' };
+              if (error instanceof PresentUserApprovalRequiredError) throw error;
               if (error instanceof DirectHomeQrCompletionError && error.classification === 'retryable') {
                 // An answer lost after this device submitted may have committed here.
                 completionMayHaveWon = true;

@@ -10,6 +10,8 @@ import { withCliApiToken } from '@/auth/cliApiToken';
 import { deriveServerIdFromUrl } from '@/server/serverId';
 import { findAvailableLoopbackPort } from '@/cloud/loopbackPort';
 import { createLiveRemoteSshBootstrapTaskKind } from './liveRemoteSshBootstrap';
+import { handleAuthPairRemote } from '@/cli/commands/auth/pairRemote';
+import { resolveCliHomeTarget } from '@/server/homeTarget';
 
 const boundary = vi.hoisted(() => ({
   get: vi.fn(), post: vi.fn(), enrolled: new Set<string>(), relayRuntimeUrl: null as string | null,
@@ -58,6 +60,7 @@ vi.mock('@happier-dev/cli-common/ssh', async importOriginal => {
         machineId: boundary.enrolled.has(params.target) ? params.target : null,
       } });
       if (command.includes('current_target##*/')) return { status: 0, stdout: 'current=test-version\nprevious=\nversion=test-version\n', stderr: '' };
+      if (command.includes('managed_guest_cli_absent')) return { status: 0, stdout: 'managed_guest_cli_absent\n', stderr: '' };
       if (command.includes('"arch"')) return json({ platform: 'linux', arch: 'x86_64' });
       return json({ ok: true, data: {} });
     },
@@ -105,11 +108,82 @@ async function withFixture(run: (home: string) => Promise<void>) {
       HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: payload.payloadRoot });
     reloadConfiguration();
     await provisionCredentials(home, configuration.activeServerId, 'current-fixture-bearer');
-    try { await run(home); } finally { await payload.cleanup(); }
+    vi.stubGlobal('fetch', async (input: string) => {
+      const path = new URL(input).pathname;
+      if (path === '/v1/features' || path === '/v1/features/authenticated') {
+        return Response.json({ features: {}, capabilities: {
+          serverIdentity: { serverIdentityId: 'srv_scope_home' },
+          guestCli: { source: 'home-payload', line: '0.3', channel: 'preview' },
+        } });
+      }
+      throw new Error(`Unexpected Home HTTP request: ${path}`);
+    });
+    try { await run(home); } finally { vi.unstubAllGlobals(); await payload.cleanup(); }
   });
 }
 
 describe('SSH bootstrap approval invocation scope', () => {
+  it.each([
+    ['pair-remote', 'Full'], ['pair-remote', 'Restricted'],
+    ['bootstrap', 'Full'], ['bootstrap', 'Restricted'],
+  ] as const)('%s uses the Home approval decision for a %s Machine sign-in', async (entry, access) => {
+    await withFixture(async () => {
+      const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((_chunk, encoding, callback) => {
+        (typeof encoding === 'function' ? encoding : callback)?.();
+        return true;
+      });
+      const homeUrl = 'https://current.example.test';
+      const profileId = configuration.activeServerId;
+      await writeFile(configuration.settingsFile, JSON.stringify({ schemaVersion: 5, activeServerId: profileId, servers: {
+        [profileId]: { id: profileId, name: 'Controller Home', serverUrl: homeUrl, webappUrl: homeUrl,
+          createdAt: 1, updatedAt: 1, lastUsedAt: 1 },
+      } }));
+      try {
+        if (access === 'Restricted') {
+          boundary.post.mockRejectedValueOnce({ response: { status: 403, data: { error: 'present_user_required' } } });
+        }
+        let statusReads = 0;
+        boundary.get.mockImplementation(async (url: string) => {
+          if (url.endsWith('/v1/auth/request/status')) {
+            expect(stderr.mock.calls.flat().join('\n')).toContain('happier://terminal?');
+            return { status: 200, data: { status: statusReads++ === 0 ? 'pending' : 'authorized', supportsV2: true } };
+          }
+          return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+        });
+
+        if (entry === 'bootstrap') {
+          await startBootstrap('guest', homeUrl);
+        } else {
+          await handleAuthPairRemote(['--ssh', 'guest', '--json', '--no-post-check'], {
+            resolveHomeTarget: async () => await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: profileId }),
+          });
+        }
+
+        expect(boundary.post).toHaveBeenCalledTimes(1);
+        const statusRead = boundary.get.mock.calls.find(([url]) => url.endsWith('/v1/auth/request/status'));
+        if (access === 'Restricted') {
+          const output = stderr.mock.calls.flat().join('\n');
+          expect(output).toContain('Restricted');
+          const link = new URL(output.split('\n').find(line => line.startsWith('happier://terminal?'))!);
+          expect(link.searchParams.get('key')).toBe(Buffer.alloc(32, 3).toString('base64url'));
+          expect(link.searchParams.get('pairingSecret')).toBe(Buffer.alloc(32, 4).toString('base64url'));
+          expect(link.searchParams.get('serverIdentityId')).toBe('srv_scope_home');
+          expect(statusReads).toBe(2);
+          expect(statusRead?.[1]?.headers).toBeUndefined();
+          expect(statusRead?.[1]?.params).toEqual({ publicKey: Buffer.alloc(32, 3).toString('base64') });
+          expect(stdout.mock.calls.flat().join('')).not.toContain('happier://terminal?');
+        } else {
+          expect(stderr).not.toHaveBeenCalled();
+          expect(statusRead).toBeUndefined();
+        }
+      } finally {
+        stderr.mockRestore();
+        stdout.mockRestore();
+      }
+    });
+  });
+
   it('keeps overlapping Session approvals on their selected credentials and routes without changing global configuration', async () => {
     await withFixture(async home => {
       const firstUrl = 'https://first.example.test';

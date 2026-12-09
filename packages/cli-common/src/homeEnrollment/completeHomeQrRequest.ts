@@ -5,6 +5,7 @@ import {
   type HomeQrProvisioningContextV2,
 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 
+import { isPresentUserApprovalRefusal, PresentUserApprovalRequiredError } from './presentUserApproval.js';
 import { CredentialRequestRedirectError } from '../homeTarget/credentialRequestRedirectPolicy.js';
 
 export class InvalidAccountCompletionTargetError extends Error {
@@ -66,9 +67,10 @@ export async function completeHomeQrRequest(params: Readonly<{
     throw new AccountCompletionError(0, true);
   }
   if (response.ok) return 'completed';
-  if (response.status === 409) {
+  if (response.status === 403 || response.status === 409) {
     const body: unknown = await response.json().catch(() => null);
-    if (body && typeof body === 'object' && 'error' in body && body.error === 'already_completed') {
+    if (isPresentUserApprovalRefusal(response.status, body)) throw new PresentUserApprovalRequiredError();
+    if (response.status === 409 && body && typeof body === 'object' && 'error' in body && body.error === 'already_completed') {
       return 'already_completed';
     }
   }

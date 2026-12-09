@@ -163,6 +163,29 @@ describe('approveTerminalAuthRequest', () => {
       });
       const [, , automationOptions] = mockPost.mock.calls[1] ?? [];
       expect(automationOptions.headers[AUTHORITY_CEILING_HEADER_V1]).toBe('account_automation');
+      const forbidden = { response: { status: 403, data: { error: 'scope_denied' } } };
+      mockPost.mockRejectedValueOnce(forbidden);
+      const presentPhoneApproval = vi.fn();
+      await expect(approval.approveTerminalAuthRequest({
+        publicKey: terminalPublicKey,
+        pairing: {
+          secretB64Url: Buffer.alloc(32, 11).toString('base64url'),
+          createdAtMs: Date.now() - 60_000,
+          expiresAtMs: Date.now() + 3_600_000,
+        },
+        presentPhoneApproval,
+      })).rejects.toBe(forbidden);
+      expect(presentPhoneApproval).not.toHaveBeenCalled();
+      mockPost.mockRejectedValueOnce({ response: { status: 403, data: { error: 'present_user_required' } } });
+      await expect(approval.approveTerminalAuthRequest({
+        publicKey: terminalPublicKey,
+        pairing: {
+          secretB64Url: Buffer.alloc(32, 11).toString('base64url'),
+          createdAtMs: Date.now() - 60_000,
+          expiresAtMs: Date.now() + 3_600_000,
+        },
+        invocationAuthority: 'account_automation',
+      })).rejects.toMatchObject({ code: 'present_user_required' });
       } finally { release(); }
     });
   });

@@ -3,13 +3,16 @@ import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/meta
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import axios from '@/api/client/credentialAxios';
 import tweetnacl from 'tweetnacl';
 import { sealTerminalProvisioningV3Response, type TerminalProvisioningV2Response } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { createHomeCredentialDestinationV1, isHomeCredentialDestinationAllowedV1 } from '@happier-dev/protocol/auth/accountDirectory';
-import type { HomeCredentialDestinationV1 } from '@happier-dev/protocol';
+import type { HomeConnectionDescriptorV1, HomeCredentialDestinationV1 } from '@happier-dev/protocol';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
+import { buildTerminalConnectLinks } from '@happier-dev/cli-common/links';
+import { isPresentUserApprovalRefusal, PresentUserApprovalRequiredError } from '@happier-dev/cli-common/homeEnrollment';
 
 import { fetchAccountEncryptionCurrentnessFromServer } from '@/api/client/connectedServiceCredentialApi';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
@@ -17,7 +20,11 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readStoredCredentials, readStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { getServerProfile } from '@/server/serverProfiles';
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
-import { readTerminalAuthHomeIdentity, verifyTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentClient';
+import { readTerminalAuthHomeIdentity, readTerminalAuthRequestStatus, verifyTerminalAuthEnrollmentRuntime, type TerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentClient';
+import { readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
+import { retryHomeOperation, TERMINAL_AUTH_POLL_INTERVAL_MS } from '@/api/client/retryHomeOperation';
+import { configuration } from '@/configuration';
+import { readSavedCliHomeProfile } from '@/server/homeTarget';
 import {
   fetchServerFeaturesSnapshot,
   observeServerFeaturesSnapshot,
@@ -96,16 +103,9 @@ export class TerminalAuthenticationEvidenceUnavailableError extends Error {
   }
 }
 
-function isAuthenticationEvidenceUnavailableResponse(error: unknown): boolean {
-  if (!error || typeof error !== 'object' || Array.isArray(error)) return false;
-  const response = (error as Readonly<Record<string, unknown>>).response;
-  if (!response || typeof response !== 'object' || Array.isArray(response)) return false;
-  const data = (response as Readonly<Record<string, unknown>>).data;
-  return !!data
-    && typeof data === 'object'
-    && !Array.isArray(data)
-    && (data as Readonly<Record<string, unknown>>).error
-      === 'credential_authentication_evidence_unavailable';
+function readApprovalResponseBody(error: unknown): unknown {
+  const response = typeof error === 'object' && error !== null && 'response' in error ? error.response : undefined;
+  return typeof response === 'object' && response !== null && 'data' in response ? response.data : undefined;
 }
 
 /**
@@ -238,6 +238,29 @@ async function sealProvisioningMaterial(params: Readonly<{
   }
 }
 
+async function waitForTerminalPhoneApproval(input: Readonly<{
+  runtime: TerminalAuthEnrollmentRuntime;
+  publicKey: string;
+  expiresAtMs: number;
+  signal?: AbortSignal;
+}>): Promise<void> {
+  const lifetime = { deadlineMs: input.expiresAtMs, pollIntervalMs: TERMINAL_AUTH_POLL_INTERVAL_MS, signal: input.signal };
+  while (true) {
+    const data = await retryHomeOperation(lifetime, async () => {
+      const remaining = input.expiresAtMs - Date.now();
+      if (remaining <= 0) throw new TerminalPairingContextExpiredError();
+      return await readTerminalAuthRequestStatus({ ...input, timeoutMs: remaining });
+    });
+    if (typeof data !== 'object' || data === null || !('status' in data)) {
+      throw new Error('The Home returned an invalid terminal approval status.');
+    }
+    if (data.status === 'authorized') return;
+    if (data.status === 'not_found') throw new TerminalPairingContextExpiredError();
+    if (data.status !== 'pending') throw new Error('The Home returned an invalid terminal approval status.');
+    await delay(Math.min(lifetime.pollIntervalMs, Math.max(0, input.expiresAtMs - Date.now())), undefined, { signal: input.signal });
+  }
+}
+
 export async function approveTerminalAuthRequest(params: Readonly<{
   publicKey: string;
   pairing?: unknown;
@@ -249,6 +272,7 @@ export async function approveTerminalAuthRequest(params: Readonly<{
   invocationAuthority?: ActionRequiredAuthority;
   /** Explicit operator consent to copy this credential's current qualifying evidence. */
   authorizeUnattendedTeamAccess?: boolean;
+  presentPhoneApproval?: (link: string) => void;
   signal?: AbortSignal;
 }>): Promise<void> {
   params.signal?.throwIfAborted();
@@ -257,6 +281,7 @@ export async function approveTerminalAuthRequest(params: Readonly<{
     ? params.accountCredentials ? {
         credentials: params.accountCredentials,
         observedHomeServerIdentityId: null,
+        descriptor: params.target.descriptor,
         credentialDestination: params.target.descriptor
           ? createHomeCredentialDestinationV1(params.target.descriptor) : null,
       } : await resolveCredentialsForApprovalTarget(params.target, params.signal)
@@ -337,10 +362,47 @@ export async function approveTerminalAuthRequest(params: Readonly<{
     } catch (error) {
       // Parse only the named contract result. Never retain or project the
       // transport response because it can include request/response secrets.
-      if (isAuthenticationEvidenceUnavailableResponse(error)) {
+      const responseBody = readApprovalResponseBody(error);
+      if (readServerRefusalCode(responseBody) === 'credential_authentication_evidence_unavailable') {
         throw new TerminalAuthenticationEvidenceUnavailableError();
       }
-      throw error;
+      if (!isPresentUserApprovalRefusal(readHttpStatus(error), responseBody)) throw error;
+      if (!params.presentPhoneApproval) throw new PresentUserApprovalRequiredError();
+      params.signal?.throwIfAborted();
+
+      const currentProfile = params.target ? null : await readSavedCliHomeProfile(configuration.activeServerId);
+      const descriptor = params.target?.descriptor ?? targetCredentials?.descriptor
+        ?? (currentProfile?.homeConnectionDescriptorAuthority === 'exact' ? currentProfile.homeConnectionDescriptor : null);
+      const identity = params.target?.descriptor?.homeServerIdentityId ?? targetCredentials?.observedHomeServerIdentityId
+        ?? readTerminalAuthHomeIdentity(await observeServerFeaturesSnapshot({ serverUrl: runtimeOrigin, signal: params.signal }));
+      if (!identity || (descriptor && descriptor.homeServerIdentityId !== identity)) throw new PresentUserApprovalRequiredError();
+      const webappUrl = params.target?.webappUrl ?? configuration.webappUrl;
+      const linkInput = {
+        webappUrl,
+        publicKeyB64Url: Buffer.from(recipientPk).toString('base64url'),
+        supportsTokenOnly: params.supportsTokenOnly,
+        pairing: {
+          secretB64Url: Buffer.from(pairing.secret).toString('base64url'),
+          createdAtMs: pairing.createdAtMs,
+          expiresAtMs: pairing.expiresAtMs,
+        },
+      };
+      let link: string;
+      if (descriptor) {
+        link = buildTerminalConnectLinks({ ...linkInput, homeConnectionDescriptor: descriptor }).mobileUrl;
+      } else {
+        link = buildTerminalConnectLinks({ ...linkInput, serverIdentityId: identity,
+          serverUrl: params.target?.canonicalAuthUrl ?? configuration.publicServerUrl }).mobileUrl;
+      }
+      params.signal?.throwIfAborted();
+      if (Date.now() >= pairing.expiresAtMs) throw new TerminalPairingContextExpiredError();
+      params.presentPhoneApproval(link);
+      await waitForTerminalPhoneApproval({
+        runtime: acquired?.ok ? acquired.runtime : { runtimeOrigin, carrier: 'https', authenticatedCredentialDestination: null },
+        publicKey: encodePublicKeyBase64(recipientPk),
+        expiresAtMs: pairing.expiresAtMs,
+        signal: params.signal,
+      });
     }
   } finally {
     if (acquired?.ok) await acquired.close();
@@ -353,6 +415,7 @@ async function resolveCredentialsForApprovalTarget(
 ): Promise<Readonly<{
   credentials: StoredCredentials;
   observedHomeServerIdentityId: string | null;
+  descriptor: HomeConnectionDescriptorV1 | null;
   credentialDestination: HomeCredentialDestinationV1 | null;
 }> | null> {
   signal?.throwIfAborted();
@@ -375,6 +438,7 @@ async function resolveCredentialsForApprovalTarget(
         if (credentials) return {
           credentials,
           observedHomeServerIdentityId: null,
+          descriptor: profile.homeConnectionDescriptor ?? null,
           credentialDestination: profile.homeConnectionDescriptor
             ? createHomeCredentialDestinationV1(profile.homeConnectionDescriptor) : null,
         };
@@ -408,6 +472,7 @@ async function resolveCredentialsForApprovalTarget(
       const credentials = await readStoredCredentialsForServerId(profile.id);
       if (credentials) return {
         credentials, observedHomeServerIdentityId,
+        descriptor: profile.homeConnectionDescriptor,
         credentialDestination: createHomeCredentialDestinationV1(profile.homeConnectionDescriptor),
       };
     } catch (error) {
