@@ -4489,7 +4489,12 @@ test(`remote ${scenario} refusal preserves producer facts and settles without li
            catch (error) { failure = classifyStackServerProfileFailure(error); }
          }
          emitSourceReloadRefusal(failure); process.exitCode = 1;`], input.env,
-      { onLine: input.onLine, silent: true, persistOutput: false });
+      {
+        // OpenSSH sends a remote PTY's combined output on the local stdout pipe.
+        onLine: event => input.onLine?.(scenario === 'shared-database' && input.args.includes('-tt')
+          ? { ...event, stream: 'stdout' } : event),
+        silent: true, persistOutput: false,
+      });
     },
     stopProcess: async child => { if (child && !child.pid) child.exitCode = 0; },
     waitForDaemonReady: ({ signal }) => new Promise((_resolve, reject) => {

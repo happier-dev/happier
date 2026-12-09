@@ -228,8 +228,11 @@ for (const pinned of [false, true]) {
   });
 }
 
-for (const pinned of [false, true]) {
-  test(`background source runner preserves terminal supersession (pinned=${pinned})`, async t => {
+for (const [outcome, pinned] of [
+  ['supersession', false], ['supersession', true],
+  ['migration refusal', false], ['migration refusal', true],
+]) {
+  test(`background source runner preserves terminal ${outcome} (pinned=${pinned})`, async t => {
     const fixture = await createTempFixture(t, { prefix: 'hstack-background-superseded-' });
     const stackName = 'superseded-source';
     const storageDir = fixture.path('stacks');
@@ -244,12 +247,23 @@ for (const pinned of [false, true]) {
     withPatchedProcessEnv(t, { HAPPIER_STACK_STORAGE_DIR: storageDir, HAPPIER_STACK_REPO_DIR: fixture.root });
     for (const directory of [baseDir, join(baseDir, 'cli'), fixture.path('scripts'),
       ...['cli', 'server', 'ui'].map(app => fixture.path('apps', app))]) await mkdir(directory, { recursive: true });
-    await writeFile(fixture.path('package.json'), '{"private":true}');
+    await installSourcePreparationInputs(fixture.root, 'server');
     for (const app of ['cli', 'server', 'ui']) await writeFile(fixture.path('apps', app, 'package.json'), '{}');
     await writeFile(join(baseDir, 'env'), Object.entries(env).map(([name, value]) => `${name}=${value}`).join('\n'));
     // The subprocess emits the canonical runner terminal result before any
     // service exists. The background wrapper and error propagation stay real.
-    await writeFile(fixture.path('scripts', 'run.mjs'), `process.stdout.write(${JSON.stringify(SOURCE_START_SUPERSEDED_MARKER + '\n')});`);
+    const refusalOwner = new URL('./utils/server/shared_database_migration_gate.mjs', import.meta.url).href;
+    const refusalCodec = new URL('./runtime/shared/source_reload_refusal.mjs', import.meta.url).href;
+    const expected = outcome === 'supersession' ? { code: 'ESOURCESTARTSUPERSEDED' } : {
+      code: 'ESHAREDDBMIGRATIONSMISSING', phase: 'server_start', retryable: false,
+      sourceStack: 'source-owner', missingMigrations: ['20261208114000_machine_access_class'],
+    };
+    await writeFile(fixture.path('scripts', 'run.mjs'), outcome === 'supersession'
+      ? `process.stdout.write(${JSON.stringify(SOURCE_START_SUPERSEDED_MARKER + '\n')});`
+      : `import { SharedDatabaseMigrationError } from ${JSON.stringify(refusalOwner)};
+         import { emitSourceReloadRefusal } from ${JSON.stringify(refusalCodec)};
+         emitSourceReloadRefusal(new SharedDatabaseMigrationError(${JSON.stringify(expected)}));
+         process.exitCode = 1;`);
     const result = await runNodeCapture(['--input-type=module', '-e', `
       import { runStackScriptWithStackEnv } from ${JSON.stringify(new URL('./stack/run_script_with_stack_env.mjs', import.meta.url).href)};
       try {
@@ -257,13 +271,16 @@ for (const pinned of [false, true]) {
           args: ['--runtime=source', '--reuse-source-runtime', '--no-daemon', '--no-ui', '--no-browser'], extraEnv: env })});
         process.exit(0);
       } catch (error) {
-        console.log('WRAPPER_RESULT=' + JSON.stringify({ code: error.code ?? null }));
+        console.error(error.message);
+        console.log('WRAPPER_RESULT=' + JSON.stringify({ code: error.code ?? null,
+          phase: error.phase, retryable: error.retryable, sourceStack: error.sourceStack,
+          missingMigrations: error.missingMigrations }));
         process.exit(1);
       }
-    `], { env: process.env });
+    `], { env: sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root, repoDir: fixture.root }) });
     assert.equal(result.code, 1, result.stderr);
     const terminal = JSON.parse(result.stdout.split('\n').find(line => line.startsWith('WRAPPER_RESULT=')).slice('WRAPPER_RESULT='.length));
-    assert.equal(terminal.code, 'ESOURCESTARTSUPERSEDED', 'background launch must retain the terminal source-start result');
+    assert.deepEqual(terminal, expected, result.stderr);
   });
 }
 

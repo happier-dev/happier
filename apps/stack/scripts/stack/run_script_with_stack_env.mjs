@@ -57,6 +57,7 @@ import { openUrlInBrowser } from '../utils/ui/browser.mjs';
 import { collectReservedStackPorts, getDefaultPortStart } from './port_reservation.mjs';
 import { withStackEnv } from './stack_environment.mjs';
 import { readBackgroundServicePublication } from './background_server_publication.mjs';
+import { parseSourceReloadRefusalLine } from '../runtime/shared/source_reload_refusal.mjs';
 import { spawnBackgroundStackRunner } from './background_runner.mjs';
 import { resolveStackRuntimeLaunchContext } from '../runtime/launch/resolveStackRuntimeLaunchContext.mjs';
 import { prepareSourceRuntimeReload, resolveSourceRuntimeReloadArguments } from '../runtime/launch/prepareSourceRuntimeReload.mjs';
@@ -89,10 +90,14 @@ async function readBackgroundRunnerFailure(error, { logPath, sourceSnapshot, env
   }`);
   try {
     const tail = await readLastLines(logPath, 160);
-    // Background runners write their canonical terminal marker to their log.
-    // Restore its typed result so the existing CLI emitter can carry it over
-    // stdout without letting an obsolete controller retry or retire a successor.
-    if (sourceSnapshot && tail?.split(/\r?\n/).includes(SOURCE_START_SUPERSEDED_MARKER)) return supersededError();
+    // A background runner writes its terminal result to its own log. Restore
+    // the typed refusal before the CLI emits it across the worker transport.
+    if (sourceSnapshot && tail) {
+      const lines = tail.split(/\r?\n/);
+      if (lines.includes(SOURCE_START_SUPERSEDED_MARKER)) return supersededError();
+      const refusal = lines.map(line => parseSourceReloadRefusalLine(line, env)).findLast(Boolean);
+      if (refusal) Object.assign(error, refusal);
+    }
     if (tail && error instanceof Error) error.message = `${error.message}\n\n[stack] last runner log lines:\n${tail}`;
   } catch {
     // Diagnostic I/O must not replace the runner's original failure.

@@ -800,7 +800,8 @@ export async function startStackDevTargets(
             environmentFailure.stderrTail = appendBoundedTail(environmentFailure.stderrTail, `${line}\n`);
             environmentFailure.refusal ??= parseRemoteStackEnvironmentRefusal(line);
           }
-          const sourceRefusal = stream === 'stderr' ? parseSourceReloadRefusalLine(line, env) : null;
+          // A POSIX worker's SSH PTY merges remote stderr into local stdout.
+          const sourceRefusal = parseSourceReloadRefusalLine(line, env);
           if (sourceRefusal) {
             environmentFailure.sourceRefusal ??= Object.assign(new Error('Remote source startup refused' + formatSourceReloadRefusal(sourceRefusal, env)), sourceRefusal);
             environmentFailure.publication = environmentFailure.publication.then(() => recordSourceReloadRefusal({
