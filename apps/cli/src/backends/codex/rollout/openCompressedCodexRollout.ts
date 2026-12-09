@@ -16,20 +16,41 @@ export function isCompressedCodexRollout(path: string): boolean {
   return resolveCodexLogicalRolloutPath(path) !== path;
 }
 
+async function closeStream(stream: Pick<Readable, 'closed' | 'destroyed' | 'destroy' | 'once'>): Promise<void> {
+  if (stream.closed) return;
+  const closed = new Promise<void>((resolve) => {
+    stream.once('close', resolve);
+  });
+  if (!stream.destroyed) {
+    stream.destroy();
+  }
+  if (stream.closed) return;
+  await closed;
+}
+
 /** The reader owns both streams even when it stops after the header. */
 export async function* readCompressedCodexRollout(path: string): AsyncGenerator<Buffer> {
   const source = createReadStream(path);
   const decoder = zlib.createZstdDecompress();
-  const transfer = pipeline(source, decoder);
-  // Iteration handles the same stream error. Observe the transfer immediately.
-  void transfer.catch(() => undefined);
+  const onSourceError = (error: Error) => {
+    if (!decoder.destroyed) decoder.destroy(error);
+  };
+  const onDecoderClose = () => {
+    if (!source.destroyed) source.destroy();
+  };
+  source.on('error', onSourceError);
+  decoder.on('close', onDecoderClose);
+  source.pipe(decoder);
   try {
     for await (const chunk of decoder) yield Buffer.from(chunk);
-    await transfer;
   } finally {
-    source.destroy();
-    decoder.destroy();
-    await transfer.catch(() => undefined);
+    source.off('error', onSourceError);
+    decoder.off('close', onDecoderClose);
+    const ignoreTeardownError = () => undefined;
+    source.on('error', ignoreTeardownError);
+    decoder.on('error', ignoreTeardownError);
+    source.unpipe(decoder);
+    await Promise.all([closeStream(source), closeStream(decoder)]);
   }
 }
 
