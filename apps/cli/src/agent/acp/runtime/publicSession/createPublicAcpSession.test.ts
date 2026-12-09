@@ -73,6 +73,7 @@ import { TestInteractions } from '@/agent/acp/testkit/interactionsFixture';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { createFxConfigOptionsFixture } from '@/agent/acp/testkit/fxConfigOptionsFixture';
 import { createAcpExecutionRunRuntimeContextFixture, createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
+import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createAcpRequestFailureLogRecord } from '@/agent/acp/withRetry';
 import { requestAcpHistoryExtension } from '@/agent/acp/history/acpHistoryExtensionMethods';
@@ -6050,7 +6051,7 @@ describe('createPublicAcpSession', () => {
       try {
         expect(evaluateNativeForkEligibility({
           agentId: agent.id, metadata: { flavor: agent.id }, forkPoint: { type: 'latest' },
-          sessionCapabilities: agent.capabilities.sessions, requireSessionOpen: true,
+          sessionCapabilities: readAgentSessionCapabilities(agent), requireSessionOpen: true,
         })).toEqual({ strategy: 'native' });
         const request = {
           kind: 'fork', sessionId, cwd: dir,
