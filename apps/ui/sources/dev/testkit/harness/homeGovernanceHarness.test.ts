@@ -9,6 +9,17 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 const homes = createHomeGovernanceHarness();
 afterEach(async () => { await homes.reset(); });
 
+it('withdraws an existing Home credential when a signed-out Home is requested', async () => {
+    const { resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const serverUrl = 'https://governance-sign-out.test';
+    const serverIdentityId = 'governance-sign-out';
+    const serverId = await homes.addHome({ name: 'Signed in', serverUrl, serverIdentityId, accountId: 'owner' });
+    await expect(resolveServerCredentialAccountScope(serverId)).resolves.toMatchObject({ kind: 'bound' });
+    const signedOutId = await homes.addHome({ name: 'Signed out', serverUrl, serverIdentityId, accountId: null });
+    expect(signedOutId).toBe(serverId);
+    await expect(resolveServerCredentialAccountScope(serverId)).resolves.toEqual({ kind: 'signed_out' });
+});
+
 it('serves strict selected Machine batches from the same seeded rows without synthetic HTTP reads', async () => {
     const serverUrl = 'https://governance-machines.test';
     const serverId = await homes.addHome({ name: 'Machines', serverUrl, accountId: 'owner' });

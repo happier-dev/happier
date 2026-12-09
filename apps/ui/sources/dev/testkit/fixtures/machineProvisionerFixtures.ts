@@ -81,6 +81,32 @@ export function createEnabledMachinePluginIntentReadFixture(manifest: PluginPort
     });
 }
 
+/** Publish a selected portable provider for preset Save admission, without controller discovery. */
+export async function seedMachinePresetProvisionerFixture(input: Readonly<{
+    serverId: string; accountId: string; contribution: Readonly<{ pluginId: string; localId: string }>;
+}>) {
+    const [{ defineProtocolObject }, { installBundledPluginUiDeclarationsForTests },
+        { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection },
+        { resolveServerProfileScopeIdForIdentifier }] = await Promise.all([
+        import('@happier-dev/protocol/plugins/actions/protocolComposableSchema'),
+        import('../mocks/bundledPluginUiAssets'),
+        import('@/sync/domains/plugins/availability/projection'),
+        import('@/sync/domains/server/serverProfiles'),
+    ]);
+    const schema = defineProtocolObject({}, { policy: 'closed' });
+    const manifest = createMachineProvisionerEditorManifestFixture({ pluginId: input.contribution.pluginId,
+        descriptor: { id: input.contribution.localId, title: 'Fixture compute', icon: 'server', resourceKind: 'VM', schemaVersion: 1,
+            launchSchema: schema.jsonSchema, resourceSchema: schema.jsonSchema, platforms: ['linux'], prerequisites: [],
+            billing: { location: 'local', stoppedBilling: 'not-billed' }, retention: { supportedIntents: ['start', 'stop', 'delete'] },
+            actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy' } } });
+    const restoreDeclarations = installBundledPluginUiDeclarationsForTests([{ pluginId: manifest.id, pluginVersion: manifest.version,
+        packageName: manifest.id, displayName: 'Fixture compute', hasMachineProvisioners: true, entriesById: {}, normalizedManifest: manifest }]);
+    const scope = { serverId: resolveServerProfileScopeIdForIdentifier(input.serverId) || input.serverId, accountId: input.accountId };
+    replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1,
+        intentReads: [{ pluginId: manifest.id, response: createEnabledMachinePluginIntentReadFixture(manifest) }], materializations: [], snapshots: [] } });
+    return () => { restoreDeclarations(); clearPluginAccountAvailabilityProjection(); };
+}
+
 /** HTTP fixture response: update nulls clear stored fields; they are never persisted values. */
 export function applyManagedMachinePresetUpdateFixture(preset: ManagedMachinePresetV1, input: ManagedMachinePresetUpdateInputV1) {
     const next = { ...preset, revision: input.expectedRevision + 1 };

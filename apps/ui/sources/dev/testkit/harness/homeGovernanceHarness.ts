@@ -604,6 +604,9 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
                 );
                 if (!write) throw new Error(`The credential store refused Home ${serverId}`);
                 credentialWrites.push(write);
+            } else if (options.accountId === null) {
+                const removed = await TokenStorage.removeCredentialsForServerUrl(storedServerUrl, { serverId });
+                if (!removed) throw new Error(`The credential store refused sign-out for Home ${serverId}`);
             }
 
             if (options.active !== false) await setActiveServerId(serverId, { scope: 'device' });

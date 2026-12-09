@@ -1,6 +1,6 @@
-import { applyManagedMachinePresetUpdateFixture, createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
+import { seedMachinePresetProvisionerFixture, applyManagedMachinePresetUpdateFixture, createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import * as React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -33,6 +33,8 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
     renderCustomModals: true,
     settleTransientConfirmations: false,
 }).module);
+// Load the real review presenter before an assertion waits on its platform dialog.
+await import('@/components/approvals/ActionConfirmationReview');
 // Boundary mocks must be registered first; cold module transformation is not this contract.
 const { useMachinePresets, useMachinePreset, useMachinePresetDetail, useActiveMachinePresetCount } = await import('./useMachinePresets');
 const { createMachinePresetCollectionClient } = await import('./machinePresetCollectionClient');
@@ -651,6 +653,7 @@ describe('preset collection and history through Actions', () => {
     it('refreshes the saved controller label on a title-only content edit while keeping toggles independent', async () => {
         const serverId = await addPresetHome({ name: 'History', serverUrl: 'https://history.example',
             serverIdentityId: 'srv_history', accountId: 'owner', currentAccount: true });
+        onTestFinished(await seedMachinePresetProvisionerFixture({ serverId, accountId: 'owner', contribution: preset.launch.provider }));
         const { storage } = await import('@/sync/domains/state/storage');
         storage.setState({ profileScope: { serverId, accountId: 'owner' } });
         const machine = createMachineFixture({ id: preset.controller.machineId, installationId: preset.controller.installationId,
@@ -658,17 +661,21 @@ describe('preset collection and history through Actions', () => {
         storage.getState().applyMachines([machine], true, { sourceServerId: serverId, sourceAccountId: 'owner' });
         const { archivedAt: _archivedAt, ...activePreset } = preset;
         const original = { ...activePreset, owner: { kind: 'team' as const, teamId: 'team' }, teamAcquireDelegated: true, controllerDisplayName: 'Former builder' } satisfies Parameters<typeof createPlainManagedMachinePresetFixture>[0];
-        harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: createPlainManagedMachinePresetFixture(original) } });
+        let stored: import('@happier-dev/protocol/machines/managed/managedMachinePresetV1').ManagedMachinePresetV1 = createPlainManagedMachinePresetFixture(original);
+        harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: stored } }) });
         harness.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [] } });
         const edited = { ...original, revision: 4, name: 'Edited guest', controllerDisplayName: 'Renamed builder' } satisfies Parameters<typeof createPlainManagedMachinePresetFixture>[0];
-        harness.answer(serverId, '/v1/machines/presets/update', { body: { kind: 'saved', preset: createPlainManagedMachinePresetFixture(edited) } });
+        harness.answer(serverId, '/v1/machines/presets/update', { select: value => {
+            stored = applyManagedMachinePresetUpdateFixture(stored, ManagedMachinePresetUpdateInputV1Schema.parse(value));
+            return { body: { kind: 'saved', preset: stored } };
+        } });
         const hook = await renderHook(() => useMachinePresetDetail(serverId, preset.id));
         try {
             await waitForHomeGovernance(() => expect(hook.getCurrent().state.value?.preset.id).toBe(preset.id));
             await act(async () => { await hook.getCurrent().update({ privateContent: { v: 1, name: edited.name, launch: original.launch } }); });
             expect(harness.requestsFor('/v1/machines/presets/update')[0]!.input).toEqual({
                 homeId: preset.homeId, id: preset.id, expectedRevision: preset.revision,
-                patch: { contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v: { v: 1, name: edited.name, launch: original.launch, controllerDisplayName: 'Renamed builder' } } },
+                patch: { configurationRevision: 0, setupRevision: 0, contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v: { v: 1, name: edited.name, launch: original.launch, controllerDisplayName: 'Renamed builder' } } },
             });
             await act(async () => { await hook.getCurrent().update({ teamAcquireDelegated: false }); });
             expect(harness.requestsFor('/v1/machines/presets/update')[1]!.input).toMatchObject({ patch: { teamAcquireDelegated: false } });
@@ -684,12 +691,14 @@ describe('preset collection and history through Actions', () => {
     it.each(['create', 'update', 'capture'] as const)('snapshots the local controller display label only on an explicit %s save', async mode => {
         const serverId = await addPresetHome({ name: 'History', serverUrl: 'https://history.example',
             serverIdentityId: 'srv_history', accountId: 'owner', currentAccount: true });
+        onTestFinished(await seedMachinePresetProvisionerFixture({ serverId, accountId: 'owner', contribution: preset.launch.provider }));
         const { storage } = await import('@/sync/domains/state/storage');
         storage.setState({ profileScope: { serverId, accountId: 'owner' } });
         const machine = createMachineFixture({ id: preset.controller.machineId, installationId: preset.controller.installationId,
             metadata: { ...createMachineFixture().metadata!, host: 'private-host', displayName: 'Company builder' } });
         storage.getState().applyMachines([machine], true, { sourceServerId: serverId, sourceAccountId: 'owner' });
         const saved = { ...preset, owner: { kind: 'team' as const, teamId: 'team' }, teamAcquireDelegated: true } satisfies Parameters<typeof createPlainManagedMachinePresetFixture>[0];
+        if (mode === 'update') harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: createPlainManagedMachinePresetFixture(saved) } });
         const operation = mode === 'update' ? 'update' : 'create';
         harness.answer(serverId, `/v1/machines/presets/${operation}`, { body: { kind: 'saved', preset: createPlainManagedMachinePresetFixture(saved) } });
         const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, 'srv_history');
@@ -734,6 +743,7 @@ describe('preset collection and history through Actions', () => {
                 token: createAccountTokenForTests('owner', { currentAccount: true }),
                 secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url'),
             } } : {}) });
+        onTestFinished(await seedMachinePresetProvisionerFixture({ serverId, accountId: 'owner', contribution: preset.launch.provider }));
         const { storage } = await import('@/sync/domains/state/storage');
         storage.setState({ profileScope: { serverId, accountId: 'owner' } });
         storage.getState().applyMachines([createMachineFixture({ id: preset.controller.machineId,
@@ -757,17 +767,24 @@ describe('preset collection and history through Actions', () => {
                 envelopeStatus: ManagedMachinePresetRecipientCensusInputV1Schema.parse(value).presetId ? 'prepared' : 'missing',
             }] } }) });
         }
-        harness.answer(serverId, '/v1/machines/presets/create', { select: value => ({ body: { kind: 'saved',
-            preset: { ...ManagedMachinePresetCreateInputV1Schema.parse(value), revision: saved.revision } } }) });
-        harness.answer(serverId, '/v1/machines/presets/update', { select: value => ({ body: { kind: 'saved',
-            preset: applyManagedMachinePresetUpdateFixture(createPlainManagedMachinePresetFixture(saved), ManagedMachinePresetUpdateInputV1Schema.parse(value)) } }) });
+        let stored: import('@happier-dev/protocol/machines/managed/managedMachinePresetV1').ManagedMachinePresetV1 | undefined;
+        harness.answer(serverId, '/v1/machines/presets/create', { select: value => {
+            stored = { ...ManagedMachinePresetCreateInputV1Schema.parse(value), revision: saved.revision };
+            return { body: { kind: 'saved', preset: stored } };
+        } });
+        harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: stored } }) });
+        harness.answer(serverId, '/v1/machines/presets/update', { select: value => {
+            if (!stored) throw new Error('Expected the created preset');
+            stored = applyManagedMachinePresetUpdateFixture(stored, ManagedMachinePresetUpdateInputV1Schema.parse(value));
+            return { body: { kind: 'saved', preset: stored } };
+        } });
         const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, preset.homeId);
         const captures = [
             await client.capture({ ...definition, controllerDisplayName: 'Retained supplied label' }, [{ kind: 'direct', setup: {} }]),
             await client.execute('machines.presets.update', { homeId: preset.homeId, id: preset.id,
                 expectedRevision: preset.revision, patch: { privateContent: { v: 1, name: 'Edited', launch: preset.launch, controllerDisplayName: 'Retained supplied label' } } },
             { preset: saved }),
-            await client.saveDraft({ preset: saved, draft: { name: 'Draft save', creation: { launch: preset.launch, controller: preset.controller } } }),
+            await client.saveDraft({ preset: { ...saved, revision: saved.revision + 1 }, draft: { name: 'Draft save', creation: { launch: preset.launch, controller: preset.controller } } }),
         ];
         const publishes = scenario.accountEncryptionMode === 'plain' && scenario.team && scenario.delegated;
         for (const [index, captured] of captures.entries()) {
@@ -795,6 +812,7 @@ describe('preset collection and history through Actions', () => {
     it.each(['absent', 'different-installation'] as const)('preserves a supplied private controller label when its local snapshot is %s', async snapshot => {
         const serverId = await addPresetHome({ name: 'History', serverUrl: 'https://history.example',
             serverIdentityId: 'srv_history', accountId: 'owner', currentAccount: true });
+        onTestFinished(await seedMachinePresetProvisionerFixture({ serverId, accountId: 'owner', contribution: preset.launch.provider }));
         const { storage } = await import('@/sync/domains/state/storage');
         storage.setState({ profileScope: { serverId, accountId: 'owner' } });
         storage.getState().applyMachines(snapshot === 'absent' ? [] : [createMachineFixture({
@@ -826,6 +844,7 @@ describe('preset collection and history through Actions', () => {
         const draft: MachinePresetEditDraft = { name: 'Build tools', setup };
         const saved = { id: 'setup-only', homeId: 'srv_history', revision: mode === 'update' ? 9 : 1, name: draft.name, setup,
             owner: { kind: 'account' as const, accountId: 'owner' } } satisfies Parameters<typeof createPlainManagedMachinePresetFixture>[0];
+        if (mode === 'update') harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: createPlainManagedMachinePresetFixture({ ...saved, revision: 8, setup: { scripts: [{ body: 'echo previous setup' }] } }) } });
         harness.answer(serverId, `/v1/machines/presets/${mode}`, { body: { kind: 'saved', preset: createPlainManagedMachinePresetFixture(saved) } });
         const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, 'srv_history');
         const result = await client.saveDraft({ draft, ...(mode === 'update'
@@ -833,9 +852,9 @@ describe('preset collection and history through Actions', () => {
         expect(result).toEqual({ kind: 'succeeded', value: { kind: 'saved', preset: createPlainManagedMachinePresetFixture(saved).opened } });
         expect(harness.requestsFor(`/v1/machines/presets/${mode}`).map(request => request.input)).toEqual([mode === 'update' ? {
             homeId: 'srv_history', id: saved.id, expectedRevision: 8,
-            patch: { contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: draft.name, setup } }, recipients: [], controller: null, controllerPoolId: null, teamAcquireDelegated: false,
+            patch: { configurationRevision: 1, setupRevision: 1, contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: draft.name, setup } }, recipients: [], controller: null, controllerPoolId: null, teamAcquireDelegated: false,
                 retention: null, wakeOnAcceptedMessage: null, simultaneousLimit: null },
-        } : { homeId: 'srv_history', id: saved.id, owner: saved.owner, contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: draft.name, setup } }, recipients: [] }]);
+        } : { homeId: 'srv_history', id: saved.id, owner: saved.owner, configurationRevision: 0, setupRevision: 0, contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: draft.name, setup } }, recipients: [] }]);
         expect(harness.requests.filter(request => request.path.includes('/actions/machines.provisioners.')
             || request.path.includes('/actions/machines.managed.acquire') || request.path.includes('/actions/machines.setup.'))).toEqual([]);
     });
@@ -1112,6 +1131,7 @@ describe('preset collection and history through Actions', () => {
     ] satisfies PresetMutationResultV1[])('retains the typed $kind result after a preset mutation inline review', async result => {
         const serverId = await addPresetHome({ name: 'History', serverUrl: 'https://history.example',
             serverIdentityId: 'srv_history', accountId: 'owner', currentAccount: true });
+        onTestFinished(await seedMachinePresetProvisionerFixture({ serverId, accountId: 'owner', contribution: preset.launch.provider }));
         harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: createPlainManagedMachinePresetFixture(preset) } });
         harness.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [resource] } });
         harness.answer(serverId, '/v1/machines/presets/update', { body: result });
@@ -1274,6 +1294,7 @@ describe('preset collection and history through Actions', () => {
         harness.answer(serverId, '/v1/machines/presets/restore', { body: { kind: 'saved', preset: createPlainManagedMachinePresetFixture(restored) } });
         expect(await client.execute('machines.presets.restore', { homeId: 'srv_history', id: 'preset', expectedRevision: 3 }))
             .toMatchObject({ kind: 'succeeded', value: { kind: 'saved', preset: { revision: 4 } } });
+        harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: createPlainManagedMachinePresetFixture(restored) } });
         const archivedAgain = { ...restored, revision: 5, archivedAt: 24 } satisfies Parameters<typeof createPlainManagedMachinePresetFixture>[0];
         harness.answer(serverId, '/v1/machines/presets/archive', { body: { kind: 'saved', preset: createPlainManagedMachinePresetFixture(archivedAgain) } });
         expect(await client.execute('machines.presets.archive', { homeId: 'srv_history', id: 'preset', expectedRevision: 4 }))
@@ -1291,6 +1312,7 @@ describe('preset collection and history through Actions', () => {
 
     it('keeps archive at the action owner until its inline review is approved', async () => {
         const serverId = await addPresetHome({ name: 'History', serverUrl: 'https://history.example', serverIdentityId: 'srv_history', accountId: 'owner' });
+        harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: createPlainManagedMachinePresetFixture(preset) } });
         const archived = { ...preset, archivedAt: 42 } satisfies Parameters<typeof createPlainManagedMachinePresetFixture>[0];
         harness.answer(serverId, '/v1/machines/presets/archive', { body: { kind: 'saved', preset: createPlainManagedMachinePresetFixture(archived) } });
         await harness.requireUiApproval(serverId, 'machines.presets.archive');
@@ -1321,7 +1343,8 @@ describe('preset collection and history through Actions', () => {
         expect(harness.artifacts(serverId).list()).toEqual([]);
         await modalHost.pressByTestIdAsync('actions.confirmation-review.decision-reject');
         if (!archive) throw new Error('Expected archive mutation');
-        await expect(archive).resolves.toEqual({ kind: 'failed', code: 'approval_canceled' });
+        await expect(archive).resolves.toEqual({ kind: 'failed', code: 'approval_canceled',
+            failure: { kind: 'forbidden', code: 'approval_canceled', requestId: expect.any(String), retryable: false } });
         expect(rendered.getCurrent().state.error).toBeNull();
         expect(rendered.getCurrent().state.value?.preset.archivedAt).toBeUndefined();
         expect(rendered.getCurrent().history[0]?.managedId).toBe('resource');
@@ -1354,6 +1377,7 @@ it.each(['create', 'update'] as const)('saves three Store catalog apps through t
     const setup = { items: [...recipes, ...apps], scripts };
     const saved = { homeId: 'srv_history', id: 'apps', revision: 1, name: draft.name,
         owner: { kind: 'account' as const, accountId: 'owner' }, setup } satisfies Parameters<typeof createPlainManagedMachinePresetFixture>[0];
+    if (mode === 'update') harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: createPlainManagedMachinePresetFixture({ ...saved, revision: 0 }) } });
     harness.answer(serverId, '/v1/machines/presets/' + mode, { body: { kind: 'saved', preset: createPlainManagedMachinePresetFixture(saved) } });
     const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, 'srv_history');
     const result = await client.saveDraft({ draft, ...(mode === 'update' ? { preset: { ...saved, revision: 0 } }

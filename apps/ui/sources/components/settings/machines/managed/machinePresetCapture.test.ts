@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { seedMachinePresetProvisionerFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
+import { afterEach, beforeEach, expect, it, onTestFinished } from 'vitest';
 import { standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
@@ -24,6 +25,7 @@ it('captures two admitted Preset copies through the existing create Action and c
             lists: harness.requestsFor('/v1/machines/presets/list').length, failureCode }));
     const serverId = await harness.addHome({ name: 'Capture', serverUrl: 'https://capture.example',
         serverIdentityId: 'srv_capture_home', accountId: 'owner', currentAccount: true });
+    onTestFinished(await seedMachinePresetProvisionerFixture({ serverId, accountId: 'owner', contribution: { pluginId: 'custom.compute', localId: 'native' } }));
     harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: { kind: 'ready', contentEncryptionMode: 'plain', recipients: [] } });
     phase = 'other-home';
     await harness.addHome({ name: 'Other', serverUrl: 'https://other.example',
