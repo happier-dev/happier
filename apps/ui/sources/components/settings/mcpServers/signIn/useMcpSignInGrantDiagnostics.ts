@@ -55,6 +55,13 @@ function isCacheableGrant(scope: AccountSettingsScope, grant: QualifiedConnected
   );
 }
 
+const MCP_SIGN_IN_DIAGNOSTICS_STORAGE_SCOPE = Object.freeze({
+  settings: Object.freeze(['machineAdministrationTargetsLocalV1'] as const),
+  machines: true as const,
+  machineListByServerId: true as const,
+  machineListStatusByServerId: true as const,
+});
+
 /** On-demand safe configuration reads, invalidated by the Connected Account's canonical revisions.
  * No token, new store or polling: all surfaces consume this reader and the ONE grant view.
  */
@@ -86,7 +93,7 @@ export function useMcpSignInGrantDiagnostics(profiles: readonly QualifiedConnect
         return;
       }
       listener();
-    });
+    }, MCP_SIGN_IN_DIAGNOSTICS_STORAGE_SCOPE);
   }, [enabled, scope]);
   const readMachineId = React.useCallback(() => enabled && scope
     ? resolveMcpServerAdministrationMachineId(scope, { intent: 'retry' }) : null, [enabled, scope]);

@@ -101,6 +101,9 @@ export function createBotsSummaryReader(serverIds: readonly string[], isSessionV
   };
 }
 
+const EMPTY_BOT_ROWS: SessionListBotRowsByServerId = Object.freeze({});
+const EMPTY_BOT_ROWS_SCOPE = Object.freeze({ sessionListBotRowsByServerId: Object.freeze([]) });
+
 /** Raw pushes reconcile the existing clock's deadline without publishing semantic changes. */
 function useBotsSelection<T>(
   serverIds: readonly string[],
@@ -110,6 +113,11 @@ function useBotsSelection<T>(
   isSessionVisible: SessionRecordingVisibility = ALL_SESSIONS_RECORDING_VISIBLE,
 ): T {
   const sourceNowMs = React.useRef<number | null>(null);
+  const serverIdsKey = serverIds.join('\u0000');
+  const botRowsScope = React.useMemo(
+    () => (enabled && serverIds.length > 0 ? { sessionListBotRowsByServerId: serverIds } : EMPTY_BOT_ROWS_SCOPE),
+    [enabled, serverIdsKey],
+  );
   const nextRefresh = React.useCallback((nowMs: number) => {
     // The clock supplies this instant on source reconciliation too, even when a heartbeat
     // only moves a deadline and does not notify the renderer. New rows use that fresh instant.
@@ -125,11 +133,17 @@ function useBotsSelection<T>(
     }
     return next;
   }, [enabled, selectionDeadline, serverIds, isSessionVisible]);
-  const subscribeDeadlineChanges = React.useCallback((listener: () => void) => storage.subscribe((state, previous) => {
-    if (serverIds.some(id => state.sessionListBotRowsByServerId[id] !== previous.sessionListBotRowsByServerId[id])) listener();
-  }), [serverIds]);
+  const subscribeDeadlineChanges = React.useCallback((listener: () => void) => {
+    if (!enabled || serverIds.length === 0) return () => {};
+    return storage.subscribe((state, previous) => {
+      if (serverIds.some(id => state.sessionListBotRowsByServerId[id] !== previous.sessionListBotRowsByServerId[id])) listener();
+    }, botRowsScope);
+  }, [botRowsScope, enabled, serverIds]);
   const nowMs = useSessionListRuntimeDeadlineNowMs(nextRefresh, enabled, undefined, subscribeDeadlineChanges);
-  return useStorage(state => read(state.sessionListBotRowsByServerId, Math.max(nowMs, sourceNowMs.current ?? nowMs)));
+  return useStorage(
+    state => enabled ? read(state.sessionListBotRowsByServerId, Math.max(nowMs, sourceNowMs.current ?? nowMs)) : read(EMPTY_BOT_ROWS, nowMs),
+    botRowsScope,
+  );
 }
 
 /** N3/N4 consume the full projection; closed entries alone take three faces. */
@@ -167,10 +181,15 @@ export function useBotsSummary(enabled = true): BotsSummary {
  * The Bots' names in roster order, subscribed to the Homes represented in the row.
  */
 export function useOrderedBotNames(bots: readonly OrderedBot[]): readonly string[] {
+  const serverIdsKey = [...new Set(bots.map(bot => bot.serverId))].join('\u0000');
+  const scope = React.useMemo(
+    () => (serverIdsKey ? { sessionListBotRowsByServerId: serverIdsKey.split('\u0000') } : EMPTY_BOT_ROWS_SCOPE),
+    [serverIdsKey],
+  );
   return useStorage((state) => bots.map((bot) => {
     const session = state.sessionListBotRowsByServerId[bot.serverId]?.[bot.sessionId];
     return session ? getSessionName(session, bot.serverId, { snapshotOnly: true }) : '';
-  }), { sessionListBotRowsByServerId: [...new Set(bots.map(bot => bot.serverId))] }, shallow);
+  }), scope, shallow);
 }
 
 /** What a Bot's face says to a screen reader: its name, and that it needs you or is working. */

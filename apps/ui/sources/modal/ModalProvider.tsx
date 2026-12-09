@@ -100,14 +100,29 @@ function ModalEntryPresentation({ id, suspended, willNavigate, children }: React
     return <ModalRoutePresentationContext.Provider value={value}>{children}</ModalRoutePresentationContext.Provider>;
 }
 
+const ModalRouteHrefBridge = React.memo(function ModalRouteHrefBridge(props: Readonly<{
+    routeHrefRef: React.MutableRefObject<string>;
+    trackChanges: boolean;
+    onRouteHrefChange: (href: string) => void;
+}>) {
+    const routeHref = useCurrentRouteHref();
+    props.routeHrefRef.current = routeHref;
+    React.useLayoutEffect(() => {
+        props.routeHrefRef.current = routeHref;
+        if (props.trackChanges) props.onRouteHrefChange(routeHref);
+    }, [props.onRouteHrefChange, props.routeHrefRef, props.trackChanges, routeHref]);
+    return null;
+});
+
 export function ModalProvider({ active = true, children }: ModalProviderProps) {
     const [state, setState] = useState<ModalHostState>({
         modals: []
     });
     const stateRef = React.useRef<ModalHostState>(state);
-    const routeHref = useCurrentRouteHref();
-    const routeHrefRef = React.useRef(routeHref);
-    React.useLayoutEffect(() => { routeHrefRef.current = routeHref; }, [routeHref]);
+    const hasDepartures = state.modals.some(modal => modal.departure !== undefined);
+    const routeHrefRef = React.useRef('');
+    const [departureRouteHref, setDepartureRouteHref] = useState('');
+    const routeHref = hasDepartures ? (departureRouteHref || routeHrefRef.current) : routeHrefRef.current;
 
     const willNavigate = useCallback((id: string, href: string) => {
         const origin = routeHrefRef.current;
@@ -338,6 +353,11 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
             <VisibleModalIdContext.Provider value={visibleModalId}>
             <NestedVisibleModalReportContext.Provider value={reportNested}>
                 <ModalContext.Provider value={contextValue}>
+                    <ModalRouteHrefBridge
+                        routeHrefRef={routeHrefRef}
+                        trackChanges={hasDepartures}
+                        onRouteHrefChange={setDepartureRouteHref}
+                    />
                     {children}
                     <OverlayPortalHost zIndex={screenOverlayPortalZIndex} />
                     {state.modals.map((modal, index) => {

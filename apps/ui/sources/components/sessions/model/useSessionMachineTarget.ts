@@ -18,6 +18,13 @@ import {
 import { getStorage, useStorage } from '@/sync/domains/state/storage';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
+const EMPTY_SESSIONS_SCOPE = Object.freeze({ sessions: Object.freeze([]) });
+
+function extractTargetSessionId(target: SessionMachineTargetIdentity | null): string {
+    if (target === null) return '';
+    return normalizeSessionId(typeof target === 'string' ? target : target.sessionId);
+}
+
 /**
  * Session edits use the store; presence observes only the target owner's candidate rows.
  * The reader subscribes to the candidate machine ids, not their records: a daemon heartbeat
@@ -28,9 +35,14 @@ function useSessionTargetSnapshot<T>(
     read: (state: SessionMachineTargetState) => T,
 ): T {
     const store = getStorage();
-    const rooted = useStorage(useShallow(read));
+    const targetSessionId = extractTargetSessionId(target);
+    const sessionScope = React.useMemo(
+        () => (targetSessionId ? { sessions: [targetSessionId] as const } : EMPTY_SESSIONS_SCOPE),
+        [targetSessionId],
+    );
+    const rooted = useStorage(useShallow(read), sessionScope);
     const machineIds = useStorage(useShallow((state) => target === null ? []
-        : readSessionMachineTargetActivityInputs(state, target).map(machine => machine.id)));
+        : readSessionMachineTargetActivityInputs(state, target).map(machine => machine.id)), sessionScope);
     // The presence owner reads the current records when its inputs move.
     const readMachines = React.useCallback(() => target === null ? []
         : readSessionMachineTargetActivityInputs(store.getState(), target), [store, target]);
@@ -45,17 +57,25 @@ function useSessionTargetSnapshot<T>(
 /** Stable attribution while a machine is offline; this is not permission to issue an RPC. */
 export function useSessionMachineDisplayIdentity(sessionId: string, serverId?: string | null): SessionDisplayIdentity {
     const resolvedSessionId = normalizeSessionId(sessionId);
+    const sessionScope = React.useMemo(
+        () => (resolvedSessionId ? { sessions: [resolvedSessionId] as const } : EMPTY_SESSIONS_SCOPE),
+        [resolvedSessionId],
+    );
     return useStorage(useShallow((state) => resolveDisplayIdentityForSessionFromState({
         state: state as SessionMachineTargetState, sessionId: resolvedSessionId, serverId,
-    })));
+    })), sessionScope);
 }
 
 /** The canonical Session Machine binding and workspace path, retained while presence is offline. */
 export function useSessionMachineDisplayTarget(sessionId: string, serverId?: string | null): { machineId: string; basePath: string } | null {
     const resolvedSessionId = normalizeSessionId(sessionId);
+    const sessionScope = React.useMemo(
+        () => (resolvedSessionId ? { sessions: [resolvedSessionId] as const } : EMPTY_SESSIONS_SCOPE),
+        [resolvedSessionId],
+    );
     return useStorage(useShallow((state) => resolveMachineTerminalTargetForSessionFromState({
         state: state as SessionMachineTargetState, sessionId: resolvedSessionId, serverId,
-    })));
+    })), sessionScope);
 }
 
 export function useSessionMachineTarget(target: SessionMachineTargetIdentity | null, serverId?: string | null): { machineId: string; basePath: string } | null {

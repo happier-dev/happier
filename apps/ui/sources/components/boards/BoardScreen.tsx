@@ -345,7 +345,8 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     }, [binding, targetId, getBounds]);
 
     // ---- configured widgets (lab `dashboards` L1, G1): one writer, the Board's widget intents ----
-    const boardOwnerAccountId = useStorage(state => state.artifacts[board.id]?.ownerAccountId);
+    const boardArtifactScope = React.useMemo(() => ({ artifacts: [board.id] as const }), [board.id]);
+    const boardOwnerAccountId = useStorage(state => state.artifacts[board.id]?.ownerAccountId, boardArtifactScope);
     const admittedViewer = binding?.scope;
     // Unknown until the Board's read settles; widgets arrive with that read, so unknown counts as shared.
     const boardOthersCanWrite = useWorkBoardOthersCanWrite(board.id) !== false;

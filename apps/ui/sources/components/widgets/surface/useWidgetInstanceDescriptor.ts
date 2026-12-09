@@ -19,12 +19,29 @@ function resolveWidgetInstanceDescriptor(scope: AccountScope, viewer: AccountSco
     return summary ? describeWidgetDefinitionSummaryV1(summary, candidate) : null;
 }
 
+const EMPTY_WIDGET_ARTIFACTS: readonly (DecryptedArtifact | null)[] = Object.freeze([]);
+const EMPTY_WIDGET_ARTIFACTS_SCOPE = Object.freeze({ artifacts: Object.freeze([]) });
+
 /** Referenced header metadata only, before a direct-child grid chooses each cell's footprint. */
 export function useWidgetInstanceDescriptors(scope: AccountScope, instances: readonly WidgetInstanceV1[],
     candidates: readonly WidgetCandidate[]): readonly (WidgetCandidate | null)[] {
     const viewer = useActiveServerAccountScope();
-    const artifacts = useStorage(useShallow(state => instances.map(instance => instance.definition.kind === 'artifact'
-        ? state.artifacts[instance.definition.artifactId] ?? null : null)));
+    const artifactIdsKey = React.useMemo(() => {
+        const ids = new Set<string>();
+        for (const instance of instances) {
+            if (instance.definition.kind === 'artifact') ids.add(instance.definition.artifactId);
+        }
+        return [...ids].join('\u0000');
+    }, [instances]);
+    const artifactsScope = React.useMemo(
+        () => (artifactIdsKey ? { artifacts: artifactIdsKey.split('\u0000') } : EMPTY_WIDGET_ARTIFACTS_SCOPE),
+        [artifactIdsKey],
+    );
+    const artifacts = useStorage(useShallow(state => {
+        if (!artifactIdsKey) return EMPTY_WIDGET_ARTIFACTS;
+        return instances.map(instance => instance.definition.kind === 'artifact'
+            ? state.artifacts[instance.definition.artifactId] ?? null : null);
+    }), artifactsScope);
     return React.useMemo(() => instances.map((instance, index) => resolveWidgetInstanceDescriptor(scope, viewer, instance,
         candidates.find(candidate => isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), instance.definition)), artifacts[index])),
         [scope?.serverId, scope?.accountId, viewer, instances, candidates, artifacts]);

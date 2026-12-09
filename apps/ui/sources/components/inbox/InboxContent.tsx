@@ -318,7 +318,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         if (entry) await dismissAccountNotice(entry);
     }, [accountNoticesById, dismissAccountNotice]);
 
-    const renderRow = (item: InboxItem, index: number, count: number) => {
+    const renderRow = React.useCallback((item: InboxItem, index: number, count: number) => {
         const showDivider = index < count - 1;
         const work = workRows.get(item.key);
         if (work) {
@@ -382,7 +382,35 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                 noticeRecovery={model.noticeInvestigation}
                 confirmMachineSignIn={item.machineSignIn ? model.confirmMachineSignIn : undefined} decideBelow={page && !wide} />
         );
-    };
+    }, [
+        accountNoticesById,
+        dismissNotice,
+        focusedRouteKey,
+        identityDisplay,
+        model.automationAttention.serverId,
+        model.confirmMachineSignIn,
+        model.invokePluginSessionControl,
+        model.markItemOpened,
+        model.markRead,
+        model.noticeInvestigation,
+        model.pendingReadKeys,
+        model.readUnavailableReasonBySessionAddress,
+        model.setAccountNoticeReminder,
+        model.setReminder,
+        model.settle,
+        model.spansHomes,
+        model.targetBySessionAddress,
+        model.workflowAttention.serverId,
+        navigate,
+        page,
+        presentation,
+        props.focusedItem,
+        props.onBeforeNavigate,
+        props.onSelectItem,
+        readyRows,
+        wide,
+        workRows,
+    ]);
 
     const needsYouSections = React.useMemo(() => NEEDS_YOU_TYPES
         .map((entry) => ({ ...entry, items: viewItems.filter((item) => inboxNeedsYouGroupOf(item) === entry.type) }))
@@ -431,41 +459,42 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
     const sourcesComplete = model.artifactSource.phase === 'current' && !model.executionRunAttention.failed;
 
     const markAllReadDisabled = model.markAllPending || Boolean(model.markAllReadUnavailableReason);
-    const markAllRead = () => {
+    const markAllRead = React.useCallback(() => {
         if (!markAllReadDisabled) void model.markRead(model.sessionPresentation.markAllReadTargets);
-    };
-    const markAllReadControl = page ? (
-        <SectionActionButton
-            testID="inbox.ready.mark_all_read"
-            title={t('inbox.markAllRead')}
-            icon="checks"
-            disabled={markAllReadDisabled}
-            accessibilityHint={model.markAllReadUnavailableReason ?? undefined}
-            onPress={markAllRead}
-        />
-    ) : (
-        <HappierPressable
-            testID="inbox.ready.mark_all_read"
-            accessibilityRole="button"
-            accessibilityLabel={t('inbox.markAllRead')}
-            
-            disabled={markAllReadDisabled}
-            accessibilityHint={model.markAllReadUnavailableReason ?? undefined}
-            onPress={markAllRead}
-            style={({ pressed }) => [
-                styles.sectionAction,
-                pressed ? styles.sectionActionPressed : null,
-                markAllReadDisabled ? styles.sectionActionDisabled : null,
-            ]}
-        >
-            <Text style={styles.sectionActionLabel}>{t('inbox.markAllRead')}</Text>
-        </HappierPressable>
-    );
-    const markAllReadAction = (
-        <Tooltip label={model.markAllReadUnavailableReason ?? t('inbox.markAllRead')}>
-            {markAllReadControl}
-        </Tooltip>
-    );
+    }, [markAllReadDisabled, model.markRead, model.sessionPresentation.markAllReadTargets]);
+    const markAllReadAction = React.useMemo(() => {
+        const markAllReadControl = page ? (
+            <SectionActionButton
+                testID="inbox.ready.mark_all_read"
+                title={t('inbox.markAllRead')}
+                icon="checks"
+                disabled={markAllReadDisabled}
+                accessibilityHint={model.markAllReadUnavailableReason ?? undefined}
+                onPress={markAllRead}
+            />
+        ) : (
+            <HappierPressable
+                testID="inbox.ready.mark_all_read"
+                accessibilityRole="button"
+                accessibilityLabel={t('inbox.markAllRead')}
+                disabled={markAllReadDisabled}
+                accessibilityHint={model.markAllReadUnavailableReason ?? undefined}
+                onPress={markAllRead}
+                style={({ pressed }) => [
+                    styles.sectionAction,
+                    pressed ? styles.sectionActionPressed : null,
+                    markAllReadDisabled ? styles.sectionActionDisabled : null,
+                ]}
+            >
+                <Text style={styles.sectionActionLabel}>{t('inbox.markAllRead')}</Text>
+            </HappierPressable>
+        );
+        return (
+            <Tooltip label={model.markAllReadUnavailableReason ?? t('inbox.markAllRead')}>
+                {markAllReadControl}
+            </Tooltip>
+        );
+    }, [markAllRead, markAllReadDisabled, model.markAllReadUnavailableReason, page]);
 
     const renderEmpty = (title: string, subtitle: string, scene: HappierSceneId) => (page ? (
         // A sheetless page section, so the state sits in the page's content column.
@@ -479,13 +508,13 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
     ));
 
     const loading = model.isLoading && !viewHasRows;
-    const typeCount = (count: number) => <Text style={styles.count}>{count}</Text>;
 
     const segments = React.useMemo(() => buildInboxRowSegments(view === 'needs_you'
         ? needsYouSections.map((section) => ({ key: `type:${section.type}`, items: section.items }))
         : daySections.map((section) => ({ key: `day:${section.key}`, items: section.items })), segmentSize),
     [daySections, needsYouSections, segmentSize, view]);
-    const renderSegment = (segment: InboxRowSegment) => {
+    const markAllReadTargetCount = model.sessionPresentation.markAllReadTargets.length;
+    const renderSegment = React.useCallback((segment: InboxRowSegment) => {
         const sectionIndex = segment.sectionIndex;
         const virtualizedSegment = segment.first && segment.last ? undefined : { first: segment.first, last: segment.last };
         const rows = segment.items.map((item, index) => {
@@ -508,7 +537,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                         <Icon name={section.icon} size={16}
                             color={section.attention ? theme.colors.state.attention.foreground : theme.colors.text.secondary} />
                     ) : undefined}
-                    meta={page && segment.first ? typeCount(section.items.length) : undefined}
+                    meta={page && segment.first ? <Text style={styles.count}>{section.items.length}</Text> : undefined}
                     virtualizedSegment={virtualizedSegment}
                 >
                     {rows}
@@ -523,14 +552,27 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                 title={segment.first ? section.title : undefined}
                 surface={sectionSurface}
                 spacingBefore={segment.first && sectionIndex > 0 ? 'separated' : undefined}
-                rightAccessory={segment.first && sectionIndex === 0 && view === 'updates' && model.sessionPresentation.markAllReadTargets.length > 0
+                rightAccessory={segment.first && sectionIndex === 0 && view === 'updates' && markAllReadTargetCount > 0
                     ? markAllReadAction : undefined}
                 virtualizedSegment={virtualizedSegment}
             >
                 {rows}
             </InboxSection>
         );
-    };
+    }, [
+        daySections,
+        markAllReadAction,
+        markAllReadTargetCount,
+        needsYouSections,
+        page,
+        pluginGroupHeads,
+        renderRow,
+        sectionSurface,
+        selection,
+        theme.colors.state.attention.foreground,
+        theme.colors.text.secondary,
+        view,
+    ]);
 
     const before = (
         <>

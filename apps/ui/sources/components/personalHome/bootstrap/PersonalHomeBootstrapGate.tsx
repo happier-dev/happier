@@ -250,7 +250,7 @@ export function PersonalHomeBootstrapGate(props: PersonalHomeBootstrapGateProps)
     // Keep completed task diagnostics after live work ends, but never revive stale progress
     // from an earlier facts read when the subscribed runtime explicitly reports no task.
     const activeTask = props.activeTask ?? (props.activeTask === undefined || factTask?.result ? factTask : null);
-    const setupProps: React.ComponentProps<typeof PersonalHomeSetupSurface> = {
+    const setupProps = React.useMemo<React.ComponentProps<typeof PersonalHomeSetupSurface>>(() => ({
         snapshot: controller.snapshot,
         activeTask,
         onRetry: controller.retry,
@@ -262,7 +262,23 @@ export function PersonalHomeBootstrapGate(props: PersonalHomeBootstrapGateProps)
         ...(props.onKeepSignedInHome
             ? { onKeepSignedInHome: handleKeepSignedInHome, onCreatePersonalHome: handleCreatePersonalHome }
             : {}),
-    };
+    }), [
+        activeTask,
+        controller.retry,
+        controller.snapshot,
+        handleCreatePersonalHome,
+        handleKeepSignedInHome,
+        handleUseExisting,
+        props.onKeepSignedInHome,
+        props.onOpenDetails,
+        props.onUseAnotherHome,
+        props.onUseExisting,
+        props.useExistingRuntimeOperation,
+    ]);
+    const presentationValue = React.useMemo<PersonalHomeBootstrapPresentation>(
+        () => ({ gating, firstArrival, setupProps, setupSurface: props.setupSurface }),
+        [firstArrival, gating, props.setupSurface, setupProps],
+    );
     // Recovery after Home readiness stays secondary; pre-ready setup belongs only to Home content.
     const showPostShell = enabled && !gating && controller.snapshot.homeReady && !controller.snapshot.shouldGateShell;
     const showPostShellPending = showPostShell
@@ -271,7 +287,7 @@ export function PersonalHomeBootstrapGate(props: PersonalHomeBootstrapGateProps)
     const showPostShellRecovery = showPostShell && controller.error != null;
     return (
         <PersonalHomeBootReadinessContext.Provider value={!enabled ? BOOT_BYPASSED : controller.snapshot.homeReady ? BOOT_READY : BOOT_STARTING}>
-            <PersonalHomeBootstrapPresentationContext.Provider value={{ gating, firstArrival, setupProps, setupSurface: props.setupSurface }}>
+            <PersonalHomeBootstrapPresentationContext.Provider value={presentationValue}>
                 <View style={{ flex: 1 }}>
                     {props.children}
                     {showPostShellPending ? (

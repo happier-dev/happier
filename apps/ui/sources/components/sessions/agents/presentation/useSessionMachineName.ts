@@ -1,7 +1,10 @@
+import * as React from 'react';
 import { useSessionReachableMachineTarget } from '@/components/sessions/model/useSessionMachineReachability';
 import { useStorage, useMachine, useServerScopedMachine } from '@/sync/domains/state/storage';
 import { keepHyphenatedNameTogether, readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { readSessionOwnerHostName } from '@/utils/sessions/sessionUtils';
+
+const EMPTY_SESSIONS_SCOPE = Object.freeze({ sessions: Object.freeze([]) });
 
 /**
  * The name of the Machine a Session runs on ("MacBook Pro"), for copy that says where agents run and
@@ -16,10 +19,15 @@ export function useSessionMachineName(sessionId: string, serverId?: string | nul
     const scopedMachine = useServerScopedMachine(serverId, serverId ? machineId : '');
     const legacyMachine = useMachine(serverId ? '' : machineId);
     const machine = serverId ? scopedMachine : legacyMachine;
+    const sessionScope = React.useMemo(
+        () => (sessionId ? { sessions: [sessionId] as const } : EMPTY_SESSIONS_SCOPE),
+        [sessionId],
+    );
     const recordedName = useStorage((state) => {
+        if (!sessionId) return null;
         const session = state.sessions[sessionId];
         return session ? readSessionOwnerHostName(session) : null;
-    });
+    }, sessionScope);
     // A record whose names are still loading, locked or unnamed has a placeholder title, not a name: copy that
     // says "on {machine}" keeps the name the Session recorded instead of printing "Loading…" or "Locked machine".
     const name = readDisplayedMachineName(machine) ?? recordedName;

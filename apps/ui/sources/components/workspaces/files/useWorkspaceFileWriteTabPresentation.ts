@@ -10,16 +10,26 @@ import { readSessionPresentationAgentId } from '@/sync/domains/session/presentat
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { t } from '@/text';
 
+const EMPTY_AGENT_IDS: readonly (string | null)[] = Object.freeze([]);
+const EMPTY_SESSIONS_SCOPE = Object.freeze({ sessions: Object.freeze([]) });
+
 /**
  * The Agent writing each live file, named from its Session ("Claude is writing this file"): one owner for
  * the tab strip's status and the Files tree's row spinner.
  */
 export function useLiveFileWriteAgentLabels(writes: ReadonlyMap<string, LiveFileWrite>): Readonly<{ get(sessionId: string): string }> {
     const sessionIds = React.useMemo(() => [...new Set([...writes.values()].map(write => write.sessionId))], [writes]);
-    const agentIds = useStorage(useShallow(state => sessionIds.map(id => {
-        const session = state.sessions[id];
-        return session ? readSessionPresentationAgentId(session) : null;
-    })));
+    const sessionsScope = React.useMemo(
+        () => (sessionIds.length > 0 ? { sessions: sessionIds } : EMPTY_SESSIONS_SCOPE),
+        [sessionIds],
+    );
+    const agentIds = useStorage(useShallow(state => {
+        if (sessionIds.length === 0) return EMPTY_AGENT_IDS;
+        return sessionIds.map(id => {
+            const session = state.sessions[id];
+            return session ? readSessionPresentationAgentId(session) : null;
+        });
+    }), sessionsScope);
     return React.useMemo(() => {
         const byId = new Map(sessionIds.map((id, index) => [id, agentIds[index] ? resolveAgentCatalogTitle(agentIds[index]!) : null]));
         return { get: (sessionId: string) => byId.get(sessionId) ?? t('newSession.wizardSection.agent') };

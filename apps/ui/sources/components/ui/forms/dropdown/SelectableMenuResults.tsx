@@ -791,6 +791,10 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
         const button = event.nativeEvent?.button ?? event.button;
         return typeof button !== 'number' || button === 0;
     }, []);
+    const itemGroupSelectionContextValue = React.useMemo(
+        () => ({ selectableItemCount: allItems.length }),
+        [allItems.length],
+    );
 
     if (props.categories.length === 0 || allItems.length === 0) {
         if (!props.emptyLabel) return null;
@@ -1132,7 +1136,7 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
         // and prevent row-position context from leaking into the popover.
         return (
             <ItemGroupRowPositionBoundary>
-                <ItemGroupSelectionContext.Provider value={{ selectableItemCount: allItems.length }}>
+                <ItemGroupSelectionContext.Provider value={itemGroupSelectionContextValue}>
                     {content}
                 </ItemGroupSelectionContext.Provider>
             </ItemGroupRowPositionBoundary>

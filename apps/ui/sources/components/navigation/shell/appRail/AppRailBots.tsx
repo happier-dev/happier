@@ -39,6 +39,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { getServerProfileLegacyServerIds, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import {
   useStorage,
   useSessionOrganizationProjections,
@@ -66,6 +67,8 @@ import { useAppRailBotReorder } from './useAppRailBotReorder';
 
 const PIN_AVATAR_SIZE_PX = 24;
 const PIN_RING_SIZE_PX = 32;
+const EMPTY_RAIL_ROWS: Readonly<Record<string, SessionListRenderableSession | undefined>> = Object.freeze({});
+const EMPTY_RAIL_ROWS_SCOPE = Object.freeze({ sessionListRowsByServerId: Object.freeze([]) });
 
 /**
  * The rail's lean Bot facts: explicit rail membership (organization projection) joined with the
@@ -84,8 +87,24 @@ export function useAppRailBotHomes(): readonly AppRailBotHome[] {
       ).filter(isSessionVisible),
     [projections, serverIds, isSessionVisible],
   );
+  const pinnedServerKeys = React.useMemo(() => {
+    if (pinned.length === 0) return '';
+    const keys = new Set<string>();
+    for (const { serverId } of pinned) {
+      keys.add(serverId);
+      const canonical = resolveServerProfileScopeIdForIdentifier(serverId);
+      if (canonical) keys.add(canonical);
+      for (const legacyId of getServerProfileLegacyServerIds(serverId)) keys.add(legacyId);
+    }
+    return [...keys].join('\u0000');
+  }, [pinned]);
+  const pinnedRowsScope = React.useMemo(
+    () => (pinnedServerKeys ? { sessionListRowsByServerId: pinnedServerKeys.split('\u0000') } : EMPTY_RAIL_ROWS_SCOPE),
+    [pinnedServerKeys],
+  );
   const rows = useStorage(
     useShallow((state) => {
+      if (pinned.length === 0) return EMPTY_RAIL_ROWS;
       const next: Record<string, SessionListRenderableSession | undefined> = {};
       for (const { serverId, sessionId } of pinned) {
         next[`${serverId}\u0000${sessionId}`] =
@@ -97,6 +116,7 @@ export function useAppRailBotHomes(): readonly AppRailBotHome[] {
       }
       return next;
     }),
+    pinnedRowsScope,
   );
   return React.useMemo(
     () =>
