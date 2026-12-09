@@ -14,6 +14,18 @@ Cloud history reads. An older Home cannot start the crawl through this route.
 Account Audit can read Cloud history from Home. Machine history still routes to
 the Machine that owns it.
 
+## Scheduled Cloud Growth quota reservations (unreleased 0.3)
+
+Apply `20261209123000_cloud_growth_usage_reservation` before loading the
+affected Home API and Growth workers. This additive migration gives
+`AutomationRun` a nullable reservation bound to the original Plans bucket.
+New scheduled Search Console and Social attempts reserve through that row.
+The next claim releases the expired Search Console attempt's unit. Social
+recovery keeps its reservation for an existing provider effect and settles
+once with the terminal occurrence. Current workers read older rows with a null
+reservation. Older aggregate reservations lack a Run identity and remain in
+their original usage period. API and SDK request shapes do not change.
+
 ## Session reverse Action routing (unreleased 0.3)
 
 The fixed Session reverse-RPC method replaces per-Session method names in place.

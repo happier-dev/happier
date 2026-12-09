@@ -4,6 +4,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol';
 
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
+import { reserveCloudGrowthOccurrenceUsage } from './automationCloudGrowthUsage';
+import { reserveHostedGrowthUsageInTx } from '@/app/plans/accountPlanEntitlement';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { deleteArtifact, updateArtifactTx } from '@/app/artifacts/artifactWriteService';
@@ -148,6 +150,51 @@ describe('Cloud Automation occurrence', () => {
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
             select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'cloud_occurrence_superseded' });
     });
+
+    it('reclaims only the expired Cloud Growth attempt reservation', async () => {
+        const env = { HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
+        harness.resetEnv(env);
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain',
+            plan: 'pro', planSource: 'manual' } });
+        const siteId = randomUUID();
+        await createHostedGrowthStore(account.id).createPlacement(siteId, { kind: 'cloud' });
+        const due = new Date(Date.now() - 1_000);
+        await db.automation.create({ data: { accountId: account.id, name: 'Cloud GSC',
+            templateCiphertext: 'opaque-gsc-definition', templateVersion: 1,
+            cloudSiteId: siteId, cloudJobKind: 'gsc_sync',
+            cloudGscTarget: { siteId, jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com',
+                connectedAccountId: 'gsc-one', secret: { resourceId: randomUUID(), revision: 1 } },
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: due, nextRunAt: due } },
+        } });
+        await runAutomationScheduleWorkerPass({ now: new Date() });
+        const claim = await claimNextCloudAutomationRun({ workerId: 'interrupted-growth' });
+        expect(claim).toMatchObject({ jobKind: 'gsc_sync' });
+        const attempt = { runId: claim!.runId, attempt: claim!.attempt, workerId: 'interrupted-growth' };
+        expect(await startCloudAutomationRun(attempt)).toBe(true);
+        const reserve = () => inTx(tx => reserveHostedGrowthUsageInTx(tx, {
+            accountId: account.id, env, now: new Date(), metric: 'growth_gsc_syncs', units: 1,
+        }));
+        expect(await reserveCloudGrowthOccurrenceUsage({ ...attempt, accountId: account.id }, env))
+            .toMatchObject({ ok: true });
+        expect(await reserve()).toMatchObject({ ok: true });
+        const usage = () => db.hostedUsageBucket.findFirstOrThrow({ where: {
+            ownerId: account.id, metric: 'growth_gsc_syncs',
+        } });
+        expect(await usage()).toMatchObject({ reserved: 2, settled: 0 });
+        await db.automationRun.update({ where: { id: claim!.runId }, data: { leaseExpiresAt: new Date(0) } });
+        const replacement = await claimNextCloudAutomationRun({ workerId: 'replacement-growth' });
+        expect(replacement).toMatchObject({ runId: claim!.runId, attempt: attempt.attempt + 1 });
+        expect(await usage()).toMatchObject({ reserved: 1, settled: 0 });
+        expect(await settleCloudAutomationRun({ ...attempt, outcome: { kind: 'succeeded' } })).toBe(false);
+        const replacementAttempt = { ...attempt, attempt: attempt.attempt + 1, workerId: 'replacement-growth' };
+        expect(await startCloudAutomationRun(replacementAttempt)).toBe(true);
+        expect(await reserveCloudGrowthOccurrenceUsage({ ...replacementAttempt, accountId: account.id }, env))
+            .toMatchObject({ ok: true });
+        expect(await settleCloudAutomationRun({ ...replacementAttempt, outcome: { kind: 'succeeded' } })).toBe(true);
+        expect(await usage()).toMatchObject({ reserved: 1, settled: 1 });
+    });
+
     async function createViewArtifact(accountId: string, bodyVersion: number) {
         return db.artifact.create({ data: { id: randomUUID(), accountId, kind: 'fixture',
             header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(), bodyVersion } });

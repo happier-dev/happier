@@ -13,6 +13,7 @@ import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { workflowRunSqlEnumList, workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
 import { StoredCloudMediaHandoffsSchema, type StoredCloudMediaHandoff } from './automationCloudMediaHandoffs';
 import { retainHostedDataViewResultInTx } from '@/app/dataViews/hostedDataViewRemovalService';
+import { settleCloudGrowthOccurrenceUsageInTx } from './automationCloudGrowthUsage';
 import { applyAutomationRunTerminalEffectsTx } from './automationRunSucceeded';
 
 export const CLOUD_AUTOMATION_LEASE_MS = 30_000;
@@ -223,6 +224,9 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
             }, data: { state: 'claimed', claimedAt: now, claimedByWorkerId: params.workerId,
                 leaseExpiresAt, attempt: { increment: 1 }, revision: { increment: 1 } } });
             if (updated.count !== 1) return { kind: 'skip' as const };
+            if (previousState !== 'queued' && run.cloudJobKind === 'gsc_sync') {
+                await settleCloudGrowthOccurrenceUsageInTx(tx, run.id, run.accountId, false);
+            }
             await tx.automationRunEvent.create({ data: { runId: run.id, ts: now, type: 'claimed' } });
             const target = run.cloudJobKind === 'social_publish'
                 ? { jobKind: 'social_publish' as const, siteId: run.cloudSiteId!,

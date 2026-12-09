@@ -8,6 +8,7 @@ import {
     markAutomationRunSummariesChangedTx,
     markAutomationRunSummaryChangedTx,
 } from "./automationChangePublisher";
+import { settleCloudGrowthOccurrenceUsageInTx } from './automationCloudGrowthUsage';
 import { occupiesAutomationRuleSlot } from "./automationRunClaimEligibility";
 import { automationRunItemSelect } from "./automationPersistenceSelect";
 import { emitHostedPresetWake } from './automationScheduleWake';
@@ -82,6 +83,13 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
         !run
         || run.state !== params.state
     ) return null;
+
+    if (run.cloudJobKind === 'gsc_sync' || run.cloudJobKind === 'social_publish') {
+        const used = params.state === 'succeeded' || (run.cloudJobKind === 'social_publish'
+            && params.state === 'outcome_uncertain'
+            && (run.errorCode === 'social_partial' || run.errorCode === 'social_outcome_unknown'));
+        await settleCloudGrowthOccurrenceUsageInTx(params.tx, run.id, run.accountId, used);
+    }
 
     if (decodeAutomationRunCause(run).kind === "conversation") {
         const awaiting = run.replyHandoffState === "awaitingResult";

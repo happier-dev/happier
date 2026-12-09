@@ -3791,6 +3791,7 @@ model AutomationRun {
     cloudMediaHandoffs Json?
     /// Frozen, non-secret Search Console target for a hosted due occurrence.
     cloudGscTarget Json?
+    cloudGrowthUsageReservation Json?
     cloudDataViewId String?
     cloudDataViewRevision Int?
     managedCreationId String?

@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { CLOUD_AUTOMATION_LEASE_MS, claimNextCloudAutomationRun, heartbeatCloudAutomationRun,
     readNextCloudAutomationRunDeadline, settleCloudAutomationRun, startCloudAutomationRun,
     type CloudAutomationClaim } from '@/app/automations/automationCloudClaimService';
+import { reserveCloudGrowthOccurrenceUsage, type CloudGrowthAttempt } from '@/app/automations/automationCloudGrowthUsage';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { exchangeGscOAuthGrant, readGscOAuthWebClient } from '@/app/growth/gscOAuth';
 import { mintDataViewSecretUseInTx, mintGrowthWorkerSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
@@ -57,11 +58,11 @@ type GscSyncResult = (Readonly<{ ok: true; value: Awaited<ReturnType<GscSyncEntr
     | GrowthFailure) & Readonly<{ usageSettlementError?: 'usage_settlement_failed' }>;
 type SocialPublishJob = Readonly<{
     claim: CloudAutomationClaim;
+    workerId: string;
     signal: AbortSignal;
     occurrenceSignal: AbortSignal;
 }>;
-type SocialPublishResult = (GrowthFailure | Readonly<{ ok: true; value: Awaited<ReturnType<typeof executeClaimedScheduledSocial>> }>)
-    & Readonly<{ usageSettlementError?: 'usage_settlement_failed' }>;
+type SocialPublishResult = GrowthFailure | Readonly<{ ok: true; value: Awaited<ReturnType<typeof executeClaimedScheduledSocial>> }>;
 export type HostedGrowthJob = (Readonly<{ kind: 'seo_crawl' }> & SeoCrawlJob)
     | (Readonly<{ kind: 'gsc_sync' }> & GscSyncJob)
     | (Readonly<{ kind: 'social_publish' }> & SocialPublishJob);
@@ -152,11 +153,11 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     requesterAccountId: claim.requesterAccountId, siteId: claim.siteId,
                     jobId: claim.runId, gscProperty: target.gscProperty,
                     connectedAccountId: target.connectedAccountId, secret: target.secret, signal,
-                }) : { ok: false as const, error: 'invalid_input' };
+                }, { runId: claim.runId, accountId: claim.requesterAccountId, workerId, attempt: claim.attempt }) : { ok: false as const, error: 'invalid_input' };
                 if (signal.aborted) return;
                 await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
                     outcome: result.ok
-                        ? { kind: 'succeeded', ...(result.usageSettlementError ? { errorCode: result.usageSettlementError } : {}) }
+                        ? { kind: 'succeeded' }
                         : { kind: 'failed', errorCode: result.error },
                 });
                 return;
@@ -209,15 +210,11 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 });
                 return;
             }
-            const result = await worker.publish({ claim, signal, occurrenceSignal: occurrence.signal });
+            const result = await worker.publish({ claim, workerId, signal, occurrenceSignal: occurrence.signal });
             if (signal.aborted) return;
-            const usageSettlementError = 'usageSettlementError' in result
-                && typeof result.usageSettlementError === 'string' ? result.usageSettlementError : null;
-            if (usageSettlementError) warn({ module: 'growth-worker', runId: claim.runId },
-                'Cloud Social usage settlement failed');
             const outcome = result.ok
                 ? result.value.status === 'published'
-                    ? { kind: 'succeeded' as const, ...(usageSettlementError ? { errorCode: usageSettlementError } : {}) }
+                    ? { kind: 'succeeded' as const }
                     : { kind: 'outcome_uncertain' as const, errorCode: result.value.status === 'partial'
                         ? 'social_partial' : 'social_outcome_unknown' }
                 : { kind: (claim.recoveryOnly && result.error !== 'verified_unsent')
@@ -281,16 +278,16 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
 
     const worker = {
         crawl: (job: SeoCrawlJob) => run(job.signal, signal => executeSeoCrawl(job, env, signal)),
-        syncGsc: (job: GscSyncJob) => run(job.signal, signal => executeGscSync(job, env, signal)),
-        publish: ({ claim, signal, occurrenceSignal }: SocialPublishJob) =>
+        syncGsc: (job: GscSyncJob, attempt?: CloudGrowthAttempt) =>
+            run(job.signal, signal => executeGscSync(job, env, signal, attempt)),
+        publish: ({ claim, workerId, signal, occurrenceSignal }: SocialPublishJob) =>
             run<SocialPublishResult>(AbortSignal.any([signal, occurrenceSignal]), async attemptSignal => {
-                const bucket = claim.recoveryOnly ? null : await inTx(tx => reserveHostedGrowthUsageInTx(tx, {
-                    accountId: claim.requesterAccountId, teamId: claim.teamId,
-                    env, now: new Date(), metric: 'growth_social_jobs', units: 1,
-                }), { isolationLevel: 'ReadCommitted', signal: attemptSignal, transactionClass: 'hosted-growth-usage' });
-                if (bucket && !bucket.ok) return bucket;
-                let result: SocialPublishResult;
-                let settledUnits = 0;
+                if (!claim.recoveryOnly) {
+                    const reservation = await reserveCloudGrowthOccurrenceUsage({
+                        runId: claim.runId, accountId: claim.requesterAccountId, workerId, attempt: claim.attempt,
+                    }, env, attemptSignal);
+                    if (!reservation.ok) return reservation;
+                }
                 try {
                     const value = await executeClaimedScheduledSocial({
                         claim, env,
@@ -315,21 +312,10 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                             return credential.value.grant;
                         },
                     });
-                    settledUnits = 1;
-                    result = { ok: true, value };
+                    return { ok: true, value };
                 } catch (error) {
-                    result = growthFailure(error, attemptSignal);
+                    return growthFailure(error, attemptSignal);
                 }
-                if (!bucket) return result;
-                try {
-                    await inTx(tx => settleHostedUsageBucketInTx(tx, {
-                        ...bucket.bucket, accountId: claim.requesterAccountId,
-                        reservedDelta: 1, settledDelta: settledUnits,
-                    }), { isolationLevel: 'ReadCommitted', transactionClass: 'hosted-growth-usage' });
-                } catch {
-                    return { ...result, usageSettlementError: 'usage_settlement_failed' };
-                }
-                return result;
             }),
         async stop() {
             controller.abort();
@@ -345,7 +331,8 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
 }
 
 /** Execute one consented Search Console sync for the requester's Cloud site. */
-async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<GscSyncResult> {
+async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: AbortSignal,
+    attempt?: CloudGrowthAttempt): Promise<GscSyncResult> {
     const entry = selectVerifiedCloudGrowthJob('gsc_sync');
     const parsed = entry.input.safeParse({ kind: 'gsc_sync', gscProperty: job.gscProperty, secret: job.secret });
     if (!parsed.success) return { ok: false, error: 'invalid_input' };
@@ -361,9 +348,11 @@ async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: A
         return minted.ok ? readHostedWorkerMaterialInTx(tx, minted.value) : minted;
     });
     if (!grant.ok) return grant;
-    const reservation = await inTx(tx => reserveHostedGrowthUsageInTx(tx, {
-        accountId: job.requesterAccountId, env, now: new Date(), metric: entry.metric, units: 1,
-    }), { isolationLevel: 'ReadCommitted', signal, transactionClass: 'hosted-growth-usage' });
+    const reservation = attempt
+        ? await reserveCloudGrowthOccurrenceUsage(attempt, env, signal)
+        : await inTx(tx => reserveHostedGrowthUsageInTx(tx, {
+            accountId: job.requesterAccountId, env, now: new Date(), metric: entry.metric, units: 1,
+        }), { isolationLevel: 'ReadCommitted', signal, transactionClass: 'hosted-growth-usage' });
     if (!reservation.ok) return reservation;
     let settled = 0;
     let result: GscSyncResult;
@@ -429,6 +418,7 @@ async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: A
     } catch (error) {
         result = growthFailure(error, signal);
     }
+    if (!('bucket' in reservation)) return result;
     try {
         await inTx(tx => settleHostedUsageBucketInTx(tx, {
             ...reservation.bucket, accountId: job.requesterAccountId,
