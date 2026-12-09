@@ -250,7 +250,10 @@ function resolveRelativeSourceFile(repoDir, fromRelPath, specifier) {
 export async function readSourceComponentBuildInputs({ repoDir, component }) {
   const packages = await readWorkspacePackages(repoDir);
   const project = component === 'expo' ? 'ui' : component === 'daemon' ? 'cli' : 'server';
-  const viewerInventory = component === 'server' && existsSync(join(repoDir, 'apps/server/scripts/buildPublicShareViewer.mjs'))
+  // The public share viewer (server) and the web loader generator (expo) both
+  // enumerate bundled viewers from manifests; capture those and each entry.
+  const viewerInventory = (component === 'server' && existsSync(join(repoDir, 'apps/server/scripts/buildPublicShareViewer.mjs')))
+    || (component === 'expo' && existsSync(join(repoDir, 'apps/ui/scripts/generateArtifactReadOnlyViewerLoaders.mjs')))
     ? await collectBundledArtifactViewers(repoDir) : null;
   const derivedBrowserBundles = new Set();
   if (component === 'server' && existsSync(join(repoDir, 'apps/server/scripts/preparePublicRendererAssets.mjs'))) {
@@ -398,13 +401,15 @@ export async function readSourceComponentBuildInputs({ repoDir, component }) {
     files.add(path);
     watchPaths.add(join(repoDir, path));
   }
-  // The web export runs its UI and Stack Node scripts from the capture; hold what
-  // they reach by relative import outside the package closure (e.g.
-  // generateArtifactReadOnlyViewerLoaders -> collectBundledArtifactViewers ->
-  // declarationAssetFormat.mjs). Seeding from every UI file would drag testkit
-  // harness imports of CLI source into the export identity.
+  // The web export runs its UI and Stack Node scripts from the capture, and Metro
+  // bundles each generated viewer loader target; hold what they reach by relative
+  // import outside the package closure (e.g. generateArtifactReadOnlyViewerLoaders
+  // -> collectBundledArtifactViewers -> declarationAssetFormat.mjs). Seeding from
+  // every UI file would drag testkit harness imports of CLI source into the
+  // export identity.
   if (component === 'expo') {
     const tooling = [...files].filter(file => /^apps\/(?:ui|stack)\/scripts\//.test(file));
+    for (const viewer of new Set(viewerInventory?.viewers.values() ?? [])) tooling.push(relative(repoDir, viewer).split(sep).join('/'));
     for (const path of readRelativeImportClosure(repoDir, tooling)) {
       if (derivedBrowserBundles.has(path)) continue;
       files.add(path);

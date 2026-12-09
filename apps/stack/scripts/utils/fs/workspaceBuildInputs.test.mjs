@@ -238,6 +238,30 @@ test('server capture includes a declared viewer outside the package dependency c
   assert.ok(watchPaths.includes(fixture.path(viewer)));
 });
 
+test('source web capture holds the bundled viewer manifests and entries its loader generator reads', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-web-viewer-inventory-' });
+  const manifest = 'apps/cli/assets/bundled-plugin-manifests/design.json';
+  const viewer = 'packages/plugins/design/src/render/designPreviewBrowser.ts';
+  const entries = {
+    'package.json': '{}',
+    'apps/ui/package.json': '{"name":"@happier-dev/ui"}',
+    'apps/ui/scripts/generateArtifactReadOnlyViewerLoaders.mjs': 'export {};',
+    [manifest]: await readFile(new URL('../../../../cli/assets/bundled-plugin-manifests/design.json', import.meta.url), 'utf8'),
+    [viewer]: 'export { default } from "./implementation.js";',
+    'packages/plugins/design/src/render/implementation.ts': 'export default null;',
+  };
+  for (const [path, content] of Object.entries(entries)) {
+    await mkdir(dirname(fixture.path(path)), { recursive: true });
+    await writeFile(fixture.path(path), content);
+  }
+
+  const { files, watchPaths } = await readSourceComponentBuildInputs({ repoDir: fixture.root, component: 'expo' });
+  assert.ok(files.includes(manifest), 'the generator enumerates viewers from the bundled manifests');
+  assert.ok(files.includes(viewer), 'Metro bundles each generated loader target');
+  assert.ok(files.includes('packages/plugins/design/src/render/implementation.ts'));
+  assert.ok(watchPaths.includes(fixture.path(viewer)));
+});
+
 test('component inventory follows undeclared source imports without admitting unrelated packages', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-source-import-membership-' });
   await writeFile(fixture.path('package.json'), '{}');

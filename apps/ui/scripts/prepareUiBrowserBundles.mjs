@@ -1,6 +1,7 @@
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { generateArtifactReadOnlyViewerLoaders } from './generateArtifactReadOnlyViewerLoaders.mjs';
 import { UI_BROWSER_BUNDLE_PATHS } from './sourceUiAssetPaths.mjs';
 
 export async function prepareUiBrowserBundles({
@@ -16,6 +17,7 @@ export async function prepareUiBrowserBundles({
   });
   const { buildStreamWebViewBundle } = await import('../tools/stream/buildStreamWebViewBundle.mjs');
   await buildStreamWebViewBundle({ expoAppDir: uiPackageDir });
+  await generateArtifactReadOnlyViewerLoaders(uiPackageDir);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
