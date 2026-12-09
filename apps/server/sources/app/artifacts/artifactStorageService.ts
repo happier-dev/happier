@@ -212,7 +212,7 @@ type InventoryItemRow = InventorySizeRow & { itemId: string; parentKey: string; 
     artifactDeletedAt: Date | bigint | number | string | null };
 type InventoryQueryRow = (InventoryItemRow & { rowType: 'item' }) | {
     rowType: 'summary'; kind: StorageInventoryKindV1; measuredBytes: ByteCount; unknown: ByteCount;
-    itemCount: ByteCount; artifactBilledBytes: ByteCount | null;
+    itemCount: ByteCount;
 };
 
 function projectInventoryItem(row: InventoryItemRow, viewerAccountId: string): StorageInventoryItemV1 {
@@ -297,10 +297,13 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
         const artifacts = !discussionId && includes('artifacts');
         const pluginArtifacts = !discussionId && includes('pluginArtifacts');
         const oldVersions = !discussionId && includes('artifactOldVersions');
-        const artifactUsage = artifacts || pluginArtifacts || oldVersions ? sql.sql`artifactUsage AS (
+        const ordinaryArtifacts = artifacts || oldVersions;
+        const artifactClass = ordinaryArtifacts && pluginArtifacts ? sql.empty
+            : sql.sql`AND ${ordinaryArtifacts ? ordinary : sql.sql`NOT (${ordinary})`}`;
+        const artifactUsage = ordinaryArtifacts || pluginArtifacts ? sql.sql`artifactUsage AS (
             SELECT ${name("artifactId")}, SUM(${name("contentBytes")}) AS total,
                 SUM(CASE WHEN history = 1 THEN ${name("contentBytes")} ELSE 0 END) AS old
-            FROM (${artifactByteRows(sql.sql`a.${name("accountId")} = ${accountId}`, true)}) content
+            FROM (${artifactByteRows(sql.sql`a.${name("accountId")} = ${accountId} ${artifactClass}`, true)}) content
             GROUP BY ${name("artifactId")}
         ),` : sql.empty;
         if (artifacts || pluginArtifacts) arms.push(sql.sql`
@@ -377,23 +380,19 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
         return { items: visible.map(row => projectInventoryItem(row, accountId)),
             ...(nextCursor ? { nextCursor } : {}) };
     };
-    if (rowsOnly && selection && after) {
+    if (rowsOnly && selection) {
         const found = wantsItems ? await tx.$queryRaw<InventoryItemRow[]>(sql.sql`
             ${inventoryRows(discussionId ? undefined : selection.kinds)} ${pageQuery()}`) : [];
         return { page: projectPage(found) };
     }
 
-    const artifactLimitBytes = discussionId ? null
-        : (await readArtifactBudgetInTx(tx, accountId, await readHomeEffectiveEnv({ tx }))).limitBytes;
-    const billed = artifactLimitBytes === null ? sql.sql`NULL` : sql.sql`
-        SUM(CASE WHEN kind IN ('artifacts', 'artifactOldVersions')
-            AND ${artifactKindBillsSql(dialect, name("artifactStoredKind"))}
-            THEN ${name("storedSizeBytes")} ELSE 0 END)`;
+    const budget = discussionId ? null : await readArtifactBudgetInTx(tx, accountId, await readHomeEffectiveEnv({ tx }));
+    const quota = budget && budget.limitBytes !== null ? await countArtifactStorageInTx(tx, accountId, budget) : null;
     const totals = sql.sql`
         SELECT 'summary' AS ${name('rowType')}, kind,
             COALESCE(SUM(${name("storedSizeBytes")}), 0) AS ${name("measuredBytes")},
             COUNT(*) - COUNT(${name("storedSizeBytes")}) AS ${name('unknown')},
-            COUNT(*) AS ${name("itemCount")}, ${billed} AS ${name("artifactBilledBytes")}
+            COUNT(*) AS ${name("itemCount")}
         FROM inventory GROUP BY kind`;
     const inventory = inventoryRows(undefined, wantsItems);
     const rows = await tx.$queryRaw<InventoryQueryRow[]>(wantsItems ? sql.sql`
@@ -401,7 +400,7 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
         SELECT * FROM (
             SELECT totals.*, ${sql.join(itemColumns.map(column => sql.sql`NULL AS ${column}`))} FROM (${totals}) totals
             UNION ALL
-            SELECT 'item', kind, NULL, NULL, NULL, NULL, ${sql.join(itemColumns)}
+            SELECT 'item', kind, NULL, NULL, NULL, ${sql.join(itemColumns)}
             FROM (${pageQuery(selection.kinds)}) page
         ) result ORDER BY ${order}` : sql.sql`${inventory} ${totals}`);
     const kinds: NonNullable<StorageInventoryV1['kinds']> = {};
@@ -423,10 +422,8 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
             if (unknown) unmeasuredKinds.push(kind);
         } else byKind[kind] += bytes;
     }
-    const summary = { totalBytes: storageSize(totalBytes), byKind, artifactLimitBytes, unmeasuredKinds,
-        ...(artifactLimitBytes === null ? {} : { artifactBilledBytes: storageSize(
-            storageSize(byRowKind.get('artifacts')?.artifactBilledBytes ?? 0)
-            + storageSize(byRowKind.get('artifactOldVersions')?.artifactBilledBytes ?? 0)) }) };
+    const summary = { totalBytes: storageSize(totalBytes), byKind, artifactLimitBytes: quota?.limitBytes ?? null, unmeasuredKinds,
+        ...(quota ? { artifactBilledBytes: quota.usedBytes } : {}) };
     return selection ? { ...summary, kinds, page: projectPage(rows.filter(row => row.rowType === 'item')) } : summary;
 }
 

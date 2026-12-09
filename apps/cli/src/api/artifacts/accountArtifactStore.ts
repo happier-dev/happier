@@ -37,7 +37,7 @@ import type { ArtifactCallerAccessV1, ArtifactAccessGrantSetInputV1, ArtifactAcc
 import { ArtifactJsonUpdateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { ScheduledMediaWorkerRecipientSchema } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { ArtifactHeaderMetadataV1Schema, ArtifactPublicAudienceV1ReadSchema, type ArtifactPublicAudienceV1, ArtifactQuotaExceededV1Schema,
-  ArtifactRevisionHeadersResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactRevisionTrimResultV1Schema, createStorageInventoryQueryV1, parseStorageInventoryResultV1, readStorageInventoryHttpRefusalV1, storageInventoryAcceptV1,
+  ArtifactRevisionHeadersResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactRevisionTrimResultV1Schema, readArtifactRevisionTrimHttpFailureV1, createStorageInventoryQueryV1, parseStorageInventoryResultV1, readStorageInventoryHttpRefusalV1, storageInventoryAcceptV1,
   type StorageInventoryInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { canShareArtifactWriteContentV1, prepareArtifactHeaderForRevisionV1, prepareArtifactHeaderForBodyV1 } from '@happier-dev/protocol/artifacts/artifactHeaderRestorationV1';
 import { preserveSkillCreatorV1 } from '@happier-dev/protocol/prompts/library/skills/skillCreatorV1';
@@ -1701,10 +1701,12 @@ export function createAccountArtifactStore(params: Readonly<{
     trimRevisions: async (artifactId: string, signal?: AbortSignal) => {
       signal?.throwIfAborted();
       const response = await axios.delete(`${resolveServerHttpBaseUrl()}/v1/artifacts/${encodeURIComponent(artifactId)}/revisions`, accessConfig(signal));
+      signal?.throwIfAborted();
       if (response.status < 200 || response.status >= 300) {
+        const refusal = readArtifactRevisionTrimHttpFailureV1(response.status, response.data);
+        if (refusal) throw createActionExecuteFailureError(refusal);
         throw Object.assign(new Error('artifact_revisions_unavailable'), { code: response.status === 404 ? 'not_found' : 'artifact_revisions_unavailable' });
       }
-      signal?.throwIfAborted();
       return ArtifactRevisionTrimResultV1Schema.parse(response.data);
     },
     storageInventory: async (input?: StorageInventoryInputV1 | AbortSignal, signal?: AbortSignal) => {

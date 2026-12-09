@@ -101,7 +101,7 @@ export function DiscussionStorageRow(props: Readonly<{ read: StorageInventoryRea
 export function DiscussionStoragePane(props: Readonly<{ source: DiscussionStorageSource; read: StorageInventoryRead }>): React.ReactElement {
     if (props.source.ownerAccountId !== props.source.scope.accountId) {
         // A participant sees only the files on messages they can read; their pane says whose total it is.
-        return <DiscussionStorage source={props.source} read={props.read} presentation="pane" participant
+        return <DiscussionStorage source={props.source} read={props.read} presentation="pane"
             accountTotalBytes={null} onChanged={props.read.retry} />;
     }
     return <OwnedDiscussionStoragePane {...props} />;
@@ -122,7 +122,6 @@ function DiscussionStorage(props: Readonly<{
     source: DiscussionStorageSource;
     read: StorageInventoryRead;
     presentation: 'pane' | 'page';
-    participant?: boolean;
     accountTotalBytes: number | null;
     onChanged: () => void;
 }>): React.ReactElement {
@@ -157,7 +156,8 @@ function DiscussionStorage(props: Readonly<{
     return (
         <DiscussionStorageView totalBytes={read.inventory?.totalBytes ?? null} accountTotalBytes={props.accountTotalBytes}
             fileCount={read.inventory?.kinds?.discussionAttachments?.itemCount ?? null}
-            files={files} presentation={props.presentation} discussionTitle={title} participant={props.participant === true} onRetry={failed ? read.retry : null} onMore={read.more}
+            files={files} presentation={props.presentation} discussionTitle={title}
+            participant={source.ownerAccountId === null ? undefined : source.ownerAccountId !== source.scope.accountId} onRetry={failed ? read.retry : null} onMore={read.more}
             failure={read.failure} loadingMore={read.loadingMore} moreFailure={read.moreFailure} namesFailure={exact.failure} onRetryNames={exact.retry}
             busy={removal.busy} onShowInMessage={showInMessage} onRemove={remove} />
     );
@@ -195,27 +195,28 @@ export function DiscussionStorageRoute(): React.ReactElement {
     const repository = readRegisteredDiscussionRepository(scope, { serverId: scope.serverId });
     return repository
         ? <DiscussionStorageLoadedPage scope={scope} discussionId={discussionId} repository={repository} />
-        : <DiscussionStoragePage scope={scope} discussionId={discussionId} title={null} messages={null} />;
+        : <DiscussionStoragePage scope={scope} discussionId={discussionId} title={null} ownerAccountId={null} messages={null} />;
 }
 
 /** A thread this device already holds names the files; a Discussion it has not loaded is named by the page's exact read. */
 function DiscussionStorageLoadedPage(props: Readonly<{ scope: ServerAccountScope; discussionId: string; repository: DiscussionRepository }>) {
     const thread = useDiscussionComposerSnapshot(props.repository, props.discussionId).thread;
     return <DiscussionStoragePage scope={props.scope} discussionId={props.discussionId} title={thread?.summary?.title ?? null}
-        messages={thread?.messages ?? null} />;
+        ownerAccountId={thread?.summary?.ownerAccountId ?? null} messages={thread?.messages ?? null} />;
 }
 
 function DiscussionStoragePage(props: Readonly<{
     scope: ServerAccountScope;
     discussionId: string;
     title: string | null;
+    ownerAccountId: string | null;
     messages: readonly DiscussionStorageMessage[] | null;
 }>) {
     const read = useDiscussionStorageRead(props.scope, props.discussionId);
     const authorLabel = useDiscussionStorageAuthorLabel(props.scope);
     const source = React.useMemo((): DiscussionStorageSource => ({ scope: props.scope, discussionId: props.discussionId,
-        ownerAccountId: null, title: props.title, messages: props.messages, authorLabel }),
-    [authorLabel, props.discussionId, props.messages, props.scope, props.title]);
+        ownerAccountId: props.ownerAccountId, title: props.title, messages: props.messages, authorLabel }),
+    [authorLabel, props.discussionId, props.messages, props.ownerAccountId, props.scope, props.title]);
     return <DiscussionStorage source={source} read={read} presentation="page" accountTotalBytes={null} onChanged={read.retry} />;
 }
 

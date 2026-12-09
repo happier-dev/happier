@@ -649,6 +649,8 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
         expect(textOf(page.findHostByTestId(`storage:discussion:file:${TRACE}`))).toContain('network-trace.har');
         expect(textOf(page.findHostByTestId('storage:discussion'))).toContain(
           'artifacts.browser.storageView.discussion.descriptionNamed(title=Checkout bug triage)');
+        expect(textOf(page.findHostByTestId('storage:discussion:say'))).toContain(
+          'artifacts.browser.storageView.discussion.sayVisible');
         expect(exactReads).toEqual([[{ discussionId: DISCUSSION, messageId: 'message-1' }, { discussionId: DISCUSSION, messageId: 'message-2' }]]);
         // The next page asks only for its own message; the Home leaves it out, so that row keeps the kind's name.
         await act(async () => { invokeTestInstanceHandler(page.findHostByTestId('storage:discussion:more'), 'onPress'); });

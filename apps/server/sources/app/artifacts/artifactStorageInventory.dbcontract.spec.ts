@@ -210,7 +210,9 @@ describe('Account storage and admitted Artifact page', () => {
                 const pets = await inReadSnapshot(tx => readStorageInventoryInTx(tx, owner.id, { kinds: ['accountPets'], cursor }, true));
                 expect(pets).toEqual({ page: { items: page?.items.filter(item => item.kind === 'accountPets') } });
                 expect(pets.page?.items).toMatchObject([{ kind: 'accountPets', storedSizeBytes: 29 }]);
-                expect(tablesPerStatement).toEqual([['AccountPetPackage']]);
+                const first = await inReadSnapshot(tx => readStorageInventoryInTx(tx, owner.id, { kinds: ['accountPets'] }, true));
+                expect(first).toEqual(pets);
+                expect(tablesPerStatement).toEqual([['AccountPetPackage'], ['AccountPetPackage']]);
             } finally { stopItems(); }
             const crossed = await app.inject({ url: `${inventoryPath}&accountId=${foreign.id}`, headers });
             expect(crossed.statusCode).toBe(400);

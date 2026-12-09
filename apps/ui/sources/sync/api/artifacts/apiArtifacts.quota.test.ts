@@ -1,11 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { createArtifact, updateArtifact, deleteArtifact } from './apiArtifacts';
+import { createArtifact, updateArtifact, deleteArtifact, trimArtifactRevisions } from './apiArtifacts';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 const refusal = { error: 'quota_exceeded', budget: 'document', limitBytes: 1_048_576, usedBytes: 1_363_148 };
 
 describe('Artifact storage budget refusals', () => {
+    it.each([[403, 'present_user_required'], [503, 'artifact_content_unavailable']] as const)(
+        'preserves trim refusal %s %s', async (status, code) => {
+            const request = async () => Response.json({ error: code }, { status });
+            await expect(trimArtifactRevisions({ token: 't' }, 'a1', { request }))
+                .rejects.toMatchObject({ status, code, ...(status === 403 ? { effectAttempted: false } : {}) });
+        },
+    );
     it('keeps an unknown server exception out of the delete failure', async () => {
         const request = async () => Response.json({ error: 'private server exception' }, { status: 500 });
         await expect(deleteArtifact({ token: 't' }, 'a1', { request, retry: 'none' }))

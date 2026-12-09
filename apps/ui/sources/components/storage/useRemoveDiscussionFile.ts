@@ -31,9 +31,10 @@ export type DiscussionFileRemoval = Readonly<{
 export function useRemoveDiscussionFile(scope: ServerAccountScope | null, onChanged?: () => void) {
     const mounted = useMountedActionExecution(scope, { retainInvocation: true });
     const [busy, setBusy] = React.useState(false);
-    const run = React.useCallback(async (file: DiscussionFileRemoval, presentFailure = true, notifyChanged = true): Promise<ActionExecuteResult | null> => {
+    const run = React.useCallback(async (file: DiscussionFileRemoval, presentFailure = true, notifyChanged = true,
+        confirmation?: 'bulk'): Promise<ActionExecuteResult | null> => {
         if (!scope || busy) return null;
-        const confirmed = await confirmRemoveDiscussionFile({ name: file.name, discussionTitle: file.discussionTitle, own: file.own,
+        const confirmed = confirmation === 'bulk' || await confirmRemoveDiscussionFile({ name: file.name, discussionTitle: file.discussionTitle, own: file.own,
             freesBytes: file.bytes });
         if (!confirmed) return null;
         setBusy(true);

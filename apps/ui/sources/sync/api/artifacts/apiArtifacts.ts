@@ -22,7 +22,7 @@ import { ArtifactAccessErrorCodeV1Schema, ArtifactAccessGrantsListResponseV1Sche
 import { isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { ArtifactPublicAudienceV1ReadSchema, ArtifactRevisionHeadersResponseV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionTrimResultV1Schema, ArtifactQuotaExceededV1Schema,
-    createStorageInventoryQueryV1, parseStorageInventoryResultV1, readStorageInventoryHttpRefusalV1, storageInventoryAcceptV1,
+    createStorageInventoryQueryV1, parseStorageInventoryResultV1, readArtifactRevisionTrimHttpFailureV1, readStorageInventoryHttpRefusalV1, storageInventoryAcceptV1,
     type StorageInventoryInputV1, type ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactBlobReadResponseV1Schema, ArtifactBlobAccountEncryptionStageV1Schema, type ArtifactBlobStoredContentV1, type ArtifactBlobAccountEncryptionStageV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ArtifactCreateHttpResponseV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactHttpReadV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactStoredSizeBytesV1Schema,
@@ -418,7 +418,13 @@ export async function trimArtifactRevisions(credentials: AuthCredentials, artifa
     const response = await (opts.request ?? serverFetch)(`/v1/artifacts/${encodeURIComponent(artifactId)}/revisions`, {
         method: 'DELETE', headers: { Authorization: `Bearer ${credentials.token}` }, signal: opts.signal,
     }, { includeAuth: false, retry: 'none' });
-    if (!response.ok) throw await artifactHttpReadError(response, 'Artifact revisions could not be cleared', 'artifact_content_unavailable');
+    throwIfAborted(opts.signal);
+    if (!response.ok) {
+        const payload: unknown = await response.clone().json().catch(() => null);
+        const refusal = readArtifactRevisionTrimHttpFailureV1(response.status, payload);
+        if (refusal) throw new HappyError(refusal.error, response.status >= 500, { ...refusal, code: refusal.errorCode, status: response.status });
+        throw await artifactHttpReadError(response, 'Artifact revisions could not be cleared', 'artifact_content_unavailable');
+    }
     const result = ArtifactRevisionTrimResultV1Schema.parse(await response.json());
     throwIfAborted(opts.signal);
     return result;

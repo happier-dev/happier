@@ -20,7 +20,6 @@ import { useListSelectionBarPresence } from '@happier-dev/plugin-ui/advanced';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SelectionActionBar, SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
-import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { Modal } from '@/modal';
 import { StorageInventoryKindV1Schema, type StorageInventoryV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { PET_PACKAGE_LIMITS_V1 } from '@happier-dev/protocol/pets/constants';
@@ -47,7 +46,7 @@ import {
 } from '@/components/artifacts/artifactBrowserModel';
 import { artifactKindFact } from '@/components/artifacts/artifactKindPresentation';
 import { sync } from '@/sync/sync';
-import { useArtifactOperations } from '@/components/artifacts/useArtifactOperations';
+import { isManageableArtifact, useArtifactOperations } from '@/components/artifacts/useArtifactOperations';
 import { formatStorageDay } from '@/components/machines/storage/storageCategoryText';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
@@ -172,7 +171,7 @@ export function AccountStorageView(props: Readonly<{ initialFilter: AccountStora
   }, [artifactIds, files, folders, read.items, rows]);
   return (
     <AccountStorageBody inventory={read.inventory} status={read.status} failure={read.failure} onRetry={read.retry} items={items}
-      itemsLoaded={read.inventory !== null} filter={filter} onFilter={setFilter} onMore={read.more} loadingMore={read.loadingMore}
+      itemsLoaded={read.status === 'ready'} filter={filter} onFilter={setFilter} onMore={read.more} loadingMore={read.loadingMore}
       moreFailure={read.moreFailure} namesFailure={exact.failure} onRetryNames={exact.retry} onChanged={read.retry} />
   );
 }
@@ -338,10 +337,10 @@ function AccountStorageSay(
     onRetry: () => void;
   }>,
 ) {
+  if (props.status === 'failed') {
+    return <StorageFirstReadFailureSection testID="storage" failure={props.failure} onRetry={props.onRetry} />;
+  }
   if (props.inventory === null) {
-    if (props.status === 'failed') {
-      return <StorageFirstReadFailureSection testID="storage" failure={props.failure} onRetry={props.onRetry} />;
-    }
     // The sentence's line is reserved while the read is out, so nothing under it moves when it lands.
     return (
       <ItemGroup surface="none" header="none">
@@ -961,7 +960,7 @@ function useStorageItemRowActions(item: AccountStorageItem): CollectionRowAction
   const commands = React.useContext(ItemCommandsContext);
   const artifact = item.row?.artifact ?? null;
   const canRead = artifact !== null && artifact.isDecrypted !== false;
-  const canManage = canRead && readArtifactAccessCapabilities(artifact.access).canManage;
+  const canManage = isManageableArtifact(artifact);
   const location = item.location;
   const show = location.kind === 'discussion' && commands ? {
     key: 'storage.item.show_in_message',
@@ -1040,38 +1039,48 @@ function StorageItemSelection(props: Readonly<{ store: ListMultiSelectionStore; 
   const commands = React.useContext(ItemCommandsContext);
   const forget = (key: string) => props.store.setSelectedKeys([...props.store.getSnapshot().selectedKeys].filter(value => value !== key));
   const rows = props.items.filter(item => selected.selectedKeys.has(item.key));
-  const artifacts = rows.filter(item => item.kind === 'artifacts' && item.row?.artifact.isDecrypted !== false
-    && readArtifactAccessCapabilities(item.row?.artifact.access).canManage);
+  const artifacts = rows.flatMap(item => {
+    const artifact = item.row?.artifact ?? null;
+    return item.kind === 'artifacts' && isManageableArtifact(artifact) ? [{ item, artifact }] : [];
+  });
   const versions = rows.filter(item => item.kind === 'artifactOldVersions' && item.viewerMayTrim);
-  const files = rows.filter(item => item.location.kind === 'discussion' && item.viewerMayRemove);
-  const run = async (verb: string) => {
-    const targets = verb === 'delete' ? artifacts : verb === 'trim' ? versions : files;
-    if (running || !targets.length || !commands) return;
+  const files = rows.flatMap(item => item.location.kind === 'discussion' && item.viewerMayRemove ? [{ item, location: item.location }] : []);
+  const run = async (verb: 'delete' | 'trim' | 'remove') => {
+    if (running || !commands) return;
+    let changedCount = 0;
+    const target = (item: AccountStorageItem, mutate: () => Promise<ActionExecuteResult | null>) => ({
+      label: itemTitle(item),
+      execute: async () => {
+        const result = await mutate();
+        if (result?.ok) {
+          changedCount += 1;
+          forget(item.key);
+        }
+        return result;
+      },
+    });
+    const targets = verb === 'delete'
+      ? artifacts.map(({ item, artifact }) => target(item, () => commands.artifactOperations.removeArtifact(artifact, false, false, 'bulk')))
+      : verb === 'trim' ? versions.map(item => target(item, () => commands.trim.run(item, false, false, 'bulk')))
+        : files.map(({ item, location }) => target(item, () => commands.removeFile.run({
+          discussionId: location.discussionId, messageId: location.messageId, blobId: location.attachmentId ?? item.id,
+          name: itemTitle(item), bytes: item.bytes ?? 0, discussionTitle: item.discussionFile?.discussionTitle ?? null,
+          own: item.discussionFile?.own === true,
+        }, false, false, 'bulk')));
+    if (!targets.length) return;
     setRunning(true);
     try {
       if (!await Modal.confirm(t('sessionsList.selectionSelectedCount', { count: targets.length }), t('approvals.irreversibleNote'), {
-        destructive: true, confirmText: verb === 'trim' ? t('artifacts.browser.storageView.items.deleteOldVersions')
+        destructive: true,
+        messageParagraphs: [
+          { text: targets.map(({ label }) => label).join('\n') },
+          { text: t('approvals.irreversibleNote'), irreversible: true },
+        ],
+        confirmText: verb === 'trim' ? t('artifacts.browser.storageView.items.deleteOldVersions')
           : verb === 'remove' ? t('artifacts.browser.storageView.discussion.removeFile') : t('artifacts.delete'),
       })) return;
       const { executeCatalogActionTargets } = await import('@/components/sessions/actions/openCatalogAction');
-      let changedCount = 0;
-      await executeCatalogActionTargets(targets.map(item => ({
-        label: itemTitle(item),
-        execute: async () => {
-          const artifact = item.row?.artifact;
-          const location = item.location;
-          const result = verb === 'delete' && artifact ? await commands.artifactOperations.removeArtifact(artifact, false, false)
-            : verb === 'trim' ? await commands.trim.run(item, false, false)
-              : location.kind === 'discussion' ? await commands.removeFile.run({ discussionId: location.discussionId, messageId: location.messageId,
-                blobId: location.attachmentId ?? item.id, name: itemTitle(item), bytes: item.bytes ?? 0,
-                discussionTitle: item.discussionFile?.discussionTitle ?? null, own: item.discussionFile?.own === true }, false, false) : null;
-          if (result?.ok) {
-            changedCount += 1;
-            forget(item.key);
-          }
-          return result;
-        },
-      })));
+      await executeCatalogActionTargets(targets);
       if (changedCount > 0) props.onChanged?.();
     } catch (error) {
       alertActionFailure(presentArtifactActionFailure(readArtifactActionFailure(error), t('artifacts.deleteError')));
@@ -1099,10 +1108,11 @@ function useTrimOldVersions(item: AccountStorageItem | null, onChanged?: () => v
   const client = React.useMemo(() => scope ? createArtifactActionsClient(scope, createMountedArtifactActionExecute(mounted.execute)) : null,
     [scope, mounted.execute]);
   const [busy, setBusy] = React.useState(false);
-  const run = React.useCallback(async (target = item, presentFailure = true, notifyChanged = true): Promise<ActionExecuteResult | null> => {
+  const run = React.useCallback(async (target = item, presentFailure = true, notifyChanged = true,
+    confirmation?: 'bulk'): Promise<ActionExecuteResult | null> => {
     const location = target?.location;
     if (!client || !target || location?.kind !== 'artifact' || target.kind !== 'artifactOldVersions' || busy) return null;
-    const confirmed = await confirmTrimOldVersions({ title: itemTitle(target), freesBytes: target.bytes ?? 0, limitAfter: null });
+    const confirmed = confirmation === 'bulk' || await confirmTrimOldVersions({ title: itemTitle(target), freesBytes: target.bytes ?? 0, limitAfter: null });
     if (!confirmed) return null;
     setBusy(true);
     try {

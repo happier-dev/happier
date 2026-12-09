@@ -33,12 +33,16 @@ export type ArtifactOperationCapabilities = Readonly<{
     canShare: boolean;
 }>;
 
+export function isManageableArtifact(artifact: DecryptedArtifact | null): artifact is DecryptedArtifact {
+    return artifact !== null && artifact.isDecrypted !== false && readArtifactAccessCapabilities(artifact.access).canManage;
+}
+
 /** Pure access & shareability policy shared by row actions, panes, and pages without per-row hooks. */
 export function readArtifactOperationCapabilities(artifact: DecryptedArtifact | null): ArtifactOperationCapabilities {
     const canRead = artifact !== null && artifact.isDecrypted !== false;
     const access = readArtifactAccessCapabilities(artifact?.access);
     const canEdit = canRead && access.canEdit;
-    const canManage = canRead && access.canManage;
+    const canManage = isManageableArtifact(artifact);
     const header = artifact?.rawHeader ?? artifact?.header ?? {};
     const sharing = getArtifactKindPolicyV1(header.kind);
     // A kind its owner lets people share and open by its address (a Review) is shared from its own page even when the
@@ -104,8 +108,9 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
     };
     const prepareRemoval = async (target: DecryptedArtifact): Promise<DecryptedArtifact | null> =>
         target.bodyVersion === undefined ? readRemovalArtifact(target) : target;
-    const removeArtifact = async (artifact: DecryptedArtifact, presentFailure = true, notifyDeleted = true): Promise<ActionExecuteResult | null> => {
-        if (artifact.isDecrypted === false || !readArtifactAccessCapabilities(artifact.access).canManage || deletingArtifactIdRef.current !== null) return null;
+    const removeArtifact = async (artifact: DecryptedArtifact, presentFailure = true, notifyDeleted = true,
+        confirmation?: 'bulk'): Promise<ActionExecuteResult | null> => {
+        if (!isManageableArtifact(artifact) || deletingArtifactIdRef.current !== null) return null;
         const header = artifact.rawHeader ?? artifact.header ?? {};
         const name = artifact.title || t('artifacts.untitled');
         const dashboard = header.kind === WIDGET_SURFACE_ARTIFACT_KIND_V1;
@@ -131,7 +136,7 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
             }
         }
         const confirmed = dashboard ? await confirmDashboardDelete(name)
-            : await Modal.confirm(t('artifacts.deleteConfirm', { name }), t('approvals.irreversibleNote'), {
+            : confirmation === 'bulk' || await Modal.confirm(t('artifacts.deleteConfirm', { name }), t('approvals.irreversibleNote'), {
                 confirmText: t('artifacts.delete'), destructive: true,
             });
         if (!confirmed || !mounted.isCurrent()) return null;

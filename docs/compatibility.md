@@ -6587,21 +6587,24 @@ effort, without retries or a compatibility shim.
 ## Artifact storage budget (unreleased 0.3)
 
 Account Storage inventory can include `artifactBilledBytes` when the Home has
-an Account Artifact limit. It is the same billed amount as `usedBytes` in the
-quota read. `storage.inventory.read` exposes the optional field to Plugin SDK
-callers. Approval records and their retained versions remain in physical
+an Account Artifact limit. It uses the quota read's `usedBytes`, including
+billed Community Index versions and active Team members' usage where the
+limit is pooled. Physical inventory remains Account-scoped.
+`storage.inventory.read` exposes the optional field to Plugin SDK callers.
+Approval records and their retained versions remain in physical
 storage, and the per-document limit still applies. Load matching Home,
 Protocol, CLI, Plugin SDK and app sources for this closed read projection.
 The current app reads the physical Artifact amount when an earlier Home omits
 the billed field.
 
-A client holding the summary for an Account or Discussion inventory can
-request `application/vnd.happier.storage-inventory-page+json` with its
-continuation cursor. The Home checks current Discussion access for scoped
-requests, validates the cursor and may return just `page`. Initial reads and
-clients using the standard media type receive the full shape. A newer client
-also accepts a full continuation from an earlier Home and retains the summary
-from its first page.
+A client holding a usable summary for the same Account or Discussion
+inventory can request `application/vnd.happier.storage-inventory-page+json`
+with a continuation cursor or on the first page of a different kind
+selection. The Home checks current Discussion access for scoped requests and
+validates any cursor. The app requests the full shape on cold entry, scope
+changes, mutation refresh and recovery. An earlier Home may return the full
+shape for a negotiated page. The client accepts it and retains the first
+page's summary across continuations.
 
 ## Artifact query hints (0.3 development)
 

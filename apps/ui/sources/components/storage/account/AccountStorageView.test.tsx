@@ -267,6 +267,8 @@ async function serve(limit: number | null, options: Readonly<{
   refuseNamesOnce?: boolean;
   /** The Home refuses the first ask for the next page with its typed cursor refusal. */
   refuseNextOnce?: boolean;
+  continuation?: Promise<Response>;
+  totalAfterMutation?: number;
 }> = {}) {
   let refuseFirst = options.refuseFirstOnce === true;
   let refuseNext = options.refuseNextOnce === true;
@@ -306,15 +308,17 @@ async function serve(limit: number | null, options: Readonly<{
           refuseFirst = false;
           return Response.json({ error: 'storage_size_out_of_range' }, { status: 503 });
         }
+        if (next && options.continuation) return options.continuation;
         if (next && refuseNext) {
           refuseNext = false;
           return Response.json({ error: 'invalid_storage_inventory_cursor' }, { status: 400 });
         }
-        if (next && request.headers.get('accept') === STORAGE_INVENTORY_PAGE_ACCEPT_V1) {
-          return Response.json({ page: { items: second } });
+        if (request.headers.get('accept') === STORAGE_INVENTORY_PAGE_ACCEPT_V1) {
+          return Response.json({ page: next ? { items: second } : { items: first, nextCursor: 'page-2' } });
         }
         return Response.json({ ...(options.summary ?? { ...inventory(limit), ...(options.counts ? { kinds: COUNTED_KINDS } : {}) }),
           ...(options.artifactBilledBytes === undefined ? {} : { artifactBilledBytes: options.artifactBilledBytes }),
+          ...(mutations.length > 0 && options.totalAfterMutation !== undefined ? { totalBytes: options.totalAfterMutation } : {}),
           page: next ? { items: second } : { items: first, nextCursor: 'page-2' } });
       }
       if (request.path === '/v1/discussions/messages/read' && request.method === 'POST') {
@@ -522,6 +526,62 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
     }
   });
 
+  it.each(['success', 'refusal'])('ignores a stale continuation %s after a mutation refresh', async (settlement) => {
+    let finish!: (response: Response) => void;
+    const continuation = new Promise<Response>(resolve => { finish = resolve; });
+    const updatedTotal = 73_000_000;
+    const disconnect = await serve(null, { continuation, totalAfterMutation: updatedTotal });
+    const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
+      await layOut(screen, 'storage:collection:stage');
+      await vi.waitFor(() => expect(itemOrder(screen)).toContain(LARGE));
+      await act(async () => { invokeTestInstanceHandler(screen.findHostByTestId('storage:items:more'), 'onPress'); });
+      await vi.waitFor(() => expect(inventoryReads).toHaveLength(2));
+      const collection = screen.findAll(node => node.props.testID === 'storage:collection' && node.props.model).at(0)!;
+      await act(async () => { collection.props.selection.multiple.store.setSelectedKeys([LARGE]); });
+      const bar = screen.findAll(node => node.props.testID === 'storage:selection' && node.props.actions).at(0)!;
+      await act(async () => { bar.props.actions.find((action: { id: string }) => action.id === 'delete').onPress(); });
+      await vi.waitFor(() => expect(textOf(screen.findHostByTestId('storage:account-figure'))).toContain(storage(updatedTotal)));
+      expect(inventoryReads).toHaveLength(3);
+      expect(inventoryAccepts[2]).not.toBe(STORAGE_INVENTORY_PAGE_ACCEPT_V1);
+      await act(async () => { finish(settlement === 'success' ? Response.json({ page: { items: PAGE_2 } })
+        : Response.json({ error: 'invalid_storage_inventory_cursor' }, { status: 400 })); });
+      await vi.waitFor(() => expect(screen.findHostByTestId('storage:items:more') ?? screen.findHostByTestId('storage:items:more-failed')
+        ?? screen.findHostByTestId(`storage:item:${UNKNOWN}`)).not.toBeNull());
+      expect(itemOrder(screen)).not.toContain(UNKNOWN);
+      expect(screen.findHostByTestId('storage:items:more-failed')).toBeNull();
+      expect(screen.findHostByTestId('storage:items:more')).not.toBeNull();
+    } finally { await screen.unmount(); await disconnect(); }
+  });
+
+  it('excludes a selected Artifact with an unavailable header from confirmation and dispatch', async () => {
+    const missing = { ...PAGE_2[0]!, id: 'missing-header', location: { kind: 'artifact', artifactId: 'missing-header' } };
+    const disconnect = await serve(null, { pages: [[...PAGE_1, missing], []] });
+    const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
+      await layOut(screen, 'storage:collection:stage');
+      await vi.waitFor(() => expect(textOf(screen.findHostByTestId(`storage:item:${LARGE}`))).toContain('Q4 launch plan'));
+      expect(itemOrder(screen)).toContain('missing-header');
+      const collection = screen.findAll(node => node.props.testID === 'storage:collection' && node.props.model).at(0)!;
+      const store = collection.props.selection.multiple.store;
+      await act(async () => { store.setSelectedKeys([LARGE, 'missing-header']); });
+      const bar = screen.findAll(node => node.props.testID === 'storage:selection' && node.props.actions).at(0)!;
+      const { Modal } = await import('@/modal');
+      const confirm = vi.mocked(Modal.confirm);
+      confirm.mockClear();
+      confirm.mockResolvedValueOnce(false);
+      await act(async () => { bar.props.actions.find((action: { id: string }) => action.id === 'delete').onPress(); });
+      expect(mutations).toEqual([]);
+      expect(confirm.mock.calls[0]?.[0]).toBe('sessionsList.selectionSelectedCount(count=1)');
+      expect(confirm.mock.calls[0]?.[2]?.messageParagraphs?.[0]?.text).toBe('Q4 launch plan');
+      await act(async () => { bar.props.actions.find((action: { id: string }) => action.id === 'delete').onPress(); });
+      await vi.waitFor(() => expect(mutations).toEqual([{ method: 'DELETE', path: `/v1/artifacts/${LARGE}/revision/1/1` }]));
+      expect([...store.getSnapshot().selectedKeys]).toEqual(['missing-header']);
+    } finally { await screen.unmount(); await disconnect(); }
+  });
+
   it('shows the typed first-page storage refusal and retries that same page', async () => {
     const disconnect = await serve(null, { refuseFirstOnce: true });
     try {
@@ -648,8 +708,12 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
       const bar = () => screen.findAll(node => node.props.testID === 'storage:selection' && node.props.actions).at(0);
       await vi.waitFor(() => expect(bar()?.props.actions.find((action: { id: string }) => action.id === verb)?.disabled).toBe(false));
       expect(mutations).toEqual([]);
+      const { Modal } = await import('@/modal');
+      const confirm = vi.mocked(Modal.confirm);
+      confirm.mockClear();
       await act(async () => { await bar()!.props.actions.find((action: { id: string }) => action.id === verb).onPress(); });
       await vi.waitFor(() => expect(mutations.some(request => request.method === 'DELETE' && request.path.includes(path))).toBe(true));
+      expect(confirm).toHaveBeenCalledTimes(1);
     } finally { await screen.unmount(); await disconnect(); }
   });
 
@@ -859,6 +923,7 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
         // Narrowing the list pages one kind; the counts stay the inventory's.
         await act(async () => { filterBar(screen).props.onSelectTab('accountPets'); });
         await vi.waitFor(() => expect(inventoryReads.at(-1)?.searchParams.get('kinds')).toBe('accountPets'));
+        expect(inventoryAccepts.at(-1)).toBe(STORAGE_INVENTORY_PAGE_ACCEPT_V1);
         expect(filterTabs(screen).find((tab) => tab.id === 'artifacts')?.count).toBe('214');
       } finally {
         await screen.unmount();

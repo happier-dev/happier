@@ -9,6 +9,9 @@ import { useArtifacts } from '@/sync/store/hooks';
 import { useArtifactStorageUsage, useStorageInventoryRead } from './artifactActionsClient';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
+// Settle the lazy executor import before measuring the hook's reads and renders.
+await import('@/sync/ops/actions/defaultActionExecutor');
+
 const initialState = getStorage().getState();
 let disposeHome: (() => Promise<void>) | undefined;
 afterEach(async () => {
@@ -41,7 +44,7 @@ describe('Artifacts storage meter', () => {
         getStorage().getState().addArtifact(header);
         const hook = await renderHook(useArtifactStorageUsage);
         const countReads = () => served.requests.filter(request => request.path === '/v1/artifacts/storage/usage').length;
-        expect(countReads()).toBe(1);
+        await vi.waitFor(() => expect(countReads()).toBe(1));
         expect(served.requests.find(request => request.path === '/v1/artifacts/storage/usage')
             ?.url.searchParams.get('kinds')).toBe('');
         const opened = { ...header, body: 'Notes' };
@@ -55,11 +58,9 @@ describe('Artifacts storage meter', () => {
         await flushHookEffects();
         expect(countReads()).toBe(1);
         await act(async () => { getStorage().getState().updateArtifact({ ...opened, headerVersion: 2 }); });
-        await flushHookEffects();
-        expect(countReads()).toBe(2);
+        await vi.waitFor(() => expect(countReads()).toBe(2));
         await act(async () => { getStorage().getState().updateArtifact({ ...opened, headerVersion: 2, storageMode: 'e2ee' }); });
-        await flushHookEffects();
-        expect(countReads()).toBe(3);
+        await vi.waitFor(() => expect(countReads()).toBe(3));
         await act(async () => { getStorage().setState({ artifactsLoaded: true }); });
         await flushHookEffects();
         expect(countReads()).toBe(3);
@@ -81,18 +82,15 @@ describe('Artifacts storage meter', () => {
             header: { title: 'Notes' }, headerVersion: 1, bodyVersion: 1, seq: 1,
             body: 'Notes', createdAt: 1, updatedAt: 1, access: 'owner', storageMode: 'plain' };
         const hook = await renderHook(useArtifactStorageUsage);
-        await flushHookEffects();
-        expect(hook.getCurrent()?.totalBytes).toBe(100);
+        await vi.waitFor(() => expect(hook.getCurrent()?.totalBytes).toBe(100));
 
         usedBytes = 300;
         await act(async () => { getStorage().getState().addArtifact(artifact); });
-        await flushHookEffects();
-        expect(hook.getCurrent()?.totalBytes).toBe(300);
+        await vi.waitFor(() => expect(hook.getCurrent()?.totalBytes).toBe(300));
 
         usedBytes = 550;
         await act(async () => { getStorage().getState().updateArtifact({ ...artifact, body: 'Updated', bodyVersion: 2 }); });
-        await flushHookEffects();
-        expect(hook.getCurrent()?.totalBytes).toBe(550);
+        await vi.waitFor(() => expect(hook.getCurrent()?.totalBytes).toBe(550));
 
         usageUnavailable = true;
         await act(async () => { getStorage().getState().updateArtifact({ ...artifact, bodyVersion: 3 }); });
@@ -103,13 +101,11 @@ describe('Artifacts storage meter', () => {
         usedBytes = 800;
         usageUnavailable = false;
         await act(async () => { getStorage().getState().updateArtifact({ ...artifact, bodyVersion: 4 }); });
-        await flushHookEffects();
-        expect(hook.getCurrent()?.totalBytes).toBe(800);
+        await vi.waitFor(() => expect(hook.getCurrent()?.totalBytes).toBe(800));
 
         usedBytes = 0;
         await act(async () => { getStorage().getState().deleteArtifact(artifact.id); });
-        await flushHookEffects();
-        expect(hook.getCurrent()?.totalBytes).toBe(0);
+        await vi.waitFor(() => expect(hook.getCurrent()?.totalBytes).toBe(0));
         await hook.unmount();
     });
 
@@ -129,17 +125,16 @@ describe('Artifacts storage meter', () => {
         const secondScope = { serverId: served.homes.second!.id, accountId: 'second-owner' };
         getStorage().setState({ profileScope: firstScope, settingsScope: firstScope });
         const hook = await renderHook(useArtifactStorageUsage);
-        await flushHookEffects();
-        expect(hook.getCurrent()).toEqual(usage);
+        await vi.waitFor(() => expect(hook.getCurrent()).toEqual(usage));
 
         await act(async () => { getStorage().setState({ profileScope: secondScope, settingsScope: secondScope }); });
         await hook.rerender();
         await flushHookEffects();
         expect(hook.getCurrent()).toBeNull();
-        expect(served.requests.filter((request) => request.path === '/v1/artifacts/storage/usage')
+        await vi.waitFor(() => expect(served.requests.filter((request) => request.path === '/v1/artifacts/storage/usage')
             .map((request) => [request.home, request.accountId])).toEqual([
                 ['first', 'first-owner'], ['second', 'second-owner'],
-            ]);
+            ]));
         await hook.unmount();
     });
 
@@ -159,25 +154,21 @@ describe('Artifacts storage meter', () => {
         const scope = { serverId: served.homes.owner!.id, accountId: 'owner' };
         const selection = { home: scope, followStorageRevision: false, scope: { kind: 'discussion' as const, discussionId: 'gone' } };
         const hook = await renderHook(() => useStorageInventoryRead(selection));
-        await flushHookEffects();
-        expect(hook.getCurrent().status).toBe('failed');
+        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('failed'));
         expect(hook.getCurrent().failure?.code).toBe('discussion_not_found');
 
         refuseFirst = false;
         await act(async () => { hook.getCurrent().retry(); });
-        await flushHookEffects();
-        expect(hook.getCurrent().status).toBe('ready');
+        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
         expect(hook.getCurrent().failure).toBeNull();
         await act(async () => { hook.getCurrent().more?.(); });
-        await flushHookEffects();
+        await vi.waitFor(() => expect(hook.getCurrent().moreFailure?.code).toBe('invalid_storage_inventory_cursor'));
         // The page already read stays; the next page's refusal carries its own code, and More asks for the same page again.
         expect(hook.getCurrent().inventory?.totalBytes).toBe(100);
-        expect(hook.getCurrent().moreFailure?.code).toBe('invalid_storage_inventory_cursor');
         expect(hook.getCurrent().more).not.toBeNull();
         await act(async () => { hook.getCurrent().more?.(); });
-        await flushHookEffects();
-        expect(served.requests.filter(request => request.path === '/v1/artifacts/storage/usage')
-            .map(request => request.url.searchParams.get('cursor'))).toEqual([null, null, 'page-2', 'page-2']);
+        await vi.waitFor(() => expect(served.requests.filter(request => request.path === '/v1/artifacts/storage/usage')
+            .map(request => request.url.searchParams.get('cursor'))).toEqual([null, null, 'page-2', 'page-2']));
         await hook.unmount();
     });
 });

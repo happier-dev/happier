@@ -5,7 +5,7 @@ import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
-import { checkArtifactStorageBudgetInTx, readArtifactStorageUsageInTx } from './artifactStorageService';
+import { checkArtifactStorageBudgetInTx, readArtifactStorageUsageInTx, readStorageInventoryInTx } from './artifactStorageService';
 
 describe('paid Team Artifact storage', () => {
     let close: () => Promise<void>;
@@ -44,14 +44,24 @@ describe('paid Team Artifact storage', () => {
             id: randomUUID(), accountId: owner!.id, header: new Uint8Array(4), body: new Uint8Array(8),
             headerVersion: 1, bodyVersion: 1, dataEncryptionKey: new Uint8Array(1),
         } });
-        expect(await inTx(tx => readArtifactStorageUsageInTx(tx, member!.id)))
-            .toMatchObject({ limitBytes: 20, usedBytes: 12 });
+        await db.communityIndexListing.create({ data: {
+            slug: randomUUID(), kind: 'skill', publisherAccountId: member!.id, publisherByline: 'Member',
+            title: 'Published skill', summary: '', markdownDescription: '', galleryKeys: [], tags: [], license: 'MIT',
+            versions: { create: { version: '1.0.0', payloadBytes: new Uint8Array(3), byteSize: 3n } },
+        } });
+        const { usage, inventory } = await inTx(async tx => ({
+            usage: await readArtifactStorageUsageInTx(tx, member!.id),
+            inventory: await readStorageInventoryInTx(tx, member!.id, {}),
+        }));
+        expect(usage).toMatchObject({ limitBytes: 20, usedBytes: 15 });
+        expect(inventory).toMatchObject({ artifactLimitBytes: usage.limitBytes, artifactBilledBytes: usage.usedBytes,
+            totalBytes: 0, page: { items: [] } });
         expect(await inTx(tx => readArtifactStorageUsageInTx(tx, individual!.id)))
             .toMatchObject({ limitBytes: 10, usedBytes: 0 });
         const project = (nextBodyBytes: number) => inTx(tx => checkArtifactStorageBudgetInTx(tx, {
             accountId: member!.id, freshCreate: true, nextKind: null, nextHeaderBytes: 0, nextBodyBytes,
         }));
-        expect(await project(8)).toBeNull();
-        expect(await project(9)).toMatchObject({ error: 'quota_exceeded', budget: 'account', limitBytes: 20, usedBytes: 21 });
+        expect(await project(5)).toBeNull();
+        expect(await project(6)).toMatchObject({ error: 'quota_exceeded', budget: 'account', limitBytes: 20, usedBytes: 21 });
     });
 });

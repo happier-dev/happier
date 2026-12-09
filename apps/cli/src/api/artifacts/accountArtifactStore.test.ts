@@ -3726,6 +3726,16 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     await expect(store.read('artifact-1')).rejects.toMatchObject({ code: 'artifact_read_invalid' });
   });
 
+  it.each([[403, 'present_user_required'], [503, 'artifact_content_unavailable']] as const)(
+    'preserves trim refusal %s %s', async (status, code) => {
+      const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: null },
+        getAccountEncryptionMode: async () => 'plain' });
+      mockDelete.mockResolvedValueOnce({ status, data: { error: code } });
+      await expect(store.trimRevisions('artifact-1')).rejects.toMatchObject({ code,
+        ...(status === 403 ? { effectAttempted: false } : {}) });
+    },
+  );
+
   it('passes cancellation through Artifact delete without inventing a revision precondition', async () => {
     const store = createAccountArtifactStore({
       credentials: { token: 'token', encryption: null },

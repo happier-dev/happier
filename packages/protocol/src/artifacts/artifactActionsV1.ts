@@ -1,4 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
+import { projectConfirmedActionHttpRefusal } from '../actions/executor/actionFailureEnvelope.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ArtifactCreateIdV1Schema } from './artifactIdV1.js';
 import { ARTIFACT_LIST_SORTS_V1 } from './artifactListPageV1.js';
@@ -156,6 +158,16 @@ export type ArtifactStorageUsageV1 = z.infer<typeof ArtifactStorageUsageV1Schema
 export const ArtifactRevisionTrimResultV1Schema = lazyZodSchema(() => z.strictObject({
   ...subject.shape, freedBytes: ArtifactStoredSizeBytesV1Schema.def.innerType, storageUsage: ArtifactStorageUsageV1Schema,
 }));
+/** The trim route's typed refusals. Older Homes may still return untyped HTTP errors. */
+export function readArtifactRevisionTrimHttpFailureV1(status: number, payload: unknown): ActionExecuteFailure | null {
+  const error = payload && typeof payload === 'object' ? Reflect.get(payload, 'error') : undefined;
+  if ((status === 403 && error === 'present_user_required')
+    || (status === 503 && error === 'artifact_content_unavailable')) {
+    return projectConfirmedActionHttpRefusal<ActionExecuteFailure>({ ok: false, errorCode: error, error }, status, payload);
+  }
+  return null;
+}
+
 export const StorageInventoryKindV1Schema = z.enum([
   'artifacts', 'artifactOldVersions', 'pluginArtifacts', 'discussionAttachments', 'accountPets',
   'pluginCollections', 'profilePictures', 'avatars', 'teamLogos',
@@ -174,8 +186,7 @@ export const StorageInventoryInputV1Schema = z.strictObject({
 export type StorageInventoryInputV1 = z.infer<typeof StorageInventoryInputV1Schema>;
 
 export function storageInventoryAcceptV1(input: StorageInventoryInputV1): string | undefined {
-  return input.rowsOnly === true && input.cursor !== undefined
-    ? STORAGE_INVENTORY_PAGE_ACCEPT_V1 : undefined;
+  return input.rowsOnly === true ? STORAGE_INVENTORY_PAGE_ACCEPT_V1 : undefined;
 }
 
 export function createStorageInventoryQueryV1(input: StorageInventoryInputV1): string {

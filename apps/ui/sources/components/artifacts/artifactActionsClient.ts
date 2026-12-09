@@ -195,7 +195,7 @@ export function useArtifactActionsClient(home?: ServerAccountScope | null): Arti
     );
 }
 
-/** The Account's storage read and where it stands: `failed` only while no read of this scope has landed. */
+/** Storage for the current selection, with a summary that consecutive selections in the same scope can share. */
 export type StorageInventoryRead = Readonly<{
     /** The first page's summary (totals, per-kind sizes, the limit), as the storage read owner reports it. */
     inventory: StorageInventoryV1 | null;
@@ -225,60 +225,87 @@ type StorageInventorySelection = Readonly<Pick<StorageInventoryInputV1, 'scope' 
      */
     followStorageRevision?: boolean;
 }>;
+
+type StorageInventoryPages = readonly [StorageInventoryV1 | StorageInventoryContinuationV1, ...(StorageInventoryV1 | StorageInventoryContinuationV1)[]];
+type StorageInventorySnapshot = Readonly<{
+    client: ArtifactActionsClient;
+    scopeKey: string;
+    key: string;
+    storageRevision: number;
+    attempt: number;
+    summary: StorageInventoryV1;
+    pages: StorageInventoryPages;
+    moreFailure: ArtifactActionFailure | null;
+}>;
 const NO_STORAGE_ITEMS: readonly StorageInventoryItemV1[] = Object.freeze([]);
 
 /**
  * Read the active Account's authoritative storage (`storage.inventory.read`, largest first) on mount, whenever stored
  * Artifact versions change, and on Try again, one Action read per page; `more` reads the owner's next page. Retain the
- * last successful read during refresh (a failed refresh keeps it); never carry it to another Account or selection. The
- * server, not the retained local heads, accounts for storage and revision bytes.
+ * last successful pages during refresh. Kind switches can reuse the same scope's settled summary while replacing its
+ * pages. The server accounts for storage and revision bytes.
  */
 export function useStorageInventoryRead(selection?: StorageInventorySelection): StorageInventoryRead {
     const client = useArtifactActionsClient(selection?.home);
     const follow = selection?.followStorageRevision !== false;
     const storageRevision = useStorage((state) => (follow ? state.artifactsStorageRevision : 0));
     const [attempt, setAttempt] = React.useState(0);
-    const key = JSON.stringify({ scope: selection?.scope ?? null, kinds: selection?.kinds ?? null });
+    const scopeKey = JSON.stringify(selection?.scope ?? null);
+    const key = JSON.stringify([scopeKey, selection?.kinds ?? null]);
     const input = React.useMemo((): StorageInventoryInputV1 => ({
         ...(selection?.scope ? { scope: selection.scope } : {}), ...(selection?.kinds ? { kinds: [...selection.kinds] } : {}), sort: 'size_desc',
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the selection's value, not its identity, keys the read.
     }), [key]);
-    const [snapshot, setSnapshot] = React.useState<Readonly<{ client: ArtifactActionsClient; key: string; pages: readonly [StorageInventoryV1, ...(StorageInventoryV1 | StorageInventoryContinuationV1)[]] }> | null>(null);
+    const [snapshot, setSnapshot] = React.useState<StorageInventorySnapshot | null>(null);
     const [failed, setFailed] = React.useState<Readonly<{ client: ArtifactActionsClient; key: string; failure: ArtifactActionFailure }> | null>(null);
-    const [moreFailed, setMoreFailed] = React.useState<Readonly<{ client: ArtifactActionsClient; key: string; cursor: string;
-        failure: ArtifactActionFailure }> | null>(null);
-    const [loadingMore, setLoadingMore] = React.useState(false);
+    const [loadingMorePages, setLoadingMorePages] = React.useState<StorageInventoryPages | null>(null);
+    const sameScope = snapshot && snapshot.client === client && snapshot.scopeKey === scopeKey ? snapshot : null;
+    const readHeldSummary = React.useEffectEvent(() =>
+        input.kinds?.length !== 0 && sameScope && sameScope.attempt === attempt
+            && sameScope.storageRevision === storageRevision && failed === null ? sameScope.summary : null);
     React.useEffect(() => {
         if (!client) return;
         let current = true;
-        void client.storageUsage(input).then((outcome) => {
+        const held = readHeldSummary();
+        void client.storageUsage(held ? { ...input, rowsOnly: true } : input).then((outcome) => {
             if (!current) return;
-            if (outcome.ok && 'totalBytes' in outcome.value) { setSnapshot({ client, key, pages: [outcome.value] }); setFailed(null); setMoreFailed(null); }
-            else setFailed({ client, key, failure: outcome.ok ? { code: 'artifact_action_failed' } : outcome.failure });
+            if (!outcome.ok) {
+                setFailed({ client, key, failure: outcome.failure });
+                return;
+            }
+            // An earlier Home returns a full page and can refresh the summary as well.
+            const summary = 'totalBytes' in outcome.value ? outcome.value : held;
+            if (!summary) {
+                setFailed({ client, key, failure: { code: 'artifact_action_failed' } });
+                return;
+            }
+            setSnapshot({ client, scopeKey, key, storageRevision, attempt, summary, pages: [outcome.value], moreFailure: null });
+            setFailed(null);
         }, () => { if (current) setFailed({ client, key, failure: { code: 'artifact_action_failed' } }); });
         return () => { current = false; };
-    }, [client, input, key, storageRevision, attempt]);
-    const pages = snapshot && snapshot.client === client && snapshot.key === key ? snapshot.pages : null;
+    }, [client, input, key, scopeKey, storageRevision, attempt]);
+    const selected = sameScope?.key === key ? sameScope : null;
+    const pages = selected?.pages ?? null;
+    const loadingMore = pages !== null && loadingMorePages === pages;
     const nextCursor = pages?.[pages.length - 1]?.page?.nextCursor;
     const more = React.useCallback(() => {
         if (!client || !pages || !nextCursor || loadingMore) return;
-        setLoadingMore(true);
-        // A refused next page keeps the pages already read and the same cursor: More (the Retry) asks for it again.
-        const refused = (failure: ArtifactActionFailure) => setMoreFailed({ client, key, cursor: nextCursor, failure });
-        void client.storageUsage({ ...input, cursor: nextCursor, rowsOnly: true }).then((outcome) => {
-            if (!outcome.ok) { refused(outcome.failure); return; }
-            setMoreFailed(null);
-            setSnapshot((previous) => previous && previous.client === client && previous.key === key
-                ? { ...previous, pages: [...previous.pages, outcome.value] } : previous);
-        }, () => refused({ code: 'artifact_action_failed' })).finally(() => setLoadingMore(false));
-    }, [client, input, key, loadingMore, nextCursor, pages]);
-    const inventory = pages?.[0] ?? null;
+        setLoadingMorePages(pages);
+        // This cursor belongs to the exact pages that supplied it, even when a refresh returns the same cursor.
+        const settle = (next: StorageInventoryPages, moreFailure: ArtifactActionFailure | null) =>
+            setSnapshot(previous => previous?.pages === pages ? { ...previous, pages: next, moreFailure } : previous);
+        void client.storageUsage({ ...input, cursor: nextCursor, rowsOnly: true }).then(outcome => {
+            if (outcome.ok) settle([...pages, outcome.value], null);
+            else settle(pages, outcome.failure);
+        }, () => settle(pages, { code: 'artifact_action_failed' }))
+            .finally(() => setLoadingMorePages(previous => previous === pages ? null : previous));
+    }, [client, input, loadingMore, nextCursor, pages]);
+    const inventory = sameScope?.summary ?? null;
     const items = React.useMemo(() => pages ? pages.flatMap((page) => page.page?.items ?? []) : NO_STORAGE_ITEMS, [pages]);
     const retry = React.useCallback(() => { setFailed(null); setAttempt((value) => value + 1); }, []);
-    const failure = inventory === null && client !== null && failed?.client === client && failed.key === key ? failed.failure : null;
-    const status = inventory !== null ? 'ready' : failure !== null ? 'failed' : 'loading';
-    const moreFailure = moreFailed && moreFailed.client === client && moreFailed.key === key && moreFailed.cursor === nextCursor
-        ? moreFailed.failure : null;
+    const failure = !selected && client !== null && failed?.client === client && failed.key === key ? failed.failure : null;
+    const status = selected ? 'ready' : failure !== null ? 'failed' : 'loading';
+    const moreFailure = selected?.moreFailure ?? null;
     return React.useMemo(() => ({ inventory, items, status, failure, retry, more: nextCursor ? more : null, loadingMore, moreFailure }),
         [inventory, items, status, failure, retry, nextCursor, more, loadingMore, moreFailure]);
 }

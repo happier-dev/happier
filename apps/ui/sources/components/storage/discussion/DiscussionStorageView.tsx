@@ -154,9 +154,8 @@ export function DiscussionStorageView(props: Readonly<{
                     lead={size === null ? null : props.fileCount === null || props.fileCount === undefined
                         ? t('artifacts.browser.storageView.say.stored', { size })
                         : t('artifacts.browser.storageView.discussion.say', { size, count: String(props.fileCount) })}
-                    // A participant's total is what they can see, not the Discussion's whole: the body says so.
-                    text={props.participant !== true ? t('artifacts.browser.storageView.discussion.sayBody')
-                        : props.discussionTitle ? t('artifacts.browser.storageView.discussion.sayVisible', { title: props.discussionTitle })
+                    text={props.participant === false ? t('artifacts.browser.storageView.discussion.sayBody')
+                        : props.participant === true && props.discussionTitle ? t('artifacts.browser.storageView.discussion.sayVisible', { title: props.discussionTitle })
                             : t('artifacts.browser.storageView.discussion.sayVisibleUnnamed')} />
             )}
             {props.presentation === 'pane' && props.accountTotalBytes !== null ? (
