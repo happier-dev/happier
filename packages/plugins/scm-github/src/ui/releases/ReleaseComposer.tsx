@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { formatGithubDateTime } from '../githubIntlCache.js';
 import {
   Action,
   Banner,
@@ -319,10 +320,10 @@ function ComposerSheet(
                 'plugins.github.releases.compose.foot.rate',
                 'GitHub resets the limit at {time}. Your notes stay here.',
                 {
-                  time: new Intl.DateTimeFormat(props.locale, {
+                  time: formatGithubDateTime(props.locale, 'time', {
                     hour: 'numeric',
                     minute: '2-digit',
-                  }).format(failure.retryNotBeforeMs),
+                  }, failure.retryNotBeforeMs),
                 },
               ),
         tone: 'secondary' as const,

@@ -17,9 +17,9 @@ const KIND_REFERENCE_SEPARATOR: Readonly<Record<GitlabKindId, string>> = {
   issue: '#',
 };
 
-const KIND_WEB_SEGMENT: Readonly<Record<GitlabKindId, string>> = {
-  'merge-request': 'merge_requests',
-  issue: 'issues',
+const KIND_WEB_PATH_PATTERNS: Readonly<Record<GitlabKindId, RegExp>> = {
+  'merge-request': /^\/(.+?)(?:\/-)?\/merge_requests\//u,
+  issue: /^\/(.+?)(?:\/-)?\/issues\//u,
 };
 
 export type GitlabIdentityInput = Readonly<{
@@ -76,8 +76,7 @@ export function readGitlabProjectPath(
   } catch {
     return null;
   }
-  const segment = KIND_WEB_SEGMENT[kindId];
-  const match = new RegExp(`^/(.+?)(?:/-)?/${segment}/`, 'u').exec(parsed.pathname);
+  const match = KIND_WEB_PATH_PATTERNS[kindId].exec(parsed.pathname);
   const path = match?.[1];
   return path && path.includes('/') ? path.toLowerCase() : null;
 }

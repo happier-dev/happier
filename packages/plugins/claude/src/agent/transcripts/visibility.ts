@@ -69,8 +69,13 @@ function decodeXmlEntities(value: string): string {
         .replace(/&amp;/gu, '&');
 }
 
-function readXmlTag(source: string, tag: string): string | null {
-    const match = source.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'iu'));
+const SLASH_COMMAND_TAG_PATTERNS = {
+    'command-name': /<command-name>([\s\S]*?)<\/command-name>/iu,
+    'command-args': /<command-args>([\s\S]*?)<\/command-args>/iu,
+} as const;
+
+function readXmlTag(source: string, tag: keyof typeof SLASH_COMMAND_TAG_PATTERNS): string | null {
+    const match = SLASH_COMMAND_TAG_PATTERNS[tag].exec(source);
     const value = match?.[1];
     if (value === undefined) return null;
     const normalized = decodeXmlEntities(stripClaudeAnsiControlSequences(value)).replace(/\s+/gu, ' ').trim();

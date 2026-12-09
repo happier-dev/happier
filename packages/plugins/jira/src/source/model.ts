@@ -87,6 +87,7 @@ export function projectJiraIssue(issue: JiraIssue, origin: string, viewerId: str
     if (object(fields.creator).accountId === viewerId) involvement.push('author');
     if (object(fields.assignee).accountId === viewerId) involvement.push('assignee');
     if (object(fields.watches).isWatching === true) involvement.push('subscribed');
+    const state = jiraState(fields.status);
     return {
         kind: 'present', localRef: jiraLocalRef(origin, issue.id),
         locator: { v: 1, displayPath: designation, webUrl: `${origin}/browse/${encodeURIComponent(issue.key)}` },
@@ -94,13 +95,15 @@ export function projectJiraIssue(issue: JiraIssue, origin: string, viewerId: str
             ...(fields.assignee === null ? { assigneeLabel: null } : assignee === undefined ? {} : { assigneeLabel: display(assignee, assignee) }),
             ...(authorLabel === undefined ? {} : { authorLabel }), ...(Number.isFinite(createdAtMs) ? { createdAtMs } : {}),
             ...(Number.isFinite(dueAtMs) ? { dueDate: fields.duedate } : {}),
-            ...(jiraState(fields.status).presentation === 'resolved' && Number.isFinite(completedAtMs) ? { completedAtMs } : {}),
-            state: jiraState(fields.status), relations: relations(issue, origin), facts,
+            ...(state.presentation === 'resolved' && Number.isFinite(completedAtMs) ? { completedAtMs } : {}),
+            state, relations: relations(issue, origin), facts,
             ...(truncated ? { projectionTruncated: true } : {}),
         }),
         viewer: { involvement }, ...(Number.isFinite(updated) ? { sourceUpdatedAtMs: updated } : {}),
     };
 }
+
+const JIRA_ADF_BLOCK_TYPES = new Set(['paragraph', 'heading', 'blockquote', 'codeBlock', 'listItem', 'tableRow']);
 
 /** ADF is projected to literal detail text; HTML and executable marks are never evaluated. */
 export function jiraAdfText(raw: unknown): string {
@@ -110,8 +113,13 @@ export function jiraAdfText(raw: unknown): string {
     if (node.type === 'hardBreak') return '\n';
     if (node.type === 'mention') return string(object(node.attrs).text) ?? '';
     if (node.type === 'inlineCard') return string(object(node.attrs).url) ?? '';
-    const content = Array.isArray(node.content) ? node.content.map(jiraAdfText).join('') : '';
-    return ['paragraph', 'heading', 'blockquote', 'codeBlock', 'listItem', 'tableRow'].includes(String(node.type)) ? `${content}\n` : content;
+    let content = '';
+    if (Array.isArray(node.content)) {
+        for (let index = 0; index < node.content.length; index += 1) {
+            content += jiraAdfText(node.content[index]);
+        }
+    }
+    return typeof node.type === 'string' && JIRA_ADF_BLOCK_TYPES.has(node.type) ? `${content}\n` : content;
 }
 
 /** Full values from Get issue, distinct from the normalized row projection. */

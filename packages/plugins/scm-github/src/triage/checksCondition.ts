@@ -217,8 +217,16 @@ function createChecksTraversal(input: ChecksInput) {
       checkRuns: { observations: rows, totalCount: rows.length, truncated: false, failure },
       commitStatuses: { observations: [], totalCount: 0, truncated: false, failure: null },
     });
-    const outcomes = tally ?? rows.map(readGithubCheckOutcomeV1).reduce((counts, outcome) => ({ ...counts, [outcome]: counts[outcome] + 1 }),
-      { failed: 0, pending: 0, passed: 0, neutral: 0, unknown: 0 });
+    let outcomes: GithubChecksOutcomeTallyV1;
+    if (tally !== null) {
+      outcomes = tally;
+    } else {
+      const counts = { failed: 0, pending: 0, passed: 0, neutral: 0, unknown: 0 };
+      for (const row of rows) {
+        counts[readGithubCheckOutcomeV1(row)] += 1;
+      }
+      outcomes = counts;
+    }
     const total = outcomes.failed + outcomes.pending + outcomes.passed + outcomes.neutral + outcomes.unknown;
     const selectedState = state ?? (total === 0 ? 'none' : outcomes.unknown > 0 ? 'unknown'
       : outcomes.failed > 0 ? 'failed' : outcomes.pending > 0 ? 'pending'

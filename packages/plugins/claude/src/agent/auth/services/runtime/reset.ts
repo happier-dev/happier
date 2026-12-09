@@ -43,6 +43,34 @@ function timingFromTimestamp(value: unknown, nowMs: number): ClaudeRuntimeResetT
   return retryAfterMs === null ? null : { retryAfterMs, resetAtMs };
 }
 
+let cachedZonedDateTimeCtor: typeof Intl.DateTimeFormat | undefined;
+const zonedDateTimeFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function getZonedDateTimeFormatter(timeZone: string): Intl.DateTimeFormat | null {
+  const ctor = typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function'
+    ? Intl.DateTimeFormat
+    : undefined;
+  if (ctor === undefined) return null;
+  if (ctor !== cachedZonedDateTimeCtor) {
+    zonedDateTimeFormatters.clear();
+    cachedZonedDateTimeCtor = ctor;
+  }
+  let formatter = zonedDateTimeFormatters.get(timeZone);
+  if (formatter === undefined) {
+    formatter = new ctor('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    });
+    zonedDateTimeFormatters.set(timeZone, formatter);
+  }
+  return formatter;
+}
+
 function readZonedParts(dateMs: number, timeZone: string): {
   year: number;
   month: number;
@@ -51,22 +79,33 @@ function readZonedParts(dateMs: number, timeZone: string): {
   minute: number;
 } | null {
   try {
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23',
-    }).formatToParts(new Date(dateMs));
-    const values = new Map(parts.map((part) => [part.type, part.value]));
-    const year = Number(values.get('year'));
-    const month = Number(values.get('month'));
-    const day = Number(values.get('day'));
-    const hour = Number(values.get('hour'));
-    const minute = Number(values.get('minute'));
-    if (![year, month, day, hour, minute].every(Number.isFinite)) return null;
+    const formatter = getZonedDateTimeFormatter(timeZone);
+    if (formatter === null) return null;
+    const parts = formatter.formatToParts(dateMs);
+    let year = Number.NaN;
+    let month = Number.NaN;
+    let day = Number.NaN;
+    let hour = Number.NaN;
+    let minute = Number.NaN;
+    for (let index = 0; index < parts.length; index += 1) {
+      const part = parts[index]!;
+      switch (part.type) {
+        case 'year': year = Number(part.value); break;
+        case 'month': month = Number(part.value); break;
+        case 'day': day = Number(part.value); break;
+        case 'hour': hour = Number(part.value); break;
+        case 'minute': minute = Number(part.value); break;
+      }
+    }
+    if (
+      !Number.isFinite(year)
+      || !Number.isFinite(month)
+      || !Number.isFinite(day)
+      || !Number.isFinite(hour)
+      || !Number.isFinite(minute)
+    ) {
+      return null;
+    }
     return { year, month, day, hour, minute };
   } catch {
     return null;
@@ -96,24 +135,28 @@ function zonedLocalDateTimeToUtcMs(params: Readonly<{
   return desiredAsUtc + (desiredAsUtc - observedAsUtc);
 }
 
+const MONTH_NAMES = [
+  'january',
+  'february',
+  'march',
+  'april',
+  'may',
+  'june',
+  'july',
+  'august',
+  'september',
+  'october',
+  'november',
+  'december',
+] as const;
+
 function parseMonthName(value: string | undefined): number | null {
   if (!value) return null;
-  const months = [
-    'january',
-    'february',
-    'march',
-    'april',
-    'may',
-    'june',
-    'july',
-    'august',
-    'september',
-    'october',
-    'november',
-    'december',
-  ];
-  const index = months.findIndex((month) => month.startsWith(value.toLowerCase()));
-  return index >= 0 ? index + 1 : null;
+  const lower = value.toLowerCase();
+  for (let index = 0; index < MONTH_NAMES.length; index += 1) {
+    if (MONTH_NAMES[index]!.startsWith(lower)) return index + 1;
+  }
+  return null;
 }
 
 function parseClock(hourText: string, minuteText: string | undefined, meridiemText: string): {

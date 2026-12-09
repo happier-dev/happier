@@ -10,7 +10,10 @@ export async function readJiraDetail(raw: unknown, context: JiraSourceContext): 
     const input = TriageGetInputV1Schema.parse(raw);
     try {
         const { client, configuration } = await openJiraInstance(input.instance, context, input.localRef);
-        const issue = await readExactJiraIssue(client, configuration, input.localRef.entryId);
+        const [issue, viewer] = await Promise.all([
+            readExactJiraIssue(client, configuration, input.localRef.entryId),
+            jiraViewer(client),
+        ]);
         const fields: { label: string; value: string }[] = [];
         const add = (label: string, value: unknown) => { if (typeof value === 'string' && value.length > 0) fields.push({ label, value }); };
         add('Issue type', object(issue.fields.issuetype).name);
@@ -29,6 +32,6 @@ export async function readJiraDetail(raw: unknown, context: JiraSourceContext): 
         if (Array.isArray(issue.fields.issuelinks)) add('Is blocked by', issue.fields.issuelinks
             .filter((raw) => String(object(object(raw).type).inward).toLowerCase() === 'is blocked by')
             .map((raw) => designation(object(raw).inwardIssue)).filter(Boolean).join('\n'));
-        return { kind: 'detail', observation: projectJiraIssue(issue, client.origin, await jiraViewer(client)), body: jiraAdfText(issue.fields.description), fields };
+        return { kind: 'detail', observation: projectJiraIssue(issue, client.origin, viewer), body: jiraAdfText(issue.fields.description), fields };
     } catch (error) { return { kind: 'failed', failure: jiraFailure(error) }; }
 }

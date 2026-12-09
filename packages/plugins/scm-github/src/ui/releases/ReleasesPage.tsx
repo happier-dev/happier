@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { PluginUiContextEnrichmentV1, RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { formatGithubDateTime, formatGithubNumber } from '../githubIntlCache.js';
 import {
   Badge,
   Banner,
@@ -148,10 +149,10 @@ function failureCopy(
                 'plugins.github.releases.state.rate.body',
                 'GitHub resets the limit at {time}.',
                 {
-                  time: new Intl.DateTimeFormat(undefined, {
+                  time: formatGithubDateTime(undefined, 'time', {
                     hour: 'numeric',
                     minute: '2-digit',
-                  }).format(failure.retryNotBeforeMs),
+                  }, failure.retryNotBeforeMs),
                 },
               ),
       };
@@ -191,10 +192,10 @@ function freshnessReason(
             'plugins.github.releases.fresh.rate',
             'GitHub resets the limit at {time}. Drafting still works.',
             {
-              time: new Intl.DateTimeFormat(undefined, {
+              time: formatGithubDateTime(undefined, 'time', {
                 hour: 'numeric',
                 minute: '2-digit',
-              }).format(failure.retryNotBeforeMs),
+              }, failure.retryNotBeforeMs),
             },
           );
     case 'permission': {
@@ -538,10 +539,10 @@ function ReleasesBody(
                 ? ''
                 : failure
                   ? t('plugins.github.releases.toolbar.asOf', 'As of {time}', {
-                      time: new Intl.DateTimeFormat(locale, {
+                      time: formatGithubDateTime(locale, 'time', {
                         hour: 'numeric',
                         minute: '2-digit',
-                      }).format(asOf),
+                      }, asOf),
                     })
                   : t(
                       'plugins.github.releases.toolbar.updated',
@@ -1156,7 +1157,6 @@ function EarlierRow(
   const t = usePluginTranslation();
   const { release } = props;
   const { name, tagName } = projectGithubReleaseIdentityV1(release);
-  const numbers = new Intl.NumberFormat(props.locale);
   const day =
     formatReleaseDayV1(
       release.draft
@@ -1179,19 +1179,19 @@ function EarlierRow(
           ? t('plugins.github.releases.row.noAssets', 'No assets')
           : assets === 1
             ? t('plugins.github.releases.row.assetsOne', '{count} asset', {
-                count: numbers.format(assets),
+                count: formatGithubNumber(props.locale, assets),
               })
             : t('plugins.github.releases.row.assets', '{count} assets', {
-                count: numbers.format(assets),
+                count: formatGithubNumber(props.locale, assets),
               }),
         total === null || total === 0
           ? null
           : total === 1
             ? t('plugins.github.releases.row.downloadsOne', '{count} download', {
-                count: numbers.format(total),
+                count: formatGithubNumber(props.locale, total),
               })
             : t('plugins.github.releases.row.downloads', '{count} downloads', {
-                count: numbers.format(total),
+                count: formatGithubNumber(props.locale, total),
               }),
         day,
       ]

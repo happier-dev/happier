@@ -19,6 +19,7 @@ import {
   useSurfaceContext,
 } from '@happier-dev/plugin-ui';
 import { formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
+import { formatGithubNumber } from '../../githubIntlCache.js';
 import { GITHUB_PLUGIN_ID } from '../../../observations/githubProviderContracts.js';
 import { readGithubOverviewCiContextV1, type GithubOverviewCiContextResultV1 } from '../../actions/overviewContext.js';
 import { useGithubCiBindingV1 } from '../../actions/useGithubCiBinding.js';
@@ -177,7 +178,7 @@ function GithubLatestReleaseGlance({ context }: Readonly<{ context: RenderContex
   const { assetCount } = projectGithubReleaseAssetFactsV1(release.assets);
   const fact = [
     release.author ?? null,
-    assetCount === null ? null : t('plugins.github.overview.release.assets', '{count} assets', { count: new Intl.NumberFormat(locale).format(assetCount) }),
+    assetCount === null ? null : t('plugins.github.overview.release.assets', '{count} assets', { count: formatGithubNumber(locale, assetCount) }),
   ].filter(Boolean).join(' · ');
   return (
     <WidgetGlanceRow

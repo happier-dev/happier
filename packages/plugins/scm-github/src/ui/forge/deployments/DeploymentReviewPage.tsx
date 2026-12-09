@@ -7,6 +7,7 @@ import {
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ScmHostingRepositoryIdentityV1 } from '@happier-dev/plugin-sdk/scm';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { formatGithubDateTime } from '../../githubIntlCache.js';
 import {
   Button,
   LoadingState,
@@ -270,10 +271,10 @@ function ReviewBody({
               'plugins.github.deploymentReview.waitUntil',
               'Waits until',
             ),
-            value: new Intl.DateTimeFormat(undefined, {
+            value: formatGithubDateTime(undefined, 'mediumShort', {
               dateStyle: 'medium',
               timeStyle: 'short',
-            }).format(new Date(approval.waitUntilMs)),
+            }, approval.waitUntilMs),
           },
         ]),
   ];

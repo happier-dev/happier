@@ -75,13 +75,24 @@ async function relationships(archive: DocumentArchive, path: string, budget: Bud
 }
 
 function enabled(node: XmlElement | undefined): boolean {
-    return node !== undefined && !['0', 'false', 'off'].includes(attribute(node, 'val') ?? '');
+    if (node === undefined) return false;
+    const val = attribute(node, 'val');
+    return val !== '0' && val !== 'false' && val !== 'off';
+}
+
+function descendantText(node: XmlElement, tagName: string): string {
+    let result = '';
+    for (const match of descendants(node, tagName)) {
+        result += textContent(match);
+    }
+    return result;
 }
 
 async function officeImages(archive: DocumentArchive, root: XmlElement, path: string, budget: Budget, signal?: AbortSignal) {
     const images = new Map<string, string>();
     const assets: ArtifactHtmlBundleV1['files'] = {};
-    const embeds = new Set([...descendants(root, 'blip')].map(node => attribute(node, 'embed')));
+    const embeds = new Set<string | undefined>();
+    for (const node of descendants(root, 'blip')) embeds.add(attribute(node, 'embed'));
     if (embeds.size > 0) {
         const relations = await relationships(archive, path, budget, signal);
         for (const id of embeds) {
@@ -114,17 +125,38 @@ function* wordParagraph(node: XmlElement, images: ReadonlyMap<string, string>): 
     yield `<${tag}>`;
     for (const run of descendants(node, 'r')) {
         const properties = element(run, 'rPr');
-        const tags = properties ? ([
-            ['b', 'strong'], ['i', 'em'], ['u', 'u'], ['strike', 's'],
-        ] as const).filter(([setting]) => enabled(element(properties, setting))).map(([, tag]) => tag) : [];
-        for (const inline of tags) yield `<${inline}>`;
-        for (const child of elements(run)) {
-            if (child.name === 't') yield escapeHtml(textContent(child));
-            if (child.name === 'br' || child.name === 'cr') yield '<br>';
-            if (child.name === 'tab') yield '\t';
-            if (child.name === 'drawing') yield* imageTags(child, images);
+        let openBold = false;
+        let openItalic = false;
+        let openUnderline = false;
+        let openStrike = false;
+        if (properties) {
+            let sawB = false;
+            let sawI = false;
+            let sawU = false;
+            let sawStrike = false;
+            for (const child of properties.children) {
+                if (typeof child === 'string') continue;
+                if (!sawB && child.name === 'b') { sawB = true; openBold = enabled(child); }
+                else if (!sawI && child.name === 'i') { sawI = true; openItalic = enabled(child); }
+                else if (!sawU && child.name === 'u') { sawU = true; openUnderline = enabled(child); }
+                else if (!sawStrike && child.name === 'strike') { sawStrike = true; openStrike = enabled(child); }
+            }
         }
-        for (const inline of tags.reverse()) yield `</${inline}>`;
+        if (openBold) yield '<strong>';
+        if (openItalic) yield '<em>';
+        if (openUnderline) yield '<u>';
+        if (openStrike) yield '<s>';
+        for (const child of run.children) {
+            if (typeof child === 'string') continue;
+            if (child.name === 't') yield escapeHtml(textContent(child));
+            else if (child.name === 'br' || child.name === 'cr') yield '<br>';
+            else if (child.name === 'tab') yield '\t';
+            else if (child.name === 'drawing') yield* imageTags(child, images);
+        }
+        if (openStrike) yield '</s>';
+        if (openUnderline) yield '</u>';
+        if (openItalic) yield '</em>';
+        if (openBold) yield '</strong>';
     }
     yield `</${tag}>`;
 }
@@ -185,7 +217,7 @@ function* sheetTable(node: XmlElement, sharedStrings: readonly string[]): Genera
             const value = cached ? textContent(cached) : '';
             const type = attribute(cell, 't');
             const label = type === 's' ? sharedStrings[Number(value)] ?? ''
-                : type === 'inlineStr' ? [...descendants(cell, 't')].map(textContent).join('')
+                : type === 'inlineStr' ? descendantText(cell, 't')
                     : type === 'b' ? value === '1' ? 'TRUE' : 'FALSE' : value;
             yield `<td>${escapeHtml(label)}</td>`;
         }
@@ -196,7 +228,7 @@ function* sheetTable(node: XmlElement, sharedStrings: readonly string[]): Genera
 
 function* slideBody(node: XmlElement, images: ReadonlyMap<string, string>): Generator<string> {
     for (const paragraph of descendants(node, 'p')) {
-        const label = [...descendants(paragraph, 't')].map(textContent).join('');
+        const label = descendantText(paragraph, 't');
         if (label) yield `<p>${escapeHtml(label)}</p>`;
     }
     yield* imageTags(node, images);
@@ -261,7 +293,7 @@ export async function previewOffice(
                     } else {
                         const before = budget.remaining;
                         const parsed = elements(await xml(archive, sharedPath, budget, selectedSignal), 'si')
-                            .map(item => [...descendants(item, 't')].map(textContent).join(''));
+                            .map(item => descendantText(item, 't'));
                         cachedSharedStrings = { strings: parsed, decodedBytes: before - budget.remaining };
                         shared = parsed;
                     }

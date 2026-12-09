@@ -263,9 +263,11 @@ export async function collectGithubPullRequestUpdates(input: Readonly<{
       if (iso === checkpoint.inlineAt) checkpoint.inlineRevisions[event.id] = event.revision;
     };
     let pendingInline = 0;
+    const isBaselineInline = previous === undefined || input.baseline || feedbackBaseline;
+    const previousInlineAtMs = isBaselineInline ? 0 : time(previous.inlineAt);
     for (const event of inlineEvents.sort(compareGithubPullRequestEvents)) {
-      if (previous === undefined || input.baseline || feedbackBaseline) { commitInline(event); continue; }
-      if (event.occurredAt < time(previous.inlineAt) || event.occurredAt === time(previous.inlineAt) && previous.inlineRevisions[event.id] === event.revision) continue;
+      if (isBaselineInline) { commitInline(event); continue; }
+      if (event.occurredAt < previousInlineAtMs || event.occurredAt === previousInlineAtMs && previous.inlineRevisions[event.id] === event.revision) continue;
       pendingInline += 1;
       candidates.push({ event, commit: () => { commitInline(event); pendingInline -= 1; } });
     }

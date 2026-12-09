@@ -348,13 +348,19 @@ function initialCursor(nowMs: number): GithubIssueCommentCursorV1 {
 function sortComments(
   comments: readonly GithubIssueCommentRecordV1[],
 ): readonly GithubIssueCommentRecordV1[] {
-  return Object.freeze([...comments].sort((left, right) => {
-    const leftTime = Date.parse(left.updatedAtIso);
-    const rightTime = Date.parse(right.updatedAtIso);
-    if (leftTime !== rightTime) return leftTime < rightTime ? -1 : 1;
-    if (left.id.length !== right.id.length) return left.id.length < right.id.length ? -1 : 1;
-    return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+  if (comments.length <= 1) return Object.freeze([...comments]);
+  const decorated = comments.map((comment) => ({
+    comment,
+    time: Date.parse(comment.updatedAtIso),
   }));
+  decorated.sort((left, right) => {
+    if (left.time !== right.time) return left.time < right.time ? -1 : 1;
+    if (left.comment.id.length !== right.comment.id.length) {
+      return left.comment.id.length < right.comment.id.length ? -1 : 1;
+    }
+    return left.comment.id < right.comment.id ? -1 : left.comment.id > right.comment.id ? 1 : 0;
+  });
+  return Object.freeze(decorated.map((entry) => entry.comment));
 }
 
 function providerHistoryGapResult(): ConversationPollResultV1 {

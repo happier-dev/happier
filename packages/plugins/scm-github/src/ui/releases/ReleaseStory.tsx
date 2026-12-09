@@ -20,6 +20,7 @@ import {
   type CollectionAnatomy,
 } from '@happier-dev/plugin-ui';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/components';
+import { formatGithubDateTime, formatGithubNumber } from '../githubIntlCache.js';
 import type {
   ForgeReleaseAssetV1,
   ForgeReleaseV1,
@@ -142,19 +143,16 @@ export function formatReleaseDayV1(
   if (!Number.isFinite(time)) return null;
   const days = Math.floor((now - time) / 86_400_000);
   if (days < 1)
-    return new Intl.DateTimeFormat(locale, {
+    return formatGithubDateTime(locale, 'time', {
       hour: 'numeric',
       minute: '2-digit',
-    }).format(time);
+    }, time);
   if (days < 7)
-    return new Intl.DateTimeFormat(locale, { weekday: 'long' }).format(time);
+    return formatGithubDateTime(locale, 'weekday', { weekday: 'long' }, time);
   const sameYear = new Date(time).getFullYear() === new Date(now).getFullYear();
-  return new Intl.DateTimeFormat(
-    locale,
-    sameYear
-      ? { month: 'short', day: 'numeric' }
-      : { year: 'numeric', month: 'short', day: 'numeric' },
-  ).format(time);
+  return sameYear
+    ? formatGithubDateTime(locale, 'monthDay', { month: 'short', day: 'numeric' }, time)
+    : formatGithubDateTime(locale, 'yearMonthDay', { year: 'numeric', month: 'short', day: 'numeric' }, time);
 }
 
 /** A commit target reads as its short id, the way the commit is named everywhere else; a branch keeps its name. */
@@ -449,10 +447,6 @@ export function ReleaseAssets(
   const rows = props.release.assets.rows;
   const selection = useListMultiSelectionController({ scopeKey: JSON.stringify([props.release.repository, props.release.releaseId]), rows: 'collection' });
   const [bulkBusy, setBulkBusy] = React.useState(false);
-  const numbers = React.useMemo(
-    () => new Intl.NumberFormat(props.locale),
-    [props.locale],
-  );
   const { assetCount, downloadCount: total } = projectGithubReleaseAssetFactsV1(props.release.assets);
   const partial = assetCount === null;
   const { compact, downloads, locale, onDownload, onShowAll } = props;
@@ -464,11 +458,11 @@ export function ReleaseAssets(
         description: total === null
           ? t('plugins.github.releases.assets.plusSource', 'plus source code')
           : t('plugins.github.releases.assets.plusSourceDownloads', 'plus source code · {count} downloads',
-            { count: numbers.format(total) }),
+            { count: formatGithubNumber(locale, total) }),
       }),
     }],
     groupOf: () => 'assets',
-  }), [compact, numbers, t, total]);
+  }), [compact, locale, t, total]);
   const window = React.useMemo(() => partial && onShowAll ? {
     kind: 'partial' as const,
     continuations: [{ key: 'all', label: t('plugins.github.releases.assets.showAll', 'Show all assets'), load: onShowAll }],
@@ -489,8 +483,8 @@ export function ReleaseAssets(
       formatHappierDataBytes(asset.size, { kind: 'storage', locale }),
       !compact && asset.downloadCount !== undefined
         ? asset.downloadCount === 1
-          ? t('plugins.github.releases.assets.downloadsOne', '{count} download', { count: numbers.format(asset.downloadCount) })
-          : t('plugins.github.releases.assets.downloads', '{count} downloads', { count: numbers.format(asset.downloadCount) })
+          ? t('plugins.github.releases.assets.downloadsOne', '{count} download', { count: formatGithubNumber(locale, asset.downloadCount) })
+          : t('plugins.github.releases.assets.downloads', '{count} downloads', { count: formatGithubNumber(locale, asset.downloadCount) })
         : null,
     ].filter(Boolean).join(' · '),
     action: (asset) => {
@@ -507,7 +501,7 @@ export function ReleaseAssets(
     accessibilityLabel: (asset) => asset.name,
     testID: (asset) => `github-release-asset:${asset.assetId}`,
     columnTitles: { title: t('plugins.github.releases.assets.title', 'Assets') },
-  }), [compact, downloads, locale, numbers, onDownload, t]);
+  }), [compact, downloads, locale, onDownload, t]);
   if (assetCount === 0) {
     return (
       <Row gap="small" align="center">

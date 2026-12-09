@@ -52,8 +52,16 @@ function readEnvelopeText(row: Record<string, unknown>): string | null {
   return null;
 }
 
-function readXmlTag(source: string, tag: string): string | null {
-  const match = source.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'i'));
+const TASK_NOTIFICATION_TAG_PATTERNS = {
+  'task-id': /<task-id>([\s\S]*?)<\/task-id>/i,
+  'tool-use-id': /<tool-use-id>([\s\S]*?)<\/tool-use-id>/i,
+  status: /<status>([\s\S]*?)<\/status>/i,
+  summary: /<summary>([\s\S]*?)<\/summary>/i,
+  result: /<result>([\s\S]*?)<\/result>/i,
+} as const;
+
+function readXmlTag(source: string, tag: keyof typeof TASK_NOTIFICATION_TAG_PATTERNS): string | null {
+  const match = TASK_NOTIFICATION_TAG_PATTERNS[tag].exec(source);
   return match?.[1] !== undefined ? readString(match[1]) : null;
 }
 

@@ -6,6 +6,7 @@ import type { TriageChangedFileV1 } from '@happier-dev/triage-sources/ui';
 import { groupGithubChangedFiles, orderGithubChangedFiles, type GithubChangedFileBandV1 } from '../../triage/detail/files/orderChangedFiles.js';
 import { useGithubChangedFileDiffLoader, type GithubChangedFileViewV1, type GithubChangedFileDiffV1 } from './panelReaders.js';
 import type { GithubPagedStateV1 } from './panelState.js';
+import { formatGithubNumber } from '../githubIntlCache.js';
 import { GithubReadFailure } from './readFailure.js';
 import { GITHUB_CHANGED_FILE_STATUS_LABELS_V1, githubChangedFileStatusKey } from './vocabulary.js';
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
@@ -95,8 +96,8 @@ export function GithubFilesList(props: Readonly<{
   const sections = React.useMemo(() => grouped.sections.map(section => {
     const [titleKey, title] = BAND_LABELS[section.band];
     const { additions, deletions } = section.lines;
-    const added = additions.toLocaleString(locale);
-    const removed = deletions.toLocaleString(locale);
+    const added = formatGithubNumber(locale, additions);
+    const removed = formatGithubNumber(locale, deletions);
     return {
       key: section.band,
       title: text(titleKey, title),
@@ -127,7 +128,7 @@ export function GithubFilesList(props: Readonly<{
     return <EmptyState title="No changed files" titleKey="plugins.github.ui.noFiles"
       description="GitHub reports that this pull request changes no files." descriptionKey="plugins.github.ui.noFiles.description" />;
   }
-  const count = rows.length.toLocaleString(locale);
+  const count = formatGithubNumber(locale, rows.length);
   const scope =
     rows.length === 0 ? text('plugins.github.ui.filesTotalsUnavailable', 'Line totals are unavailable.')
       : grouped.partial ? text('plugins.github.ui.filesTotalsPartial', 'Partial totals for {count} loaded files', { count })

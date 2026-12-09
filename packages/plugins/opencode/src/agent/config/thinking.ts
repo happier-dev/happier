@@ -28,12 +28,19 @@ function formatVariantName(raw: string): string {
   return id.slice(0, 1).toUpperCase() + id.slice(1);
 }
 
+const PREFERRED_VARIANT_INDEX: ReadonlyMap<string, number> = new Map([
+  ['minimal', 0],
+  ['low', 1],
+  ['medium', 2],
+  ['high', 3],
+  ['max', 4],
+  ['xhigh', 5],
+]);
+
 function sortVariantIds(ids: ReadonlyArray<string>): string[] {
-  const preferred = ['minimal', 'low', 'medium', 'high', 'max', 'xhigh'];
-  const preferredIndex = new Map(preferred.map((value, index) => [value, index]));
   return [...ids].sort((a, b) => {
-    const ai = preferredIndex.get(a.toLowerCase());
-    const bi = preferredIndex.get(b.toLowerCase());
+    const ai = PREFERRED_VARIANT_INDEX.get(a.toLowerCase());
+    const bi = PREFERRED_VARIANT_INDEX.get(b.toLowerCase());
     if (ai !== undefined && bi !== undefined) return ai - bi;
     if (ai !== undefined) return -1;
     if (bi !== undefined) return 1;

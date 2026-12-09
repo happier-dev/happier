@@ -42,11 +42,12 @@ export async function listJiraInstances(input: unknown, context: JiraSourceConte
                 if (origin === null) throw invalidJira('jira/siteUndeclared');
                 const configuration = encodeJiraConfiguration({ v: 2, scope: { kind: 'all' }, involvement: 'mine' });
                 if (configuration === null) throw invalidJira('jira/configurationInvalid');
+                const hostname = new URL(origin).hostname;
                 const draft = TriageSourceInstanceDraftV1Schema.safeParse({
                     v: 1, binding, localInstanceKey: origin, keyStability: 'locatorDerived',
                     configuration,
-                    locator: { v: 1, displayLabel: entry.displayName ?? new URL(origin).hostname,
-                        displayPath: new URL(origin).hostname, webUrl: origin },
+                    locator: { v: 1, displayLabel: entry.displayName ?? hostname,
+                        displayPath: hostname, webUrl: origin },
                 });
                 if (draft.success) candidates.push(draft.data); else incomplete = true;
             } catch (error) { failures.push({ binding, failure: jiraFailure(error) }); }

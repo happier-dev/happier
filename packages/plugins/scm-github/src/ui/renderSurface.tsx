@@ -40,6 +40,7 @@ import * as React from 'react';
 import { GITHUB_COMMENT_COUNT_FACT_ID_V1 } from '../triage/mapping/facts.js';
 import { GITHUB_RESPONSE_FAILURE_CODE } from '../observations/githubResponseFailure.js';
 import { formatUsageDurationCompact } from '@happier-dev/plugin-ui/components';
+import { formatGithubNumber } from './githubIntlCache.js';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
   createReviewCommentLinkedIssueIdV1,
@@ -2671,9 +2672,9 @@ function FilesPanel({
     <>
       {/* Held empty until the Viewed marks answer, so the rows do not move when the count lands. */}
       {viewed === null ? null : <TriageChangedFilesProgress value={viewedCount === null ? null : total === undefined
-        ? text('plugins.github.ui.filesViewedCount', '{viewed} viewed', { viewed: new Intl.NumberFormat(locale).format(viewedCount) })
+        ? text('plugins.github.ui.filesViewedCount', '{viewed} viewed', { viewed: formatGithubNumber(locale, viewedCount) })
         : text('plugins.github.ui.filesViewedOf', '{viewed} of {total} viewed', {
-          viewed: new Intl.NumberFormat(locale).format(viewedCount), total: new Intl.NumberFormat(locale).format(total) })} />}
+          viewed: formatGithubNumber(locale, viewedCount), total: formatGithubNumber(locale, total) })} />}
       <PageFailureBanner state={state} />
       {incomplete === null
         ? null

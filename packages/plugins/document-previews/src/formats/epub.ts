@@ -6,6 +6,10 @@ import { attribute, descendants, element, elements, packagePath, parseXml, textC
 
 type PackageItem = { path: string; mime: string; properties?: string };
 
+const CHAPTER_RESOURCE_ATTRIBUTES = ['src', 'poster', 'background'] as const;
+const CHAPTER_HREF_TAGS = new Set(['link', 'image', 'use']);
+const EPUB_UTF8_DECODER = new TextDecoder();
+
 function stylesheetReferences(text: string): string[] {
     const urls = Array.from(text.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s)]*))\s*\)/giu),
         match => match[1] ?? match[2] ?? match[3] ?? '');
@@ -15,23 +19,33 @@ function stylesheetReferences(text: string): string[] {
 }
 
 /** Select the chapter's local resources. The passive frame rewrites and admits the original markup. */
+function collectNodeChapterReferences(node: ReturnType<typeof parseXml>, results: string[]): void {
+    for (const name of CHAPTER_RESOURCE_ATTRIBUTES) {
+        const value = attribute(node, name);
+        if (value) results.push(value);
+    }
+    if (CHAPTER_HREF_TAGS.has(node.name)) {
+        const value = attribute(node, 'href');
+        if (value) results.push(value);
+    }
+    const srcset = attribute(node, 'srcset');
+    if (srcset) {
+        for (const part of srcset.split(',')) {
+            const candidate = part.trim().split(/\s+/u)[0];
+            if (candidate !== undefined) results.push(candidate);
+        }
+    }
+    const style = attribute(node, 'style');
+    if (style) results.push(...stylesheetReferences(style));
+    if (node.name === 'style') results.push(...stylesheetReferences(textContent(node)));
+}
+
 function chapterReferences(text: string): string[] {
     const root = parseXml(text);
     const results: string[] = [];
-    for (const node of [root, ...descendants(root)]) {
-        for (const name of ['src', 'poster', 'background']) {
-            const value = attribute(node, name);
-            if (value) results.push(value);
-        }
-        if (['link', 'image', 'use'].includes(node.name)) {
-            const value = attribute(node, 'href');
-            if (value) results.push(value);
-        }
-        const srcset = attribute(node, 'srcset');
-        if (srcset) results.push(...srcset.split(',').map(part => part.trim().split(/\s+/u)[0]));
-        const style = attribute(node, 'style');
-        if (style) results.push(...stylesheetReferences(style));
-        if (node.name === 'style') results.push(...stylesheetReferences(textContent(node)));
+    collectNodeChapterReferences(root, results);
+    for (const node of descendants(root)) {
+        collectNodeChapterReferences(node, results);
     }
     return results;
 }
@@ -120,9 +134,8 @@ export async function previewEpub(archive: DocumentArchive, signal?: AbortSignal
                         mime: item.path === current.path ? 'text/html' : item.mime,
                         contentBase64: encodeBase64(read.bytes, 'base64'),
                     };
-                    const decoder = new TextDecoder();
-                    const references = item.path === current.path ? chapterReferences(decoder.decode(read.bytes))
-                        : item.mime === 'text/css' ? stylesheetReferences(decoder.decode(read.bytes)) : [];
+                    const references = item.path === current.path ? chapterReferences(EPUB_UTF8_DECODER.decode(read.bytes))
+                        : item.mime === 'text/css' ? stylesheetReferences(EPUB_UTF8_DECODER.decode(read.bytes)) : [];
                     for (const href of references) {
                         if (!href || href.startsWith('#')) continue;
                         const path = packagePath(item.path, href);
