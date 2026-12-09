@@ -108,6 +108,9 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true, renderCustomModals: true }).module);
 // The native Markdown package is a rendering boundary, not part of Account custody.
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({ splitStreamingRevealTextParts: () => [] }));
+// Keep cold review-graph transformation out of per-case review deadlines; the
+// presenter loads this real production owner on demand (about 5 s cold on shared workers).
+await import('@/components/approvals/ActionConfirmationReview');
 let restoreExecutorModuleLoader: (() => void) | null = null;
 let restoreStorage: (() => void) | undefined;
 let restoreLocks: (() => void) | undefined;
