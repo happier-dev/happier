@@ -5,12 +5,16 @@ import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnecte
 import {
     ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES,
     ACCOUNT_ML_DSA_65_SIGNATURE_BYTES,
+    deriveAccountMlDsa65PublicKey,
     signAccountMlDsa65,
     signInitialAccountMlDsa65Proof,
     verifyAccountMlDsa65,
 } from '../crypto/accountMlDsa65.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { ED25519_SECRET_KEY_BYTES, ED25519_PUBLIC_KEY_BYTES, ED25519_SIGNATURE_BYTES,
+    signEd25519Message, verifyEd25519Signature } from '../crypto/ed25519.js';
+import { deriveKey } from '../crypto/keyDerivation.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SERVER_IDENTITY_ID_PATTERN } from '../features/payload/capabilities/serverIdentityCapabilities.js';
 import { MachineInstallationBindingPayloadV1Schema, MachineInstallationBindingV1Schema } from '../machines/identity/installationKeySchemas.js';
@@ -265,16 +269,93 @@ function restrictedArmingDelegationSigningInput(scope: RestrictedArmingDelegatio
     return utf8.encode(createCanonicalJsonSigningInput({ domain: 'happier:restricted-arming-delegation:v1', scope }));
 }
 
+type TeamControllerSelector = Extract<DelegateSelector, { kind: 'teamController' }>;
+type TeamControllerArmingScope = Omit<RestrictedArmingDelegationScopeV1, 'delegate'> & {
+    delegate: TeamControllerSelector;
+};
+type TeamControllerArmingKeyProof = Readonly<{
+    installation: Readonly<{
+        homeId: string;
+        accountId: string;
+        machineId: string;
+        installationId: string;
+        installationEd25519Pk: string;
+    }>;
+    signature: string;
+}>;
+
+function deriveTeamControllerArmingSigningSeed(scope: TeamControllerArmingScope, installationSecretKey: Uint8Array): Uint8Array {
+    if (installationSecretKey.length !== ED25519_SECRET_KEY_BYTES) throw new RangeError('Invalid controller installation key length');
+    return deriveKey(installationSecretKey, 'Happier Team Controller Arming Delegate', [
+        'v1', createCanonicalJsonSigningInput(scope),
+    ]);
+}
+
+function teamControllerArmingKeySigningInput(scope: RestrictedArmingDelegationScopeV1): Uint8Array {
+    return utf8.encode(createCanonicalJsonSigningInput({ domain: 'happier:team-controller-arming-key:v1', scope }));
+}
+
+/** The Full installation proves its exact per-arm public key. The seed remains on that installation. */
+export async function attestTeamControllerArmingKeyV1(input: Readonly<{
+    scope: TeamControllerArmingScope;
+    installationSecretKey: Uint8Array;
+}>): Promise<Readonly<{ scope: RestrictedArmingDelegationScopeV1; installationSignature: string }>> {
+    const seed = deriveTeamControllerArmingSigningSeed(input.scope, input.installationSecretKey);
+    try {
+        const mlDsa65Pk = encodeCanonicalBase64Url(await deriveAccountMlDsa65PublicKey(seed));
+        const scope = RestrictedArmingDelegationScopeV1Schema.parse({
+            ...input.scope, delegate: { ...input.scope.delegate, mlDsa65Pk },
+        });
+        const signature = signEd25519Message(teamControllerArmingKeySigningInput(scope), input.installationSecretKey);
+        return { scope, installationSignature: encodeCanonicalBase64Url(signature) };
+    } finally {
+        seed.fill(0);
+    }
+}
+
+/** Recover signing material only on the controller for an arm the caller has already verified. */
+export async function readTeamControllerArmingSigningSeedV1(input: Readonly<{
+    delegation: unknown;
+    installationId: string;
+    installationSecretKey: Uint8Array;
+}>): Promise<Uint8Array | null> {
+    const parsed = RestrictedArmingDelegationV1Schema.safeParse(input.delegation);
+    if (!parsed.success || parsed.data.delegate.kind !== 'teamController'
+        || parsed.data.delegate.installationId !== input.installationId
+        || input.installationSecretKey.length !== ED25519_SECRET_KEY_BYTES) return null;
+    const { accountSignature: _accountSignature, delegate: { mlDsa65Pk, ...delegate }, ...scope } = parsed.data;
+    const seed = deriveTeamControllerArmingSigningSeed({ ...scope, delegate }, input.installationSecretKey);
+    let matches = false;
+    try {
+        matches = encodeCanonicalBase64Url(await deriveAccountMlDsa65PublicKey(seed)) === mlDsa65Pk;
+        return matches ? seed : null;
+    } finally {
+        if (!matches) seed.fill(0);
+    }
+}
+
 /** Sign only after the Account device authenticates the selected delegate's key. */
 export async function signRestrictedArmingDelegationV1(input: Readonly<{
     scope: RestrictedArmingDelegationScopeV1;
     accountMlDsa65Pk: string;
     recoverySecret: Uint8Array;
     randomBytes: (length: number) => Uint8Array;
+    /** From the current Machine recipient admitted for this exact placement. */
+    teamControllerProof?: TeamControllerArmingKeyProof;
 }>): Promise<RestrictedArmingDelegationV1 | null> {
     const scope = RestrictedArmingDelegationScopeV1Schema.parse(input.scope);
     const accountKey = decodeCanonicalBase64UrlFixedLength(input.accountMlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
     if (!accountKey || input.recoverySecret.length !== 32) return null;
+    if (scope.delegate.kind === 'teamController') {
+        const proof = input.teamControllerProof;
+        if (!proof || proof.installation.homeId !== scope.homeId
+            || proof.installation.accountId !== scope.delegate.accountId
+            || proof.installation.machineId !== scope.delegate.machineId
+            || proof.installation.installationId !== scope.delegate.installationId) return null;
+        const publicKey = decodeCanonicalBase64UrlFixedLength(proof.installation.installationEd25519Pk, ED25519_PUBLIC_KEY_BYTES);
+        const signature = decodeCanonicalBase64UrlFixedLength(proof.signature, ED25519_SIGNATURE_BYTES);
+        if (!publicKey || !signature || !verifyEd25519Signature(teamControllerArmingKeySigningInput(scope), signature, publicKey)) return null;
+    }
     const message = restrictedArmingDelegationSigningInput(scope);
     const signature = await signInitialAccountMlDsa65Proof(message, input.recoverySecret, input.randomBytes);
     if (!await verifyAccountMlDsa65(message, signature, accountKey)) return null;

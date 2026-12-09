@@ -97,6 +97,73 @@ async function fixture() {
 }
 
 describe('hosted Restricted Run grant origin', () => {
+    it('requires the current controller installation to authenticate the exact per-arm key before the Account signs', async () => {
+        const input = await fixture();
+        const privateKey = deriveEd25519KeyPair(new Uint8Array(32).fill(17));
+        const replacement = deriveEd25519KeyPair(new Uint8Array(32).fill(18));
+        const controller = {
+            kind: 'teamController' as const, accountId: 'controller-owner', machineId: 'controller',
+            installationId: 'controller-installation',
+        };
+        const scope = {
+            v: 1 as const, homeId: input.scope.homeId, accountId: input.scope.accountId,
+            automationId: 'auto_00000000000000000000000000', templateVersion: 1,
+            armingGrantId: '00000000-0000-4000-8000-000000000001', presetId: 'preset',
+            resources: [{ kind: 'savedSecret' as const, ownerAccountId: 'owner', resourceId: 'secret', resourceRevision: 7 }],
+            expiresAtMs: Date.UTC(2026, 11, 9, 20), capability: 'restrictedEnrollmentAndFirstRun' as const,
+            delegate: controller,
+        };
+        const installation = { ...controller, homeId: scope.homeId, installationEd25519Pk: key(privateKey.publicKey) };
+        const issued = await contract.attestTeamControllerArmingKeyV1({ scope, installationSecretKey: privateKey.secretKey });
+        const sign = { scope: issued.scope, accountMlDsa65Pk: input.accountMlDsa65Pk, recoverySecret: input.recoverySecret, randomBytes };
+        expect(await contract.signRestrictedArmingDelegationV1(sign)).toBeNull();
+        const proof = { installation, signature: issued.installationSignature };
+        const delegation = await contract.signRestrictedArmingDelegationV1({ ...sign, teamControllerProof: proof });
+        if (!delegation) throw new Error('Expected a signed controller delegation');
+        const swapped = await contract.attestTeamControllerArmingKeyV1({
+            scope: { ...scope, armingGrantId: '00000000-0000-4000-8000-000000000002' },
+            installationSecretKey: privateKey.secretKey,
+        });
+        expect(swapped.scope.delegate.mlDsa65Pk).not.toBe(issued.scope.delegate.mlDsa65Pk);
+        expect(await contract.signRestrictedArmingDelegationV1({ ...sign, scope: swapped.scope, teamControllerProof: proof })).toBeNull();
+        expect(await contract.signRestrictedArmingDelegationV1({
+            ...sign, scope: { ...issued.scope, resources: [] }, teamControllerProof: proof,
+        })).toBeNull();
+        expect(await contract.signRestrictedArmingDelegationV1({
+            ...sign, teamControllerProof: { ...proof, installation: { ...installation, installationEd25519Pk: key(replacement.publicKey) } },
+        })).toBeNull();
+
+        const seed = await contract.readTeamControllerArmingSigningSeedV1({
+            delegation, installationId: controller.installationId, installationSecretKey: privateKey.secretKey,
+        });
+        if (!seed) throw new Error('Expected the enrolled installation to derive the per-arm seed');
+        try {
+            expect(key(await deriveAccountMlDsa65PublicKey(seed))).toBe(issued.scope.delegate.mlDsa65Pk);
+            const runScope = {
+                ...input.scope, automationId: scope.automationId, templateVersion: scope.templateVersion,
+                armingGrantId: scope.armingGrantId, automationRunId: input.scope.runId,
+            };
+            const currentArm = {
+                v: 1 as const, homeId: scope.homeId, accountId: scope.accountId, automationId: scope.automationId,
+                templateVersion: scope.templateVersion, armingGrantId: scope.armingGrantId, resources: scope.resources,
+                recipientBindingDigest: key(new Uint8Array(32)), sealedContent: input.sealedContent,
+                tokenEpoch: 0, armingDelegation: delegation,
+            };
+            const proof = await contract.signHostedRestrictedRunGrantOriginV2({
+                ...input, scope: runScope, delegation, delegateSigningSeed: seed,
+            });
+            expect(await contract.verifyHostedRestrictedRunGrantOriginV1({
+                ...input, scope: runScope, proof,
+                delegated: { currentArm, scope: runScope, presetId: scope.presetId, delegate: controller, nowMs: scope.expiresAtMs - 1 },
+            })).toBe(true);
+        } finally {
+            seed.fill(0);
+        }
+        expect(await contract.readTeamControllerArmingSigningSeedV1({
+            delegation, installationId: controller.installationId, installationSecretKey: replacement.secretKey,
+        })).toBeNull();
+    });
+
     it('authenticates delegated Restricted installation and Run proofs only under the current exact arm', async () => {
         const input = await fixture();
         const scope = {
