@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useRouter } from 'expo-router';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
@@ -9,6 +10,7 @@ import {
 import { readInputPath } from '@happier-dev/protocol/inputs';
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { CustomModalInjectedProps } from '@/modal';
+import { useAddMachineAction } from '@/components/settings/machines/collection/useAddMachineAction';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { captureServerProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -179,6 +181,22 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
     const createFolderChoice = useArtifactFolderChoiceCreation({
         fields: shownFields, values: input, onPatch, retry: fieldOptions.resolveOptions.retry,
     });
+
+    const close = React.useCallback(() => {
+        props.form.cancel();
+        onRetireRef.current?.();
+        props.onClose();
+    }, [props.form, props.onClose]);
+
+    // A Machine choice with nothing to choose leads to adding one, through the entry every Machine list uses.
+    const addMachine = useAddMachineAction(useRouter());
+    const resolveMachineEmptyAction = React.useCallback((field: Readonly<{ inputType?: object }>) => (
+        field.inputType && 'hostType' in field.inputType && field.inputType.hostType === 'machine'
+            ? { label: addMachine.label, testID: 'plugin-contributed-action-form-add-machine',
+                onPress: () => { close(); addMachine.onPress(); } }
+            : undefined
+    ), [addMachine, close]);
+
     const pickerFields = {
         fields: shownFields,
         input: { ...input },
@@ -188,14 +206,9 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
         resolveFieldIssue: (field: (typeof fields)[number]) => field.path === fieldIssuePath ? validationMessage
             : submitAsked && isMissingRequiredValue(field, input) ? t('pluginRuntime.requiredFieldMissing') : undefined,
         resolveChoiceAction: createFolderChoice,
+        resolveOptionsEmptyAction: resolveMachineEmptyAction,
         onPatch,
     };
-
-    const close = React.useCallback(() => {
-        props.form.cancel();
-        onRetireRef.current?.();
-        props.onClose();
-    }, [props.form, props.onClose]);
 
     const submit = React.useCallback(() => {
         if (props.form.isSubmitting()) return;

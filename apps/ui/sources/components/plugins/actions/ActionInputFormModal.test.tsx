@@ -500,4 +500,28 @@ describe('ActionInputFormModal', () => {
             } finally { show.mockRestore(); }
         },
     );
+
+    it('leads a Machine choice with nothing to choose to adding one, through the Machines add entry', async () => {
+        const { MACHINES_ADD_ROUTE } = await import('@/components/settings/machines/collection/machineCollectionModel');
+        routerPush.mockClear();
+        const onClose = vi.fn();
+        const form = createActionInputForm({
+            presentation: { title: 'Import', description: null, inputHints: { fields: [
+                { path: 'machine', title: 'Machine', widget: 'select', options: [], required: true, inputType: { hostType: 'machine' } },
+                { path: 'cwd', title: 'Directory', widget: 'text' },
+            ] } },
+            submit: async () => ({ ok: true }),
+        });
+        try {
+            const screen = await renderScreen(<ActionInputFormModal form={form} onClose={onClose} setChrome={vi.fn()} />);
+            const add = screen.findAllByTestId('plugin-contributed-action-form-add-machine')
+                .filter(node => typeof node.props.onPress === 'function');
+            expect(add.length).toBeGreaterThan(0);
+            await act(async () => { add[0]!.props.onPress(); });
+            expect(routerPush).toHaveBeenCalledOnce();
+            expect(routerPush).toHaveBeenCalledWith(MACHINES_ADD_ROUTE);
+            expect(form.isRetired()).toBe(true);
+            expect(onClose).toHaveBeenCalledOnce();
+        } finally { await act(async () => { form.retire(); }); }
+    });
 });
