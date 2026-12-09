@@ -34,6 +34,7 @@ Kiro supports launching its native login flow from:
 From there you can:
 
 - open `kiro-cli login` directly inside Happier
+- use **Use device code** when the selected machine has no browser. This opens `kiro-cli login --use-device-flow` on that machine. [Kiro CLI login options](https://kiro.dev/docs/cli/reference/cli-commands/)
 - use **Check now** to re-run auth detection on the selected machine
 
 Auth-status detection for Kiro is currently conservative, so Happier may still show **Unknown** even though the login flow is available.

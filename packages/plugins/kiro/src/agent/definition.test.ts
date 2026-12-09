@@ -54,7 +54,10 @@ describe('Kiro agent definition', () => {
       executable: { binaryName: 'kiro-cli' },
       auth: {
         support: 'login_terminal',
-        loginLaunches: [{ kind: 'primary', args: ['login'] }],
+        loginLaunches: [
+          { kind: 'primary', args: ['login'] },
+          { kind: 'device_code', args: ['login', '--use-device-flow'] },
+        ],
       },
     });
     expect(PLUGIN_MANIFEST.contributes.agents[0]?.capabilities).not.toHaveProperty('executionRuns');

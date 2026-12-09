@@ -920,6 +920,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             'Kiro is AWS’s agentic development CLI, and its documentation is explicitly about the Agent Client Protocol — convenient, because that is the protocol Happier speaks to it over. `happier kiro` runs the `kiro-cli` binary in the repository you point it at.',
             'Everything about your AWS identity stays where it already was. Happier starts the process on your own computer, carries the conversation to your other devices encrypted, and gets out of the way. There is no gateway between the CLI and AWS, and nothing about your account is copied anywhere.',
             'The computer running it does not have to be the one in front of you. A development box, an EC2 instance or a machine in a cupboard is fine — install the Happier CLI there, start the session, and read it from a phone.',
+            'Use device-code sign-in from Kiro settings when the machine running Kiro has no browser.',
         ],
         faq: [
             {

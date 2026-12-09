@@ -111,4 +111,20 @@ describe('resolveDaemonTerminalLaunch', () => {
     });
     expect(buildLaunchSpec).toHaveBeenCalledWith(['agents', 'auth', 'login', 'antigravity']);
   });
+
+  it('opens Kiro device-code login on the selected daemon', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kiro-login-'));
+    try {
+      const file = join(dir, 'kiro-cli');
+      await writeFile(file, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const options = { env: { ...process.env, HAPPIER_KIRO_PATH: file } };
+
+      await expect(resolveDaemonTerminalLaunch({ kind: 'agent_login', agentId: 'kiro' }, options))
+        .resolves.toMatchObject({ file, args: ['login'] });
+      await expect(resolveDaemonTerminalLaunch({ kind: 'agent_login', agentId: 'kiro', launchId: 'device_code' }, options))
+        .resolves.toMatchObject({ file, args: ['login', '--use-device-flow'] });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

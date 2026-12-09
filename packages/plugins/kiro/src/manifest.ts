@@ -54,7 +54,10 @@ export const KIRO_PLUGIN = definePlugin({
           auth: {
             support: 'login_terminal',
             nonInteractiveStatusProbe: true,
-            loginLaunches: [{ kind: 'primary', args: ['login'] }],
+            loginLaunches: [
+              { kind: 'primary', args: ['login'] },
+              { kind: 'device_code', args: ['login', '--use-device-flow'] },
+            ],
           },
         },
         sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
