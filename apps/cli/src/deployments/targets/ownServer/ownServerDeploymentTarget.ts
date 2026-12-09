@@ -198,7 +198,8 @@ export type OwnServerDeploymentRuntimeAcquisition = Readonly<{
             options?: Readonly<{ materializeVaultPassword?: boolean }>):
             ReturnType<typeof import('./backupDestination').openDeploymentBackupDestinationForHost>;
         /** Lazy use of this acquisition's captured destination and P42 bindings. */
-        preparePreMigrationBackupOperands?(): Promise<import('./backupDestination').OwnServerPreMigrationBackupOperandsForHost>;
+        preparePreMigrationBackupOperands?(options?: Readonly<{ vaultOperation?: 'read' }>):
+            Promise<import('./backupDestination').OwnServerPreMigrationBackupOperandsForHost>;
         prepareBackupRepositoryOperands?(options?: Readonly<{ vaultOperation?: 'read' | 'prune' }>): Promise<import('./backupDestination').OwnServerBackupRepositoryOperandsForHost>;
         prepareBackupRunOperands?(): Promise<import('./backupDestination').OwnServerBackupRepositoryOperandsForHost
             | import('./backupDestination').OwnServerBackupRunOperandsForHost>;

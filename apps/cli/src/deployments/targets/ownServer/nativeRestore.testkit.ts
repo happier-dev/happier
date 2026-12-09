@@ -232,7 +232,7 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
         process.stderr.write('Fatal: could not find snapshot: no matching ID found\n');
         process.exit(1);
     }
-    else if (argv.includes('blob')) output = JSON.stringify({nodes:[{name:argv.includes('e'.repeat(64)) ? state.safetySnapshot.paths[0].slice(1) : 'database.dump',type:'file',size:Buffer.from(state.archive,'base64').length}]});
+    else if (argv.includes('blob')) output = JSON.stringify({nodes:[{name:argv.includes('e'.repeat(64)) ? state.safetySnapshot.paths[0].slice(1) : state.snapshot.paths[0].slice(1),type:'file',size:Buffer.from(state.archive,'base64').length}]});
     else if (argv.includes('backup')) {
         const filename = argv[argv.indexOf('--stdin-filename')+1];
         // A real restic snapshot becomes visible only when stdin reaches EOF.

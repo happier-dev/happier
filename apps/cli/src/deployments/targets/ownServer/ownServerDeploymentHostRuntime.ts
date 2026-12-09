@@ -486,9 +486,10 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                                 installationId: identity.installationId, bindings: environment.content.bindings, assertCurrent },
                             context: request.context, signal, isCurrent: () => !released });
                     },
-                    async preparePreMigrationBackupOperands() {
+                    async preparePreMigrationBackupOperands(options) {
                         return prepareOwnServerPreMigrationBackupOperandsForHost({ registry: retainedLease.registry,
                             vaultHost: { credentials: host.credentials, serverHttpBaseUrl: host.serverHttpBaseUrl },
+                            vaultOperation: options?.vaultOperation,
                             configuration: environment.content.backup, data: environment.content.template?.data,
                             preparation: { ...secrets, environmentId: environment.environment.id, machineId: host.machineId,
                                 installationId: identity.installationId, bindings: environment.content.bindings, assertCurrent },

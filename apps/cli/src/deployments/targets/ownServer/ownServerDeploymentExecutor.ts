@@ -987,7 +987,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             // The current native target is deliberate; repository identity and archive
             // bytes are still verified against the original manifest before safety.
             const operands = input.mode === 'prepare' && request.backup && !backup
-                ? await runtime.preparePreMigrationBackupOperands?.() : undefined;
+                ? await runtime.preparePreMigrationBackupOperands?.({ vaultOperation: 'read' }) : undefined;
             let safetyOperands: Awaited<ReturnType<NonNullable<typeof runtime.prepareBackupRunOperands>>>
                 | Awaited<ReturnType<NonNullable<typeof runtime.preparePreMigrationBackupOperands>>> | undefined;
             try {
@@ -1023,7 +1023,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                 : { receipt: captureReceipt! }) });
                     if (resolved.kind === 'refused') refuse(resolved.code);
                     const capture = resolved.capture;
-                    if (destination.hasMeaningfulData && (copy || destination.adapter !== 'postgres-v1')) {
+                    const separateSafetyAccess = Boolean(copy || access?.readOnly || destination.adapter !== 'postgres-v1');
+                    if (destination.hasMeaningfulData && separateSafetyAccess) {
                         safetyOperands = destination.adapter !== 'postgres-v1' ? await runtime.prepareBackupRunOperands?.()
                             : await runtime.preparePreMigrationBackupOperands?.();
                         if (!safetyOperands) refuse('backup_required');
@@ -1034,9 +1035,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     }
                     const prepared = await prepareOwnServerNativeRestore(operands ? await createBackupInput(operands) : await createInput(capture),
                         { ...capture, operationId,
-                            // Copy reads the source repository and protects an existing
-                            // destination through that Environment's own backup custody.
-                            ...(copy || destination.adapter !== 'postgres-v1' ? safetyOperands ? { safetyBackup: { environmentId: destination.environmentId,
+                            // Required safety backups use the destination's write custody
+                            // when source access is read-only or belongs to another Environment.
+                            ...(separateSafetyAccess ? safetyOperands ? { safetyBackup: { environmentId: destination.environmentId,
                                 configuration: safetyOperands.configuration, ...(hasOwnServerBackupDataOperands(safetyOperands) ? { data: safetyOperands.data, restoreTargets: isOwnServerBackupRunOperands(safetyOperands) ? safetyOperands.destinations : [safetyOperands.destination] } : {}) } } : {}
                                 : { safetyBackup: { environmentId: destination.environmentId, configuration: capture.configuration,
                                 data: [{ engine: 'postgres' as const, service: destination.service, logicalBackup: { adapter: 'postgres-v1' as const } }] } }) },

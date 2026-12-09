@@ -160,6 +160,7 @@ import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externa
 import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import type { DeploymentEnvironmentBackupV1 } from '@happier-dev/deployments/contracts/v1';
+import { createVaultRepositoryPasswordCustody } from '@/deployments/backups/vaultRepositoryPassword';
 import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => {
@@ -348,6 +349,7 @@ describe('own-server target at the Action host boundary', () => {
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['stop_first_route_direct', 'stop_first_route_tunnel', 'stop_first_replaces_start_first'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
+        { scenario: 'standalone_public_restore_legacy_vault_over_quota' as const, sourceKind: 'repository' as const },
         { scenario: 'standalone_public_restore_volume_upload_activation_failure' as const, sourceKind: 'repository' as const },
         { scenario: 'standalone_public_restore_volume_upload_activation_failure_superseded' as const, sourceKind: 'repository' as const },
     ]) it.skipIf(scenario === 'public_restore_drill' && !nativePostgresqlAvailable)(
@@ -517,6 +519,9 @@ describe('own-server target at the Action host boundary', () => {
         serving.deployment.id = 'serving-release';
         serving.deployment.state = 'succeeded';
         if (serving.content.sourceIntent.kind === 'repository') serving.content.sourceIntent.sha = 'b'.repeat(40);
+        if (scenario === 'standalone_public_restore_legacy_vault_over_quota') {
+            environment.environment.createdByAccountId = 'c12345678901234567890';
+        }
         const accountId = environment.environment.createdByAccountId;
         const sourceContext = { authority: 'present_user' as const,
             machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId: 'machine-a',
@@ -1992,14 +1997,15 @@ describe('own-server target at the Action host boundary', () => {
                         }
                     }
                 }
-                if (scenario === 'standalone_public_restore_upload') {
+                const legacyVault = scenario === 'standalone_public_restore_legacy_vault_over_quota';
+                if (scenario === 'standalone_public_restore_upload' || legacyVault) {
                     environment.content = DeploymentEnvironmentContentV1Schema.parse({ ...environment.content,
                         template: { templateRef: { sourceId: 'apps', itemId: 'app', version: '1',
                             ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } }, services: ['app'],
                             definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` },
                             data: { engine: 'postgres', service: 'app', logicalBackup: { adapter: 'postgres-v1', database: 'DB_NAME' } } } });
                 }
-                if (publicCopy || scenario === 'standalone_public_restore_upload') {
+                if (publicCopy || scenario === 'standalone_public_restore_upload' || legacyVault) {
                     const databaseBinding = { purpose: 'variable' as const, phase: 'runtime' as const, name: 'DB_NAME',
                         grantRef: randomUUID(),
                         source: { kind: 'value' as const, value: publicCopy ? destinationDatabase : database } };
@@ -2060,6 +2066,61 @@ describe('own-server target at the Action host boundary', () => {
                         ownership: { environmentId: captureEnvironment.environment.id, prefix: captureEnvironment.environment.id }, retention: { kind: 'keepEverything' as const } },
                     repository: { repository: 's3:https://fixture.invalid/backup',
                         s3: { region: 'us-east-1', addressing: 'path' as const } } };
+                if (legacyVault) {
+                    const prefix = `accounts/${accountId}/vault`;
+                    const custody = createVaultRepositoryPasswordCustody({ homeDir: root,
+                        keyFile: join(root, 'device-local-secret-key.json') });
+                    await custody.readOrCreate(accountId);
+                    await custody.confirmRecovery(accountId, await custody.exportRecovery(accountId));
+                    const previousKeyFile = configuration.deviceLocalSecretKeyFile;
+                    Reflect.set(configuration, 'deviceLocalSecretKeyFile', join(root, 'device-local-secret-key.json'));
+                    onTestFinished(() => { Reflect.set(configuration, 'deviceLocalSecretKeyFile', previousKeyFile); });
+                    const fetchDefault = globalThis.fetch;
+                    const credentialRequests: number[] = [];
+                    vi.stubGlobal('fetch', (async (url, init) => {
+                        if (new URL(String(url)).pathname !== '/v1/account/backup-vault/credentials') return fetchDefault(url, init);
+                        const { requestedBytes } = JSON.parse(String(init?.body)) as { requestedBytes: number };
+                        credentialRequests.push(requestedBytes);
+                        if (requestedBytes > 0) return Response.json({ error: 'vault_quota_exceeded' }, { status: 409 });
+                        return Response.json({ endpoint: 'https://s3.us-east-005.backblazeb2.com',
+                            region: 'us-east-005', bucket: 'vault-fixture', prefix,
+                            accessKeyId: 'scoped-read-id', secretAccessKey: 'scoped-read-secret',
+                            expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+                            usageBytes: 1025, storageBytes: 1024 });
+                    }) satisfies typeof fetch);
+                    onTestFinished(() => { vi.unstubAllGlobals(); });
+                    environment.content.backup = { ...capture.configuration,
+                        destinationRef: { ...capture.configuration.destinationRef, localId: 'happier-vault' },
+                        config: {}, credentialBindings: [] };
+                    const paths = ['/app.dump'];
+                    const state = JSON.parse(await readFile(boundary.stateFile, 'utf8'));
+                    const nativeState = { ...state, snapshot: { ...state.snapshot, paths } };
+                    await writeFile(boundary.stateFile, JSON.stringify({ ...nativeState, names: [], mode: 'success' }));
+                    const input = { mode: 'prepare' as const, serverId: 'home', environmentId: environment.environment.id,
+                        machineId: 'machine-a', installationId: 'installation-a', targetLinkId: environment.targetLinks[0].targetLink.id,
+                        deploymentId: serving.deployment.id, expectedRevision: environment.environment.revision,
+                        source: { kind: 'repository' as const, backupOperationId: 'legacy-vault-backup',
+                            snapshotId: capture.source.snapshot.snapshotId } };
+                    const context = { ...sourceContext, runtimeAccountId: accountId, signal: caller.signal,
+                        operationAcceptance: { operationId: 'legacy-vault-prepare', accept() {} } };
+                    const backup = { manifest: { ...capture.source, snapshot: { ...capture.source.snapshot, paths } } };
+                    const prepared = await target.restore({ input, context, backup });
+                    expect(prepared).toMatchObject({ kind: 'prepared', prepared: { source: backup.manifest,
+                        destination: { hasMeaningfulData: false }, steps: [{ id: 'safety', status: 'skipped' }] } });
+                    expect(credentialRequests).toEqual([0]);
+                    if (prepared.kind !== 'prepared' || !('configuration' in prepared)) throw new Error('Expected legacy Vault preparation');
+                    await expect(target.restore({ input: { ...input, mode: 'confirm', prepareOperationId: 'legacy-vault-prepare' },
+                        context: { ...context, operationAcceptance: { operationId: 'legacy-vault-confirm', accept() {} } }, prepared }))
+                        .resolves.toMatchObject({ kind: 'restored', verified: true });
+                    expect(credentialRequests).toEqual([0, 0]);
+
+                    await writeFile(boundary.stateFile, JSON.stringify({ ...nativeState, names: [database], mode: 'safety' }));
+                    await expect(target.restore({ input, backup,
+                        context: { ...context, operationAcceptance: { operationId: 'legacy-vault-prepare-with-safety', accept() {} } } }))
+                        .rejects.toMatchObject({ code: 'vault_quota_exceeded' });
+                    expect(credentialRequests).toEqual([0, 0, 0, 1]);
+                    return;
+                }
                 const originalRequest = request;
                 if (publicCopy) {
                     const operations = createHostActionOperationRuntime({ machineId: 'machine-a', serverId: 'home',
