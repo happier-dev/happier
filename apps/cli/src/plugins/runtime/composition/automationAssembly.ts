@@ -117,10 +117,71 @@ export function assembleAutomationRuntime(input: Readonly<{
                 defaultMcpEventCursors.set(subscriptionId, cursor);
             },
         };
+        const admitMcpEventOccurrence: Sep3415EventObserverManagerOptions['admitOccurrence'] = async (occurrence) => {
+            if (!nativeEventAdmission) {
+                return { kind: 'unsettled' as const, reason: 'unsettled_admission' as const };
+            }
+            let matchedAny = false;
+            for (const { caller, occurrenceId: ownerOccurrenceId, owner } of adoptedOwners) {
+                const lifecycle = input.resolveConsumerLifecycle(caller.pluginId);
+                const sourceCustody = input.readPluginSourceCustody(caller.pluginId);
+                if (!sourceCustody || !lifecycle.isCurrent()) continue;
+                let projection = owner.readPublicProjection();
+                if (projection.kind === 'initializing') {
+                    await owner.reconcileCatalog(lifecycle.retirementSignal);
+                    projection = owner.readPublicProjection();
+                }
+                if (projection.kind !== 'available') continue;
+                const definitions = projection.definitions.filter((definition) => {
+                    if (definition.triggerId === occurrence.subscriptionId) return true;
+                    const config = definition.sourceConfig;
+                    if (config && typeof config === 'object' && !Array.isArray(config)) {
+                        const cfg = config as Record<string, unknown>;
+                        if (cfg.sourceIdentity === occurrence.sourceIdentity) return true;
+                        if (cfg.serverId === occurrence.serverId && (cfg.eventName === occurrence.eventName || cfg.event === occurrence.eventName)) {
+                            return true;
+                        }
+                    }
+                    return false;
+                });
+                if (definitions.length === 0) continue;
+                matchedAny = true;
+                const result = await nativeEventAdmission({
+                    actionId: 'automation.event.admit',
+                    caller: {
+                        kind: 'plugin',
+                        pluginId: caller.pluginId,
+                        occurrenceId: ownerOccurrenceId,
+                        sourceCustody,
+                        materialization: caller,
+                    },
+                    signal: lifecycle.retirementSignal,
+                    input: {
+                        eventRef: definitions[0]!.eventRef,
+                        occurrenceId: occurrence.occurrenceId,
+                        occurredAt: occurrence.occurredAt,
+                        observationReceivedAt: occurrence.observationReceivedAt,
+                        payload: occurrence.payload,
+                        definitions: definitions.map((definition) => ({
+                            automationId: definition.automationId,
+                            triggerId: definition.triggerId,
+                            triggerRevision: definition.triggerRevision,
+                            sourceSelectorId: definition.sourceSelectorId,
+                        })),
+                    },
+                });
+                if ('ok' in result && result.ok === false) {
+                    return { kind: 'unsettled' as const, reason: result.errorCode };
+                }
+            }
+            return matchedAny
+                ? { kind: 'checkpointSafe' as const }
+                : { kind: 'unsettled' as const, reason: 'unsettled_admission' as const };
+        };
         mcpEventObserver = createSep3415EventObserverManager({
             resolveTransport: mcpConfig.resolveTransport,
             checkpointStore,
-            admitOccurrence: mcpConfig.admitOccurrence ?? (async () => undefined),
+            admitOccurrence: mcpConfig.admitOccurrence ?? (nativeEventAdmission ? admitMcpEventOccurrence : async () => undefined),
             onStatus: mcpConfig.onStatus,
             onCatalogRefreshed: (serverId, entries) => {
                 if (entries.length === 0) {

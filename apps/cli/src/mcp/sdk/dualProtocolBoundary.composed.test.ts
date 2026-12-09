@@ -163,6 +163,7 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       const callJson = callText.includes('data: ')
         ? JSON.parse(callText.split('data: ').findLast(Boolean)!.trim())
         : JSON.parse(callText);
+      expect(callJson.result.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
       expect(CallToolResultSchema.parse(callJson.result).content).toEqual([{ type: 'text', text: 'echo:hello-2026' }]);
 
       // 3) Standard 2025-11-25 SDK Client: initialize + tools/list + tools/call.
@@ -259,7 +260,7 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
         });
       });
       const listenRes = await client.request(
-        { method: 'subscriptions/listen', params: { resourceSubscriptions: [uri] } },
+        { method: 'subscriptions/listen', params: { notifications: { resourceSubscriptions: [uri] } } },
         z.looseObject({}),
       );
       expect(listenRes.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);

@@ -957,6 +957,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         const soonExpiresAt = new Date(now.getTime() + 5 * 60_000).toISOString();
         const extendedExpiresAt = new Date(now.getTime() + 24 * 60 * 60_000).toISOString();
 
+        let capturedSigningSecret = "";
         const setup = await setupSep3415WebhookSubscriptionV1({
             accountId: fixture.account.id,
             triggerId: fixture.triggerId,
@@ -968,19 +969,30 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             requiresMachineOnlySecret: false,
             ttlMs: 3_600_000,
             targetMachineId: fixture.machineId,
-            subscribe: async () => ({ id: "sub_intrinsic_renew_1", refreshBefore: soonExpiresAt }),
+            subscribe: async (req) => {
+                capturedSigningSecret = req.signingSecret;
+                return { id: "sub_intrinsic_renew_1", refreshBefore: soonExpiresAt };
+            },
         });
 
         const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
             expect(String(url)).toBe("https://mcp.linear.example/mcp");
             const payload = JSON.parse(String(init?.body ?? "{}")) as {
                 method?: string;
-                params?: { name?: string; arguments?: Record<string, unknown>; delivery?: { url?: string } };
+                params?: {
+                    name?: string;
+                    arguments?: Record<string, unknown>;
+                    delivery?: { mode?: string; url?: string; secret?: string };
+                };
             };
             expect(payload.method).toBe("events/subscribe");
             expect(payload.params?.name).toBe("issues.updated");
             expect(payload.params?.arguments).toEqual({ team: "ENG" });
-            expect(payload.params?.delivery?.url).toBe(setup.callbackUrl);
+            expect(payload.params?.delivery).toEqual({
+                mode: "webhook",
+                url: setup.callbackUrl,
+                secret: capturedSigningSecret,
+            });
             return new Response(
                 JSON.stringify({
                     jsonrpc: "2.0",
@@ -1013,6 +1025,76 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             });
         } finally {
             fetchSpy.mockRestore();
+        }
+    });
+
+    it("W5C-R7-WEBHOOK: echoes signed Beta verification challenges with HTTP 200 and 0 DB runs", async () => {
+        const fixture = await seedOfflineAutomationTriggerFixture();
+        const now = new Date();
+        let capturedSecret = "";
+        const setup = await setupSep3415WebhookSubscriptionV1({
+            accountId: fixture.account.id,
+            triggerId: fixture.triggerId,
+            serverId: "linear-challenge-server",
+            eventName: "issues.opened",
+            publicBaseUrl: "https://home.happier.example",
+            requiresMachineOnlySecret: false,
+            targetMachineId: fixture.machineId,
+            subscribe: async (req) => {
+                capturedSecret = req.signingSecret;
+                return { id: "sub_challenge_1" };
+            },
+        });
+        const keyBytes = Buffer.from(capturedSecret.slice("whsec_".length), "base64");
+        const challengeBody = Buffer.from(JSON.stringify({
+            type: "verification",
+            challenge: "beta-challenge-token-9876",
+        }), "utf8");
+        const webhookTimestamp = String(Math.floor(now.getTime() / 1_000));
+        const webhookId = "msg_challenge_1";
+        const signature = signStandardWebhook({
+            keyBytes,
+            webhookId,
+            webhookTimestamp,
+            rawBody: challengeBody,
+        });
+
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        registerPluginWebhookIngressRoute(app as never, {
+            env: {
+                HAPPIER_FEATURE_PLUGINS__ENABLED: "1",
+                HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+                HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID,
+            } as NodeJS.ProcessEnv,
+            processAdmission: createPluginWebhookProcessAdmissionV1({
+                maxRequests: 4,
+                maxWorkingBytes: chargePluginWebhookWorkingBytesV1(4_096),
+            }),
+            distributedAdmission: { acquire: async () => ({ ok: true as const, release: async () => {} }) },
+        });
+        await app.ready();
+        try {
+            const res = await app.inject({
+                method: "POST",
+                url: `/v1/plugins/webhooks/${setup.opaqueRouteId}`,
+                headers: {
+                    "content-type": "application/json",
+                    "content-length": String(challengeBody.byteLength),
+                    "webhook-id": webhookId,
+                    "webhook-timestamp": webhookTimestamp,
+                    "webhook-signature": signature,
+                },
+                payload: challengeBody,
+            });
+            expect(res.statusCode).toBe(200);
+            expect(res.headers["cache-control"]).toBe("no-store");
+            expect(res.json()).toEqual({ challenge: "beta-challenge-token-9876" });
+            const runs = await db.automationRun.findMany({ where: { automationId: fixture.automation.id } });
+            expect(runs).toHaveLength(0);
+        } finally {
+            await app.close();
         }
     });
 });

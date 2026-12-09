@@ -5,7 +5,7 @@ import * as privacyKit from "privacy-kit";
 import { z } from "zod/mini";
 
 import { buildApprovalRequestArtifactHeaderV1 } from "@happier-dev/protocol/approvals/approvalArtifactHeaderV1";
-import { ApprovalRequestV1Schema } from "@happier-dev/protocol/approvals/approvalRequestV1";
+import { ApprovalRequestV2Schema } from "@happier-dev/protocol/approvals/approvalRequestV1";
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent,
@@ -51,6 +51,7 @@ import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { runWithAdmittedInternalMcpDispatch } from "@/app/api/utils/enableAuthentication";
 import { createArtifact } from "@/app/artifacts/artifactWriteService";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 
 import { admitHeadlessAction } from "../actions/headlessActionAdmission";
@@ -446,8 +447,10 @@ async function executeRemoteMcpToolCall(params: Readonly<{
                 });
             }
             const nowMs = Date.now();
-            const approvalRequest = ApprovalRequestV1Schema.parse({
-                v: 1,
+            const artifactId = randomUUID();
+            const serverIdentityId = await getOrCreateServerIdentityId();
+            const approvalRequest = ApprovalRequestV2Schema.parse({
+                v: 2,
                 status: "open",
                 createdAtMs: nowMs,
                 updatedAtMs: nowMs,
@@ -456,14 +459,28 @@ async function executeRemoteMcpToolCall(params: Readonly<{
                 actionId,
                 actionArgs: parsedInput.data,
                 summary: spec.title || actionId,
-                requesterContext: {
-                    accountId: principal.accountId,
+                executionOriginV1: {
+                    v: 1,
                     authority: principal.authority,
-                    ...("tokenId" in principal ? { tokenId: principal.tokenId } : {}),
+                    surface: "mcp",
+                    caller: { kind: "host" },
+                    serverId: serverIdentityId,
+                    serverIdentityId,
+                    accountId: principal.accountId,
+                    ...(request.apiTokenPrincipal
+                        ? {
+                            principalId: request.apiTokenPrincipal.principalId,
+                            credentialId: request.apiTokenPrincipal.credentialId,
+                        }
+                        : {}),
+                    ...(target ? { target } : {}),
+                    ...(target?.kind === "machine" ? { machineId: target.machineId } : {}),
+                    ...(target?.kind === "session" ? { sessionId: target.sessionId } : {}),
+                    actionId,
+                    requestId: artifactId,
                 },
             });
             const header = buildApprovalRequestArtifactHeaderV1(approvalRequest);
-            const artifactId = randomUUID();
             const created = await createArtifact({
                 actorUserId: principal.accountId,
                 artifactId,

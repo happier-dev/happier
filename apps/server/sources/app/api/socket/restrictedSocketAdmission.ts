@@ -42,6 +42,9 @@ export function resolveRestrictedSocketAdmission(params: Readonly<{
             : null;
     }
     if (params.apiTokenPrincipal) {
+        if (params.apiTokenPrincipal.grant.oauth !== undefined) {
+            return null;
+        }
         return !principal && params.clientType === "session-scoped" && params.sessionId
             && params.machineId === undefined
             ? { kind: "api-token-session-viewer", principal: params.apiTokenPrincipal, sessionId: params.sessionId }

@@ -1011,9 +1011,44 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             expect(allowedAcquire.statusCode).toBe(200);
             const allowedAcquireBody = allowedAcquire.json();
             expect(allowedAcquireBody.result.isError).toBe(true);
-            expect(JSON.parse(allowedAcquireBody.result.content[0].text)).toMatchObject({
+            const approvalPayload = JSON.parse(allowedAcquireBody.result.content[0].text) as {
+                errorCode: string;
+                details?: { artifactId?: string; approvalRequestId?: string };
+            };
+            expect(approvalPayload).toMatchObject({
                 errorCode: "approval_required",
             });
+            const artifactId = approvalPayload.details?.artifactId;
+            expect(typeof artifactId).toBe("string");
+            const artifactRow = await db.artifact.findUniqueOrThrow({
+                where: { id: artifactId! },
+                select: { body: true, dataEncryptionKey: true },
+            });
+            const { ApprovalRequestV2Schema } = await import("@happier-dev/protocol/approvals/approvalRequestV1");
+            const { resolveApprovalExecutor } = await import("@happier-dev/protocol/approvals/resolveApprovalExecutor");
+            const { decodePlainArtifactStoredContent } = await import("@happier-dev/protocol");
+            const { openArtifactStoredContentBytes } = await import("@/app/artifacts/artifactStoredContent");
+            const openedBody = openArtifactStoredContentBytes({
+                accountId: account.id,
+                artifactId: artifactId!,
+                mode: "plain",
+                field: "body",
+                dataEncryptionKey: artifactRow.dataEncryptionKey,
+                content: artifactRow.body,
+            });
+            expect(openedBody).not.toBeNull();
+            const storedApproval = ApprovalRequestV2Schema.parse(
+                decodePlainArtifactStoredContent(openedBody!),
+            );
+            expect(storedApproval.v).toBe(2);
+            expect(storedApproval.executionOriginV1).toMatchObject({
+                surface: "mcp",
+                accountId: account.id,
+                principalId: account.id,
+                credentialId: machineScopedPat.tokenId,
+            });
+            const executor = resolveApprovalExecutor(storedApproval);
+            expect(executor).not.toEqual({ kind: "unavailable", reason: "legacy_request" });
             expect(dispatchedCalls).toHaveLength(1);
         } finally {
             await app.close();

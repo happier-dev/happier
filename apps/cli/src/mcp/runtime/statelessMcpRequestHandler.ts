@@ -39,7 +39,7 @@ export function createStatelessMcpRequestHandler(input: Readonly<{
                 const StreamableHTTPServerTransportCtor = await loadStreamableHttpServerTransport();
                 signal.throwIfAborted();
                 mcp = input.createServer(signal);
-                attachDualMcpProtocolBoundary(mcp);
+                attachDualMcpProtocolBoundary(mcp, { protocolVersion: protocolGuard.requestedProtocolVersion });
                 transport = new StreamableHTTPServerTransportCtor({ sessionIdGenerator: undefined });
                 await mcp.connect(transport);
                 await transport.handleRequest(req, res);

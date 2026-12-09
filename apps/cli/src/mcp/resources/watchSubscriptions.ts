@@ -238,6 +238,7 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
   // 2026-07-28 subscriptions/listen & subscriptions/unlisten on the same McpWatchSession
   server.server.setRequestHandler(McpSubscriptionsListenRequestSchema, async (request, extra) => {
     const uris = [
+      ...(request.params.notifications?.resourceSubscriptions ?? []),
       ...(request.params.resourceSubscriptions ?? []),
       ...(request.params.uri ? [request.params.uri] : []),
     ];
@@ -264,6 +265,9 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
     await server.server.notification({
       method: 'notifications/subscriptions/acknowledged',
       params: {
+        notifications: {
+          resourceSubscriptions: subscribedUris,
+        },
         resourceSubscriptions: subscribedUris,
         _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: subscriptionId },
       },
@@ -275,6 +279,7 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
   });
   server.server.setRequestHandler(McpSubscriptionsUnlistenRequestSchema, async (request) => {
     const uris = new Set<string>([
+      ...(request.params.notifications?.resourceSubscriptions ?? []),
       ...(request.params.resourceSubscriptions ?? []),
       ...(request.params.uri ? [request.params.uri] : []),
     ]);

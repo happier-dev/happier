@@ -1789,4 +1789,77 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       await Promise.allSettled([client.close(), server.close()]);
     }
   });
+
+  it('W5C-R7-OBSERVER: orders heartbeat watermark writes strictly after in-flight event admissions settle', async () => {
+    const checkpointStore = createInMemoryCheckpointStore();
+    await checkpointStore.saveCursor('sub-hb-order', 'cur-0');
+
+    let resolveAdmission!: (value: { kind: 'unsettled'; reason: string }) => void;
+    const admissionStarted = new Promise<void>((resolve) => {
+      const admissionPromise = new Promise<{ kind: 'unsettled'; reason: string }>((r) => {
+        resolveAdmission = r;
+      });
+      void admissionPromise;
+      resolve();
+    });
+    let admissionPromise!: Promise<{ kind: 'unsettled'; reason: string }>;
+    let capturedHandlers: Sep3415EventStreamHandlers | null = null;
+
+    const transport: Sep3415ClientTransport = {
+      listEvents: async () => ({ events: [] }),
+      openEventStream: async (_req, handlers) => {
+        capturedHandlers = handlers;
+        return { close: async () => {} };
+      },
+    };
+
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      admitOccurrence: async () => {
+        admissionPromise = new Promise((r) => {
+          resolveAdmission = r;
+        });
+        return admissionPromise;
+      },
+    });
+
+    try {
+      await manager.reconcileSubscriptions([
+        {
+          subscriptionId: 'sub-hb-order',
+          serverId: 'srv-hb-order',
+          eventName: 'issue.created',
+          mode: 'stream',
+          enabled: true,
+        },
+      ]);
+      await vi.waitFor(() => expect(capturedHandlers).not.toBeNull());
+      await admissionStarted;
+
+      // Start an event whose admission is still in-flight
+      const eventPromise = capturedHandlers!.onEvent({
+        eventId: 'evt-inflight-1',
+        name: 'issue.created',
+        timestamp: '2026-12-09T19:00:00.000Z',
+        data: { n: 1 },
+        cursor: 'cur-1',
+      });
+
+      // Fire a heartbeat with a newer cursor WHILE evt-inflight-1 is unsettled/in-flight
+      const hbPromise = capturedHandlers!.onHeartbeat?.({ cursor: 'cur-2' });
+
+      // Give microtasks a chance to flush; cursor must NOT advance to cur-2 while evt-inflight-1 is unsettled!
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(checkpointStore.cursors.get('sub-hb-order')).toBe('cur-0');
+
+      // Settle evt-inflight-1 as unsettled -> heartbeat cur-2 must STILL NOT be persisted!
+      resolveAdmission({ kind: 'unsettled', reason: 'downstream_unavailable' });
+      await Promise.all([eventPromise, hbPromise]);
+      expect(checkpointStore.cursors.get('sub-hb-order')).toBe('cur-0');
+    } finally {
+      await manager.dispose();
+    }
+  });
 });

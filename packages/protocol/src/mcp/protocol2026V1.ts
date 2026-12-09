@@ -143,14 +143,24 @@ export function buildMcpServerDiscoverResultV1(input: Readonly<{
 // MCP 2026-07-28 subscriptions (`subscriptions/listen`, `subscriptions/unlisten`)
 // ---------------------------------------------------------------------------
 
+export const McpSubscriptionNotificationFilterV1Schema = z.object({
+  resourceSubscriptions: z.optional(z.array(z.string().check(z.minLength(1)))),
+  toolsListChanged: z.optional(z.boolean()),
+  promptsListChanged: z.optional(z.boolean()),
+  resourcesListChanged: z.optional(z.boolean()),
+});
+export type McpSubscriptionNotificationFilterV1 = z.infer<typeof McpSubscriptionNotificationFilterV1Schema>;
+
 export const McpSubscriptionsListenRequestSchema = z.object({
   method: mcpMethodLiteral('subscriptions/listen'),
   params: z.object({
+    // Standard MCP 2026-07-28 notification filter
+    notifications: z.optional(McpSubscriptionNotificationFilterV1Schema),
+    // Transitional top-level fields retained for compatibility
     resourceSubscriptions: z.optional(z.array(z.string().check(z.minLength(1)))),
     toolsListChanged: z.optional(z.boolean()),
     promptsListChanged: z.optional(z.boolean()),
     resourcesListChanged: z.optional(z.boolean()),
-    // Transitional single-URI field retained for compatibility
     uri: z.optional(z.string().check(z.minLength(1))),
     _meta: z.optional(z.record(z.string(), z.unknown())),
   }),
@@ -159,6 +169,7 @@ export const McpSubscriptionsListenRequestSchema = z.object({
 export const McpSubscriptionsUnlistenRequestSchema = z.object({
   method: mcpMethodLiteral('subscriptions/unlisten'),
   params: z.object({
+    notifications: z.optional(McpSubscriptionNotificationFilterV1Schema),
     resourceSubscriptions: z.optional(z.array(z.string().check(z.minLength(1)))),
     uri: z.optional(z.string().check(z.minLength(1))),
     subscriptionId: z.optional(z.string().check(z.minLength(1))),
@@ -169,6 +180,7 @@ export const McpSubscriptionsUnlistenRequestSchema = z.object({
 export const McpSubscriptionAcknowledgedNotificationSchema = z.object({
   method: mcpMethodLiteral('notifications/subscriptions/acknowledged'),
   params: z.object({
+    notifications: z.optional(McpSubscriptionNotificationFilterV1Schema),
     resourceSubscriptions: z.optional(z.array(z.string().check(z.minLength(1)))),
     toolsListChanged: z.optional(z.boolean()),
     promptsListChanged: z.optional(z.boolean()),
@@ -255,8 +267,10 @@ export const McpEventsPollResultSchema = z.object({
 export type McpEventsPollResult = z.infer<typeof McpEventsPollResultSchema>;
 
 export const McpEventsWebhookDeliveryConfigSchema = z.object({
-  type: z.literal('webhook'),
+  mode: z.optional(z.literal('webhook')),
+  type: z.optional(z.literal('webhook')),
   url: z.string().check(z.url()),
+  secret: z.optional(z.string().check(z.minLength(1))),
   signingSecret: z.optional(z.string().check(z.minLength(1))),
 });
 

@@ -874,6 +874,19 @@ export function createSep3415EventObserverManager(
           };
 
           let streamCursorHalted = false;
+          let pendingStreamWork: Promise<void> | null = null;
+          const enqueueStreamWork = (work: () => Promise<void>): Promise<void> => {
+            const run = pendingStreamWork === null
+              ? (async () => { await work(); })()
+              : pendingStreamWork.then(work, work);
+            const tracked = run.catch(() => undefined).finally(() => {
+              if (pendingStreamWork === tracked) {
+                pendingStreamWork = null;
+              }
+            });
+            pendingStreamWork = tracked;
+            return run;
+          };
           const persistWatermarkCursor = async (cursor: string | null | undefined): Promise<void> => {
             if (
               streamCursorHalted
@@ -895,29 +908,32 @@ export function createSep3415EventObserverManager(
                 cursor: lastCursor,
               },
               {
-                onEvent: async (event) => {
+                onEvent: (event) => {
                   armHeartbeatWatchdog();
-                  const disposition = await processInboundEvent(event, {
-                    haltCursorAdvance: streamCursorHalted,
+                  return enqueueStreamWork(async () => {
+                    const disposition = await processInboundEvent(event, {
+                      haltCursorAdvance: streamCursorHalted,
+                    });
+                    if (disposition.kind === 'unsettled') {
+                      streamCursorHalted = true;
+                    }
                   });
-                  if (disposition.kind === 'unsettled') {
-                    streamCursorHalted = true;
-                  }
                 },
-                onActive: async (active) => {
+                onActive: (active) => {
                   if (typeof active.heartbeatMs === 'number' && Number.isFinite(active.heartbeatMs) && active.heartbeatMs > 0) {
                     grantedHeartbeatMs = active.heartbeatMs;
                     armHeartbeatWatchdog();
                   }
                   if (!active.truncated) {
-                    await persistWatermarkCursor(active.cursor);
+                    return enqueueStreamWork(() => persistWatermarkCursor(active.cursor));
                   }
+                  return undefined;
                 },
-                onHeartbeat: async (heartbeat) => {
-                  // Approved 2026-12-09 amendment: heartbeat resets watchdog and persists
-                  // non-null replay watermark cursors on the existing checkpoint owner with 0 admissions.
+                onHeartbeat: (heartbeat) => {
+                  // Approved 2026-12-09 amendment: heartbeat resets watchdog immediately and persists
+                  // non-null replay watermark cursors strictly after prior in-flight event admissions settle.
                   armHeartbeatWatchdog();
-                  await persistWatermarkCursor(heartbeat?.cursor);
+                  return enqueueStreamWork(() => persistWatermarkCursor(heartbeat?.cursor));
                 },
                 ...(!transport.onListChanged
                   ? {

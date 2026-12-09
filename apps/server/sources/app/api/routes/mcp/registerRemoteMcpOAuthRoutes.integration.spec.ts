@@ -1065,4 +1065,128 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             await app.close();
         }
     });
+
+    it("W5C-R7-CONSENT: mints happier_mcp_oauth_session cookie on authenticated GET and seals default token label for E2EE accounts", async () => {
+        const { MCP_OAUTH_SESSION_COOKIE_NAME } = await import("./registerRemoteMcpOAuthRoutes");
+        const { signAccountContentKeyBindingV1 } = await import("@happier-dev/protocol/crypto/accountContentKeyBindingV1");
+        const tweetnacl = (await import("tweetnacl")).default;
+        const { encodeBase64 } = await import("@happier-dev/protocol/crypto/base64");
+        const { PrivateLabelStoredV1Schema } = await import("@happier-dev/protocol/crypto/privateLabelV1");
+        const signingKeyPair = tweetnacl.sign.keyPair();
+        const contentKeyPair = tweetnacl.box.keyPair();
+        const account = await db.account.create({
+            data: {
+                publicKey: Buffer.from(signingKeyPair.publicKey).toString("hex"),
+                encryptionMode: "e2ee",
+                contentPublicKey: Buffer.from(contentKeyPair.publicKey),
+                contentPublicKeySig: signAccountContentKeyBindingV1({
+                    accountSigningSecretKey: signingKeyPair.secretKey,
+                    contentPublicKey: contentKeyPair.publicKey,
+                }),
+            },
+        });
+        const userSessionToken = await auth.createToken(account.id, undefined, {
+            signIn: "new",
+            kind: "account",
+            authority: "present_user",
+        });
+        const fetchClientMetadata = vi.fn(async () => VALID_CIMD_DOCUMENT);
+        const app = createTestApp({ oauth: { fetchClientMetadata } });
+        await app.ready();
+        try {
+            const { codeVerifier, codeChallenge } = createPkcePair();
+            const authorizeQuery = new URLSearchParams({
+                response_type: "code",
+                client_id: VALID_CLIENT_ID,
+                redirect_uri: VALID_REDIRECT_URI,
+                code_challenge: codeChallenge,
+                code_challenge_method: "S256",
+                state: "e2ee-consent-state",
+                scope: "mcp:tools",
+                resource: "https://home.happier.example/mcp",
+            }).toString();
+
+            // 1. Authenticated GET mints the consent session cookie
+            const authGet = await app.inject({
+                method: "GET",
+                url: `/oauth/mcp/authorize?${authorizeQuery}`,
+                headers: {
+                    accept: "text/html",
+                    authorization: `Bearer ${userSessionToken}`,
+                },
+            });
+            expect(authGet.statusCode).toBe(200);
+            const setCookieHeader = String(authGet.headers["set-cookie"] ?? "");
+            expect(setCookieHeader).toContain(`${MCP_OAUTH_SESSION_COOKIE_NAME}=`);
+            expect(setCookieHeader).toContain("HttpOnly");
+            expect(setCookieHeader).toContain("SameSite=Lax");
+            expect(setCookieHeader).toContain("Path=/oauth/mcp/authorize");
+            const mintedCookiePair = setCookieHeader.split(";")[0]!;
+
+            // 2. Subsequent cookie-only GET (no Authorization header) mints a fresh consent_token
+            const cookieGet = await app.inject({
+                method: "GET",
+                url: `/oauth/mcp/authorize?${authorizeQuery}`,
+                headers: {
+                    accept: "text/html",
+                    cookie: mintedCookiePair,
+                },
+            });
+            expect(cookieGet.statusCode).toBe(200);
+            const consentTokenMatch = /name="consent_token" value="([^"]+)"/.exec(cookieGet.body);
+            expect(consentTokenMatch?.[1]).toBeTruthy();
+
+            // 3. Approve via HTML form POST with omitted label
+            const formApprove = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/authorize",
+                headers: { "content-type": "application/x-www-form-urlencoded" },
+                payload: new URLSearchParams({
+                    decision: "approve",
+                    consent_token: consentTokenMatch![1]!,
+                    response_type: "code",
+                    client_id: VALID_CLIENT_ID,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    code_challenge: codeChallenge,
+                    code_challenge_method: "S256",
+                    state: "e2ee-consent-state",
+                    scope: "mcp:tools",
+                    resource: "https://home.happier.example/mcp",
+                }).toString(),
+            });
+            expect(formApprove.statusCode).toBe(302);
+            const code = new URL(String(formApprove.headers.location)).searchParams.get("code");
+            expect(code).toBeTruthy();
+
+            // 4. Token exchange succeeds on E2EE account and seals the default label
+            const tokenRes = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/token",
+                headers: { "content-type": "application/x-www-form-urlencoded" },
+                payload: new URLSearchParams({
+                    grant_type: "authorization_code",
+                    code: code!,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    client_id: VALID_CLIENT_ID,
+                    code_verifier: codeVerifier,
+                    resource: "https://home.happier.example/mcp",
+                }).toString(),
+            });
+            expect(tokenRes.statusCode).toBe(200);
+            const tokenBody = tokenRes.json() as { token_id: string; access_token: string };
+            expect(tokenBody.access_token).toBeTruthy();
+
+            const storedRow = await db.accountApiToken.findUniqueOrThrow({
+                where: { id: tokenBody.token_id },
+                select: { label: true },
+            });
+            const storedLabel = PrivateLabelStoredV1Schema.parse(JSON.parse(storedRow.label));
+            expect(storedLabel.content.t).toBe("encrypted");
+            expect(storedLabel.recipients).toHaveLength(1);
+            expect(storedLabel.recipients[0]!.accountId).toBe(account.id);
+            expect(encodeBase64(contentKeyPair.publicKey, "base64").length).toBeGreaterThan(0);
+        } finally {
+            await app.close();
+        }
+    });
 });

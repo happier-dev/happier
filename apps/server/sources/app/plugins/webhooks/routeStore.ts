@@ -176,6 +176,7 @@ function projectActiveEndpointV1(
 ): ActivePluginWebhookEndpointV1 | null {
     if (!resolved) return null;
     const { endpoint, verifierKind } = resolved;
+    const isSep3415McpEndpoint = verifierKind === "standard_webhooks_v1" && endpoint.pluginId === "happier.mcp.events";
     if (
         endpoint.enabled !== activeEndpointV1.enabled
         || endpoint.revokedAt !== activeEndpointV1.revokedAt
@@ -186,10 +187,12 @@ function projectActiveEndpointV1(
         || endpoint.webhookContributionId === null
         || endpoint.handlerActionId === null
         || endpoint.sourceInstanceId === null
-        || endpoint.targetMachineId === null
-        || endpoint.targetMachineInstallationId === null
-        || endpoint.targetMaterializationId === null
-        || endpoint.targetPluginVersion === null
+        || (!isSep3415McpEndpoint && (
+            endpoint.targetMachineId === null
+            || endpoint.targetMachineInstallationId === null
+            || endpoint.targetMaterializationId === null
+            || endpoint.targetPluginVersion === null
+        ))
     ) {
         return null;
     }
@@ -202,7 +205,15 @@ function projectActiveEndpointV1(
     ) {
         return null;
     }
-    const storedPolicy = endpoint.routingPolicy == null ? undefined : PluginWebhookRoutingPolicyV1Schema.safeParse(endpoint.routingPolicy);
+    const isSep3415SubscriptionPolicy =
+        isSep3415McpEndpoint
+        && endpoint.routingPolicy !== null
+        && typeof endpoint.routingPolicy === "object"
+        && !Array.isArray(endpoint.routingPolicy)
+        && "sep3415Subscription" in endpoint.routingPolicy;
+    const storedPolicy = endpoint.routingPolicy == null || isSep3415SubscriptionPolicy
+        ? undefined
+        : PluginWebhookRoutingPolicyV1Schema.safeParse(endpoint.routingPolicy);
     if (storedPolicy && !storedPolicy.success) return null;
     const routingPolicy = storedPolicy?.data;
     const storedTarget = endpoint.executionTarget == null ? undefined : ExecutionTargetV1Schema.safeParse(endpoint.executionTarget);
@@ -225,12 +236,12 @@ function projectActiveEndpointV1(
         providerInstallationId: endpoint.providerInstallationId,
         ...(routingPolicy ? { routingPolicy } : {}),
         targetMaterialization: {
-            machineId: endpoint.targetMachineId,
-            materializationId: endpoint.targetMaterializationId,
+            machineId: endpoint.targetMachineId ?? "",
+            materializationId: endpoint.targetMaterializationId ?? "",
             pluginId: endpoint.pluginId,
         },
-        targetMachineInstallationId: endpoint.targetMachineInstallationId,
-        targetPluginVersion: endpoint.targetPluginVersion,
+        targetMachineInstallationId: endpoint.targetMachineInstallationId ?? "",
+        targetPluginVersion: endpoint.targetPluginVersion ?? "",
     };
 }
 

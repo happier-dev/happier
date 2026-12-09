@@ -4,7 +4,12 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod/mini";
 
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol/auth/apiTokenGrant";
-import { PrivateLabelStoredV1Schema, type PrivateLabelStoredV1 } from "@happier-dev/protocol/crypto/privateLabelV1";
+import {
+    PrivateLabelStoredV1Schema,
+    sealPrivateLabelV1,
+    type PrivateLabelStoredV1,
+} from "@happier-dev/protocol/crypto/privateLabelV1";
+import { prepareSavedSecretResourceRecipientEnvelopesV1 } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
 import { ApiTokenGrantV1Schema, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 
 import type { Fastify } from "@/app/api/types";
@@ -12,8 +17,12 @@ import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCata
 import { requireAccountSecurityMutation } from "@/app/api/utils/requirePresentUser";
 import { verifyRequestPrincipal } from "@/app/api/utils/verifyRequestPrincipal";
 import { auth, ApiTokenOperationError } from "@/app/auth/auth";
+import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
+import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
 import { readRequestHomeEnv, readRequestHomeLoginEligibilityEnv } from "@/app/home/settings/requestHomeEnv";
 import { normalizeHttpUrl, resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
+import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
 
 import {
     fetchAndValidateMcpOAuthCimd,
@@ -70,7 +79,7 @@ interface PendingMcpOAuthAuthorizationCode {
     readonly scope: string;
     readonly resource: string;
     readonly grant: ApiTokenGrantV1;
-    readonly label: PrivateLabelStoredV1;
+    readonly label?: PrivateLabelStoredV1;
     readonly expiresAtMs: number;
 }
 
@@ -404,12 +413,14 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
                     typeof request.headers.cookie === "string" ? request.headers.cookie : undefined,
                     MCP_OAUTH_SESSION_COOKIE_NAME,
                 );
-                const browserAuthHeader =
+                const rawAuthHeader =
                     typeof request.headers.authorization === "string" && request.headers.authorization.length > 0
                         ? request.headers.authorization
-                        : sessionCookieToken
-                            ? `Bearer ${sessionCookieToken}`
-                            : undefined;
+                        : undefined;
+                const browserAuthHeader =
+                    rawAuthHeader
+                    ?? (sessionCookieToken ? `Bearer ${sessionCookieToken}` : undefined);
+                let mintedSessionCookie: string | undefined;
                 if (browserAuthHeader) {
                     const verification = await verifyRequestPrincipal({
                         request,
@@ -440,6 +451,14 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
                             ...(query.state !== undefined ? { state: query.state } : {}),
                             expiresAtMs: nowMs + MCP_OAUTH_AUTH_CODE_TTL_MS,
                         });
+                        if (rawAuthHeader && rawAuthHeader.toLowerCase().startsWith("bearer ")) {
+                            const bearerToken = rawAuthHeader.slice("bearer ".length).trim();
+                            if (bearerToken.length > 0) {
+                                const isHttps = publicBaseUrl.startsWith("https://");
+                                const maxAgeSeconds = Math.floor(MCP_OAUTH_AUTH_CODE_TTL_MS / 1000);
+                                mintedSessionCookie = `${MCP_OAUTH_SESSION_COOKIE_NAME}=${encodeURIComponent(bearerToken)}; Path=${MCP_OAUTH_AUTHORIZE_PATH}; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${isHttps ? "; Secure" : ""}`;
+                            }
+                        }
                     }
                 }
                 const html = renderMcpOAuthConsentHtml({
@@ -453,6 +472,9 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
                     consentEndpoint: MCP_OAUTH_AUTHORIZE_PATH,
                     ...(consentToken !== undefined ? { consentToken } : {}),
                 });
+                if (mintedSessionCookie) {
+                    reply.header("set-cookie", mintedSessionCookie);
+                }
                 return reply
                     .code(200)
                     .header("cache-control", "no-store")
@@ -616,10 +638,6 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
                 pruneExpiredCodes(pendingCodes, nowMs);
 
                 const code = randomBytes(32).toString("base64url");
-                const label: PrivateLabelStoredV1 = body.label ?? PrivateLabelStoredV1Schema.parse({
-                    content: { t: "plain", v: `MCP OAuth: ${cimd.clientName}`.slice(0, 120) },
-                    recipients: [],
-                });
                 const effectiveResource = resource ?? `${publicBaseUrl}/mcp`;
                 const effectiveScope = body.scope?.trim() || MCP_OAUTH_DEFAULT_SCOPE;
                 pendingCodes.set(digestAuthCode(code), {
@@ -636,7 +654,7 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
                     scope: effectiveScope,
                     resource: effectiveResource,
                     grant: body.grant ?? API_TOKEN_FULL_GRANT_V1,
-                    label,
+                    ...(body.label !== undefined ? { label: body.label } : {}),
                     expiresAtMs: nowMs + MCP_OAUTH_AUTH_CODE_TTL_MS,
                 });
 
@@ -731,13 +749,65 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
 
                 const now = new Date(nowMs);
                 const expiresAt = new Date(nowMs + MCP_OAUTH_TOKEN_TTL_SECONDS * 1000);
+                const tokenId = randomUUID();
+                let effectiveLabel = pending.label;
+                if (!effectiveLabel) {
+                    const defaultLabelValue = `MCP OAuth: ${pending.clientName}`.slice(0, 120);
+                    const binding = {
+                        entity: "account_api_token" as const,
+                        field: "label" as const,
+                        id: tokenId,
+                    };
+                    const accountRow = await db.account.findUnique({
+                        where: { id: pending.accountId },
+                        select: { encryptionMode: true, contentPublicKey: true },
+                    });
+                    const encryption = accountRow ? resolveEffectiveAccountEncryptionModeFromAccountRow(accountRow) : null;
+                    if (!accountRow || encryption?.status !== "ready") {
+                        return sendOAuthError(reply, 400, "invalid_grant", "api_token_encryption_not_ready");
+                    }
+                    if (encryption.mode === "e2ee") {
+                        const census = await inTx(
+                            (tx) => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, { ownerAccountId: pending.accountId }),
+                            { readOnly: true },
+                        );
+                        if (census.recipients.length === 0) {
+                            return sendOAuthError(reply, 400, "invalid_grant", "api_token_encryption_not_ready");
+                        }
+                        const dataKey = new Uint8Array(randomBytes(32));
+                        effectiveLabel = sealPrivateLabelV1({
+                            mode: "e2ee",
+                            binding,
+                            value: defaultLabelValue,
+                            dataKey,
+                            recipients: prepareSavedSecretResourceRecipientEnvelopesV1({
+                                recipients: census.recipients,
+                                resourceDataKey: dataKey,
+                                randomBytes: (length) => new Uint8Array(randomBytes(length)),
+                            }).map((recipient) => ({
+                                accountId: recipient.recipientAccountId,
+                                envelope: {
+                                    encryptedDataKey: recipient.encryptedDataKey,
+                                    recipientContentPublicKeyFingerprint: recipient.recipientContentPublicKeyFingerprint,
+                                },
+                            })),
+                            randomBytes: (length) => new Uint8Array(randomBytes(length)),
+                        });
+                    } else {
+                        effectiveLabel = sealPrivateLabelV1({
+                            mode: "plain",
+                            binding,
+                            value: defaultLabelValue,
+                        });
+                    }
+                }
                 try {
                     const created = await auth.createApiToken(
                         {
                             accountId: pending.accountId,
-                            tokenId: randomUUID(),
+                            tokenId,
                             signedCredential: pending.signedCredential,
-                            label: pending.label,
+                            label: effectiveLabel,
                             expiresAt,
                             grant: {
                                 ...pending.grant,

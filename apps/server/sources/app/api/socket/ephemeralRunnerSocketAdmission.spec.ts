@@ -40,6 +40,25 @@ describe("resolveRestrictedSocketAdmission", () => {
             { ...viewer, sessionId: undefined },
         ]) expect(resolveRestrictedSocketAdmission(shape)).toBeNull();
     });
+    it("refuses MCP OAuth tokens on ordinary Session and Machine sockets while preserving manual PATs", () => {
+        const oauthApiTokenPrincipal = {
+            accountId: "account-13", principalId: "oauth-token-13", credentialId: "oauth-token-13",
+            authority: "account_automation" as const, expiresAt: null, parentTokenId: null,
+            embedConfig: null,
+            grant: {
+                v: 1 as const, actions: null, targets: null, approve: false,
+                origins: [], models: null, permissionModes: null, create: null,
+                oauth: { resource: "https://home.example.test/mcp", scope: "mcp:tools" },
+            },
+        };
+        for (const shape of [
+            { principal: null, apiTokenPrincipal: oauthApiTokenPrincipal, clientType: "session-scoped" as const, sessionId: "session-13" },
+            { principal: null, apiTokenPrincipal: oauthApiTokenPrincipal, clientType: "user-scoped" as const },
+            { principal: null, apiTokenPrincipal: oauthApiTokenPrincipal, clientType: "machine-scoped" as const, machineId: "machine-13" },
+        ]) {
+            expect(resolveRestrictedSocketAdmission(shape)).toBeNull();
+        }
+    });
     it("admits only the exact bound Session and Machine socket identities", () => {
         expect(resolveRestrictedSocketAdmission({
             principal,

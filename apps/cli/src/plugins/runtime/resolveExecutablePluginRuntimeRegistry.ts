@@ -3489,8 +3489,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 ?? null
             ),
             ...(params?.mcpEvents?.checkpointStore ? { checkpointStore: params.mcpEvents.checkpointStore } : {}),
-            admitOccurrence: params?.mcpEvents?.admitOccurrence
-                ?? (async () => ({ kind: 'unsettled' as const, reason: 'unsettled_admission' as const })),
+            ...(params?.mcpEvents?.admitOccurrence ? { admitOccurrence: params.mcpEvents.admitOccurrence } : {}),
             ...(params?.mcpEvents?.onStatus ? { onStatus: params.mcpEvents.onStatus } : {}),
             ...(params?.mcpEvents?.onCatalogRefreshed ? { onCatalogRefreshed: params.mcpEvents.onCatalogRefreshed } : {}),
         },

@@ -5,8 +5,10 @@ import {
   buildMcpServerDiscoverResultV1,
   isMcpProtocol2026OrNewer,
   MCP_PROTOCOL_VERSION_2025_11_25,
+  MCP_PROTOCOL_VERSION_2026_07_28,
   McpServerDiscoverRequestSchema,
   readMcpRequestProtocolVersionV1,
+  wrapMcp2026ResultV1,
   type McpProtocolVersion,
   type McpServerDiscoverResult,
 } from '@happier-dev/protocol/mcp/protocol2026V1';
@@ -49,7 +51,7 @@ export function isStatelessMcpDiscoveryRequest(body: unknown): boolean {
   );
 }
 
-const attachedServers = new WeakSet<object>();
+const attachedServers = new WeakMap<object, { protocolVersion?: McpProtocolVersion }>();
 
 type InternalSdkServerShape = Readonly<{
   _serverInfo?: Readonly<{ name?: string; version?: string; title?: string }>;
@@ -59,21 +61,32 @@ type InternalSdkServerShape = Readonly<{
 }>;
 
 /**
- * Attaches the dual `2025-11-25` / `2026-07-28` boundary (`server/discover`)
- * to an `McpServer` instance idempotently.
+ * Attaches the dual `2025-11-25` / `2026-07-28` boundary (`server/discover` and
+ * versioned `wrapMcp2026ResultV1` result encoding) to an `McpServer` instance idempotently.
  */
 export function attachDualMcpProtocolBoundary(
   server: McpServer,
   options?: Readonly<{
     serverInfo?: Readonly<{ name: string; version: string; title?: string }>;
     instructions?: string;
+    protocolVersion?: McpProtocolVersion;
   }>,
 ): void {
   const lowLevel = server.server;
-  if (!lowLevel || typeof lowLevel.setRequestHandler !== 'function' || attachedServers.has(lowLevel)) {
+  if (!lowLevel || typeof lowLevel.setRequestHandler !== 'function') {
     return;
   }
-  attachedServers.add(lowLevel);
+  const existingState = attachedServers.get(lowLevel);
+  if (existingState) {
+    if (options?.protocolVersion) {
+      existingState.protocolVersion = options.protocolVersion;
+    }
+    return;
+  }
+  const boundaryState: { protocolVersion?: McpProtocolVersion } = {
+    ...(options?.protocolVersion ? { protocolVersion: options.protocolVersion } : {}),
+  };
+  attachedServers.set(lowLevel, boundaryState);
 
   lowLevel.setRequestHandler(McpServerDiscoverRequestSchema, async (): Promise<McpServerDiscoverResult> => {
     const internal = lowLevel as unknown as InternalSdkServerShape;
@@ -88,6 +101,89 @@ export function attachDualMcpProtocolBoundary(
       ...(typeof instructions === 'string' ? { instructions } : {}),
     });
   });
+
+  if (typeof lowLevel.connect === 'function') {
+    const origConnect = lowLevel.connect.bind(lowLevel);
+    lowLevel.connect = async (transport) => {
+      let sessionProtocolVersion: McpProtocolVersion | undefined;
+      const pendingRequests = new Map<string | number, Readonly<{ version: McpProtocolVersion; method: string }>>();
+
+      const origSend = transport.send.bind(transport);
+      transport.send = (message, sendOptions) => {
+        if (
+          message
+          && typeof message === 'object'
+          && 'id' in message
+          && 'result' in message
+          && (typeof message.id === 'string' || typeof message.id === 'number')
+        ) {
+          const pending = pendingRequests.get(message.id);
+          if (pending) {
+            pendingRequests.delete(message.id);
+          }
+          const effectiveVersion = pending?.version ?? boundaryState.protocolVersion ?? sessionProtocolVersion;
+          if (
+            effectiveVersion === MCP_PROTOCOL_VERSION_2026_07_28
+            && pending?.method !== 'initialize'
+            && pending?.method !== 'server/discover'
+            && message.result !== null
+            && typeof message.result === 'object'
+            && !Array.isArray(message.result)
+          ) {
+            return origSend(
+              {
+                ...message,
+                result: wrapMcp2026ResultV1(effectiveVersion, message.result as Readonly<Record<string, unknown>>),
+              } as typeof message,
+              sendOptions,
+            );
+          }
+        }
+        return origSend(message, sendOptions);
+      };
+
+      const origStart = transport.start.bind(transport);
+      transport.start = async () => {
+        const currentOnMessage = transport.onmessage;
+        if (currentOnMessage) {
+          transport.onmessage = (message, extra) => {
+            if (
+              message
+              && typeof message === 'object'
+              && 'id' in message
+              && 'method' in message
+              && (typeof message.id === 'string' || typeof message.id === 'number')
+              && typeof message.method === 'string'
+            ) {
+              const params = 'params' in message ? message.params : undefined;
+              if (
+                message.method === 'initialize'
+                && params !== null
+                && typeof params === 'object'
+                && 'protocolVersion' in params
+                && typeof (params as { protocolVersion?: unknown }).protocolVersion === 'string'
+              ) {
+                const initVersion = readMcpRequestProtocolVersionV1({
+                  initializeProtocolVersion: (params as { protocolVersion?: unknown }).protocolVersion,
+                });
+                sessionProtocolVersion = initVersion;
+              }
+              const version = readMcpRequestProtocolVersionV1({
+                headerVersion: boundaryState.protocolVersion,
+                requestParams: params,
+                initializeProtocolVersion: sessionProtocolVersion,
+              });
+              pendingRequests.set(message.id, { version, method: message.method });
+            }
+            currentOnMessage(message, extra);
+          };
+        }
+        return origStart();
+      };
+
+      return origConnect(transport);
+    };
+  }
 }
 
 export type DualProtocolHttpRequestGuard = Readonly<{

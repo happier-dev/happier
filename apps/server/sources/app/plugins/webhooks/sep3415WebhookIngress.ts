@@ -13,7 +13,10 @@ import {
 import { admitAutomationEventV1 } from "@/app/automations/automationEventAdmissionService";
 import type { AutomationRunAdmissionIneligibleReason } from "@/app/automations/automationRunAdmissionService";
 import { db } from "@/storage/db";
-import { createInitialPluginWebhookCredentialV1 } from "./credentialStore";
+import {
+    createInitialPluginWebhookCredentialV1,
+    readPluginWebhookVerificationCredentialsV1,
+} from "./credentialStore";
 import type { ActivePluginWebhookEndpointV1 } from "./routeStore";
 import {
     readPluginWebhookSignedVerifierV1,
@@ -123,6 +126,27 @@ export type Sep3415WebhookAdmissionResultV1 =
             | "unavailable";
     }>;
 
+function parseSep3415VerificationChallengeV1(rawBody: Uint8Array): string | null {
+    let decodedJson: unknown;
+    try {
+        decodedJson = JSON.parse(UTF8_DECODER.decode(rawBody));
+    } catch {
+        return null;
+    }
+    if (!decodedJson || typeof decodedJson !== "object" || Array.isArray(decodedJson)) {
+        return null;
+    }
+    const record = decodedJson as { type?: unknown; challenge?: unknown };
+    if (
+        (record.type === "verification" || record.type === "webhook.verification")
+        && typeof record.challenge === "string"
+        && record.challenge.length > 0
+    ) {
+        return record.challenge;
+    }
+    return null;
+}
+
 function parseSep3415EventPayloadV1(rawBody: Uint8Array): McpEventEnvelopeV1 | null {
     let decodedJson: unknown;
     try {
@@ -145,11 +169,16 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
     rawBody: Uint8Array;
     now?: Date;
 }>): Promise<
+    | Readonly<{ kind: "challenge"; challenge: string }>
     | Readonly<{ kind: "accepted"; deliveryId: string; duplicate: boolean }>
     | Readonly<{ kind: "rejected"; statusCode: 400 | 404 | 503; code: "invalid_payload" | "not_found" | "unavailable" }>
     | Readonly<{ kind: "rejected"; statusCode: 429; code: "quotaExceeded" }>
 > {
     const now = params.now ?? new Date();
+    const challenge = parseSep3415VerificationChallengeV1(params.rawBody);
+    if (challenge !== null) {
+        return { kind: "challenge", challenge };
+    }
     const parsedEvent = parseSep3415EventPayloadV1(params.rawBody);
     if (!parsedEvent) {
         return { kind: "rejected", statusCode: 400, code: "invalid_payload" };
@@ -412,6 +441,7 @@ export type Sep3415WebhookRenewalRequestV1 = Readonly<{
     subscriptionId: string;
     eventName: string;
     callbackUrl: string;
+    signingSecret?: string;
     mcpEndpointUrl?: string;
     inputArgs?: Readonly<Record<string, unknown>>;
     ttlMs?: number;
@@ -463,8 +493,9 @@ export async function renewSep3415WebhookSubscriptionOverHttpV1(
                 name: input.eventName,
                 ...(input.inputArgs ? { arguments: input.inputArgs } : {}),
                 delivery: {
-                    type: "webhook",
+                    mode: "webhook",
                     url: input.callbackUrl,
+                    ...(input.signingSecret ? { secret: input.signingSecret } : {}),
                 },
                 ...(input.ttlMs !== undefined ? { ttlMs: input.ttlMs } : {}),
             },
@@ -634,6 +665,7 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
         take,
         select: {
             id: true,
+            routeId: true,
             accountId: true,
             routingPolicy: true,
         },
@@ -672,6 +704,11 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
             continue;
         }
         if (params.renewSubscription) {
+            const verificationCredentials = await readPluginWebhookVerificationCredentialsV1({
+                routeId: endpoint.routeId,
+                now,
+            }).catch(() => []);
+            const activeSigningSecret = verificationCredentials[0]?.secret;
             let renewedResult: Sep3415WebhookRenewalResultV1;
             try {
                 renewedResult = await params.renewSubscription({
@@ -680,6 +717,7 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
                     subscriptionId: decision.subscriptionId,
                     eventName: meta.eventName,
                     callbackUrl: meta.callbackUrl,
+                    ...(activeSigningSecret ? { signingSecret: activeSigningSecret } : {}),
                     ...(meta.mcpEndpointUrl ? { mcpEndpointUrl: meta.mcpEndpointUrl } : {}),
                     ...(meta.inputArgs ? { inputArgs: meta.inputArgs } : {}),
                     ...(meta.ttlMs !== undefined ? { ttlMs: meta.ttlMs } : {}),

@@ -483,7 +483,8 @@ export async function startHappyServer(
             });
         });
 
-        const protocolGuard = prepareDualProtocolHttpRequest(req, res);
+        const protocolGuard = prepareDualProtocolHttpRequest(req, res, parsedBody);
+        attachDualMcpProtocolBoundary(mcp, { protocolVersion: protocolGuard.requestedProtocolVersion });
         try {
             await mcp.connect(transport);
             await transport.handleRequest(req, res, parsedBody);
