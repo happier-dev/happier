@@ -1,7 +1,11 @@
 import type { ProjectSourceV1, ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { getArtifactGrantInspectionPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
-import { readArtifactRecipientCensusInTx } from '@/app/artifacts/artifactAccessService';
+import { readArtifactHeadersForCallerInTx, resolveArtifactAudiencesInTx } from '@/app/artifacts/artifactAccessService';
+import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { readProjectDeploymentDefaultsContentInTx } from '@/app/projects/projectDeploymentDefaultsService';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { readSavedSecretResourcesForPrincipalInTx, validateSavedSecretResourceReferenceCapturesV1 } from '@/app/account/savedSecrets/savedSecretResourceService';
@@ -11,24 +15,139 @@ import { hasCompleteTeardownInTx } from '@/app/deployments/deploymentDisposition
 import { readDeploymentTeardownInstallationsInTx, selectLatestDeploymentTeardownFromRows } from '@/app/deployments/deploymentTeardownProof';
 import { readDeploymentEnvironmentRequiredSecretUsesInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { readEnvironmentsMachineSecretGrantsInTx } from '@/app/deployments/environmentSecretGrantRepository';
-import { admitDeploymentStoredContentsInTx } from '@/app/deployments/deploymentStoredContent';
+import { admitDeploymentStoredContentReadsInTx } from '@/app/deployments/deploymentStoredContent';
 import { projectDeploymentTargetHeader, readDeploymentCurrentMachineInstallationsByIdsInTx, readDeploymentTargetLinkState, readDeploymentTargetRuntimeInstallations } from '@/app/deployments/deploymentTargetLinkService';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveProjectSourceAudienceInTx } from './projectSourceService';
 import { readProjectSourceContentReferencesInTx } from './projectSourceContentReferences';
 
-/** Artifact owns mode, keys and envelope currentness; Source only consumes its recipient facts. */
-async function recipientsReadyInTx(tx: Tx, actorAccountId: string, artifactId: string, audience: readonly string[]) {
-    const census = await readArtifactRecipientCensusInTx(tx, { actorAccountId,
-        artifactId });
-    if (!census.ok) return false;
-    const recipients = new Map(census.value.recipients.map(recipient => [recipient.recipientAccountId, recipient]));
-    return audience.every(accountId => {
-        const recipient = recipients.get(accountId);
-        return recipient !== undefined && (census.value.encryptionMode === 'plain'
-            || recipient.encryptedDataKey !== null && (census.value.provenanceDataEncryptionKey === null
-                || recipient.encryptedProvenanceDataKey !== null));
-    });
+type AdmittedHeaderRead = Awaited<ReturnType<typeof readArtifactHeadersForCallerInTx>>[number]['read'];
+
+/** Artifact owns mode, keys and envelope currentness; Source consumes its recipient facts in O(1) batched queries. */
+async function recipientsReadyBatchInTx(
+    tx: Tx,
+    actorAccountId: string,
+    artifactIds: readonly string[],
+    headerReads: ReadonlyMap<string, AdmittedHeaderRead>,
+    audience: readonly string[],
+): Promise<boolean> {
+    if (artifactIds.length === 0) return true;
+    const uniqueAudience = [...new Set(audience)];
+    const hasExternalAudience = uniqueAudience.some(accountId => accountId !== actorAccountId);
+    const fullInspectIds: string[] = [];
+    const e2eeArtifactIds: string[] = [];
+    const nonOwnerE2eeIds: string[] = [];
+
+    for (const artifactId of artifactIds) {
+        const read = headerReads.get(artifactId);
+        if (!read?.ok) return false;
+        const inspectAudience = read.artifact.access === 'owner'
+            || getArtifactGrantInspectionPolicyV1(read.artifact.kindHint ?? null) === 'all';
+        if (!inspectAudience && hasExternalAudience) return false;
+        if (inspectAudience && hasExternalAudience) fullInspectIds.push(artifactId);
+        if (read.artifact.encryptionMode === 'e2ee') {
+            e2eeArtifactIds.push(artifactId);
+            if (read.artifact.access !== 'owner') nonOwnerE2eeIds.push(artifactId);
+        }
+    }
+    if (uniqueAudience.length === 0) return true;
+
+    if (fullInspectIds.length > 0) {
+        const audiencesByArtifact = await resolveArtifactAudiencesInTx(tx, fullInspectIds);
+        for (const artifactId of fullInspectIds) {
+            const artifactAudience = new Set(audiencesByArtifact.get(artifactId) ?? []);
+            if (uniqueAudience.some(accountId => !artifactAudience.has(accountId))) return false;
+        }
+    }
+
+    const fingerprintByAccountId = new Map<string, string | null>();
+    for (const ids of portableQueryChunks({ values: uniqueAudience, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const accounts = await tx.account.findMany({
+            where: { id: { in: [...ids] } },
+            select: RECIPIENT_READINESS_SELECT,
+        });
+        for (const account of accounts) {
+            const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
+            fingerprintByAccountId.set(
+                account.id,
+                readiness.status === 'available' ? readiness.binding.contentPublicKeyFingerprint : null,
+            );
+        }
+    }
+    if (fingerprintByAccountId.size !== uniqueAudience.length) return false;
+    if (e2eeArtifactIds.length === 0) return true;
+
+    for (const accountId of uniqueAudience) {
+        if (!fingerprintByAccountId.get(accountId)) return false;
+    }
+
+    const ownerKeysById = new Map<string, Readonly<{
+        dataEncryptionKey: Uint8Array;
+        provenanceDataEncryptionKey: Uint8Array | null;
+    }>>();
+    for (const ids of portableQueryChunks({ values: nonOwnerE2eeIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.artifact.findMany({
+            where: { id: { in: [...ids] } },
+            select: { id: true, dataEncryptionKey: true, provenanceDataEncryptionKey: true },
+        });
+        for (const row of rows) ownerKeysById.set(row.id, row);
+    }
+
+    const envelopesByArtifactAndAccount = new Map<string, Readonly<{
+        encryptedDataKey: Uint8Array;
+        recipientContentPublicKeyFingerprint: string;
+        encryptedProvenanceDataKey: Uint8Array | null;
+    }>>();
+    for (const recipientIds of portableQueryChunks({ values: uniqueAudience, bindingsPerValue: 1, fixedBindings: 500 })) {
+        for (const artifactChunk of portableQueryChunks({
+            values: e2eeArtifactIds,
+            bindingsPerValue: 1,
+            fixedBindings: recipientIds.length + 4,
+        })) {
+            const envelopes = await tx.artifactKeyEnvelope.findMany({
+                where: { artifactId: { in: [...artifactChunk] }, recipientAccountId: { in: [...recipientIds] } },
+                select: {
+                    artifactId: true,
+                    recipientAccountId: true,
+                    encryptedDataKey: true,
+                    recipientContentPublicKeyFingerprint: true,
+                    encryptedProvenanceDataKey: true,
+                },
+            });
+            for (const envelope of envelopes) {
+                envelopesByArtifactAndAccount.set(`${envelope.artifactId}\0${envelope.recipientAccountId}`, envelope);
+            }
+        }
+    }
+
+    for (const artifactId of e2eeArtifactIds) {
+        const read = headerReads.get(artifactId);
+        if (!read?.ok) return false;
+        const ownerKeys = read.artifact.access === 'owner'
+            ? {
+                dataEncryptionKey: read.artifact.dataEncryptionKey,
+                provenanceDataEncryptionKey: read.artifact.provenanceDataEncryptionKey,
+            }
+            : ownerKeysById.get(artifactId);
+        if (!ownerKeys) return false;
+        const hasValidOwnerDataKey = parseEncryptedDataKeyEnvelopeV1(ownerKeys.dataEncryptionKey) !== null;
+        for (const accountId of uniqueAudience) {
+            const fingerprint = fingerprintByAccountId.get(accountId);
+            if (!fingerprint) return false;
+            if (accountId === read.artifact.ownerAccountId && hasValidOwnerDataKey) continue;
+            const envelope = envelopesByArtifactAndAccount.get(`${artifactId}\0${accountId}`);
+            if (!envelope || envelope.recipientContentPublicKeyFingerprint !== fingerprint
+                || parseEncryptedDataKeyEnvelopeV1(envelope.encryptedDataKey) === null) {
+                return false;
+            }
+            if (ownerKeys.provenanceDataEncryptionKey !== null && (envelope.encryptedProvenanceDataKey === null
+                || parseEncryptedDataKeyEnvelopeV1(envelope.encryptedProvenanceDataKey) === null)) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 /** Existing Source CAS consumes prepared custody; it never copies grants, content or CI authority. */
@@ -50,9 +169,9 @@ export async function hasProjectSourceOwnerContinuityInTx(tx: Tx, actorAccountId
     if (!defaults.ok) return false;
     if (!defaults.content && !environments.length) return true;
     const audience = await resolveProjectSourceAudienceInTx(tx, [input.source]);
-    const inputs: Parameters<typeof admitDeploymentStoredContentsInTx>[3][number][] = references
+    const inputs: Parameters<typeof admitDeploymentStoredContentReadsInTx>[2][number][] = references
         .filter(reference => reference.expectedStoredKind !== PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1)
-        .map(reference => ({ reference, expectedStoredKind: reference.expectedStoredKind, access: 'read' }));
+        .map(reference => ({ reference, expectedStoredKind: reference.expectedStoredKind, access: 'read', owner: input.owner }));
     const machines: Parameters<typeof admitDeploymentMachinesInTx>[2][number][] = [];
     const savedSecretRevisions: Array<{ resourceId: string; expectedRevision: number }> = [];
     const active = new Set<string>(deploymentInProgressStates());
@@ -143,9 +262,11 @@ export async function hasProjectSourceOwnerContinuityInTx(tx: Tx, actorAccountId
         })) return false;
     }
     if (!(await admitDeploymentMachinesInTx(tx, input.owner, machines)).ok) return false;
-    if ((await admitDeploymentStoredContentsInTx(tx, actorAccountId, input.owner, inputs)).some(Boolean)) return false;
-    for (const artifactId of new Set(references.map(reference => reference.contentArtifactId))) {
-        if (!await recipientsReadyInTx(tx, actorAccountId, artifactId, audience)) return false;
-    }
-    return true;
+    const uniqueArtifactIds = [...new Set(references.map(reference => reference.contentArtifactId))];
+    const headerReads = uniqueArtifactIds.length === 0
+        ? new Map<string, AdmittedHeaderRead>()
+        : new Map((await readArtifactHeadersForCallerInTx(tx, { actorAccountId, artifactIds: uniqueArtifactIds }))
+            .map(item => [item.artifactId, item.read]));
+    if ((await admitDeploymentStoredContentReadsInTx(tx, headerReads, inputs)).some(Boolean)) return false;
+    return recipientsReadyBatchInTx(tx, actorAccountId, uniqueArtifactIds, headerReads, audience);
 }
