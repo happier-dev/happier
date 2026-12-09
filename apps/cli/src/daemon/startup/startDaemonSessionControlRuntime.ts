@@ -1189,6 +1189,7 @@ export async function startDaemonSessionControlRuntime(
     executeProviderForAccount?: import('@/providers/runtimeServices').RuntimeProviderAccountAction;
     /** Profile identity paired with `serverBaseUrl` for this daemon lifecycle. */
     serverId: string;
+    onMemoryCommittedRows?: NonNullable<import('../memory/memoryWorker').MemoryWorkerHandle['noteCommittedRows']>;
     /** C52's single composed inventory; requester recovery must include sessionless native work. */
     readLiveWorkInventory?: () => Promise<import('../lifecycle/managedActivity').LiveWorkInventoryV1>;
     /** Existing service-owner group follows Plugin registry replacement without copying state. */
@@ -13296,6 +13297,13 @@ export async function startDaemonSessionControlRuntime(
       skillUsageRecorder: params.skillUsageRecorder,
       extensionBridge,
       onScmDiffSummaryResultUpdated: change => params.getApiMachineForSessions()?.emitScmDiffSummaryResultUpdated(change),
+      onMemoryCommittedRows: async batch => {
+        if (batch.serverId !== params.serverId || batch.accountId !== readPreviewAccountIdFromToken(params.credentials.token)) return false;
+        const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), batch.sessionId);
+        if (!tracked?.hostedSession || tracked.pid !== batch.hostPid || tracked.requesterSessionRuntimeContext
+          || tracked.reportMarkerCustody?.retiring === true) return false;
+        return await params.onMemoryCommittedRows?.(batch) ?? false;
+      },
       onSessionActivityChanged: async (sessionId, occurrence, executionRunId, providerInputAdmissionReady, liveWork, executionAuthorizationToken) => {
         if (sessionId && providerInputAdmissionReady !== undefined) {
           const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);

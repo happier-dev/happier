@@ -38,6 +38,7 @@ export type TranscriptMessageMutationDeliveryAck = Readonly<{
     seq: number;
     localId: string | null;
     didWrite?: boolean;
+    createdAt?: number;
     didUpdate?: boolean;
     /** Home's answer to this row's `followFacts` request. */
     followRoutes?: SessionFollowTerminalAckFactsV1;
@@ -90,6 +91,7 @@ function projectValidatedTranscriptObservationAck(
             seq: ack.seq,
             localId: ack.localId,
             didWrite: ack.didWrite,
+            createdAt: ack.ingestedAt,
             ...(typeof ack.didUpdate === 'boolean' ? { didUpdate: ack.didUpdate } : {}),
             ...(ack.followRoutes ? { followRoutes: ack.followRoutes } : {}),
         },

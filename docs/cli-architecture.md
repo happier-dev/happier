@@ -756,6 +756,15 @@ acknowledging the page. The shared Account cursor can advance while Memory
 waits. Later deletion and revocation pages continue to purge retained rows, and
 an interrupted Memory observation resumes by rechecking exact Session authority.
 
+For deep indexing, a local Session host can hand off decrypted append rows after
+Home acknowledges their commit. The daemon accepts them over its authenticated
+loopback channel from the tracked host for a Session the Memory worker has
+already admitted for its Account. The rows are held in memory and consumed with
+the existing Account change observation. When they cover the incremental read
+through the observed frontier, the indexer uses them directly. A gap or an
+Account wake that arrives before the batch uses the existing Home read
+immediately. Snapshot reads and transcript revisions use their existing paths.
+
 In 0.3 development, `persistence.ts` stores observed Home state in
 `server-profile-observations.json` beneath the CLI home, keyed by profile ID.
 Profile reads and CLI bootstrap project saved descriptors and inferred Tailscale

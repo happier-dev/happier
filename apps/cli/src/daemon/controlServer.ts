@@ -217,6 +217,21 @@ import {
 import { sanitizeConnectedServiceRuntimeFailureClassification } from './connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { ConnectedServiceRuntimeAuthRefreshSelectionSchema, ConnectedServiceRuntimeAuthRefreshServiceIdSchema } from './connectedServices/runtimeAuthRefreshAuthorization';
 
+const MemoryCommittedRowsSchema = z.strictObject({
+  sessionId: z.string().min(1),
+  accountId: z.string().min(1),
+  serverId: z.string().min(1),
+  hostPid: z.number().int().positive(),
+  rows: z.array(z.strictObject({
+    seq: z.number().int().positive(),
+    createdAtMs: z.number().int().nonnegative(),
+    role: z.enum(['user', 'agent']),
+    content: z.unknown(),
+    meta: z.unknown().optional(),
+  })).min(1),
+});
+type MemoryCommittedRowsHandler = (batch: z.infer<typeof MemoryCommittedRowsSchema>) => Promise<boolean>;
+
 export type AgentRuntimeDaemonServiceRoutes = Readonly<{
   /** The live Session Run owner verifies child occurrence and active turn. */
   authorizeExecutionRunAction?(
@@ -759,6 +774,7 @@ export function createDaemonControlApp({
   admissionDrain: suppliedAdmissionDrain,
   onHappySessionWebhook,
   onSessionActivityChanged,
+  onMemoryCommittedRows,
   onScmDiffSummaryResultUpdated,
   onSessionStartupFailure,
   resolveRecoveredSpawnNonce,
@@ -837,6 +853,7 @@ export function createDaemonControlApp({
     sessionCreationOutcome?: SessionCreationOutcome,
     reportedTrackingKey?: SessionTrackingKey | null,
   ) => void | Promise<void>;
+  onMemoryCommittedRows?: MemoryCommittedRowsHandler;
   onSessionActivityChanged?: (sessionId: string | null, followOccurrence?: SessionFollowOccurrenceNotification, executionRunId?: string, providerInputAdmissionReady?: boolean, liveWork?: PushedSessionLiveWork, executionAuthorizationToken?: string) => void | SessionActivityChangedResult | Promise<void | SessionActivityChangedResult>;
   onScmDiffSummaryResultUpdated?: (change: ScmDiffSummaryResultPublisherHint) => void;
   /**
@@ -2167,6 +2184,19 @@ export function createDaemonControlApp({
     tracked.heldAgentsV1 = heldAgentsV1;
     await updateSessionMarkerHeldAgents({ trackingKey: tracked.trackingKey, sessionId, heldAgentsV1 });
     return { ok: true };
+  });
+
+  typed.post('/memory/session-committed-rows', {
+    onRequest: requireAuth,
+    schema: { body: MemoryCommittedRowsSchema },
+  }, async request => {
+    if (admissionDrain.isPublicationQuiescing() || !onMemoryCommittedRows) return { accepted: false };
+    try {
+      return { accepted: await onMemoryCommittedRows(request.body) };
+    } catch {
+      logger.debug('[DAEMON] Local Memory handoff unavailable', { sessionId: request.body.sessionId });
+      return { accepted: false };
+    }
   });
 
   // Session reports itself after creation
@@ -4704,6 +4734,7 @@ export function startDaemonControlServer({
   admissionDrain,
   onHappySessionWebhook,
   onSessionActivityChanged,
+  onMemoryCommittedRows,
   onScmDiffSummaryResultUpdated,
   onSessionStartupFailure,
   resolveRecoveredSpawnNonce,
@@ -4782,6 +4813,7 @@ export function startDaemonControlServer({
     sessionCreationOutcome?: SessionCreationOutcome,
     reportedTrackingKey?: SessionTrackingKey | null,
   ) => void | Promise<void>;
+  onMemoryCommittedRows?: MemoryCommittedRowsHandler;
   onSessionActivityChanged?: (sessionId: string | null, followOccurrence?: SessionFollowOccurrenceNotification, executionRunId?: string, providerInputAdmissionReady?: boolean, liveWork?: PushedSessionLiveWork, executionAuthorizationToken?: string) => void | SessionActivityChangedResult | Promise<void | SessionActivityChangedResult>;
   onScmDiffSummaryResultUpdated?: (change: ScmDiffSummaryResultPublisherHint) => void;
   onSessionStartupFailure?: (input: Readonly<{
@@ -4911,6 +4943,7 @@ export function startDaemonControlServer({
       admissionDrain,
       onHappySessionWebhook,
       onSessionActivityChanged,
+      onMemoryCommittedRows,
       onScmDiffSummaryResultUpdated,
       onSessionStartupFailure,
       resolveRecoveredSpawnNonce,

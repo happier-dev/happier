@@ -2800,6 +2800,7 @@ export async function startDaemon(
       processLeftBehindPass: sessionControlLeftBehindPass,
       materializeSessionProcessEnvironment,
     } = await startDaemonSessionControlRuntime({
+      onMemoryCommittedRows: async batch => await roleActivations?.get('memory')?.worker?.noteCommittedRows?.(batch) ?? false,
       acquireServiceExportForward,
       subscribeSessionHostHomeFeatures: (listener, retire) => {
         const signal = homeTransportCancellation.signal;

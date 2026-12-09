@@ -603,6 +603,14 @@ export async function notifyDaemonSessionActivityChanged(sessionId: string | nul
   return parsed.data.personalFollow ? { personalFollow: parsed.data.personalFollow } : {};
 }
 
+/** Best-effort ownership-preserving handoff over the authenticated loopback control channel. */
+export async function notifyDaemonMemoryCommittedRows(body: Readonly<{
+  sessionId: string; accountId: string; serverId: string; hostPid: number;
+  rows: readonly import('@/session/replay/decryptTranscriptRows').DecryptedTranscriptRow[];
+}>): Promise<void> {
+  await daemonPost('/memory/session-committed-rows', body);
+}
+
 export async function notifyDaemonConnectedServiceUsageLimitWaitResumeCancel(
   body: Readonly<{ sessionId: string; attemptId: string }>,
   options: DaemonControlRequestOptions = {},

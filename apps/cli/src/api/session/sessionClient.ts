@@ -1317,7 +1317,8 @@ export class ApiSessionClient extends EventEmitter {
                 && session.initialTranscriptAfterSeq >= 0
                     ? Math.trunc(session.initialTranscriptAfterSeq)
                     : null;
-        this.startedByDaemonProcess = readHostedSessionScope()?.end !== undefined
+        const hostedHere = readHostedSessionScope()?.end !== undefined;
+        this.startedByDaemonProcess = hostedHere
             || readStartedByArg(process.argv).value === 'daemon';
         this.materializationRuntime = createSessionClientMaterializationRuntime({
             onKeepAliveStateMayHaveChanged: () => this.maybeScheduleUserSocketDisconnect(),
@@ -1471,6 +1472,23 @@ export class ApiSessionClient extends EventEmitter {
                 if (evidence.data.event.kind === 'finished' || evidence.data.event.kind === 'failed_or_stopped') return;
                 await this.notifySessionFollowRuleMessageCommitted({ localId: mutation.localId, seq, evidence: evidence.data });
             },
+            onTranscriptMessageBatchCommitted: hostedHere && this.metadataAuthorityKind === 'owner'
+                ? async (batch) => {
+                    const accountId = readAccountIdFromToken(this.token);
+                    if (this.closed || !accountId) return;
+                    const rowsForMemory = batch.flatMap(({ mutation, seq, createdAt }) =>
+                        mutation.sidechainId || (mutation.messageRole !== 'user' && mutation.messageRole !== 'agent')
+                            ? [] : [{ seq, createdAt, content: mutation.content }]);
+                    if (!rowsForMemory.length) return;
+                    const { decryptTranscriptRows } = await import('@/session/replay/decryptTranscriptRows');
+                    const rows = decryptTranscriptRows({ crypto: this.storedContentCrypto, rows: rowsForMemory });
+                    if (!rows.length || this.closed) return;
+                    const { notifyDaemonMemoryCommittedRows } = await import('@/daemon/controlClient');
+                    await notifyDaemonMemoryCommittedRows({
+                        sessionId: this.sessionId, accountId, serverId: this.serverBinding.serverId, hostPid: process.pid, rows,
+                    });
+                }
+                : undefined,
             deliverAgentStateRequestSettlement: async (mutation) => {
                 let value: unknown;
                 if (mutation.content.t === 'device_local_v1') {

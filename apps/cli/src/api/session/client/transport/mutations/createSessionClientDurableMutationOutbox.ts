@@ -67,6 +67,7 @@ import type {
     AgentStateRequestSettlementMutationV1,
     DaemonUsageLimitRecoveryFieldMutation,
     DaemonWorkStateFieldMutation,
+    PersistedTranscriptMessageAppendMutationV1,
     QueuedSessionClientDurableMutation,
     RegisteredSessionStateFieldMutationV1,
     SessionEndMutationV1,
@@ -96,6 +97,12 @@ type TranscriptMessageCommittedObserver = (
         & Readonly<{ provenance?: TranscriptMessageAppendMutationV1['provenance'] }>,
     committedSequence: number,
 ) => void | Promise<void>;
+
+type TranscriptMessageBatchCommittedObserver = (rows: readonly Readonly<{
+    mutation: PersistedTranscriptMessageAppendMutationV1;
+    seq: number;
+    createdAt: number;
+}>[]) => void | Promise<void>;
 
 type GenericSessionClientDurableMutationOutbox = Readonly<{
     enqueueAgentStateRequestSettlement(mutation: AgentStateRequestSettlementMutationV1, onPersisted?: () => void): Promise<Readonly<{ persisted: boolean; delivered: boolean }>>;
@@ -207,6 +214,7 @@ type CreateGenericSessionClientDurableMutationOutboxParams = Readonly<{
         messageRole?: 'user' | 'agent' | 'event' | 'unknown';
     }>) => void;
     onTranscriptMessageCommitted?: TranscriptMessageCommittedObserver;
+    onTranscriptMessageBatchCommitted?: TranscriptMessageBatchCommittedObserver;
     deliverTranscriptMessageMutation?: (
         mutation: TranscriptMessageAppendMutationV1,
     ) => Promise<boolean | undefined>;
@@ -925,6 +933,8 @@ function createGenericSessionClientDurableMutationOutbox(
                 },
                 onTranscriptMessageCommitted: (mutation, sequence) =>
                     findSocketDeliveryHandle(handles)?.onTranscriptMessageCommitted?.(mutation, sequence),
+                onTranscriptMessageBatchCommitted: rows =>
+                    findSocketDeliveryHandle(handles)?.onTranscriptMessageBatchCommitted?.(rows),
                 deliverTranscriptMessageMutation: async (mutation) => {
                     const deliver = [...handles.values()]
                         .reverse()
@@ -1102,6 +1112,7 @@ export function createRuntimeSessionClientDurableMutationOutbox(params: Readonly
         messageRole?: 'user' | 'agent' | 'event' | 'unknown';
     }>) => void;
     onTranscriptMessageCommitted?: TranscriptMessageCommittedObserver;
+    onTranscriptMessageBatchCommitted?: TranscriptMessageBatchCommittedObserver;
     deliverAgentStateRequestSettlement?: (mutation: AgentStateRequestSettlementMutationV1) => Promise<DurableMutationDeliveryOutcome>;
     deliverRegisteredSessionStateFieldMutation?: (
         mutation: RegisteredSessionStateFieldMutationV1,
@@ -1953,6 +1964,26 @@ function createGenericSessionClientDurableMutationOutboxInstance(
         return followFactsMutationIds.has(mutation.mutationId) ? { ...payload, followFacts: true as const } : payload;
     }
 
+    async function publishCommittedTranscriptBatch(
+        mutations: readonly PersistedTranscriptMessageAppendMutationV1[],
+        results: readonly TranscriptMessageMutationDeliveryResult[],
+    ): Promise<void> {
+        const observer = params.onTranscriptMessageBatchCommitted;
+        if (!observer) return;
+        const rows = results.flatMap((result, index) => {
+            const ack = result.delivered ? result.ack : undefined;
+            return ack?.didWrite === true && !ack.didUpdate && ack.createdAt !== undefined
+                ? [{ mutation: mutations[index]!, seq: ack.seq, createdAt: ack.createdAt }] : [];
+        });
+        if (!rows.length) return;
+        try {
+            await observer(rows);
+        } catch {
+            // Local Memory is optional derived work. Never log the payload or delay Home custody.
+            logger.debug('[API] Local Memory committed transcript handoff unavailable', { sessionId: params.sessionId });
+        }
+    }
+
     function interpretTranscriptMessageDelivery(
         mutation: TranscriptAppendMutation,
         result: TranscriptMessageMutationDeliveryResult,
@@ -2012,6 +2043,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             },
         }));
         if (!delivered) return null;
+        void publishCommittedTranscriptBatch(members.map(member => member.payload), delivered.results);
         const later = new Map<string, DurableMutationDeliveryOutcome>();
         delivered.results.forEach((result, index) => {
             if (index > 0) later.set(members[index]!.mutationId, interpretTranscriptMessageDelivery(members[index]!, result));
@@ -2072,6 +2104,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 connectionContract: sessionSyncPendingInputServerContractResult,
                 mutation: readTranscriptAttemptPayload(mutation),
             }));
+            void publishCommittedTranscriptBatch([mutation.payload], [result]);
             return interpretTranscriptMessageDelivery(mutation, result);
         }
         if (mutation.kind === 'voice_agent_transcript_turn') {
@@ -2083,6 +2116,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 connectionContract: sessionSyncPendingInputServerContractResult,
                 mutation: mutation.payload.user,
             }));
+            void publishCommittedTranscriptBatch([mutation.payload.user], [user]);
             if (!user.delivered) {
                 return user.reason === 'transcript_message_transport_unavailable'
                     ? { delivered: false, unsupportedCapability: true }
@@ -2099,6 +2133,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 connectionContract: sessionSyncPendingInputServerContractResult,
                 mutation: mutation.payload.assistant,
             }));
+            void publishCommittedTranscriptBatch([mutation.payload.assistant], [assistant]);
             if (!assistant.delivered && assistant.reason === 'transcript_message_transport_unavailable') {
                 return { delivered: false, unsupportedCapability: true };
             }

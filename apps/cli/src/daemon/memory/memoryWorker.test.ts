@@ -2169,7 +2169,7 @@ describe('memoryWorker', () => {
     await worker.stop();
   });
 
-  it('continues background deep indexing for recently updated inactive sessions when backfill policy is new_only', async () => {
+  it('indexes local committed rows for an admitted new_only Session and immediately reads Home on a gap or earlier wake', async () => {
     vi.useFakeTimers();
     const argvBackup = process.argv.slice();
     try {
@@ -2185,20 +2185,23 @@ describe('memoryWorker', () => {
         };
       });
       let observedSeq = 1;
-      const rows = [
-        { seq: 1, createdAtMs: 1_000, role: 'user' as const, content: { type: 'text', text: 'initial deep memory row' } },
+      const rows: { seq: number; createdAtMs: number; role: 'user' | 'agent'; content: { type: 'text'; text: string } }[] = [
+        { seq: 1, createdAtMs: 1_000, role: 'user', content: { type: 'text', text: 'initial deep memory row' } },
       ];
       let secondPageRequested = false;
       const session = () => ({
         id: 'sess-1', machineId: 'machine_1', seq: observedSeq, createdAt: 1_000, updatedAt: 9_000,
-        active: false, activeAt: 0, archivedAt: null, encryptionMode: 'plain', metadataVersion: 4,
+        active: false, activeAt: 0, archivedAt: null, encryptionMode: 'plain', metadataVersion: 4, share: null,
       });
       const fetchSessionsPage = vi.fn(async ({ activeOnly }: { activeOnly?: boolean }) => ({
         sessions: activeOnly ? [] : [session()],
         nextCursor: null,
         hasNext: false,
       }));
-      const fetchSessionById = vi.fn(async ({ sessionId }: { sessionId: string }) => sessionId === 'sess-1' ? session() : null);
+      const guestSession = { ...session(), id: 'sess-guest', machineId: null,
+        share: { accessLevel: 'edit' as const, canApprovePermissions: false } };
+      const fetchSessionById = vi.fn(async ({ sessionId }: { sessionId: string }) =>
+        sessionId === 'sess-1' ? session() : sessionId === guestSession.id ? guestSession : null);
       const fetchEncryptedTranscriptMessagesPage = vi.fn(async (args: { roles?: readonly string[]; afterSeq?: number; beforeSeq?: number }) => {
         const selected = args.roles
           ? rows.filter((row) => row.seq > (args.afterSeq ?? 0) && row.seq < (args.beforeSeq ?? Number.POSITIVE_INFINITY))
@@ -2236,7 +2239,11 @@ describe('memoryWorker', () => {
       });
 
       const { startMemoryWorker } = await import('./testkit/startMemoryWorker');
-      const credentials: StoredCredentials = { token: 't', encryption: null };
+      const accountId = 'local-account';
+      const credentials: StoredCredentials = {
+        token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+        encryption: null,
+      };
       const worker = await startMemoryWorker({
         credentials,
         machineId: 'machine_1',
@@ -2291,6 +2298,55 @@ describe('memoryWorker', () => {
       expect(fetchSessionById.mock.calls.length).toBe(readsBeforePushed);
       await worker.noteSessionChanged!({ sessionId: 'sess-1', pushed: { transcriptSeq: 3 } });
       expect(fetchSessionById.mock.calls.length).toBe(readsBeforePushed + 1);
+      await vi.waitFor(() => expect(worker.getWorkerStatus()).toMatchObject({ state: 'idle', activeOperations: [] }));
+
+      const committedRow = (seq: number, role: 'user' | 'agent') => ({
+        seq, createdAtMs: Date.now(), role,
+        content: { type: 'text', text: `retained handoff row ${seq}` } as const,
+      });
+      const first = committedRow(4, 'user');
+      const second = committedRow(5, 'agent');
+      const noteCommittedRows = worker.noteCommittedRows!;
+      const readsBeforeHandOff = fetchEncryptedTranscriptMessagesPage.mock.calls.length;
+      const accepted = await noteCommittedRows({ sessionId: 'sess-1', accountId, rows: [first, second] });
+      observedSeq = 5;
+      await worker.noteSessionChanged!({ sessionId: 'sess-1', pushed: { transcriptSeq: 5, localityUnchanged: true } });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => {
+        const db = openSummaryShardIndexDb({ dbPath: worker.getTier1DbPath()! });
+        try {
+          expect(db.getSessionCursors({ sessionId: 'sess-1', nowMs: Date.now() }).lastDeepIndexedSeq).toBe(5);
+        } finally { db.close(); }
+      });
+      expect(fetchEncryptedTranscriptMessagesPage.mock.calls.length).toBe(readsBeforeHandOff);
+      expect(accepted).toBe(true);
+      const earlyWakeRow = committedRow(6, 'user');
+      rows.push(earlyWakeRow);
+      const readsBeforeWake = fetchEncryptedTranscriptMessagesPage.mock.calls.length;
+      observedSeq = 6;
+      await worker.noteSessionChanged!({ sessionId: 'sess-1', pushed: { transcriptSeq: 6, localityUnchanged: true } });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => {
+        expect(fetchEncryptedTranscriptMessagesPage.mock.calls.length - readsBeforeWake).toBe(1);
+        expect(worker.getWorkerStatus()).toMatchObject({ state: 'idle', activeOperations: [] });
+      });
+      await expect(noteCommittedRows({ sessionId: 'sess-1', accountId, rows: [earlyWakeRow] })).resolves.toBe(false);
+      expect(fetchEncryptedTranscriptMessagesPage.mock.calls.length - readsBeforeWake).toBe(1);
+
+      await worker.noteSessionChanged!({ sessionId: guestSession.id, pushed: { transcriptSeq: 7 } });
+      const rejectedRow = committedRow(7, 'user');
+      await expect(noteCommittedRows({ sessionId: 'sess-guest', accountId, rows: [rejectedRow] })).resolves.toBe(false);
+      await expect(noteCommittedRows({ sessionId: 'sess-1', accountId: 'foreign-account', rows: [rejectedRow] })).resolves.toBe(false);
+
+      for (const seq of [7, 8]) rows.push(committedRow(seq, 'user'));
+      const readsBeforeGap = fetchEncryptedTranscriptMessagesPage.mock.calls.length;
+      await noteCommittedRows({ sessionId: 'sess-1', accountId, rows: [committedRow(8, 'user')] });
+      observedSeq = 8;
+      await worker.noteSessionChanged!({ sessionId: 'sess-1', pushed: { transcriptSeq: 8, localityUnchanged: true } });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(worker.getWorkerStatus()).toMatchObject({ state: 'idle', activeOperations: [] }));
+      expect(fetchEncryptedTranscriptMessagesPage.mock.calls.length - readsBeforeGap).toBe(1);
+
       const tier1DbPath = worker.getTier1DbPath()!;
       const deepDbPath = worker.getDeepDbPath()!;
       const stopPromise = worker.stop();
@@ -2298,12 +2354,12 @@ describe('memoryWorker', () => {
       await stopPromise;
 
       const tier1After = openSummaryShardIndexDb({ dbPath: tier1DbPath });
-      expect(tier1After.getSessionCursors({ sessionId: 'sess-1', nowMs: 15_000 }).lastDeepIndexedSeq).toBe(3);
+      expect(tier1After.getSessionCursors({ sessionId: 'sess-1', nowMs: 15_000 }).lastDeepIndexedSeq).toBe(8);
       tier1After.close();
       const { searchTier2Memory } = await import('./searchMemory');
       const indexed = await searchTier2Memory({
         dbPath: deepDbPath,
-        query: { v: 1, query: 'follow-up', scope: { type: 'global' }, mode: 'deep' },
+        query: { v: 1, query: 'retained handoff', scope: { type: 'global' }, mode: 'deep' },
         previewChars: 240,
       });
       expect(indexed.ok && indexed.hits.some((hit) => hit.type === undefined && hit.sessionId === 'sess-1')).toBe(true);

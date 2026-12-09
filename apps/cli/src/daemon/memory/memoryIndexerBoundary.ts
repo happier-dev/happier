@@ -4,6 +4,7 @@ import type { MemoryExternalTranscriptSourceV1 } from '@happier-dev/protocol/mem
 import type { MemoryIndexSourceStatusV1, MemoryWorkerStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
 import type { MemoryEmbeddingsPresetId, SessionSummaryShardV1, SessionSynopsisV1 } from '@happier-dev/protocol';
 
+import type { DecryptedTranscriptRow } from '@/session/replay/decryptTranscriptRows';
 import type { MemorySettingsV1 } from '@/settings/memorySettings';
 import type { RawSessionListRow } from '@/session/transport/http/sessionsHttp';
 import type { DeepIndexDocumentEntry, DeepIndexDocumentIdentity } from './deepIndex/deepIndexDb';
@@ -23,6 +24,7 @@ export type MemorySessionInventoryObservation = Readonly<{
   sessionId: string;
   eligibility: MemoryInventorySessionEligibility | null;
   cryptoInputs?: MemorySessionCryptoInputs;
+  committedRows?: readonly DecryptedTranscriptRow[];
 }>;
 
 /** Volatile indexer facts; SQLite remains the authority for retained progress. */

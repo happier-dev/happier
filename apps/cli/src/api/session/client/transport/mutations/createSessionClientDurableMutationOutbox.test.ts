@@ -327,11 +327,18 @@ describe('createRuntimeSessionClientDurableMutationOutbox', () => {
         const releaseFirst = createDeferred();
         const observed: string[] = [];
         let roundTrips = 0;
+        const committedBatches: { id: string; seq: number; createdAt: number }[][] = [];
+        const onTranscriptMessageBatchCommitted = (rows: readonly {
+            mutation: { localId: string }; seq: number; createdAt: number;
+        }[]) => {
+            committedBatches.push(rows.map(row => ({ id: row.mutation.localId, seq: row.seq, createdAt: row.createdAt })));
+        };
         // Home's socket boundary: one ack per observation, in order, for the single and batch events.
         const ackFor = (payload: unknown) => {
             const localId = String((payload as { localId: string }).localId);
             observed.push(localId);
-            return { ok: true, status: 'observed', id: `id-${localId}`, seq: observed.length, localId, didWrite: true, ingestedAt: 200 };
+            return { ok: true, status: 'observed', id: `id-${localId}`, seq: observed.length, localId, didWrite: localId !== 'line-4',
+                ...(localId === 'line-9' ? { didUpdate: true } : {}), ingestedAt: 200 };
         };
         const socket = { connected: true, emit: () => undefined, emitWithAck: async (event: string, payload: unknown) => {
             if (event === SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1) return { ok: true, capability: 'session-transcript-observation-v1' };
@@ -347,7 +354,8 @@ describe('createRuntimeSessionClientDurableMutationOutbox', () => {
             return { ok: false };
         } };
         const outbox = createRuntimeSessionClientDurableMutationOutbox({ token: 'token', sessionId: 'session-1',
-            flushOnReady: false, getSocket: () => socket, requestReconnect: () => undefined });
+            flushOnReady: false, getSocket: () => socket, requestReconnect: () => undefined,
+            onTranscriptMessageBatchCommitted });
         await outbox.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
         const publish = (index: number) => outbox.enqueueTranscriptMessage(createTranscriptMutation({
             localId: `line-${index}`, sidechainId: null, text: `Tool line ${index}`,
@@ -364,6 +372,12 @@ describe('createRuntimeSessionClientDurableMutationOutbox', () => {
                 roundTrips,
                 inOrder: observed.join() === Array.from({ length: 21 }, (_, index) => `line-${index}`).join(),
             }).toEqual({ delivered: 21, roundTrips: 2, inOrder: true });
+            expect(committedBatches).toEqual([
+                [{ id: 'line-0', seq: 1, createdAt: 200 }],
+                Array.from({ length: 20 }, (_, index) => index + 1)
+                    .filter(index => index !== 4 && index !== 9)
+                    .map(index => ({ id: `line-${index}`, seq: index + 1, createdAt: 200 })),
+            ]);
         } finally {
             await outbox.close();
         }

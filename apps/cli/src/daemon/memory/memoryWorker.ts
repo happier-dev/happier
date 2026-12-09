@@ -11,6 +11,8 @@ import { DEFAULT_SESSION_SPAWN_OPERATION_TIMEOUT_MS } from '@happier-dev/protoco
 
 import type { SessionChangeNotification } from '@/api/apiMachine';
 import { configuration } from '@/configuration';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import type { StoredCredentials } from '@/persistence';
 import type { DecryptedTranscriptRow } from '@/session/replay/decryptTranscriptRows';
 import { DEFAULT_MEMORY_SETTINGS, readMemorySettingsFromDisk, type MemorySettingsV1 } from '@/settings/memorySettings';
@@ -57,6 +59,9 @@ export type MemoryWorkerHandle = Readonly<{
   /** Exact authorized changes arrive through the incumbent Account carrier. */
   noteSessionChanges?: (changes: readonly MemorySessionChange[], signal?: AbortSignal) => Promise<void>;
   noteSessionChanged?: (change: MemorySessionChange) => Promise<void>;
+  noteCommittedRows?: (batch: Readonly<{
+    sessionId: string; accountId: string; rows: readonly DecryptedTranscriptRow[];
+  }>) => Promise<boolean>;
   /** Transcript revisions arrive through the incumbent durable Account change stream. */
   noteSessionTranscriptRevised?: (change: Readonly<{ sessionId: string; seq: number; messageId?: string }>) => Promise<void>;
   attachExternalObservation?: (observation: MemoryExternalObservation) => () => void;
@@ -170,6 +175,9 @@ export async function prepareMemoryWorker(params: Readonly<{
   };
   // Exact requests are owned here before their first await or child publication.
   const activeSessionRequests = new Set<{ sessionId: string; removed: boolean }>();
+  // Volatile only. The Account change carrier still owns the observed frontier.
+  const committedRowsBySessionId = new Map<string, DecryptedTranscriptRow[]>();
+  const accountId = readAccountIdFromToken(params.credentials.token);
   const pendingRevisions = new Map<string, Readonly<{
     sessionId: string; seq: number; messageId?: string; revised?: boolean;
     eligibility?: MemorySessionInventoryObservation['eligibility'];
@@ -303,8 +311,18 @@ export async function prepareMemoryWorker(params: Readonly<{
   const callWithRevisions = (run?: (indexer: MemoryIndexerConnection, signal: AbortSignal) => Promise<void>, signal?: AbortSignal) => (
     call(async (indexer, operationSignal) => {
       const revisions = new Map(pendingRevisions);
-      const observations = [...revisions.values()].flatMap(change => change.eligibility !== undefined
-        ? [{ sessionId: change.sessionId, eligibility: change.eligibility, cryptoInputs: change.cryptoInputs }] : []);
+      const observations = [...revisions.values()].flatMap(change => {
+        if (change.eligibility === undefined) return [];
+        const rows = committedRowsBySessionId.get(change.sessionId);
+        const frontier = change.eligibility?.observedSeq ?? 0;
+        const committedRows = change.revised ? undefined : rows?.filter(row => row.seq <= frontier);
+        if (rows) {
+          const later = change.revised ? [] : rows.filter(row => row.seq > frontier);
+          if (later.length) committedRowsBySessionId.set(change.sessionId, later);
+          else committedRowsBySessionId.delete(change.sessionId);
+        }
+        return [{ sessionId: change.sessionId, eligibility: change.eligibility, cryptoInputs: change.cryptoInputs, committedRows }];
+      });
       await Promise.all([
         ...[...revisions.values()].filter(change => change.revised).map(({ sessionId, seq, messageId }) =>
           indexer.revise({ sessionId, seq, ...(messageId ? { messageId } : {}) }, operationSignal)),
@@ -543,6 +561,7 @@ export async function prepareMemoryWorker(params: Readonly<{
    * so a change row that pushes the seq and proves locality unchanged needs no Session read.
    */
   const pushedAdmissions = new Map<string, Readonly<{ basis: MemorySettingsV1;
+    acceptsCommittedRows: boolean;
     eligibility: NonNullable<ReturnType<typeof resolveMemoryInventorySessionEligibility>> }>>();
   const hasAdmittedSessionWork = (sessionId: string) => observedSessionIds.has(sessionId) || pendingRevisions.has(sessionId)
     || [...activeSessionRequests].some(request => request.sessionId === sessionId)
@@ -554,6 +573,7 @@ export async function prepareMemoryWorker(params: Readonly<{
     || withReaders((tier1, deep) => tier1?.hasSessionIndexData(sessionId) === true || deep?.hasSessionIndexData(sessionId) === true);
   function discardPendingEligibility() {
     pushedAdmissions.clear();
+    committedRowsBySessionId.clear();
     for (const [id, change] of pendingRevisions) {
       if (change.revised) {
         const { eligibility: _eligibility, cryptoInputs: _cryptoInputs, ...revision } = change;
@@ -562,7 +582,12 @@ export async function prepareMemoryWorker(params: Readonly<{
     }
   }
   const forgetPendingSessionObservations = (sessionIds: readonly string[]) => {
-    for (const id of sessionIds) { observedSessionIds.delete(id); pendingRevisions.delete(id); pushedAdmissions.delete(id); }
+    for (const id of sessionIds) {
+      observedSessionIds.delete(id);
+      pendingRevisions.delete(id);
+      pushedAdmissions.delete(id);
+      committedRowsBySessionId.delete(id);
+    }
     for (const request of activeSessionRequests) if (sessionIds.includes(request.sessionId)) request.removed = true;
   };
   const resolveDocumentSearchScope = async (scope: MemorySearchQueryV1['scope'], signal?: AbortSignal): Promise<MemoryDocumentSearchScope> => {
@@ -677,6 +702,7 @@ export async function prepareMemoryWorker(params: Readonly<{
         if (!session || !eligibility) {
           // This ineligible read cannot write; only other admitted work needs removal.
           pushedAdmissions.delete(change.sessionId);
+          committedRowsBySessionId.delete(change.sessionId);
           activeSessionRequests.delete(request);
           if (!hasSessionWork(change.sessionId)) continue;
           forgetPendingSessionObservations([change.sessionId]);
@@ -691,15 +717,16 @@ export async function prepareMemoryWorker(params: Readonly<{
         }
         const pending = pendingRevisions.get(change.sessionId);
         const observed = pending?.eligibility?.observedSeq ?? snapshot.observedSeqBySessionId.find(([id]) => id === change.sessionId)?.[1];
-        const admit = () => { pushedAdmissions.set(change.sessionId, { basis, eligibility }); };
-        if (observed === eligibility.observedSeq) { admit(); continue; }
+        const acceptsCommittedRows = readSessionAccessProjectionRoleV1(session) === 'owner';
+        if (!acceptsCommittedRows) committedRowsBySessionId.delete(change.sessionId);
+        pushedAdmissions.set(change.sessionId, { basis, eligibility, acceptsCommittedRows });
+        if (observed === eligibility.observedSeq) continue;
         pendingRevisions.set(change.sessionId, { ...pending, sessionId: change.sessionId,
           seq: Math.max(pending?.seq ?? 0, eligibility.observedSeq), eligibility,
           cryptoInputs: { encryptionMode: session.encryptionMode, dataEncryptionKey: session.dataEncryptionKey,
             effectiveAccess: session.effectiveAccess, share: session.share,
             metadataLayoutVersion: session.metadataLayoutVersion, metadata: session.metadata },
         });
-        admit();
         // Do not hold the change carrier behind transcript/index IO.
         workLoop?.trigger();
       }
@@ -757,6 +784,7 @@ export async function prepareMemoryWorker(params: Readonly<{
     stop: () => {
       if (stopPromise) return stopPromise;
       stopped = true;
+      committedRowsBySessionId.clear();
       connectionLifetime.abort();
       unsubscribeInstall();
       unsubscribeLaunchActivity?.();
@@ -783,6 +811,7 @@ export async function prepareMemoryWorker(params: Readonly<{
           }
           snapshot = { ...snapshot, indexesQualified: false, candidateSessionIds: [], observedSeqBySessionId: [], editedSessionIds: [], externalSources: [] };
           observedSessionIds.clear();
+          discardPendingEligibility();
           pendingRevisions.clear();
           startupRetainedSessionIds.clear();
         } finally { externalNeedsRefresh = true; settingsApplied = false; await applySettings(prior); }
@@ -815,6 +844,22 @@ export async function prepareMemoryWorker(params: Readonly<{
     },
     noteSessionChanges,
     noteSessionChanged: change => noteSessionChanges([change]),
+    noteCommittedRows: async batch => {
+      if (!accountId || accountId !== batch.accountId) return false;
+      await waitForReady();
+      const held = pushedAdmissions.get(batch.sessionId);
+      if (stopped || !desired.enabled || desired.indexMode !== 'deep' || !held?.acceptsCommittedRows || held.basis !== desired
+        || !hasAdmittedSessionWork(batch.sessionId)) return false;
+      const frontier = held.eligibility.observedSeq;
+      const incoming = batch.rows.filter(row => row.seq > frontier);
+      if (!incoming.length) return false;
+      const bySeq = new Map((committedRowsBySessionId.get(batch.sessionId) ?? [])
+        .filter(row => row.seq > frontier).map(row => [row.seq, row]));
+      for (const row of incoming) bySeq.set(row.seq, row);
+      const rows = [...bySeq.values()].sort((left, right) => left.seq - right.seq);
+      committedRowsBySessionId.set(batch.sessionId, rows.slice(-configuration.memoryMaxTranscriptWindowMessages));
+      return true;
+    },
     noteSessionTranscriptRevised: async change => {
       await waitForReady();
       if (stopped) return;
