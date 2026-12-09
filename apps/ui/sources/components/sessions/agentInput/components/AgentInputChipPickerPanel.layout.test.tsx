@@ -6,13 +6,10 @@ import { renderScreen } from '@/dev/testkit';
 import { measureNativeLayout } from '@/dev/testkit/render/measureNativeLayout';
 import { installAgentInputCommonModuleMocks } from '../agentInputTestHelpers';
 
-
-(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-
 installAgentInputCommonModuleMocks();
 
 describe('AgentInputChipPickerPanel layout', () => {
-    it('keeps overflowing detail content measurable inside the bounded split detail scroller', async () => {
+    it('keeps newly focused tall details scrollable within the split column', async () => {
         const { AgentInputChipPickerPanel } = await import('./AgentInputChipPickerPanel');
         const screen = await renderScreen(
             <AgentInputChipPickerPanel
@@ -23,14 +20,17 @@ describe('AgentInputChipPickerPanel layout', () => {
                         id: 'one',
                         label: 'One',
                         detailContent: <View testID="detail-overflow-content" style={{ height: 800 }} />,
-                    } as any,
-                    { id: 'two', label: 'Two', detailDescription: 'Feature checkout' } as any,
+                    },
+                    { id: 'two', label: 'Two', detailDescription: 'Feature checkout' },
                 ]}
-                selectedOptionId="one"
+                selectedOptionId="two"
                 onSelect={() => {}}
                 onRequestClose={() => {}}
             />,
         );
+
+        expect(screen.findByTestId('detail-overflow-content')).toBeNull();
+        await screen.pressByTestIdAsync('agent-input-chip-picker.option:one');
 
         const panel = screen.findByTestId('agent-input-chip-picker');
         const scroller = screen.findByTestId('agent-input-chip-picker.detail-scroll');
