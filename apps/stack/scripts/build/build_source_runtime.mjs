@@ -1262,8 +1262,9 @@ export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, comp
             stackBaseDir: context.producerStackBaseDir, consumerStackBaseDir: stackBaseDir, pendingRequestId: pending?.requestId,
             producerComponents: components, sourceCapturedAfter, reuseSelected, requireCurrentSource,
             revision: revision && { ...revision, latest: false }, pinCheckout, select: select(), dependencyRootDir, trailingPass, resultPath })] }),
-          // Only the moving checkout shares a lifecycle with producer restart.
-          locks: revision ? [] : [{ path: sourceRuntimeProducerBuildLockPath(context.producerStackBaseDir), kind: 'workspace', timeoutMs: null,
+          // A revision and a moving-checkout capture share the same disk.
+          // Keep the lease through the worker's publication and retirement.
+          locks: [{ path: sourceRuntimeProducerBuildLockPath(context.producerStackBaseDir), kind: 'workspace', timeoutMs: null,
             errorLabel: 'source runtime producer lock' }],
           cwd: repoDir, env: admissionEnv, signal, devStartup: true, admissionClass: 'source-bundle', stdio: ['ignore', 'pipe', 'pipe'],
           captureStdout: false, onStdout: chunk => stderrStream.write(chunk),

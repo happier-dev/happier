@@ -673,9 +673,24 @@ test('QA stacks run the committed revision plus only their declared overlay, bui
   await writeFile(entry, 'export const value = "other-lane";');
   const options = { repoDir, component: 'daemon', env, waitForSourceChanges: false };
   const { sourceRuntimeProducerBuildLockPath } = await import(pathToFileURL(native.runtimePath));
-  const [first, peer] = await withWorkspaceBundleLock(() => Promise.all(stacks.map(stackBaseDir => native.build({
-    ...options, stackBaseDir, sourceRevision: { rev: head }, signal: t.signal,
-  }))), { lockPath: sourceRuntimeProducerBuildLockPath(stacks[0]), env, signal: t.signal });
+  const { promise: queued, resolve: reportQueued } = Promise.withResolvers();
+  const stderrStream = new Writable({ write(chunk, _encoding, done) {
+    if (chunk.toString().includes('waiting for admission (class=source-bundle')) reportQueued('queued');
+    done();
+  } });
+  let replacement;
+  await withWorkspaceBundleLock(async () => {
+    // Simulate the incumbent producer's custody through final retirement.
+    replacement = native.build({
+      ...options, stackBaseDir: stacks[0], sourceRevision: { rev: head }, signal: t.signal, stderrStream,
+    });
+    const outcome = await Promise.race([queued, replacement.then(() => 'built')]);
+    assert.equal(outcome, 'queued', 'a committed candidate must wait for the incumbent producer to finish');
+    assert.equal(await compiles(), 0, 'waiting revision builds no payload');
+  }, { lockPath: sourceRuntimeProducerBuildLockPath(stacks[0]), env, signal: t.signal });
+  const [first, peer] = await Promise.all([replacement, native.build({
+    ...options, stackBaseDir: stacks[1], sourceRevision: { rev: head }, signal: t.signal,
+  })]);
   assert.equal(peer.entrypoint, first.entrypoint, 'equal concurrent revision inputs adopt one build');
   assert.equal((await import(pathToFileURL(first.entrypoint))).value, 1, 'other lanes’ uncommitted bytes never enter a QA build');
   assert.equal(first.sourceCapture.revision, head);

@@ -392,9 +392,10 @@ remote placement also read: a cold tree server compiles its source on start.
 A terminal `stack stop` releases the cancelled reload's rollback pin. A
 replacement awaiting activation and running processes still retain their bundles.
 
-An unbuilt revision is built once by the repository producer under its existing
-lock; the consumer never compiles. If a completed capture's consumed bytes equal
-the revision's, it is adopted instead. `--source-after=<ISO timestamp>` remains
+The repository producer builds an unbuilt revision once. Cold revision and
+checkout captures share its build lease through publication and retirement, so
+their payloads cannot grow concurrently. Consumers adopt completed captures
+with matching inputs without waiting for this lease. `--source-after=<ISO timestamp>` remains
 accepted as an additional capture-time boundary. Preparation still
 checks the replacement and the existing restart owner performs cutover. Startup
 and verification still run after fast adoption.
