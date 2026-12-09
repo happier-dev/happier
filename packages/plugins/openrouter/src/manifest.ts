@@ -2,6 +2,7 @@ import { definePlugin, isRecord } from '@happier-dev/plugin-sdk';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, createManualTokenConnectedAccount } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { OPENROUTER_KEY_USAGE_PATH, OPENROUTER_ORIGIN, OPENROUTER_PROVIDER_CONTRIBUTION } from './provider/contribution.js';
+import { OPENROUTER_PRESET_CATALOG_FORMAT, parseOpenRouterPresetCatalog } from './provider/presets.js';
 import { parseOpenRouterCredits, parseOpenRouterKeyUsage, parseOpenRouterRequestCost } from './provider/usage/parsers.js';
 
 const connectedApiKey = createManualTokenConnectedAccount({
@@ -52,8 +53,11 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
     },
   },
   providers: {
-    openrouter: { declaration: OPENROUTER_PROVIDER_CONTRIBUTION, requestCostParser: parseOpenRouterRequestCost, usageParsers: {
-      'openrouter-key-usage': parseOpenRouterKeyUsage, 'openrouter-account-credits': parseOpenRouterCredits,
-    } },
+    openrouter: {
+      declaration: OPENROUTER_PROVIDER_CONTRIBUTION,
+      catalogParsers: { [OPENROUTER_PRESET_CATALOG_FORMAT]: parseOpenRouterPresetCatalog },
+      requestCostParser: parseOpenRouterRequestCost,
+      usageParsers: { 'openrouter-key-usage': parseOpenRouterKeyUsage, 'openrouter-account-credits': parseOpenRouterCredits },
+    },
   },
 });

@@ -103,11 +103,12 @@ type AgentCatalogScheduledResult =
       error?: Readonly<{ retryAfterMs?: number }>;
     }>;
 
-function requireSingleProbeCatalog(provider: ProviderContributionV1): SingleProbeCatalog {
-  if ((provider.catalog.source !== 'static+probe' && provider.catalog.source !== 'probe') || provider.catalog.probes.length !== 1) {
-    throw new TypeError('agent_catalog_observation_requires_one_probe');
-  }
-  return provider.catalog;
+/** Connected Account qualification reads the single declared inference catalog. */
+export function resolveAgentCatalogObservationSource(provider: ProviderContributionV1) {
+  const catalog = provider.catalog;
+  if (!('probes' in catalog)) return null;
+  const probes = catalog.probes.filter(probe => !probe.supplemental);
+  return probes.length === 1 ? { catalog, probe: probes[0]! } : null;
 }
 
 function staticResult(catalog: SingleProbeCatalog): AgentProviderCatalogObservationResult {
@@ -147,7 +148,9 @@ export function createAgentProviderCatalogObservationService(dependencies: Reado
     input: AgentProviderCatalogObservationInput,
     nativeTarget?: NativeCatalogTarget,
   ): Promise<AgentProviderCatalogObservationResult> => {
-      const catalog = requireSingleProbeCatalog(input.provider);
+      const source = resolveAgentCatalogObservationSource(input.provider);
+      if (!source) throw new TypeError('agent_catalog_observation_requires_one_probe');
+      const { catalog, probe } = source;
       let lease: ReturnType<ConnectedAccountPurposeBindingOwner['activatePurposeBindings']> | null = null;
       const assertInputCurrent = (): void => {
         let current = false;
@@ -183,7 +186,6 @@ export function createAgentProviderCatalogObservationService(dependencies: Reado
         assertCurrent();
         return staticResult(catalog);
       }
-      const probe = catalog.probes[0];
       const endpoint = input.provider.endpointTemplates.find((candidate) => candidate.id === probe.endpointTemplateId);
       if (!endpoint) throw new TypeError('agent_catalog_observation_endpoint_missing');
       const endpointUrl = nativeTarget?.endpointUrl ?? endpoint.baseUrl;

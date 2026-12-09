@@ -8,7 +8,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 
 import type { CapabilitiesInvokeRequest } from '@/capabilities/types';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
-import type { AgentProviderCatalogObservationResult, AgentProviderCatalogObservationService } from '@/providers/probe/agentCatalogObservation';
+import { resolveAgentCatalogObservationSource, type AgentProviderCatalogObservationResult, type AgentProviderCatalogObservationService } from '@/providers/probe/agentCatalogObservation';
 import type { ProviderContributionRegistryView } from '@/providers/registry';
 import type { ResolveContributedProviderCatalogParsers } from '@/providers/probe/runtimeServices';
 import type { ConnectedAccountCatalogSource } from './connectedAccountCatalog';
@@ -43,8 +43,10 @@ export function createConnectedAccountModelObserver(input: Readonly<{
     if ('provider' in declared) {
       if (!input.observe) return null;
       const provider = input.registry.providersByContributionKey.get(buildQualifiedPluginContributionKey(declared.provider))?.definition;
-      if (!provider || (provider.catalog.source !== 'static+probe' && provider.catalog.source !== 'probe') || provider.catalog.probes.length !== 1) return null;
-      const probe = provider.catalog.probes[0]!;
+      if (!provider) return null;
+      const catalogSource = resolveAgentCatalogObservationSource(provider);
+      if (!catalogSource) return null;
+      const { probe } = catalogSource;
       const endpoint = provider.endpointTemplates.find(endpoint => endpoint.id === probe.endpointTemplateId);
       if (typeof endpoint?.baseUrl !== 'string') return null;
       const origin = new URL(endpoint.baseUrl).origin;

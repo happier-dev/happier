@@ -139,6 +139,8 @@ export type ProviderCatalogGetRequest = Readonly<{
   signal?: AbortSignal;
 }>;
 
+type SupplementalCatalogRead = Pick<ProviderCatalogGetRequest, 'path' | 'parser' | 'authorizeDestination'>;
+
 export type ProviderCatalogGetResult = Readonly<{
   requestFingerprint: ProviderProbeRequestFingerprintV1;
   finalUrl: string;
@@ -683,55 +685,84 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
     }
   }
 
-  return {
-    getCatalog(input: ProviderCatalogGetRequest): Promise<ProviderCatalogGetResult> {
-      return withProbeCredential(input.resolveCredential, async (credentialScope) => {
-        const requestFingerprint = createProviderProbeRequestFingerprintV1({
-          method: 'GET', endpointUrl: input.endpointUrl, path: input.path, parser: input.parser,
-          publicHeaders: normalizeProviderPublicHeaders(input.publicHeaders),
-        });
-        const result = await getProjectedJson(input, credentialScope,
-          body => parseProviderCatalogResponse(input.parser, body, input.contributedCatalogParsers),
-          catalogContainsSensitiveRequestValue);
-        const { pagination } = result.value;
-        if (pagination) {
-          const url = new URL(input.path, input.endpointUrl);
-          const { requestParameter, totalItems } = pagination;
-          if (result.finalUrl !== url.href || (url.searchParams.get(requestParameter) ?? '1') !== String(pagination.page)) {
-            throw new ProviderProbeClientError('provider_probe_response_invalid');
-          }
-          const models = new Map(result.value.models.map(model => [model.id, model]));
-          const loadStates = [...result.value.loadStates];
-          let compatibilityDiagnostic = result.compatibilityDiagnostic;
-          let pageInfo = pagination;
-          let itemsRead = pagination.itemsOnPage;
-          while (itemsRead < totalItems) {
-            if (pageInfo.itemsOnPage === 0) throw new ProviderProbeClientError('provider_probe_response_invalid');
-            const nextPage = pageInfo.page + 1;
-            url.searchParams.set(requestParameter, String(nextPage));
-            const { value, compatibilityDiagnostic: pageDiagnostic } = await getProjectedJson({
-              ...input, path: `${url.pathname}${url.search}`, followRedirects: false,
-            }, credentialScope, body => parseProviderCatalogResponse(input.parser, body, input.contributedCatalogParsers),
-            catalogContainsSensitiveRequestValue);
-            if (value.pagination?.requestParameter !== requestParameter || value.pagination.page !== nextPage
-              || value.pagination.totalItems !== totalItems) {
-              throw new ProviderProbeClientError('provider_probe_response_invalid');
-            }
-            pageInfo = value.pagination;
-            itemsRead += pageInfo.itemsOnPage;
-            compatibilityDiagnostic ||= pageDiagnostic;
-            for (const model of value.models) {
-              if (models.has(model.id)) throw new ProviderProbeClientError('provider_probe_response_invalid');
-              models.set(model.id, model);
-            }
-            loadStates.push(...value.loadStates);
-          }
-          if (itemsRead !== totalItems) throw new ProviderProbeClientError('provider_probe_response_invalid');
-          return { requestFingerprint, finalUrl: result.finalUrl, compatibilityDiagnostic,
-            catalog: { models: [...models.values()], loadStates } };
+  async function getCatalogPages(
+    input: ProviderCatalogGetRequest & Readonly<{ followRedirects?: false }>,
+    credentialScope: ProbeCredentialScope,
+  ): Promise<ProviderCatalogGetResult> {
+    const requestFingerprint = createProviderProbeRequestFingerprintV1({
+      method: 'GET', endpointUrl: input.endpointUrl, path: input.path, parser: input.parser,
+      publicHeaders: normalizeProviderPublicHeaders(input.publicHeaders),
+    });
+    const result = await getProjectedJson(input, credentialScope,
+      body => parseProviderCatalogResponse(input.parser, body, input.contributedCatalogParsers),
+      catalogContainsSensitiveRequestValue);
+    const { pagination } = result.value;
+    if (pagination) {
+      const url = new URL(input.path, input.endpointUrl);
+      const { requestParameter, totalItems } = pagination;
+      const firstPosition = 'page' in pagination ? pagination.page : 0;
+      const defaultPosition = 'page' in pagination ? '1' : '0';
+      if (result.finalUrl !== url.href || (url.searchParams.get(requestParameter) ?? defaultPosition) !== String(firstPosition)) {
+        throw new ProviderProbeClientError('provider_probe_response_invalid');
+      }
+      const models = new Map(result.value.models.map(model => [model.id, model]));
+      const loadStates = [...result.value.loadStates];
+      let compatibilityDiagnostic = result.compatibilityDiagnostic;
+      let pageInfo = pagination;
+      let position = firstPosition;
+      let itemsRead = pagination.itemsOnPage;
+      while (itemsRead < totalItems) {
+        if (pageInfo.itemsOnPage === 0) throw new ProviderProbeClientError('provider_probe_response_invalid');
+        position += 'page' in pageInfo ? 1 : pageInfo.itemsOnPage;
+        url.searchParams.set(requestParameter, String(position));
+        const { value, compatibilityDiagnostic: pageDiagnostic } = await getProjectedJson({
+          ...input, path: `${url.pathname}${url.search}`, followRedirects: false,
+        }, credentialScope, body => parseProviderCatalogResponse(input.parser, body, input.contributedCatalogParsers),
+        catalogContainsSensitiveRequestValue);
+        if (value.pagination?.requestParameter !== requestParameter || value.pagination.totalItems !== totalItems
+          || ('page' in pageInfo
+            ? !('page' in value.pagination) || value.pagination.page !== position
+            : 'page' in value.pagination)) {
+          throw new ProviderProbeClientError('provider_probe_response_invalid');
         }
-        return { requestFingerprint, finalUrl: result.finalUrl,
-          compatibilityDiagnostic: result.compatibilityDiagnostic, catalog: result.value };
+        pageInfo = value.pagination;
+        itemsRead += pageInfo.itemsOnPage;
+        compatibilityDiagnostic ||= pageDiagnostic;
+        for (const model of value.models) {
+          if (models.has(model.id)) throw new ProviderProbeClientError('provider_probe_response_invalid');
+          models.set(model.id, model);
+        }
+        loadStates.push(...value.loadStates);
+      }
+      if (itemsRead !== totalItems) throw new ProviderProbeClientError('provider_probe_response_invalid');
+      return { requestFingerprint, finalUrl: result.finalUrl, compatibilityDiagnostic,
+        catalog: { models: [...models.values()], loadStates } };
+    }
+    return { requestFingerprint, finalUrl: result.finalUrl,
+      compatibilityDiagnostic: result.compatibilityDiagnostic, catalog: result.value };
+  }
+
+  return {
+    getCatalog(input: ProviderCatalogGetRequest, supplements: readonly SupplementalCatalogRead[] = []): Promise<ProviderCatalogGetResult> {
+      return withProbeCredential(input.resolveCredential, async (credentialScope) => {
+        const primary = await getCatalogPages(input, credentialScope);
+        if (supplements.length === 0 || new URL(primary.finalUrl).origin !== new URL(input.endpointUrl).origin) return primary;
+        const models = new Map(primary.catalog.models.map(model => [model.id, model]));
+        const loadStates = [...primary.catalog.loadStates];
+        let compatibilityDiagnostic = primary.compatibilityDiagnostic;
+        for (const supplement of supplements) {
+          try {
+            const result = await getCatalogPages({ ...input, ...supplement, followRedirects: false }, credentialScope);
+            compatibilityDiagnostic ||= result.compatibilityDiagnostic;
+            loadStates.push(...result.catalog.loadStates.filter(state => !models.has(state.modelId)));
+            for (const model of result.catalog.models) {
+              if (!models.has(model.id)) models.set(model.id, model);
+            }
+          } catch (error) {
+            if (!(error instanceof ProviderProbeClientError) || (error.httpStatus !== 401 && error.httpStatus !== 403)) throw error;
+          }
+        }
+        return { ...primary, compatibilityDiagnostic, catalog: { models: [...models.values()], loadStates } };
       });
     },
     getUsage(input: ProviderUsageGetRequest): Promise<ProviderUsageParseResultV1> {

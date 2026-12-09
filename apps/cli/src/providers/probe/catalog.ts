@@ -22,6 +22,7 @@ import {
   ProviderProbeCancelledError,
   type ProviderCatalogGetRequest,
   type ProviderCatalogGetResult,
+  type createProviderProbeHttpClient,
 } from './client';
 import type { ProviderProbeManagedServiceRequest } from './client';
 import { providerProbeFailureHealthState, providerProbeSuccessHealthState } from './health';
@@ -79,7 +80,7 @@ export type ProviderManagedCatalogRuntimePort<TTicket> = Readonly<{
 }>;
 
 type ProviderProbeClientPort = Readonly<{
-  getCatalog(request: ProviderCatalogGetRequest): Promise<ProviderCatalogGetResult>;
+  getCatalog: ReturnType<typeof createProviderProbeHttpClient>['getCatalog'];
 }>;
 
 /**
@@ -140,7 +141,8 @@ function resolveProviderProbeRequests(input: Readonly<{
   return {
     requests,
     catalogFingerprint: createProviderCatalogFingerprintV1({
-      probeRequestFingerprints: requests.map((request) => request.requestFingerprint),
+      probeRequestFingerprints: requests.filter(request => !request.probe.supplemental).map(request => request.requestFingerprint),
+      supplementalProbeRequestFingerprints: requests.filter(request => request.probe.supplemental).map(request => request.requestFingerprint),
       ...(input.catalogFallback ? {
         catalogFallback: {
           descriptor: input.catalogFallback,
@@ -702,7 +704,7 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
         observationAuthorizationFingerprint: ProviderObservationAuthorizationFingerprintV1;
       }>> = [];
 
-      for (const request of requests) {
+      const authorizeRequest = async (request: ResolvedProviderProbeRequest) => {
         const authorizationRequest: ProviderProbeAuthorizationRequest = {
           connectionId,
           machineId,
@@ -714,7 +716,31 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
           probeRequestFingerprint: request.requestFingerprint,
         };
         const authorization = await dependencies.authorization.authorize(authorizationRequest, operationScope);
+        return { authorizationRequest, authorization };
+      };
+
+      for (const request of requests) {
+        if (request.probe.supplemental) continue;
+        const { authorizationRequest, authorization } = await authorizeRequest(request);
         if (!authorization.ok) return { status: 'error', error: authorization.error };
+        const commitAuthorizations = [{ ticket: authorization.ticket, request: authorizationRequest }];
+        const supplementReads: NonNullable<Parameters<ProviderProbeClientPort['getCatalog']>[1]>[number][] = [];
+        const authorizeDestinationFor = (ticket: TTicket, admittedRequest: ProviderProbeAuthorizationRequest) =>
+          async (destination: Parameters<ProviderCatalogGetRequest['authorizeDestination']>[0]) => {
+            const result = await dependencies.authorization.authorizeDestination(ticket, admittedRequest, destination, operationScope);
+            if (!result.ok) throw new ProviderProbeDestinationAuthorizationError(result.error);
+          };
+        for (const supplement of requests) {
+          if (!supplement.probe.supplemental || supplement.endpoint !== request.endpoint) continue;
+          const admitted = await authorizeRequest(supplement);
+          if (!admitted.authorization.ok) return { status: 'error', error: admitted.authorization.error };
+          commitAuthorizations.push({ ticket: admitted.authorization.ticket, request: admitted.authorizationRequest });
+          supplementReads.push({
+            path: supplement.probe.path,
+            parser: supplement.probe.parser,
+            authorizeDestination: authorizeDestinationFor(admitted.authorization.ticket, admitted.authorizationRequest),
+          });
+        }
         const secretResolutionValidation = await dependencies.authorization.revalidate?.(
           authorization.ticket,
           authorizationRequest,
@@ -798,15 +824,7 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
             publicHeaders: request.endpoint.publicHeaders,
             credentialPolicy: request.endpoint.credentialPolicy ?? 'optional',
             ...(request.endpoint.customEndpoint ? { customEndpoint: true } : {}),
-            authorizeDestination: async (destination) => {
-              const result = await dependencies.authorization.authorizeDestination(
-                authorization.ticket,
-                authorizationRequest,
-                destination,
-                operationScope,
-              );
-              if (!result.ok) throw new ProviderProbeDestinationAuthorizationError(result.error);
-            },
+            authorizeDestination: authorizeDestinationFor(authorization.ticket, authorizationRequest),
             ...(credentialRef === null ? {} : {
               resolveCredential: async () => {
                 const resolution = await dependencies.authorization.resolveCredential(credentialRef, operationScope);
@@ -816,13 +834,13 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
             }),
             ...(input.signal ? { signal: input.signal } : {}),
             ...(input.wallDeadlineAtMs !== undefined ? { wallDeadlineAtMs: input.wallDeadlineAtMs } : {}),
-          }));
+          }, supplementReads));
           if (result.requestFingerprint !== request.requestFingerprint) {
             throw new TypeError('Provider probe client returned a mismatched request fingerprint');
           }
           const observedAt = now();
           const catalogObservationId = dependencies.createObservationId();
-          const commitError = await updateAuthorized([{ ticket: authorization.ticket, request: authorizationRequest }], (state) => {
+          const commitError = await updateAuthorized(commitAuthorizations, (state) => {
             const catalogKey = {
               machineId,
               connectionId,

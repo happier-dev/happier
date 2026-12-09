@@ -1,5 +1,7 @@
 import type { ProviderContribution as ProviderContributionV1 } from '@happier-dev/plugin-sdk/providers';
 
+import { OPENROUTER_PRESET_CATALOG_FORMAT } from './presets.js';
+
 const responseCacheHeaderHints = {
   'x-openrouter-cache': 'Set to true to enable OpenRouter response caching, or false to disable it.',
   'x-openrouter-cache-ttl': 'Optional OpenRouter response cache lifetime in seconds.',
@@ -74,7 +76,10 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
   catalog: {
     source: 'probe',
     manualModelPolicy: 'allowed',
-    probes: [{ endpointTemplateId: 'openrouter-openai-responses', path: '/api/v1/models/user', parser: 'openai-models' }],
+    probes: [
+      { endpointTemplateId: 'openrouter-openai-responses', path: '/api/v1/models/user', parser: 'openai-models' },
+      { endpointTemplateId: 'openrouter-openai-responses', path: '/api/v1/presets', parser: OPENROUTER_PRESET_CATALOG_FORMAT, supplemental: true },
+    ],
   },
   usageSources: [
     { id: 'key-usage', endpointTemplateId: 'openrouter-openai-chat', path: OPENROUTER_KEY_USAGE_PATH, parser: 'openrouter-key-usage' },

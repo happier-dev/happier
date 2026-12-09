@@ -76,7 +76,13 @@ const originCatalogProbeFields = () => ({
    */
   reportsModelLoadState: z.optional(z.boolean()),
 });
-export const ProviderCatalogProbeV1Schema = lazyZodSchema(() => z.strictObject(originCatalogProbeFields()));
+export const ProviderPrimaryCatalogProbeV1Schema = lazyZodSchema(() => z.strictObject(originCatalogProbeFields()));
+const resolvedCatalogProbeFields = () => ({
+  ...originCatalogProbeFields(),
+  /** Append models after a successful primary probe on the same endpoint. */
+  supplemental: z.optional(z.literal(true)),
+});
+export const ProviderCatalogProbeV1Schema = lazyZodSchema(() => z.strictObject(resolvedCatalogProbeFields()));
 export type ProviderCatalogProbeV1 = z.infer<typeof ProviderCatalogProbeV1Schema>;
 
 const CatalogPublicHeaderPathSchema = lazyZodSchema(() => z.strictObject({
@@ -97,7 +103,7 @@ const CatalogPublicHeaderPathSchema = lazyZodSchema(() => z.strictObject({
 })));
 
 const ContributedCatalogProbeSchema = lazyZodSchema(() => z.strictObject({
-  ...originCatalogProbeFields(),
+  ...resolvedCatalogProbeFields(),
   /** Resolve the declared suffix beside an external endpoint's final path segment. */
   pathBase: z.optional(z.literal('endpoint-parent')),
   /** Substitute an admitted public header as one path segment. The default path applies only when absent. */
@@ -105,7 +111,7 @@ const ContributedCatalogProbeSchema = lazyZodSchema(() => z.strictObject({
 }));
 
 export function providerCatalogProbeRequiresExternalEndpointV1(probe: z.infer<typeof ContributedCatalogProbeSchema>): boolean {
-  return probe.pathBase !== undefined || probe.pathWhenPublicHeader !== undefined;
+  return probe.pathBase !== undefined || probe.pathWhenPublicHeader !== undefined || probe.supplemental === true;
 }
 
 /** Materialize an external probe path before authorizing or fingerprinting its request. */
@@ -190,6 +196,14 @@ export const ProviderCatalogDeclarationV1Schema = lazyZodSchema(() => z.discrimi
   ProbeCatalogSchema,
   StaticProbeCatalogSchema,
 ]).check(z.superRefine((value, ctx) => {
+  if ('probes' in value) {
+    const primaryEndpoints = new Set(value.probes.filter(probe => !probe.supplemental).map(probe => probe.endpointTemplateId));
+    value.probes.forEach((probe, index) => {
+      if (probe.supplemental && !primaryEndpoints.has(probe.endpointTemplateId)) {
+        ctx.addIssue({ code: 'custom', path: ['probes', index], message: 'Supplemental catalog reads require a primary probe on the same endpoint' });
+      }
+    });
+  }
   const models = 'staticModels' in value ? value.staticModels : [];
   const ids = new Set<string>();
   models.forEach((model, index) => {

@@ -778,6 +778,7 @@ export function createProviderEndpointFingerprintV1(input: Readonly<{
 
 export function createProviderCatalogFingerprintV1(input: Readonly<{
   probeRequestFingerprints: readonly ProviderProbeRequestFingerprintV1[];
+  supplementalProbeRequestFingerprints?: readonly ProviderProbeRequestFingerprintV1[];
   catalogFallback?: Readonly<{
     descriptor: ProviderCatalogCommandFallbackV1;
     endpointUrl: string;
@@ -798,6 +799,9 @@ export function createProviderCatalogFingerprintV1(input: Readonly<{
     ProviderProbeRequestFingerprintV1Schema.parse(fingerprint));
   return ProviderCatalogFingerprintV1Schema.parse(createProviderFingerprintV1('catalog', {
     probeRequestFingerprints,
+    ...(input.supplementalProbeRequestFingerprints?.length ? {
+      supplementalProbeRequestFingerprints: input.supplementalProbeRequestFingerprints.map(fingerprint => ProviderProbeRequestFingerprintV1Schema.parse(fingerprint)),
+    } : {}),
     ...(input.catalogFallback ? {
       catalogFallback: {
         descriptor: ProviderCatalogCommandFallbackV1Schema.parse(input.catalogFallback.descriptor),

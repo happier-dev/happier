@@ -18,13 +18,15 @@ import vercelCatalog from '../../../../../packages/plugins/vercel-ai-gateway/src
 import { PLUGIN_MANIFEST as ollamaManifest, activate as activateOllama } from '../../../../../packages/plugins/ollama/src/manifest';
 import { PLUGIN_MANIFEST as lmstudioManifest, activate as activateLmstudio } from '../../../../../packages/plugins/lmstudio/src/manifest';
 import { PLUGIN_MANIFEST as kiloManifest } from '../../../../../packages/plugins/kilo/src/manifest';
-import { PLUGIN_MANIFEST as openrouterManifest } from '../../../../../packages/plugins/openrouter/src/manifest';
+import { PLUGIN_MANIFEST as openrouterManifest, activate as activateOpenRouter } from '../../../../../packages/plugins/openrouter/src/manifest';
 import { CLAUDE_PLUGIN, PLUGIN_MANIFEST as claudeManifest } from '../../../../../packages/plugins/claude/src/manifest';
 import { parseProviderCatalogResponse } from './parsers';
 import { createProviderLocalCatalogFallbackRunner } from './localCommand';
 import { resolveProviderConnectionForMachine } from '../registry/resolve';
 import { resolveProviderSourceCatalog } from '../registry/sourceFacts';
 import { createRuntimeProviderProbeAuthorizationPort } from '../spawn/probePort';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { createRuntimeProviderServices } from './runtimeServices';
 
 import {
   createProviderProbeHttpClient,
@@ -125,6 +127,78 @@ describe('externally contributed Provider catalog format', () => {
       { id: 'openrouter/auto' }, { id: 'vendor/approved-model', contextWindowTokens: 128_000 },
       { id: '@preset/review-fixture', name: 'Review fixture', contextWindowTokens: 128_000 },
     ]);
+  });
+
+  it.each(['empty', 'populated', 'denied'] as const)('refreshes OpenRouter models and the %s saved preset listing with the connection key', async mode => {
+    await withTempDir('openrouter-preset-catalog-', async happyHomeDir => {
+      const provider = ProviderContributionV1Schema.parse(openrouterManifest.contributes.providers?.[0]);
+      const identity = { pluginId: openrouterManifest.id, localId: provider.id };
+      const contributionKey = `${identity.pluginId}/${identity.localId}`;
+      const connectionId = ProviderConnectionIdSchema.parse('pc_openrouter');
+      const machineId = 'machine-a';
+      const registry = { providersByContributionKey: new Map([[contributionKey, { definition: provider, pluginId: identity.pluginId,
+        identity, provenance: 'first_party' as const, source: { kind: 'bundled' as const },
+      }]]) };
+      const ungranted = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [{
+        v: 1, id: connectionId, source: { kind: 'contribution', contributionKey }, deployment: { kind: 'external' }, role: 'named',
+        displayName: 'OpenRouter', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1,
+      }] });
+      const address = '93.184.216.34';
+      const resolved = resolveProviderConnectionForMachine({
+        connectionId, machineId, providerSettings: ungranted, registry,
+        dnsEvidenceByEndpointUrl: new Map(provider.endpointTemplates.map(endpoint => [endpoint.baseUrl!, [address]])),
+      });
+      if (resolved.status !== 'resolved') throw new Error('Expected the OpenRouter connection');
+      const { catalog } = splitProviderSettingsV1(ProviderSettingsV1Schema.parse({ ...ungranted,
+        accountGrants: [{ v: 1, connectionId, confirmedAt: 1, connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint }],
+        secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: 'openrouter-fixture-secret' } } },
+      }));
+      const key = new Uint8Array(32).fill(1);
+      const token = 'fixture-openrouter-bearer';
+      const settings = AccountSettingsSchema.parse({ secrets: [{
+        id: 'openrouter-fixture-secret', name: 'OpenRouter', kind: 'apiKey', createdAt: 1, updatedAt: 1,
+        encryptedValue: { _isSecretValue: true, encryptedValue: encryptSecretStringV1(token, key, length => new Uint8Array(length)) },
+      }] });
+      const calls: string[] = [];
+      const response = (body: unknown, status = 200) =>
+        ({ status, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(body)) });
+      const resolveAddresses = async () => [address];
+      const client = createProviderProbeHttpClient({ resolveAddresses, transport: async request => {
+        expect(request.headers.authorization).toBe(`Bearer ${token}`);
+        const url = new URL(request.url);
+        expect(url.origin).toBe('https://openrouter.ai');
+        calls.push(url.pathname + url.search);
+        if (url.pathname === '/api/v1/models/user') {
+          return response({ data: [{ id: 'model-a' }] });
+        }
+        expect(url.pathname).toBe('/api/v1/presets');
+        if (mode === 'denied') return response({ error: { code: 403 } }, 403);
+        if (mode === 'empty') return response({ data: [], total_count: 0 });
+        if (url.searchParams.get('offset') === '1') {
+          return response({ data: [{ slug: 'fixture', name: 'Fixture preset', status: 'active' }], total_count: 2 });
+        }
+        return response({ data: [{ slug: 'old-fixture', name: 'Archived preset', status: 'archived' }], total_count: 2 });
+      } });
+      const plugin = await createPluginTestkit({ manifest: openrouterManifest, module: { activate: activateOpenRouter } });
+      try {
+        const parsersByFormat = plugin.registration('providers', provider.id)?.catalogParsers;
+        const service = createRuntimeProviderServices({ machineId, happyHomeDir, registry, client, resolveAddresses,
+          getAccountSettingsSnapshot: () => ({ source: 'network', settings, settingsSecretsReadKeys: [key], settingsVersion: 1, loadedAtMs: 1,
+            scopeKey: 'openrouter-preset-fixture', providerConnectionsCatalog: { status: 'ready', revision: 1, catalog } }),
+          resolveContributedCatalogParsers: async () => parsersByFormat ? { pluginId: identity.pluginId, parsersByFormat } : null,
+          featureGate: { isEnabled: () => true },
+        });
+        expect(await service.probe({ connectionId, machineId }, 'manual_refresh')).toMatchObject({
+          status: 'success',
+          models: [{ id: 'model-a' }, ...(mode === 'populated' ? [{ id: '@preset/fixture', name: 'Fixture preset' }] : [])],
+        });
+        expect(calls).toEqual([
+          '/api/v1/models/user', '/api/v1/presets', ...(mode === 'populated' ? ['/api/v1/presets?offset=1'] : []),
+        ]);
+      } finally {
+        await plugin.dispose();
+      }
+    });
   });
 
   it('offers Kilo Gateway routing tiers through its public models probe', async () => {

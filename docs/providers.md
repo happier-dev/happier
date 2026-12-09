@@ -640,9 +640,11 @@ identity, not an inferred shared billing Account or a fabricated Connected Accou
 
 OpenRouter's hosted connection refreshes its catalog through `/api/v1/models/user`
 using the bound inference key. The returned model list reflects the user's routing
-preferences and supplies the catalog's reported context windows. A Responses
-binding can use a manually entered `@preset/<slug>` ID for a saved OpenRouter
-routing policy. The same binding preserves automatic-routing IDs such as
+preferences and supplies the catalog's reported context windows. The same refresh
+uses the admitted key to page through `/api/v1/presets` and adds active presets as
+`@preset/<slug>` IDs. If OpenRouter refuses the preset list, the refresh keeps the
+inference models and a Responses binding can still use a manually entered preset ID.
+The binding preserves automatic-routing IDs such as
 `openrouter/auto` and `openrouter/auto-code` and the vendor's `:nitro`, `:floor`
 and `:exacto` model suffixes. [Presets](https://openrouter.ai/docs/guides/features/presets#using-presets), [model variants](https://openrouter.ai/docs/guides/routing/model-variants/overview)
 

@@ -14,7 +14,7 @@ import { readContributedProviderCatalogParserIds } from '@happier-dev/protocol/p
 import { createProviderManagedRuntimeDeclarationEqualityKeyV1, resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol/providers/contributions';
 import { serializeModelVisibilityRefV1 } from '@happier-dev/protocol/providers/model-selection';
 import { readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
-import type { ProviderErrorV1, ProviderCatalogRuntimeStateRecordV1, ProviderMergedCatalogRowV1, ProviderObservationAuthorizationFingerprintV1, ProviderProbeObservationIdentityV1, ProviderRuntimeStateFileV1, ProviderSettingsV1 } from '@happier-dev/protocol';
+import type { ProviderErrorV1, ProviderCatalogProbeV1, ProviderCatalogRuntimeStateRecordV1, ProviderMergedCatalogRowV1, ProviderObservationAuthorizationFingerprintV1, ProviderProbeObservationIdentityV1, ProviderRuntimeStateFileV1, ProviderSettingsV1 } from '@happier-dev/protocol';
 import type { ProviderSecurityFingerprintValuesV1 } from '@happier-dev/protocol/providers/fingerprints';
 import type { DaemonProviderDraftProbeRequestV1, DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1, DaemonProviderUsageRefreshRequestV1, DaemonProviderUsageRefreshResponseV1 } from '@happier-dev/protocol/rpc/providers';
 
@@ -302,7 +302,8 @@ function catalogMembershipPolicy(catalog: ReturnType<typeof sourceCatalog>) {
 
 function savedProbeDeclarations(connection: ResolvedProviderConnectionRecord) {
   const catalog = sourceCatalog(connection);
-  const catalogProbes = 'probes' in catalog ? catalog.probes : [];
+  const catalogProbes: readonly ProviderCatalogProbeV1[] = 'probes' in catalog ? catalog.probes : [];
+  const primaryProbes = catalogProbes.filter(probe => !probe.supplemental);
   const availabilityProbe = connection.source.kind === 'contribution'
     ? connection.source.definition.discovery?.availabilityProbe
     : undefined;
@@ -310,13 +311,13 @@ function savedProbeDeclarations(connection: ResolvedProviderConnectionRecord) {
     catalog: catalogProbes.length > 0 ? catalogProbes : availabilityProbe ? [availabilityProbe] : [],
     health: connection.deployment.kind === 'managedLocal'
       ? undefined
-      : availabilityProbe ?? (catalogProbes.length === 1 ? catalogProbes[0] : undefined),
+      : availabilityProbe ?? (primaryProbes.length === 1 ? primaryProbes[0] : undefined),
   };
 }
 
 function expectedEndpointObservations(request: ResolvedProviderProbeRpcRequest) {
   if (request.managedSources) return [];
-  return request.probes.map((probe) => {
+  return request.probes.filter(probe => !probe.supplemental).map((probe) => {
     const endpoint = request.endpoints.find((candidate) =>
       candidate.endpointTemplateId === probe.endpointTemplateId);
     if (!endpoint) throw new TypeError('Resolved provider probe endpoint is absent');

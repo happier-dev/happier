@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { ProviderCompatibilityCapabilitiesV1Schema, ProviderWireProtocolSchema } from '../capabilities/v1.js';
-import { ProviderCatalogProbeV1Schema } from '../catalog/descriptorV1.js';
+import { ProviderPrimaryCatalogProbeV1Schema } from '../catalog/descriptorV1.js';
 import { ProviderLocalIdSchema } from '../ids.js';
 import {
   addProviderCredentialTransportIssues,
@@ -66,7 +66,7 @@ export const CustomProviderCatalogDeclarationV1Schema = lazyZodSchema(() => z.di
   z.strictObject({
     source: z.literal('probe'),
     manualModelPolicy: z.enum(['allowed', 'catalog-only']),
-    probes: z.array(ProviderCatalogProbeV1Schema).check(z.minLength(1), z.maxLength(3)),
+    probes: z.array(ProviderPrimaryCatalogProbeV1Schema).check(z.minLength(1), z.maxLength(3)),
   }),
 ]));
 
