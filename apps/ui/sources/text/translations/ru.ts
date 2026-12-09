@@ -8370,12 +8370,12 @@ export const ru: TranslationStructure = {
       runTheAgent: "Запуск агента",
       agentInWorkspace: "В рабочей среде",
       agentOnController: ({ machine }: { machine: string }) => `С ${machine}`,
-      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `Вход и инструменты остаются в ${workspace}`,
+      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `Входит и работает в ${workspace}`,
       agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `Вход на ${machine}, инструменты в ${workspace}`,
-      agentControllerUnavailable: ({ machine }: { machine: string }) => `Этот агент не может работать с ${machine}`,
+        `Входит на ${machine}, работает в ${workspace}`,
+      agentControllerUnavailable: "этот агент не может там работать",
       agentControllerUnavailableOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `Вход и инструменты остаются в ${workspace}; этот агент не может работать с ${machine}`,
+        `Входит и работает в ${workspace}; этот агент не может работать с ${machine}`,
       theWorkspace: "рабочей среде",
       workspaceFallbackName: "Рабочая среда",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Агент на ${machine} · работает в ${workspace}`,

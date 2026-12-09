@@ -8335,12 +8335,12 @@ export const zhHans: TranslationStructure = {
       runTheAgent: "运行代理",
       agentInWorkspace: "在工作区中",
       agentOnController: ({ machine }: { machine: string }) => `从 ${machine}`,
-      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `登录和工具留在 ${workspace}`,
+      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `在 ${workspace} 中登录并工作`,
       agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `登录在 ${machine}，工具在 ${workspace}`,
-      agentControllerUnavailable: ({ machine }: { machine: string }) => `此代理无法从 ${machine} 运行`,
+        `在 ${machine} 登录，在 ${workspace} 中工作`,
+      agentControllerUnavailable: "此代理无法在那里运行",
       agentControllerUnavailableOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `登录和工具留在 ${workspace}；此代理无法从 ${machine} 运行`,
+        `在 ${workspace} 中登录并工作；此代理无法从 ${machine} 运行`,
       theWorkspace: "工作区",
       workspaceFallbackName: "工作区",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `代理在 ${machine} · 在 ${workspace} 中工作`,

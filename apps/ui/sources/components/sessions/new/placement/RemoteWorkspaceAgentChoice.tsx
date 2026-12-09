@@ -37,7 +37,7 @@ export function RemoteWorkspaceAgentChoice(
         }),
         ...(props.controllerUnavailable ? {
           disabled: true,
-          unavailableReason: t('newSession.remoteWorkspaceWhere.agentControllerUnavailable', { machine: props.controllerName }),
+          unavailableReason: t('newSession.remoteWorkspaceWhere.agentControllerUnavailable'),
         } : {}),
       },
     ],

@@ -8932,12 +8932,12 @@ localTailscale: {
       runTheAgent: "エージェントの実行場所",
       agentInWorkspace: "ワークスペース内",
       agentOnController: ({ machine }: { machine: string }) => `${machine} から`,
-      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `サインインとツールは ${workspace} に留まります`,
+      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `${workspace} でサインインして作業します`,
       agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `サインインは ${machine}、ツールは ${workspace}`,
-      agentControllerUnavailable: ({ machine }: { machine: string }) => `このエージェントは ${machine} から実行できません`,
+        `${machine} でサインインし、${workspace} で作業します`,
+      agentControllerUnavailable: "このエージェントはそこでは実行できません",
       agentControllerUnavailableOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `サインインとツールは ${workspace} に留まります。このエージェントは ${machine} から実行できません`,
+        `${workspace} でサインインして作業します。このエージェントは ${machine} から実行できません`,
       theWorkspace: "ワークスペース",
       workspaceFallbackName: "ワークスペース",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `${machine} 上のエージェント · ${workspace} で作業中`,

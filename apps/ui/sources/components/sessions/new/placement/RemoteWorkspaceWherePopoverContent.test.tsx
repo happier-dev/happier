@@ -182,7 +182,7 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             agent: 'workspace',
             copyOptionId: null,
         })).toEqual({
-            text: 'Sign-in and tools stay in qa-rws-workspace',
+            text: 'Signs in and works in qa-rws-workspace',
             glyph: 'terminal',
         });
 
@@ -198,7 +198,7 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             agent: 'controller',
             copyOptionId: null,
         })).toEqual({
-            text: 'Sign-in on NLDW3-5-36-33, tools in gpu-box',
+            text: 'Signs in on NLDW3-5-36-33, works in gpu-box',
             glyph: 'hard-drives',
         });
 
