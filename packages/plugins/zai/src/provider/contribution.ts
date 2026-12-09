@@ -46,7 +46,9 @@ export const ZAI_PROVIDER_CONTRIBUTION = {
     source: 'static',
     manualModelPolicy: 'allowed',
     staticModels: [
-      { id: 'glm-5.4', name: 'GLM-5.4', upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5.4' } },
+      { id: 'glm-5.4', name: 'GLM-5.4', contextWindowTokens: 1_000_000, upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5.4' } },
+      { id: 'glm-5.3', name: 'GLM-5.3', contextWindowTokens: 1_000_000, upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5.3' } },
+      { id: 'glm-5.3-flash', name: 'GLM-5.3-Flash', contextWindowTokens: 1_000_000, upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5.3-flash' } },
       { id: 'glm-5.2', name: 'GLM-5.2', upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5.2' } },
       { id: 'glm-5-turbo', name: 'GLM-5 Turbo', upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5-turbo' } },
       { id: 'glm-4.7', name: 'GLM-4.7', upstreamRef: { vendor: 'zai', vendorModelId: 'glm-4.7' } },

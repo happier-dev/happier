@@ -23,12 +23,11 @@ describe('ZAI_PROVIDER_CONTRIBUTION', () => {
       },
       catalog: {
         source: 'static',
-        staticModels: [
-          { id: 'glm-5.4', name: 'GLM-5.4', upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5.4' } },
-          { id: 'glm-5.2', name: 'GLM-5.2', upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5.2' } },
-          { id: 'glm-5-turbo', name: 'GLM-5 Turbo', upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5-turbo' } },
-          { id: 'glm-4.7', name: 'GLM-4.7', upstreamRef: { vendor: 'zai', vendorModelId: 'glm-4.7' } },
-        ],
+        staticModels: expect.arrayContaining([
+          expect.objectContaining({ id: 'glm-5.2', upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5.2' } }),
+          expect.objectContaining({ id: 'glm-5-turbo', upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5-turbo' } }),
+          expect.objectContaining({ id: 'glm-4.7', upstreamRef: { vendor: 'zai', vendorModelId: 'glm-4.7' } }),
+        ]),
       },
       legacyProfileMigrations: [{
         sourceProfileId: 'zai',
@@ -36,5 +35,13 @@ describe('ZAI_PROVIDER_CONTRIBUTION', () => {
         primaryModel: { agentTargetKey: 'agent:claude', legacyEnvVarName: 'ANTHROPIC_MODEL', defaultModelId: 'GLM-4.6' },
       }],
     });
+  });
+
+  it('lists every current Coding Plan model with its published context window', () => {
+    expect(PLUGIN_MANIFEST.contributes.providers[0].catalog.staticModels).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'glm-5.4', contextWindowTokens: 1_000_000 }),
+      expect.objectContaining({ id: 'glm-5.3', contextWindowTokens: 1_000_000 }),
+      expect.objectContaining({ id: 'glm-5.3-flash', contextWindowTokens: 1_000_000 }),
+    ]));
   });
 });

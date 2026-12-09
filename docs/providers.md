@@ -3999,9 +3999,11 @@ their owner metadata names the gateway. Live model lists carry an upstream
 reference only when the producer supplies one.
 
 The native catalogs declare exact upstream IDs for DeepSeek V4 Pro, the
-listed MiniMax models in both regions, and the listed Z.AI Coding Plan
-models including GLM-5.4. DeepSeek Flash remains a separate route because its moving alias does
-not establish equivalence to another catalog's pinned model.
+listed MiniMax models in both regions, and the current Z.AI Coding Plan
+models GLM-5.4, GLM-5.3 and GLM-5.3-Flash. Each of those three GLM model
+entries declares the vendor's 1M-token context window. DeepSeek Flash remains
+a separate route because its moving alias does not establish equivalence to
+another catalog's pinned model.
 
 In 0.3 development, probe rows and resolved model descriptors share the same
 model fields and validation. A probe row can omit its display name and carry
