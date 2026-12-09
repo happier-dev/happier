@@ -154,9 +154,9 @@ describe('createCliReportBoardDigestAction', () => {
     expect(axios.post).toHaveBeenCalledTimes(rendersBeforeRefusal);
   });
 
-  it('keeps an undisclosed snapshot out of the Home render request and preserves its typed E2EE refusal', async () => {
+  it('preserves the typed E2EE render refusal when releasing the retired runtime fails', async () => {
     const post = vi.mocked(axios.post);
-    const release = vi.fn(async () => {});
+    const release = vi.fn(async () => { throw new Error('plugin runtime disposal failed'); });
     const readUiResource = vi.fn(async () => ({
       kind: 'json', contentType: 'application/json', digest: 'resource-digest', bytes: new TextEncoder().encode('{"total":42}'),
     }));

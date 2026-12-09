@@ -2,6 +2,7 @@ import axios from '@/api/client/credentialAxios';
 import { createHash } from 'node:crypto';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { projectPluginResourceRequesterContext } from '@/plugins/runtime/invocation/services/resourceRequesterContext';
+import { logger } from '@/ui/logger';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { buildReportSnapshotArtifactHeaderV1, type ReportSnapshotV1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
@@ -124,7 +125,8 @@ export function createCliReportBoardDigestAction(host: CliReportBoardDigestActio
         ? { artifactId: preparation.artifactId, notification: preparation.notification }
         : { ok: false, errorCode: preparation.errorCode, error: preparation.errorCode };
     } finally {
-      await lease.release();
+      try { await lease.release(); }
+      catch { logger.warnLocalFile('[Report] Board digest runtime lease release failed'); }
     }
   };
 }
