@@ -145,7 +145,7 @@ declare module 'fastify' {
             sourceReadCode?: 'ready' | 'target_unavailable' | 'rpc_unavailable' | 'rpc_invalid' | RunFollowOccurrenceUnavailableCode;
         }>;
         /** Verified credential provenance; missing is never present-user authority. */
-        authTokenKind?: "account" | "account_directory" | "terminal" | "api_token" | "ephemeral_session_runner";
+        authTokenKind?: VerifiedAuthToken["authTokenKind"];
         /** Server-stamped authority for Action ingress; never caller-provided input. */
         authAuthority?: "present_user" | "account_automation";
         /** Explicit compatibility provenance; missing never means current. */
