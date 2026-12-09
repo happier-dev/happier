@@ -1,7 +1,7 @@
 import { resolveActivitySurfaceHiddenKinds } from '@/activity/attention/resolveActivitySurfacePolicy';
 import { isSessionActivityCandidate, type ActivityAttentionItem, type ActivitySurfaceCandidate, type SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
 import type { ActivitySurfacePrivacyMode } from '@/activity/attention/resolveActivitySurfacePolicy';
-import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 
 import type {
     ActivityAttentionDeliveryEventKind,
@@ -36,11 +36,9 @@ function resolveCandidateServerId(candidate: SessionActivityAttention): string |
 
 /** Opaque exact-address key; two Homes may legitimately carry the same Session ID. */
 function candidateDeliveryKey(candidate: ActivitySurfaceCandidate): string {
-    if (!isSessionActivityCandidate(candidate)) return candidate.activityInstanceKey;
-    return sessionAddressKey({
-        serverId: resolveCandidateServerId(candidate) ?? '',
-        sessionId: candidate.sessionId,
-    });
+    if (!isSessionActivityCandidate(candidate)) return `i:${candidate.activityInstanceKey.length}:${candidate.activityInstanceKey}`;
+    const serverId = resolveCandidateServerId(candidate) ?? '';
+    return `s:${serverId.length}:${serverId}:${candidate.sessionId}`;
 }
 
 /**
@@ -136,6 +134,28 @@ export function resolveActivitySurfaceDeliveryAdmission(params: Readonly<{
     const fingerprintEntries: string[] = [];
     const explicitScope = params.intent?.scope;
 
+    // Cache Home settings, hidden-kind sets, and follow-free delivery plans within this batch.
+    const accountSettingsByServerId = new Map<string, ReturnType<ExactHomeAccountSettingsResolver>>();
+    const hiddenKindsBySettings = new Map<object, ReadonlySet<string>>();
+    const planWithoutFollowCache = new Map<string, ReturnType<typeof resolveActivityAttentionDeliveryPlan>>();
+
+    const resolveCachedAccountSettings = (serverId: string | null) => {
+        if (!serverId) return null;
+        if (accountSettingsByServerId.has(serverId)) return accountSettingsByServerId.get(serverId) ?? null;
+        const resolved = params.resolveAccountSettings(serverId);
+        accountSettingsByServerId.set(serverId, resolved);
+        return resolved;
+    };
+
+    const resolveCachedHiddenKinds = (accountSettings: NonNullable<ReturnType<ExactHomeAccountSettingsResolver>>): ReadonlySet<string> => {
+        let hidden = hiddenKindsBySettings.get(accountSettings);
+        if (!hidden) {
+            hidden = new Set(resolveActivitySurfaceHiddenKinds(accountSettings, params.surface));
+            hiddenKindsBySettings.set(accountSettings, hidden);
+        }
+        return hidden;
+    };
+
     const candidates = params.items?.length ? [...params.candidates, ...params.items] : params.candidates;
     for (const candidate of candidates) {
         const key = candidateDeliveryKey(candidate);
@@ -149,33 +169,57 @@ export function resolveActivitySurfaceDeliveryAdmission(params: Readonly<{
         const scoped = scope && (!item || areServerAccountScopesEqual(scope, item.scope)) && (explicitScope
             ? areServerAccountScopesEqual(scope, explicitScope)
             : muteSnapshot && areServerAccountScopesEqual(scope, muteSnapshot.scope)
-                && !isFollowDeliveryMutedV1(muteSnapshot.scopes, { senderSessionId: session?.sessionId, source: muteSource }));
+                && (muteSnapshot.scopes.length === 0
+                    || !isFollowDeliveryMutedV1(muteSnapshot.scopes, { senderSessionId: session?.sessionId, source: muteSource })));
         if (!scoped) {
-            fingerprintEntries.push(JSON.stringify([key, false]));
+            fingerprintEntries.push(`${key.length}:${key}:0`);
             continue;
         }
-        const accountSettings = params.resolveAccountSettings(serverId);
-        if (accountSettings && resolveActivitySurfaceHiddenKinds(accountSettings, params.surface).includes(item?.glyph ?? 'session')) {
-            fingerprintEntries.push(JSON.stringify([key, false]));
+        const accountSettings = resolveCachedAccountSettings(serverId);
+        if (accountSettings && resolveCachedHiddenKinds(accountSettings).has(item?.glyph ?? 'session')) {
+            fingerprintEntries.push(`${key.length}:${key}:0`);
             continue;
         }
-        const plan = accountSettings
-            ? resolveActivityAttentionDeliveryPlan({
-                accountSettings,
-                localSettings: params.localSettings,
-                event: resolveActivityCandidateEventKind(candidate),
-                channel: params.surface,
-                surface: params.surface,
-                now: params.now,
-                ...(explicitScope ? {} : {
-                    follow: session ? resolveCandidateFollowIntent(session) : item?.follow,
-                    inboxItemType: session?.personalAttention.primary === 'mentioned' ? 'mention'
-                        : session?.personalAttention.primary === 'unread_discussion' ? 'update' : undefined,
-                }),
-            })
-            : null;
+        let plan: ReturnType<typeof resolveActivityAttentionDeliveryPlan> | null = null;
+        if (accountSettings) {
+            const eventKind = resolveActivityCandidateEventKind(candidate);
+            const follow = explicitScope ? undefined : (session ? resolveCandidateFollowIntent(session) : item?.follow);
+            const inboxItemType = explicitScope ? undefined : (
+                session?.personalAttention.primary === 'mentioned' ? 'mention'
+                    : session?.personalAttention.primary === 'unread_discussion' ? 'update' : undefined
+            );
+            if (follow === undefined) {
+                const planKey = `${serverId ?? ''}\u0000${eventKind}\u0000${inboxItemType ?? ''}`;
+                const cached = planWithoutFollowCache.get(planKey);
+                if (cached) {
+                    plan = cached;
+                } else {
+                    plan = resolveActivityAttentionDeliveryPlan({
+                        accountSettings,
+                        localSettings: params.localSettings,
+                        event: eventKind,
+                        channel: params.surface,
+                        surface: params.surface,
+                        now: params.now,
+                        ...(inboxItemType ? { inboxItemType } : {}),
+                    });
+                    planWithoutFollowCache.set(planKey, plan);
+                }
+            } else {
+                plan = resolveActivityAttentionDeliveryPlan({
+                    accountSettings,
+                    localSettings: params.localSettings,
+                    event: eventKind,
+                    channel: params.surface,
+                    surface: params.surface,
+                    now: params.now,
+                    follow,
+                    ...(inboxItemType ? { inboxItemType } : {}),
+                });
+            }
+        }
         if (!plan || plan.delivery === 'suppress') {
-            fingerprintEntries.push(JSON.stringify([key, false]));
+            fingerprintEntries.push(`${key.length}:${key}:0`);
             continue;
         }
 
@@ -183,13 +227,13 @@ export function resolveActivitySurfaceDeliveryAdmission(params: Readonly<{
         privacyModeByKey.set(key, privacyMode);
         if (session) admitted.push(session);
         if (item) admittedItems.push(item);
-        fingerprintEntries.push(JSON.stringify([key, true, privacyMode]));
+        fingerprintEntries.push(`${key.length}:${key}:1:${privacyMode}`);
     }
 
     return {
         candidates: admitted,
         ...(admittedItems.length ? { items: admittedItems } : {}),
         privacyModeFor: (candidate) => privacyModeByKey.get(candidateDeliveryKey(candidate)) ?? null,
-        fingerprint: JSON.stringify(fingerprintEntries.sort()),
+        fingerprint: fingerprintEntries.sort().join('\n'),
     };
 }

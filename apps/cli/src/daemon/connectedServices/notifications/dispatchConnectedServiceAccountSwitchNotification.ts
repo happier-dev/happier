@@ -3,6 +3,7 @@ import type {
 } from '@happier-dev/protocol';
 
 import { dispatchActivityNotificationAsync } from '@/notifications/activity/dispatchActivityNotification';
+import type { ActivityNotificationEvent } from '@/notifications/activity/activityNotificationEvent';
 import type { ExpoPushActivityNotificationSender } from '@/notifications/activity/sendExpoPushActivityNotification';
 import type { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '../accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
 import { isBackgroundConnectedServiceSwitchReason } from '../connectedServiceSwitchEventVisibility';
@@ -46,17 +47,21 @@ function resolveUsagePercent(input: Readonly<{
     profileId: input.profileId,
   });
   if (!snapshot) return null;
-  const utilizationValues = snapshot.meters
-    .map((meter) => meter.utilizationPct)
-    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
-  if (utilizationValues.length > 0) {
-    return clampUsagePercent(Math.max(...utilizationValues));
+  let maxUtilization = -Infinity;
+  let minRemaining = Infinity;
+  for (const meter of snapshot.meters) {
+    const util = meter.utilizationPct;
+    if (typeof util === 'number' && Number.isFinite(util) && util > maxUtilization) {
+      maxUtilization = util;
+    }
+    const rem = meter.remainingPct;
+    if (typeof rem === 'number' && Number.isFinite(rem) && rem < minRemaining) {
+      minRemaining = rem;
+    }
   }
-  const remainingValues = snapshot.meters
-    .map((meter) => meter.remainingPct)
-    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
-  if (remainingValues.length === 0) return null;
-  return clampUsagePercent(100 - Math.min(...remainingValues));
+  if (maxUtilization !== -Infinity) return clampUsagePercent(maxUtilization);
+  if (minRemaining === Infinity) return null;
+  return clampUsagePercent(100 - minRemaining);
 }
 
 export async function dispatchConnectedServiceAccountSwitchNotificationAsync(params: Readonly<{
@@ -76,44 +81,50 @@ export async function dispatchConnectedServiceAccountSwitchNotificationAsync(par
   if (params.source.reason === 'manual') return;
 
   const serviceDisplayName = resolveConnectedServiceNotificationDisplayName(params.source.serviceId);
-  const profilesById = params.profilesById ?? await loadConnectedServiceNotificationProfilesById({
+  const baseEvent: Extract<ActivityNotificationEvent, { topic: 'connected_service_account_switch' }> = {
+    topic: 'connected_service_account_switch',
+    sessionId: params.source.sessionId,
+    sessionTitle: params.source.sessionTitle ?? null,
     serviceId: params.source.serviceId,
-    profileIds: [params.source.fromProfileId, params.source.toProfileId],
-    listQualifiedConnectedAccounts: params.listQualifiedConnectedAccounts,
-  });
+    serviceDisplayName,
+    groupId: params.source.groupId,
+    fromProfileId: params.source.fromProfileId,
+    toProfileId: params.source.toProfileId,
+    fromUsagePercent: resolveUsagePercent({
+      runtimeQuotaSnapshots: params.runtimeQuotaSnapshots,
+      serviceId: params.source.serviceId,
+      groupId: params.source.groupId,
+      profileId: params.source.fromProfileId,
+    }),
+    toUsagePercent: resolveUsagePercent({
+      runtimeQuotaSnapshots: params.runtimeQuotaSnapshots,
+      serviceId: params.source.serviceId,
+      groupId: params.source.groupId,
+      profileId: params.source.toProfileId,
+    }),
+    reason: params.source.reason,
+    limitCategory: params.source.limitCategory ?? null,
+    retryAfterMs: params.source.retryAfterMs ?? null,
+    quotaScope: params.source.quotaScope ?? null,
+    providerLimitId: params.source.providerLimitId ?? null,
+    action: params.source.action ?? null,
+  };
   await dispatchActivityNotificationAsync({
     settings: params.settings,
     settingsSecretsReadKeys: params.settingsSecretsReadKeys,
     expoPushSender: params.expoPushSender,
-    event: {
-      topic: 'connected_service_account_switch',
-      sessionId: params.source.sessionId,
-      sessionTitle: params.source.sessionTitle ?? null,
-      serviceId: params.source.serviceId,
-      serviceDisplayName,
-      groupId: params.source.groupId,
-      fromProfileId: params.source.fromProfileId,
-      toProfileId: params.source.toProfileId,
-      fromProfileLabel: resolveConnectedServiceNotificationProfileLabel(profilesById, params.source.fromProfileId, serviceDisplayName ?? 'Provider'),
-      toProfileLabel: resolveConnectedServiceNotificationProfileLabel(profilesById, params.source.toProfileId, serviceDisplayName ?? 'Provider'),
-      fromUsagePercent: resolveUsagePercent({
-        runtimeQuotaSnapshots: params.runtimeQuotaSnapshots,
+    event: baseEvent,
+    prepareEventContent: async () => {
+      const profilesById = params.profilesById ?? await loadConnectedServiceNotificationProfilesById({
         serviceId: params.source.serviceId,
-        groupId: params.source.groupId,
-        profileId: params.source.fromProfileId,
-      }),
-      toUsagePercent: resolveUsagePercent({
-        runtimeQuotaSnapshots: params.runtimeQuotaSnapshots,
-        serviceId: params.source.serviceId,
-        groupId: params.source.groupId,
-        profileId: params.source.toProfileId,
-      }),
-      reason: params.source.reason,
-      limitCategory: params.source.limitCategory ?? null,
-      retryAfterMs: params.source.retryAfterMs ?? null,
-      quotaScope: params.source.quotaScope ?? null,
-      providerLimitId: params.source.providerLimitId ?? null,
-      action: params.source.action ?? null,
+        profileIds: [params.source.fromProfileId, params.source.toProfileId],
+        listQualifiedConnectedAccounts: params.listQualifiedConnectedAccounts,
+      });
+      return {
+        ...baseEvent,
+        fromProfileLabel: resolveConnectedServiceNotificationProfileLabel(profilesById, params.source.fromProfileId, serviceDisplayName ?? 'Provider'),
+        toProfileLabel: resolveConnectedServiceNotificationProfileLabel(profilesById, params.source.toProfileId, serviceDisplayName ?? 'Provider'),
+      };
     },
     nowMs: params.nowMs,
     dedupeWindowMs: params.dedupeWindowMs,

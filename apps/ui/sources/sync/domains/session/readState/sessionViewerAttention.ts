@@ -39,26 +39,27 @@ function ownerMetadataForAttention(session: ViewerAttentionSession, source?: Ses
     return source ? readSessionListPresentationOwnerMetadata(source) : 'agentState' in session ? readSessionOwnerMetadataView(session) : readSessionListRenderableOwnerMetadataView(session);
 }
 
+function formatRuleReadStatesSignature(
+    ruleReadStates: NonNullable<ViewerAttentionSession['viewer']>['ruleReadStates'] | undefined,
+): string {
+    if (!ruleReadStates || ruleReadStates.length === 0) return '';
+    let out = '';
+    for (let index = 0; index < ruleReadStates.length; index += 1) {
+        const entry = ruleReadStates[index]!;
+        if (index > 0) out += ',';
+        const rs = entry.readState;
+        out += rs.state === 'tracking'
+            ? `${entry.ruleId.length}:${entry.ruleId}:${entry.ruleVersion}:t:${rs.lastViewedSessionSeq}:${rs.unreadSince ?? ''}`
+            : `${entry.ruleId.length}:${entry.ruleId}:${entry.ruleVersion}:${rs.state}`;
+    }
+    return out;
+}
+
 /** Only consumed admission/attention facts invalidate Activity and Inbox projections. */
 export function readSessionViewerAttentionSignature(session: Session | SessionListRenderableSession): string {
     const viewer = session.viewer;
-    return [
-        session.archivedAt ?? '',
-        isSessionPersonallyTrackedForViewer(session) ? 1 : 0,
-        viewer?.attention.needsAttention ? 1 : 0,
-        viewer?.attention.primary ?? '',
-        viewer?.attention.presentation ?? '',
-        viewer?.attention.reasons.join(',') ?? '',
-        viewer?.latestFailureSeq ?? '',
-        JSON.stringify(viewer?.ruleReadStates ?? []),
-        viewer?.follow.onceDelivery?.event ?? '',
-        viewer?.follow.onceDelivery?.wakeExit ?? '',
-        viewer?.follow.onceDelivery?.requestId ?? '',
-        viewer?.follow.onceDelivery?.turnId ?? '',
-        viewer?.follow.onceDelivery?.agentStateVersion ?? '',
-        session.latestTurnId ?? '',
-        session.latestTurnStatus ?? '',
-    ].join('|');
+    const once = viewer?.follow.onceDelivery;
+    return `${session.archivedAt ?? ''}|${isSessionPersonallyTrackedForViewer(session) ? 1 : 0}|${viewer?.attention.needsAttention ? 1 : 0}|${viewer?.attention.primary ?? ''}|${viewer?.attention.presentation ?? ''}|${viewer?.attention.reasons.join(',') ?? ''}|${viewer?.latestFailureSeq ?? ''}|${formatRuleReadStatesSignature(viewer?.ruleReadStates)}|${once?.event ?? ''}|${once?.wakeExit ?? ''}|${once?.requestId ?? ''}|${once?.turnId ?? ''}|${once?.agentStateVersion ?? ''}|${session.latestTurnId ?? ''}|${session.latestTurnStatus ?? ''}`;
 }
 
 /** Exact accepted occurrence currently represented by the source, never ongoing tracking. */
@@ -151,8 +152,8 @@ function addRuleAttentionForViewer(session: ViewerAttentionSession, existing: Se
     if (!viewer || policies.length === 0) return existing;
     const metadata = ownerMetadataForAttention(session, source);
     const lifecycle = source?.lifecycle ?? session;
-    const runtime = projectUiSessionRuntimeAwareness(buildPreViewerRuntimeInput(session, nowMs, messages, source, statesCache));
-    const pending = source ? readSessionListPresentationPendingFlags(source, messages) : 'agentState' in session ? derivePendingRequestFlagsFromSession(session, messages, statesCache) : session;
+    const runtimeInput = buildPreViewerRuntimeInput(session, nowMs, messages, source, statesCache);
+    const runtime = projectUiSessionRuntimeAwareness(runtimeInput);
     const project = (readState: ViewerReadStateV1) => resolveSessionPersonalAttentionV1({
         tracked: true, accessible: session.access?.capabilities.readTranscript === true, accountSuspended: false,
         contentAvailable: (source?.metadataLayoutVersion ?? session.metadataLayoutVersion) !== 1 || metadata != null,
@@ -161,8 +162,8 @@ function addRuleAttentionForViewer(session: ViewerAttentionSession, existing: Se
         latestFailureSeq: viewer.latestFailureSeq ?? null,
         hasPrimarySessionFailure: runtime.operational.reasons.includes('failed'),
         pendingBlockedCount: lifecycle.pendingBlockedCount ?? 0,
-        pendingPermissionRequestCount: pending.hasPendingPermissionRequests ? 1 : 0,
-        pendingUserActionRequestCount: pending.hasPendingUserActionRequests ? 1 : 0,
+        pendingPermissionRequestCount: runtimeInput.hasPendingPermissionRequests ? 1 : 0,
+        pendingUserActionRequestCount: runtimeInput.hasPendingUserActionRequests ? 1 : 0,
         capabilities: { canSubmitAgentInput: session.access?.capabilities.submitAgentInput === true,
             canApprovePermissions: session.access?.capabilities.approveRuntimePermissions === true },
         responsible: viewer.relevance.reasons.includes('responsible_for_me'),
@@ -190,15 +191,23 @@ function addRuleAttentionForViewer(session: ViewerAttentionSession, existing: Se
         // Home cannot yet provide an original-history boundary for this rule.
         const noCursor = { state: 'not_started' } as const;
         select(project(noCursor), noCursor, policies);
+        const ruleReadStates = viewer.ruleReadStates;
+        if (ruleReadStates && ruleReadStates.length > 0) {
+            const projections = new Map(ruleReadStates.map(rule => [rule.ruleId, rule]));
+            for (const match of matches) {
+                if (!match.rule) continue;
+                const projection = projections.get(match.rule.ruleId);
+                if (projection?.ruleVersion === match.rule.ruleVersion) select(project(projection.readState), projection.readState, [match.policy]);
+            }
+        }
     }
-    const projections = new Map(viewer.ruleReadStates?.map(rule => [rule.ruleId, rule]));
-    for (const match of matches) {
-        if (!match.rule) continue;
-        const projection = projections.get(match.rule.ruleId);
-        if (projection?.ruleVersion === match.rule.ruleVersion) select(project(projection.readState), projection.readState, [match.policy]);
-    }
+    if (selected.size === 0) return existing;
     const reasons = SessionPersonalAttentionReasonV1Schema.options.filter(reason => selected.has(reason)
         || existing.needsAttention && existing.reasons.includes(reason));
+    if (existing.needsAttention && reasons.length === existing.reasons.length
+        && reasons.every((reason, index) => reason === existing.reasons[index])) {
+        return existing;
+    }
     return { needsAttention: reasons.length > 0, reasons, primary: reasons[0] ?? null,
         presentation: existing.needsAttention ? existing.presentation : baseline.presentation };
 }

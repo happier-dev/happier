@@ -29,6 +29,14 @@ import {
 import type { PluginInvocationServicesSeed } from './types';
 
 const NOTIFICATION_SENDER_RETIRED = Symbol('notification-sender-retired');
+const REQUEST_ALLOWED_KEYS: ReadonlySet<string> = new Set([
+    'clientRequestId', 'categoryId', 'title', 'body', 'html', 'attachments', 'channelIds',
+    'data', 'buttonInputs', 'itemId', 'type', 'page', 'resolved', 'healthPhase',
+    'investigation', 'reviewAttention', 'noticeActivity',
+]);
+const SENDER_RESULT_ALLOWED_KEYS: ReadonlySet<string> = new Set([
+    'deliveryId', 'channelId', 'status', 'evidence', 'code', 'retryable',
+]);
 
 type QualifiedRef = Readonly<{ pluginId: string; localId: string }>;
 type NotificationContributionReference = NonNullable<
@@ -258,9 +266,10 @@ function readRequest(request: Parameters<PluginNotificationsService['send']>[0])
         if (!request || typeof request !== 'object' || Array.isArray(request)) {
             throw notificationError('plugin_notification_invalid_request', 'Notification request is invalid');
         }
-        const allowedKeys = new Set(['clientRequestId', 'categoryId', 'title', 'body', 'html', 'attachments', 'channelIds', 'data', 'buttonInputs', 'itemId', 'type', 'page', 'resolved', 'healthPhase', 'investigation', 'reviewAttention', 'noticeActivity']);
-        if (Object.keys(request).some((key) => !allowedKeys.has(key))) {
-            throw notificationError('plugin_notification_invalid_request', 'Notification request contains unknown fields');
+        for (const key in request) {
+            if (Object.prototype.hasOwnProperty.call(request, key) && !REQUEST_ALLOWED_KEYS.has(key)) {
+                throw notificationError('plugin_notification_invalid_request', 'Notification request contains unknown fields');
+            }
         }
         const { clientRequestId, categoryId, title, body, html } = request;
         const attachments = readNotificationAttachments(request.attachments);
@@ -336,31 +345,34 @@ function readSenderResult(
         return outcomeUnknown();
     }
     const record = value as Readonly<Record<string, unknown>>;
-    const allowedKeys = new Set(['deliveryId', 'channelId', 'status', 'evidence', 'code', 'retryable']);
-    const fields = new Map(Object.keys(record).map((key) => [key, record[key]]));
-    if ([...fields.keys()].some((key) => !allowedKeys.has(key))) return outcomeUnknown();
-    if (fields.get('deliveryId') !== deliveryId || fields.get('channelId') !== channelId) {
+    let fieldCount = 0;
+    for (const key in record) {
+        if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+        if (!SENDER_RESULT_ALLOWED_KEYS.has(key)) return outcomeUnknown();
+        fieldCount += 1;
+    }
+    if (record.deliveryId !== deliveryId || record.channelId !== channelId) {
         return outcomeUnknown();
     }
-    const status = fields.get('status');
+    const status = record.status;
     if (status === 'accepted') {
-        const evidence = fields.get('evidence');
-        return fields.size === 4 && (evidence === 'hostAdapter' || evidence === 'provider' || evidence === 'authoritativeReceipt')
+        const evidence = record.evidence;
+        return fieldCount === 4 && (evidence === 'hostAdapter' || evidence === 'provider' || evidence === 'authoritativeReceipt')
             ? Object.freeze({ deliveryId, channelId, status, evidence })
             : outcomeUnknown();
     }
     if (status === 'outcomeUnknown'
-        && fields.size === 4
-        && fields.get('code') === 'plugin_notification_outcome_unknown') {
+        && fieldCount === 4
+        && record.code === 'plugin_notification_outcome_unknown') {
         return Object.freeze({ deliveryId, channelId, status, code: 'plugin_notification_outcome_unknown' });
     }
-    const code = fields.get('code');
+    const code = record.code;
     if ((status === 'suppressed' || status === 'failed')
         && typeof code === 'string'
         && code.length >= 1) {
-        const retryable = fields.get('retryable');
-        if (status === 'suppressed' && fields.size !== 4) return outcomeUnknown();
-        if (status === 'failed' && fields.size !== (retryable === undefined ? 4 : 5)) return outcomeUnknown();
+        const retryable = record.retryable;
+        if (status === 'suppressed' && fieldCount !== 4) return outcomeUnknown();
+        if (status === 'failed' && fieldCount !== (retryable === undefined ? 4 : 5)) return outcomeUnknown();
         if (status === 'failed' && retryable !== undefined && typeof retryable !== 'boolean') {
             return outcomeUnknown();
         }
@@ -458,6 +470,21 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
     // fingerprint and the replay result, including unknown outward outcomes.
     const operations = new Map<string, OperationRecord>();
     const hostPolicyFacts = resolveInvocationContributionPolicyFacts();
+    let cachedChannelsRef: readonly ResolvedNotificationChannelContribution[] | null = null;
+    let cachedChannelIndex: ReadonlyMap<string, ResolvedNotificationChannelContribution> = new Map();
+
+    function readChannelByKey(): ReadonlyMap<string, ResolvedNotificationChannelContribution> {
+        const current = host.channels;
+        if (current === cachedChannelsRef) return cachedChannelIndex;
+        const map = new Map<string, ResolvedNotificationChannelContribution>();
+        for (const entry of current) {
+            if (!entry.pluginId) continue;
+            map.set(qualifiedKey({ pluginId: entry.pluginId, localId: entry.definition.id }), entry);
+        }
+        cachedChannelsRef = current;
+        cachedChannelIndex = map;
+        return map;
+    }
 
     function hostChannelRef(channel: ResolvedNotificationChannelContribution) {
         if (!channel.pluginId
@@ -486,6 +513,19 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
     return Object.freeze({
         async availableHostChannels() {
             const failedActivationPluginIds = host.readFailedActivationPluginIds?.();
+            const candidates: Array<Readonly<{
+                channel: ResolvedNotificationChannelContribution;
+                ref: QualifiedRef;
+                binding: PluginNotificationSenderBinding | null;
+            }>> = [];
+            for (const channel of host.channels) {
+                const ref = hostChannelRef(channel);
+                if (!ref || failedActivationPluginIds?.has(ref.pluginId)) continue;
+                candidates.push({ channel, ref, binding: host.readChannel(ref) });
+            }
+            const currentFlags = await Promise.all(
+                candidates.map((entry) => (entry.binding ? isSenderBindingCurrent(entry.binding) : true)),
+            );
             const items: Readonly<{
                 value: string;
                 label: string;
@@ -493,15 +533,14 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                 destinationSetup?: QualifiedRef;
             }>[] = [];
             const pluginIds = new Map<string, string>();
-            for (const channel of host.channels) {
-                const ref = hostChannelRef(channel);
-                if (!ref || failedActivationPluginIds?.has(ref.pluginId)) continue;
-                const binding = host.readChannel(ref);
-                if (binding && !await isSenderBindingCurrent(binding)) continue;
+            for (let index = 0; index < candidates.length; index += 1) {
+                if (!currentFlags[index]) continue;
+                const { channel, ref } = candidates[index]!;
                 const destinationSetup = PluginContributionIdentityV1Schema.safeParse(channel.definition.metadata?.destinationSetup);
-                pluginIds.set(qualifiedKey(ref), ref.pluginId);
+                const key = qualifiedKey(ref);
+                pluginIds.set(key, ref.pluginId);
                 items.push(Object.freeze({
-                    value: qualifiedKey(ref),
+                    value: key,
                     label: localizedFallback(channel.definition.title),
                     kind: channel.definition.kind,
                     ...(destinationSetup.success ? { destinationSetup: destinationSetup.data } : {}),
@@ -515,8 +554,7 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                 .sort((left, right) => left.value.localeCompare(right.value)));
         },
         async sendHostNotification(request) {
-            const channel = host.channels.find((entry) => entry.pluginId
-                && qualifiedKey({ pluginId: entry.pluginId, localId: entry.definition.id }) === request.channelId);
+            const channel = readChannelByKey().get(request.channelId);
             if (!channel) return false;
             const available = await readHostChannel(channel);
             if (!available) return false;
@@ -569,9 +607,7 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                 facts: policyFacts,
             });
             const categoryById = new Map(categories.map((entry) => [entry.definition.id, entry] as const));
-            const channelByKey = new Map(host.channels.flatMap((entry) => entry.pluginId
-                ? [[qualifiedKey({ pluginId: entry.pluginId, localId: entry.definition.id }), entry] as const]
-                : []));
+            const channelByKey = readChannelByKey();
             const referencedChannels = new Map<string, ResolvedNotificationChannelContribution>();
             for (const [key, channel] of channelByKey) {
                 if (channel.pluginId === seed.plugin.id) referencedChannels.set(key, channel);
@@ -584,6 +620,17 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                 }
             }
             const sortedChannels = [...referencedChannels.entries()].sort(([left], [right]) => left.localeCompare(right));
+            const categoryEventIdsByCategoryId = new Map<string, readonly string[]>();
+            const getCategoryEventIds = (category: NotificationCategoryDeclaration): readonly string[] => {
+                let cached = categoryEventIdsByCategoryId.get(category.definition.id);
+                if (!cached) {
+                    cached = Object.freeze(category.definition.eventIds.map((reference) => (
+                        qualifiedKey(resolveRef(seed.plugin.id, reference))
+                    )));
+                    categoryEventIdsByCategoryId.set(category.definition.id, cached);
+                }
+                return cached;
+            };
 
             const ensureCategory = (categoryId: string) => {
                 const category = categoryById.get(categoryId);
@@ -669,9 +716,7 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                 return host.preferencePolicy.read(Object.freeze({
                     pluginId: seed.plugin.id,
                     categoryId: category.definition.id,
-                    eventIds: Object.freeze(category.definition.eventIds.map((reference) => (
-                        qualifiedKey(resolveRef(seed.plugin.id, reference))
-                    ))),
+                    eventIds: getCategoryEventIds(category),
                     channelId: selectedChannel.key,
                     channelKind: selectedChannel.channel.definition.kind,
                 }));
@@ -752,8 +797,10 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                     let noticePushWorthy: boolean | undefined;
                     const eventReference = category.definition.eventIds?.[0] ?? category.definition.id;
                     const event = typeof eventReference === 'string' ? eventReference : qualifiedKey(eventReference);
+                    const attentionPolicy = host.readAttentionPolicy?.();
+                    const decisionNow = new Date();
                     const attentionDecision = (channel: string) => resolveAttentionDeliveryPolicyDecision({
-                        policy: host.readAttentionPolicy?.(), event, channel, now: new Date(),
+                        policy: attentionPolicy, event, channel, now: decisionNow,
                         ...(request.type === undefined ? {} : { inboxItemType: request.type }),
                     });
                     if (request.itemId !== undefined) {
@@ -781,42 +828,53 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                         return Object.freeze({ deliveries: Object.freeze(deliveries), replayed: false,
                             ...(acknowledgement ? { notice: acknowledgement } : {}) });
                     }
+                    const qualifiedCategoryId = selected.length > 0
+                        ? qualifiedKey({ pluginId: seed.plugin.id, localId: request.categoryId })
+                        : '';
                     // Explicit channel selection stays explicit. Default sends join
                     // the host's configured native channel; plugin channels remain
                     // contributed transports, not another native push owner.
-                    if (request.channelIds === undefined && host.sendNative && attentionDecision('expo_push').delivery !== 'suppress') {
-                        const deliveryId = `notification_${fingerprint(`${key}\u0000expo_push`)}`;
-                        ensureCurrent(seed, operationSignal);
-                        try {
-                            const native = await host.sendNative(seed, {
-                                title: request.title, eventId: event,
-                                ...(category.definition.buttons?.length ? { pluginNotification: {
-                                    pluginId: seed.plugin.id, categoryId: category.definition.id,
-                                    occurrenceId: seed.occurrenceId, clientRequestId: request.clientRequestId,
-                                    ...(request.buttonInputs ? { buttonInputs: request.buttonInputs } : {}),
-                                } } : {}),
-                                ...(request.body === undefined ? {} : { body: request.body }),
-                                ...(request.type === undefined ? {} : { type: request.type }),
-                                ...(request.data === undefined ? {} : { data: request.data }),
-                                ...(notice ? { notice } : {}),
-                            }, operationSignal);
-                            const failureCode = native.unavailableCode ?? (native.attemptedChannels > 0 && native.deliveredChannels === 0
-                                ? 'plugin_notification_native_unavailable' : undefined);
-                            if (failureCode || native.deliveredChannels > 0) deliveries.push(Object.freeze({ deliveryId, channelId: 'expo_push',
-                                ...(operationSignal.aborted || !seed.isOccurrenceCurrent()
-                                    ? { status: 'outcomeUnknown' as const, code: 'plugin_notification_outcome_unknown' }
-                                    : failureCode ? { status: 'failed' as const, code: failureCode, retryable: true }
-                                        : { status: 'accepted' as const, evidence: 'provider' as const }) }));
-                        } catch {
-                            deliveries.push(Object.freeze({ deliveryId, channelId: 'expo_push', status: 'outcomeUnknown',
-                                code: 'plugin_notification_outcome_unknown' }));
-                        }
-                    }
-                    for (const selectedChannel of selected) {
+                    const nativePromise: Promise<PluginNotificationDeliveryResult | null> = (
+                        request.channelIds === undefined && host.sendNative && attentionDecision('expo_push').delivery !== 'suppress'
+                    )
+                        ? (async (): Promise<PluginNotificationDeliveryResult | null> => {
+                            const deliveryId = `notification_${fingerprint(`${key}\u0000expo_push`)}`;
+                            ensureCurrent(seed, operationSignal);
+                            try {
+                                const native = await host.sendNative!(seed, {
+                                    title: request.title, eventId: event,
+                                    ...(category.definition.buttons?.length ? { pluginNotification: {
+                                        pluginId: seed.plugin.id, categoryId: category.definition.id,
+                                        occurrenceId: seed.occurrenceId, clientRequestId: request.clientRequestId,
+                                        ...(request.buttonInputs ? { buttonInputs: request.buttonInputs } : {}),
+                                    } } : {}),
+                                    ...(request.body === undefined ? {} : { body: request.body }),
+                                    ...(request.type === undefined ? {} : { type: request.type }),
+                                    ...(request.data === undefined ? {} : { data: request.data }),
+                                    ...(notice ? { notice } : {}),
+                                }, operationSignal);
+                                const failureCode = native.unavailableCode ?? (native.attemptedChannels > 0 && native.deliveredChannels === 0
+                                    ? 'plugin_notification_native_unavailable' : undefined);
+                                if (failureCode || native.deliveredChannels > 0) {
+                                    return Object.freeze({ deliveryId, channelId: 'expo_push',
+                                        ...(operationSignal.aborted || !seed.isOccurrenceCurrent()
+                                            ? { status: 'outcomeUnknown' as const, code: 'plugin_notification_outcome_unknown' }
+                                            : failureCode ? { status: 'failed' as const, code: failureCode, retryable: true }
+                                                : { status: 'accepted' as const, evidence: 'provider' as const }) });
+                                }
+                                return null;
+                            } catch {
+                                return Object.freeze({ deliveryId, channelId: 'expo_push', status: 'outcomeUnknown',
+                                    code: 'plugin_notification_outcome_unknown' });
+                            }
+                        })()
+                        : Promise.resolve(null);
+
+                    const deliverChannel = async (selectedChannel: typeof selected[number]): Promise<PluginNotificationDeliveryResult> => {
                         const deliveryId = `notification_${fingerprint(`${key}\u0000${selectedChannel.key}`)}`;
                         const availability = readAvailability(selectedChannel.channel);
                         if (availability.outcome !== 'visible') {
-                            deliveries.push(Object.freeze(availability.outcome === 'unavailable'
+                            return Object.freeze(availability.outcome === 'unavailable'
                                 ? {
                                     deliveryId,
                                     channelId: selectedChannel.key,
@@ -829,52 +887,45 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                                     channelId: selectedChannel.key,
                                     status: 'suppressed' as const,
                                     code: availability.code,
-                                }));
-                            continue;
+                                });
                         }
                         if (!readChannelPreference(category, selectedChannel).enabled) {
-                            deliveries.push(Object.freeze({
+                            return Object.freeze({
                                 deliveryId, channelId: selectedChannel.key, status: 'suppressed', code: 'plugin_notification_channel_disabled',
-                            }));
-                            continue;
+                            });
                         }
                         if (attentionDecision(selectedChannel.channel.definition.kind).delivery === 'suppress') {
-                            deliveries.push(Object.freeze({ deliveryId, channelId: selectedChannel.key,
-                                status: 'suppressed', code: 'plugin_notification_attention_suppressed' }));
-                            continue;
+                            return Object.freeze({ deliveryId, channelId: selectedChannel.key,
+                                status: 'suppressed', code: 'plugin_notification_attention_suppressed' });
                         }
                         if (seed.signal.aborted || !seed.isOccurrenceCurrent()) {
-                            deliveries.push(Object.freeze({
+                            return Object.freeze({
                                 deliveryId, channelId: selectedChannel.key, status: 'failed', code: 'plugin_notification_generation_retired', retryable: false,
-                            }));
-                            continue;
+                            });
                         }
                         try {
                             await host.activateChannel(selectedChannel.ref);
                         } catch {
-                            deliveries.push(Object.freeze({
+                            return Object.freeze({
                                 deliveryId, channelId: selectedChannel.key, status: 'failed', code: 'plugin_notification_channel_unavailable', retryable: true,
-                            }));
-                            continue;
+                            });
                         }
                         if (seed.signal.aborted || !seed.isOccurrenceCurrent()) {
-                            deliveries.push(Object.freeze({
+                            return Object.freeze({
                                 deliveryId, channelId: selectedChannel.key, status: 'failed', code: 'plugin_notification_generation_retired', retryable: false,
-                            }));
-                            continue;
+                            });
                         }
                         const binding = host.readChannel(selectedChannel.ref, seed);
                         if (!binding
                             || !await isSenderBindingCurrent(binding)) {
-                            deliveries.push(Object.freeze({
+                            return Object.freeze({
                                 deliveryId, channelId: selectedChannel.key, status: 'failed', code: 'plugin_notification_channel_unavailable', retryable: true,
-                            }));
-                            continue;
+                            });
                         }
                         const senderRequest: PluginNotificationSendRequest = Object.freeze({
                             clientRequestId: request.clientRequestId,
                             deliveryId,
-                            categoryId: qualifiedKey({ pluginId: seed.plugin.id, localId: request.categoryId }),
+                            categoryId: qualifiedCategoryId,
                             channelId: selectedChannel.key,
                             title: request.title,
                             ...(request.body === undefined ? {} : { body: request.body }),
@@ -888,18 +939,24 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                                 || operationSignal.aborted
                                 || !seed.isOccurrenceCurrent()
                                 || !await isSenderBindingCurrent(binding)) {
-                                deliveries.push(Object.freeze({
+                                return Object.freeze({
                                     deliveryId, channelId: selectedChannel.key, status: 'outcomeUnknown', code: 'plugin_notification_outcome_unknown',
-                                }));
-                            } else {
-                                deliveries.push(readSenderResult(senderResult, deliveryId, selectedChannel.key));
+                                });
                             }
+                            return readSenderResult(senderResult, deliveryId, selectedChannel.key);
                         } catch {
-                            deliveries.push(Object.freeze({
+                            return Object.freeze({
                                 deliveryId, channelId: selectedChannel.key, status: 'outcomeUnknown', code: 'plugin_notification_outcome_unknown',
-                            }));
+                            });
                         }
-                    }
+                    };
+
+                    const [nativeDelivery, channelDeliveries] = await Promise.all([
+                        nativePromise,
+                        Promise.all(selected.map(deliverChannel)),
+                    ]);
+                    if (nativeDelivery) deliveries.push(nativeDelivery);
+                    for (const item of channelDeliveries) deliveries.push(item);
                     return Object.freeze({ deliveries: Object.freeze(deliveries), replayed: false,
                         ...(acknowledgement ? { notice: acknowledgement } : {}) });
                 })();
@@ -911,47 +968,45 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                 ensureCurrent(seed, options?.signal);
                 const { offset, limit } = readPageOptions(options, sortedChannels.length);
                 const selected = sortedChannels.slice(offset, offset + limit);
-                const items = [];
-                for (const [id, channel] of selected) {
+                const items = await Promise.all(selected.map(async ([id, channel]) => {
                     const summary = {
                         id,
                         title: localizedFallback(channel.definition.title),
                     };
                     const availability = readAvailability(channel);
                     if (availability.outcome !== 'visible') {
-                        items.push(Object.freeze({
+                        return Object.freeze({
                             ...summary,
                             state: 'unavailable' as const,
                             code: availability.code,
-                        }));
-                        continue;
+                        });
                     }
                     if (channel.definition.defaultEnabled === false || !channel.pluginId) {
-                        items.push(Object.freeze({
+                        return Object.freeze({
                             ...summary,
                             state: 'unavailable' as const,
                             code: 'plugin_notification_channel_disabled',
-                        }));
-                        continue;
+                        });
                     }
                     const ref = Object.freeze({ pluginId: channel.pluginId, localId: channel.definition.id });
                     try {
                         await host.activateChannel(ref);
                         ensureCurrent(seed, options?.signal);
                         const binding = host.readChannel(ref, seed);
-                        items.push(Object.freeze(binding
+                        return Object.freeze(binding
                             && await isSenderBindingCurrent(binding)
                             ? { ...summary, state: 'available' as const }
-                            : { ...summary, state: 'unavailable' as const, code: 'plugin_notification_channel_unavailable' }));
-                    } catch (error) {
+                            : { ...summary, state: 'unavailable' as const, code: 'plugin_notification_channel_unavailable' });
+                    } catch {
                         ensureCurrent(seed, options?.signal);
-                        items.push(Object.freeze({
+                        return Object.freeze({
                             ...summary,
                             state: 'unavailable' as const,
                             code: 'plugin_notification_channel_unavailable',
-                        }));
+                        });
                     }
-                }
+                }));
+                ensureCurrent(seed, options?.signal);
                 const nextOffset = offset + items.length;
                 return Object.freeze({
                     items: Object.freeze(items),

@@ -45,7 +45,11 @@ export async function sendFriendRequestNotification(
                 fromUserId: receiverUserId,
                 toUserId: senderUserId
             }
-        }
+        },
+        select: {
+            lastNotifiedAt: true,
+            status: true,
+        },
     });
 
     if (!receiverRelationship || !shouldSendNotification(
@@ -77,7 +81,10 @@ export async function sendFriendRequestNotification(
         },
         data: {
             lastNotifiedAt: new Date()
-        }
+        },
+        select: {
+            fromUserId: true,
+        },
     });
 }
 
@@ -90,15 +97,30 @@ export async function sendFriendshipEstablishedNotification(
     user1Id: string,
     user2Id: string
 ): Promise<void> {
-    // Check and send notification to user1
-    const user1Relationship = await tx.userRelationship.findUnique({
+    // Batch both relationship lookups into one narrow query.
+    const relationships = await tx.userRelationship.findMany({
         where: {
-            fromUserId_toUserId: {
-                fromUserId: user1Id,
-                toUserId: user2Id
-            }
-        }
+            OR: [
+                { fromUserId: user1Id, toUserId: user2Id },
+                { fromUserId: user2Id, toUserId: user1Id },
+            ],
+        },
+        select: {
+            fromUserId: true,
+            toUserId: true,
+            lastNotifiedAt: true,
+            status: true,
+        },
     });
+
+    const user1Relationship = relationships.find(
+        (rel) => rel.fromUserId === user1Id && rel.toUserId === user2Id,
+    );
+    const user2Relationship = relationships.find(
+        (rel) => rel.fromUserId === user2Id && rel.toUserId === user1Id,
+    );
+
+    const notifiedPairs: Array<{ fromUserId: string; toUserId: string }> = [];
 
     if (user1Relationship && shouldSendNotification(
         user1Relationship.lastNotifiedAt,
@@ -114,30 +136,8 @@ export async function sendFriendshipEstablishedNotification(
             },
             `friend_accepted_${user2Id}` // repeatKey to avoid duplicates
         );
-
-        // Update lastNotifiedAt for user1
-        await tx.userRelationship.update({
-            where: {
-                fromUserId_toUserId: {
-                    fromUserId: user1Id,
-                    toUserId: user2Id
-                }
-            },
-            data: {
-                lastNotifiedAt: new Date()
-            }
-        });
+        notifiedPairs.push({ fromUserId: user1Id, toUserId: user2Id });
     }
-
-    // Check and send notification to user2
-    const user2Relationship = await tx.userRelationship.findUnique({
-        where: {
-            fromUserId_toUserId: {
-                fromUserId: user2Id,
-                toUserId: user1Id
-            }
-        }
-    });
 
     if (user2Relationship && shouldSendNotification(
         user2Relationship.lastNotifiedAt,
@@ -153,18 +153,13 @@ export async function sendFriendshipEstablishedNotification(
             },
             `friend_accepted_${user1Id}` // repeatKey to avoid duplicates
         );
+        notifiedPairs.push({ fromUserId: user2Id, toUserId: user1Id });
+    }
 
-        // Update lastNotifiedAt for user2
-        await tx.userRelationship.update({
-            where: {
-                fromUserId_toUserId: {
-                    fromUserId: user2Id,
-                    toUserId: user1Id
-                }
-            },
-            data: {
-                lastNotifiedAt: new Date()
-            }
+    if (notifiedPairs.length > 0) {
+        await tx.userRelationship.updateMany({
+            where: { OR: notifiedPairs },
+            data: { lastNotifiedAt: new Date() },
         });
     }
 }

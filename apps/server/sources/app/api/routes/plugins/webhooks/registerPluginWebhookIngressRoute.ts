@@ -35,6 +35,7 @@ import { getRedisClient } from "@/storage/redis/redis";
 import type { Fastify } from "../../../types";
 
 const ROUTE_ID_PATTERN_V1 = /^[A-Za-z0-9_-]{1,256}$/u;
+const HEADER_NAME_PATTERN_V1 = /^[\x21-\x7e]+$/u;
 const MAX_HEADER_COUNT_V1 = 64;
 const MAX_HEADER_NAME_BYTES_V1 = 128;
 const MAX_HEADER_VALUE_BYTES_V1 = 8 * 1024;
@@ -96,18 +97,37 @@ function publicEmpty(reply: any, statusCode: number, retryAfterSeconds?: number)
     return reply.code(statusCode).send();
 }
 
+function hasAnyOwnKey(value: object): boolean {
+    for (const key in value) {
+        if (Object.prototype.hasOwnProperty.call(value, key)) return true;
+    }
+    return false;
+}
+
 function readHeaderBoundsV1(headers: Readonly<Record<string, unknown>>): boolean {
-    const entries = Object.entries(headers);
-    if (entries.length > MAX_HEADER_COUNT_V1) return false;
+    let headerCount = 0;
     let aggregateBytes = 0;
-    for (const [name, rawValue] of entries) {
-        if (!/^[\x21-\x7e]+$/u.test(name) || Buffer.byteLength(name) > MAX_HEADER_NAME_BYTES_V1) return false;
-        const values = Array.isArray(rawValue) ? rawValue : [rawValue];
-        for (const value of values) {
-            if (typeof value !== "string" && typeof value !== "number") return false;
-            const valueBytes = Buffer.byteLength(String(value));
+    for (const name in headers) {
+        if (!Object.prototype.hasOwnProperty.call(headers, name)) continue;
+        headerCount += 1;
+        if (headerCount > MAX_HEADER_COUNT_V1) return false;
+        const nameBytes = Buffer.byteLength(name);
+        if (nameBytes > MAX_HEADER_NAME_BYTES_V1 || !HEADER_NAME_PATTERN_V1.test(name)) return false;
+        const rawValue = headers[name];
+        if (Array.isArray(rawValue)) {
+            for (let i = 0; i < rawValue.length; i += 1) {
+                const value = rawValue[i];
+                if (typeof value !== "string" && typeof value !== "number") return false;
+                const valueBytes = Buffer.byteLength(typeof value === "string" ? value : String(value));
+                if (valueBytes > MAX_HEADER_VALUE_BYTES_V1) return false;
+                aggregateBytes += nameBytes + valueBytes;
+                if (aggregateBytes > MAX_HEADER_BYTES_V1) return false;
+            }
+        } else {
+            if (typeof rawValue !== "string" && typeof rawValue !== "number") return false;
+            const valueBytes = Buffer.byteLength(typeof rawValue === "string" ? rawValue : String(rawValue));
             if (valueBytes > MAX_HEADER_VALUE_BYTES_V1) return false;
-            aggregateBytes += Buffer.byteLength(name) + valueBytes;
+            aggregateBytes += nameBytes + valueBytes;
             if (aggregateBytes > MAX_HEADER_BYTES_V1) return false;
         }
     }
@@ -250,7 +270,7 @@ export function registerPluginWebhookIngressRoute(
                     return publicEmpty(reply, 415);
                 }
                 if (
-                    Object.keys(request.query as object).length > 0
+                    hasAnyOwnKey(request.query as object)
                     || !readHeaderBoundsV1(request.headers)
                 ) {
                     return publicEmpty(reply, 400);

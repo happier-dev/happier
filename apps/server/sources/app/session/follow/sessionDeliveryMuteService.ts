@@ -15,6 +15,7 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { markSessionFollowsChangedInTx } from './changes';
 import { inReadSnapshot, inTx, transactionResult, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 export type DeliveryMuteFailure = 'invalid_parameters' | 'account_inactive' | 'session_not_found' | 'mute_state_unavailable';
 export type DeliveryMuteResult<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: DeliveryMuteFailure }>;
@@ -78,15 +79,27 @@ export async function readAccountDeliveryMutedForRecipientsInTx(tx: Tx, input: R
     accountIds: readonly string[];
     candidate: DeliveryMuteCandidate;
 }>): Promise<ReadonlyMap<string, boolean | null>> {
-    const rows = await tx.account.findMany({ where: { id: { in: [...input.accountIds] } },
-        select: { id: true, deliveryMutes: true } });
-    const byId = new Map(rows.map(row => [row.id, row.deliveryMutes]));
-    return new Map(input.accountIds.map(accountId => {
+    if (input.accountIds.length === 0) return new Map();
+    const uniqueAccountIds = [...new Set(input.accountIds)];
+    const byId = new Map<string, string | null>();
+    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.account.findMany({
+            where: { id: { in: [...chunk] } },
+            select: { id: true, deliveryMutes: true },
+        });
+        for (const row of rows) byId.set(row.id, row.deliveryMutes);
+    }
+    const result = new Map<string, boolean | null>();
+    for (const accountId of uniqueAccountIds) {
         const stored = byId.get(accountId);
-        if (stored === undefined) return [accountId, null] as const;
+        if (stored === undefined) {
+            result.set(accountId, null);
+            continue;
+        }
         const scopes = readPersistedFollowDeliveryMutesV1(stored);
-        return [accountId, scopes === null ? null : isFollowDeliveryMutedV1(scopes, input.candidate)] as const;
-    }));
+        result.set(accountId, scopes === null ? null : isFollowDeliveryMutedV1(scopes, input.candidate));
+    }
+    return result;
 }
 
 /** Lists only the caller's own Account preference or an admitted Session receiver. */
@@ -122,13 +135,16 @@ export async function changeDeliveryMute(input: Readonly<{
         const scopes = readPersistedFollowDeliveryMutesV1(receiver.stored);
         if (scopes === null) return { ok: false, error: 'mute_state_unavailable' } as const;
         const key = followDeliveryMuteScopeKeyV1(parsed.data);
-        const exists = scopes.some(scope => followDeliveryMuteScopeKeyV1(scope) === key);
+        const keyedScopes = scopes.map(scope => ({ scope, key: followDeliveryMuteScopeKeyV1(scope) }));
+        const exists = keyedScopes.some(entry => entry.key === key);
         const changed = input.operation === 'set' ? !exists : exists;
         const disposition = input.operation === 'set' ? 'muted' as const : 'unmuted' as const;
         if (!changed) return { ok: true, value: { changed: false, disposition } } as const;
-        const next = (input.operation === 'set' ? [...scopes, parsed.data]
-            : scopes.filter(scope => followDeliveryMuteScopeKeyV1(scope) !== key))
-            .sort((a, b) => followDeliveryMuteScopeKeyV1(a).localeCompare(followDeliveryMuteScopeKeyV1(b)));
+        const nextKeyed = input.operation === 'set'
+            ? [...keyedScopes, { scope: parsed.data, key }]
+            : keyedScopes.filter(entry => entry.key !== key);
+        nextKeyed.sort((a, b) => a.key.localeCompare(b.key));
+        const next = nextKeyed.map(entry => entry.scope);
         const deliveryMutes = JSON.stringify(next);
         if (input.receiver.kind === 'account') {
             await tx.account.update({ where: { id: input.accountId }, data: { deliveryMutes } });

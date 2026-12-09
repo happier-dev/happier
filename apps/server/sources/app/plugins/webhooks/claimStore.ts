@@ -1,7 +1,7 @@
 import { randomBytes as nodeRandomBytes } from "node:crypto";
 
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { PluginWebhookClaimResultV1Schema, PluginWebhookInvocationReferenceV1Schema, PluginWebhookRenewResultV1Schema, PluginWebhookSettleResultV1Schema, type PluginWebhookClaimRequestV1, type PluginWebhookClaimResultV1, type PluginWebhookInvocationReferenceV1, type PluginWebhookRenewResultV1, type PluginWebhookSettleResultV1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
+import { PluginWebhookInvocationReferenceV1Schema, type PluginWebhookClaimRequestV1, type PluginWebhookClaimResultV1, type PluginWebhookInvocationReferenceV1, type PluginWebhookRenewResultV1, type PluginWebhookSettleResultV1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import { PluginWebhookAutomationAdmissionUnresolvedV1Schema, type PluginWebhookAutomationAdmissionUnresolvedV1 } from '@happier-dev/protocol/plugins/webhooks/statusV1';
 
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
@@ -41,6 +41,20 @@ const DEFAULT_RECOVERY_BATCH_SIZE_V1 = 100;
 const MAX_RECOVERY_BATCH_SIZE_V1 = 500;
 // A claim deadline is armed with a platform timer on the daemon.
 const PLUGIN_WEBHOOK_MAX_CLAIM_DEADLINE_MS_V1 = 2_147_483_647;
+const CLEAR_LEASE_FIELD_NAMES = Object.freeze([
+    "leaseId",
+    "claimedByMachineId",
+    "claimedByMachineInstallationId",
+    "firstClaimAt",
+    "executionStartedAt",
+    "leaseExpiresAt",
+] as const);
+const LEASE_LOST_RENEW_RESULT: PluginWebhookRenewResultV1 = Object.freeze({ kind: "leaseLost" });
+const ACCOUNT_TRANSITION_RENEW_RESULT: PluginWebhookRenewResultV1 = Object.freeze({ kind: "unavailable", code: "account_transition" });
+const LEASE_LOST_SETTLE_RESULT: PluginWebhookSettleResultV1 = Object.freeze({ kind: "leaseLost" });
+const SETTLED_SUCCEEDED_RESULT: PluginWebhookSettleResultV1 = Object.freeze({ kind: "settled", state: "succeeded" });
+const SETTLED_QUEUED_RESULT: PluginWebhookSettleResultV1 = Object.freeze({ kind: "settled", state: "queued" });
+const SETTLED_DEAD_LETTER_RESULT: PluginWebhookSettleResultV1 = Object.freeze({ kind: "settled", state: "dead_letter" });
 
 type ClaimTargetV1 = Extract<PluginWebhookClaimResultV1, { kind: "delivery" }>["target"];
 
@@ -382,7 +396,7 @@ export async function claimPluginWebhookDeliveryV1(params: Readonly<{
     randomBytes?: (length: number) => Uint8Array;
 }>): Promise<PluginWebhookClaimResultV1> {
     const now = params.now ?? new Date();
-    const none = (retryAfterMs: number | null) => PluginWebhookClaimResultV1Schema.parse({
+    const none = (retryAfterMs: number | null): PluginWebhookClaimResultV1 => Object.freeze({
         kind: "none",
         retryAfterMs,
     });
@@ -545,32 +559,32 @@ export async function claimPluginWebhookDeliveryV1(params: Readonly<{
                 pluginId: candidate.targetPluginId,
             });
 
-            return PluginWebhookClaimResultV1Schema.parse({
-                kind: "delivery",
+            return Object.freeze({
+                kind: "delivery" as const,
                 deliveryId: candidate.id,
                 target,
                 pluginVersion: candidate.targetPluginVersion,
-                endpoint: {
+                endpoint: Object.freeze({
                     webhookEndpointId: candidate.endpointId,
                     revision: candidate.endpointRevision,
-                    webhookContribution: {
+                    webhookContribution: Object.freeze({
                         pluginId: target.materialization.pluginId,
                         localId: candidate.endpointWebhookContributionId,
-                    },
+                    }),
                     handlerActionLocalId: candidate.endpointHandlerActionId,
                     sourceInstanceId: candidate.endpointSourceInstanceId,
-                },
+                }),
                 attempt: candidate.attemptCount + 1,
                 replay: candidate.replayCount,
                 receivedAtMs: candidate.receivedAt.getTime(),
                 envelope: storedEnvelope.envelope,
-                lease: {
+                lease: Object.freeze({
                     leaseId,
                     revision: candidate.revision + 1,
                     firstClaimAtMs: firstClaimAt.getTime(),
                     expiresAtMs: expiresAt.getTime(),
                     maxClaimUntilMs: maxClaimUntil.getTime(),
-                },
+                }),
             });
     }, { /* Webhook endpoint, credential and contribution authority is read before the Account fence. */ isolationLevel: "Serializable" });
 }
@@ -776,7 +790,7 @@ export async function renewPluginWebhookDeliveryV1(params: Readonly<{
             || !current.firstClaimAt
             || !isWorkerLeaseActive(current.leaseExpiresAt, now)
         ) {
-            return PluginWebhookRenewResultV1Schema.parse({ kind: "leaseLost" });
+            return LEASE_LOST_RENEW_RESULT;
         }
         if (current.executionStartedAt === null && !(await hasCurrentPluginWebhookPreEffectAuthorityTxV1({
             tx,
@@ -785,15 +799,15 @@ export async function renewPluginWebhookDeliveryV1(params: Readonly<{
             target: params.target,
             serverIdentityId,
         }))) {
-            return PluginWebhookRenewResultV1Schema.parse({ kind: "leaseLost" });
+            return LEASE_LOST_RENEW_RESULT;
         }
         const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
         if (fence.status !== "ready") {
-            return PluginWebhookRenewResultV1Schema.parse({ kind: "unavailable", code: "account_transition" });
+            return ACCOUNT_TRANSITION_RENEW_RESULT;
         }
         const maxClaimUntilMs = current.firstClaimAt.getTime() + PLUGIN_WEBHOOK_MAX_CONTINUOUS_CLAIM_MS_V1;
         if (now.getTime() >= maxClaimUntilMs) {
-            return PluginWebhookRenewResultV1Schema.parse({ kind: "leaseLost" });
+            return LEASE_LOST_RENEW_RESULT;
         }
         const expiresAt = new Date(Math.min(now.getTime() + PLUGIN_WEBHOOK_LEASE_MS_V1, maxClaimUntilMs));
         const executionStarts = params.transition === "executionStarted" && current.executionStartedAt === null;
@@ -814,13 +828,13 @@ export async function renewPluginWebhookDeliveryV1(params: Readonly<{
                 revision: { increment: 1 },
             },
         });
-        if (updated.count !== 1) return PluginWebhookRenewResultV1Schema.parse({ kind: "leaseLost" });
+        if (updated.count !== 1) return LEASE_LOST_RENEW_RESULT;
         await markPluginWebhookAccountChangedInTxV1(tx, {
             accountId: params.accountId,
             pluginId: params.target.materialization.pluginId,
         });
-        return PluginWebhookRenewResultV1Schema.parse({
-            kind: "renewed",
+        return Object.freeze({
+            kind: "renewed" as const,
             revision: params.lease.revision + 1,
             expiresAtMs: expiresAt.getTime(),
         });
@@ -860,12 +874,12 @@ export async function completePluginWebhookDeliveryV1(params: Readonly<{
                 revision: { increment: 1 },
             },
         });
-        if (updated.count !== 1) return PluginWebhookSettleResultV1Schema.parse({ kind: "leaseLost" });
+        if (updated.count !== 1) return LEASE_LOST_SETTLE_RESULT;
         await markPluginWebhookAccountChangedInTxV1(tx, {
             accountId: params.accountId,
             pluginId: params.target.materialization.pluginId,
         });
-        return PluginWebhookSettleResultV1Schema.parse({ kind: "settled", state: "succeeded" });
+        return SETTLED_SUCCEEDED_RESULT;
     });
 }
 
@@ -908,13 +922,17 @@ export async function failPluginWebhookDeliveryV1(params: Readonly<{
                 ? "startedOrPreExecutionContentUnavailable"
                 : "started",
         });
-        const current = await tx.pluginWebhookDelivery.findFirst({
-            where: custodyWhere,
-            select: { attemptCount: true },
-        });
-        if (!current) return PluginWebhookSettleResultV1Schema.parse({ kind: "leaseLost" });
-        const deadLetter = params.result.kind === "deadLetter"
-            || current.attemptCount >= PLUGIN_WEBHOOK_MAX_ATTEMPTS_V1;
+        let deadLetter = params.result.kind === "deadLetter";
+        let attemptCount = 0;
+        if (!deadLetter) {
+            const current = await tx.pluginWebhookDelivery.findFirst({
+                where: custodyWhere,
+                select: { attemptCount: true },
+            });
+            if (!current) return LEASE_LOST_SETTLE_RESULT;
+            attemptCount = current.attemptCount;
+            deadLetter = attemptCount >= PLUGIN_WEBHOOK_MAX_ATTEMPTS_V1;
+        }
         const updated = await tx.pluginWebhookDelivery.updateMany({
             where: custodyWhere,
             data: deadLetter
@@ -930,22 +948,19 @@ export async function failPluginWebhookDeliveryV1(params: Readonly<{
                     automationAdmissionUnresolved: getActivePrismaRuntime().DbNull,
                     nextAttemptAt: new Date(now.getTime() + (
                         params.retryDelayMs ?? resolvePluginWebhookRetryDelayMsV1({
-                            attempt: current.attemptCount,
+                            attempt: attemptCount,
                             ...(params.random ? { random: params.random } : {}),
                         })
                     )),
                     revision: { increment: 1 },
                 },
         });
-        if (updated.count !== 1) return PluginWebhookSettleResultV1Schema.parse({ kind: "leaseLost" });
+        if (updated.count !== 1) return LEASE_LOST_SETTLE_RESULT;
         await markPluginWebhookAccountChangedInTxV1(tx, {
             accountId: params.accountId,
             pluginId: params.target.materialization.pluginId,
         });
-        return PluginWebhookSettleResultV1Schema.parse({
-            kind: "settled",
-            state: deadLetter ? "dead_letter" : "queued",
-        });
+        return deadLetter ? SETTLED_DEAD_LETTER_RESULT : SETTLED_QUEUED_RESULT;
     });
 }
 
@@ -1005,14 +1020,24 @@ type WebhookMaintenanceTarget = Readonly<{ accountId: string; targetPluginId: st
 type WebhookMaintenanceRow = Readonly<{ id: string; revision: number }>;
 
 function groupWebhookMaintenanceByTarget<T extends WebhookMaintenanceTarget>(rows: readonly T[]): Iterable<readonly [T, ...T[]]> {
-    const groups = new Map<string, [T, ...T[]]>();
+    const byAccount = new Map<string, Map<string, [T, ...T[]]>>();
+    const ordered: Array<[T, ...T[]]> = [];
     for (const row of rows) {
-        const key = JSON.stringify([row.accountId, row.targetPluginId]);
-        const group = groups.get(key);
-        if (group) group.push(row);
-        else groups.set(key, [row]);
+        let byPlugin = byAccount.get(row.accountId);
+        if (!byPlugin) {
+            byPlugin = new Map();
+            byAccount.set(row.accountId, byPlugin);
+        }
+        const group = byPlugin.get(row.targetPluginId);
+        if (group) {
+            group.push(row);
+        } else {
+            const created: [T, ...T[]] = [row];
+            byPlugin.set(row.targetPluginId, created);
+            ordered.push(created);
+        }
     }
-    return groups.values();
+    return ordered;
 }
 
 async function writeExpiredPluginWebhookClaims(
@@ -1044,7 +1069,7 @@ async function writeExpiredPluginWebhookClaims(
         const id = identifier("id");
         const revision = identifier("revision");
         const nextAttemptAt = identifier("nextAttemptAt");
-        const clearedLease = sql.join(Object.keys(clearLeaseFields()).map(field => sql.sql`${identifier(field)} = NULL`));
+        const clearedLease = sql.join(CLEAR_LEASE_FIELD_NAMES.map(field => sql.sql`${identifier(field)} = NULL`));
         const updatedAt = new Date();
         for (const chunk of portableQueryChunks({ values: retryRows, bindingsPerValue: 4, fixedBindings: 4 })) {
             const deadlines = sql.join(chunk.map(row => sql.sql`WHEN ${row.id} THEN ${row.nextAttemptAt}`), " ");

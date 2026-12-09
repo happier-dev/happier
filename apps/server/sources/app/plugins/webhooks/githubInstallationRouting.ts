@@ -1,6 +1,25 @@
 import { PLUGIN_WEBHOOK_MAX_RAW_BODY_BYTES_V1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 
 const INSTALLATION_ID_PATTERN_V1 = /^[1-9][0-9]{0,19}$/u;
+const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
+const UNINSTALL_BODY_ALLOWED_KEYS: ReadonlySet<string> = new Set([
+    "action",
+    "installation",
+    "sender",
+    "repositories",
+    "requester",
+    "enterprise",
+    "organization",
+]);
+
+function hasOnlyUninstallBodyKeys(body: Readonly<Record<string, unknown>>): boolean {
+    for (const key in body) {
+        if (Object.prototype.hasOwnProperty.call(body, key) && !UNINSTALL_BODY_ALLOWED_KEYS.has(key)) {
+            return false;
+        }
+    }
+    return true;
+}
 
 /**
  * Canonical verified-installation parser for the generic GitHub
@@ -24,7 +43,7 @@ export function extractVerifiedGitHubInstallationIdV1(rawBody: Uint8Array):
     }
     let source: string;
     try {
-        source = new TextDecoder("utf-8", { fatal: true }).decode(rawBody);
+        source = UTF8_FATAL_DECODER.decode(rawBody);
     } catch {
         return { ok: false, code: "malformedPayload" };
     }
@@ -53,10 +72,7 @@ export function extractVerifiedGitHubInstallationIdV1(rawBody: Uint8Array):
         && typeof body.sender === "object" && body.sender !== null
         && (body.repositories === undefined || Array.isArray(body.repositories))
         && (body.requester === undefined || body.requester === null)
-        && Object.keys(body).every((key) => (
-            key === "action" || key === "installation" || key === "sender"
-            || key === "repositories" || key === "requester" || key === "enterprise" || key === "organization"
-        ));
+        && hasOnlyUninstallBodyKeys(body);
     return INSTALLATION_ID_PATTERN_V1.test(token)
         ? { ok: true, installationId: token, ...(uninstall ? { uninstall: true } : {}) }
         : { ok: false, code: "malformedInstallation" };

@@ -167,20 +167,71 @@ export function buildInboxWorkGroups(input: InboxWorkGroupsInput, previous?: rea
     // One row per session: a session already listed for what it needs is not listed again as
     // stalled, landing or snoozed.
     const listedSessionKeys = new Set<string>();
+    const sessionCache = new Map<string, SessionPresentationRecord | null>();
+    const workRootCache = new Map<string, string | null>();
+
+    const lookupSession = (sessionId: string, serverId?: string | null): SessionPresentationRecord | null => {
+        const cacheKey = `${serverId === undefined ? '\u0001' : (serverId ?? '')}\u0000${sessionId}`;
+        if (sessionCache.has(cacheKey)) return sessionCache.get(cacheKey) ?? null;
+        const resolved = input.resolveSession(sessionId, serverId) ?? null;
+        sessionCache.set(cacheKey, resolved);
+        return resolved;
+    };
+
+    const resolveWorkRootMemo = (sessionId: string, serverId?: string | null): string | null => {
+        const serverPrefix = `${serverId === undefined ? '\u0001' : (serverId ?? '')}\u0000`;
+        const rootKey = `${serverPrefix}${sessionId}`;
+        if (workRootCache.has(rootKey)) return workRootCache.get(rootKey) ?? null;
+        const start = lookupSession(sessionId, serverId);
+        let parent = normalizeId(readSessionManagerSessionIdV1(start));
+        if (!parent) {
+            const root = hasReports(start) ? sessionId : null;
+            workRootCache.set(rootKey, root);
+            return root;
+        }
+        const visited = new Set<string>([sessionId]);
+        const chain: string[] = [sessionId];
+        let current = sessionId;
+        let resolvedRoot: string | null = null;
+        let hitCycle = false;
+        while (parent) {
+            if (visited.has(parent)) {
+                hitCycle = true;
+                break;
+            }
+            const cachedParentRoot = workRootCache.get(`${serverPrefix}${parent}`);
+            if (cachedParentRoot !== undefined && cachedParentRoot !== null) {
+                resolvedRoot = cachedParentRoot;
+                break;
+            }
+            visited.add(parent);
+            chain.push(parent);
+            current = parent;
+            parent = normalizeId(readSessionManagerSessionIdV1(lookupSession(current, serverId)));
+        }
+        const finalRoot = resolvedRoot ?? current;
+        if (!hitCycle) {
+            for (const member of chain) workRootCache.set(`${serverPrefix}${member}`, finalRoot);
+        }
+        return finalRoot;
+    };
 
     const leadGroup = (rootSessionId: string, serverId?: string | null) => {
-        const home = serverId ?? input.resolveSession(rootSessionId)?.serverId ?? null;
+        const fallbackSession = serverId == null ? lookupSession(rootSessionId) : null;
+        const home = serverId ?? fallbackSession?.serverId ?? null;
         const key = `lead:${qualifiedSessionKey(rootSessionId, home)}`;
         let group = groups.get(key);
         if (!group) {
-            const session = input.resolveSession(rootSessionId, home) ?? null;
+            const session = serverId == null && home === (fallbackSession?.serverId ?? null)
+                ? fallbackSession
+                : lookupSession(rootSessionId, home);
             group = { root: { kind: 'lead', serverId: home, sessionId: rootSessionId, session }, items: [] };
             groups.set(key, group);
         }
         return group.items;
     };
     const placeSession = (sessionId: string, serverId: string | null | undefined, item: InboxWorkItem) => {
-        const root = resolveInboxWorkRoot(sessionId, input.resolveSession, serverId);
+        const root = resolveWorkRootMemo(sessionId, serverId);
         (root ? leadGroup(root, serverId) : other).push(item);
     };
     const automationGroup = (serverId: string, automationId: string, runId: string) => {
@@ -219,7 +270,7 @@ export function buildInboxWorkGroups(input: InboxWorkGroupsInput, previous?: rea
         const origin = row.summary?.origin;
         const originSessionId = normalizeId(origin?.kind === 'direct' ? origin.originSessionId : null);
         const root = originSessionId && input.workflowServerId
-            ? resolveInboxWorkRoot(originSessionId, input.resolveSession, input.workflowServerId) : null;
+            ? resolveWorkRootMemo(originSessionId, input.workflowServerId) : null;
         if (root) {
             leadGroup(root, input.workflowServerId).push(...runItems);
             continue;
@@ -289,46 +340,71 @@ function areInboxWorkItemsEqual(a: InboxWorkItem, b: InboxWorkItem): boolean {
     if (!areSessionAppearanceColorsEqual(a.entry.appearanceColor, b.entry.appearanceColor)) return false;
     const candidate = a.entry.candidate;
     const oldCandidate = b.entry.candidate;
-    // Session identity is store-owned: compare only the small derived facts, never its transcript.
-    const keys = Object.keys(candidate) as (keyof typeof candidate)[];
-    if (keys.length !== Object.keys(oldCandidate).length || !keys.every((key) => candidate[key] === oldCandidate[key]
-        || pluginJsonValuesEqual(candidate[key], oldCandidate[key]))) return false;
+    if (candidate !== oldCandidate) {
+        // Session identity is store-owned: compare only the small derived facts, never its transcript.
+        const keys = Object.keys(candidate) as (keyof typeof candidate)[];
+        if (keys.length !== Object.keys(oldCandidate).length || !keys.every((key) => candidate[key] === oldCandidate[key]
+            || pluginJsonValuesEqual(candidate[key], oldCandidate[key]))) return false;
+    }
     const sameRequests = (next: InboxSessionAttentionEntry['pendingPermissions'], old: InboxSessionAttentionEntry['pendingPermissions']) =>
         next.length === old.length && next.every((request, index) => shallow(request, old[index]));
     return sameRequests(a.entry.pendingPermissions, b.entry.pendingPermissions) && sameRequests(a.entry.pendingUserActions, b.entry.pendingUserActions);
 }
 
 function sortByRank(items: InboxWorkItem[]): readonly InboxWorkItem[] {
-    const rank = (item: InboxWorkItem) => item.kind === 'session' && (
-        item.entry.candidate.personalAttention.reasons.some(reason => reason === 'permission_required' || reason === 'user_action_required')
-        || item.entry.pendingPermissions.length > 0 || item.entry.pendingUserActions.length > 0
-    ) ? 0 : ITEM_RANK[item.kind];
+    if (items.length <= 1) return items;
     const ranked = items
-        .map((item, index) => ({ item, index }))
-        .sort((a, b) => (rank(a.item) - rank(b.item)) || (a.index - b.index))
+        .map((item, index) => ({
+            item,
+            index,
+            rank: item.kind === 'session' && (
+                item.entry.pendingPermissions.length > 0
+                || item.entry.pendingUserActions.length > 0
+                || item.entry.candidate.personalAttention.reasons.some(reason => reason === 'permission_required' || reason === 'user_action_required')
+            ) ? 0 : ITEM_RANK[item.kind],
+        }))
+        .sort((a, b) => (a.rank - b.rank) || (a.index - b.index))
         .map(({ item }) => item);
     // Sort only pending-session slots with the same classification and run parent.
     // Failures, workflow rows and the broader work-group order retain their positions.
     const slots = new Map<string, Array<{ index: number; item: InboxWorkItem; request: NonNullable<ReturnType<typeof selectOldestPendingRequest>> }>>();
-    ranked.forEach((item, index) => {
-        if (item.kind !== 'session') return;
-        const request = selectOldestPendingRequest([...item.entry.pendingPermissions, ...item.entry.pendingUserActions]);
-        if (!request) return;
+    let approvalCount = 0;
+    for (let index = 0; index < ranked.length; index += 1) {
+        const item = ranked[index]!;
+        if (item.kind === 'approval') {
+            approvalCount += 1;
+            continue;
+        }
+        if (item.kind !== 'session') continue;
+        const { pendingPermissions, pendingUserActions } = item.entry;
+        if (pendingPermissions.length === 0 && pendingUserActions.length === 0) continue;
+        const combined = pendingPermissions.length === 0
+            ? pendingUserActions
+            : pendingUserActions.length === 0
+                ? pendingPermissions
+                : [...pendingPermissions, ...pendingUserActions];
+        const request = selectOldestPendingRequest(combined);
+        if (!request) continue;
         const classification = `${item.entry.candidate.attentionState}:${item.foldedUnderRunId ?? ''}`;
-        const group = slots.get(classification) ?? [];
-        group.push({ index, item, request });
-        slots.set(classification, group);
-    });
+        const group = slots.get(classification);
+        if (group) group.push({ index, item, request });
+        else slots.set(classification, [{ index, item, request }]);
+    }
     for (const group of slots.values()) {
+        if (group.length <= 1) continue;
         const sorted = [...group].sort((a, b) => comparePendingRequestsByAge(a.request, b.request) || a.item.key.localeCompare(b.item.key));
-        group.forEach(({ index }, position) => { ranked[index] = sorted[position]!.item; });
+        for (let position = 0; position < group.length; position += 1) {
+            ranked[group[position]!.index] = sorted[position]!.item;
+        }
     }
     // Approval age orders approval slots only; workflow and session priorities keep their places.
-    const approvals = ranked.filter(item => item.kind === 'approval')
-        .sort((a, b) => b.artifact.createdAt - a.artifact.createdAt || a.key.localeCompare(b.key));
-    let approvalIndex = 0;
-    ranked.forEach((item, index) => {
-        if (item.kind === 'approval') ranked[index] = approvals[approvalIndex++]!;
-    });
+    if (approvalCount > 1) {
+        const approvals = ranked.filter((item): item is Extract<InboxWorkItem, { kind: 'approval' }> => item.kind === 'approval')
+            .sort((a, b) => b.artifact.createdAt - a.artifact.createdAt || a.key.localeCompare(b.key));
+        let approvalIndex = 0;
+        for (let index = 0; index < ranked.length; index += 1) {
+            if (ranked[index]!.kind === 'approval') ranked[index] = approvals[approvalIndex++]!;
+        }
+    }
     return ranked;
 }

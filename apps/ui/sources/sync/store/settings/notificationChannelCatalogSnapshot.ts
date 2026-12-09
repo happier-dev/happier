@@ -1,7 +1,25 @@
 import type { NotificationChannelCatalogSnapshotV1, NotificationChannelRecordV1,
     NotificationChannelCatalogDiagnosticV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { canPublishCatalogReceipt, retainCatalogRevision } from './wholeCatalogReceiptOrdering';
+
+const WITHDRAW_REASONS: ReadonlySet<string> = new Set([
+    'account-not-found', 'account-inconsistent', 'account-mode-mismatch', 'encryption-material-unavailable',
+    'invalid-stored-content', 'unauthorized', 'forbidden',
+]);
+
+function sameChannelCatalogValue(
+    left: NotificationChannelCatalogValueSnapshot,
+    right: NotificationChannelCatalogValueSnapshot,
+): boolean {
+    return left.status === right.status
+        && left.channels === right.channels
+        && left.diagnostics === right.diagnostics
+        && left.revision === right.revision
+        && left.stale === right.stale
+        && left.reason === right.reason;
+}
 
 export type NotificationChannelCatalogProjection = Readonly<{
     catalog: NotificationChannelCatalogSnapshotV1;
@@ -48,18 +66,21 @@ export function applyNotificationChannelCatalogSnapshot(scope: ServerAccountScop
     let next: NotificationChannelCatalogValueSnapshot;
     if (catalog.status === 'ready' || catalog.status === 'partial') {
         if (!canPublishCatalogReceipt({ current, revision: catalog.revision, retainedRevision: old?.revision })) return;
-        const channels = old && JSON.stringify(old.channels) === JSON.stringify(catalog.channels) ? old.channels : catalog.channels;
-        const diagnostics = old && JSON.stringify(old.diagnostics) === JSON.stringify(catalog.diagnostics) ? old.diagnostics : catalog.diagnostics;
+        const channels = old && (old.channels === catalog.channels
+            || sameStrictJsonValue(old.channels as unknown as JsonValue, catalog.channels as unknown as JsonValue))
+            ? old.channels : catalog.channels;
+        const diagnostics = old && (old.diagnostics === catalog.diagnostics
+            || sameStrictJsonValue(old.diagnostics as unknown as JsonValue, catalog.diagnostics as unknown as JsonValue))
+            ? old.diagnostics : catalog.diagnostics;
         next = { status: catalog.status, channels, diagnostics, revision: retainCatalogRevision(catalog, old?.revision), stale: catalog.status !== 'ready' };
     } else {
         const reason = catalog.status === 'loading' ? 'loading' : catalog.reason;
-        const withdraw = ['account-not-found', 'account-inconsistent', 'account-mode-mismatch', 'encryption-material-unavailable',
-            'invalid-stored-content', 'unauthorized', 'forbidden'].includes(reason);
+        const withdraw = WITHDRAW_REASONS.has(reason);
         next = { status: catalog.status, channels: withdraw ? loading.channels : old?.channels ?? loading.channels,
             diagnostics: withdraw ? loading.diagnostics : old?.diagnostics ?? loading.diagnostics,
             revision: retainCatalogRevision(catalog, old?.revision), stale: true, reason };
     }
-    if (old && JSON.stringify(old) === JSON.stringify(next)) next = old;
+    if (old && sameChannelCatalogValue(old, next)) next = old;
     snapshots.set(key, { scope, projection, value: next });
     if (next !== old) for (const listener of [...listeners]) listener();
 }
