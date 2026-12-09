@@ -259,18 +259,13 @@ describe('PluginMessageActions', () => {
 
         await act(async () => {
             screen.pressByTestId('plugin-message-action:acme.preview/open-preview');
-            await vi.waitFor(() => expect(executeRequests()).toHaveLength(1));
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
         });
 
         expect(resolveCurrent.mock.calls.length).toBeGreaterThan(currentReadsBeforeRowPress);
-        expect(executeRequests().at(-1)).toMatchObject({ targetId: 'machine-1', payload: {
-            expectedContributorOccurrenceId: '7',
-            qualifiedActionId: 'acme.preview/open-preview',
-            input: {},
-            executionSurface: 'ui',
-            sessionId: 'session-1',
-            messageActionReference: messageReference,
-        } });
+        // A legacy press carries no host intent, so it never reaches the raw structured Machine RPC; Home admits it as
+        // `action.invoke` instead (c4c61d4368f, SEC 1108F F1). The semantic press below proves the RPC is observed.
+        expect(executeRequests()).toHaveLength(0);
 
         await act(async () => {
             screen.pressByTestId('plugin-message-actions-overflow');
@@ -286,20 +281,10 @@ describe('PluginMessageActions', () => {
 
         await act(async () => {
             screen.pressByTestId('plugin-message-action-menu:acme.preview/menu-only');
-            await vi.waitFor(() => expect(executeRequests().at(-1)?.payload)
-                .toMatchObject({ qualifiedActionId: 'acme.preview/menu-only' }));
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
         });
 
-        expect(executeRequests().at(-1)).toMatchObject({ targetId: 'machine-1', payload: {
-            expectedContributorOccurrenceId: '7',
-            qualifiedActionId: 'acme.preview/menu-only',
-            input: {},
-            executionSurface: 'ui',
-            sessionId: 'session-1',
-            messageActionReference: messageReference,
-        } });
-        const legacyRequest = executeRequests().at(-1)?.payload;
-        expect(legacyRequest).not.toHaveProperty('invocation');
+        expect(executeRequests()).toHaveLength(0);
 
         await act(async () => {
             screen.pressByTestId('plugin-message-actions-overflow');

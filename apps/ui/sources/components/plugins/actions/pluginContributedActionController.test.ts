@@ -78,7 +78,14 @@ import {
 import type { ServerScopedMachineRpcParams } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 
 const MACHINE_ID = 'machine-a';
-const SERVER_ID = 'server-a';
+// Account-context capture and Home admission resolve a saved Home; the suite's Home is real, its transport is the boundary.
+const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+const home = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(home);
+const HOME_OPTIONS = { serverUrl: 'https://controller-actions.test', name: 'Controller Actions', accountId: 'account-a',
+    serverIdentityId: 'srv_client_registered_action' } as const;
+// The Home id is derived from its URL, so every test re-saves the same Home after the per-test profile reset.
+const SERVER_ID = await home.addHome(HOME_OPTIONS);
 const SESSION_ID = 'session-a';
 const GENERATION = 17;
 const TARGET_PLUGIN_ID = 'acme.target';
@@ -114,7 +121,9 @@ function publishMachineAccess(role: 'use' | 'manage') {
         machineListStatusByServerId: { [SERVER_ID]: 'idle' } });
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+    await home.reset();
+    expect(await home.addHome(HOME_OPTIONS)).toBe(SERVER_ID);
     const previous = storage.getState();
     onTestFinished(() => storage.setState(previous));
     publishMachineAccess('manage');
@@ -508,7 +517,7 @@ const CLIENT_REGISTERED_EXECUTION_ORIGIN = Object.freeze({
 }) satisfies PluginMachineExecutionOriginV1;
 const CLIENT_REGISTERED_HOST_ORIGIN = Object.freeze({
     machineId: CLIENT_REGISTERED_EXECUTION_ORIGIN.materializationRef.machineId,
-    serverId: 'server-client-registered-action',
+    serverId: SERVER_ID,
     interactionEnabled: true,
     phase: 'current' as const,
     executionOrigin: CLIENT_REGISTERED_EXECUTION_ORIGIN,
@@ -2845,18 +2854,23 @@ describe('plugin contributed Action controller', () => {
                     }, 31_000);
                 });
             });
-            const current = snapshot([action({
+            // A Composer-presented Action carries its host intent, so it executes over the daemon RPC; an unpinned
+            // Action rides Home's signed relay instead (machinePluginStructuredMessageActionExecute, 032318e4219).
+            const base = snapshot([action({
                 id: 'configure',
+                placementBindings: ['composer.primary'],
                 inputHints: {
                     fields: phase === 'Connected Account lookup'
                         ? [{ path: 'credentialRef', title: 'Account', widget: 'select', connectedAccountOptions: true }]
                         : [{ path: 'token', title: 'Token', widget: 'secret', required: true }],
                 },
             })]);
+            const current = { ...base, host: { ...base.host, currentComposerIntent: () => ({
+                composer: { kind: 'session' as const, sessionId: SESSION_ID }, revision: 1 }) } };
             const controller = createPluginContributedActionController({
                 resolveCurrent: () => current,
             });
-            const [entry] = controller.list({ placement: 'primary', scope: 'session' });
+            const [entry] = controller.list({ placement: 'composer.primary', scope: 'session' });
             if (!entry) throw new Error('expected eligible Action');
             const opening = controller.open(entry);
             if (phase === 'Connected Account lookup') await vi.advanceTimersByTimeAsync(31_000);
