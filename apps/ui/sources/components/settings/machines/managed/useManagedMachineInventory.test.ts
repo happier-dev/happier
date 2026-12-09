@@ -20,6 +20,7 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { flushMachineActivityUpdates } from '@/sync/engine/socket/socket';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -34,6 +35,8 @@ import { useHostMachineSandboxes } from './useHostMachineSandboxes';
 import { useMachinesSettingsViewModel } from '../machinesSettingsViewModel';
 
 installApprovalCommonModuleMocks();
+// Load the real review presenter before an assertion waits on its platform dialog.
+await import('@/components/approvals/ActionConfirmationReview');
 const { t } = await import('@/text');
 const { Modal } = await import('@/modal');
 afterEach(async () => { await standardCleanup(); retireActiveServerAccountScopeLifetime(); resetRuntimeFetch(); invalidateAccountEncryptionModeCache(); vi.restoreAllMocks(); });
@@ -492,7 +495,7 @@ describe('managed Machine inventory', () => {
                 ?.approvalRequiredSurfaces).toEqual(['ui']));
         } catch (error) { account.dispose(); await homes.dispose(); throw error; }
         const publications: ManagedMachineInventoryEntry[] = [];
-        // The real presenter uses native confirmation for reads without discovered preview facts.
+        // The real presenter stays pending on the person's platform dialog.
         const decline = createDeferred<boolean>();
         const accept = createDeferred<boolean>();
         const confirmation = vi.spyOn(Modal, 'confirm')
@@ -1217,6 +1220,7 @@ describe('managed Machine inventory', () => {
             const url = new URL(String(raw));
             const path = url.pathname;
             if (path === '/v1/auth/ping') return Response.json({ ok: true });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ version: 1, updatedAt: 1 }));
             if (url.host === 'other-inventory-approval.test') {
                 if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
                 if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
@@ -1260,25 +1264,26 @@ describe('managed Machine inventory', () => {
             await hook.rerender({ id: machine.id });
             await vi.waitFor(() => expect(confirmation).toHaveBeenCalledTimes(2));
             expect(hook.getCurrent().machinesByServerId[target.id]).toEqual([]);
+            expect(reads).toEqual(['list']);
             await act(async () => decisions[1]!.resolve(true));
             await waitForHomeGovernance(() => expect(hook.getCurrent().entries.srv_inventory_approval)
                 .toMatchObject({ status: 'ready', machines: [{ id: 'pending' }] }));
-            // Naming the exact saved resource for native Ask is separate from its accepted inventory read.
-            expect(reads).toEqual(['list', 'get', 'get']);
+            // An Ask-first Get cannot issue a separate naming read before approval.
+            expect(reads).toEqual(['list', 'get']);
             await act(async () => publishHomeAccountChange(target.id));
             await vi.waitFor(() => expect(confirmation).toHaveBeenCalledTimes(3));
             expect(hook.getCurrent().machinesByServerId[target.id]).toMatchObject([{ id: 'pending' }]);
             await act(async () => decisions[2]!.resolve(false));
             await waitForHomeGovernance(() => expect(hook.getCurrent().entries.srv_inventory_approval)
                 .toMatchObject({ status: 'error', errorCode: 'approval_canceled', machines: [{ id: 'pending' }] }));
-            expect(reads).toEqual(['list', 'get', 'get', 'get']);
+            expect(reads).toEqual(['list', 'get']);
             await act(async () => publishHomeAccountChange(target.id));
             await vi.waitFor(() => expect(confirmation).toHaveBeenCalledTimes(4));
             await act(async () => decisions[3]!.resolve(true));
             await waitForHomeGovernance(() => expect(hook.getCurrent().entries.srv_inventory_approval)
                 .toMatchObject({ status: 'ready', machines: [{ id: 'pending' }] }));
             expect(hook.getCurrent().entries.srv_inventory_approval?.errorCode).toBeUndefined();
-            expect(reads).toEqual(['list', 'get', 'get', 'get', 'get', 'get']);
+            expect(reads).toEqual(['list', 'get', 'get']);
         } finally {
             await hook.unmount();
         }

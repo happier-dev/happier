@@ -17,6 +17,8 @@ import { applyUsageSocketUpdate } from '@/sync/engine/socket/usageUpdates';
 import { useManagedMachineInventory } from './useManagedMachineInventory';
 
 installApprovalCommonModuleMocks();
+// Load the real review presenter before an assertion waits on its platform dialog.
+await import('@/components/approvals/ActionConfirmationReview');
 const { Modal } = await import('@/modal');
 afterEach(async () => {
     await standardCleanup(); retireActiveServerAccountScopeLifetime(); resetRuntimeFetch();
