@@ -1,24 +1,10 @@
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readdir, realpath, stat } from 'node:fs/promises';
 import { canonicalizePath, resolveConfiguredNativeHomePath, resolveConfiguredPath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import type { AgentExternalSessionSource } from '@happier-dev/plugin-sdk/sessions/external';
 
 const DISCOVERY_CONCURRENCY = 16;
-
-async function mapWithConcurrency<T, R>(items: readonly T[], concurrency: number, worker: (item: T) => Promise<R>): Promise<R[]> {
-  if (items.length === 0) return [];
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-  const workerCount = Math.min(concurrency, items.length);
-  await Promise.all(Array.from({ length: workerCount }, async () => {
-    while (true) {
-      const index = nextIndex++;
-      if (index >= items.length) return;
-      results[index] = await worker(items[index]!);
-    }
-  }));
-  return results;
-}
 
 export class CodeBuddySourceError extends Error {
   constructor(readonly code: 'source_invalid' | 'source_unavailable' | 'source_discontinuity' | 'invalid_request', message: string) { super(message); }

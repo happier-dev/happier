@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { lstat, open, opendir, readdir } from 'node:fs/promises';
@@ -56,26 +57,6 @@ const OH_MY_PI_IO_CONCURRENCY = 16;
 const OH_MY_PI_ACTIVITY_FAST_TAIL_BYTES = 8 * 1024;
 const OH_MY_PI_ACTIVITY_FALLBACK_TAIL_BYTES = 256 * 1024;
 const OH_MY_PI_ACTIVITY_HEAD_BYTES = 64 * 1024;
-
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  worker: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  if (items.length === 0) return [];
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-  const workerCount = Math.min(Math.max(1, concurrency), items.length);
-  await Promise.all(Array.from({ length: workerCount }, async () => {
-    while (true) {
-      const index = nextIndex;
-      if (index >= items.length) return;
-      nextIndex += 1;
-      results[index] = await worker(items[index]!, index);
-    }
-  }));
-  return results;
-}
 
 function fitsCandidate(
   budget: OhMyPiCandidateResultBudget | undefined,

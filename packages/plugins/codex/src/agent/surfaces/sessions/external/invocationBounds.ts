@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import type { ExternalSessionContentSearchControl } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { CodexRolloutPreparation } from '../../../rollout/discovery/preparation.js';
 import type { CodexSessionMetaCache } from '../../../rollout/discovery/indexData.js';
@@ -123,19 +124,10 @@ export async function mapCodexExternalSessionWorkWithConcurrency<TInput, TOutput
   mapper: (item: TInput) => Promise<TOutput>,
   bounds: CodexExternalSessionInvocationBounds,
 ): Promise<TOutput[]> {
-  const limit = Math.max(1, Math.trunc(concurrency));
-  const output = new Array<TOutput>(input.length);
-  let nextIndex = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(limit, input.length) }, async () => {
-      while (nextIndex < input.length) {
-        throwIfCodexExternalSessionInvocationStopped(bounds);
-        const index = nextIndex;
-        nextIndex += 1;
-        output[index] = await mapper(input[index]!);
-        throwIfCodexExternalSessionInvocationStopped(bounds);
-      }
-    }),
-  );
-  return output;
+  return mapWithConcurrency(input, concurrency, async item => {
+    throwIfCodexExternalSessionInvocationStopped(bounds);
+    const value = await mapper(item);
+    throwIfCodexExternalSessionInvocationStopped(bounds);
+    return value;
+  });
 }

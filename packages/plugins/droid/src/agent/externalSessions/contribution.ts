@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { stat } from 'node:fs/promises';
 import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield,
   prefilterExternalSessionContentPaths, searchExternalSessionContent,
@@ -17,25 +18,6 @@ const CONCURRENCY_LIMIT = 16;
 
 function ok<T>(value: T): AgentExternalSessionsResult<T> { return { ok: true, value }; }
 function byteLength(value: unknown): number { return Buffer.byteLength(JSON.stringify(value)); }
-
-async function mapBounded<T, R>(
-  items: readonly T[],
-  limit: number,
-  fn: (item: T, idx: number) => Promise<R>,
-  signal: AbortSignal,
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const workers = Math.min(limit, items.length);
-  await Promise.all(Array.from({ length: workers }, async () => {
-    while (next < items.length) {
-      signal.throwIfAborted();
-      const idx = next++;
-      results[idx] = await fn(items[idx]!, idx);
-    }
-  }));
-  return results;
-}
 
 async function guard<T>(request: AgentExternalSessionsInvocationBounds, operation: () => Promise<AgentExternalSessionsResult<T>>): Promise<AgentExternalSessionsResult<T>> {
   const stopped = getAgentExternalSessionsInvocationFailure(request);
@@ -219,7 +201,7 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
     // Bounded-concurrency 16KB head reads to match header.id === remoteSessionId
     for (let start = 0; start < inventory.files.length; start += CONCURRENCY_LIMIT) {
       const batch = inventory.files.slice(start, start + CONCURRENCY_LIMIT);
-      const checked = await mapBounded(batch, CONCURRENCY_LIMIT, async path => {
+      const checked = await mapWithConcurrency(batch, CONCURRENCY_LIMIT, async path => {
         const file = await authorizeDroidFile(source, path, roots);
         try {
           const header = await readDroidSessionHeader(file, signal);
@@ -228,7 +210,7 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
           if (error instanceof DroidReadError && error.code === 'unsupported') return null;
           throw error;
         }
-      }, signal);
+      }, { signal: signal });
       const match = checked.find((f): f is string => f !== null);
       if (match) return match;
     }
@@ -292,17 +274,17 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
       for (let batchStart = 0; batchStart < files.length; batchStart += CONCURRENCY_LIMIT) {
         request.signal.throwIfAborted();
         const batchPaths = files.slice(batchStart, batchStart + CONCURRENCY_LIMIT);
-        const authorized = await mapBounded(batchPaths, CONCURRENCY_LIMIT, path => authorizeDroidFile(source, path, roots), request.signal);
+        const authorized = await mapWithConcurrency(batchPaths, CONCURRENCY_LIMIT, path => authorizeDroidFile(source, path, roots), { signal: request.signal });
 
         if (!isContentSearch) {
           // Fast metadata mode: bounded 16KB head reads with concurrency-16 (0 full-file reads, 0 SHA-256, 0 ACP items)
-          const headers = await mapBounded(authorized, CONCURRENCY_LIMIT, async (file) => {
+          const headers = await mapWithConcurrency(authorized, CONCURRENCY_LIMIT, async (file) => {
             try { return { ok: true as const, header: await readDroidSessionHeader(file, request.signal) }; }
             catch (error) {
               if (error instanceof DroidReadError && error.code === 'unsupported') return { ok: false as const };
               throw error;
             }
-          }, request.signal);
+          }, { signal: request.signal });
 
           let stoppedEarly = false;
           for (let i = 0; i < batchPaths.length; i += 1) {
@@ -341,7 +323,7 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
           | { kind: 'skipped_v2'; headerPartial: boolean }
           | { kind: 'transcript'; snapshot: DroidTranscript };
 
-        const decoded = await mapBounded<string, BatchItem>(authorized, CONCURRENCY_LIMIT, async (file, idx) => {
+        const decoded = await mapWithConcurrency<string, BatchItem>(authorized, CONCURRENCY_LIMIT, async (file, idx) => {
           const path = batchPaths[idx]!;
           const isPending = cursor.pending?.file === path;
           const isAdmitted = isPending || admittedPaths === null || admittedPaths.has(file);
@@ -356,7 +338,7 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
             if (error instanceof DroidReadError && error.code === 'unsupported') return { kind: 'unsupported' };
             throw error;
           }
-        }, request.signal);
+        }, { signal: request.signal });
 
         let stoppedEarly = false;
         for (let i = 0; i < batchPaths.length; i += 1) {

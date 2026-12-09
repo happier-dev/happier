@@ -1,8 +1,9 @@
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
 
-import { FX_IO_CONCURRENCY, fxFile, isFxRecord, mapWithConcurrency } from './source.js';
+import { FX_IO_CONCURRENCY, fxFile, isFxRecord } from './source.js';
 
 const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
 const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);

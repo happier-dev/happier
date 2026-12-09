@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import type { AgentExternalSessionCandidate, AgentExternalSessionsListCandidatesRequest, AgentExternalSessionsListCandidatesResult } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield, searchExternalSessionContent,
   type ExternalSessionContentSearchPageProgress } from '@happier-dev/plugin-sdk/sessions/file-stores';
@@ -31,25 +32,6 @@ function parseScan(cursor: string, base: Pick<Scan, 'source' | 'query' | 'target
   return result;
 }
 
-async function mapBounded<T, R>(
-  items: readonly T[],
-  limit: number,
-  fn: (item: T, idx: number) => Promise<R>,
-  signal: AbortSignal,
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const workers = Math.min(limit, items.length);
-  await Promise.all(Array.from({ length: workers }, async () => {
-    while (next < items.length) {
-      signal.throwIfAborted();
-      const idx = next++;
-      results[idx] = await fn(items[idx]!, idx);
-    }
-  }));
-  return results;
-}
-
 export async function listAuggieCandidates(store: AuggieStore, request: AgentExternalSessionsListCandidatesRequest): Promise<AgentExternalSessionsListCandidatesResult> {
   const base = { source: fingerprint(store.root), query: request.searchTerm ?? '', target: request.searchTarget ?? 'metadata', threads: request.includeThreads === true };
   const scan: Scan = request.cursor ? parseScan(request.cursor, base) : { ...base, after: '', partial: false };
@@ -80,7 +62,7 @@ export async function listAuggieCandidates(store: AuggieStore, request: AgentExt
   for (let batchStart = 0; batchStart < remainingIds.length; batchStart += batchLimit) {
     request.signal.throwIfAborted();
     const batchIds = remainingIds.slice(batchStart, batchStart + batchLimit);
-    const loaded = await mapBounded<string, ReadOutcome>(batchIds, batchLimit, async id => {
+    const loaded = await mapWithConcurrency<string, ReadOutcome>(batchIds, batchLimit, async id => {
       try {
         const { session, stamp } = await readSessionWithStamp(store, id, request.signal);
         return { kind: 'ok', session, stamp };
@@ -88,7 +70,7 @@ export async function listAuggieCandidates(store: AuggieStore, request: AgentExt
         if (error instanceof AuggieSourceError && error.code === 'unsupported') return { kind: 'unsupported' };
         throw error;
       }
-    }, request.signal);
+    }, { signal: request.signal });
 
     let stopped = false;
     for (let i = 0; i < batchIds.length; i += 1) {

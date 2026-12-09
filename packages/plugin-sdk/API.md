@@ -1562,6 +1562,7 @@
 | `./async` | `RaceWithTimeoutResult` | type | any |
 | `./async` | `RequiredMergedAbortSignals` | type | any |
 | `./async` | `createCoalescedScheduler` | value | any |
+| `./async` | `mapWithConcurrency` | value | any |
 | `./async` | `mergeAbortSignals` | value | any |
 | `./async` | `raceWithTimeout` | value | any |
 | `./async` | `scheduleSearchQuery` | value | any |

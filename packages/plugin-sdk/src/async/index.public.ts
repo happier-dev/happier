@@ -5,6 +5,7 @@ export type { RequiredMergedAbortSignals } from '../async.js';
 export { createCoalescedScheduler } from '../async.js';
 export { scheduleSearchQuery } from '../async.js';
 export { mergeAbortSignals } from '../async.js';
+export { mapWithConcurrency } from './mapWithConcurrency.js';
 export { raceWithTimeout } from '../async.js';
 export { sleep } from '../async.js';
 export { sleepWithSignal } from '../async.js';

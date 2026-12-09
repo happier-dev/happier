@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type {
     AgentExternalSessionCandidate,
@@ -309,28 +310,6 @@ function readProjectId(linkData: AgentExternalSessionLinkData | undefined): stri
 
 const CLAUDE_LOCAL_HISTORY_IO_CONCURRENCY = 8;
 
-async function mapBoundedLocalHistory<T, R>(
-    items: readonly T[],
-    concurrency: number,
-    worker: (item: T, index: number) => Promise<R>,
-    signal: AbortSignal,
-): Promise<R[]> {
-    if (items.length === 0) return [];
-    const results = new Array<R>(items.length);
-    let nextIndex = 0;
-    const workerCount = Math.min(Math.max(1, concurrency), items.length);
-    await Promise.all(Array.from({ length: workerCount }, async () => {
-        while (true) {
-            signal.throwIfAborted();
-            const index = nextIndex;
-            if (index >= items.length) return;
-            nextIndex += 1;
-            results[index] = await worker(items[index]!, index);
-        }
-    }));
-    return results;
-}
-
 function mapLocalHistoryLookupFailure(
     code: string,
 ): AgentExternalSessionsResult<null> {
@@ -474,7 +453,7 @@ function createClaudeLocalHistory(readEnv: () => NodeJS.ProcessEnv): AgentLocalH
                     return pending;
                 };
                 const shared = { authorizedProjectsRoot: root };
-                const pathOutcomes = await mapBoundedLocalHistory(
+                const pathOutcomes = await mapWithConcurrency(
                     request.paths,
                     CLAUDE_LOCAL_HISTORY_IO_CONCURRENCY,
                     async (path): Promise<AgentExternalSessionsResult<Readonly<{ key: string; candidate: AgentExternalSessionCandidate }> | null>> => {
@@ -515,7 +494,7 @@ function createClaudeLocalHistory(readEnv: () => NodeJS.ProcessEnv): AgentLocalH
                             },
                         });
                     },
-                    request.signal,
+                    { signal: request.signal },
                 );
                 const candidates = new Map<string, AgentExternalSessionCandidate>();
                 for (const outcome of pathOutcomes) {
@@ -583,7 +562,7 @@ function createClaudeLocalHistory(readEnv: () => NodeJS.ProcessEnv): AgentLocalH
                     }
                 }
                 const shared = { authorizedProjectsRoot: root, ...(cachedProjectIds ? { cachedProjectIds } : {}) };
-                const outcomes = await mapBoundedLocalHistory(
+                const outcomes = await mapWithConcurrency(
                     request.candidates,
                     CLAUDE_LOCAL_HISTORY_IO_CONCURRENCY,
                     async (candidate) => {
@@ -599,7 +578,7 @@ function createClaudeLocalHistory(readEnv: () => NodeJS.ProcessEnv): AgentLocalH
                             : await readLocalHistoryCompanions(filePath, remoteSessionId);
                         return ok({ remoteSessionId, exists: true, sizeBytes: stats.size, mtimeMs: stats.mtimeMs, ...companions });
                     },
-                    request.signal,
+                    { signal: request.signal },
                 );
                 const logs = [];
                 for (const outcome of outcomes) {

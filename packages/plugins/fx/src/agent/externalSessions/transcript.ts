@@ -1,9 +1,10 @@
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { createHash } from 'node:crypto';
 import { open as openFile, readFile, stat, type FileHandle } from 'node:fs/promises';
 import { createExternalSessionUnsupportedTranscriptItem, readJsonlFileForwardLines, type JsonlSourceDiagnostic } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
 
-import { FX_IO_CONCURRENCY, fxFile, fxSessionDir, fxSidecarWitness, FxSourceError, isFxRecord as isRecord, mapWithConcurrency, readFxMetadata } from './source.js';
+import { FX_IO_CONCURRENCY, fxFile, fxSessionDir, fxSidecarWitness, FxSourceError, isFxRecord as isRecord, readFxMetadata } from './source.js';
 import { fxImageUnavailable, readFxToolImages, readFxUserImages } from './images.js';
 
 const BOUNDARY_WITNESS_BYTES = 8192;

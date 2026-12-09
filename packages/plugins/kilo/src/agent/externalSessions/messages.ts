@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { createHash } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -5,8 +6,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionUnsupportedTranscriptItem } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import {
-  confinedChildDir, confinedPath, isId, KILO_IO_CONCURRENCY, mapConcurrent,
-  parseKiloSqliteJson, readConfinedLeafDocument, record, statConfinedLeaf, supportsKiloTranscript,
+  confinedChildDir, confinedPath, isId, KILO_IO_CONCURRENCY, parseKiloSqliteJson, readConfinedLeafDocument, record, statConfinedLeaf, supportsKiloTranscript,
   type KiloSession, type KiloStore,
 } from './source.js';
 
@@ -109,9 +109,9 @@ async function loadKiloMessage(
   try {
     const partDir = await confinedChildDir(resolved.partRoot, messageId);
     const names = (await readdir(partDir)).sort().filter(name => name.endsWith('.json') && isId(name.slice(0, -5)));
-    const parts = await mapConcurrent(names, KILO_IO_CONCURRENCY, signal, async (name) => ({
+    const parts = await mapWithConcurrency(names, KILO_IO_CONCURRENCY, async (name) => ({
       id: name.slice(0, -5), value: await readConfinedLeafDocument(partDir, name, signal),
-    }));
+    }), { signal: signal });
     return { info, parts };
   } catch (error) {
     if (record(error) && error.code === 'ENOENT') return { info, parts: [] };
@@ -196,7 +196,7 @@ export async function readTranscript(store: KiloStore, session: KiloSession, sig
   if (!supportsKiloTranscript(store, session)) return { items: [unsupported(session.id, session.createdAtMs)], partial: true };
   const dirs = await resolveKiloSessionDirs(store, session);
   const ids = await messageIds(store, session, dirs);
-  const projected = await mapConcurrent(ids, KILO_IO_CONCURRENCY, signal, id => readMessage(store, session, id, signal, dirs));
+  const projected = await mapWithConcurrency(ids, KILO_IO_CONCURRENCY, id => readMessage(store, session, id, signal, dirs), { signal: signal });
   const items: AgentExternalSessionTranscriptItem[] = [];
   let partial = false;
   for (const page of projected) {
@@ -257,7 +257,7 @@ export async function computeKiloPrefixStatDigest(params: Readonly<{
   const prefixIds = activeIds.slice(0, endIdx + 1);
   let extraPartNamesInLastMsg: string[] = [];
 
-  const perMessage = await mapConcurrent(prefixIds, KILO_IO_CONCURRENCY, signal, async (msgId) => {
+  const perMessage = await mapWithConcurrency(prefixIds, KILO_IO_CONCURRENCY, async (msgId) => {
     const msgStat = await statConfinedLeaf(dirs.messageDir!, `${msgId}.json`);
     const lines: string[] = [
       `m:${msgId}:${msgStat.info.dev}:${msgStat.info.ino}:${msgStat.info.size}:${msgStat.info.mtimeNs}:${msgStat.info.ctimeNs}`,
@@ -284,13 +284,13 @@ export async function computeKiloPrefixStatDigest(params: Readonly<{
       includedNames = validNames.filter(name => name <= lastPartName);
       extraPartNamesInLastMsg = validNames.filter(name => name > lastPartName);
     }
-    const partStats = await mapConcurrent(includedNames, KILO_IO_CONCURRENCY, signal, async (name) => {
+    const partStats = await mapWithConcurrency(includedNames, KILO_IO_CONCURRENCY, async (name) => {
       const ps = await statConfinedLeaf(partDir, name);
       return `p:${msgId}/${name}:${ps.info.dev}:${ps.info.ino}:${ps.info.size}:${ps.info.mtimeNs}:${ps.info.ctimeNs}`;
-    });
+    }, { signal: signal });
     for (const s of partStats) lines.push(s);
     return lines.join('\n');
-  });
+  }, { signal: signal });
 
   const hash = createHash('sha256').update('kilo:prefix:v2\n');
   for (const entry of perMessage) hash.update(entry).update('\n');

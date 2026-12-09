@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { createHash } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -6,7 +7,7 @@ import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocation
   AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 
 import { listFxCandidates } from './candidates.js';
-import { FX_IO_CONCURRENCY, fxFailureCode, fxSidecarFiles, fxSessionDir, fxSessionsRoot, FxSourceError, isFxRecord as isRecord, listFxSessionIds, mapWithConcurrency, readFxMetadata } from './source.js';
+import { FX_IO_CONCURRENCY, fxFailureCode, fxSidecarFiles, fxSessionDir, fxSessionsRoot, FxSourceError, isFxRecord as isRecord, listFxSessionIds, readFxMetadata } from './source.js';
 import { fxPrefix, readFxTranscript, readFxTranscriptIncremental } from './transcript.js';
 
 type Cursor = Readonly<{

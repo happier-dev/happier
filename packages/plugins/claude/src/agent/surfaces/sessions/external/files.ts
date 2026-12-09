@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { createHash } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import { lstat, opendir, readdir, realpath, stat } from 'node:fs/promises';
@@ -104,25 +105,6 @@ const DISCOVERY_CONCURRENCY = 16;
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
     signal?.throwIfAborted();
-}
-
-async function runBoundedConcurrency<T>(
-    items: readonly T[],
-    concurrency: number,
-    worker: (item: T, index: number) => Promise<void>,
-    signal?: AbortSignal,
-): Promise<void> {
-    if (items.length === 0) return;
-    let nextIndex = 0;
-    const workerCount = Math.min(concurrency, items.length);
-    await Promise.all(Array.from({ length: workerCount }, async () => {
-        while (nextIndex < items.length) {
-            throwIfAborted(signal);
-            const index = nextIndex;
-            nextIndex += 1;
-            await worker(items[index]!, index);
-        }
-    }));
 }
 
 /**
@@ -255,7 +237,7 @@ export async function pageClaudeJsonlSessionFiles(params: Readonly<{
             offset: number;
         }>;
         const tasks: RecentFileTask[] = [];
-        await runBoundedConcurrency(projectIds, DISCOVERY_CONCURRENCY, async (projectId) => {
+        await mapWithConcurrency(projectIds, DISCOVERY_CONCURRENCY, async (projectId) => {
             const authorizedProject = await inspectClaudeProjectPath({
                 projectsRoot: projectsDir,
                 projectPath: join(projectsDir, projectId),
@@ -282,9 +264,9 @@ export async function pageClaudeJsonlSessionFiles(params: Readonly<{
                     offset: sessionEntryOffset,
                 });
             }
-        }, params.signal);
+        }, { signal: params.signal });
 
-        await runBoundedConcurrency(tasks, DISCOVERY_CONCURRENCY, async (task) => {
+        await mapWithConcurrency(tasks, DISCOVERY_CONCURRENCY, async (task) => {
             const file = await inspectClaudeFileInAuthorizedProject({
                 projectPath: task.authorizedProjectPath,
                 fileName: task.fileName,
@@ -307,7 +289,7 @@ export async function pageClaudeJsonlSessionFiles(params: Readonly<{
                 },
                 sourceGeneration: '',
             });
-        }, params.signal);
+        }, { signal: params.signal });
     } else {
         for (const projectId of projectIds) {
             throwIfAborted(params.signal);
@@ -677,9 +659,9 @@ export async function lookupClaudeJsonlSessionFileWithStats(
     if ('code' in listedProjectIds) return listedProjectIds;
     const candidateProjectIds = listedProjectIds;
     const perProject = new Array<ClaudeSessionFileWithStats | ClaudeTranscriptLookupFailure | undefined>(candidateProjectIds.length);
-    await runBoundedConcurrency(candidateProjectIds, DISCOVERY_CONCURRENCY, async (projectId, index) => {
+    await mapWithConcurrency(candidateProjectIds, DISCOVERY_CONCURRENCY, async (projectId, index) => {
         perProject[index] = await resolveInProject(projectId);
-    }, params.signal);
+    }, { signal: params.signal });
     let failure: ClaudeTranscriptLookupFailure | undefined;
     let newest: Readonly<{
         resolved: ClaudeSessionFileWithStats;
@@ -753,7 +735,7 @@ export async function findClaudeJsonlSessionsById(params: Readonly<{
     }>;
     const perProjectProbes = new Array<PerProjectIdProbe | null>(projectIds.length).fill(null);
     const fileName = `${remoteSessionId}.jsonl`;
-    await runBoundedConcurrency(projectIds, DISCOVERY_CONCURRENCY, async (projectId, index) => {
+    await mapWithConcurrency(projectIds, DISCOVERY_CONCURRENCY, async (projectId, index) => {
         const projectPath = join(projectsDir, projectId);
         const candidatePath = join(projectPath, fileName);
         try {
@@ -779,7 +761,7 @@ export async function findClaudeJsonlSessionsById(params: Readonly<{
         } catch {
             throwIfAborted(params.signal);
         }
-    }, params.signal);
+    }, { signal: params.signal });
 
     const matches: DiscoveredClaudeJsonlSession[] = [];
     for (let index = 0; index < projectIds.length; index += 1) {
@@ -826,7 +808,7 @@ export async function discoverClaudeJsonlSessions(params: Readonly<{
         remoteSessionId: string;
     }>;
     const tasks: DiscoverTask[] = [];
-    await runBoundedConcurrency(projectIds, DISCOVERY_CONCURRENCY, async (projectId) => {
+    await mapWithConcurrency(projectIds, DISCOVERY_CONCURRENCY, async (projectId) => {
         const authorizedProject = await inspectClaudeProjectPath({
             projectsRoot: authorizedProjectsRoot.projectsRoot,
             projectPath: join(projectsDir, projectId),
@@ -848,7 +830,7 @@ export async function discoverClaudeJsonlSessions(params: Readonly<{
         }
     });
 
-    await runBoundedConcurrency(tasks, DISCOVERY_CONCURRENCY, async (task) => {
+    await mapWithConcurrency(tasks, DISCOVERY_CONCURRENCY, async (task) => {
         const file = await inspectClaudeFileInAuthorizedProject({
             projectPath: task.authorizedProjectPath,
             fileName: task.fileName,

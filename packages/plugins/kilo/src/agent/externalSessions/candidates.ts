@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { readdir } from 'node:fs/promises';
 import { basename, dirname, join, relative } from 'node:path';
 import type { AgentExternalSessionCandidate, AgentExternalSessionsListCandidatesRequest, AgentExternalSessionsListCandidatesResult } from '@happier-dev/plugin-sdk/sessions/external';
@@ -7,7 +8,7 @@ import { createExternalSessionContentSearchControl, ExternalSessionContentSearch
 import { computeKiloPrefixStatDigest, messageIds, readMessage, resolveKiloSessionDirs, searchText, type KiloConfinedDirs } from './messages.js';
 import {
   confinedChildDir, confinedPath, decode, encode, fingerprint, isId, KILO_IO_CONCURRENCY,
-  KiloStoreError, mapConcurrent, readSession, record, sessionPaths, statConfinedLeaf, supportsKiloTranscript,
+  KiloStoreError, readSession, record, sessionPaths, statConfinedLeaf, supportsKiloTranscript,
   type KiloSession, type KiloStore,
 } from './source.js';
 
@@ -36,7 +37,7 @@ async function revision(
     [relative(store.root, session.path), sessionStat.info.dev.toString(), sessionStat.info.ino.toString(),
       Number(sessionStat.info.size), sessionStat.info.mtimeNs.toString(), sessionStat.info.ctimeNs.toString()],
   ];
-  const perMessage = await mapConcurrent(ids, KILO_IO_CONCURRENCY, signal, async (id) => {
+  const perMessage = await mapWithConcurrency(ids, KILO_IO_CONCURRENCY, async (id) => {
     const localFacts: unknown[] = [];
     if (dirs.messageDir) {
       const msgStat = await statConfinedLeaf(dirs.messageDir, `${id}.json`);
@@ -50,18 +51,18 @@ async function revision(
     try {
       const partDir = await confinedChildDir(dirs.partRoot, id);
       const names = (await readdir(partDir)).sort().filter(name => name.endsWith('.json') && isId(name.slice(0, -5)));
-      const partFacts = await mapConcurrent(names, KILO_IO_CONCURRENCY, signal, async (name) => {
+      const partFacts = await mapWithConcurrency(names, KILO_IO_CONCURRENCY, async (name) => {
         const ps = await statConfinedLeaf(partDir, name);
         return [join('part', id, name), ps.info.dev.toString(), ps.info.ino.toString(),
           Number(ps.info.size), ps.info.mtimeNs.toString(), ps.info.ctimeNs.toString()];
-      });
+      }, { signal: signal });
       for (const pf of partFacts) localFacts.push(pf);
     } catch (error) {
       if (!record(error) || error.code !== 'ENOENT') throw error;
       localFacts.push([id, 'missing_parts']);
     }
     return localFacts;
-  });
+  }, { signal: signal });
   for (const list of perMessage) for (const f of list) facts.push(f);
   return fingerprint(facts);
 }
@@ -141,11 +142,10 @@ export async function listKiloCandidates(store: KiloStore, request: AgentExterna
     if (idx < batchStart || idx >= batchStart + prefetchedSessions.length) {
       const batchSize = Math.min(KILO_IO_CONCURRENCY, remainingPaths.length - idx);
       batchStart = idx;
-      prefetchedSessions = await mapConcurrent(
+      prefetchedSessions = await mapWithConcurrency(
         remainingPaths.slice(idx, idx + batchSize),
         KILO_IO_CONCURRENCY,
-        request.signal,
-        path => readSession(store, path, request.signal),
+        path => readSession(store, path, request.signal), { signal: request.signal },
       );
     }
     return prefetchedSessions[idx - batchStart]!;

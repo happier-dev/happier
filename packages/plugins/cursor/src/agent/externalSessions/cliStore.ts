@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { lstat, readdir, readFile, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
@@ -5,7 +6,7 @@ import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk
 import { createExternalSessionUnsupportedTranscriptItem } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { CURSOR_IO_CONCURRENCY, mapWithConcurrency } from './source.js';
+import { CURSOR_IO_CONCURRENCY } from './source.js';
 
 /**
  * Cursor keeps conversations in more than one native store. Each source has

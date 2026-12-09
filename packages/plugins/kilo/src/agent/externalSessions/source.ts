@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { createHash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
 import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
@@ -23,27 +24,6 @@ export function encode(value: unknown): string { return Buffer.from(JSON.stringi
 export function decode(value: string): Record<string, unknown> | null {
   try { const parsed: unknown = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')); return record(parsed) ? parsed : null; }
   catch { return null; }
-}
-
-export async function mapConcurrent<T, R>(
-  items: readonly T[],
-  limit: number,
-  signal: AbortSignal,
-  fn: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  if (items.length === 0) return [];
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-  const workerCount = Math.min(Math.max(1, limit), items.length);
-  await Promise.all(Array.from({ length: workerCount }, async () => {
-    while (true) {
-      signal.throwIfAborted();
-      const index = nextIndex++;
-      if (index >= items.length) return;
-      results[index] = await fn(items[index]!, index);
-    }
-  }));
-  return results;
 }
 
 type KiloStoreLocation = Readonly<{ root: string; source: AgentExternalSessionSource; databasePath?: string }>;
@@ -248,7 +228,7 @@ export async function sessionPaths(store: KiloStore, signal: AbortSignal): Promi
     projects = (await readdir(sessionRoot)).sort();
   } catch (error) { if (record(error) && error.code === 'ENOENT') throw new KiloStoreError('unsupported'); throw error; }
   const validProjects = projects.filter(project => isId(project));
-  const perProject = await mapConcurrent(validProjects, KILO_IO_CONCURRENCY, signal, async (project) => {
+  const perProject = await mapWithConcurrency(validProjects, KILO_IO_CONCURRENCY, async (project) => {
     const projectDir = await confinedChildDir(sessionRoot, project);
     const files = await readdir(projectDir);
     const matched: string[] = [];
@@ -256,7 +236,7 @@ export async function sessionPaths(store: KiloStore, signal: AbortSignal): Promi
       if (file.endsWith('.json') && isId(file.slice(0, -5))) matched.push(join(rootPath, project, file));
     }
     return matched;
-  });
+  }, { signal: signal });
   return perProject.flat().sort();
 }
 
@@ -275,7 +255,7 @@ export async function findSession(store: KiloStore, id: string, signal: AbortSig
   } catch (error) { if (record(error) && error.code === 'ENOENT') throw new KiloStoreError('unsupported'); throw error; }
   const validProjects = projects.filter(project => isId(project));
   const fileName = `${id}.json`;
-  const probes = await mapConcurrent(validProjects, KILO_IO_CONCURRENCY, signal, async (project) => {
+  const probes = await mapWithConcurrency(validProjects, KILO_IO_CONCURRENCY, async (project) => {
     const projectDir = await confinedChildDir(sessionRoot, project);
     const candidate = join(projectDir, fileName);
     try {
@@ -286,7 +266,7 @@ export async function findSession(store: KiloStore, id: string, signal: AbortSig
       if (record(error) && error.code === 'ENOENT') return null;
       throw error;
     }
-  });
+  }, { signal: signal });
   const hit = probes.find(item => item !== null);
   if (!hit) throw new KiloStoreError('candidate_not_found');
   const session = await readSessionInConfinedDir(hit.projectDir, hit.fileName, signal);
@@ -312,7 +292,7 @@ export async function observationFiles(store: KiloStore, signal: AbortSignal): P
       }
     }
     if (subdirs.length > 0) {
-      await mapConcurrent(subdirs, KILO_IO_CONCURRENCY, signal, sub => walkDir(sub.confined, sub.logical));
+      await mapWithConcurrency(subdirs, KILO_IO_CONCURRENCY, sub => walkDir(sub.confined, sub.logical), { signal: signal });
     }
   }
   for (const family of ['session', 'message', 'part']) {

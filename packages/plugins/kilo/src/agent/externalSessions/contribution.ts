@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { basename, dirname, join } from 'node:path';
 import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocationBounds, AgentExternalSessionsResult,
   AgentExternalSessionTranscriptItem, AgentExternalSessionsTranscriptPage, AgentExternalSessionsResolvedIdentity } from '@happier-dev/plugin-sdk/sessions/external';
@@ -9,7 +10,7 @@ import {
 } from './messages.js';
 import {
   decode, encode, findSession, fingerprint, isId, KILO_IO_CONCURRENCY, KiloStoreError,
-  mapConcurrent, observationFiles, readSession, record, resolveKiloStore, supportsKiloTranscript, withKiloStore,
+  observationFiles, readSession, record, resolveKiloStore, supportsKiloTranscript, withKiloStore,
   type KiloSession, type KiloStore,
 } from './source.js';
 
@@ -327,8 +328,8 @@ export function createKiloExternalSessionsContribution(env: NodeJS.ProcessEnv = 
           const batchSize = Math.min(KILO_IO_CONCURRENCY, cursorMsgIdx, Math.max(remaining, 4));
           const batchStart = cursorMsgIdx - batchSize;
           const batchIds = activeIds.slice(batchStart, cursorMsgIdx);
-          const batch = await mapConcurrent(batchIds, KILO_IO_CONCURRENCY, request.signal, id =>
-            readMessage(store, session, id, request.signal, dirs));
+          const batch = await mapWithConcurrency(batchIds, KILO_IO_CONCURRENCY, id =>
+            readMessage(store, session, id, request.signal, dirs), { signal: request.signal });
           for (let i = batch.length - 1; i >= 0; i--) {
             const proj = batch[i]!;
             partial ||= proj.partial;
@@ -359,8 +360,8 @@ export function createKiloExternalSessionsContribution(env: NodeJS.ProcessEnv = 
           const remaining = request.maxItems - collected.length;
           const batchSize = Math.min(KILO_IO_CONCURRENCY, activeIds.length - cursorMsgIdx, Math.max(remaining, 4));
           const batchIds = activeIds.slice(cursorMsgIdx, cursorMsgIdx + batchSize);
-          const batch = await mapConcurrent(batchIds, KILO_IO_CONCURRENCY, request.signal, id =>
-            readMessage(store, session, id, request.signal, dirs));
+          const batch = await mapWithConcurrency(batchIds, KILO_IO_CONCURRENCY, id =>
+            readMessage(store, session, id, request.signal, dirs), { signal: request.signal });
           for (const proj of batch) {
             partial ||= proj.partial;
             const located = locateMessageProjection(proj);
@@ -526,8 +527,8 @@ export function createKiloExternalSessionsContribution(env: NodeJS.ProcessEnv = 
           while (consumedNewMsgs < newMsgIds.length && deltaLocated.length < request.maxItems + 1 && accumulatedBytes <= request.maxSerializedBytes) {
             const batchSize = Math.min(KILO_IO_CONCURRENCY, newMsgIds.length - consumedNewMsgs, Math.max(request.maxItems - deltaLocated.length + 1, 4));
             const batchIds = newMsgIds.slice(consumedNewMsgs, consumedNewMsgs + batchSize);
-            const batch = await mapConcurrent(batchIds, KILO_IO_CONCURRENCY, request.signal, id =>
-              readMessage(store, session, id, request.signal, dirs));
+            const batch = await mapWithConcurrency(batchIds, KILO_IO_CONCURRENCY, id =>
+              readMessage(store, session, id, request.signal, dirs), { signal: request.signal });
             for (const proj of batch) {
               if (proj.partial) { deltaPartial = true; break; }
               const located = locateMessageProjection(proj);

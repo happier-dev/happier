@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { readdir, readFile, lstat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import type { AgentExternalSessionSource } from '@happier-dev/plugin-sdk/sessions/external';
@@ -28,26 +29,6 @@ async function entries(path: string) {
 }
 
 export const CURSOR_IO_CONCURRENCY = 16;
-
-export async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  worker: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  if (items.length === 0) return [];
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-  const workerCount = Math.min(Math.max(1, concurrency), items.length);
-  await Promise.all(Array.from({ length: workerCount }, async () => {
-    while (true) {
-      const index = nextIndex;
-      if (index >= items.length) return;
-      nextIndex += 1;
-      results[index] = await worker(items[index]!, index);
-    }
-  }));
-  return results;
-}
 
 /** Metadata is joined once per invocation, never cached across source reads. */
 export async function discoverCursorNativeFiles(root: CursorNativeSource, signal: AbortSignal) {

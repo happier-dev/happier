@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { createHash } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative } from 'node:path';
@@ -36,25 +37,6 @@ function bounded<T>(value: T, request: AgentExternalSessionsInvocation): AgentEx
 function failure(error: unknown, request: AgentExternalSessionsInvocation): AgentExternalSessionsResult<never> {
   return getAgentExternalSessionsInvocationFailure(request) ?? fail(error instanceof UnsupportedGeminiTranscript ? 'unsupported'
     : error instanceof GeminiCandidateNotFound ? 'candidate_not_found' : 'source_unreachable');
-}
-
-async function mapBounded<T, R>(
-  items: readonly T[],
-  limit: number,
-  fn: (item: T, idx: number) => Promise<R>,
-  signal: AbortSignal,
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const workers = Math.min(limit, items.length);
-  await Promise.all(Array.from({ length: workers }, async () => {
-    while (next < items.length) {
-      signal.throwIfAborted();
-      const idx = next++;
-      results[idx] = await fn(items[idx]!, idx);
-    }
-  }));
-  return results;
 }
 
 // 128-bit prefix-extendable rolling fingerprint over canonical JSON items.
@@ -219,7 +201,7 @@ async function load(
   // before calling full readGeminiTranscript (preserving unknownIdentity semantics!).
   for (let start = 0; start < nonPreferred.length; start += CONCURRENCY_LIMIT) {
     const batch = nonPreferred.slice(start, start + CONCURRENCY_LIMIT);
-    const headIds = await mapBounded(batch, CONCURRENCY_LIMIT, file => readGeminiChatSessionFileSessionId(file.filePath), signal);
+    const headIds = await mapWithConcurrency(batch, CONCURRENCY_LIMIT, file => readGeminiChatSessionFileSessionId(file.filePath), { signal: signal });
     for (let i = 0; i < batch.length; i += 1) {
       const file = batch[i]!;
       const headId = headIds[i];
@@ -341,7 +323,7 @@ export const geminiExternalSessionsContribution: AgentExternalSessionsContributi
             | { kind: 'ok'; meta: Awaited<ReturnType<typeof readGeminiTranscriptMetadata>> }
             | { kind: 'unsupported' }
             | { kind: 'yield' };
-          const outcomes = await mapBounded<typeof batch[number], MetaOutcome>(batch, CONCURRENCY_LIMIT, async file => {
+          const outcomes = await mapWithConcurrency<typeof batch[number], MetaOutcome>(batch, CONCURRENCY_LIMIT, async file => {
             const fileControl = deadlineAtMs !== undefined
               ? createExternalSessionContentSearchControl({ signal: request.signal, deadlineAtMs })
               : undefined;
@@ -353,7 +335,7 @@ export const geminiExternalSessionsContribution: AgentExternalSessionsContributi
               if (error instanceof UnsupportedGeminiTranscript) return { kind: 'unsupported' };
               throw error;
             }
-          }, request.signal);
+          }, { signal: request.signal });
 
           for (let i = 0; i < batch.length; i += 1) {
             const file = batch[i]!;
@@ -402,7 +384,7 @@ export const geminiExternalSessionsContribution: AgentExternalSessionsContributi
           | { kind: 'ok'; transcript: Awaited<ReturnType<typeof readGeminiTranscript>> }
           | { kind: 'unsupported' }
           | { kind: 'yield' };
-        const outcomes = await mapBounded<typeof batch[number], ContentOutcome>(batch, batchLimit, async file => {
+        const outcomes = await mapWithConcurrency<typeof batch[number], ContentOutcome>(batch, batchLimit, async file => {
           const fileControl = createExternalSessionContentSearchControl({ signal: request.signal, deadlineAtMs });
           try {
             return { kind: 'ok', transcript: await readGeminiTranscript(file.filePath, request.signal, fileControl) };
@@ -412,7 +394,7 @@ export const geminiExternalSessionsContribution: AgentExternalSessionsContributi
             if (error instanceof UnsupportedGeminiTranscript) return { kind: 'unsupported' };
             throw error;
           }
-        }, request.signal);
+        }, { signal: request.signal });
 
         for (let i = 0; i < batch.length; i += 1) {
           const file = batch[i]!;

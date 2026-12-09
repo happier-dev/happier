@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
@@ -172,26 +173,6 @@ const PI_INITIAL_TAIL_INSPECTION_BYTES = 64 * 1024;
 const PI_TAIL_ANCHOR_CHUNK_BYTES = 4096;
 const PI_ACTIVITY_TAIL_CHUNK_BYTES = 8192;
 const PI_IO_CONCURRENCY = 16;
-
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  worker: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  if (items.length === 0) return [];
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-  const workerCount = Math.min(Math.max(1, concurrency), items.length);
-  await Promise.all(Array.from({ length: workerCount }, async () => {
-    while (true) {
-      const index = nextIndex;
-      if (index >= items.length) return;
-      nextIndex += 1;
-      results[index] = await worker(items[index]!, index);
-    }
-  }));
-  return results;
-}
 
 /**
  * Pi never persists an agent-authored title, so a candidate's only title evidence

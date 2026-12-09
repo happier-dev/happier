@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { stat } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { deriveExternalSessionActivity } from '@happier-dev/plugin-sdk/sessions/external';
@@ -339,26 +340,18 @@ async function prehydrateCandidates(params: Readonly<{
   signal?: AbortSignal;
 }>): Promise<ReadonlyMap<DiscoveredClaudeJsonlSession, ClaudeExternalSessionCandidate>> {
   const hydrated = new Map<DiscoveredClaudeJsonlSession, ClaudeExternalSessionCandidate>();
-  if (params.sessions.length === 0) return hydrated;
-  let nextIndex = 0;
-  const workerCount = Math.min(METADATA_HYDRATION_CONCURRENCY, params.sessions.length);
-  await Promise.all(Array.from({ length: workerCount }, async () => {
-    while (nextIndex < params.sessions.length) {
-      throwIfAborted(params.signal);
-      const session = params.sessions[nextIndex]!;
-      nextIndex += 1;
-      const candidate = await buildCandidate({
-        session,
-        env: params.env,
-        includeTitle: true,
-        ...(params.readCandidateIndexState
-          ? { readCandidateIndexState: params.readCandidateIndexState }
-          : {}),
-        ...(params.signal ? { signal: params.signal } : {}),
-      });
-      hydrated.set(session, candidate);
-    }
-  }));
+  await mapWithConcurrency(params.sessions, METADATA_HYDRATION_CONCURRENCY, async session => {
+    const candidate = await buildCandidate({
+      session,
+      env: params.env,
+      includeTitle: true,
+      ...(params.readCandidateIndexState
+        ? { readCandidateIndexState: params.readCandidateIndexState }
+        : {}),
+      ...(params.signal ? { signal: params.signal } : {}),
+    });
+    hydrated.set(session, candidate);
+  }, { signal: params.signal });
   return hydrated;
 }
 

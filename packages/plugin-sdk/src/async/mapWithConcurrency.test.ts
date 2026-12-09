@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mapWithConcurrency } from './mapWithConcurrency';
+import { mapWithConcurrency } from './index.public.js';
 
 describe('mapWithConcurrency', () => {
     it('stops dispatching new work and drains in-flight sibling workers before rethrowing the first error', async () => {
