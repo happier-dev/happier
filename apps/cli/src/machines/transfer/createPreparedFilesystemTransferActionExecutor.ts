@@ -129,13 +129,37 @@ export function createPreparedFilesystemTransferActionExecutor(params: Readonly<
           try {
             const descriptors = [{ transferId: entryTree.operationId, sizeBytes: copy.source.sizeBytes, manifestHash: `sha256:${copy.source.sha256}` }, ...entryTree.blobs];
             if (new Set(descriptors.map(record => record.transferId)).size !== descriptors.length) return failure('Copy payload identities must be unique', 'invalid_input');
-            for (const descriptor of descriptors) {
-              const prepared = await params.lifecycle.prepareImportSession({ t: 'session_file_upload_v1', workingDirectory: custody,
-                path: join(custody, `payload-${imports.length}`), sizeBytes: descriptor.sizeBytes,
-                sha256: descriptor.manifestHash.slice('sha256:'.length), overwrite: false }, importScope, custody);
-              imports.push({ transferId: descriptor.transferId, prepared,
-                settlement: params.lifecycle.waitForImportTransferSettlement(prepared.uploadId, importScope) });
-            }
+            const orderedImports = new Array<typeof imports[number]>(descriptors.length);
+            let nextDescriptorIndex = 0;
+            let firstPrepError: unknown;
+            let hasPrepError = false;
+            const prepWorkers = Math.min(6, descriptors.length);
+            await Promise.all(Array.from({ length: prepWorkers }, async () => {
+              while (!hasPrepError) {
+                const index = nextDescriptorIndex++;
+                if (index >= descriptors.length) return;
+                const descriptor = descriptors[index]!;
+                try {
+                  const prepared = await params.lifecycle.prepareImportSession({ t: 'session_file_upload_v1', workingDirectory: custody,
+                    path: join(custody, `payload-${index}`), sizeBytes: descriptor.sizeBytes,
+                    sha256: descriptor.manifestHash.slice('sha256:'.length), overwrite: false }, importScope, custody);
+                  const entry = { transferId: descriptor.transferId, prepared,
+                    settlement: params.lifecycle.waitForImportTransferSettlement(prepared.uploadId, importScope) };
+                  // Track immediately in `imports` so `cancelAll()` cleans up even if a sibling fails.
+                  imports.push(entry);
+                  orderedImports[index] = entry;
+                } catch (error) {
+                  if (!hasPrepError) {
+                    hasPrepError = true;
+                    firstPrepError = error;
+                  }
+                  return;
+                }
+              }
+            }));
+            if (hasPrepError) throw firstPrepError;
+            imports.length = 0;
+            imports.push(...orderedImports);
             onAbort = () => { void cancelAll().catch(() => undefined); };
             args.context.signal?.addEventListener('abort', onAbort, { once: true });
             if (args.context.signal?.aborted) onAbort();

@@ -126,6 +126,14 @@ describe('Docker cloud through registered Actions and vendor HTTP', () => {
       expect(h.requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
         ['POST', '/v2/auth/token'], ['GET', '/sandboxes/v1/sandboxes/fixture'],
         ['POST', '/sandboxes/v1/sandboxes/fixture/endpoint-credentials'],
+        ['POST', '/fixture/v1/processes/exec'],
+      ]);
+      const largeStdin = Buffer.alloc(48 * 1024 + 1, 0xaa);
+      const beforeLarge = h.requests.length;
+      await invoke('cloud-exec', { resource, argv: ['cat'], inputBase64: largeStdin.toString('base64') });
+      expect(h.requests.slice(beforeLarge).map(r => [r.method, new URL(r.url).pathname])).toEqual([
+        ['POST', '/v2/auth/token'], ['GET', '/sandboxes/v1/sandboxes/fixture'],
+        ['POST', '/sandboxes/v1/sandboxes/fixture/endpoint-credentials'],
         ['POST', '/fixture/v1/processes/exec'], ['PUT', '/fixture/v1/files/content'],
         ['POST', '/fixture/v1/processes/exec'],
       ]);
@@ -135,7 +143,10 @@ describe('Docker cloud through registered Actions and vendor HTTP', () => {
         expect(JSON.stringify(request)).not.toContain('fixture-pat');
         expect(JSON.stringify(request)).not.toContain('fixture-management-token');
       }
-      expect(h.requests.filter(r => r.url.includes('/files/content')).every(r => [...r.body ?? []].join() === '255,0')).toBe(true);
+      const fileUploads = h.requests.filter(r => r.url.includes('/files/content'));
+      expect(fileUploads).toHaveLength(2);
+      expect(Buffer.from(fileUploads[0]!.body ?? [])).toEqual(largeStdin);
+      expect([...fileUploads[1]!.body ?? []].join()).toBe('255,0');
     });
   });
   it('reuses credentials within one invocation and exchanges independently for another requester of the same sandbox', async () => {

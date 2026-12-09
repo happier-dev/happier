@@ -25,6 +25,8 @@ import { resolveDirectPeerTransferOpenBodyMaxBytes } from './transferRuntimeConf
 import { carryActionFailureDiagnostic, withActionFailureCauseDiagnostic, withActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 
+const ENTRY_TREE_PAYLOAD_CONCURRENCY = 6;
+
 function readTransferFailureCode(error: unknown): string | undefined {
   if (!error || typeof error !== 'object') return undefined;
   if ('errorCode' in error && typeof error.errorCode === 'string') return error.errorCode;
@@ -269,16 +271,38 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
       const { localPort: sourcePort, finiteAdmission } = sourceTunnelOutcome.value;
       const sourceEnvelope = bindDownloadEnvelope(finiteAdmission);
       const payloads = [{ transferId: receipt.entryTree.operationId, sizeBytes: receipt.prepared.sizeBytes, manifestHash: receipt.prepared.manifestHash }, ...receipt.entryTree.blobs];
+      const payloadByTransferId = new Map(payloads.map(payload => [payload.transferId, payload]));
       const sourceFiles = new Map<string, string>();
-      for (const payload of payloads) {
-        const destinationPath = join(custody, `payload-${sourceFiles.size}`);
-        const candidates = receipt.prepared.endpointCandidates.map(candidate => ({ ...candidate, kind: 'http' as const,
-          url: payloadEndpoint(carrierUrl(candidate.url, sourcePort), payload.transferId) }));
-        await requestDirectPeerTransferToFile({ transferId: payload.transferId, endpointCandidates: candidates, destinationPath,
-          envelope: sourceEnvelope,
-          expectedSizeBytes: payload.sizeBytes, expectedManifestHash: payload.manifestHash, signal: input.signal });
-        sourceFiles.set(payload.transferId, destinationPath);
-      }
+      const downloadAbort = new AbortController();
+      const downloadSignal = input.signal ? AbortSignal.any([input.signal, downloadAbort.signal]) : downloadAbort.signal;
+      let nextDownloadIndex = 0;
+      let firstDownloadError: unknown;
+      let hasDownloadError = false;
+      const downloadWorkers = Math.min(ENTRY_TREE_PAYLOAD_CONCURRENCY, payloads.length);
+      await Promise.all(Array.from({ length: downloadWorkers }, async () => {
+        while (!hasDownloadError) {
+          const index = nextDownloadIndex++;
+          if (index >= payloads.length) return;
+          const payload = payloads[index]!;
+          const destinationPath = join(custody, `payload-${index}`);
+          const candidates = receipt.prepared.endpointCandidates.map(candidate => ({ ...candidate, kind: 'http' as const,
+            url: payloadEndpoint(carrierUrl(candidate.url, sourcePort), payload.transferId) }));
+          try {
+            await requestDirectPeerTransferToFile({ transferId: payload.transferId, endpointCandidates: candidates, destinationPath,
+              envelope: sourceEnvelope,
+              expectedSizeBytes: payload.sizeBytes, expectedManifestHash: payload.manifestHash, signal: downloadSignal });
+            sourceFiles.set(payload.transferId, destinationPath);
+          } catch (error) {
+            if (!hasDownloadError) {
+              hasDownloadError = true;
+              firstDownloadError = error;
+              downloadAbort.abort();
+            }
+            return;
+          }
+        }
+      }));
+      if (hasDownloadError) throw firstDownloadError;
       sourceClosed = true;
       const sourceCandidate = receipt.prepared.endpointCandidates[0];
       if (!sourceCandidate) throw new Error('Entry export endpoints are unavailable');
@@ -300,23 +324,63 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
       destinationTunnel = await openCopyTunnel('destination', { serverId: input.destination.serverId, targetMachineId: input.destination.machineId, signal: input.signal });
       const destinationFormat = selectTransferEnvelopeFormat({ protectedWrite: true });
       const destinationPort = destinationTunnel.localPort;
-      for (const record of imports) {
+      // Pre-validate every import commitment and envelope before launching bounded concurrent uploads.
+      const preparedUploads = imports.map(record => {
         const sourcePath = sourceFiles.get(record.transferId);
-        const descriptor = payloads.find(payload => payload.transferId === record.transferId);
+        const descriptor = payloadByTransferId.get(record.transferId);
         if (!sourcePath || !descriptor || record.prepared.expectedSizeBytes !== descriptor.sizeBytes) throw new Error('Entry payload identity changed');
         const candidate = record.prepared.endpointCandidates[0];
         if (!candidate) throw new Error('Entry import endpoints are unavailable');
         const envelope = bindPreparedUploadEnvelope({ requiredFormat: destinationFormat, recipientPublicKeyBase64: record.prepared.recipientPublicKeyBase64,
-          admission: destinationTunnel.finiteAdmission });
+          admission: destinationTunnel!.finiteAdmission });
         if (envelope.format === 'unavailable') throw machineCarrierUnavailableError();
-        const file = await open(sourcePath, 'r');
-        try {
-          const uploaded = await uploadPreparedFile({ file, prepared: record.prepared, endpoint: carrierUrl(candidate.url, destinationPort), signal: input.signal,
-            envelope,
-            abort: async () => await postJson(appendEndpoint(carrierUrl(candidate.url, destinationPort), 'abort')) });
-          if (!uploaded.success) { retainImports = uploaded.errorCode === 'indeterminate'; return carryActionFailureDiagnostic({ success: false, status: retainImports ? 'unknown' : input.signal?.aborted ? 'cancelled' : 'failed',
-            error: uploaded.error ?? 'Entry payload upload failed', ...(uploaded.errorCode ? { errorCode: uploaded.errorCode } : {}) }, uploaded); }
-        } finally { await file.close(); }
+        return { record, sourcePath, endpoint: carrierUrl(candidate.url, destinationPort), envelope };
+      });
+      const uploadAbort = new AbortController();
+      const uploadSignal = input.signal ? AbortSignal.any([input.signal, uploadAbort.signal]) : uploadAbort.signal;
+      let nextUploadIndex = 0;
+      let firstUploadError: unknown;
+      let hasUploadError = false;
+      let firstUploadFailure: Extract<Awaited<ReturnType<typeof uploadPreparedFile>>, { success: false }> | undefined;
+      let anyIndeterminate = false;
+      const uploadWorkers = Math.min(ENTRY_TREE_PAYLOAD_CONCURRENCY, preparedUploads.length);
+      await Promise.all(Array.from({ length: uploadWorkers }, async () => {
+        while (!hasUploadError && !firstUploadFailure) {
+          const index = nextUploadIndex++;
+          if (index >= preparedUploads.length) return;
+          const item = preparedUploads[index]!;
+          const file = await open(item.sourcePath, 'r');
+          try {
+            const uploaded = await uploadPreparedFile({ file, prepared: item.record.prepared, endpoint: item.endpoint, signal: uploadSignal,
+              envelope: item.envelope,
+              abort: async () => await postJson(appendEndpoint(item.endpoint, 'abort')) });
+            if (!uploaded.success) {
+              if (uploaded.errorCode === 'indeterminate') anyIndeterminate = true;
+              if (!firstUploadFailure) {
+                firstUploadFailure = uploaded;
+                uploadAbort.abort();
+              }
+              return;
+            }
+          } catch (error) {
+            if (!hasUploadError) {
+              hasUploadError = true;
+              firstUploadError = error;
+              uploadAbort.abort();
+            }
+            return;
+          } finally { await file.close(); }
+        }
+      }));
+      if (anyIndeterminate) retainImports = true;
+      if (hasUploadError) throw firstUploadError;
+      if (firstUploadFailure) {
+        return carryActionFailureDiagnostic({
+          success: false,
+          status: retainImports ? 'unknown' : input.signal?.aborted ? 'cancelled' : 'failed',
+          error: firstUploadFailure.error ?? 'Entry payload upload failed',
+          ...(firstUploadFailure.errorCode ? { errorCode: firstUploadFailure.errorCode } : {}),
+        }, firstUploadFailure);
       }
       retainImports = true;
       const observed = ActionOperationGetV1ResponseSchema.parse(await invoke('action.operations.get', { serverId: input.destination.serverId,

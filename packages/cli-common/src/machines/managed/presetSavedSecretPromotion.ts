@@ -133,6 +133,28 @@ async function captureSavedSecretPromotionInventoryV1(params: Readonly<{
   return references.success ? { presets, activeRows, archivedRows, opaquePresetReferences: references.data } : null;
 }
 
+const SAVED_SECRET_PROMOTION_CONCURRENCY = 8;
+
+async function mapWithBoundedConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+  shouldStop?: () => boolean,
+): Promise<Array<R | undefined>> {
+  if (items.length === 0) return [];
+  const results = new Array<R | undefined>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(limit, items.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (!shouldStop?.()) {
+      const index = nextIndex++;
+      if (index >= items.length) return;
+      results[index] = await worker(items[index]!, index);
+    }
+  }));
+  return results;
+}
+
 /** Classify delete references at the keyholding caller; Home cannot inspect sealed bodies. */
 export async function captureManagedMachinePresetSavedSecretReferencesV1(params: Readonly<{
   homeId: string;
@@ -146,21 +168,50 @@ export async function captureManagedMachinePresetSavedSecretReferencesV1(params:
   let unreadableCount = 0;
   const usesSecret = (content: ManagedMachinePresetContentV1) =>
     Object.values(content.setup?.secretRefs?.bindings ?? {}).some(binding => binding.ref === params.resourceRef);
-  for (const preset of inventory.presets) {
-    const projection = projectSourcePreset(preset, params.reader.accountId);
-    if (!projection) { unreadableCount++; continue; }
-    const content = await params.reader.open({ presetId: preset.id, mode: preset.contentEncryptionMode, projection });
-    throwIfAborted(params.signal);
-    if (!content) { unreadableCount++; continue; }
-    if (usesSecret(content)) references.presets.push({ presetId: preset.id });
+  const opaqueReads = [...inventory.activeRows, ...inventory.archivedRows].filter(isManagedOpaquePresetReadV1);
+  const presetStatuses = await mapWithBoundedConcurrency(
+    inventory.presets,
+    SAVED_SECRET_PROMOTION_CONCURRENCY,
+    async (preset): Promise<'unreadable' | 'match' | 'other'> => {
+      throwIfAborted(params.signal);
+      const projection = projectSourcePreset(preset, params.reader.accountId);
+      if (!projection) return 'unreadable';
+      const content = await params.reader.open({ presetId: preset.id, mode: preset.contentEncryptionMode, projection });
+      throwIfAborted(params.signal);
+      if (!content) return 'unreadable';
+      return usesSecret(content) ? 'match' : 'other';
+    },
+    () => Boolean(params.signal?.aborted),
+  );
+  const snapshotStatuses = await mapWithBoundedConcurrency(
+    opaqueReads,
+    SAVED_SECRET_PROMOTION_CONCURRENCY,
+    async (read): Promise<'unreadable' | 'match' | 'other'> => {
+      throwIfAborted(params.signal);
+      const content = await params.reader.open({
+        presetId: read.machine.preset.id,
+        mode: read.machine.preset.contentEncryptionMode,
+        projection: read.presetContent,
+      });
+      throwIfAborted(params.signal);
+      if (!content) return 'unreadable';
+      return usesSecret(content) ? 'match' : 'other';
+    },
+    () => Boolean(params.signal?.aborted),
+  );
+  throwIfAborted(params.signal);
+  for (let index = 0; index < inventory.presets.length; index++) {
+    const status = presetStatuses[index];
+    if (status === 'unreadable') unreadableCount++;
+    else if (status === 'match') references.presets.push({ presetId: inventory.presets[index]!.id });
   }
-  for (const read of [...inventory.activeRows, ...inventory.archivedRows]) {
-    if (!isManagedOpaquePresetReadV1(read)) continue;
-    const content = await params.reader.open({ presetId: read.machine.preset.id,
-      mode: read.machine.preset.contentEncryptionMode, projection: read.presetContent });
-    throwIfAborted(params.signal);
-    if (!content) { unreadableCount++; continue; }
-    if (usesSecret(content)) references.snapshots.push({ managedId: read.machine.id, presetId: read.machine.preset.id });
+  for (let index = 0; index < opaqueReads.length; index++) {
+    const status = snapshotStatuses[index];
+    if (status === 'unreadable') unreadableCount++;
+    else if (status === 'match') {
+      const read = opaqueReads[index]!;
+      references.snapshots.push({ managedId: read.machine.id, presetId: read.machine.preset.id });
+    }
   }
   return { kind: 'ready', opaquePresetReferences: references,
     ...(unreadableCount ? { warning: { code: 'unreadable_references' as const, count: unreadableCount,
@@ -215,71 +266,103 @@ export async function prepareManagedMachinePresetSavedSecretPromotionRewritesV1(
   if (!inventory) return unavailable();
   const { presets, activeRows, archivedRows, opaquePresetReferences } = inventory;
 
-  const sourceRewrites: SavedSecretOpaquePresetRewritesV1['presets'] = [];
-  for (const preset of presets) {
-    const projection = projectSourcePreset(preset, params.reader.accountId);
-    if (projection === null) return unavailable();
-    throwIfAborted(params.signal);
-    const opened = await params.reader.open({ presetId: preset.id, mode: preset.contentEncryptionMode, projection });
-    throwIfAborted(params.signal);
-    if (opened === null) return unavailable();
-    const rewritten = rewriteContent(opened, params.rewrites);
-    if (rewritten === null) return unavailable();
-    if (sameStrictJsonValue(opened, rewritten)) continue;
+  let sourceUnavailable = false;
+  const sourceOutcomes = await mapWithBoundedConcurrency(
+    presets,
+    SAVED_SECRET_PROMOTION_CONCURRENCY,
+    async (preset): Promise<SavedSecretOpaquePresetRewritesV1['presets'][number] | 'unchanged' | 'unavailable'> => {
+      const projection = projectSourcePreset(preset, params.reader.accountId);
+      if (projection === null) { sourceUnavailable = true; return 'unavailable'; }
+      throwIfAborted(params.signal);
+      const opened = await params.reader.open({ presetId: preset.id, mode: preset.contentEncryptionMode, projection });
+      throwIfAborted(params.signal);
+      if (opened === null) { sourceUnavailable = true; return 'unavailable'; }
+      const rewritten = rewriteContent(opened, params.rewrites);
+      if (rewritten === null) { sourceUnavailable = true; return 'unavailable'; }
+      if (sameStrictJsonValue(opened, rewritten)) return 'unchanged';
 
-    const census = await params.reader.readRecipientCensus(recipientCensusInput(preset));
-    throwIfAborted(params.signal);
-    if (census?.kind !== 'ready' || census.contentEncryptionMode !== preset.contentEncryptionMode) return unavailable();
-    const replacement = preset.contentEncryptionMode === 'plain'
-      ? createManagedMachinePresetSavedSecretSourceReferenceRewriteV1({
-        presetId: preset.id, mode: 'plain', projection, rewrites: params.rewrites,
-      })
-      : await params.reader.withE2eeAccountKey(key => createManagedMachinePresetSavedSecretSourceReferenceRewriteV1({
-        presetId: preset.id, mode: 'e2ee', projection, rewrites: params.rewrites,
-        accountId: key.accountId, accountKey: key.accountKey,
-        recipientCensus: census.recipients, randomBytes: params.randomBytes,
-      }));
-    throwIfAborted(params.signal);
-    if (replacement === null) return unavailable();
-    sourceRewrites.push({ presetId: preset.id, expectedRevision: preset.revision,
-      replacement: { content: replacement.content, recipients: [...replacement.recipients] } });
+      const census = await params.reader.readRecipientCensus(recipientCensusInput(preset));
+      throwIfAborted(params.signal);
+      if (census?.kind !== 'ready' || census.contentEncryptionMode !== preset.contentEncryptionMode) {
+        sourceUnavailable = true;
+        return 'unavailable';
+      }
+      const replacement = preset.contentEncryptionMode === 'plain'
+        ? createManagedMachinePresetSavedSecretSourceReferenceRewriteV1({
+          presetId: preset.id, mode: 'plain', projection, rewrites: params.rewrites,
+        })
+        : await params.reader.withE2eeAccountKey(key => createManagedMachinePresetSavedSecretSourceReferenceRewriteV1({
+          presetId: preset.id, mode: 'e2ee', projection, rewrites: params.rewrites,
+          accountId: key.accountId, accountKey: key.accountKey,
+          recipientCensus: census.recipients, randomBytes: params.randomBytes,
+        }));
+      throwIfAborted(params.signal);
+      if (replacement === null) { sourceUnavailable = true; return 'unavailable'; }
+      return {
+        presetId: preset.id,
+        expectedRevision: preset.revision,
+        replacement: { content: replacement.content, recipients: [...replacement.recipients] },
+      };
+    },
+    () => sourceUnavailable || Boolean(params.signal?.aborted),
+  );
+  throwIfAborted(params.signal);
+  if (sourceUnavailable) return unavailable();
+  const sourceRewrites: SavedSecretOpaquePresetRewritesV1['presets'] = [];
+  for (const outcome of sourceOutcomes) {
+    if (outcome === undefined || outcome === 'unavailable') return unavailable();
+    if (outcome !== 'unchanged') sourceRewrites.push(outcome);
   }
 
-  const snapshotRewrites: SavedSecretOpaquePresetRewritesV1['snapshots'] = [];
-  for (const read of [...activeRows, ...archivedRows]) {
-    if (!isManagedOpaquePresetReadV1(read)) continue;
-    const { machine, presetContent } = read;
-    const mode = machine.preset.contentEncryptionMode;
-    throwIfAborted(params.signal);
-    const opened = await params.reader.open({ presetId: machine.preset.id, mode, projection: presetContent });
-    throwIfAborted(params.signal);
-    if (opened === null) return unavailable();
-    const rewritten = rewriteContent(opened, params.rewrites);
-    if (rewritten === null) return unavailable();
-    if (sameStrictJsonValue(opened, rewritten)) continue;
+  const opaqueReads = [...activeRows, ...archivedRows].filter(isManagedOpaquePresetReadV1);
+  let snapshotUnavailable = false;
+  const snapshotOutcomes = await mapWithBoundedConcurrency(
+    opaqueReads,
+    SAVED_SECRET_PROMOTION_CONCURRENCY,
+    async (read): Promise<SavedSecretOpaquePresetRewritesV1['snapshots'][number] | 'unchanged' | 'unavailable'> => {
+      const { machine, presetContent } = read;
+      const mode = machine.preset.contentEncryptionMode;
+      throwIfAborted(params.signal);
+      const opened = await params.reader.open({ presetId: machine.preset.id, mode, projection: presetContent });
+      throwIfAborted(params.signal);
+      if (opened === null) { snapshotUnavailable = true; return 'unavailable'; }
+      const rewritten = rewriteContent(opened, params.rewrites);
+      if (rewritten === null) { snapshotUnavailable = true; return 'unavailable'; }
+      if (sameStrictJsonValue(opened, rewritten)) return 'unchanged';
 
-    const replacement = mode === 'plain'
-      ? createManagedMachinePresetSavedSecretReferenceRewriteV1({ presetId: machine.preset.id,
-        mode: 'plain', projection: presetContent, rewrites: params.rewrites })
-      : await params.reader.withE2eeAccountKey(key => {
-        try {
-          return createManagedMachinePresetSavedSecretReferenceRewriteV1({ presetId: machine.preset.id,
-            mode: 'e2ee', projection: presetContent, rewrites: params.rewrites,
-            accountId: key.accountId, accountKey: key.accountKey, randomBytes: params.randomBytes });
-        } catch {
-          return null;
-        }
-      });
-    throwIfAborted(params.signal);
-    if (replacement === null) return unavailable();
-    snapshotRewrites.push({
-      managedId: machine.id,
-      presetId: machine.preset.id,
-      expectedContentEncryptionMode: mode,
-      expectedContent: presetContent.content,
-      expectedRecipientEnvelope: presetContent.recipientEnvelope,
-      replacementContent: replacement.content,
-    });
+      const replacement = mode === 'plain'
+        ? createManagedMachinePresetSavedSecretReferenceRewriteV1({
+          presetId: machine.preset.id, mode: 'plain', projection: presetContent, rewrites: params.rewrites,
+        })
+        : await params.reader.withE2eeAccountKey(key => {
+          try {
+            return createManagedMachinePresetSavedSecretReferenceRewriteV1({
+              presetId: machine.preset.id, mode: 'e2ee', projection: presetContent, rewrites: params.rewrites,
+              accountId: key.accountId, accountKey: key.accountKey, randomBytes: params.randomBytes,
+            });
+          } catch {
+            return null;
+          }
+        });
+      throwIfAborted(params.signal);
+      if (replacement === null) { snapshotUnavailable = true; return 'unavailable'; }
+      return {
+        managedId: machine.id,
+        presetId: machine.preset.id,
+        expectedContentEncryptionMode: mode,
+        expectedContent: presetContent.content,
+        expectedRecipientEnvelope: presetContent.recipientEnvelope,
+        replacementContent: replacement.content,
+      };
+    },
+    () => snapshotUnavailable || Boolean(params.signal?.aborted),
+  );
+  throwIfAborted(params.signal);
+  if (snapshotUnavailable) return unavailable();
+  const snapshotRewrites: SavedSecretOpaquePresetRewritesV1['snapshots'] = [];
+  for (const outcome of snapshotOutcomes) {
+    if (outcome === undefined || outcome === 'unavailable') return unavailable();
+    if (outcome !== 'unchanged') snapshotRewrites.push(outcome);
   }
 
   const rewrites = SavedSecretOpaquePresetRewritesV1Schema.safeParse({

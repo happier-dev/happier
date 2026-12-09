@@ -56,6 +56,12 @@ const endpointPermissions = {
 type EndpointScope = keyof typeof endpointPermissions;
 type EndpointCredential = { base: string; token: string; expiresAt: number };
 
+// Linux MAX_ARG_STRLEN is 128 KiB per env/argv entry and default pipe capacity
+// is 64 KiB; 48 KiB raw bytes (65,536 base64 chars) fits safely inside both
+// without touching guest disk or minting a separate stdin endpoint credential.
+const DOCKER_CLOUD_INLINE_STDIN_MAX_BYTES = 48 * 1024;
+const DOCKER_CLOUD_INLINE_STDIN_ENV = 'HAPPIER_DOCKER_CLOUD_STDIN_B64';
+
 /** One invocation owns one account selection and token exchange; no persistent token cache. */
 export type CloudContext = Pick<PluginInvocationContext, 'signal' | 'invokedAtMs'> & {
   services: Pick<PluginInvocationContext['services'], 'http' | 'connectedAccounts'>;
@@ -252,14 +258,28 @@ export function createCloudClient(context: CloudContext) {
       return { kind: 'process-configured' };
     }
     let argv = input.argv;
+    let env: Readonly<Record<string, string>> | undefined;
+    let scope: 'exec' | 'stdin' = 'exec';
     if (input.inputBase64 !== undefined) {
-      const temporary = await execute(input.resource, ['mktemp', '-d'], undefined, 'stdin');
-      const directory = Buffer.from(temporary.stdout, 'base64').toString('utf8').trim();
-      if (temporary.exitCode !== 0 || temporary.incomplete || !/^\/[^\r\n]+$/.test(directory)) return invalidResponse();
-      await putFile(input.resource, directory + '/stdin', Buffer.from(input.inputBase64, 'base64'), 0o600, 'stdin');
-      argv = ['sh', '-c', 'trap ' + quote('rm -rf -- ' + quote(directory)) + ' EXIT; ' + input.argv.map(quote).join(' ') + ' <' + quote(directory + '/stdin')];
+      const stdinBytes = Buffer.from(input.inputBase64, 'base64');
+      if (stdinBytes.byteLength === 0) {
+        argv = ['sh', '-c', input.argv.map(quote).join(' ') + ' < /dev/null'];
+      } else if (stdinBytes.byteLength <= DOCKER_CLOUD_INLINE_STDIN_MAX_BYTES) {
+        // Carry small/medium stdin in a transient private env var (never argv)
+        // and unset it before executing the child command so only 1 guest RTT runs
+        // and the warm 'exec' endpoint credential is reused.
+        argv = ['sh', '-c', `__h_in="$${DOCKER_CLOUD_INLINE_STDIN_ENV}"; unset ${DOCKER_CLOUD_INLINE_STDIN_ENV}; printf '%s' "$__h_in" | base64 -d | ` + input.argv.map(quote).join(' ')];
+        env = { [DOCKER_CLOUD_INLINE_STDIN_ENV]: stdinBytes.toString('base64') };
+      } else {
+        scope = 'stdin';
+        const temporary = await execute(input.resource, ['mktemp', '-d'], undefined, 'stdin');
+        const directory = Buffer.from(temporary.stdout, 'base64').toString('utf8').trim();
+        if (temporary.exitCode !== 0 || temporary.incomplete || !/^\/[^\r\n]+$/.test(directory)) return invalidResponse();
+        await putFile(input.resource, directory + '/stdin', stdinBytes, 0o600, 'stdin');
+        argv = ['sh', '-c', 'trap ' + quote('rm -rf -- ' + quote(directory)) + ' EXIT; ' + input.argv.map(quote).join(' ') + ' <' + quote(directory + '/stdin')];
+      }
     }
-    const result = await execute(input.resource, argv, undefined, input.inputBase64 === undefined ? 'exec' : 'stdin');
+    const result = await execute(input.resource, argv, env, scope);
     return { termination: { observed: { kind: 'exit', exitCode: result.exitCode }, requestedBy: { kind: 'none' } },
       stdoutBase64: result.stdout, stderrBase64: result.stderr, stdoutTruncated: result.incomplete, stderrTruncated: result.incomplete };
   }

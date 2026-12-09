@@ -5,6 +5,7 @@ import type { GuardKeepReasonV1, MachineGuardLadderV1 } from '@happier-dev/proto
 import { formatMachineCountdown, formatMachineDuration } from '@/components/machines/durationWords';
 import { parsePolicyDuration } from '@/components/machines/policy/policyDuration';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
+import { formatCachedMachineDateTime } from '@/components/machines/machineDateFormatCache';
 import { getPreferredLanguage, t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 
@@ -78,9 +79,11 @@ export function guardLevelWord(level: 'elevated' | 'critical'): string {
     return t(level === 'critical' ? 'machineGuard.memory.levelWordCritical' : 'machineGuard.memory.levelWordElevated');
 }
 
+const GUARD_CLOCK_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit' };
+
 /** "15:04": a clock time as the reader's language says it. */
 export function formatGuardClock(at: number): string {
-    return new Intl.DateTimeFormat(getPreferredLanguage(), { hour: '2-digit', minute: '2-digit' }).format(at);
+    return formatCachedMachineDateTime(at, getPreferredLanguage(), GUARD_CLOCK_FORMAT_OPTIONS);
 }
 
 export const formatGuardCountdown = formatMachineCountdown;

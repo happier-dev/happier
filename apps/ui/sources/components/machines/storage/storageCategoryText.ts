@@ -1,5 +1,6 @@
 import type { MachineStoragePolicyV1 } from '@happier-dev/protocol/storage/storageV1';
 
+import { formatCachedMachineDateTime } from '@/components/machines/machineDateFormatCache';
 import { getPreferredLanguage, t } from '@/text';
 
 import { isStorageCategoryPartial, readStorageCategoryFact, type StorageCategory } from './storageViewModel';
@@ -36,7 +37,9 @@ export function describeStorageCategoryFacts(category: StorageCategory, policy: 
     return isStorageCategoryPartial(category) ? `${line} · ${t('machineStorage.breakdown.notFullyCounted')}` : line;
 }
 
+const STORAGE_DAY_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' };
+
 /** "Oct 17": a day as the Trash empties on it, in the reader's language. */
 export function formatStorageDay(at: number): string {
-    return new Intl.DateTimeFormat(getPreferredLanguage(), { month: 'short', day: 'numeric' }).format(at);
+    return formatCachedMachineDateTime(at, getPreferredLanguage(), STORAGE_DAY_FORMAT_OPTIONS);
 }

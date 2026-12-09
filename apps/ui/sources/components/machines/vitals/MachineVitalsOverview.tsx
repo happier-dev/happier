@@ -82,20 +82,40 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
     runtimePresence?: MachineRuntimePresence;
   }>,
 ) {
-  const machine = useServerScopedMachine(props.serverId, props.machine.id) ?? props.machine;
+  const machineId = props.machine.id;
+  const selectVitalsMachine = React.useMemo(() => {
+    let previous: Readonly<{ daemonState: unknown; daemonStateVersion: number | null; isShared: boolean }> | null = null;
+    return (current: Machine | null) => {
+      const source = current ?? props.machine;
+      const daemonState: unknown = source.daemonState;
+      const daemonStateVersion = source.daemonStateVersion ?? null;
+      const isShared = source.isShared === true;
+      if (
+        previous
+        && Object.is(previous.daemonState, daemonState)
+        && previous.daemonStateVersion === daemonStateVersion
+        && previous.isShared === isShared
+      ) {
+        return previous;
+      }
+      previous = { daemonState, daemonStateVersion, isShared };
+      return previous;
+    };
+  }, [props.machine]);
+  const vitalsMachine = useServerScopedMachine(props.serverId, machineId, selectVitalsMachine);
   const language = usePreferredLanguage();
-  const daemonState: unknown = machine.daemonState;
+  const daemonState: unknown = vitalsMachine.daemonState;
   const published = React.useMemo(
     () => readMachinePublishedResources(daemonState),
     [daemonState],
   );
   const [range] = useMachineVitalsRange();
   // Off is the person's choice, not a failure: nothing here demands a read while it holds.
-  const monitoring = useMachineMonitoringMode({ serverId: props.serverId, machineId: machine.id });
+  const monitoring = useMachineMonitoringMode({ serverId: props.serverId, machineId });
   const overview = useMachineVitalsOverview({
     serverId: props.serverId,
-    machineId: machine.id,
-    daemonStateVersion: machine.daemonStateVersion ?? null,
+    machineId,
+    daemonStateVersion: vitalsMachine.daemonStateVersion,
     range,
     enabled: props.online === true && monitoring !== 'off',
   });
@@ -132,12 +152,12 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
   if (props.online === null && view.kind !== 'ready') return <SurfaceStateCard kind="unavailable" title={t('common.unknown')} />;
   if (view.kind === 'offline_empty') return offlineBanner;
   // Monitoring itself is set in Settings (machine-surfaces-1204 b5); the vitals keep the Alerts line in their sheet's foot (b1).
-  const alertsFoot = <MachineAlertsRow serverId={props.serverId} machineId={machine.id} machineName={props.machineName} />;
+  const alertsFoot = <MachineAlertsRow serverId={props.serverId} machineId={machineId} machineName={props.machineName} />;
   if (view.kind === 'monitoring_off') {
     // What it read before stays, as of its time (the range bar's chip says when); nothing reads, so no range.
     return (
       <>
-        <MachineMonitoringOffCard serverId={props.serverId} machineId={machine.id} machineName={props.machineName}
+        <MachineMonitoringOffCard serverId={props.serverId} machineId={machineId} machineName={props.machineName}
           held={view.sample !== null} />
         {view.sample ? (
           <ItemGroup header="none" surface="none">
@@ -163,7 +183,8 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
       <MachineVitalsStateCard
         view={view}
         serverId={props.serverId}
-        machine={machine}
+        machineId={machineId}
+        isShared={vitalsMachine.isShared}
         machineName={props.machineName}
         onRetry={retry}
       />
@@ -203,7 +224,7 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
             />
             <MachineOverviewDiskTile
               serverId={props.serverId}
-              machineId={machine.id}
+              machineId={machineId}
               online={props.online}
               sample={view.sample}
               attention={attention}
@@ -223,7 +244,7 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
         <MachineOverviewProcesses
           online={props.online}
           serverId={props.serverId}
-          machineId={machine.id}
+          machineId={machineId}
           machineName={props.machineName}
           offline={props.online === false}
           nativePresenceWord={props.nativePresenceWord}
@@ -338,7 +359,8 @@ function MachineVitalsStateCard(
       { kind: 'older_happier' | 'unavailable' | 'offline_empty' }
     >;
     serverId: string;
-    machine: Machine;
+    machineId: string;
+    isShared: boolean;
     machineName: string;
     onRetry: () => void;
   }>,
@@ -351,11 +373,11 @@ function MachineVitalsStateCard(
     router.push(
       machinePageHref({
         door,
-        target: { machineId: props.machine.id, serverId: props.serverId },
+        target: { machineId: props.machineId, serverId: props.serverId },
         page: 'doctor',
       }) as never,
     );
-  }, [door, props.machine.id, props.serverId, router]);
+  }, [door, props.machineId, props.serverId, router]);
   if (view.kind === 'offline_empty') {
     return (
       <ItemGroup surface="none">
@@ -371,7 +393,7 @@ function MachineVitalsStateCard(
     );
   }
   if (view.kind === 'older_happier') {
-    const shared = props.machine.isShared === true;
+    const shared = props.isShared;
     return (
       <ItemGroup header="none">
         <SurfaceStateCard

@@ -18,6 +18,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { DEFAULT_MACHINE_GUARD_ACTIVITY_QUERY, type MachineGuardActivityQuery } from '@/sync/domains/machines/guard/machineGuardRpc';
 import { useMachineGuardActivity } from '@/sync/domains/machines/guard/useMachineGuardView';
+import { formatCachedMachineDateTime } from '@/components/machines/machineDateFormatCache';
 import { getPreferredLanguage, t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
@@ -147,13 +148,15 @@ export const MachineActivityPage = React.memo(function MachineActivityPage(props
     );
 });
 
+const ACTIVITY_DAY_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = { weekday: 'long', month: 'long', day: 'numeric' };
+
 /** "Today", "Yesterday", "Monday, October 6". */
 function formatActivityDay(dayStart: number): string {
     const today = new Date(); today.setHours(0, 0, 0, 0);
     const delta = Math.round((today.getTime() - dayStart) / 86_400_000);
     if (delta === 0) return t('machineGuard.activity.today');
     if (delta === 1) return t('machineGuard.activity.yesterday');
-    return new Intl.DateTimeFormat(getPreferredLanguage(), { weekday: 'long', month: 'long', day: 'numeric' }).format(dayStart);
+    return formatCachedMachineDateTime(dayStart, getPreferredLanguage(), ACTIVITY_DAY_FORMAT_OPTIONS);
 }
 
 /**
