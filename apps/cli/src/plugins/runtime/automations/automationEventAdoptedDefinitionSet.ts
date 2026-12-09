@@ -1626,6 +1626,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
             ...baseWithoutEnvelope,
             triggerEvidenceEnvelope: triggerEvidence,
             ...(workflowSubject === undefined ? {} : { workflowSubject }),
+            ...(definition.overlapPolicy === undefined ? {} : { overlapPolicy: definition.overlapPolicy }),
             outcome: { kind: 'matched' },
           };
         };

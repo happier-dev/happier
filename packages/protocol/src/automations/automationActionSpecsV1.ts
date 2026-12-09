@@ -6,6 +6,7 @@ import { AutomationSubjectV1Schema, AutomationSubjectContextV1Schema } from './a
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { AutomationObservationOnlyIntentV1Schema } from './automationEventSetupResultV1.js';
+import { AutomationOverlapPolicyV1Schema } from './automationTriggerDefinition.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 
 import { ACTION_ID_FAMILIES_V1 } from '../actions/actionIds.js';
@@ -95,6 +96,7 @@ export const AutomationEventSourceDefinitionV1Schema = lazyZodSchema(() => z.str
   sourceConfig: asProtocolZod(AutomationEventSourceConfigV1Schema),
   observationTransport: AutomationEventSourceObservationTransportV1Schema,
   filter: zMini.nullable(AutomationEventFilterV1Schema),
+  overlapPolicy: zMini.optional(AutomationOverlapPolicyV1Schema),
   maximumObservationAgeMs: zMini.nullable(NONNEGATIVE_SAFE_INTEGER_SCHEMA),
 }));
 export type AutomationEventSourceDefinitionV1 = z.infer<typeof AutomationEventSourceDefinitionV1Schema>;

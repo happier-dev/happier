@@ -411,4 +411,32 @@ describe('runWorkflowCodeStep', () => {
       clearTimeout(timer);
     }
   });
+
+  it('D1-R5-STOP: cancels during preparation before spawning the worker process', async () => {
+    const connection: ScriptToolConnection = { execute: vi.fn(), close: vi.fn() };
+    const controller = new AbortController();
+    const spawnSpy = vi.fn(() => {
+      throw new Error('spawn must not be called after abort during preparation');
+    });
+    const result = await runWorkflowCodeStep({
+      code: 'return { outcome: "continue" };',
+      placement: 'sandbox',
+      connection,
+      signal: controller.signal,
+      timeoutMs: 10_000,
+      workspaceSource: {
+        kind: 'target',
+        resolveExecutable: async () => {
+          controller.abort(new Error('cancelled_during_prepare'));
+          return await new Promise<string | null>(() => {});
+        },
+        spawn: spawnSpy as never,
+      },
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errorCode).toBe('cancelled');
+    }
+    expect(spawnSpy).not.toHaveBeenCalled();
+  });
 });

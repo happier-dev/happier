@@ -1202,4 +1202,229 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     expect(notifyRow?.lifecycle).toBe('failed');
     expect(notifyRow?.reason).toBe('notification_delivery_failed');
   });
+
+  it('D1-R5-APPROVAL: blocks and waits for configured Ask approval BEFORE launching the Code worker even when readApprovedOperation is wired', async () => {
+    const { createActionExecutor, ActionsSettingsV1Schema } = await import('@happier-dev/protocol');
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const events: string[] = [];
+    let approvalCreatedCount = 0;
+    const executor = createActionExecutor({
+      readApprovedOperation: async () => null,
+      approvalsCreate: async () => {
+        approvalCreatedCount += 1;
+        events.push('approval_created');
+        return { artifactId: 'code-ask-artifact-1' };
+      },
+      machineCommandRun: async () => {
+        events.push('unexpected_machine_command_run');
+        return { ok: true, stdout: '', stderr: '', exitCode: 0 };
+      },
+    } as never);
+
+    const coordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      action: {
+        executor,
+        buildContext: async (execution) => ({
+          surface: 'agent',
+          authority: 'account_automation',
+          serverId: 'home-1',
+          runtimeAccountId: 'acct-1',
+          executionRunTargetMachineId: execution.workspace.machineId,
+          executionRunWorkflowRunId: execution.runId,
+          actionCaller: {
+            kind: 'workflowRun',
+            runId: execution.runId,
+            authorization: execution.authorization,
+            authenticatedStarterV1: {
+              requestRef: 'authenticated-start',
+              requester: { serverId: 'home-1', accountId: 'acct-1' },
+            },
+          },
+          actionsSettings: ActionsSettingsV1Schema.parse({
+            v: 1,
+            actions: {
+              'machines.command.run': { approvalRequiredSurfaces: ['agent'] },
+            },
+          }),
+        }),
+        observeApproval: async ({ artifactId }) => {
+          events.push(`observe:${artifactId}`);
+          return { ok: true, result: { approved: true } };
+        },
+        observeRun: async () => ({ kind: 'outcome_uncertain', code: 'unused' }),
+      },
+    });
+
+    const outcome = await coordinator.run({
+      runId: 'd1-r5-code-ask-run',
+      inputs: {},
+      definition: {
+        version: 1,
+        inputs: [],
+        defaults: { agentTarget },
+        blocks: [
+          {
+            kind: 'code',
+            id: 'guarded-code',
+            code: 'return { outcome: "continue", summary: "ran-after-approval" };',
+            timeoutMs: 10_000,
+            input: [],
+          },
+        ],
+        finalOutput: { kind: 'result', producer: { blockId: 'guarded-code', scope: { kind: 'current' } }, path: [] },
+      },
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    });
+
+    expect(outcome.state, JSON.stringify(outcome)).toBe('succeeded');
+    expect(approvalCreatedCount).toBe(1);
+    expect(events).toEqual(['approval_created', 'observe:code-ask-artifact-1']);
+  });
+
+  it('D1-R5-RECOVERY: settles a reclaimed running Code invocation as outcome_uncertain instead of relaunching side effects', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const { workflowInvocationKey } = await import('./coordinator');
+    const runId = 'd1-r5-reclaim-code-run';
+    await store.ensureIntent({
+      key: workflowInvocationKey({ runId, blockId: 'side-effect-code', scope: [], attempt: 0 }),
+      recordId: 'inv-code-reclaimed-1',
+      acceptedAtMs: Date.now(),
+      runId,
+      blockId: 'side-effect-code',
+      blockKind: 'code',
+      path: { blockId: 'side-effect-code', scope: [] },
+      attempt: 0,
+      lifecycle: 'running',
+      memberOrdinal: '0',
+    });
+
+    const toolCalls: string[] = [];
+    const coordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      codeModeConnection: {
+        execute: async (operation) => {
+          toolCalls.push(operation);
+          return { ok: true, result: null };
+        },
+        close: () => undefined,
+      },
+    });
+
+    const outcome = await coordinator.run({
+      runId,
+      inputs: {},
+      definition: {
+        version: 1,
+        inputs: [],
+        defaults: { agentTarget },
+        blocks: [
+          {
+            kind: 'code',
+            id: 'side-effect-code',
+            code: 'await happier.action.spec.search({ query: "x" }); return { outcome: "continue" };',
+            timeoutMs: 10_000,
+            input: [],
+          },
+        ],
+      },
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    });
+
+    expect(outcome.state).toBe('outcome_uncertain');
+    expect(toolCalls).toEqual([]);
+    const settled = await store.readCurrent({ runId, blockId: 'side-effect-code', scope: [], memberOrdinal: '0' });
+    expect(settled?.lifecycle).toBe('outcome_uncertain');
+  });
+
+  it('D1-R6-FINGERPRINT: evaluates non-result (input.*) observationFingerprint before downstream work', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executedSteps: string[] = [];
+    const coordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      executeStep: async (params) => {
+        executedSteps.push(params.step.id);
+        await params.beforeInputAdmission();
+        return { kind: 'completed', result: 'done' };
+      },
+    });
+
+    const definition = {
+      version: 1 as const,
+      inputs: [{ name: 'snapshot', valueType: 'string' as const, required: true }],
+      defaults: { agentTarget },
+      observationFingerprint: { kind: 'input' as const, name: 'snapshot' },
+      blocks: [
+        {
+          kind: 'step' as const,
+          id: 'downstream',
+          document: { text: 'Should be skipped when unchanged.', references: [], attachments: [] },
+          input: [],
+          result: { kind: 'text' as const },
+          execution: { conversation: { kind: 'fresh' as const } },
+        },
+      ],
+    };
+
+    const skipped = await coordinator.run({
+      runId: 'd1-r6-input-fp-unchanged',
+      inputs: { snapshot: 'fp-v1' },
+      definition,
+      previousObservationFingerprint: { fingerprint: 'fp-v1' },
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    });
+    expect(skipped).toMatchObject({
+      state: 'skipped',
+      reason: 'unchanged',
+      skippedReason: 'unchanged',
+    });
+    expect(executedSteps).toEqual([]);
+
+    const ran = await coordinator.run({
+      runId: 'd1-r6-input-fp-changed',
+      inputs: { snapshot: 'fp-v2' },
+      definition,
+      previousObservationFingerprint: { fingerprint: 'fp-v1' },
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    });
+    expect(ran.state).toBe('succeeded');
+    expect(executedSteps).toEqual(['downstream']);
+  });
+
+  it('D1-R5-BROKER: fails closed for foreign requester without live RequesterAccountActionContext (never falling back to installed Account)', async () => {
+    const { openWorkflowCodeModeMcpBroker } = await import('./daemonRuntime');
+    await expect(openWorkflowCodeModeMcpBroker({
+      directory: process.cwd(),
+      context: {
+        surface: 'agent',
+        authority: 'account_automation',
+        runtimeAccountId: 'acct-foreign',
+        externalActionCredential: { accountId: 'acct-foreign', principalId: 'acct-foreign', credentialId: 'tok-1', grant: {} as never },
+      },
+      signal: new AbortController().signal,
+      installedAccountId: 'acct-installed',
+      installedCredentials: { token: 'installed-token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      machineId: 'machine-1',
+      serverId: 'home-1',
+      isAcceptedAuthorizationCurrent: async () => true,
+    })).rejects.toMatchObject({
+      code: 'requester_account_context_unavailable',
+    });
+  });
 });

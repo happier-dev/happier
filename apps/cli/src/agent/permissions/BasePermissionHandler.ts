@@ -1865,12 +1865,46 @@ export abstract class BasePermissionHandler {
         const requestIdFor = (response: PermissionResponse): string => (
             typeof response?.id === 'string' ? response.id : ''
         );
+        const resolveVerifiedAutomationAttribution = (
+            rpcContext: RpcHandlerContext | undefined,
+        ): import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').SessionPermissionAutomationAttributionV1 | null => {
+            const localCaller = rpcContext?.localActionContext?.actionCaller;
+            if (localCaller?.kind === 'workflowRun') {
+                const triggerId = localCaller.automation?.cause?.kind === 'trigger'
+                    ? localCaller.automation.cause.triggerId
+                    : undefined;
+                return {
+                    workflowRunId: localCaller.runId,
+                    ...(localCaller.workflowId ? { workflowDefinitionId: localCaller.workflowId } : {}),
+                    ...(localCaller.automation?.automationId ? { automationId: localCaller.automation.automationId } : {}),
+                    ...(triggerId ? { triggerId } : {}),
+                };
+            }
+            if (localCaller?.kind === 'automationRun') {
+                const triggerId = localCaller.cause?.kind === 'trigger' ? localCaller.cause.triggerId : undefined;
+                return {
+                    automationId: localCaller.automationId,
+                    ...(triggerId ? { triggerId } : {}),
+                };
+            }
+            const externalWorkflowOrigin = rpcContext?.callerInputAuthorization?.binding?.workflowActionOrigin;
+            if (externalWorkflowOrigin) {
+                return {
+                    workflowRunId: externalWorkflowOrigin.runId,
+                };
+            }
+            return null;
+        };
         const handleAttributedPermissionResponse = async (
             response: PermissionResponse,
             rpcContext?: RpcHandlerContext,
             expectedRequestKind?: 'permission' | 'user_action',
         ): Promise<PermissionRespondRpcResult> => {
             const permissionDecisionActorV1 = this.resolvePresentUserPermissionActor(rpcContext);
+            const verifiedAutomation = resolveVerifiedAutomationAttribution(rpcContext);
+            const isNonPerson = verifiedAutomation !== null
+                || (rpcContext?.callerAuthority !== undefined && rpcContext.callerAuthority !== 'present_user')
+                || (rpcContext?.localActionContext?.authority !== undefined && rpcContext.localActionContext.authority !== 'present_user');
             // The predecessor's single method carries both kinds. Its codec
             // adapter must not bypass the canonical question authority owner.
             const context = expectedRequestKind === undefined
@@ -1879,7 +1913,7 @@ export abstract class BasePermissionHandler {
                 kind: resolveAgentRequestKind(context.toolName, context.kind, context.questionV1), source: context.source,
             }) === 'user_action_required'
                 && (rpcContext?.sessionActionOrigin || permissionDecisionActorV1)) {
-                return await handleUserActionAnswer(response, rpcContext, permissionDecisionActorV1 ?? undefined);
+                return await handleUserActionAnswer(response, rpcContext, !isNonPerson ? (permissionDecisionActorV1 ?? undefined) : undefined);
             }
             if (!permissionDecisionActorV1) {
                 return {
@@ -1888,7 +1922,7 @@ export abstract class BasePermissionHandler {
                     requestId: requestIdFor(response),
                 } as const;
             }
-            if (expectedRequestKind === 'permission') {
+            if (expectedRequestKind === 'permission' && !isNonPerson) {
                 const actionOutcome = await (this.session as AgentStateRequestStoreBindableSession)
                     .respondToSessionActionConfirmation?.(response, permissionDecisionActorV1);
                 if (actionOutcome === 'resolved') return undefined;
@@ -1901,11 +1935,11 @@ export abstract class BasePermissionHandler {
                 }
             }
             const effectiveDecisionActor: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionDecisionActorV1 =
-                response.automationAttribution
+                isNonPerson
                     ? {
                         kind: 'automation',
                         accountId: permissionDecisionActorV1.accountId,
-                        ...response.automationAttribution,
+                        ...(verifiedAutomation ?? {}),
                     }
                     : permissionDecisionActorV1;
             const outcome = await this.handleIncomingPermissionResponse(response, {
@@ -2011,7 +2045,9 @@ export abstract class BasePermissionHandler {
             permissionDecisionActorV1?: SocketRpcSessionPermissionRespondAuthorizationContext['actor'],
         ): Promise<PermissionRespondRpcResult> => {
             if (rpcContext?.sessionActionOrigin) return await handleManagerQuestionResponse(response.id, rpcContext, response);
-            const nonPerson = (rpcContext?.callerAuthority !== undefined && rpcContext.callerAuthority !== 'present_user')
+            const verifiedAutomation = resolveVerifiedAutomationAttribution(rpcContext);
+            const nonPerson = verifiedAutomation !== null
+                || (rpcContext?.callerAuthority !== undefined && rpcContext.callerAuthority !== 'present_user')
                 || (rpcContext?.localActionContext?.authority !== undefined && rpcContext.localActionContext.authority !== 'present_user');
             const tokenQuestionContext = nonPerson ? this.requestCoordinator.getResponseContext(response.id) : null;
             const isTokenQuestionAnswerEligible = (): boolean => {
@@ -2027,35 +2063,46 @@ export abstract class BasePermissionHandler {
                     && context && context.createdAt === tokenQuestionContext?.createdAt
                     && isAgentStructuredQuestionRequest(context) && context.questionV1?.lasting !== true);
             };
-            if (nonPerson && !isTokenQuestionAnswerEligible()) {
+            const verifiedAutomationActor = nonPerson && verifiedAutomation
+                ? this.resolvePresentUserPermissionActor(rpcContext)
+                : null;
+            const isVerifiedWorkflowQuestionAnswerEligible = (): boolean => {
+                const context = this.requestCoordinator.getResponseContext(response.id);
+                return Boolean(!rpcContext?.signal.aborted && verifiedAutomation && verifiedAutomationActor
+                    && context && context.createdAt === tokenQuestionContext?.createdAt
+                    && isAgentStructuredQuestionRequest(context) && context.questionV1?.lasting !== true);
+            };
+            const workflowQuestionEligible = nonPerson && isVerifiedWorkflowQuestionAnswerEligible();
+            const tokenQuestionEligible = nonPerson && !workflowQuestionEligible && isTokenQuestionAnswerEligible();
+            if (nonPerson && !workflowQuestionEligible && !tokenQuestionEligible) {
                 return questionAnswerRefusal(response.id, rpcContext, 'token_ineligible');
             }
             permissionDecisionActorV1 ??= !nonPerson
                 ? this.resolvePresentUserPermissionActor(rpcContext) ?? undefined : undefined;
             const effectiveDecisionActor: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionDecisionActorV1 | undefined =
-                response.automationAttribution && permissionDecisionActorV1
+                workflowQuestionEligible && verifiedAutomation && verifiedAutomationActor
                     ? {
                         kind: 'automation',
-                        accountId: permissionDecisionActorV1.accountId,
-                        ...response.automationAttribution,
+                        accountId: verifiedAutomationActor.accountId,
+                        ...verifiedAutomation,
                     }
                     : permissionDecisionActorV1;
             const effectiveAnsweredBy: SessionQuestionHandlerV1 | undefined =
-                !nonPerson && permissionDecisionActorV1
-                    ? response.automationAttribution
-                        ? {
-                            kind: 'automation',
-                            accountId: permissionDecisionActorV1.accountId,
-                            ...(response.automationAttribution.workflowRunId ? { workflowRunId: response.automationAttribution.workflowRunId } : {}),
-                            ...(response.automationAttribution.automationId ? { automationId: response.automationAttribution.automationId } : {}),
-                        }
-                        : { kind: 'person' as const, accountId: permissionDecisionActorV1.accountId }
-                    : undefined;
+                workflowQuestionEligible && verifiedAutomation && verifiedAutomationActor
+                    ? {
+                        kind: 'automation',
+                        accountId: verifiedAutomationActor.accountId,
+                        ...(verifiedAutomation.workflowRunId ? { workflowRunId: verifiedAutomation.workflowRunId } : {}),
+                        ...(verifiedAutomation.automationId ? { automationId: verifiedAutomation.automationId } : {}),
+                    }
+                    : !nonPerson && permissionDecisionActorV1
+                        ? { kind: 'person' as const, accountId: permissionDecisionActorV1.accountId }
+                        : undefined;
             const outcome = await this.handleIncomingPermissionResponse(response, {
                 expectedRequestKind: 'user_action',
                 ...(effectiveDecisionActor ? { permissionDecisionActorV1: effectiveDecisionActor } : {}),
                 ...(effectiveAnsweredBy ? { answeredBy: effectiveAnsweredBy } : {}),
-                ...(nonPerson ? { isCurrent: isTokenQuestionAnswerEligible } : {}),
+                ...(nonPerson ? { isCurrent: workflowQuestionEligible ? isVerifiedWorkflowQuestionAnswerEligible : isTokenQuestionAnswerEligible } : {}),
             });
             if (outcome.status === 'not_found') {
                 return {

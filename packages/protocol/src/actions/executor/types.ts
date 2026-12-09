@@ -395,6 +395,8 @@ export type ActionPreparedInvocation = Readonly<{
 export type ActionPrepareOptions = Readonly<{
   /** Inspect the normalized review before creating approval custody. Running still admits ordinary review. */
   reviewOnly?: true;
+  /** Resolve workflow approval during prepare when the caller already recorded its invocation and will not dispatch the prepared effect. */
+  resolveWorkflowApproval?: true;
 }>;
 
 /** Host-local operation presentation; normalizedInput is never a provider/tool-result projection. */

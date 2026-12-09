@@ -1156,6 +1156,8 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         let resolvedObservationFingerprint: string | undefined;
         let observationSkippedUnchanged = false;
         const observationFingerprintRef = definition.observationFingerprint;
+        const observationEvaluatesBeforeBody = observationFingerprintRef !== undefined
+          && observationFingerprintRef.kind !== 'result';
         const observationProducerIndex = observationFingerprintRef?.kind === 'result'
           ? definition.blocks.findIndex((b) => b.id === observationFingerprintRef.producer.blockId)
           : -1;
@@ -1181,7 +1183,8 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           return false;
         };
         await executeWorkflowBody(root, runContext, async () => {
-          if (observationProducerIndex !== -1 && observationProducerIndex < frontier.nextBlockOrdinal) {
+          if (observationEvaluatesBeforeBody
+            || (observationProducerIndex !== -1 && observationProducerIndex < frontier.nextBlockOrdinal)) {
             if (await evaluateObservationFingerprint()) return;
           }
           for (let index = frontier.nextBlockOrdinal; index < definition.blocks.length; index += 1) {
@@ -2576,6 +2579,16 @@ async function executeCodeBlock(
   if (admitted) {
     const priorFailure = persistedFailure(admitted, context.automationCause);
     if (priorFailure) throw priorFailure;
+    // A reclaimed in-flight Code invocation may already have started side effects;
+    // settle as outcome_uncertain through the canonical store owner instead of relaunching.
+    if (admitted.lifecycle !== 'pending') {
+      await context.deps.store.commitFact({
+        key: admitted.key,
+        lifecycle: 'outcome_uncertain',
+        reason: 'outcome_uncertain',
+      });
+      throw new WorkflowLeafFailure('outcome_uncertain', 'outcome_uncertain');
+    }
   }
   await context.deps.waitForNewWorkAdmission?.(context.signal);
   assertWorkflowAbortSignal(context);
@@ -2669,6 +2682,7 @@ async function executeCodeBlock(
         'machines.command.run',
         { command: `happier-workflow-code:${block.id}` },
         actionContext!,
+        { resolveWorkflowApproval: true },
       ),
     );
     if (prepared.kind === 'settled') {

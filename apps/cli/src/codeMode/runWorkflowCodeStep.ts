@@ -241,25 +241,106 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
       ? params.maxLogBytes
       : DEFAULT_WORKFLOW_CODE_STEP_MAX_LOG_BYTES;
 
+  const buildCancelledResult = (): WorkflowCodeStepResult => ({
+    ok: false,
+    errorCode: 'cancelled',
+    error: params.signal?.reason instanceof Error ? params.signal.reason.message : 'Cancelled.',
+    calls: [],
+    logs: '',
+  });
+
   if (params.signal?.aborted) {
-    return {
-      ok: false,
-      errorCode: 'cancelled',
-      error: params.signal.reason instanceof Error ? params.signal.reason.message : 'Cancelled.',
-      calls: [],
-      logs: '',
-    };
+    return buildCancelledResult();
   }
 
+  let preparationAborted = false;
+  let rejectPreparationAbort: (() => void) | null = null;
+  const onPreparationAbort = () => {
+    preparationAborted = true;
+    rejectPreparationAbort?.();
+  };
+  if (params.signal) {
+    params.signal.addEventListener('abort', onPreparationAbort, { once: true });
+  }
+  const awaitPreparation = async <T>(promise: Promise<T>): Promise<T> => {
+    if (preparationAborted || params.signal?.aborted) {
+      throw new Error('__workflow_code_step_preparation_aborted__');
+    }
+    return await new Promise<T>((resolve, reject) => {
+      rejectPreparationAbort = () => reject(new Error('__workflow_code_step_preparation_aborted__'));
+      promise.then(
+        (value) => {
+          rejectPreparationAbort = null;
+          resolve(value);
+        },
+        (error) => {
+          rejectPreparationAbort = null;
+          reject(error);
+        },
+      );
+    });
+  };
+
+  let runtimeExecutable: string | null;
+  let workerScriptSource: string | null;
   const useManagedWorkspaceProcess = placement === 'sandbox' || params.workspaceSource?.kind === 'target';
-  if (placement === 'sandbox' && !params.workspaceSource) {
-    return {
-      ok: false,
-      errorCode: 'workspace_unavailable',
-      error: 'Managed sandbox workspace process owner is unavailable.',
-      calls: [],
-      logs: '',
-    };
+  try {
+    if (placement === 'sandbox' && !params.workspaceSource) {
+      return {
+        ok: false,
+        errorCode: 'workspace_unavailable',
+        error: 'Managed sandbox workspace process owner is unavailable.',
+        calls: [],
+        logs: '',
+      };
+    }
+
+    const workerScriptPath =
+      typeof params.workerScriptPath === 'string' && params.workerScriptPath.trim().length > 0
+        ? params.workerScriptPath
+        : resolveCliRuntimeAssetPath('scripts', WORKFLOW_CODE_STEP_WORKER_SCRIPT);
+
+    runtimeExecutable = params.runtimeExecutable ?? (
+      useManagedWorkspaceProcess && params.workspaceSource
+        ? await awaitPreparation(params.workspaceSource.resolveExecutable('node', env))
+        : resolveJavaScriptRuntimeExecutable({
+            isBunRuntime: isBun(),
+            processEnv: env,
+            cwd,
+          })
+    );
+
+    if (preparationAborted || params.signal?.aborted) {
+      return buildCancelledResult();
+    }
+
+    if (!runtimeExecutable) {
+      return {
+        ok: false,
+        errorCode: 'javascript_runtime_unavailable',
+        error: buildMissingJavaScriptRuntimeMessage('Workflow code step'),
+        calls: [],
+        logs: '',
+      };
+    }
+
+    workerScriptSource = useManagedWorkspaceProcess
+      ? await awaitPreparation(readFile(workerScriptPath, 'utf8'))
+      : null;
+
+    if (preparationAborted || params.signal?.aborted) {
+      return buildCancelledResult();
+    }
+  } catch (error) {
+    if (preparationAborted || params.signal?.aborted) {
+      return buildCancelledResult();
+    }
+    throw error;
+  } finally {
+    rejectPreparationAbort = null;
+    if (params.signal) {
+      params.signal.removeEventListener('abort', onPreparationAbort);
+    }
   }
 
   const workerScriptPath =
@@ -267,29 +348,9 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
       ? params.workerScriptPath
       : resolveCliRuntimeAssetPath('scripts', WORKFLOW_CODE_STEP_WORKER_SCRIPT);
 
-  const runtimeExecutable = params.runtimeExecutable ?? (
-    useManagedWorkspaceProcess && params.workspaceSource
-      ? await params.workspaceSource.resolveExecutable('node', env)
-      : resolveJavaScriptRuntimeExecutable({
-          isBunRuntime: isBun(),
-          processEnv: env,
-          cwd,
-        })
-  );
-
-  if (!runtimeExecutable) {
-    return {
-      ok: false,
-      errorCode: 'javascript_runtime_unavailable',
-      error: buildMissingJavaScriptRuntimeMessage('Workflow code step'),
-      calls: [],
-      logs: '',
-    };
+  if (params.signal?.aborted) {
+    return buildCancelledResult();
   }
-
-  const workerScriptSource = useManagedWorkspaceProcess
-    ? await readFile(workerScriptPath, 'utf8')
-    : null;
 
   const stepController = new AbortController();
   const broker = createCodeModeBroker({
@@ -425,7 +486,11 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
     };
 
     if (params.signal) {
-      params.signal.addEventListener('abort', onExternalAbort, { once: true });
+      if (params.signal.aborted) {
+        onExternalAbort();
+      } else {
+        params.signal.addEventListener('abort', onExternalAbort, { once: true });
+      }
     }
 
     const timeoutTimer = setTimeout(() => {

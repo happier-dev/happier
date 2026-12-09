@@ -13,6 +13,12 @@ const admissionTestState = vi.hoisted(() => ({
         | { kind: "admitted"; run: { id: string; errorCode: string | null } }
         | { kind: "ineligible"; reason: string }
     >,
+    encryptionAccount: null as null | {
+        currentness: { encryptionMode: "plain" | "e2ee" };
+        version: number;
+        contentKeyFingerprint: string | null;
+    },
+    eventDeclarationRelease: null as null | Record<string, unknown>,
 }));
 
 vi.mock("@/storage/db", () => ({
@@ -28,7 +34,7 @@ vi.mock("@/app/workflows/acquireWorkflowPublicationLocksInTx", () => ({
 vi.mock("@/app/encryption/accountEncryptionTransition", () => ({
     acquireAccountEncryptionTransitionFenceInTx: async () => ({
         status: "ready",
-        account: {
+        account: admissionTestState.encryptionAccount ?? {
             currentness: { encryptionMode: "plain" },
             version: 1,
             contentKeyFingerprint: null,
@@ -48,7 +54,7 @@ vi.mock("./automationEventCurrentness", async (importOriginal) => {
         assertCurrentAutomationEventCallerMaterializationTx: async () => ({
             version: "1.0.0",
             pluginMaterializationRevision: 1n,
-            eventDeclarationRelease: {
+            eventDeclarationRelease: admissionTestState.eventDeclarationRelease ?? {
                 pluginId: "com.happier.disposition-live-test",
                 version: "1.0.0",
                 releaseHash: "a".repeat(64),
@@ -956,5 +962,190 @@ describe("bounded 5-state trigger disposition trail", () => {
         expect(response.results).toEqual([
             { kind: "skipped", reason: "overlap_coalesced", checkpointSafe: true },
         ]);
+    });
+
+    it("D1-R6-OVERLAP: respects sealed allow_concurrent overlapPolicy on encrypted pluginEvent admission", async () => {
+        const accountId = "acc-d1-r6-enc-overlap";
+        const automationId = "auto-d1-r6-enc-overlap";
+        const triggerAllowId = "tr_d1_r6_enc_allow";
+        const triggerDefaultId = "tr_d1_r6_enc_default";
+        const sourceSelectorId = "33333333-3333-4333-8333-333333333333";
+        const now = 1_700_000_200_000;
+        const { sealAccountScopedBlobCiphertext } = await import("@happier-dev/protocol");
+        const encryptedCiphertext = sealAccountScopedBlobCiphertext({
+            writeRule: "predecessor",
+            kind: "automation_trigger_evidence",
+            material: { type: "dataKey", machineKey: new Uint8Array(32).fill(7) },
+            payload: { v: 1 },
+            randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index + 1),
+        });
+        const definitionEnvelope = JSON.stringify({
+            t: "encrypted",
+            c: sealAccountScopedBlobCiphertext({
+                writeRule: "predecessor",
+                kind: "automation_trigger_definition",
+                material: { type: "dataKey", machineKey: new Uint8Array(32).fill(7) },
+                payload: { v: 1 },
+                randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index + 1),
+            }),
+        });
+        const subjectKey = "A".repeat(43);
+
+        const makeRow = (id: string) => ({
+            id,
+            automationId,
+            enabled: true,
+            deletedAt: null,
+            revision: 1,
+            createdAt: new Date(now - 60_000),
+            kind: "pluginEvent",
+            scheduleKind: null,
+            eventPluginId: "com.happier.disposition-live-test",
+            eventLocalId: "events/issue-opened",
+            sourceSelectorId,
+            sourceContractVersion: 1,
+            observationTransport: "checkpointedPull",
+            webhookEndpointId: null,
+            observationStartsAt: new Date(now - 60_000),
+            watcherMachineId: "machine-1",
+            watcherMachineInstallationId: "install-1",
+            watcherPluginId: "com.happier.disposition-live-test",
+            watcherMaterializationId: "mat-1",
+            definitionEnvelope,
+            automation: {
+                id: automationId,
+                enabled: true,
+                deletedAt: null,
+                scopeSessionId: null,
+            },
+        });
+
+        admissionTestState.encryptionAccount = {
+            currentness: { encryptionMode: "e2ee" },
+            version: 1,
+            contentKeyFingerprint: "aemk1_content_key",
+        };
+        admissionTestState.eventDeclarationRelease = {
+            release: { pluginId: "com.happier.disposition-live-test", version: "1.0.0" },
+            archiveDigestSha256: `sha256:${"a".repeat(64)}`,
+        };
+        try {
+        let overlapQueriedTriggerIds: string[] = [];
+        admissionTestState.currentTx = {
+            $queryRaw: async () => [{ statement_timeout: "0" }],
+            $executeRawUnsafe: async () => 0,
+            $queryRawUnsafe: async () => [],
+            automationEventCatalogState: {
+                findUnique: async () => ({ eventSourceDefinitionsRevision: 9n }),
+            },
+            automationTrigger: {
+                findMany: async () => [makeRow(triggerAllowId), makeRow(triggerDefaultId)],
+            },
+            automationRun: {
+                findMany: async ({ where }: { where?: Record<string, unknown> }) => {
+                    if (where?.state && typeof where.state === "object" && "notIn" in where.state) {
+                        const inIds = (where.triggerId as { in?: string[] } | undefined)?.in ?? [];
+                        overlapQueriedTriggerIds.push(...inIds);
+                        return inIds.map((tid) => ({ id: `active-${tid}`, triggerId: tid, subjectKey }));
+                    }
+                    return [];
+                },
+            },
+        } as unknown as Tx;
+
+        admissionTestState.admitRunsResult = [
+            { kind: "admitted", run: { id: "run-enc-allow-concurrent", errorCode: null } },
+            { kind: "admitted", run: { id: "run-enc-default-coalesced", errorCode: "overlap_coalesced" } },
+        ];
+        const { admitAutomationRunsTx } = await import("./automationRunAdmissionService");
+        const admitRunsMock = vi.mocked(admitAutomationRunsTx);
+        admitRunsMock.mockClear();
+
+        const caller = {
+            pluginId: "com.happier.disposition-live-test",
+            machineId: "machine-1",
+            machineInstallationId: "install-1",
+            materializationId: "mat-1",
+            occurrenceId: "occ-d1-r6-enc",
+            sourceCustody: {
+                kind: "managed" as const,
+                immutableGenerationId: "gen-1",
+                installSource: "archive" as const,
+            },
+        };
+
+        const response = await admitAutomationEventV1({
+            accountId,
+            caller,
+            request: {
+                v: 1,
+                caller: {
+                    pluginId: caller.pluginId,
+                    occurrenceId: caller.occurrenceId,
+                    sourceCustody: caller.sourceCustody,
+                    materialization: {
+                        pluginId: caller.pluginId,
+                        machineId: caller.machineId,
+                        materializationId: caller.materializationId,
+                    },
+                },
+                hostEvidence: {
+                    v: 1,
+                    t: "encrypted",
+                    accountCurrentness: { mode: "e2ee", version: 1, contentKeyFingerprint: "aemk1_content_key" },
+                    adoptedRevision: "9",
+                    eventRef: { pluginId: "com.happier.disposition-live-test", localId: "events/issue-opened" },
+                    eventDeclarationRelease: {
+                        release: { pluginId: "com.happier.disposition-live-test", version: "1.0.0" },
+                        archiveDigestSha256: `sha256:${"a".repeat(64)}`,
+                    },
+                    definitions: [
+                        {
+                            automationId,
+                            triggerId: triggerAllowId,
+                            triggerRevision: 1,
+                            sourceSelectorId,
+                            sourceContractVersion: 1,
+                            observationTransport: "checkpointedPull",
+                            occurrenceKey: "A".repeat(43),
+                            occurredAt: now - 1_000,
+                            triggerEvidenceEnvelope: { t: "encrypted", c: encryptedCiphertext },
+                            occurrenceEvidenceEqualityTag: "A".repeat(43),
+                            outcome: { kind: "matched" },
+                            workflowSubject: { subjectKind: "plugin", subjectKey },
+                            overlapPolicy: "allow_concurrent",
+                        },
+                        {
+                            automationId,
+                            triggerId: triggerDefaultId,
+                            triggerRevision: 1,
+                            sourceSelectorId,
+                            sourceContractVersion: 1,
+                            observationTransport: "checkpointedPull",
+                            occurrenceKey: "A".repeat(43),
+                            occurredAt: now - 1_000,
+                            triggerEvidenceEnvelope: { t: "encrypted", c: encryptedCiphertext },
+                            occurrenceEvidenceEqualityTag: "A".repeat(43),
+                            outcome: { kind: "matched" },
+                            workflowSubject: { subjectKind: "plugin", subjectKey },
+                        },
+                    ],
+                },
+            },
+        });
+
+        expect(overlapQueriedTriggerIds).toEqual([triggerDefaultId]);
+        expect(admitRunsMock).toHaveBeenCalledTimes(1);
+        const passedAdmissions = admitRunsMock.mock.calls[0]?.[0]?.admissions ?? [];
+        expect(passedAdmissions[0]?.terminalSkippedReason).toBeUndefined();
+        expect(passedAdmissions[1]?.terminalSkippedReason).toBe("overlap_coalesced");
+        expect(response.results).toEqual([
+            { kind: "admitted", runId: "run-enc-allow-concurrent", checkpointSafe: true },
+            { kind: "skipped", reason: "overlap_coalesced", checkpointSafe: true },
+        ]);
+        } finally {
+            admissionTestState.encryptionAccount = null;
+            admissionTestState.eventDeclarationRelease = null;
+        }
     });
 });

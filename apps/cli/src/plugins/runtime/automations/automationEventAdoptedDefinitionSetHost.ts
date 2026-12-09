@@ -200,6 +200,7 @@ async function projectStoredDefinition(params: Readonly<{
     ...(payload.data.subject === undefined ? {} : { subject: payload.data.subject }),
     observationTransport: params.storedDefinition.observationTransport,
     filter: payload.data.filter,
+    ...(payload.data.overlapPolicy === undefined ? {} : { overlapPolicy: payload.data.overlapPolicy }),
     maximumObservationAgeMs: payload.data.maximumObservationAgeMs,
   });
   if (!projected.success) return null;

@@ -383,5 +383,18 @@ describe('profile and admitted target inputs at the approval router', () => {
         workflowAutomationCause: makeAttentionCause('decision'),
       },
     })).toMatchObject({ required: true });
+
+    // D3-R12-WAIVERS: ordinary Agent/MCP calls without attention-trigger provenance or sessionAttention bounds
+    // must honor saved surface waivers instead of triggering the attention-specific floor.
+    expect(resolveActionApprovalRouting({
+      actionId: respondActionId,
+      spec: respondSpec,
+      input: safeDenyInput,
+      settings: waivedAccountSettings,
+      context: {
+        surface: 'agent',
+        authority: 'account_automation',
+      },
+    })).toMatchObject({ required: false });
   });
 });

@@ -89,6 +89,8 @@ export type CoreOptions = Readonly<{
       prepareOnly?: boolean;
       /** Host-local review projection, not approval or permission to dispatch. */
       reviewOnly?: true;
+      /** Resolve workflow approval during prepare when the caller already recorded its invocation and will not dispatch the prepared effect. */
+      resolveWorkflowApproval?: true;
       /** Immediate execute retains its already prepared memory admission across dispatch. */
       dispatchImmediately?: boolean;
       prepared?: PreparedCoreAdmission;

@@ -306,7 +306,7 @@ describe('needs-you at the registered question owner', () => {
         expect(session.state.requests).toEqual({});
     });
 
-    it('D3-FD3-2: records automation attribution (not person) on native decision audit when automationAttribution is carried', async () => {
+    it('D3-FD3-2: derives automation attribution from verified Workflow context and ignores untrusted body attribution', async () => {
         const session = new QuestionSession();
         new QuestionHandler(session as never);
         const raised = await session.call({ ...form, mode: 'wait' }, origin);
@@ -318,13 +318,41 @@ describe('needs-you at the registered question owner', () => {
             approved: true,
             answers: { revision: ['main'] },
             automationAttribution: {
-                workflowRunId: 'wf-run-42',
-                workflowDefinitionId: 'builtin:triage-session-questions',
-                automationId: 'auto-99',
-                triggerId: 'trig-7',
+                workflowRunId: 'spoofed-body-run',
+                workflowDefinitionId: 'spoofed-def',
             },
         }, {
             signal: new AbortController().signal,
+            callerAuthority: 'account_automation',
+            localActionContext: {
+                authority: 'account_automation',
+                actionCaller: {
+                    kind: 'workflowRun',
+                    runId: 'wf-run-42',
+                    workflowId: 'builtin:triage-session-questions',
+                    automation: {
+                        automationId: 'auto-99',
+                        cause: {
+                            kind: 'trigger',
+                            triggerId: 'trig-7',
+                            triggerRevision: 1,
+                            triggerKind: 'sessionLifecycle',
+                            occurrenceKey: 'A'.repeat(43),
+                            occurredAt: 1_000,
+                            evidence: {
+                                event: 'userActionRequired',
+                                sourceSessionId: session.sessionId,
+                                sourceTurnId: 'turn-1',
+                                requestId,
+                                requestKind: 'user_action',
+                                attentionKind: 'decision',
+                                policy: { kind: 'everyMatch' },
+                            },
+                        },
+                    },
+                    authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+                },
+            },
             authorization: {
                 kind: 'session.permission.respond',
                 sessionId: session.sessionId,
@@ -347,6 +375,76 @@ describe('needs-you at the registered question owner', () => {
                 workflowRunId: 'wf-run-42',
                 automationId: 'auto-99',
             },
+        });
+    });
+
+    it('D3-R12-AUTHORITY: does not relabel a present_user answer from untrusted body automationAttribution and blocks Workflow from lasting person-only questions', async () => {
+        const session = new QuestionSession();
+        new QuestionHandler(session as never);
+        const raised = await session.call({ ...form, mode: 'wait' }, origin);
+        expect(raised).toMatchObject({ ok: true });
+        const requestId = Object.keys(session.state.requests ?? {})[0]!;
+        const answer = session.rpcHandlerManager.handlers.get('session.user_action.answer');
+        expect(await answer?.({
+            id: requestId,
+            approved: true,
+            answers: { revision: ['main'] },
+            automationAttribution: {
+                workflowRunId: 'spoofed-run',
+            },
+        }, {
+            signal: new AbortController().signal,
+            callerAuthority: 'present_user',
+            authorization: {
+                kind: 'session.permission.respond',
+                sessionId: session.sessionId,
+                actor: { kind: 'accountUser', accountId: 'acct-owner', relationship: 'owner' },
+            },
+        })).toBeUndefined();
+        expect(session.state.completedRequests?.[requestId]).toMatchObject({
+            status: 'approved',
+            permissionDecisionActorV1: {
+                kind: 'accountUser',
+                accountId: 'acct-owner',
+                relationship: 'owner',
+            },
+            answeredBy: {
+                kind: 'person',
+                accountId: 'acct-owner',
+            },
+        });
+
+        // A lasting person-only question must refuse verified Workflow callers with present_user_required.
+        const lastingSession = new QuestionSession();
+        new QuestionHandler(lastingSession as never);
+        const raisedLasting = await lastingSession.call({ ...form, lasting: true, mode: 'wait' }, origin);
+        expect(raisedLasting).toMatchObject({ ok: true });
+        const lastingId = Object.keys(lastingSession.state.requests ?? {})[0]!;
+        const lastingAnswer = lastingSession.rpcHandlerManager.handlers.get('session.user_action.answer');
+        expect(await lastingAnswer?.({
+            id: lastingId,
+            approved: true,
+            answers: { revision: ['main'] },
+        }, {
+            signal: new AbortController().signal,
+            callerAuthority: 'account_automation',
+            localActionContext: {
+                authority: 'account_automation',
+                actionCaller: {
+                    kind: 'workflowRun',
+                    runId: 'wf-run-99',
+                    workflowId: 'wf-def',
+                    authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+                },
+            },
+            authorization: {
+                kind: 'session.permission.respond',
+                sessionId: lastingSession.sessionId,
+                actor: { kind: 'accountUser', accountId: 'acct-owner', relationship: 'owner' },
+            },
+        })).toMatchObject({
+            ok: false,
+            errorCode: 'present_user_required',
         });
     });
 });

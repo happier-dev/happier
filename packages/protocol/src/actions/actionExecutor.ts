@@ -4660,7 +4660,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
 
     // The coordinator records the admitting invocation between prepare and run.
     // Until then an absent row cannot distinguish missing consent from an exact reviewed step.
-    if (options?.prepareOnly && approvalRouting.required && !isApprovalAction
+    if (options?.prepareOnly && !options.resolveWorkflowApproval && approvalRouting.required && !isApprovalAction
       && workflowRunId && ctx.actionCaller?.kind === 'workflowRun' && ctx.executionRunWorkflowRunId === workflowRunId
       && !workflowApprovedOperationResolved && workflowApprovalReader) {
       return ready(retainPreparedAdmission(admittedInput, ctx));
@@ -9365,6 +9365,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         { prepareOnly: true, hostInternal, dispatchImmediately, workflowSessionScope: inheritedWorkflowSessionScope,
           onAutomationAdmission: admitted => { settlementContext = admitted; }, onEffectDispatch,
           ...(preparationOptions?.reviewOnly ? { reviewOnly: true as const } : {}),
+        ...(preparationOptions?.resolveWorkflowApproval ? { resolveWorkflowApproval: true as const } : {}),
           ...(discussionPreparation.policy !== undefined ? { discussionPublicationPolicy: discussionPreparation.policy } : {}) },
       ));
       return prepared.kind === 'settled'
@@ -9477,6 +9478,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         workflowSessionScope: inheritedWorkflowSessionScope,
         onAutomationAdmission: admitted => { settlementContext = admitted; }, onEffectDispatch,
         ...(preparationOptions?.reviewOnly ? { reviewOnly: true as const } : {}),
+        ...(preparationOptions?.resolveWorkflowApproval ? { resolveWorkflowApproval: true as const } : {}),
         ...(discussionPreparation.policy !== undefined && sameDiscussionAddress(parsedSemanticInput.data)
           && (ctx.actionCaller?.kind === 'session' ? normalizeId(ctx.actionCaller.sessionId)
             : ctx.surface === 'agent' ? normalizeId(ctx.defaultSessionId) : '') === originalPublisherSessionId

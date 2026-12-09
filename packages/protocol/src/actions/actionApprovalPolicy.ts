@@ -596,9 +596,6 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     && (
       sessionAttentionBounds !== undefined
       || sessionAttentionEvidence !== undefined
-      || args.context?.authority === 'account_automation'
-      || args.context?.actionCaller?.kind === 'automationRun'
-      || args.context?.actionCaller?.kind === 'workflowRun'
     ),
   );
   let effectiveRequiredByPolicy = requiredByPolicy;

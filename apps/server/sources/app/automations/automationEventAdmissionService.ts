@@ -155,6 +155,7 @@ type EncryptedCandidate = Readonly<{
     sourceSelectorId: AutomationSourceSelectorIdV1;
     occurredAt: Date;
     workflowSubject?: WorkflowRunTriageSubjectIndexV1;
+    overlapPolicy?: AutomationOverlapPolicyV1;
     occurrenceEvidenceEqualityTag: string;
     triggerEvidenceEnvelope: string;
     terminalSkippedReason?: "overlap_coalesced";
@@ -1063,6 +1064,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 sourceSelectorId: definition.sourceSelectorId,
                 occurredAt: new Date(definition.occurredAt),
                 workflowSubject: definition.workflowSubject,
+                ...(definition.overlapPolicy === undefined ? {} : { overlapPolicy: definition.overlapPolicy }),
                 occurrenceEvidenceEqualityTag: definition.occurrenceEvidenceEqualityTag,
                 triggerEvidenceEnvelope: createCanonicalJsonSigningInput(
                     definition.triggerEvidenceEnvelope,
@@ -1072,7 +1074,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
 
         const overlapTriggerIds = [...new Set(
             candidates
-                .filter((candidate) => candidate.workflowSubject?.subjectKey)
+                .filter((candidate) => candidate.workflowSubject?.subjectKey && candidate.overlapPolicy !== "allow_concurrent")
                 .map((candidate) => candidate.triggerId),
         )];
         const activeRunsByTriggerId = new Map<string, WorkflowActiveRunSnapshotV1[]>();
@@ -1102,7 +1104,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             if (!subjectKey) return candidate;
             const overlap = resolveWorkflowOverlapAdmissionV1({
                 triggerKind: "pluginEvent",
-                overlapPolicy: undefined,
+                overlapPolicy: candidate.overlapPolicy,
                 subjectKey,
                 activeRuns: activeRunsByTriggerId.get(candidate.triggerId) ?? [],
             });

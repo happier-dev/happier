@@ -968,6 +968,7 @@ export const AutomationEventAdmitEncryptedDefinitionEvidenceV1Schema = lazyZodSc
   occurrenceEvidenceEqualityTag: AutomationOccurrenceEvidenceEqualityTagV1Schema,
   outcome: AutomationEventAdmitEncryptedDefinitionOutcomeV1Schema,
   workflowSubject: z.optional(WorkflowRunTriageSubjectIndexV1Schema),
+  overlapPolicy: zMini.optional(AutomationOverlapPolicyV1Schema),
 }));
 export type AutomationEventAdmitEncryptedDefinitionEvidenceV1 = z.infer<
   typeof AutomationEventAdmitEncryptedDefinitionEvidenceV1Schema

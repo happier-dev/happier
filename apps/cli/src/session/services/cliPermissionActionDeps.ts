@@ -20,6 +20,7 @@ import type { SessionStoredContentCryptoContext } from '@/session/transport/encr
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
+import type { LocalSessionRpcActionContext } from '@/session/transport/rpc/localSessionRpcChannel';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { readSessionAgentState } from '../actions/cliActionDeps/sessionStateReaders';
@@ -48,7 +49,7 @@ function readAutomationPermissionAttribution(
     const triggerId = cause?.kind === 'trigger' ? cause.triggerId : undefined;
     return {
       workflowRunId: caller.runId,
-      ...(caller.definitionId ? { workflowDefinitionId: caller.definitionId } : {}),
+      ...(caller.workflowId ? { workflowDefinitionId: caller.workflowId } : {}),
       ...(caller.automation?.automationId ? { automationId: caller.automation.automationId } : {}),
       ...(triggerId ? { triggerId } : {}),
     };
@@ -67,6 +68,30 @@ function readAutomationPermissionAttribution(
     return triggerId ? { triggerId } : {};
   }
   return undefined;
+}
+
+function buildAutomationSessionRpcContext(
+  context: ActionExecutorContext | undefined,
+  externalRequest: boolean,
+): Pick<Parameters<typeof callSessionRpc>[0], 'authorityCeiling' | 'localActionContext'> {
+  if (!context) return {};
+  const isWorkflowOrAutomationCaller = context.actionCaller?.kind === 'workflowRun'
+    || context.actionCaller?.kind === 'automationRun';
+  const isAutomation = context.authority === 'account_automation' || isWorkflowOrAutomationCaller;
+  if (!isAutomation) return {};
+  const localActionContext: LocalSessionRpcActionContext | undefined = !externalRequest && isWorkflowOrAutomationCaller
+    ? {
+        ...(context.surface ? { surface: context.surface } : {}),
+        authority: 'account_automation',
+        actionCaller: context.actionCaller,
+        ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}),
+        ...(context.executionRunWorkflowRunId ? { executionRunWorkflowRunId: context.executionRunWorkflowRunId } : {}),
+      }
+    : undefined;
+  return {
+    authorityCeiling: 'account_automation',
+    ...(localActionContext ? { localActionContext } : {}),
+  };
 }
 
 function isKnownCompletedRequestId(params: Readonly<{
@@ -343,7 +368,6 @@ export function createCliPermissionActionDeps(
       turnId,
       mode,
       reason,
-      answers,
       allowedTools,
       updatedPermissions,
       execPolicyAmendment,
@@ -390,6 +414,7 @@ export function createCliPermissionActionDeps(
       }
       try {
         const automationAttribution = readAutomationPermissionAttribution(context);
+        const automationRpcContext = buildAutomationSessionRpcContext(context, externalRequest);
         const { callSessionRpc } = await import("@/session/transport/rpc/sessionRpc");
         const result = await callSessionRpc({
           ...transport,
@@ -398,6 +423,7 @@ export function createCliPermissionActionDeps(
           method: `${transport.sessionId}:session.permission.respond`,
           // A decision can await durable publication beyond the generic ACK budget.
           timeoutMs: null,
+          ...automationRpcContext,
           ...(externalRequest && context && params.externalActionMachineRequestPrivateKey
             && params.externalActionMachineInstallationId ? { externalAction: {
               context, effectActionId: 'session.permission.respond',
@@ -411,7 +437,6 @@ export function createCliPermissionActionDeps(
             decision,
             ...(mode === undefined ? {} : { mode }),
             ...(reason === undefined ? {} : { reason }),
-            ...(answers === undefined ? {} : { answers }),
             ...(Array.isArray(allowedTools) ? { allowedTools: [...allowedTools] } : {}),
             ...(typeof updatedPermissions !== 'undefined' ? { updatedPermissions } : {}),
             ...(typeof execPolicyAmendment !== 'undefined' ? { execPolicyAmendment } : {}),
@@ -497,8 +522,6 @@ export function createCliPermissionActionDeps(
       decision,
       reason,
       updatedPermissions,
-      allowedTools,
-      execPolicyAmendment,
       signal,
     }) => {
       if (!params.credentials) {
@@ -568,8 +591,6 @@ export function createCliPermissionActionDeps(
               ...(decision ? { decision } : {}),
               ...(Object.keys(normalizedAnswers).length ? { answers: normalizedAnswers } : {}),
               ...(updatedPermissions === undefined ? {} : { updatedPermissions }),
-              ...(allowedTools === undefined ? {} : { allowedTools }),
-              ...(execPolicyAmendment === undefined ? {} : { execPolicyAmendment }),
             })
           : { ...buildSessionPermissionRespondRpcParamsV1({
               id: reqId,
@@ -579,8 +600,6 @@ export function createCliPermissionActionDeps(
               ...(Object.keys(answerDetails).length > 0 ? { answerDetails } : {}),
               ...(typeof reason === 'string' && reason.trim().length > 0 ? { reason: reason.trim() } : {}),
               ...(typeof updatedPermissions !== 'undefined' ? { updatedPermissions } : {}),
-              ...(Array.isArray(allowedTools) ? { allowedTools } : {}),
-              ...(typeof execPolicyAmendment !== 'undefined' ? { execPolicyAmendment } : {}),
               ...(automationAttribution !== undefined ? { automationAttribution } : {}),
             }), ...(requestCreatedAt === undefined ? {} : { requestCreatedAt }) };
         const resumed = await resumeInactiveSessionTransport({ transport,
@@ -589,6 +608,7 @@ export function createCliPermissionActionDeps(
           ...(signal ? { signal } : {}),
         });
         if (!resumed.ok) return { ok: false, errorCode: resumed.code, errorMessage: resumed.message, sessionId: transport.sessionId };
+        const automationRpcContext = buildAutomationSessionRpcContext(context, externalRequest);
         const { callSessionRpc } = await import("@/session/transport/rpc/sessionRpc");
         const result = (context?.actionCaller?.kind === 'session' || context?.readSessionActionRpcOrigin)
           && context.authority !== 'present_user' && !externalRequest
@@ -599,6 +619,7 @@ export function createCliPermissionActionDeps(
           sessionId: transport.sessionId,
           method: `${transport.sessionId}:session.user_action.answer`,
           timeoutMs: null,
+          ...automationRpcContext,
           ...(externalRequest && context && params.externalActionMachineRequestPrivateKey
             && params.externalActionMachineInstallationId ? { externalAction: {
               context, effectActionId: 'session.user_action.answer',
