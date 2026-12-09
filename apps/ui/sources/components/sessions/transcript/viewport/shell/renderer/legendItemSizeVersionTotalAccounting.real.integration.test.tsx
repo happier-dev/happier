@@ -147,11 +147,11 @@ describe('Legend item-size-version accounting', () => {
     let root: Root;
     let listRef: React.RefObject<LegendListRef | null>;
 
-    function renderList(): React.ReactElement {
+    function renderList(data: readonly SizedRow[] = DATA, renderItem = renderSizedRow): React.ReactElement {
         return (
             <div id={HOST_ID} style={{ height: VIEWPORT_HEIGHT }}>
                 <LegendList
-                    data={DATA}
+                    data={data}
                     drawDistance={0}
                     estimatedItemSize={ROW_HEIGHT}
                     getEstimatedItemSize={getEstimatedItemSize}
@@ -160,7 +160,7 @@ describe('Legend item-size-version accounting', () => {
                     maintainVisibleContentPosition={{ data: true, size: true }}
                     recycleItems={false}
                     ref={listRef}
-                    renderItem={renderSizedRow}
+                    renderItem={renderItem}
                 />
             </div>
         );
@@ -310,6 +310,26 @@ describe('Legend item-size-version accounting', () => {
             root.render(renderList());
         });
     }
+
+    it('retains a parked offset and measured sizes when equal keyed rows arrive in a new array', async () => {
+        const renderRow = vi.fn(renderSizedRow);
+        await act(async () => { root.render(renderList(DATA, renderRow)); });
+        await settle();
+        await act(async () => { void listRef.current!.scrollToOffset({ offset: 1_500, animated: false }); });
+        await settle();
+        const scrollHost = container.querySelector<HTMLElement>('[style*="overflow-y: auto"], [style*="overflow: auto"]')!;
+        expect(scrollHost).not.toBeNull();
+        expect(scrollHost.scrollTop).toBeGreaterThan(0);
+        const offset = scrollHost.scrollTop;
+        const sizes = new Map(listRef.current!.getState().sizes);
+        expect(sizes.size).toBeGreaterThan(0);
+        const renders = renderRow.mock.calls.length;
+        await act(async () => { root.render(renderList([...DATA], renderRow)); });
+        await settle();
+        expect(scrollHost.scrollTop - offset).toBe(0);
+        expect(listRef.current!.getState().sizes).toEqual(sizes);
+        expect(renderRow.mock.calls.length - renders).toBe(0);
+    });
 
     it('publishes the measured content height after a version change that also changes the measurement', async () => {
         await act(async () => {
