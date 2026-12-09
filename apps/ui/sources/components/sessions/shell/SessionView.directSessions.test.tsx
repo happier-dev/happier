@@ -6176,6 +6176,7 @@ describe('SessionView (direct sessions)', () => {
     ['restart_required', false, false],
     ['restart_required', true, false],
     ['armed', true, false],
+    ['armed', true, true],
     ['reconciliation_required', false, false],
     ['reconciliation_required', false, false, true],
     ['reconciliation_required', false, false, false],
@@ -6293,6 +6294,39 @@ describe('SessionView (direct sessions)', () => {
       expect(transitions).toEqual([expect.objectContaining({
         selection: connectedRef, connectedAccountBinding, applyTiming: 'next_prompt',
       })]);
+      if (status === 'armed') {
+        expect(findAgentInput(screen).props.armedRouteContinuation).toBeTruthy();
+        await act(async () => {
+          const current = storage.getState().sessions.s1;
+          storage.getState().applySessions([{ ...current, metadata: { ...current.metadata,
+            modelSelectionIntentV2: { v: 2, updatedAt: 19, ref: connectedRef },
+          } }]);
+        });
+        await settleDirectSessionView();
+        expect(findAgentInput(screen).props.armedRouteContinuation).toBeTruthy();
+        modelUnarmReply = SessionModelTransitionResultV1Schema.parse({
+          ok: true, status: 'applied', activeSelection: {
+            agentTargetKey, providerConnectionId: ProviderConnectionIdSchema.parse('pc_original'), modelId: 'original-model',
+          },
+        });
+        await act(async () => { await findAgentInput(screen).props.onUnarmRoute(); });
+        const unarmExecution = actionExecutions.find(entry => entry.actionId === 'session.model.unarm');
+        await expect(unarmExecution?.result).resolves.toMatchObject({ ok: true });
+        await act(async () => {
+          const current = storage.getState().sessions.s1;
+          storage.getState().applySessions([{ ...current, metadata: { ...current.metadata,
+            modelSelectionIntentV2: { v: 2, updatedAt: 20, ref: {
+              source: 'account_provider_connection', agentTargetKey,
+              providerConnectionId: ProviderConnectionIdSchema.parse('pc_original'), modelId: 'original-model',
+            } },
+          } }]);
+        });
+        await settleDirectSessionView();
+        expect(findAgentInput(screen).props.armedRouteContinuation).toBeFalsy();
+        expect(actionExecuteSpy).toHaveBeenCalledWith('session.model.unarm', expect.objectContaining({ sessionId: 's1' }),
+          expect.objectContaining({ surface: 'ui' }));
+        return;
+      }
       expect(findAgentInput(screen).props.armedRouteContinuation).toBeFalsy();
       const recovery = findAgentInput(screen).props.connectionStatus?.action;
       expect(recovery).toMatchObject({ label: expect.stringMatching(/restart/i), onPress: expect.any(Function) });

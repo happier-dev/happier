@@ -75,8 +75,10 @@ import {
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import {
+    formatConnectedAccountNameInline,
     presentConnectedAccountPurposeTeamResource,
     presentQualifiedConnectedAccountTarget,
+    presentQualifiedConnectedAccountTargets,
 } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import {
     applyProjectedCredentialKindRestrictions,
@@ -581,7 +583,8 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
     }));
     const { present } = useConnectedAccountIdentityPrivacy();
     const armedTarget = params.armedAuthoringTarget === undefined ? params.armedContinuationAgent : params.armedAuthoringTarget;
-    const needsConnectedLabels = params.connectedAccounts.length > 0 || Boolean(armedTarget?.connectedAccounts.length);
+    const needsConnectedLabels = params.connectedAccounts.length > 0 || Boolean(armedTarget?.connectedAccounts.length)
+        || Boolean(params.route?.appliedConnectedAccountBindings?.length || params.route?.selectedConnectedAccountBinding);
     const { binding } = useServerCredentialAccountScopeBinding(needsConnectedLabels ? params.serverId : null);
     const armedPurposeCatalog = useConnectedAccountCatalog('purposes', !armedTarget
         ? null
@@ -1163,9 +1166,24 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
     }, [params.settings.connectedServicesDefaultProfileByServiceId, supportedConnectedServiceIds,
         metadataBindingsByServiceId, profileOptionsByServiceId, groupOptionsByServiceId, accountGroupsFeatureEnabled, resolveServiceTitle,
         params.teamCredentialResources, params.teamCredentialDisplayNames, params.teamNameById]);
-    const routePresentation = React.useMemo(() => params.route
-        ? resolveSessionRoutePresentation({ ...params.route, native: appliedNativeRoute })
-        : null, [appliedNativeRoute, params.route]);
+    const routePresentation = React.useMemo(() => {
+        if (!params.route) return null;
+        const bindings = [...(params.route.appliedConnectedAccountBindings ?? []),
+            ...(params.route.selectedConnectedAccountBinding ? [params.route.selectedConnectedAccountBinding] : [])];
+        const presentations = presentQualifiedConnectedAccountTargets({ targets: bindings.map(({ target }, index) => {
+            const service = target.kind === 'account' ? target.account.service : target.service;
+            return { key: String(index), target, serviceTitle: resolveServiceTitle(buildQualifiedPluginContributionKey(service)) };
+        }), accounts: accountProfile?.connectedAccountsV4 ?? [], groups: accountProfile?.connectedAccountGroupsV4 ?? [],
+            labelsByKey, presentIdentity: present });
+        const connectedAccountTargetLabels = bindings.map(({ target }, index) => {
+            const presentation = presentations[String(index)];
+            return { target, label: presentation.targetMissing ? null : formatConnectedAccountNameInline({
+                primaryLabel: presentation.primaryLabel, identityLabel: presentation.identityLabel ?? null,
+            }) };
+        });
+        return resolveSessionRoutePresentation({ ...params.route, native: appliedNativeRoute, connectedAccountTargetLabels });
+    }, [appliedNativeRoute, params.route, accountProfile?.connectedAccountsV4, accountProfile?.connectedAccountGroupsV4,
+        labelsByKey, resolveServiceTitle, present]);
     const nativeSourceLabel = supportedConnectedServiceIds.length > 0 ? presentNativeRouteSourceLabel(appliedNativeRoute) : null;
     const armedRouteSourceLabel = routePresentation ? presentArmedSessionRouteSource(routePresentation, appliedNativeRoute) : null;
 

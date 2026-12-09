@@ -1080,6 +1080,7 @@ export function useSessionComposerController({
     const [modelTransitionActionRequired, setModelTransitionActionRequired] = React.useState<Readonly<{
         status: 'armed' | 'restart_required' | 'reconciliation_required';
         requestedSelection: NonNullable<SessionModelPickerOptionValue>;
+        connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
         intentBaselineUpdatedAt: number;
         exactRestart?: Readonly<{
             scopeKey: string;
@@ -1214,10 +1215,23 @@ export function useSessionComposerController({
         }
         // A durable intent echo cannot settle the active-model publication refusal.
         if (modelPublicationRequiresRestart && modelSelectionDisposition?.selectionTransitionPending) return;
+        // Connected Account intents retain only the purpose. While that intent
+        // remains, keep its exact target until the runtime publishes the binding.
+        if (modelTransitionActionRequired.connectedAccountBinding
+            && sessionModelSelectionKey(sessionModelPickerValueFromRef(
+                modelSelectionDisposition?.proposedSelectionV2?.ref ?? modelSelectionDisposition?.proposedSelection))
+                === sessionModelSelectionKey(modelTransitionActionRequired.requestedSelection) && (
+            sessionModelSelectionKey(sessionModelPickerValueFromRef(modelSelectionDisposition?.activeRouteSelection))
+                !== sessionModelSelectionKey(modelTransitionActionRequired.requestedSelection)
+            || !providerLaunchBinding?.managedPurposeBindings?.bindings.some(binding =>
+                sameStrictJsonValue(binding, modelTransitionActionRequired.connectedAccountBinding))
+        )) return;
         // Once the durable echo arrives, the disposition owns whether the
         // requested personal or Team route still needs a transition.
         setModelTransitionActionRequired(null);
-    }, [durableModelSelectionIntentUpdatedAt, modelPublicationRequiresRestart, modelSelectionDisposition?.selectionTransitionPending, modelTransitionActionRequired]);
+    }, [durableModelSelectionIntentUpdatedAt, modelPublicationRequiresRestart, modelSelectionDisposition?.selectionTransitionPending,
+        modelSelectionDisposition?.activeRouteSelection, modelSelectionDisposition?.proposedSelectionV2,
+        modelSelectionDisposition?.proposedSelection, modelTransitionActionRequired, providerLaunchBinding?.managedPurposeBindings]);
     const scmSessionAutoRefreshIntervalMsSetting = useSetting('scmSessionAutoRefreshIntervalMs' as any);
     const scmSessionAutoRefreshIntervalMs =
         typeof scmSessionAutoRefreshIntervalMsSetting === 'number' && Number.isFinite(scmSessionAutoRefreshIntervalMsSetting) && scmSessionAutoRefreshIntervalMsSetting >= 5_000
@@ -4183,7 +4197,8 @@ export function useSessionComposerController({
                     : null);
                 if (transition.success && transition.data.status === 'armed') {
                     setModelTransitionActionRequired({ status: 'armed',
-                        requestedSelection: ref && 'source' in ref ? ref : transition.data.requestedSelection, intentBaselineUpdatedAt });
+                        requestedSelection: ref && 'source' in ref ? ref : transition.data.requestedSelection, intentBaselineUpdatedAt,
+                        ...(binding ? { connectedAccountBinding: binding } : {}) });
                     return true;
                 }
                 setModelTransitionActionRequired(null);
@@ -4206,6 +4221,7 @@ export function useSessionComposerController({
                     status: transition.data.status,
                     requestedSelection: ref && 'source' in ref ? ref : transition.data.requestedSelection,
                     intentBaselineUpdatedAt,
+                    ...(binding ? { connectedAccountBinding: binding } : {}),
                     ...(transition.data.status === 'restart_required' && ref && 'source' in ref && binding
                         ? { exactRestart: { scopeKey: sessionAccountScopeKey, sessionId, model: { modelRef: ref, binding } } }
                         : {}),
@@ -5682,12 +5698,15 @@ export function useSessionComposerController({
                 appliedProviderSource: providerLaunchBinding ? {
                     connectionId: providerLaunchBinding.connectionId, ...providerLaunchBinding.displaySnapshot,
                 } : null,
+                appliedConnectedAccountBindings: providerLaunchBinding?.managedPurposeBindings?.bindings,
+                selectedConnectedAccountBinding: visibleLocalModelTransitionActionRequired?.connectedAccountBinding,
                 transitionPending: Boolean(requestedRouteSelection) || (modelSelectionDisposition?.selectionTransitionPending ?? false),
                 sources: providerModelProjection.data?.groups,
                 teamSources: teamCredentialCatalog.resources.map(resource => ({
                     teamId: resource.teamId, resourceId: resource.id, displayName: teamCredentialCatalog.displayNames[resource.id] ?? t('common.unavailable'),
                 })),
         }), [session.active, modelSelectionDisposition, requestedRouteSelection, providerLaunchBinding, confirmedProviderRoute,
+            visibleLocalModelTransitionActionRequired?.connectedAccountBinding,
             providerModelProjection.data?.groups, teamCredentialCatalog.displayNames, teamCredentialCatalog.resources]);
         const activePoolPin = session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.connectedServices?.multiProviderPoolPinV1;
         const sessionConnectedServicesAuthSwitch = useSessionConnectedServicesAuthSwitch({

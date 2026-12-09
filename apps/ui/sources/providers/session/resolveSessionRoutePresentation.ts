@@ -1,5 +1,5 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { qualifiedPurposeKey, type QualifiedConnectedAccountPurposeBindingV1, type QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import type { SessionModelRefV2 } from '@happier-dev/protocol/providers/selection/v2';
 import type { SavedSecretSlotBindingsV1 } from '@happier-dev/protocol/providers/settings/v1';
@@ -23,7 +23,9 @@ export type ProviderRouteSource = Readonly<{
 export type SessionRoute = Readonly<
     { kind: 'unknown' } |
     { kind: 'native'; sourceLabel: string; authSource: 'native' | 'connected' | 'mixed' | 'unknown'; connectedCount: number; modelId: string | null } |
-    { kind: 'provider'; connectionId: string; sourceLabel: string | null; modelId: string; unavailable: boolean } |
+    { kind: 'provider'; connectionId: string; sourceLabel: string | null; modelId: string; unavailable: boolean;
+        connectedAccountBindings?: readonly QualifiedConnectedAccountPurposeBindingV1[];
+        connectedAccountEndpointTemplateId?: Extract<SessionModelRefV2, { source: 'connected_account' }>['endpointTemplateId'] } |
     { kind: 'team'; teamId: string; resourceId: string; deliveryMode: TeamCredentialRouteV1; sourceLabel: string | null; modelId: string }
 >;
 export type SessionRoutePresentationInput = Readonly<{
@@ -34,6 +36,11 @@ export type SessionRoutePresentationInput = Readonly<{
     native: Readonly<{ label: string; authSource: 'native' | 'connected' | 'mixed' | 'unknown'; connectedCount: number }>;
     /** Runtime binding display snapshot, not a recomputed proposed connection. */
     appliedProviderSource?: ProviderRouteSource | null;
+    /** Exact admitted choices; model refs alone identify a purpose, never its Account or Pool. */
+    appliedConnectedAccountBindings?: readonly QualifiedConnectedAccountPurposeBindingV1[];
+    selectedConnectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
+    /** Safe names from the existing Account presentation owner; null retains an unreadable target. */
+    connectedAccountTargetLabels?: readonly Readonly<{ target: QualifiedConnectedAccountPurposeBindingTargetV1; label: string | null }>[];
     sources?: readonly ProviderRouteSource[];
     teamSources?: readonly Readonly<{ teamId: string; resourceId: string; displayName: string }>[];
 }>;
@@ -112,7 +119,14 @@ function isSameRouteSource(left: SessionRoute, right: SessionRoute): boolean {
     switch (left.kind) {
         case 'unknown': return false;
         case 'native': return right.kind === 'native';
-        case 'provider': return right.kind === 'provider' && right.connectionId === left.connectionId;
+        case 'provider': return right.kind === 'provider'
+            && right.connectedAccountEndpointTemplateId === left.connectedAccountEndpointTemplateId
+            // Discovery assigns a presentation group id; a Connected Account model's declared
+            // source is its qualified purpose, exact target and endpoint, not that group id.
+            && (right.connectionId === left.connectionId || (left.connectedAccountEndpointTemplateId !== undefined
+                && Boolean(left.connectedAccountBindings?.length && right.connectedAccountBindings?.length)))
+            && (left.connectedAccountBindings?.length ?? 0) === (right.connectedAccountBindings?.length ?? 0)
+            && (left.connectedAccountBindings ?? []).every(binding => right.connectedAccountBindings?.some(other => sameStrictJsonValue(binding, other)));
         case 'team': return right.kind === 'team' && right.teamId === left.teamId && right.resourceId === left.resourceId;
     }
 }
@@ -151,14 +165,14 @@ export function presentArmedSessionRouteSource(
  * which follows the user's account choice as they make it. An armed change is named as what comes
  * next ("Next via …") — a choice already made, not something that needs attention. A missing runner
  * observation retains coherent last-reported route presentation, without granting it live authority.
- * Without either evidence or an armed source it returns `null` and the caller keeps its incumbent label.
+ * An unreadable running route stays unavailable, rather than inheriting the Agent's native label.
  */
 export function presentSessionRouteChip(
     presentation: Readonly<{ applied: SessionRoute; pending: SessionRoute | null; reported?: SessionRoute }>,
     native: Readonly<{ label: string; authSource: 'native' | 'connected' | 'mixed' | 'unknown' }>,
 ): Readonly<{ label: string }> | null {
     const route = presentSessionRouteSource(presentation, native);
-    if (route === null) return null;
+    if (route === null) return readRunningRoute(presentation).kind === 'unknown' ? { label: t('common.unavailable') } : null;
     return {
         label: route.kind === 'armed' ? t('connectedServices.authChip.nextVia', { source: route.source })
             : route.kind === 'own_sign_in' ? t('connectedServices.authChip.runsThroughOwnSignIn')
@@ -206,6 +220,15 @@ export function readProjectedConnectedAccountRoute(selection: Extract<SessionMod
 }
 
 export function resolveSessionRoutePresentation(input: SessionRoutePresentationInput): Readonly<{ applied: SessionRoute; pending: SessionRoute | null; reported?: SessionRoute }> {
+    const boundSourceLabel = (source: ProviderRouteSource, bindings: readonly QualifiedConnectedAccountPurposeBindingV1[], connectedAccount: boolean): string | null => {
+        if (!bindings.length) return providerConnectionSourceLabel(source);
+        const labels = bindings.map(binding => input.connectedAccountTargetLabels?.find(entry => sameStrictJsonValue(entry.target, binding.target))?.label);
+        if (labels.some(label => !label)) return null;
+        const accountLabel = [...new Set(labels)].join(', ');
+        return connectedAccount ? providerConnectionSourceLabel({ ...source, connectionName: accountLabel,
+            connectionRole: 'named', connectionDisplayNameMode: 'custom' })
+            : `${providerConnectionSourceLabel(source)} · ${accountLabel}`;
+    };
     const resolve = (selection: RouteSelection, applied: boolean): SessionRoute => {
         if (selection && 'source' in selection && selection.source === 'team_resource') {
             const source = input.teamSources?.find(source => source.teamId === selection.teamId && source.resourceId === selection.resourceId);
@@ -213,10 +236,21 @@ export function resolveSessionRoutePresentation(input: SessionRoutePresentationI
                 deliveryMode: selection.deliveryMode, modelId: selection.modelId, sourceLabel: source?.displayName ?? null };
         }
         if (selection && 'source' in selection && selection.source === 'connected_account') {
-            const projected = readProjectedConnectedAccountRoute(selection, input.sources);
-            return projected ? { kind: 'provider', connectionId: projected.source.connectionId,
-                sourceLabel: providerConnectionSourceLabel(projected.source), modelId: selection.modelId,
-                unavailable: projected.source.authorization?.authorized !== true } : { kind: 'unknown' };
+            const appliedBinding = input.appliedConnectedAccountBindings?.find(binding => qualifiedPurposeKey(binding.purpose) === qualifiedPurposeKey(selection.purpose));
+            const selectedBinding = input.selectedConnectedAccountBinding;
+            const binding = applied ? appliedBinding : (selectedBinding
+                && qualifiedPurposeKey(selectedBinding.purpose) === qualifiedPurposeKey(selection.purpose) ? selectedBinding : undefined);
+            const projected = readProjectedConnectedAccountRoute(selection, input.sources, binding);
+            // A retained runner's exact binding names its source before model browsing is demanded.
+            // The same declared purpose also identifies the Gateway for a newly armed Account/Pool.
+            const source = projected?.source ?? (binding && appliedBinding ? input.appliedProviderSource : null);
+            if (!source) return { kind: 'unknown' };
+            const sourceLabel = boundSourceLabel(source, binding ? [binding] : [], true);
+            if (sourceLabel === null) return { kind: 'unknown' };
+            return { kind: 'provider', connectionId: source.connectionId, sourceLabel, modelId: selection.modelId,
+                unavailable: source.authorization?.authorized !== true,
+                connectedAccountEndpointTemplateId: selection.endpointTemplateId,
+                ...(binding ? { connectedAccountBindings: [binding] } : {}) };
         }
         const connectionId = readProviderRouteConnectionId(selection);
         if (connectionId && selection) {
@@ -225,8 +259,11 @@ export function resolveSessionRoutePresentation(input: SessionRoutePresentationI
             // Its matching applied snapshot still names that exact source without a catalog RPC.
             const snapshot = input.appliedProviderSource?.connectionId === connectionId ? input.appliedProviderSource : null;
             const source = applied ? snapshot ?? current : current ?? snapshot;
-            return { kind: 'provider', connectionId, sourceLabel: source ? providerConnectionSourceLabel(source) : null,
-                modelId: selection.modelId, unavailable: current === undefined };
+            const bindings = applied && snapshot ? input.appliedConnectedAccountBindings ?? [] : [];
+            const sourceLabel = source ? boundSourceLabel(source, bindings, false) : null;
+            if (source && bindings.length && sourceLabel === null) return { kind: 'unknown' };
+            return { kind: 'provider', connectionId, sourceLabel, modelId: selection.modelId, unavailable: current === undefined,
+                ...(bindings.length ? { connectedAccountBindings: bindings } : {}) };
         }
         return { kind: 'native', sourceLabel: input.native.label, authSource: input.native.authSource,
             connectedCount: input.native.connectedCount, modelId: selection?.modelId ?? null };

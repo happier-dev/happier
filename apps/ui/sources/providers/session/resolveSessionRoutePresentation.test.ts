@@ -8,6 +8,45 @@ import { resolveSelectedProviderRoute } from './resolveSelectedProviderRoute';
 import { presentArmedSessionRouteSource, presentNativeRouteSourceLabel, presentSessionRouteChip, presentSessionRouteSource, resolveSessionRoutePresentation } from './resolveSessionRoutePresentation';
 
 describe('session route presentation', () => {
+    it('keeps the retained exact Account applied while a different Pool is armed through the same Gateway', () => {
+        const purpose = { consumer: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' }, purpose: 'model-inference' };
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const account = { purpose, target: { kind: 'account' as const, account: { service, accountId: 'work' } } };
+        const pool = { purpose, target: { kind: 'group' as const, service, groupId: 'pool' } };
+        const selection = ConnectedAccountSessionModelRefV2Schema.parse({ source: 'connected_account',
+            agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'same-model', purpose, endpointTemplateId: 'openai-responses' });
+        const native = { label: 'Native', authSource: 'native' as const, connectedCount: 0 };
+        const input = { phase: 'running' as const, selection, appliedSelection: selection, transitionPending: true, native,
+            appliedProviderSource: { connectionId: 'gateway', providerName: 'Gateway', connectionName: 'Gateway',
+                connectionRole: 'default' as const, connectionDisplayNameMode: 'automatic' as const },
+            appliedConnectedAccountBindings: [account], selectedConnectedAccountBinding: pool,
+            connectedAccountTargetLabels: [{ target: account.target, label: 'Work account' }, { target: pool.target, label: 'Work pool' }],
+        };
+        const view = resolveSessionRoutePresentation(input);
+        expect(view.applied).toMatchObject({ kind: 'provider', sourceLabel: 'Gateway · Work account' });
+        expect(view.pending).toMatchObject({ kind: 'provider', sourceLabel: 'Gateway · Work pool' });
+        expect(presentArmedSessionRouteSource(view, native)).toBe('Gateway · Work pool');
+        if (view.applied.kind !== 'provider') throw new Error('Expected the retained exact Account');
+        expect(presentArmedSessionRouteSource({ applied: view.applied,
+            pending: { ...view.applied, connectionId: 'connected-source:work', modelId: 'other-model' } }, native)).toBeNull();
+        const { connectedAccountEndpointTemplateId: _endpoint, ...realGateway } = view.applied;
+        expect(presentArmedSessionRouteSource({ applied: realGateway,
+            pending: { ...realGateway, connectionId: 'other-real-gateway' } }, native)).toBe('Gateway · Work account');
+        expect(presentArmedSessionRouteSource({ applied: view.applied,
+            pending: { ...view.applied, connectionId: 'other-endpoint', connectedAccountEndpointTemplateId: 'another-api' } }, native))
+            .toBe('Gateway · Work account');
+        expect(presentSessionRouteChip({ ...view, pending: null }, native))
+            .toEqual({ label: t('connectedServices.authChip.runsThrough', { source: 'Gateway · Work account' }) });
+        expect(resolveSessionRoutePresentation({ ...input, connectedAccountTargetLabels: [{ target: account.target, label: null }] }).applied)
+            .toEqual({ kind: 'unknown' });
+        const plainProviderSelection = ProviderBoundModelRefSchema.parse({ agentTargetKey: selection.agentTargetKey,
+            providerConnectionId: 'gateway', modelId: 'other-model' });
+        expect(resolveSessionRoutePresentation({ ...input, selection: plainProviderSelection }).pending)
+            .toMatchObject({ kind: 'provider', sourceLabel: 'Gateway' });
+        expect(resolveSessionRoutePresentation({ ...input, selection: { ...selection,
+            purpose: { ...purpose, purpose: 'another-purpose' } } }).pending).toEqual({ kind: 'unknown' });
+    });
+
     it('names and admits the projected Connected Account route for the exact endpoint and model', () => {
         const selection = ConnectedAccountSessionModelRefV2Schema.parse({
             source: 'connected_account', agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'anthropic/test-model',
@@ -175,8 +214,8 @@ describe('session route presentation', () => {
         expect(presentSessionRouteSource(nativeDraft, { label: 'Native', authSource: 'native' })).toMatchObject({ kind: 'own_sign_in' });
         const unread = resolveSessionRoutePresentation({ phase: 'running', selection: null, appliedSelection: null,
             sources: [source], native: { ...pool, connectedCount: 1 } });
-        // Without applied evidence the chip keeps the incumbent label instead of guessing the route.
-        expect(presentSessionRouteChip(unread, pool)).toBeNull();
+        // Without applied evidence the chip cannot claim the incumbent native route.
+        expect(presentSessionRouteChip(unread, pool)).toEqual({ label: t('common.unavailable') });
         // D15: a route picked in a running session is armed for the next message, like an Agent switch.
         // The chip names it as next — the armed route, not the one still running — with no warning mark.
         const switching = resolveSessionRoutePresentation({ phase: 'running', selection: provider,

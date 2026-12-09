@@ -518,6 +518,33 @@ function renderChipPopover(
 }
 
 describe('useSessionConnectedServicesAuthSwitch', () => {
+    it.each([[true, false], [false, false], [true, true]])('names the retained Gateway Account while the model picker is closed (Account present: %s, matching names: %s)', async (present, matchingNames) => {
+        profileState.current.connectedAccountsV4 = present ? [v4Account({ pluginId: 'happier.agent.codex', localId: 'openai-codex',
+            accountId: 'work', displayName: 'Work account', ...(matchingNames ? { email: 'work@example.com' } : {}) }),
+            ...(matchingNames ? [v4Account({ pluginId: 'happier.agent.codex', localId: 'openai-codex',
+                accountId: 'personal', displayName: 'Work account', email: 'personal@example.com' })] : [])] : [];
+        const source = matchingNames ? 'Gateway · Work account · work@example.com' : 'Gateway · Work account';
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const selected = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'gateway', modelId: 'same-model' };
+        const hook = await renderHook(() => useSessionConnectedServicesAuthSwitch({
+            sessionId: 'retained-route', agentId: 'codex', machineId: null,
+            connectedAccounts: CODEX_CONNECTED_ACCOUNTS, sessionMetadata: {}, applyBinding: setSessionConnectedServiceAuthBindingMock,
+            settings: { connectedServicesDefaultProfileByServiceId: {} }, switchingDisabledReason: null,
+            route: { phase: 'running', selection: selected, reportedSelection: selected,
+                appliedProviderSource: { connectionId: 'gateway', providerName: 'Gateway', connectionName: 'Gateway',
+                    connectionRole: 'default', connectionDisplayNameMode: 'automatic' },
+                appliedConnectedAccountBindings: [{ purpose: { consumer: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+                    purpose: 'model-inference' }, target: { kind: 'account', account: { service, accountId: 'work' } } }],
+            },
+        }));
+        try {
+            expect(hook.getCurrent().routePresentation?.reported).toMatchObject(present
+                ? { kind: 'provider', sourceLabel: source } : { kind: 'unknown' });
+            expect(hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.label).toBe(present
+                ? t('connectedServices.authChip.runsThrough', { source }) : t('common.unavailable'));
+        } finally { await hook.unmount(); }
+    });
+
     beforeEach(() => {
         installConnectedAccountDescriptorProjection(authSwitchConnectedAccountProjection);
         useFeatureEnabledMock.mockReset();
