@@ -26,6 +26,13 @@ export interface DeterministicJsonOptions {
     includeSymbols?: boolean;
 }
 
+function isSortedKeys(keys: readonly string[]): boolean {
+    for (let i = 1; i < keys.length; i += 1) {
+        if (keys[i - 1]! > keys[i]!) return false;
+    }
+    return true;
+}
+
 /**
  * Deterministically stringify a JSON object with sorted keys
  * 
@@ -44,98 +51,107 @@ export function deterministicStringify(
         includeSymbols = false
     } = options;
 
-    const seen = new WeakSet();
+    let seen: WeakSet<object> | null = null;
 
-    function processValue(value: any, key?: string): any {
+    function stringifyValue(value: any, key?: string): string | undefined {
         // Handle replacer function
         if (replacer && key !== undefined) {
             value = replacer(key, value);
         }
 
         // Handle primitive types
-        if (value === null) return null;
+        if (value === null) return 'null';
         if (value === undefined) {
             switch (undefinedBehavior) {
                 case 'omit': return undefined;
-                case 'null': return null;
+                case 'null': return 'null';
                 case 'throw': throw new Error(`Undefined value at key: ${key}`);
             }
         }
-        if (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') {
-            return value;
-        }
+        const type = typeof value;
+        if (type === 'boolean') return value ? 'true' : 'false';
+        if (type === 'number') return Number.isFinite(value) ? String(value) : 'null';
+        if (type === 'string') return JSON.stringify(value);
 
         // Handle special types
         if (value instanceof Date) {
-            return value.toISOString();
+            return JSON.stringify(value.toISOString());
         }
         if (value instanceof RegExp) {
-            return value.toString();
+            return JSON.stringify(value.toString());
         }
-        if (typeof value === 'function') {
+        if (type === 'function') {
             return undefined; // Functions are omitted
         }
-        if (typeof value === 'symbol') {
-            return includeSymbols ? value.toString() : undefined;
+        if (type === 'symbol') {
+            return includeSymbols ? JSON.stringify(value.toString()) : undefined;
         }
-        if (typeof value === 'bigint') {
-            return value.toString() + 'n';
+        if (type === 'bigint') {
+            return JSON.stringify(value.toString() + 'n');
         }
 
-        // Handle circular references
-        if (seen.has(value)) {
+        // Handle circular references (lazy WeakSet allocation on first container)
+        const activeSeen = seen ?? (seen = new WeakSet<object>());
+        if (activeSeen.has(value)) {
             throw new Error('Circular reference detected');
         }
-        seen.add(value);
+        activeSeen.add(value);
 
         // Handle arrays
         if (Array.isArray(value)) {
-            const processed = value.map((item, index) => processValue(item, String(index)))
-                .filter(item => item !== undefined);
-            
-            if (sortArrays) {
-                // Sort arrays by their stringified content for true determinism
-                processed.sort((a, b) => {
-                    const aStr = JSON.stringify(processValue(a));
-                    const bStr = JSON.stringify(processValue(b));
-                    return aStr.localeCompare(bStr);
-                });
+            const parts: string[] = [];
+            for (let i = 0; i < value.length; i += 1) {
+                const formatted = stringifyValue(value[i], String(i));
+                if (formatted !== undefined) {
+                    parts.push(formatted);
+                }
             }
-            
-            seen.delete(value);
-            return processed;
+
+            if (sortArrays && parts.length > 1) {
+                // Elements are already canonically serialized once (O(N)); sort directly by string.
+                parts.sort((a, b) => a.localeCompare(b));
+            }
+
+            activeSeen.delete(value);
+            return `[${parts.join(',')}]`;
         }
 
         // Handle objects
         if (value.constructor === Object || value.constructor === undefined) {
-            const processed: Record<string, any> = {};
-            const keys = Object.keys(value).sort();
+            const keys = Object.keys(value);
+            if (keys.length > 1 && !isSortedKeys(keys)) {
+                keys.sort();
+            }
 
-            for (const k of keys) {
-                const processedValue = processValue(value[k], k);
-                if (processedValue !== undefined) {
-                    processed[k] = processedValue;
+            let out = '{';
+            let first = true;
+            for (let i = 0; i < keys.length; i += 1) {
+                const k = keys[i]!;
+                const formatted = stringifyValue(value[k], k);
+                if (formatted !== undefined) {
+                    if (!first) out += ',';
+                    first = false;
+                    out += `${JSON.stringify(k)}:${formatted}`;
                 }
             }
 
-            seen.delete(value);
-            return processed;
+            activeSeen.delete(value);
+            return out + '}';
         }
 
         // Handle other object types (like class instances)
         // Try to convert to plain object
         try {
             const plain = { ...value };
-            seen.delete(value);
-            return processValue(plain, key);
+            activeSeen.delete(value);
+            return stringifyValue(plain, key);
         } catch {
-            seen.delete(value);
-            return String(value);
+            activeSeen.delete(value);
+            return JSON.stringify(String(value));
         }
     }
 
-    const processed = processValue(obj);
-    return JSON.stringify(processed);
+    return stringifyValue(obj) as string;
 }
 
 /**

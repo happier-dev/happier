@@ -20,6 +20,22 @@ export type PrivateBinaryContentInput = BinaryBlobStoredContentV1 | Readonly<{
     staged: Readonly<{ tempPath: string; sizeBytes: number; sha256: string }>;
 }>;
 
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+const EMPTY_BUFFER = Buffer.alloc(0);
+const CLOSING_JSON_SUFFIX = Buffer.from('"}');
+
+function encodeBase64Buffer(bytes: Uint8Array): string {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+}
+
+function asArrayBufferBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+    if (bytes.buffer instanceof ArrayBuffer) {
+        return bytes as Uint8Array<ArrayBuffer>;
+    }
+    return new Uint8Array(bytes);
+}
+
 async function* stagedFileChunks(path: string): AsyncGenerator<Uint8Array> {
     for await (const chunk of createReadStream(path)) yield chunk;
 }
@@ -27,15 +43,15 @@ async function* stagedFileChunks(path: string): AsyncGenerator<Uint8Array> {
 async function* base64JsonChunks(prefix: string, chunks: AsyncIterable<Uint8Array>): AsyncGenerator<Uint8Array> {
     yield Buffer.from(prefix);
     // Base64 groups three input bytes. Only the final quantum can add padding.
-    let carry = Buffer.alloc(0);
+    let carry: Buffer = EMPTY_BUFFER;
     for await (const chunk of chunks) {
         const bytes = carry.byteLength ? Buffer.concat([carry, chunk]) : chunk;
         const end = bytes.byteLength - bytes.byteLength % 3;
-        if (end) yield Buffer.from(privacyKit.encodeBase64(bytes.subarray(0, end)));
-        carry = Buffer.from(bytes.subarray(end));
+        if (end) yield Buffer.from(encodeBase64Buffer(bytes.subarray(0, end)));
+        carry = end === bytes.byteLength ? EMPTY_BUFFER : Buffer.from(bytes.subarray(end));
     }
-    if (carry.byteLength) yield Buffer.from(privacyKit.encodeBase64(carry));
-    yield Buffer.from('"}');
+    if (carry.byteLength) yield Buffer.from(encodeBase64Buffer(carry));
+    yield CLOSING_JSON_SUFFIX;
 }
 
 /** Resource adapters supply their established at-rest namespace, never authorization. */
@@ -54,9 +70,9 @@ export function preparePrivateBinaryContent(path: string[], content: PrivateBina
         return { stored, sizeBytes, contentSha256: sha256 };
     }
 
-    const bytes = new Uint8Array(privacyKit.decodeBase64(content.t === 'plain' ? content.v : content.c));
-    const wrapper = sealed ? { t: 'sealed_v1', c: privacyKit.encodeBase64(encryptBytes(path, bytes)) } : content;
-    const stored = content.t === 'encrypted' ? bytes : new TextEncoder().encode(JSON.stringify(wrapper));
+    const bytes = asArrayBufferBytes(privacyKit.decodeBase64(content.t === 'plain' ? content.v : content.c));
+    const wrapper = sealed ? { t: 'sealed_v1', c: encodeBase64Buffer(encryptBytes(path, bytes)) } : content;
+    const stored = content.t === 'encrypted' ? bytes : textEncoder.encode(JSON.stringify(wrapper));
     return { stored, sizeBytes: bytes.byteLength, contentSha256: createHash('sha256').update(bytes).digest('hex') };
 }
 
@@ -67,7 +83,7 @@ export async function openPrivateBinaryContent(path: string[], row: Readonly<{
     const stored = await readPrivateFile(row.storageKey);
     if (row.encryptionMode === 'e2ee') return stored;
     if (row.encryptionMode !== 'plain') throw new Error('Private binary content mode is unavailable');
-    const parsed = PlainBinaryFileSchema.parse(JSON.parse(new TextDecoder().decode(stored)));
-    return parsed.t === 'plain' ? new Uint8Array(privacyKit.decodeBase64(parsed.v))
-        : new Uint8Array(decryptBytes(path, privacyKit.decodeBase64(parsed.c)));
+    const parsed = PlainBinaryFileSchema.parse(JSON.parse(textDecoder.decode(stored)));
+    return parsed.t === 'plain' ? asArrayBufferBytes(privacyKit.decodeBase64(parsed.v))
+        : asArrayBufferBytes(decryptBytes(path, asArrayBufferBytes(privacyKit.decodeBase64(parsed.c))));
 }

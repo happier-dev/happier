@@ -25,10 +25,10 @@ export function estimateCryptoWorkerRawBytesBridgeBytes(bytes: Uint8Array): Cryp
 export function estimateCryptoWorkerRawBatchBridgeBytes(values: readonly Uint8Array[]): CryptoWorkerBridgeByteEstimate {
     let decodedBytes = 0;
     let base64Utf16Bytes = 0;
-    for (const value of values) {
-        const estimate = estimateCryptoWorkerRawBytesBridgeBytes(value);
-        decodedBytes += estimate.decodedBytes;
-        base64Utf16Bytes += estimate.base64Utf16Bytes;
+    for (let i = 0; i < values.length; i += 1) {
+        const byteLength = values[i]!.byteLength;
+        decodedBytes += byteLength;
+        base64Utf16Bytes += Math.ceil(byteLength / 3) * 8;
     }
     return {
         items: values.length,
@@ -78,13 +78,14 @@ function estimateLargeBase64DecodedByteLength(value: string): number | null {
     const paddingBytes = lastCode === 61
         ? (secondLastCode === 61 ? 2 : 1)
         : 0;
-    const tailDataCodes = paddingBytes === 2
-        ? [fourthLastCode, thirdLastCode]
-        : paddingBytes === 1
-            ? [fourthLastCode, thirdLastCode, secondLastCode]
-            : [fourthLastCode, thirdLastCode, secondLastCode, lastCode];
-    for (const code of tailDataCodes) {
-        if (!isCanonicalBase64AlphabetCode(code)) return null;
+    if (!isCanonicalBase64AlphabetCode(fourthLastCode) || !isCanonicalBase64AlphabetCode(thirdLastCode)) {
+        return null;
+    }
+    if (paddingBytes < 2 && !isCanonicalBase64AlphabetCode(secondLastCode)) {
+        return null;
+    }
+    if (paddingBytes === 0 && !isCanonicalBase64AlphabetCode(lastCode)) {
+        return null;
     }
 
     return Math.max(0, (value.length / 4) * 3 - paddingBytes);
@@ -114,17 +115,18 @@ function getCanonicalPaddedBase64PaddingBytes(value: string): number | null {
     return value.length - paddingStart;
 }
 
-function normalizeBase64ForCryptoWorkerEstimate(value: string): string {
-    let normalized = value.replace(/\s+/g, '');
-    normalized = normalized.replace(/[^A-Za-z0-9+/]/g, '');
-    if (normalized.length % 4 === 1) {
-        normalized = normalized.slice(0, -1);
+function estimateLenientBase64DecodedByteLength(value: string): number {
+    let validChars = 0;
+    for (let i = 0; i < value.length; i += 1) {
+        if (isCanonicalBase64AlphabetCode(value.charCodeAt(i))) {
+            validChars += 1;
+        }
     }
-    const padding = normalized.length % 4;
-    if (padding) {
-        normalized += '='.repeat(4 - padding);
+    if (validChars % 4 === 1) {
+        validChars -= 1;
     }
-    return normalized;
+    if (validChars <= 0) return 0;
+    return Math.floor((validChars * 3) / 4);
 }
 
 function estimateBase64DecodedByteLength(value: string): number {
@@ -138,10 +140,7 @@ function estimateBase64DecodedByteLength(value: string): number {
         return Math.max(0, (value.length / 4) * 3 - canonicalPaddingBytes);
     }
 
-    const normalized = normalizeBase64ForCryptoWorkerEstimate(value);
-    if (normalized.length === 0) return 0;
-    const paddingBytes = normalized.endsWith('==') ? 2 : normalized.endsWith('=') ? 1 : 0;
-    return Math.max(0, (normalized.length / 4) * 3 - paddingBytes);
+    return estimateLenientBase64DecodedByteLength(value);
 }
 
 export function estimateCryptoWorkerBase64BridgeBytes(value: string): CryptoWorkerBridgeByteEstimate {
@@ -158,10 +157,10 @@ export function estimateCryptoWorkerBase64BridgeBytes(value: string): CryptoWork
 export function estimateCryptoWorkerBatchBridgeBytes(values: readonly string[]): CryptoWorkerBridgeByteEstimate {
     let decodedBytes = 0;
     let base64Utf16Bytes = 0;
-    for (const value of values) {
-        const estimate = estimateCryptoWorkerBase64BridgeBytes(value);
-        decodedBytes += estimate.decodedBytes;
-        base64Utf16Bytes += estimate.base64Utf16Bytes;
+    for (let i = 0; i < values.length; i += 1) {
+        const value = values[i]!;
+        decodedBytes += estimateBase64DecodedByteLength(value);
+        base64Utf16Bytes += value.length * 2;
     }
     return {
         items: values.length,

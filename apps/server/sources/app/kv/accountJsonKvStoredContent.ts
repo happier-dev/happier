@@ -124,6 +124,20 @@ export function assertAccountJsonKvStoredContentMatchesAccountMode(
     assertAndClassifyAccountJsonKvStoredContentMatchesAccountMode(params);
 }
 
+function startsWithJsonObjectByte(bytes: Uint8Array): boolean {
+    const len = bytes.byteLength;
+    let offset = 0;
+    if (len >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+        offset = 3;
+    }
+    while (offset < len) {
+        const b = bytes[offset]!;
+        if (b !== 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) break;
+        offset += 1;
+    }
+    return offset < len && bytes[offset] === 0x7b;
+}
+
 /**
  * Classifies and decodes the Account-json portion of the public KV namespace in a single pass.
  * Other keys remain opaque, regardless of whether their bytes resemble a
@@ -138,6 +152,16 @@ export function classifyAndDecodeAccountJsonKvStoredContent(params: Readonly<{
         return { classification: { domain: "generic" } };
     }
     const keyKind = params.key === 'todo.index' ? 'index' : 'item';
+
+    if (!startsWithJsonObjectByte(params.value)) {
+        return {
+            classification: {
+                domain,
+                keyKind,
+                representation: "legacy_encrypted",
+            },
+        };
+    }
 
     try {
         const decoded: unknown = JSON.parse(
