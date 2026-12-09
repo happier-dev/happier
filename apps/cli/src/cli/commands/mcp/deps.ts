@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import type { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
@@ -37,9 +38,18 @@ export function resolveMcpCommandDeps(overrides?: Partial<McpCommandDeps>): McpC
     fetchServerFeaturesSnapshot: overrides?.fetchServerFeaturesSnapshot ?? fetchServerFeaturesSnapshot,
     observeServerFeaturesSnapshot:
       overrides?.observeServerFeaturesSnapshot ?? observeServerFeaturesSnapshot,
-    connectMcpStdio: overrides?.connectMcpStdio ?? (async (server) => {
-      const transport = new StdioServerTransport();
-      await server.connect(transport);
-    }),
+    connectMcpStdio: overrides?.connectMcpStdio
+      ?? (async (server) => await connectMcpStdioTransport(server, new StdioServerTransport())),
   };
+}
+
+export async function connectMcpStdioTransport(
+  server: Pick<McpServer, 'connect'>,
+  transport: StdioServerTransport,
+): Promise<void> {
+  await server.connect(transport);
+  // stdin events fire outside dispatch's invocation context; every message keeps
+  // the API Token this `mcp serve` invocation admitted (its local secret included).
+  const onmessage = transport.onmessage;
+  if (onmessage) transport.onmessage = AsyncLocalStorage.bind(onmessage);
 }
