@@ -86,10 +86,13 @@ export async function deliverManagedNativeArchive(input: Readonly<{
         guestChunkCleanupPaths.add(guestChunkPath);
         return { bytes, guestChunkPath, uploadPath };
       });
-      const uploads = await Promise.allSettled(waveTargets.map(({ bytes, uploadPath }) =>
-        native.putFile({ path: uploadPath, bytes, signal: input.signal })));
-      const failedUpload = uploads.find((result): result is PromiseRejectedResult => result.status === 'rejected');
-      if (failedUpload) throw failedUpload.reason;
+      // Upload chunks sequentially so single-operation native custody leases
+      // (e.g. managed acquire enrollment sharing one operationId) never collide,
+      // while keeping the wave-batched install/cat/rm exec RTT reduction.
+      for (const { bytes, uploadPath } of waveTargets) {
+        input.signal?.throwIfAborted();
+        await native.putFile({ path: uploadPath, bytes, signal: input.signal });
+      }
       input.signal?.throwIfAborted();
 
       if (transferPath) {

@@ -355,7 +355,7 @@ describe('W42-F native file delivery & bootstrap hill-climb cost contracts', () 
     }
   });
 
-  it('pipelines a 12-chunk native archive with bounded parallel putFile (peak >= 4, <= 6) and <= 4 exec RTTs', async () => {
+  it('batches a 12-chunk native archive into <= 4 exec RTTs with strictly sequential putFile (peak === 1)', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'w42f-native-12chunk-'));
     try {
       const guestPath = join(dir, 'payload.tar.gz');
@@ -395,8 +395,7 @@ describe('W42-F native file delivery & bootstrap hill-climb cost contracts', () 
         },
       );
       expect(putCount).toBeGreaterThanOrEqual(10);
-      expect(peakPutConcurrency).toBeGreaterThanOrEqual(4);
-      expect(peakPutConcurrency).toBeLessThanOrEqual(6);
+      expect(peakPutConcurrency).toBe(1);
       expect(execCount).toBeLessThanOrEqual(4);
       expect(await readFile(guestPath)).toEqual(payload);
       expect((await stat(guestPath)).mode & 0o777).toBe(0o600);
