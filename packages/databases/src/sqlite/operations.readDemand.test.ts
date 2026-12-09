@@ -1,8 +1,59 @@
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
+import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/plugin-sdk/actions/external-action-limits';
+import type { DatabaseRowsReadInputV1 } from '@happier-dev/plugin-sdk/database';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import { expect, it } from 'vitest';
 
 import { executeSqliteOperation, registerSqliteOperationFunctions, type SqliteNativeValue, type SqliteQuery } from './operations.js';
+
+it.each([
+    { layout: 'id INTEGER PRIMARY KEY', pageRows: 2, kind: 'keyset' },
+    { layout: 'id INTEGER PRIMARY KEY', pageRows: 1, kind: 'keyset' },
+    { layout: 'id INTEGER', pageRows: 2, kind: 'offset' },
+] as const)('pages past a partial first row with $kind at page size $pageRows', ({ layout, pageRows, kind }) => {
+    const db = openSqliteDatabaseSync(':memory:');
+    try {
+        db.exec(`CREATE TABLE items (${layout}, body TEXT); INSERT INTO items VALUES (2, 'next');`);
+        const body = 'x'.repeat(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES + 1);
+        db.prepare('INSERT INTO items VALUES (1, ?)').run(body);
+        const query: SqliteQuery = statement => {
+            const prepared = db.prepare(statement.text, statement);
+            return { columns: prepared.columns(), rows: prepared.values(...statement.values) as SqliteNativeValue[][], changes: null };
+        };
+        const input: DatabaseRowsReadInputV1 = { operation: 'rows.read', target: createDatabaseDescriptorV1Fixture().target,
+            relation: { schema: 'main', name: 'items' }, columns: ['id', 'body'],
+            order: [{ column: 'id', direction: 'asc' }], page: { rows: pageRows } };
+        const first = executeSqliteOperation(input, query);
+        if (!first.ok || first.operation !== 'rows.read' || first.result.completeness.complete) {
+            throw new Error('Expected an incomplete first page');
+        }
+        expect(first.result.rows).toHaveLength(1);
+        const row = first.result.rows[0]!;
+        const cell = row.cells[1];
+        if (cell?.type !== 'partial' || cell.range.total === undefined) throw new Error('Expected a partial cell');
+        if (kind === 'keyset') {
+            if (!row.identity) throw new Error('Expected the key for full-value demand');
+            const offset = cell.range.offset + cell.range.length;
+            const rest = executeSqliteOperation({ operation: 'cell.read', target: input.target, relation: input.relation,
+                key: row.identity.key, column: 'body', range: { offset, length: cell.range.total - offset, unit: 'utf8_bytes' } }, query);
+            if (!rest.ok || rest.operation !== 'cell.read' || !('value' in rest.value)) {
+                throw new Error('Expected the remaining cell bytes');
+            }
+            expect(cell.value + rest.value.value === body).toBe(true);
+        }
+
+        const continuation = first.result.completeness.continuation;
+        if (continuation?.kind !== kind) throw new Error(`Expected an advancing ${kind} continuation`);
+        expect(executeSqliteOperation({ ...input, page: { rows: pageRows, continuation } }, query)).toMatchObject({
+            ok: true, operation: 'rows.read', result: { rows: [{ cells: [{ value: '2' }, { value: 'next' }] }], completeness: { complete: true } },
+        });
+        if (kind === 'keyset') {
+            expect(executeSqliteOperation({ ...input, filter: { kind: 'comparison', column: 'id', operator: 'eq',
+                value: { type: 'integer', value: '1' } } }, query)).toMatchObject({ ok: true, operation: 'rows.read',
+                result: { completeness: { continuation: { kind: 'cell' } } } });
+        }
+    } finally { db.close(); }
+});
 
 it('keeps page and cell statement counts independent of SQLite secondary indexes', () => {
     const db = openSqliteDatabaseSync(':memory:');

@@ -196,6 +196,11 @@ function fitList<T>(items: readonly T[], build: (items: T[], completeness: Datab
 function fitPartialRow(input: DatabaseOperationInputV1, result: DatabaseRowsResultV1, row: DatabaseRowV1,
     build: (result: DatabaseRowsResultV1) => DatabaseOperationResultV1,
     continuation: (count: number) => DatabaseContinuationV1 | undefined): DatabaseOperationResultV1 | undefined {
+    // The returned identity and cell range already let the caller inspect the
+    // value. Use the page continuation when there are more rows to browse.
+    const nextPage = input.operation === 'rows.read' && (result.rows.length > 1 || !result.completeness.complete)
+        ? continuation(1) : undefined;
+    const rerunPage = input.operation === 'statement.run' ? continuation(0) : undefined;
     const candidates = row.cells.flatMap((cell, index) => {
         const slicer = cellSlicer(cell);
         return slicer ? [{ index, slicer }] : [];
@@ -207,9 +212,11 @@ function fitPartialRow(input: DatabaseOperationInputV1, result: DatabaseRowsResu
         for (const { index, slicer } of selected) cells[index] = slicer.slice(lengths.get(index) ?? 0);
         const first = selected[0];
         const cell = first ? cells[first.index] : undefined;
-        const next = cell?.type === 'partial' ? remainingCell(input, cell, row, result.columns[first!.index]!.name, row.cells[first!.index], first!.index) : undefined;
+        const next = nextPage ?? (cell?.type === 'partial'
+            ? remainingCell(input, cell, row, result.columns[first!.index]!.name, row.cells[first!.index], first!.index)
+            : undefined);
         return build({ ...result, rows: [{ ...row, cells }],
-            completeness: incomplete(next ?? continuation(0)) });
+            completeness: incomplete(next ?? rerunPage) });
     };
     for (const candidate of candidates) {
         selected.push(candidate);
