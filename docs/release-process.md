@@ -52,7 +52,7 @@ line's development branch (`dev` for 0.2, `v0.3` for 0.3). GitHub runs schedules
 only when the workflow is present on the repository's default branch, so landing
 these edits on another branch alone does not activate its nightly schedule.
 
-The nightly dev workflow publishes the promoted CLI candidate to npm with the same `-dev.N`
+The shared dev release workflow publishes the promoted CLI candidate to npm with the same `-dev.N`
 version used by the GitHub release and the explicit `dev` dist-tag. Stable npm publication remains owned by `release-channel.yml` (`latest`); preview `next` stays frozen while retired.
 
 ## Opt-in plugin packages (0.3 development source)
@@ -104,6 +104,53 @@ Notes:
 
 - Maintainers may push directly to `dev` when needed (depending on branch rules).
 - External contributors should assume **PRs must target `dev`**, not `main`.
+
+## Development releases (0.3 development source)
+
+The dev cron and manual dev requests enter through top-level `release.yml` and
+consume the shared channel planner and executor. `nightly-dev.yml` is retired.
+GitHub activates schedules only from the default branch; landing this on
+`v0.3` alone does not activate the schedule or grant environment access.
+
+Manual dev requests select the existing `environment=dev` option on
+`refs/heads/dev` and release the dispatched commit (`github.sha`). They use the
+existing actor/ref admission; no channel or source-ref input is added. They do not require hmaint operation, attempt,
+confirmation or release-note fields. Standard and production dispatches remain
+hmaint-only. Dev refuses production/deployment choices, SDK approvals, validation
+waivers and other policy overrides. It retains exact-source CI admission and the
+performance lane. A supplied `ci_run_id` must be the successful canonical
+`tests.yml` dev push run for that dispatched SHA. An empty `ci_run_id` resolves
+the same exact-SHA evidence automatically; missing proof reports
+`blocked_ci` before preparation or publication. Automatic dev selection retains
+the 0.3 HEAD binding: it waits for exact-SHA certification rather than selecting
+an older certified ancestor. Scheduled and manual dev candidates must move every
+resolved rolling tag forward, refusing backward or diverged candidates. Manual
+dev still republishes when every tag already equals the source, to repair a
+partial publication. Resume retains the admitted origin source.
+
+Unsigned preparation can overlap source proof. Signing and publication consume
+successful source proof; mobile publication also waits for candidate verification.
+The channel status records independently verified products beside failed siblings,
+including runner, mobile and desktop. Dev retains npm `dev`, Docker and Iroh
+selection, binary promotions and development distribution without selecting
+production stores or moving release/deploy branches. UI-web rolling versions use
+the same published-version allocator as the binary products, so changing the
+calling workflow cannot move versions backwards through a lower workflow run number.
+
+Manual recovery uses `release.yml` with `environment=dev` and
+`resume_run_id=<terminal-dev-run-id>`. The canonical resume resolver admits the
+origin, channel, exact candidate SHA and artifact digest. New dev runs use
+`happier-release-status-dev`; historical nightly origins and their legacy artifact
+names are translated by that owner, without accepting arbitrary workflow origins.
+The dispatched dev commit must agree with the resumed source; a new dispatch
+after dev advances cannot resume that older candidate. Failed-job rerun remains
+appropriate when workflow control has not changed.
+
+Alpha remains a separate 0.3 channel sourced from `v0.3`, with its existing
+cross-ref dispatch trigger, alpha tags/npm/status, and no mobile or desktop
+publication. Changing its top-level trigger for npm trusted publishing belongs
+to the hmaint owner. The shared channel executor does not grant environment
+access: the ordered `v0.3` ruleset/environment prerequisites below still apply.
 
 ## Release flow (maintainers)
 
@@ -225,9 +272,9 @@ computes changes against both channel bases, then runs each applicable MySQL,
 platform-service, and trust-root gate once. Each channel independently admits
 that evidence against the same bound SHA. The root `release_preflight` runner
 owns repository, workflow ref, workflow-control SHA, actor and exact-source
-admission. The channel's `plan` runner resolves resume evidence, plans the
-candidate, projects its release notes, admits the shared validation evidence
-and computes deploy intent. Reusable descendants inherit the admitted root's
+admission. The shared channel planner resolves resume evidence, plans the
+candidate, projects its release notes and computes deploy intent. The channel's
+trusted decision owner admits shared validation evidence before privileged work. Reusable descendants inherit the admitted root's
 GitHub-owned caller identity; direct dispatches still perform their own ref and
 actor admission. They do not share built artifacts:
 preview and production
@@ -245,14 +292,15 @@ it does not establish a period of preview soak before production.
 Use GitHub's failed-job rerun while workflow control is unchanged. After a
 control fix, resume from the prior combined run; each channel reads its own
 terminal `happier-release-status-preview` or `happier-release-status-production`
-artifact and reuses only that channel's verified work. Single-channel origins
+artifact and reuses only that channel's verified work. New dev origins use
+`happier-release-status-dev`; existing single-channel standard origins
 retain the unscoped `happier-release-status` artifact. Exact
 per-channel resume facts are admitted by the canonical resume resolver. Shared
 source validation uses that same owner to consume completed source platform,
 MySQL, and trust-root gates from the exact origin's successful jobs and decisive
 steps. The status projection carries those results through later resumes.
-Dev and alpha nightlies consume the same source-gate proof, bound to their own
-origin workflow, channel and exact candidate source.
+Shared dev and alpha execution consumes the same source-gate proof, bound to
+the admitted origin workflow, channel and exact candidate source.
 Missing, ambiguous, or unsuccessful evidence retains the selected gate. Current
 exact-SHA CI and source-contract admission still run; neither source policy nor
 Binary Smoke success is inferred from a source SHA or a skipped job.
@@ -260,7 +308,7 @@ Binary Smoke success is inferred from a source SHA or a skipped job.
 Immutable product verification can consume the origin's verified exact version
 when the origin completed full immutable verification and its saved validation
 profile and included/waived suites match the current request. Standard releases
-and both nightlies carry that context in the existing status artifact.
+and dev/alpha channels carry that context in the existing status artifact.
 Identity/archive-only sibling recovery after a failed verification does not
 prove that policy's suites passed. Historical origins
 without the context, changed policy, and failed or unverified products retain
@@ -933,7 +981,10 @@ not hold a runner or block required promotions while Apple processes the build.
 
 The reconciliation action validates source, environment, profile, app, and
 build identity before querying App Store Connect. A skipped fingerprint build
-is an explicit no-op. Retry only that reconciliation action after an Apple
+is an explicit no-op. Unchanged Android release builds can reuse their published
+profile-specific native fingerprint. iOS skip remains disabled: no successful
+submission baseline is written, and local submission returns after upload without
+waiting for Apple processing. An unsigned candidate never advances a published baseline. Retry only that reconciliation action after an Apple
 processing or group-attachment failure; do not start a second native build.
 
 A successful dispatch proves only that reconciliation was requested, not that
@@ -952,7 +1003,9 @@ procedure; that procedure remains the owner of its external writer/drain facts.
 
 npm validates the top-level calling workflow identity when a reusable workflow
 publishes with OIDC. On this release line the top-level public-release caller is
-`release.yml`, which must be trusted in the `release-shared` environment. Do not
+`release.yml` for scheduled/manual dev and standard operations, which must be
+trusted in the `release-shared` environment. Reusable `release-channel.yml` and
+`release-npm.yml` do not replace that top-level identity. Do not
 document or configure a second caller unless that workflow actually exists and
 invokes the same canonical publisher.
 This follows npm's [calling-workflow validation](https://docs.npmjs.com/trusted-publishers/)

@@ -675,3 +675,17 @@ Add a row for each new 0.2 commit the report lists.
 | b5d35f3ed52 | 2026-11-27 | fix(deploy): decide a hosted deploy from its run record, not gh run watch exit | ported 06bc01d95ab | hosted-images bundle and deploy-ref admission |
 | bfa2e6923ef | 2026-11-27 | ci(release): grant the dry-run Docker build the permissions its reusable workflow declares | ported 7083d0aa78b | docker job grants contents read + packages write |
 | 36193df2a72 | 2026-12-02 | fix(release): reuse parent source-contract proof for control-only fixes | ported | Trusted classifier consumes immediate-parent canonical CI profile/policy evidence; child refreshes release and pnpm-install workflow contracts before reporting success. |
+
+| e68d646a089 | 2026-12-09 | skip unchanged nightly native builds | ported | Trusted native executor; retain existing Android publication fingerprint owner. iOS baseline extension superseded by e2a883e8a6c. |
+| e2a883e8a6c | 2026-12-09 | remove iOS candidate write authority and unsafe baselines | ported | iOS baseline reads disabled; existing read-only candidate permissions and absent baseline writer retained. |
+| b033be59259 | 2026-12-09 | stop waiting for unused iOS submission completion | already present | Existing local iOS --wait false retained and covered by native regression contracts. |
+| 44574886766 | 2026-12-09 | consume one standard release plan | ported | Shared release-channel-plan owner preserves 0.3 trusted_decisions and public SDK approval fields. |
+| 239d570938f | 2026-12-09 | run scheduled dev through shared channel pipeline | ported | release.yml owns dev cron; nightly-dev DAG removed; runner/performance and exact HEAD certification retained. Alpha keeps its cross-ref trigger and product scope. |
+| dfaa445b277 | 2026-12-09 | overlap unsigned candidates and inline mobile prerequisites | ported | Existing source/native handoffs feed unsigned preparation; source proof gates signing/publication. Mobile credentials checked at consumers. |
+| cc4ad58d4ad | 2026-12-09 | document unified triggers and recovery | ported | Release process documents shared execution, scoped status and historical origin translation. |
+| 6015be7c3a0 | 2026-12-09 | admit manual dev through shared pipeline | ported | Run 2 owner ruling reuses environment=dev within the existing 25 inputs, pins github.sha on refs/heads/dev, and retains actor/trusted-ref admission; standard and production retain hmaint authority. |
+| 5b91e08d788 | 2026-12-09 | bind manual dev CI and verify before mobile publication | ported | Exact canonical tests.yml push CI binding and blocked_ci; mobile publication waits for candidate verification. |
+| 3c2178fcd23 | 2026-12-09 | seed Android Gradle cache after failed builds | ported | Explicit restore and always-save retain dependencies after a failed build. |
+| 12ed8804692 | 2026-12-09 | allocate UI-web rolling versions from published releases | ported | UI-web uses resolveRollingPublishVersion rather than per-workflow run numbering. |
+
+| aecf3e077ec | 2026-12-09 | keep manual dev forward-only and drop candidate checkout tokens | ported | release.yml shares the rolling-tag check across schedule and manual dev; manual current-source repair remains allowed; every build-ui-mobile-local checkout disables persisted credentials |
