@@ -80,3 +80,21 @@ test('apps/ui/eas.json keeps canonical preview and production profiles on matchi
   assert.equal(productionApk?.env?.APP_ENV, 'production');
   assert.equal(productionApk?.env?.HAPPIER_APP_VARIANT_OVERRIDE ?? undefined, undefined);
 });
+
+test('apps/ui/eas.json has no duplicate keys that would silently drop build settings', () => {
+  const raw = fs.readFileSync(path.join(repoRoot, 'apps', 'ui', 'eas.json'), 'utf8');
+  // JSON.parse keeps the last duplicate; scan each object's own keys instead.
+  const duplicates = [];
+  const stack = [];
+  for (const match of raw.matchAll(/[{}]|"((?:[^"\\]|\\.)*)"\s*:/g)) {
+    if (match[0] === '{') stack.push(new Set());
+    else if (match[0] === '}') stack.pop();
+    else if (stack.length) {
+      const keys = stack[stack.length - 1];
+      if (keys.has(match[1])) duplicates.push(match[1]);
+      keys.add(match[1]);
+    }
+  }
+  assert.deepEqual(duplicates, []);
+  assert.equal(JSON.parse(raw).build.production.android.resourceClass, 'large');
+});
