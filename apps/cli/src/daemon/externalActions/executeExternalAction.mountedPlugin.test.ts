@@ -97,7 +97,7 @@ async function mountedFixture(pluginId = 'acme.mounted', contributionLocalId = '
 }
 
 describe('external Action mounted plugin admission', () => {
-  it.each(['machine', 'account'] as const)('admits the real Inspector %s binding through the Account relay RPC into normal approval, retaining retirement checks', async placement => {
+  it.each(['machine', 'account'] as const)('persists approval for the real Inspector %s binding through the Account relay RPC and refuses retirement', async placement => {
     const { fixture, invocation } = await bundledMountedFixture('happier.inspector', 'inspector-page');
     // FIX-LIVE3 captured a source-only binding for inspector-page, not the
     // materialized synthetic binding used by the prior direct-ingress tests.
@@ -120,18 +120,26 @@ describe('external Action mounted plugin admission', () => {
     const envelope = { v: 1 as const, requestId: 'inspector-relay', target,
       input: {}, pluginInvocation: { kind: 'mountedPluginSurface' as const, mountedBinding } };
     const handlers = new Map<string, RpcHandler>();
+    type Review = Parameters<NonNullable<ActionExecutorDeps['approvalsCreate']>>[0]['request'];
+    const approvals: Review[] = [];
+    let review: Parameters<NonNullable<ActionExecutorDeps['approvalsUpdate']>>[0]['request'] | null = null;
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      // Account approval policy and Artifact persistence are external boundaries.
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: { ['plugins.list']: { approvalRequiredSurfaces: Object.keys(ActionSurfaceSchema.shape) } } }),
+      approvalsCreate: async ({ request }) => {
+        approvals.push(request);
+        review = request;
+        return { artifactId: 'inspector-list-review' };
+      },
+      approvalsGet: async () => review,
+      approvalsUpdate: async ({ request }) => { review = request; return { ok: true }; },
+    });
     const options = {
       machineId: 'machine-1', currentServerId: 'server-1',
       resolveAccountId: async () => 'account-1', resolveInstallationId: () => 'installation-1',
       verifyExecutionAuthorization: async () => true, resolveTarget: async () => target,
       externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(45)).secretKey,
-      executor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
-        // Account approval policy and Artifact persistence are external boundaries.
-        readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: { ['plugins.list']: { approvalRequiredSurfaces: Object.keys(ActionSurfaceSchema.shape) } } }),
-        approvalsCreate: async () => ({ artifactId: 'inspector-list-review' }),
-        approvalsWaitForDecision: async ({ request }) => ({ decision: 'reject' as const, request }),
-        approvalsUpdate: async () => ({ ok: true }),
-      }),
+      executor,
       acquirePluginRuntimeRegistryLease: async () => {
         const lease = fixture.controller.tryAcquireRuntimeRegistry();
         if (!lease) throw new Error('Runtime unavailable');
@@ -159,10 +167,22 @@ describe('external Action mounted plugin admission', () => {
       if (parsed?.kind !== 'response' || parsed.prepared.response.v !== 1) throw new Error(`Expected Account relay response: ${JSON.stringify(result)}`);
       return parsed.prepared.response.execution;
     };
-    expect(await run()).toEqual({ ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' });
+    expect(await run()).toEqual({
+      ok: true, result: { kind: 'approval_request_created', artifactId: 'inspector-list-review', actionId: 'plugins.list' },
+    });
+    expect(approvals).toMatchObject([{ v: 2, executionOriginV1: { caller: {
+      kind: 'plugin', pluginId: 'happier.inspector', contributionLocalId: 'inspector-page',
+      sourceCustody: mountedBinding.sourceCustody,
+    } } }]);
+    expect(await executor.execute('approval.request.decide', { artifactId: 'inspector-list-review', decision: 'reject' },
+      { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'server-1', runtimeAccountId: 'account-1' }))
+      .toMatchObject({ ok: true, result: { status: 'rejected' } });
+    expect(review).toMatchObject({ status: 'rejected', decision: { kind: 'reject' } });
+    expect(review).not.toHaveProperty('execution');
     if (placement === 'machine') fixture.registry.fencePluginConsumers?.(['happier.inspector']);
     else enabled = false;
     expect(await run()).toMatchObject({ ok: false, errorCode: 'plugin_mounted_caller_unavailable' });
+    expect(approvals).toHaveLength(1);
   });
 
   it('admits only the exact private signed selection before the target-owned Action', async () => {
@@ -565,6 +585,7 @@ describe('external Action mounted plugin admission', () => {
     let stored: Parameters<NonNullable<ActionExecutorDeps['approvalsCreate']>>[0]['request'] | null = null;
     // Artifact storage and Home authorization are genuine network/persistence boundaries.
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      actionAutomations: createEmptyActionAutomationPort('account-1'),
       readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: { ['plugins.reload']: { approvalRequiredSurfaces: Object.keys(ActionSurfaceSchema.shape) } } }),
       approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'reload-review' }; },
     });

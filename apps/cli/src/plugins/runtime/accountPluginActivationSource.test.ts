@@ -10,6 +10,7 @@ import { resolvePluginStorePaths, PLUGIN_MANIFEST_RELATIVE_PATH } from '@/plugin
 import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
 import { resolvePluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
 import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
+import { readPluginManifestReferencedPluginIdsV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createDeferred } from '@/testkit/async/deferred';
 import { projectAccountContributionRegistry } from './accountContributionProjection';
@@ -332,8 +333,14 @@ describe('Account activation source assembly', () => {
         const home = await mkdtemp(join(tmpdir(), 'account-resource-realm-'));
         const app = fastify();
         const { pluginId } = await registerAuthoredAccountActionRelease(app, 'owner');
-        const declarations = await Promise.all(['happier.channels', 'happier.agent.qwen'].map(async peerId => {
-            const bundled = getResolvedContributionRegistry().pluginDeclarations?.find(entry => entry.pluginId === peerId);
+        const machinePluginId = 'happier.agent.qwen';
+        const bundledDeclarations = getResolvedContributionRegistry().pluginDeclarations;
+        const machinePlugin = bundledDeclarations?.find(entry => entry.pluginId === machinePluginId);
+        if (!machinePlugin) throw new Error(`Expected canonical declaration: ${machinePluginId}`);
+        // Supply Qwen's declared Connected Account services before testing placement.
+        const peerIds = new Set(['happier.channels', machinePluginId, ...readPluginManifestReferencedPluginIdsV2(machinePlugin.manifest)]);
+        const declarations = await Promise.all([...peerIds].map(async peerId => {
+            const bundled = bundledDeclarations?.find(entry => entry.pluginId === peerId);
             if (!bundled) throw new Error(`Expected canonical declaration: ${peerId}`);
             const packageName = bundled.sourceSpec.locator;
             const pluginRootPath = join(home, peerId);
@@ -364,7 +371,7 @@ describe('Account activation source assembly', () => {
                     .toMatchObject({ kind: 'available', sourceCustody: { kind: 'bundled_first_party',
                         packagedRuntime: { kind: 'source_declaration' } } });
             }
-            expect(runtime.readAccountExecutionSelection?.('happier.agent.qwen'))
+            expect(runtime.readAccountExecutionSelection?.(machinePluginId))
                 .toMatchObject({ kind: 'available', manifest: { contributes: { agents: [expect.objectContaining({ id: 'qwen' })] } } });
             expect(runtime.contributes.resources).toMatchObject([{ pluginId,
                 definition: { id: 'personal-context', execution: { target: 'account' } } }]);
