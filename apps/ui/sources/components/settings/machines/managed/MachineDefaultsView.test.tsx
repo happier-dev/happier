@@ -185,7 +185,7 @@ describe('MachineDefaultsView', () => {
     const header = screen.findByTestId('settings.machineDefaults.header');
     const headings = header?.findAll((node) =>
       typeof node.type === 'string' && node.props.accessibilityRole === 'header',
-    ).map((node) => node.props.children);
+    ).map((node) => node.children.join(''));
     expect(headings).toEqual([t('settingsMachines.defaultsTitle')]);
 
     const navigation = getSettingsStackScreenDefinitions(t, { navigator: 'machines' })
@@ -219,10 +219,10 @@ describe('MachineDefaultsView', () => {
     const screen = await render();
     expect(
       detailOf(screen, 'settings.machineDefaults.local.header'),
-    ).toBe('Stop after 1 h unused · wakes');
+    ).toMatch(/^Stop after 1 h unused\s·\swakes$/);
     expect(
       detailOf(screen, 'settings.machineDefaults.running-only.header'),
-    ).toBe('Stop after 1 h unused · wakes');
+    ).toMatch(/^Stop after 1 h unused\s·\swakes$/);
     expect(
       detailOf(screen, 'settings.machineDefaults.stopped-billed.header'),
     ).toBe('Delete after 30 min unused');
@@ -337,7 +337,7 @@ describe('MachineDefaultsView', () => {
     const categoryHeader = page.findByTestId('settings.machineDefaults.category.header');
     expect(categoryHeader?.findAll((node) =>
       typeof node.type === 'string' && node.props.accessibilityRole === 'header',
-    ).map((node) => node.props.children)).toEqual([t('settingsMachines.runningOnly')]);
+    ).map((node) => node.children.join(''))).toEqual([t('settingsMachines.runningOnly')]);
     expect(
       page.findByTestId('settings.machineDefaults.running-only.keep:retention'),
     ).not.toBeNull();

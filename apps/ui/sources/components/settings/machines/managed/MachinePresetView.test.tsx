@@ -111,6 +111,11 @@ installMachinesSettingsCommonModuleMocks({
     return createExpoRouterMock({ router: route, params: () => route.params }).module;
   },
 });
+// Test Renderer has no native recycler geometry; the real picker model and selection path stay mounted.
+vi.mock('@legendapp/list/react-native', async () => {
+  const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+  return createLegendListModuleMock({ renderItems: true, memoizeItems: true });
+});
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
@@ -879,7 +884,9 @@ describe('reachable preset detail', () => {
       expect(screen.findByTestId('machine-preset.preparation.stop')).toBeNull();
       if (pooled) {
         await screen.pressByTestIdAsync('machine-preset.preparation.target.chip');
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('machine-preset.preparation.target.picker-list')).not.toBeNull());
         await act(async () => reportPopoverContentLayout(screen.tree, { width: 400, height: 500 }));
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`machine-preset.preparation.target.picker-option:${selected.machineId}`)).not.toBeNull());
         await screen.pressByTestIdAsync(`machine-preset.preparation.target.picker-option:${selected.machineId}`);
       }
       current = { ...current, revision: current.revision + 1 };
@@ -3963,6 +3970,7 @@ describe('reachable preset detail', () => {
     try {
       await waitForHomeGovernance(() => expect(screen.findByTestId('managed-picker.controller.chip')).not.toBeNull());
       await screen.pressByTestIdAsync('managed-picker.controller.chip');
+      await waitForHomeGovernance(() => expect(screen.findHostByTestId('managed-picker.controller.picker-list')).not.toBeNull());
       await act(async () => reportPopoverContentLayout(screen.tree, { width: 400, height: 500 }));
       await waitForHomeGovernance(() => expect(screen.findByTestId(`managed-picker.controller.picker-option:${preset.controller.machineId}`), screen.getTextContent()).not.toBeNull());
       await screen.pressByTestIdAsync(`managed-picker.controller.picker-option:${preset.controller.machineId}`);
@@ -4115,8 +4123,8 @@ describe('reachable preset detail', () => {
           .findAllByType(HappierBrandMark)
           .some(
             (node) =>
-              // The contributed art occupies the glyph ink inside the 15px rail mark slot.
-              node.props.pixelSize === 13 &&
+              // The mark owner applies optical scaling inside the row's full slot.
+              node.props.pixelSize === MANAGED_PROVISIONER_MARK_SIZE.rail &&
               node.props.brand.bytes?.byteLength === bytes.byteLength,
           ),
       ).toBe(true),

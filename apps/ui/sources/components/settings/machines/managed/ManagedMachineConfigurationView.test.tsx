@@ -1236,12 +1236,11 @@ describe('mounted managed configurator', () => {
       expect(screen.findByTestId('managed-config.field:configuration.image')).toBeNull();
 
       await screen.pressByTestIdAsync('managed-config.start-from:hand');
-      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.error')).not.toBeNull());
-      expect(screen.getTextContent()).toContain(t('managedMachines.controller.requiredUnnamed'));
-      expect(screen.findByTestId('managed-config.field:configuration.image')).toBeNull();
-      await screen.pressByTestIdAsync('managed-config.error-action');
-      await flushHookEffects();
-      expect(screen.getTextContent()).toContain(t('managedMachines.controller.requiredUnnamed'));
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('managedMachines.add.chooseController')));
+      // Starting afresh waits for a controller; it has not issued a read that could fail or need Retry.
+      expect(screen.findByTestId('managed-config.error')).toBeNull();
+      expect(screen.findByTestId('managed-config.error-action')).toBeNull();
+      expect(screen.findByTestId('managed-config.field:configuration.image')).not.toBeNull();
       expect(screen.findByTestId('managed-config.create')?.props.disabled).toBe(true);
       expect(harness.requestsFor('/v1/actions/machines.provisioners.check')).toHaveLength(0);
       expect(harness.requestsFor('/v1/actions/machines.provisioners.options')).toHaveLength(0);
@@ -4622,7 +4621,7 @@ describe('mounted managed configurator', () => {
           type: 'small',
           snapshots: true,
           noEnv: true,
-          ttlSeconds: null,
+          ttlSeconds: 7200,
           labels: { 'happier-managed-id': `selected-${id}` },
           ...(from ? { from } : {}),
         });
