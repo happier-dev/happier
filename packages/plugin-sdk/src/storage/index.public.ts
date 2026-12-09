@@ -27,3 +27,5 @@ export { requireAccountStorage } from '../storage.js';
 export { PLUGIN_ACCOUNT_STORAGE_LIMITS_V1 } from '../storage.js';
 /** Host-owned operation/allocation bounds, shared by plugin paging and detail projection. */
 export { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from './database.js';
+/** Use the host's analytics retention configuration for an external analytics store. */
+export { resolveAnalyticsRetentionDays } from './database.js';

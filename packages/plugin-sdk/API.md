@@ -4246,6 +4246,7 @@
 | `./storage` | `StorageService` | type | daemon |
 | `./storage` | `StorageTransaction` | type | daemon |
 | `./storage` | `requireAccountStorage` | value | any |
+| `./storage` | `resolveAnalyticsRetentionDays` | value | daemon |
 | `./testing` | `AgentLaunchObserverBoundaries` | type | any |
 | `./testing` | `AgentMcpToolPolicyCallObservation` | type | any |
 | `./testing` | `AgentMcpToolPolicyContractInput` | type | any |
