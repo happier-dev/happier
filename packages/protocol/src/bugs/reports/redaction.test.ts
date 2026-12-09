@@ -416,6 +416,18 @@ describe('redaction stays linear on adversarial diagnostic text', () => {
       .toBe('{"client_secret":"[REDACTED]"}');
   });
 
+  it.each(['client_secret: ', '_authToken=', 'aws_secret_access_key: '])(
+    'preserves structured diagnostics after a labelled secret has already been redacted (%s)',
+    (label) => {
+      const error = redactBugReportSensitiveText(`${label}fakeReloadCredential01`);
+      expect(error).toBe(`${label}[REDACTED]`);
+      const diagnostic = { error, phase: 'reload' };
+      const rendered = JSON.stringify(diagnostic);
+      expect(JSON.parse(redactBugReportSensitiveText(rendered))).toEqual(diagnostic);
+      expect(JSON.parse(JSON.parse(redactBugReportSensitiveText(JSON.stringify(rendered))))).toEqual(diagnostic);
+    },
+  );
+
   it('redacts a quoted secret value of any length, not only a bounded prefix of one', () => {
     // A repetition bound on the value scan turns every longer secret into a
     // verbatim leak, which is a worse outcome than the scan cost it avoids.

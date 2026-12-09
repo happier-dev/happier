@@ -46,6 +46,12 @@ const LABELLED_SECRET_KEY = new RegExp(
 
 const UNQUOTED_CREDENTIAL_VALUE = /(?:bearer|basic)\s+[^\s&]+|[^\s"'&]+/iuy;
 
+// A diagnostic string can pass through this redactor again after JSON encoding.
+// Once the marker is followed by a closing JSON quote, its escapes are structure.
+const REDACTED_JSON_LABEL_VALUE = String.raw`\[REDACTED\]\\*"(?:[,}\]]|$)`;
+const REDACTED_JSON_LABEL_VALUE_AT = new RegExp(REDACTED_JSON_LABEL_VALUE, 'y');
+const UNREDACTED_LABEL_VALUE_START = `(?!${REDACTED_JSON_LABEL_VALUE})`;
+
 const DIAGNOSTIC_URL_PATTERN = secretTextPattern(String.raw`[a-z][a-z0-9+.-]{0,31}:\/\/[^\s"'<>]+`, 'giu');
 const DIAGNOSTIC_URL_CREDENTIAL_SUFFIXES = new Set([
   'auth',
@@ -209,6 +215,11 @@ function redactCredentialAssignments(input: string): string {
     // Classify before reading the value: an unquoted value can run to the end of
     // the text, and reading it for every ordinary key would rescan that text.
     if (!isCredentialKey(key)) {
+      index = next;
+      continue;
+    }
+    REDACTED_JSON_LABEL_VALUE_AT.lastIndex = valueStart;
+    if (REDACTED_JSON_LABEL_VALUE_AT.test(input)) {
       index = next;
       continue;
     }
@@ -409,10 +420,10 @@ function redactKnownSensitiveText(input: string): string {
     .replace(secretTextPattern(String.raw`bearer\s+[A-Za-z0-9._~+/=-]+`, 'gi'), 'Bearer [REDACTED]')
     .replace(secretTextPattern(String.raw`(cookie|set-cookie)\s*:\s*[^\r\n]+`, 'gi'), (_match, key: string) => `${key.toLowerCase()}: [REDACTED]`)
     .replace(secretTextPattern(String.raw`x-api-key\s*:\s*[^\r\n]+`, 'gi'), 'x-api-key: [REDACTED]')
-    .replace(secretTextPattern(String.raw`(${LABELLED_SECRET_KEY_SOURCE})\s*[:=]\s*[^\s&]+`, 'gi'), (_match, key: string) => `${key}: [REDACTED]`)
+    .replace(secretTextPattern(String.raw`(${LABELLED_SECRET_KEY_SOURCE})\s*[:=]\s*${UNREDACTED_LABEL_VALUE_START}[^\s&]+`, 'gi'), (_match, key: string) => `${key}: [REDACTED]`)
     // Legacy npmrc credentials carry no value prefix of their own, and the leading
     // underscore keeps the generic `password`/`token` rules from ever reaching them.
-    .replace(secretTextPattern(String.raw`(${NPMRC_SECRET_KEY_SOURCE})\s*=\s*\S+`, 'gi'), (_match, key: string) => `${key}=[REDACTED]`)
+    .replace(secretTextPattern(String.raw`(${NPMRC_SECRET_KEY_SOURCE})\s*=\s*${UNREDACTED_LABEL_VALUE_START}\S+`, 'gi'), (_match, key: string) => `${key}=[REDACTED]`)
     // `scheme://user:secret@host` puts a live credential in an otherwise ordinary
     // clone/fetch/registry failure. Only the userinfo component is replaced, so the
     // host and path that make the failure diagnosable survive. The scheme length is
@@ -425,7 +436,7 @@ function redactKnownSensitiveText(input: string): string {
       (match) => `${match.slice(0, match.indexOf('://') + 3)}[REDACTED]@`,
     )
     .replace(
-      secretTextPattern(String.raw`(${AWS_SECRET_KEY_SOURCE})\s*[:=]\s*[^\s&]+`, 'gi'),
+      secretTextPattern(String.raw`(${AWS_SECRET_KEY_SOURCE})\s*[:=]\s*${UNREDACTED_LABEL_VALUE_START}[^\s&]+`, 'gi'),
       (_match, key: string) => `${key}: [REDACTED]`,
     )
     .replace(
