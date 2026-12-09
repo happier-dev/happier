@@ -17,6 +17,9 @@ export const DeploymentPreviewDataTargetLinkCreateV1Schema = lazyZodSchema(() =>
   ...DeploymentArtifactContentReferenceV1Schema.shape,
 }));
 
+// A 32-byte commitment covering authored private content, never the private operands themselves.
+const deploymentEnvironmentIntentCommitmentV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/)));
+
 /** P40 authored and prepared creation share these leaves without loading an Action catalog. */
 export const DeploymentEnvironmentCreateBaseInputV1Schema = lazyZodSchema(() => z.strictObject({
   serverId: DeploymentIdentifierV1Schema, requestKey: DeploymentIdentifierV1Schema, ...DeploymentArtifactContentReferenceV1Schema.shape,
@@ -49,15 +52,13 @@ function hasPreparedPreviewReference(input: Pick<z.infer<typeof DeploymentEnviro
   return input.previewDataTargetLinks === undefined && (input.previewCompanionOfEnvironmentId === undefined
     ? input.preview === undefined : input.preview !== undefined);
 }
-// A 32-byte commitment, never the selected private copy operands.
-const deploymentEnvironmentCopyIntentCommitmentV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/)));
 export const DeploymentEnvironmentCreateStorageInputV1Schema = lazyZodSchema(() => z.extend(DeploymentEnvironmentCreateBaseInputV1Schema, {
   /** Explicit null selects Home placement for a standard Account Git Environment. */
   controllerMachineId: z.nullable(DeploymentIdentifierV1Schema),
   // Pending template captures retain identities; the binding writer completes their routing.
   referencedSavedSecretRevisions: z.optional(DeploymentBindingSavedSecretRevisionsV1Schema.check(z.minLength(1))),
   copyFrom: z.optional(DeploymentEnvironmentCopySourceV1Schema),
-  copyIntentCommitment: z.optional(deploymentEnvironmentCopyIntentCommitmentV1Schema),
+  copyIntentCommitment: z.optional(deploymentEnvironmentIntentCommitmentV1Schema),
 }).check(
   z.refine(input => hasOneDeploymentProjectV1(input.projectSourceId, input.newProject), { message: 'Select an existing or reviewed new Project.' }),
   z.refine(input => (input.copyFrom === undefined) === (input.copyIntentCommitment === undefined),
@@ -83,7 +84,7 @@ export const DeploymentEnvironmentCreateAdmissionInputV1Schema = lazyZodSchema((
 export type DeploymentEnvironmentCreateAdmissionInputV1 = z.infer<typeof DeploymentEnvironmentCreateAdmissionInputV1Schema>;
 export const DeploymentEnvironmentCreateInputV1Schema = lazyZodSchema(() => z.extend(DeploymentEnvironmentCreateBaseInputV1Schema, {
   copyFrom: z.optional(DeploymentEnvironmentCopyFromV1Schema), copyPlan: z.optional(DeploymentEnvironmentCopyPlanV1Schema),
-  copyIntentCommitment: z.optional(deploymentEnvironmentCopyIntentCommitmentV1Schema),
+  copyIntentCommitment: z.optional(deploymentEnvironmentIntentCommitmentV1Schema),
 }).check(
   z.refine(input => hasOneDeploymentProjectV1(input.projectSourceId, input.newProject), { message: 'Select an existing or reviewed new Project.' }),
   z.refine(hasPreparedPreviewReference,
