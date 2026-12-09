@@ -39,6 +39,12 @@ import { parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/a
 import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { createPersonalSavedSecretActionExecuteV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { createSignedRootActionApprovalAcknowledgement } from '@/daemon/externalActions/signedRootActionApproval';
+import { createExternalActionRuntime } from '@/daemon/externalActions/externalActionRuntime.testkit';
+import { createCommittedContributedActionInvoker } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
+import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
+import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
+import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
+import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
 
 import {
   registerExternalActionRpcHandler,
@@ -112,6 +118,109 @@ function expectPreparedRelayResponse(raw: unknown, response: unknown): void {
 }
 
 describe('registerExternalActionRpcHandler', () => {
+  it('returns an encrypted PAT saved-query approval and settles the original save after a person approves', async () => {
+    const { handlers, registrar } = registerHandlerForTest();
+    const approvalAcknowledgement = createSignedRootActionApprovalAcknowledgement();
+    const caller = new AbortController();
+    const action = { pluginId: 'happier.database', localId: 'queries/save' };
+    const artifactId = 'save-query-approval';
+    const input = {
+      label: 'Surface QA read marker', sql: 'SELECT 1 AS answer', parameters: [],
+      connectionRef: { ownerAccountId: 'account-1', connectionId: 'owned-sqlite-connection' },
+    };
+    const target = { kind: 'machine' as const, machineId: 'machine-1' };
+    const principal = { accountId: 'account-1', principalId: 'principal-1', credentialId: '00000000-0000-4000-8000-000000000001',
+      grant: API_TOKEN_FULL_GRANT_V1, authority: 'account_automation' as const };
+    const actionId = ACTION_INVOKE_ACTION_ID_V1;
+    const binding = { serverIdentityId: 'srv_saved_query', accountId: principal.accountId, credentialId: principal.credentialId,
+      actionId, requestId: 'qa-saved-query', target };
+    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(24) };
+    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      binding, material, input: { action, input }, randomBytes: tweetnacl.randomBytes });
+    const admitted = authorizedDispatch({ actionId, envelope, principal, placement: { machineId: target.machineId, target } });
+    const dispatch = { ...admitted, executionAuthorization: { ...admitted.executionAuthorization,
+      binding: { ...admitted.executionAuthorization.binding, serverIdentityId: binding.serverIdentityId,
+        accountEncryptionMode: 'e2ee' as const } } };
+    const writes: unknown[] = [];
+    let approval: TargetActionApprovalRequestV1 | undefined;
+    let published!: () => void;
+    const publication = new Promise<void>(resolve => { published = resolve; });
+    const read = async () => approval && structuredClone(approval) || null;
+    const update = async ({ request }: { request: TargetActionApprovalRequestV1 }) => {
+      if (!approval) throw new Error('Missing approval');
+      const transition = admitTargetActionApprovalTransition(approval, request);
+      if (transition.ok) approval = request;
+      return transition;
+    };
+    // Persist the real approval through an in-memory Artifact boundary and
+    // record the original operands at the plugin's write boundary.
+    const requestCurrentIntent = createTargetActionCurrentIntentAdapter({
+      read, update,
+      create: async (request, onReady) => {
+        approval = request;
+        const created = { artifactId, request };
+        onReady?.(created);
+        published();
+        return created;
+      },
+    });
+    const runtime = createExternalActionRuntime('global', action.pluginId, undefined, undefined,
+      () => ({ machineId: target.machineId, serverId: 'home-profile', serverIdentityId: binding.serverIdentityId }),
+      undefined, undefined, 'writesRemote', undefined,
+      { localId: action.localId, surfaces: ['cli', 'mcp', 'agent'],
+        confirmationWhen: { presentUserUi: false }, secretInputPaths: ['sql', 'parameters.[].defaultValue.value'],
+        onInput: value => writes.push(value) });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      invokeContributedAction: createCommittedContributedActionInvoker({
+        daemonHoldsApprovalWaiter: true,
+        acquireRuntimeRegistryLease: async () => ({ registry: runtime, source: 'active', durableRevision: 0, release: async () => {} }),
+        requestCurrentIntent,
+      }),
+      targetActionApprovalReplay: createTargetActionApprovalDecision({ read, update }),
+    });
+    registerExternalActionRpcHandler(registrar, {
+      machineId: target.machineId, currentServerId: 'home-profile',
+      resolveAccountId: async () => principal.accountId, ...currentInstallationBoundary,
+      externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
+      resolveEncryption: async () => ({ serverIdentityId: binding.serverIdentityId, material }),
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'fixture', encryption: null } }),
+      approvalAcknowledgement, executor,
+    });
+    const pending = handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!(dispatch, {
+      authorization: ACTION_API_SERVER_ORIGIN, signal: caller.signal,
+    });
+    try {
+      const premature = await Promise.race([publication.then(() => undefined), pending]);
+      if (premature !== undefined) {
+        const response = parseExternalActionDaemonDispatchResult(premature);
+        const outcome = response?.kind === 'response' && response.prepared.response.v === 2
+          ? openExternalActionResponseV2({ envelope: response.prepared.response, binding, request: envelope, material })
+          : response ?? premature;
+        throw new Error(`The Action returned before publishing the approval: ${JSON.stringify(outcome)}`);
+      }
+      expect(approval).toMatchObject({ status: 'open', approvalInputCustody: 'live_only' });
+      expect(JSON.stringify(approval)).not.toContain(input.sql);
+      expect(writes).toEqual([]);
+      const observed = await Promise.race([pending, new Promise(resolve => setImmediate(() => resolve(null)))]);
+      const response = parseExternalActionDaemonDispatchResult(observed);
+      expect(response?.kind, 'the persisted approval must settle the encrypted RPC before the decision').toBe('response');
+      if (response?.kind !== 'response' || response.prepared.response.v !== 2) throw new Error('Missing encrypted approval response');
+      expect(openExternalActionResponseV2({ envelope: response.prepared.response, binding, request: envelope, material }))
+        .toEqual({ ok: true, result: { kind: 'approval_request_created', artifactId, actionId } });
+      caller.abort();
+
+      await expect(executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+        { surface: 'ui', authority: 'present_user', runtimeAccountId: principal.accountId, serverId: 'home-profile' }))
+        .resolves.toMatchObject({ ok: true });
+      await expect.poll(() => approval?.status).toBe('executed');
+      expect(writes).toEqual([input]);
+    } finally {
+      caller.abort();
+      await Promise.allSettled([pending, approvalAcknowledgement.close()]);
+    }
+  });
+
   it.each([
     { disconnect: 'before', outcome: 'cancels an encrypted PAT Saved Secret Action when the caller disconnects before approval persistence' },
     { disconnect: 'after', outcome: 'returns an encrypted PAT Saved Secret approval before the person decides and retains the original write' },

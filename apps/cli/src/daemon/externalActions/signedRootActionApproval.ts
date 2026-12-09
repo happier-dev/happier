@@ -1,4 +1,5 @@
 import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, type SignedRootActionId } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
@@ -17,10 +18,13 @@ export function createSignedRootActionApprovalAcknowledgement() {
   async function retain<TResult>(args: Readonly<{
     actionId: SignedRootActionId;
     signal?: AbortSignal;
+    preserveContributedResult?: true;
     run(signal?: AbortSignal, acknowledge?: RetainedApprovalProgress<TResult>): Promise<TResult>;
   }>): Promise<TResult> {
     const spec = getActionSpec(args.actionId);
-    if (spec.approvalInputCustody !== 'live_only' || spec.approvalResultCustody === 'live_only') {
+    // The target Action supplies the live-only approval progress for action.invoke.
+    const returnContributedApproval = args.actionId === ACTION_INVOKE_ACTION_ID_V1 && !args.preserveContributedResult;
+    if (!returnContributedApproval && (spec.approvalInputCustody !== 'live_only' || spec.approvalResultCustody === 'live_only')) {
       return await args.run(args.signal);
     }
 
@@ -71,7 +75,7 @@ export function createSignedRootActionApprovalAcknowledgement() {
     }>): Promise<ActionExecuteResult> {
       if (args.surface !== 'cli') return await args.run(args.signal);
       return await retain<ActionExecuteResult>({
-        actionId: args.actionId, signal: args.signal,
+        actionId: args.actionId, signal: args.signal, preserveContributedResult: true,
         run: (signal, acknowledge) => args.run(signal ?? args.signal, { update: (update) => {
           if (acknowledge) {
             acknowledge(update, result => ({ ok: true, result }));

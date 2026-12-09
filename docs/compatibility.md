@@ -10975,7 +10975,12 @@ Actions with durable input custody gain app replay through the approving app's
 authenticated Home adapter. Signed/external and Session requests retain their
 exact admitting daemon, including Account-placed Actions. Machine-placed,
 plugin and live-only-input requests likewise retain their exact-daemon or
-admitted live invocation custody. The immutable input, Action id, requester,
+admitted live invocation custody. For a PAT-backed `action.invoke`, a
+contributed Action that opens a live-only approval returns the normal
+`approval_request_created` result with the Artifact id. After publication,
+the admitting daemon holds the original invocation and its private inputs
+through the person’s decision, even if the request disconnects. The
+immutable input, Action id, requester,
 Home and Account remain bound to the Artifact. One-time results reach only the deciding app's
 `liveExecution`; Agent reads, observations and durable history receive the
 Action's material-safe projection. If the
