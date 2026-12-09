@@ -400,8 +400,12 @@ export async function createOpenCodeServerRuntimeAssembly(
           operations,
           request: params.request,
           disposeOperations: dispose,
+          ...(client.conversationRollback ? { conversationRollback: client.conversationRollback } : {}),
           runtimeCapabilities: {
-            sessionCapabilities: AGENT_DEFINITION.core.sessionCapabilities,
+            sessionCapabilities: {
+              ...AGENT_DEFINITION.core.sessionCapabilities,
+              sessionRollback: { conversation: client.conversationRollback ? 'supported' : 'unsupported' },
+            },
             tools: { delivery: 'native_mcp', support: 'supported' },
           },
           prepareTerminalPresentation: async () => {

@@ -1955,6 +1955,102 @@ describe('createOpenCodeServerClient (OpenCode V2 beta dialect)', () => {
     ]);
   });
 
+  it.each([
+    { mode: undefined, files: false, snapshot: true, restoredScopes: ['conversation'] },
+    { mode: 'conversation_and_workspace', files: true, snapshot: true, restoredScopes: ['conversation', 'workspace'] },
+    { mode: 'conversation_and_workspace', files: true, snapshot: false, restoredScopes: ['conversation'] },
+  ] as const)('commits the chosen V2 boundary with files=$files and snapshot=$snapshot', async ({
+    mode, files, snapshot, restoredScopes,
+  }) => {
+    let staged = false;
+    let messages = ['msg-kept', 'msg-chosen', 'msg-later'];
+    let workspace = 'later';
+    let stageBody: unknown;
+    const client = createClient({ dialect: 'v2', request: async request => {
+      if (request.pathAndQuery === '/api/session/ses-1') {
+        return createJsonResponse({ data: { id: 'ses-1' } });
+      }
+      if (request.pathAndQuery === '/api/session/ses-1/revert/stage') {
+        stageBody = JSON.parse(new TextDecoder().decode(request.body));
+        staged = true;
+        if (files && snapshot) workspace = 'kept';
+        return createJsonResponse({ data: {
+          messageID: 'msg-chosen',
+          ...(snapshot ? { snapshot: 'tree-later' } : {}),
+          files: files && snapshot ? [{ file: 'example.txt' }] : [],
+        } });
+      }
+      if (request.pathAndQuery === '/api/session/ses-1/revert/commit' && staged) {
+        messages = messages.slice(0, 1);
+        staged = false;
+        return createNoContentResponse();
+      }
+      throw new Error('Unexpected OpenCode request');
+    } });
+    await expect(client.conversationRollback?.rollback({
+      operationId: 'rewind', target: { kind: 'beforeTurn', turnId: 'turn-chosen' },
+      providerSessionId: 'ses-1', runtimeIncarnationId: 'runtime-1',
+      ...(mode ? { mode } : {}),
+      affectedTurns: [
+        { turnId: 'turn-chosen', providerCheckpoint: { kind: 'opencode_incoming_message_id', messageId: 'msg-chosen' } },
+        { turnId: 'turn-later', providerCheckpoint: { kind: 'opencode_incoming_message_id', messageId: 'msg-later' } },
+      ],
+    })).resolves.toEqual({ status: 'applied', effects: {
+      restoredScopes,
+      ...(!snapshot ? { failedScopes: [{ scope: 'workspace', code: 'opencode_rollback_snapshot_unavailable' }] } : {}),
+    } });
+    expect(stageBody).toEqual({ messageID: 'msg-chosen', files });
+    expect(messages).toEqual(['msg-kept']);
+    expect(staged).toBe(false);
+    expect(workspace).toBe(files && snapshot ? 'kept' : 'later');
+  });
+
+  it('preserves an existing native V2 staged workspace revert', async () => {
+    const client = createClient({ dialect: 'v2', request: async request => {
+      expect(request.method).toBe('GET');
+      return createJsonResponse({ data: { id: 'ses-1', revert: {
+        messageID: 'msg-other', snapshot: 'tree-1', files: [{ file: 'example.txt' }],
+      } } });
+    } });
+    await expect(client.conversationRollback?.rollback({
+      operationId: 'rewind', target: { kind: 'beforeTurn', turnId: 'turn-chosen' },
+      providerSessionId: 'ses-1', runtimeIncarnationId: 'runtime-1',
+      affectedTurns: [
+        { turnId: 'turn-chosen', providerCheckpoint: { kind: 'opencode_incoming_message_id', messageId: 'msg-chosen' } },
+      ],
+    })).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'opencode_rollback_revert_already_staged' } });
+  });
+
+  it.each([
+    ['Session.MessageNotFoundError', 'applied'],
+    ['Session.NotFoundError', 'unavailable'],
+  ] as const)('reconciles a lost V2 commit reply with %s', async (tag, status) => {
+    const client = createClient({ dialect: 'v2', request: async request => {
+      switch (request.pathAndQuery) {
+        case '/api/session/ses-1':
+          return createJsonResponse({ data: { id: 'ses-1' } });
+        case '/api/session/ses-1/revert/stage':
+          return createJsonResponse({ data: { messageID: 'msg-chosen', snapshot: 'tree-1', files: [] } });
+        case '/api/session/ses-1/revert/commit':
+          throw new Error('Connection closed before the commit reply');
+        case '/api/session/ses-1/message/msg-chosen':
+          return createErrorResponse(404, 'Not Found', JSON.stringify({ _tag: tag, sessionID: 'ses-1', messageID: 'msg-chosen' }));
+        default:
+          throw new Error('Unexpected OpenCode request');
+      }
+    } });
+    const request = {
+      operationId: 'rewind', target: { kind: 'beforeTurn', turnId: 'turn-chosen' },
+      providerSessionId: 'ses-1', runtimeIncarnationId: 'runtime-1', mode: 'conversation_and_workspace',
+      affectedTurns: [{ turnId: 'turn-chosen', providerCheckpoint: { kind: 'opencode_incoming_message_id', messageId: 'msg-chosen' } }],
+    } as const;
+    await expect(client.conversationRollback?.rollback(request)).resolves.toMatchObject({ status: 'outcomeUnknown' });
+    await expect(client.conversationRollback?.reconcile(request)).resolves.toMatchObject(status === 'applied' ? {
+      status, effects: { restoredScopes: ['conversation'],
+        failedScopes: [{ scope: 'workspace', code: 'opencode_rollback_workspace_unconfirmed' }] },
+    } : { status });
+  });
+
   it('uses released V2 MCP and fork routes while keeping truly absent operations typed', async () => {
     const requests: ManagedServiceRequest[] = [];
     const request = vi.fn<ManagedServiceHandle['request']>(async (input) => {

@@ -1,6 +1,7 @@
 import { readOpenCodeNativeChildOutcome, type OpenCodeNativeChildStatus } from './nativeChildOutcome.js';
 import { formatOpenCodeServerPromptErrorMessage } from './formatOpenCodeServerPromptErrorMessage.js';
 import type { HttpMethod } from '@happier-dev/plugin-sdk/http';
+import type { AgentSessionConversationRollbackControl } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   normalizeOpenCodeV2InstanceEvent,
   OPEN_CODE_V2_EVENT_PATH,
@@ -34,6 +35,7 @@ import {
 import { subscribeSseJson } from './openCodeSse.js';
 import type { OpenCodePromptPart } from './promptParts.js';
 import { normalizeOpenCodeSkills } from './skills.js';
+import { readOpenCodeTurnCheckpoint } from './turnCheckpoint.js';
 import type {
   OpenCodeNativeFetch,
   OpenCodeServerTransport,
@@ -122,6 +124,7 @@ function readOpenCodeMcpStatus(response: unknown, serverName: string): OpenCodeM
 }
 
 export type OpenCodeServerClient = Readonly<{
+  conversationRollback?: AgentSessionConversationRollbackControl;
   mcpAdd(input: Readonly<{
     directory: string;
     name: string;
@@ -230,6 +233,7 @@ export class OpenCodeServerHttpError extends Error {
   readonly status: number;
   readonly statusText: string;
   readonly responseBodyPreview: string | null;
+  readonly missingMessage?: Readonly<{ sessionId: string; messageId: string }>;
 
   constructor(params: Readonly<{
     message: string;
@@ -237,6 +241,7 @@ export class OpenCodeServerHttpError extends Error {
     status: number;
     statusText?: string | null;
     responseBodyPreview?: string | null;
+    missingMessage?: OpenCodeServerHttpError['missingMessage'];
   }>) {
     super(params.message);
     this.name = 'OpenCodeServerHttpError';
@@ -244,6 +249,7 @@ export class OpenCodeServerHttpError extends Error {
     this.status = params.status;
     this.statusText = params.statusText ?? '';
     this.responseBodyPreview = params.responseBodyPreview ?? null;
+    this.missingMessage = params.missingMessage;
     this.code = isAuthFailureStatus(params.status)
       ? 'opencode_server_auth_failed'
       : 'opencode_server_request_failed';
@@ -308,20 +314,30 @@ export function isOpenCodeServerAuthFailure(error: unknown): boolean {
     || record.status === 403;
 }
 
-function createOpenCodeServerHttpError(params: Readonly<{
+async function readOpenCodeServerHttpError(response: OpenCodeRuntimeFetchResponse, params: Readonly<{
   prefix: string;
   operation: OpenCodeServerRequestOperation;
-  status: number;
-  statusText?: string | null;
-  responseBodyPreview?: string | null;
-}>): OpenCodeServerHttpError {
-  const bodyPreview = normalizeString(params.responseBodyPreview);
-  const statusLine = `${params.prefix}: ${params.status} ${params.statusText ?? ''}`.trim();
+}>): Promise<OpenCodeServerHttpError> {
+  const body = normalizeString(await response.text().catch(() => ''));
+  let missingMessage: OpenCodeServerHttpError['missingMessage'];
+  if (response.status === 404 && body) {
+    try {
+      const error = asRecord(JSON.parse(body) as unknown);
+      const sessionId = readNonBlankOpaqueIdentifier(error?.sessionID);
+      const messageId = readNonBlankOpaqueIdentifier(error?.messageID);
+      if (error?._tag === 'Session.MessageNotFoundError' && sessionId && messageId) {
+        missingMessage = { sessionId, messageId };
+      }
+    } catch { /* Older OpenCode servers can return a plain-text 404. */ }
+  }
+  const bodyPreview = body ? formatOpenCodeServerPromptErrorMessage(body) : null;
+  const statusLine = `${params.prefix}: ${response.status} ${response.statusText ?? ''}`.trim();
   return new OpenCodeServerHttpError({
     operation: params.operation,
-    status: params.status,
-    statusText: params.statusText,
-    responseBodyPreview: bodyPreview || null,
+    status: response.status,
+    statusText: response.statusText,
+    responseBodyPreview: bodyPreview,
+    ...(missingMessage ? { missingMessage } : {}),
     message: bodyPreview ? `${statusLine}\n${bodyPreview}` : statusLine,
   });
 }
@@ -357,6 +373,7 @@ async function requestJson(params: Readonly<{
   operation?: OpenCodeServerRequestOperation;
   expectJson?: boolean;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }>): Promise<unknown> {
   const response = await params.fetch({
     url: params.query
@@ -366,15 +383,12 @@ async function requestJson(params: Readonly<{
     headers: { 'content-type': 'application/json' },
     ...(params.body === undefined ? {} : { body: JSON.stringify(params.body) }),
     ...(params.timeoutMs === undefined ? {} : { timeoutMs: params.timeoutMs }),
+    ...(params.signal === undefined ? {} : { signal: params.signal }),
   });
   if (!response.ok) {
-    const responseBodyPreview = await readResponseBodyPreview(response);
-    throw createOpenCodeServerHttpError({
+    throw await readOpenCodeServerHttpError(response, {
       prefix: 'OpenCode server request failed',
       operation: params.operation ?? 'server_request',
-      status: response.status,
-      statusText: response.statusText,
-      responseBodyPreview,
     });
   }
   if (params.expectJson === false || response.status === 204) {
@@ -402,13 +416,9 @@ async function requestOptionalJson(params: Readonly<{
     ...(params.signal ? { signal: params.signal } : {}),
   });
   if (!response.ok) {
-    const responseBodyPreview = await readResponseBodyPreview(response);
-    throw createOpenCodeServerHttpError({
+    throw await readOpenCodeServerHttpError(response, {
       prefix: 'OpenCode server request failed',
       operation: params.operation ?? 'server_request',
-      status: response.status,
-      statusText: response.statusText,
-      responseBodyPreview,
     });
   }
   if (response.status === 204) return undefined;
@@ -419,16 +429,6 @@ async function requestOptionalJson(params: Readonly<{
     return JSON.parse(normalized) as unknown;
   } catch (error) {
     throw new Error('OpenCode server request returned malformed JSON', { cause: error });
-  }
-}
-
-async function readResponseBodyPreview(response: OpenCodeRuntimeFetchResponse): Promise<string | null> {
-  try {
-    const body = normalizeString(await response.text());
-    if (!body) return null;
-    return formatOpenCodeServerPromptErrorMessage(body);
-  } catch {
-    return null;
   }
 }
 
@@ -784,6 +784,111 @@ export function createOpenCodeServerClient(input: Readonly<{
   const lifecycleSignal = input.signal;
   const httpTimeoutMs = input.httpTimeoutMs ?? 60_000;
   const isV2 = input.dialect === 'v2';
+  const v2SessionPath = (sessionId: string) => `/api/session/${encodeURIComponent(sessionId)}`;
+  const readV2Session = async (sessionId: string, signal?: AbortSignal) => {
+    const response = await requestJson({ fetch: params.fetch, method: 'GET', path: v2SessionPath(sessionId), signal });
+    return asRecord(readOpenCodeV2Data(response));
+  };
+  const conversationRollback: AgentSessionConversationRollbackControl = {
+    supportedModes: ['conversation_only', 'conversation_and_workspace'],
+    async rollback(request, options) {
+      const checkpoint = readOpenCodeTurnCheckpoint(request.affectedTurns[0].providerCheckpoint);
+      if (checkpoint?.kind !== 'opencode_incoming_message_id') {
+        return { status: 'unavailable', retryable: false,
+          diagnostic: { code: 'opencode_rollback_checkpoint_unavailable', severity: 'error' } };
+      }
+      const sessionPath = v2SessionPath(request.providerSessionId);
+      const signal = options?.signal;
+      const files = request.mode === 'conversation_and_workspace';
+      let phase: 'read' | 'stage' | 'commit' = 'read';
+      try {
+        const session = await readV2Session(request.providerSessionId, signal);
+        if (!session) throw new Error('OpenCode session response is invalid');
+        // Moving an existing native stage can restore its files even with files:false.
+        if (session.revert != null) {
+          return { status: 'rejected', retryable: false,
+            diagnostic: { code: 'opencode_rollback_revert_already_staged', severity: 'error' } };
+        }
+        phase = 'stage';
+        const stage = asRecord(readOpenCodeV2Data(await requestJson({
+          fetch: params.fetch, method: 'POST', path: `${sessionPath}/revert/stage`, signal,
+          body: { messageID: checkpoint.messageId, files },
+        })));
+        if (stage?.messageID !== checkpoint.messageId) {
+          throw new Error('OpenCode returned a different revert boundary');
+        }
+        phase = 'commit';
+        await requestJson({
+          fetch: params.fetch, method: 'POST', path: `${sessionPath}/revert/commit`, signal, expectJson: false,
+        });
+        if (!files) return { status: 'applied', effects: { restoredScopes: ['conversation'] } };
+        if (readNonBlankOpaqueIdentifier(stage.snapshot)) {
+          return { status: 'applied', effects: { restoredScopes: ['conversation', 'workspace'] } };
+        }
+        return { status: 'applied', effects: {
+          restoredScopes: ['conversation'],
+          failedScopes: [{ scope: 'workspace', code: 'opencode_rollback_snapshot_unavailable' }],
+        } };
+      } catch (error) {
+        if (phase === 'read') {
+          return { status: 'unavailable', retryable: true,
+            diagnostic: { code: 'opencode_rollback_session_unavailable', severity: 'error' } };
+        }
+        // These stage errors occur before the vendor starts restoring files.
+        if (phase === 'stage' && error instanceof OpenCodeServerHttpError) {
+          switch (error.status) {
+            case 404:
+              return { status: 'unavailable', retryable: false,
+                diagnostic: { code: 'opencode_rollback_checkpoint_unavailable', severity: 'error' } };
+            case 409:
+              return { status: 'rejected', retryable: true,
+                diagnostic: { code: 'opencode_rollback_session_busy', severity: 'error' } };
+          }
+        }
+        return { status: 'outcomeUnknown',
+          diagnostic: { code: 'opencode_rollback_outcome_unknown', severity: 'error' } };
+      }
+    },
+    async reconcile(request, options) {
+      const checkpoint = readOpenCodeTurnCheckpoint(request.affectedTurns[0].providerCheckpoint);
+      if (checkpoint?.kind !== 'opencode_incoming_message_id') {
+        return { status: 'unavailable', retryable: false,
+          diagnostic: { code: 'opencode_rollback_checkpoint_unavailable', severity: 'error' } };
+      }
+      const sessionPath = v2SessionPath(request.providerSessionId);
+      const signal = options?.signal;
+      try {
+        const session = await readV2Session(request.providerSessionId, signal);
+        if (!session) throw new Error('OpenCode session response is invalid');
+        if (session.revert != null) {
+          return { status: 'outcomeUnknown',
+            diagnostic: { code: 'opencode_rollback_revert_already_staged', severity: 'error' } };
+        }
+        try {
+          await requestJson({
+            fetch: params.fetch, method: 'GET', signal,
+            path: `${sessionPath}/message/${encodeURIComponent(checkpoint.messageId)}`,
+          });
+          return { status: 'notApplied' };
+        } catch (error) {
+          if (!(error instanceof OpenCodeServerHttpError)
+              || error.missingMessage?.sessionId !== request.providerSessionId
+              || error.missingMessage.messageId !== checkpoint.messageId) throw error;
+          // A lost commit reply can be verified against native history, but
+          // the vendor clears the stage receipt together with the commit.
+          return { status: 'applied', effects: {
+            restoredScopes: ['conversation'],
+            ...(request.mode === 'conversation_and_workspace'
+              ? { failedScopes: [{ scope: 'workspace', code: 'opencode_rollback_workspace_unconfirmed' }] }
+              : {}),
+          } };
+        }
+      } catch {
+        return { status: 'unavailable', retryable: true,
+          diagnostic: { code: 'opencode_rollback_reconciliation_failed', severity: 'error' } };
+      }
+    },
+  };
   const formProjections = new Map<string, OpenCodeV2FormProjection>();
   const resolveDirectory = (value?: string | null): string | null => (
     normalizeString(value) || normalizeString(params.directory) || null
@@ -897,13 +1002,9 @@ export function createOpenCodeServerClient(input: Readonly<{
         }),
       });
       if (!response.ok) {
-        const responseBodyPreview = await readResponseBodyPreview(response);
-        throw createOpenCodeServerHttpError({
+        throw await readOpenCodeServerHttpError(response, {
           prefix: 'OpenCode MCP registration failed',
           operation: 'mcp_registration',
-          status: response.status,
-          statusText: response.statusText,
-          responseBodyPreview,
         });
       }
       return readOpenCodeMcpStatus(await response.json(), serverName);
@@ -966,6 +1067,7 @@ export function createOpenCodeServerClient(input: Readonly<{
         expectJson: false,
       });
     },
+    ...(isV2 ? { conversationRollback } : {}),
     async sessionFork(input) {
       if (isV2) {
         const response = await requestJson({
@@ -994,22 +1096,20 @@ export function createOpenCodeServerClient(input: Readonly<{
       });
     },
     async sessionReadAgent(input) {
+      if (isV2) return normalizeString((await readV2Session(input.sessionId))?.agent) || null;
       const response = await requestJson({
         fetch: params.fetch, method: 'GET',
-        path: `${isV2 ? '/api' : ''}/session/${encodeURIComponent(input.sessionId)}`,
-        ...(isV2 ? {} : { query: directoryQuery(params.directory) }),
+        path: `/session/${encodeURIComponent(input.sessionId)}`,
+        query: directoryQuery(params.directory),
       });
-      return normalizeString(asRecord(isV2 ? readOpenCodeV2Data(response) : response)?.agent) || null;
+      return normalizeString(asRecord(response)?.agent) || null;
     },
     async sessionSetModel(input) {
       if (!isV2) return;
       let model = input.model;
       if (!model) {
         // Effort-only controls refine this exact native session, not a global model default.
-        const response = await requestJson({
-          fetch: params.fetch, method: 'GET', path: `/api/session/${encodeURIComponent(input.sessionId)}`,
-        });
-        const nativeModel = asRecord(asRecord(readOpenCodeV2Data(response))?.model);
+        const nativeModel = asRecord((await readV2Session(input.sessionId))?.model);
         const providerID = normalizeString(nativeModel?.providerID);
         const modelID = normalizeString(nativeModel?.id);
         if (!providerID || !modelID) throw new Error('OpenCode session model is unavailable for reasoning selection');
@@ -1378,13 +1478,9 @@ export function createOpenCodeServerClient(input: Readonly<{
         headers: { 'content-type': 'application/json' },
       });
       if (!response.ok) {
-        const responseBodyPreview = await readResponseBodyPreview(response);
-        throw createOpenCodeServerHttpError({
+        throw await readOpenCodeServerHttpError(response, {
           prefix: 'OpenCode skill catalog request failed',
           operation: 'skill_catalog',
-          status: response.status,
-          statusText: response.statusText,
-          responseBodyPreview,
         });
       }
       return await response.json();

@@ -980,6 +980,40 @@ describe('createOpenCodeServerRuntime', () => {
     expect(client.sessionCreate).not.toHaveBeenCalled();
   });
 
+  it('forks through the selected turn when the checkpoint identifies its incoming user message', async () => {
+    const client = createClientFixture();
+    client.setMessages([
+      { info: { id: 'msg-user-selected', role: 'user' }, parts: [] },
+      { info: { id: 'msg-answer-kept', role: 'assistant' }, parts: [] },
+      { info: { id: 'msg-user-excluded', role: 'user' }, parts: [] },
+    ]);
+    const runtime = createOpenCodeServerRuntime({
+      ctx: createContextFixture().ctx,
+      directory: '/repo',
+      happierSessionId: 'happy-child',
+      baseUrl: 'http://127.0.0.1:49196',
+      client,
+      mcpRegistration: readyMcpRegistration,
+      mcpProjection: emptyMcpProjection,
+    });
+
+    await expect(runtime.openSession({
+      kind: 'fork',
+      source: {
+        providerSessionId: 'ses-parent',
+        providerCheckpoint: {
+          kind: 'opencode_incoming_message_id',
+          messageId: 'msg-user-selected',
+        },
+      },
+    })).resolves.toBe('ses-forked');
+
+    expect(client.sessionFork).toHaveBeenCalledWith({
+      sessionId: 'ses-parent',
+      messageId: 'msg-user-excluded',
+    });
+  });
+
   it('resumes the exact provider session without creating or forking another identity', async () => {
     const client = createClientFixture();
     const runtime = createOpenCodeServerRuntime({

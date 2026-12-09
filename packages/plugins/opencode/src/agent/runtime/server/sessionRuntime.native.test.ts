@@ -688,8 +688,8 @@ describe('createOpenCodeSessionRuntime', () => {
     expect(operations.compactContext).not.toHaveBeenCalled();
   });
 
-  it('publishes the prior completed turn checkpoint as the next OpenCode-exclusive message cursor', async () => {
-    const { runtime, operations, publish } = createRuntime();
+  it('publishes the exact incoming user message of the selected turn before a successor exists', async () => {
+    const { runtime, publish } = createRuntime();
     const events: Array<{
       kind: string;
       turnId?: string;
@@ -708,28 +708,19 @@ describe('createOpenCodeSessionRuntime', () => {
       turnId: 'turn-1',
       emittedAtMs: 10,
     });
-    operations.sendTurnPrompt.mockResolvedValueOnce({
-      providerUserMessageId: 'provider-next-user-message',
-    });
-    await runtime.send({
-      inputIds: ['input-2'],
-      input: { text: 'Second' },
-      delivery: { kind: 'newTurn', turnId: 'turn-2' },
-    });
-
     expect(events).toEqual(expect.arrayContaining([
       expect.objectContaining({
         kind: 'turn-rollback-boundary',
         turnId: 'turn-1',
         providerCheckpoint: {
-          kind: 'opencode_exclusive_message_id',
-          messageId: 'provider-next-user-message',
+          kind: 'opencode_incoming_message_id',
+          messageId: 'provider-user-message-1',
         },
       }),
     ]));
   });
 
-  it('does not replace the prior rollback boundary with a synchronously completed current turn', async () => {
+  it('keeps the incoming message bound to its turn when provider completion arrives during submission', async () => {
     const { runtime, operations, publish } = createRuntime();
     const events: Array<{
       kind: string;
@@ -786,15 +777,23 @@ describe('createOpenCodeSessionRuntime', () => {
         kind: 'turn-rollback-boundary',
         turnId: 'turn-1',
         providerCheckpoint: {
-          kind: 'opencode_exclusive_message_id',
-          messageId: 'provider-next-user-message',
+          kind: 'opencode_incoming_message_id',
+          messageId: 'provider-user-message-1',
         },
       }),
       expect.objectContaining({
         kind: 'turn-rollback-boundary',
         turnId: 'turn-2',
         providerCheckpoint: {
-          kind: 'opencode_exclusive_message_id',
+          kind: 'opencode_incoming_message_id',
+          messageId: 'provider-next-user-message',
+        },
+      }),
+      expect.objectContaining({
+        kind: 'turn-rollback-boundary',
+        turnId: 'turn-3',
+        providerCheckpoint: {
+          kind: 'opencode_incoming_message_id',
           messageId: 'provider-third-user-message',
         },
       }),

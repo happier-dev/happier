@@ -1,5 +1,6 @@
 import type {
   AgentSessionOpenRequest,
+  AgentSessionConversationRollbackControl,
   AgentSessionRuntime,
   AgentAuthoredSessionRuntimeCapabilities,
   AgentSessionRuntimeContext,
@@ -29,6 +30,7 @@ import { OpenCodePromptIdentityUnresolvedError } from './promptSubmissionError.j
 import { createOpenCodeRuntimeDiagnostic as diagnostic, projectOpenCodeTurnCancellationCause, projectOpenCodeRuntimeIssueDiagnostic } from './openCodeRuntimeEvents.js';
 import type { OpenCodeActiveSkillsReaderRegistrar } from '../controls.js';
 import { OPEN_CODE_TURN_COMPLETION_FALLBACK_INTERVAL_MS } from './timeoutPolicy.js';
+import { createOpenCodeIncomingTurnCheckpoint } from './turnCheckpoint.js';
 
 
 type NativeEventInput = AgentSessionRuntimeEvent extends infer Event
@@ -221,6 +223,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
   inputFiles?: NonNullable<AgentSessionRuntimeContext['session']['services']['inputFiles']>;
   bindActiveSkillsReader?: OpenCodeActiveSkillsReaderRegistrar;
   runtimeCapabilities: AgentAuthoredSessionRuntimeCapabilities;
+  conversationRollback?: AgentSessionConversationRollbackControl;
   prepareTerminalPresentation?: NonNullable<AgentSessionRuntime['prepareTerminalPresentation']>;
 }>): OpenCodeNativeSessionRuntime {
   const launchPermissionIntent = params.request.configuration?.permissionIntent.value ?? null;
@@ -231,7 +234,6 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
   let disposed = false;
   let active = false;
   let activeTurnId: string | null = null;
-  let latestCompletedTurnId: string | null = null;
   let providerSessionId: string | null = null;
   let availableCommands: Array<Readonly<{ name: string; description?: string }>> | null = null;
   const canonicalProviderBindingModelId = params.request.providerBinding
@@ -390,9 +392,6 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       || event.kind === 'turn-failed'
       || event.kind === 'turn-cancelled';
     if (isTurnTerminal) {
-      if (event.kind === 'turn-complete') {
-        latestCompletedTurnId = event.turnId;
-      }
       if (activeTurnId === null || event.turnId === activeTurnId) {
         active = false;
         activeTurnId = null;
@@ -499,14 +498,12 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
         modelId: null,
         promptParts,
       };
-      let providerUserMessageId: string | null;
-      let priorCompletedTurnId: string | null = null;
+      let providerUserMessageId: string | null = null;
       if (request.delivery.kind === 'steer') {
         ownedPendingSend.providerInvocationStarted = true;
         ({ providerUserMessageId } =
           await params.operations.steerInFlightTurn(request.input.text, meta));
       } else {
-        priorCompletedTurnId = latestCompletedTurnId;
         params.operations.beginTurnLifecycle(request.delivery.turnId);
         if (disposed) {
           return {
@@ -521,19 +518,6 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
         ownedPendingSend.providerInvocationStarted = true;
         ({ providerUserMessageId } =
           await params.operations.sendTurnPrompt(request.input.text, meta));
-        if (priorCompletedTurnId && providerUserMessageId) {
-          publish({
-            kind: 'turn-rollback-boundary',
-            turnId: priorCompletedTurnId,
-            providerCheckpoint: {
-              kind: 'opencode_exclusive_message_id',
-              messageId: providerUserMessageId,
-            },
-          });
-          if (latestCompletedTurnId === priorCompletedTurnId) {
-            latestCompletedTurnId = null;
-          }
-        }
       }
       if (disposed) {
         return {
@@ -594,6 +578,13 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
         };
       }
       publishInputCustody(ownedPendingSend, 'accepted', 'opencode_input_accepted');
+      if (request.delivery.kind === 'newTurn' && providerUserMessageId) {
+        publish({
+          kind: 'turn-rollback-boundary',
+          turnId: request.delivery.turnId,
+          providerCheckpoint: createOpenCodeIncomingTurnCheckpoint(providerUserMessageId),
+        });
+      }
       void waitForCompletion(options?.signal).catch(() => undefined);
       return { status: 'admitted' as const };
     } catch (error) {
@@ -637,6 +628,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
   ) ?? null;
   return {
     runtimeCapabilities: params.runtimeCapabilities,
+    ...(params.conversationRollback ? { conversationRollback: params.conversationRollback } : {}),
     inFlightSteerSupported: true,
     ...(params.prepareTerminalPresentation
       ? { prepareTerminalPresentation: params.prepareTerminalPresentation }

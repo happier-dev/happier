@@ -12,7 +12,7 @@ import type { OpenCodeModelCatalogSnapshot, OpenCodeModeCatalogSnapshot } from '
 import { publishOpenCodeNativeTodosWorkState } from '../workState.js';
 import type { ManagedServiceSnapshot } from '@happier-dev/plugin-sdk/managed-services';
 import type { OpenCodeRuntimeTurnOperations } from './operations.js';
-import type { OpenCodeSessionOpenRequest } from './operations.js';
+import { readOpenCodeTurnCheckpoint } from './turnCheckpoint.js';
 import {
   buildOpenCodeRuntimeIssue,
   buildOpenCodeProviderErrorIssue,
@@ -128,21 +128,6 @@ function normalizeOpenCodePromptResponseMessages(response: unknown): readonly un
   }
   const projection = classifyOpenCodeMessageForProjection(response);
   return projection.kind === 'unknown' ? [] : [response];
-}
-
-function readOpenCodeForkMessageId(request: Extract<
-  OpenCodeSessionOpenRequest,
-  { kind: 'fork' }
->): string | null {
-  if (request.source.providerCheckpoint === undefined) return null;
-  const checkpoint = asRecord(request.source.providerCheckpoint);
-  // `kind` is Happier's own checkpoint vocabulary; `messageId` is the id
-  // OpenCode minted and the fork route addresses verbatim.
-  const messageId = readNonBlankOpaqueIdentifier(checkpoint?.messageId);
-  if (normalizeString(checkpoint?.kind) !== 'opencode_exclusive_message_id' || !messageId) {
-    throw new Error('OpenCode fork checkpoint is not an opencode_exclusive_message_id checkpoint');
-  }
-  return messageId;
 }
 
 type Deferred<T> = Readonly<{
@@ -2393,7 +2378,30 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         if (!parentProviderSessionId) {
           throw new Error('OpenCode fork requires a parent provider session id');
         }
-        const messageId = readOpenCodeForkMessageId(request);
+        const checkpoint = readOpenCodeTurnCheckpoint(request.source.providerCheckpoint);
+        if (request.source.providerCheckpoint !== undefined && !checkpoint) {
+          throw Object.assign(new Error('OpenCode fork checkpoint is unavailable'), {
+            code: 'agent_session_fork_unavailable',
+          });
+        }
+        let messageId = checkpoint?.messageId;
+        if (checkpoint?.kind === 'opencode_incoming_message_id') {
+          // OpenCode forks before a message. The next user message is the
+          // exclusive boundary that retains the selected user turn and its reply.
+          const messages = await client.sessionMessages({
+            sessionId: parentProviderSessionId,
+            directory: params.directory,
+          });
+          const userMessages = messages.map(classifyOpenCodeMessageForProjection)
+            .filter(message => message.kind === 'user_transcript' && message.messageId);
+          const selected = userMessages.findIndex(message => message.messageId === checkpoint.messageId);
+          if (selected === -1) {
+            throw Object.assign(new Error('OpenCode fork checkpoint is missing from the native timeline'), {
+              code: 'agent_session_fork_unavailable',
+            });
+          }
+          messageId = userMessages[selected + 1]?.messageId;
+        }
         const forked = await client.sessionFork({
           sessionId: parentProviderSessionId,
           ...(messageId ? { messageId } : {}),
