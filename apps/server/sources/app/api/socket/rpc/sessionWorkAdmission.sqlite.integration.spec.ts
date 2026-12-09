@@ -57,7 +57,7 @@ describe('Session work admission after Machine grant withdrawal', () => {
 
         // Only Socket.IO delivery is substituted: real tokens, grants, binding,
         // database and registered RPC admission/forwarding remain in the path.
-        const emitWithAck = vi.fn(async () => ({ delivered: true }));
+        const emitWithAck = vi.fn(async (_event: string, _request: unknown) => ({ delivered: true }));
         const target = createAuthenticatedFakeSocket({ id: randomUUID(), data: { clientType: 'session-scoped',
             userId: guest.id, accountStoredContentCompatibility, sessionScopedBinding: admitted.binding },
             timeout: () => ({ emitWithAck }) });
@@ -98,7 +98,7 @@ describe('Session work admission after Machine grant withdrawal', () => {
             SESSION_RPC_METHODS.SESSION_CHECKPOINT, SESSION_RPC_METHODS.SESSION_RESTORE];
         try {
             const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
-            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id,
+            const editorGrant = await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id,
                 createdByAccountId: guest.id, accountId: editor.id, accessLevel: 'edit' } });
             const editorToken = await createAccountTokenForTests(editor.id, { kind: 'account', authority: 'present_user' });
             const editorSocket = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: {
@@ -112,6 +112,17 @@ describe('Session work admission after Machine grant withdrawal', () => {
             expect(await call(SESSION_RPC_METHODS.EXECUTION_RUN_START, editorSocket)).toMatchObject({
                 ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
             });
+            expect(emitWithAck).not.toHaveBeenCalled();
+            const childControl = SESSION_RPC_METHODS.SESSION_NATIVE_SUBAGENT_CONTROL;
+            expect(await call(childControl, editorSocket)).toEqual({ ok: true, result: { delivered: true } });
+            expect(emitWithAck.mock.calls[0]?.[1]).toMatchObject({
+                method: `${session.id}:${childControl}`,
+                params: 'sealed-work-request',
+                authorization: { kind: 'session.write', sessionId: session.id },
+            });
+            expect(emitWithAck.mock.calls[0]?.[1]).not.toHaveProperty('authorization.authority');
+            await db.sessionGrant.update({ where: { id: editorGrant.id }, data: { accessLevel: 'view' } });
+            expect(await call(childControl, editorSocket)).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
             expect(emitWithAck).not.toHaveBeenCalled();
             // Home admits a fresh Run start only for the Session's own Account and forwards that proof.
             expect(await call(SESSION_RPC_METHODS.EXECUTION_RUN_START)).toMatchObject({ ok: true, result: { delivered: true } });
