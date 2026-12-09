@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import {
+  GitHubReleaseArchiveInstallableSourceSchema,
   GitHubReleaseBinaryInstallableSourceSchema,
   ManagedPypiWheelAssetInstallableSourceSchema,
   PinnedArchiveInstallableSourceSchema,
@@ -32,6 +33,10 @@ const PluginManagedDependencySourceV2Schema = lazyZodSchema(() => z.discriminate
   })),
   PluginManagedPypiWheelAssetSourceV2Schema,
   PluginPinnedArchiveSourceV2Schema,
+  z.extend(z.omit(GitHubReleaseArchiveInstallableSourceSchema, { kind: true }), {
+    kind: z.literal('githubReleaseArchive'),
+    installId: z.string().check(z.regex(/^dep\.[A-Za-z0-9._-]+$/)),
+  }),
   z.strictObject({
     kind: z.literal('managedJavaScriptPackage'),
     installId: z.string().check(z.regex(/^dep\.[A-Za-z0-9._-]+$/)),
@@ -71,7 +76,7 @@ export const PluginManagedDependencyContributionV2Schema = lazyZodSchema(() => z
       }
     }
   });
-  if (value.sources.some((source) => source.kind === 'managedPypiWheelAsset' || source.kind === 'pinnedArchive' || source.kind === 'githubReleaseBinary' || source.kind === 'managedJavaScriptPackage') && !value.executable) {
+  if (value.sources.some((source) => source.kind === 'managedPypiWheelAsset' || source.kind === 'pinnedArchive' || source.kind === 'githubReleaseArchive' || source.kind === 'githubReleaseBinary' || source.kind === 'managedJavaScriptPackage') && !value.executable) {
     ctx.addIssue({
       code: "custom",
       path: ['executable'],

@@ -6292,12 +6292,10 @@ export class ApiMachineClient {
         runNative?: (command: import('@happier-dev/cli-common/machineSetup').MachineSetupNativeCommand)
             => Promise<import('@happier-dev/cli-common/machineSetup').MachineSetupNativeCommandResult>;
     }> = {}): Promise<NonNullable<import('@happier-dev/protocol').MachineSetupObservationV1['updates']>> {
-        const { observeNativeUpdates, runMachineSetupNativeCommand } = await import('@happier-dev/cli-common/machineSetup');
-        const { observation } = await observeNativeUpdates({ run: (executable, args, env) => {
-            options.signal?.throwIfAborted();
-            return (options.runNative ?? runMachineSetupNativeCommand)({ executable, args,
-                ...(env ? { env } : {}), ...(options.signal ? { signal: options.signal } : {}) });
-        } });
+        const { prepareMachineSetupUpdatesPlanV1 } = await import('@/machines/setup/machineSetupUpdatesAction');
+        const { observation } = await prepareMachineSetupUpdatesPlanV1({
+            machineId: this.machine.id, scope: 'all', observationOnly: true, ...options,
+        });
         options.signal?.throwIfAborted();
         await this.publishMachineSetupUpdates(observation);
         return observation;

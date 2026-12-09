@@ -85,6 +85,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
   for (const dir of tempDirs) {
     await rm(dir, { recursive: true, force: true });
   }
@@ -93,6 +94,32 @@ afterEach(async () => {
 });
 
 describe('pinned archive runtime installable adapter', () => {
+  it('installs the current stable cloudflared release and records its resolved version', async () => {
+    const home = await makeTempHome();
+    const env = { HAPPIER_HOME_DIR: home };
+    const downloadUrl = 'https://github.com/cloudflare/cloudflared/releases/download/2089.2.0/cloudflared-linux-amd64';
+    const sha256 = 'a'.repeat(64);
+    const fetchRelease = vi.fn(async () => Response.json({
+      tag_name: '2089.2.0', draft: false, prerelease: false,
+      assets: [{ name: 'cloudflared-linux-amd64', browser_download_url: downloadUrl, digest: `sha256:${sha256}` }],
+    }));
+    vi.stubGlobal('fetch', fetchRelease);
+    stageArchiveContaining('cloudflared');
+    try {
+      const { installCloudflaredArchive, resolveCloudflaredExecutable } = await import('./cloudflared');
+      const target = { version: 'latest', platform: 'linux', arch: 'x64', env };
+      const installed = await installCloudflaredArchive(target);
+      expect(installed).toMatchObject({ ok: true, version: '2089.2.0-linux-x64', checksum: 'verified' });
+      expect(fetchRelease).toHaveBeenCalledWith(
+        'https://api.github.com/repos/cloudflare/cloudflared/releases/latest', expect.anything(),
+      );
+      expect(downloadMock).toHaveBeenCalledWith(expect.objectContaining({ url: downloadUrl, digest: `sha256:${sha256}` }));
+      await expect(resolveCloudflaredExecutable(target)).resolves.toMatchObject({ ok: true });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.skipIf(process.platform === 'win32').each(['lima', 'lume'] as const)(
     'repairs missing %s through its Install Action, declared archive and dependency host before Check', async kind => {
       const plugin = kind === 'lima'
@@ -117,16 +144,39 @@ describe('pinned archive runtime installable adapter', () => {
         };
       }) satisfies readonly ResolvedInstallableContribution[];
       const definition = contributions.find(item => item.definition.id === localId)?.definition;
-      const archive = definition?.sources.find(source => source.kind === 'pinnedArchive');
-      if (archive?.kind !== 'pinnedArchive') throw new Error('Native dependency has no declared archive');
+      const archive = definition?.sources.find(source => source.kind === 'pinnedArchive' || source.kind === 'githubReleaseArchive');
+      if (!archive || (archive.kind !== 'pinnedArchive' && archive.kind !== 'githubReleaseArchive')) {
+        throw new Error('Native dependency has no declared archive');
+      }
       const asset = archive.assetsByPlatform['darwin-arm64'];
       if (!asset) throw new Error('Native dependency has no Apple silicon archive');
+      const repo = kind === 'lima' ? 'lima-vm/lima' : 'trycua/cua';
+      expect(archive).toMatchObject({ kind: 'githubReleaseArchive', repo });
+      const version = '77.4.0';
+      const tag = kind === 'lima' ? `v${version}` : `lume-v${version}`;
+      const name = 'assetName' in asset ? asset.assetName.replaceAll('{version}', version) : null;
+      const url = `https://github.com/${repo}/releases/download/${tag}/${name}`;
+      const digest = `sha256:${'a'.repeat(64)}`;
+      const checksumManifestUrl = `https://github.com/${repo}/releases/download/${tag}/release-manifest.json`;
+      const release = { tag_name: tag, prerelease: false, draft: false, assets: kind === 'lume'
+        ? [{ name, browser_download_url: url }, { name: 'release-manifest.json', browser_download_url: checksumManifestUrl }]
+        : [{ name, browser_download_url: url, digest }] };
+      vi.stubGlobal('fetch', vi.fn(async (request: string) => {
+        if (kind === 'lima' && request.endsWith('/releases/latest')) return Response.json(release);
+        if (kind === 'lume' && request.includes('/releases?')) return Response.json([
+          { tag_name: 'lume-v78.0.0', prerelease: true, draft: false },
+          { tag_name: 'cua-sdk-v90.0.0', prerelease: false, draft: false },
+          { tag_name: 'lume-v77.3.0', prerelease: false, draft: false },
+          release,
+        ]);
+        throw new Error(`Unexpected release request: ${request}`);
+      }));
       const fixtureRoot = join(home, 'archive-source');
       const fixtureExecutable = join(fixtureRoot, asset.executableSubpath);
       await mkdir(dirname(fixtureExecutable), { recursive: true });
       await writeFile(fixtureExecutable, `#!${process.execPath}
 const argument = process.argv[2];
-if (argument === '--version') process.stdout.write('${kind} version ${archive.version}');
+if (argument === '--version') process.stdout.write('${kind} version ${version}');
 else if (argument === 'info') process.stdout.write(JSON.stringify({ hostOS: 'darwin', hostArch: 'aarch64', vmTypes: ['vz'] }));
 else process.exit(2);
 `);
@@ -134,8 +184,12 @@ else process.exit(2);
       await createTarArchive({ cwd: fixtureRoot, file: fixtureArchive, gzip: true, portable: true }, [asset.executableSubpath]);
       // Substitute downloaded bytes at the network boundary. Extraction,
       // promotion and installed-executable verification use their real owners.
-      downloadMock.mockImplementation(async ({ destinationPath }: { destinationPath: string }) => {
-        await copyFile(fixtureArchive, destinationPath);
+      downloadMock.mockImplementation(async (request: { url: string; destinationPath: string }) => {
+        if (request.url === checksumManifestUrl) {
+          await writeFile(request.destinationPath, JSON.stringify({ assets: [{ name, sha256: digest.slice(7) }] }));
+          return;
+        }
+        await copyFile(fixtureArchive, request.destinationPath);
       });
       const actualExtraction = await vi.importActual<typeof import('@happier-dev/release-runtime/archiveExtraction')>('@happier-dev/release-runtime/archiveExtraction');
       extractRootMock.mockImplementation(actualExtraction.extractArchivePayloadToDirectory);
@@ -165,7 +219,7 @@ else process.exit(2);
         exec: { run, systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: { pluginId, localId: 'ssh-keyscan' } }, executablePath: '/fixture/ssh-keyscan' }) } },
         http: { request: async (input: Parameters<HttpService['request']>[0]) => {
           const path = new URL(input.url).pathname;
-          const value = path === '/lume/host/status' ? { version: archive.version }
+          const value = path === '/lume/host/status' ? { version }
             : path === '/lume/config' ? { cachingEnabled: true }
             : path === '/lume/vms' ? [] : undefined;
           if (value === undefined) throw new Error(`Unexpected native route: ${path}`);
@@ -185,12 +239,12 @@ else process.exit(2);
         expect(await service.status(localId)).toMatchObject({ state: 'missing' });
         expect(await kit.invokeAction('check', {}, { surface: 'plugin' })).toMatchObject({ available: false });
         expect(await kit.invokeAction('install', {}, { surface: 'plugin' })).toBeNull();
-        expect(downloadMock).toHaveBeenLastCalledWith(expect.objectContaining({ url: asset.archiveUrl, digest: `sha256:${asset.sha256}` }));
+        expect(downloadMock).toHaveBeenLastCalledWith(expect.objectContaining({ url, digest }));
         const installed = join(home, 'tools', archive.installId, 'current', asset.executableSubpath);
-        expect(await readFile(installed, 'utf8')).toContain(`${kind} version ${archive.version}`);
+        expect(await readFile(installed, 'utf8')).toContain(`${kind} version ${version}`);
         expect(await kit.invokeAction('check', {}, { surface: 'plugin' })).toMatchObject({ available: true });
-        const version = await run({ executable: { kind: 'managedDependency', id: { pluginId, localId } }, args: ['--version'] });
-        expect(new TextDecoder().decode(version.stdout)).toBe(`${kind} version ${archive.version}`);
+        const launched = await run({ executable: { kind: 'managedDependency', id: { pluginId, localId } }, args: ['--version'] });
+        expect(new TextDecoder().decode(launched.stdout)).toBe(`${kind} version ${version}`);
       } finally { await kit.dispose(); }
     });
 
@@ -270,24 +324,44 @@ else process.exit(2);
     expect(() => getComputerCuaDriverRuntimeInstallableAdapter(descriptor)).toThrow();
   });
 
-  it('repairs the native Computer capability in its retained archive destination with the same pins and executable validation', async () => {
+  it('repairs the native Computer capability from the vendor stable family, excluding withdrawn releases', async () => {
     configurationState.happyHomeDir = await makeTempHome();
-    stageArchiveContaining('cua-driver');
     const { createInstallableCapabilitiesFromContributions } = await import('@/capabilities/registry/installables');
     const { getArchiveDownloadInstallableAdapter } = await import('../registry');
-    const { COMPUTER_CUA_DRIVER_INSTALLABLE_DESCRIPTOR, COMPUTER_CUA_DRIVER_VERSION } = await import('@happier-dev/protocol/installables');
+    const { COMPUTER_CUA_DRIVER_INSTALLABLE_DESCRIPTOR } = await import('@happier-dev/protocol/installables');
+    const source = COMPUTER_CUA_DRIVER_INSTALLABLE_DESCRIPTOR.source;
+    if (source.kind !== 'github_release_archive') throw new Error('Native Computer must use the vendor release feed');
+    const asset = Object.entries(source.assetsByPlatform).find(([key]) => key === `${process.platform}-${process.arch}`)?.[1];
+    if (!asset) throw new Error('Unsupported test platform');
+    const version = '77.4.0';
+    const name = asset.assetName.replaceAll('{version}', version);
+    const url = `https://github.com/trycua/cua/releases/download/cua-driver-rs-v${version}/${name}`;
+    const digest = `sha256:${'a'.repeat(64)}`;
+    vi.stubGlobal('fetch', vi.fn(async (request: string) => {
+      if (request.endsWith('/cua-driver-rs-withdrawn-versions')) return new Response('77.9.0 # withdrawn');
+      if (request.includes('/releases?')) {
+        const page = Number(new URL(request).searchParams.get('page'));
+        if (page > 10) return new Response('GitHub release pagination limit', { status: 422 });
+        const rows: unknown[] = page === 10 ? [
+          { tag_name: 'cua-driver-rs-v77.9.0', prerelease: true, draft: false },
+          { tag_name: 'cua-driver-rs-v81.0.0-rc.1', prerelease: true, draft: false },
+          { tag_name: `cua-driver-rs-v${version}`, prerelease: true, draft: false, assets: [{ name, browser_download_url: url, digest }] },
+        ] : [];
+        while (rows.length < 100) rows.push({ tag_name: 'unrelated-v90.0.0', prerelease: false, draft: false });
+        return Response.json(rows);
+      }
+      throw new Error(`Unexpected release request: ${request}`);
+    }));
+    stageArchiveContaining(asset.executableSubpath);
     const capabilities = await createInstallableCapabilitiesFromContributions({});
     const capability = capabilities.find(entry => entry.descriptor.id === 'dep.computer-cua-driver');
     expect(capability).toBeDefined();
     await expect(capability?.invoke?.({ method: 'install' })).resolves.toEqual({ ok: true, result: { logPath: null } });
-    const source = COMPUTER_CUA_DRIVER_INSTALLABLE_DESCRIPTOR.source;
-    if (source.kind !== 'pinned_archive') throw new Error('Native Computer must use its pinned archive');
-    const asset = source.assetsByPlatform[`${process.platform as 'darwin' | 'linux' | 'win32'}-${process.arch as 'arm64' | 'x64'}`];
-    expect(downloadMock).toHaveBeenCalledWith(expect.objectContaining({ url: asset?.archiveUrl, digest: `sha256:${asset?.sha256}` }));
+    expect(downloadMock).toHaveBeenCalledWith(expect.objectContaining({ url, digest }));
     const archive = getArchiveDownloadInstallableAdapter('computer-cua-driver');
-    const executable = join(configurationState.happyHomeDir, 'tools', 'computer-cua-driver', 'current', 'cua-driver');
+    const executable = join(configurationState.happyHomeDir, 'tools', 'computer-cua-driver', 'current', asset.executableSubpath);
     await expect(archive?.resolveInstalledExecutable()).resolves.toBe(executable);
-    await expect(capability?.detect({ request: { id: 'dep.computer-cua-driver' }, context: { cliSnapshot: null } })).resolves.toMatchObject({ installed: true, installedVersion: COMPUTER_CUA_DRIVER_VERSION });
+    await expect(capability?.detect({ request: { id: 'dep.computer-cua-driver' }, context: { cliSnapshot: null } })).resolves.toMatchObject({ installed: true, installedVersion: version });
     await appendFile(executable, 'changed');
     await expect(archive?.resolveInstalledExecutable()).resolves.toBeNull();
     await expect(capability?.detect({ request: { id: 'dep.computer-cua-driver' }, context: { cliSnapshot: null } })).resolves.toMatchObject({ installed: false });

@@ -66,7 +66,14 @@ describe('browser extension updates through the registry tracker', () => {
     const bytes = await readFile(new URL('./fixtures/darkreader.crx', import.meta.url));
     let online = true;
     let downloads = 0;
-    vi.stubGlobal('fetch', async () => {
+    vi.stubGlobal('fetch', async (url: string | URL | Request) => {
+      if (String(url).startsWith('https://googlechromelabs.github.io/')) {
+        const version = '2089.2.0.1';
+        const platforms = ['linux64', 'mac-arm64', 'mac-x64', 'win32', 'win64'];
+        return Response.json({ channels: { Stable: { version, downloads: { chrome: platforms.map(platform => ({
+          platform, url: `https://storage.googleapis.com/chrome-for-testing-public/${version}/${platform}/chrome-${platform}.zip`,
+        })) } } } });
+      }
       downloads += 1;
       return online ? new Response(Uint8Array.from(bytes)) : new Response(null, { status: 503 });
     });

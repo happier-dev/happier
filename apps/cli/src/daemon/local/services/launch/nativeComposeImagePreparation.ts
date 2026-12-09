@@ -463,7 +463,11 @@ export function createNativeComposeImagePreparation(input: Readonly<{
                 const railpack = await createNativeRailpackBuilder({ ...input.railpack, source: input.source, projectName: input.projectName,
                     buildVariableNames: build.railpackBuildVariableNames ?? [], buildBindingRevision: build.railpackBuildBindingRevision,
                     directory: await input.directory(), exporter, assertCurrent: () => input.assertCurrent(signal), signal,
-                    runBuild: args => runBuild(args, options, requestedBuildPlatforms, builtPlatforms) });
+                    runBuild: args => runBuild(args, options, requestedBuildPlatforms, builtPlatforms),
+                    resolveFrontendDigest: async reference => (await input.run(
+                        ['buildx', 'imagetools', 'inspect', '--format', '{{.Manifest.Digest}}', reference],
+                        signal, true, null, options.authority,
+                    )).stdout.trim() });
                 for (const platform of requestedBuildPlatforms) {
                     for (const { service } of selectedBuilds.filter(item => needsPlatform(item.service, platform, options.servicePlatforms))) {
                         const variant = await railpack({ service, platform, tag: ownedTag(service, platform),

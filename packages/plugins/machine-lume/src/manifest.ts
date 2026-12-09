@@ -130,12 +130,11 @@ export const LUME_PLUGIN = definePlugin({
   managedDependencies: { [LUME_DEPENDENCY_ID]: {
     id: LUME_DEPENDENCY_ID, title: 'Lume', executable: 'lume', platforms: ['macos'], architectures: ['arm64'],
     sources: [{ kind: 'system', executableNames: ['lume'], versionArguments: ['--version'] }, {
-      // Vendor lume-v0.6.1 release-manifest.json supplies this checksum. Keep
-      // the signed app bundle intact; its native executable needs its resources.
-      kind: 'pinnedArchive', installId: 'dep.lume', version: '0.6.1', assetsByPlatform: {
+      // Keep the signed app bundle intact for its native executable and resources.
+      kind: 'githubReleaseArchive', installId: 'dep.lume', repo: 'trycua/cua', tagPrefix: 'lume-v', checksumAssetName: 'release-manifest.json',
+      assetsByPlatform: {
         'darwin-arm64': {
-          archiveUrl: 'https://github.com/trycua/cua/releases/download/lume-v0.6.1/lume-0.6.1-darwin-arm64.tar.gz',
-          sha256: '2675b7981b7d3eb525cd27f40a385c986052eb71b3360c0b2579644725f1bad8',
+          assetName: 'lume-{version}-darwin-arm64.tar.gz',
           executableSubpath: 'lume.app/Contents/MacOS/lume',
         },
       },

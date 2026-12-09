@@ -17,6 +17,10 @@ export class StdioClientTransport {
       this.onmessage?.({ jsonrpc: '2.0', id: message.id, result: await native.initialize(this) });
       return;
     }
+    if (message.method === 'tools/list') {
+      this.onmessage?.({ jsonrpc: '2.0', id: message.id, result: await native.list(message.params) });
+      return;
+    }
     if (message.method !== 'tools/call') return;
     const call = message.params as { name: string; arguments: Record<string, unknown> };
     native.tools.push(call);

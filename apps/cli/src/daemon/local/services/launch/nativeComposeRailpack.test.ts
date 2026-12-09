@@ -9,7 +9,7 @@ const platforms = ['linux/amd64', 'linux/arm64'];
 // and Docker process requests are exercised by the existing CLI testkit IO.
 vi.mock('@/packagedRuntime/installables/sourceAdapters/railpack', async importOriginal => ({
     ...await importOriginal<typeof import('@/packagedRuntime/installables/sourceAdapters/railpack')>(),
-    resolveRailpackExecutable: async () => ({ ok: true, executablePath: '/railpack' }),
+    resolveRailpackExecutable: async () => ({ ok: true, executablePath: '/railpack', version: '77.1.2' }),
 }));
 
 const build = { noCacheServices: [], secretVariableNames: ['BUILD_SECRET'], railpackBuildVariableNames: ['BUILD_PUBLIC'],
@@ -33,13 +33,14 @@ describe('admitted Railpack source builds', () => {
             const builds = requests.filter(request => request.args[0] === 'buildx' && request.args[1] === 'build');
             expect(prepares).toHaveLength(1);
             expect(builds).toHaveLength(2);
+            expect(builds.every(request => request.args.some(arg => /^BUILDKIT_SYNTAX=ghcr\.io\/railwayapp\/railpack-frontend:v77\.1\.2@sha256:[a-f0-9]{64}$/u.test(arg)))).toBe(true);
             const planPath = prepares[0]!.args[prepares[0]!.args.indexOf('--plan-out') + 1];
             expect(builds.map(request => request.args[request.args.indexOf('--file') + 1])).toEqual([planPath, planPath]);
             expect(builds.every(request => request.args.some(arg => /^secrets-hash=.+:1$/u.test(arg)))).toBe(true);
             expect(result).toMatchObject({
                 buildSupport: { status: 'built', builtPlatforms: platforms },
                 railpackBuilds: platforms.map((platform, index) => ({ service: 'web', platform, root: 'application',
-                    framework: 'node', start: 'node server.cjs', port: 3000, railpackVersion: '0.44.0',
+                    framework: 'node', start: 'node server.cjs', port: 3000, railpackVersion: '77.1.2',
                     manifestDigest: result.images[index]!.manifestDigest,
                     plan: { steps: [{ name: 'build', secretNames: ['BUILD_PUBLIC'] }], secretNames: ['BUILD_PUBLIC'] } })),
             });

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createDaemonRuntimeActionExecutor } from '../../runtimeActionExecutor';
 import { createBrowserRuntimeActionExecutor } from '../../../../../ui/sources/sync/domains/browser/actions/runtimeActionExecutor';
-import { CHROMIUM_FOR_TESTING_PRODUCT_SOURCE, resolveChromiumForTestingAssetVersion } from '@happier-dev/protocol/browser/sidecar/chromiumForTesting';
+import { CHROMIUM_FOR_TESTING_PRODUCT_SOURCE } from '@happier-dev/protocol/browser/sidecar/chromiumForTesting';
 import { ActionsSettingsV1Schema, type ApprovalRequest } from '@happier-dev/protocol';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -67,7 +67,9 @@ it.each(['ui', 'agent'] as const)('returns typed OS authorization from the appro
     await mkdir(dirname(executable), { recursive: true });
     await writeFile(executable, bytes);
     await chmod(executable, 0o700);
-    await writeFile(join(current, '.happier-managed-version'), resolveChromiumForTestingAssetVersion(asset));
+    await writeFile(join(current, '.happier-managed-version'), JSON.stringify({
+      kind: 'archiveRelease', version: '2089.2.0.1', archiveIntegrityDigest: `sha256:${'a'.repeat(64)}`,
+    }));
     await writeFile(join(current, '.happier-managed-executable-sha256'), `sha256:${createHash('sha256').update(bytes).digest('hex')}`);
     const daemon = createDaemonRuntimeActionExecutor({ env: {}, resolveRouteOwners: () => ({}),
       resolveServerFeaturesSnapshot: () => undefined });

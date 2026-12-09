@@ -5,7 +5,7 @@ import type { RegistryUpdateTrackerV1 } from '../../../registries/updates/regist
 import type { BrowserProfileStore } from '../profiles/store';
 import { createConfiguredBrowserProfileStore } from '../profiles/configuredStore';
 import { acquireBrowserExtension } from './acquisition';
-import { managedBrowserExtensionChromeVersion } from './service';
+import { resolveChromeForTestingVersionForExtension } from '@/packagedRuntime/installables/sourceAdapters/chromiumForTesting';
 
 /** Profile inventory and native source versions participate in the Store's existing update lifecycle. */
 export function createBrowserExtensionRegistryUpdateTracker(input: Readonly<{
@@ -49,6 +49,7 @@ export function createBrowserExtensionRegistryUpdateTracker(input: Readonly<{
     async check(items) {
       const observations = new Map<string, RegistryUpstreamCheckV1>();
       const selected = new Map<string, string[]>();
+      let chromeVersion: string | null | undefined;
       for (const item of items) {
         const [profileId, extensionId] = JSON.parse(item.key) as [string, string];
         const ids = selected.get(profileId) ?? [];
@@ -66,9 +67,16 @@ export function createBrowserExtensionRegistryUpdateTracker(input: Readonly<{
           observations.set(item.key, { state: 'unchecked', reason: { state: 'unreachable' } });
           continue;
         }
+        if (extension.source.kind === 'webStore' && chromeVersion === undefined) {
+          chromeVersion = await resolveChromeForTestingVersionForExtension(input.signal);
+        }
+        if (extension.source.kind === 'webStore' && !chromeVersion) {
+          observations.set(item.key, { state: 'unchecked', reason: { state: 'unreachable' } });
+          continue;
+        }
         const acquired = await acquireBrowserExtension({ source: extension.source,
           storageDirectory: join(store.resolveProfileDirectory(profileId), 'extensions', 'packages'),
-          chromeVersion: managedBrowserExtensionChromeVersion(), existingDirectory: extension.directory, signal: input.signal });
+          chromeVersion: chromeVersion ?? undefined, existingDirectory: extension.directory, signal: input.signal });
         if (!acquired.ok) {
           input.signal?.throwIfAborted();
           observations.set(item.key, { state: 'unchecked', reason: {

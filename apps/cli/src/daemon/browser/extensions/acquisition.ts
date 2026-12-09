@@ -17,7 +17,7 @@ export type BrowserExtensionAcquisitionParams = Readonly<{
     /** The profile owner supplies the storage root on this execution Machine. */
     storageDirectory: string;
     /** Actual managed engine version, used by Google's compatible-version selection. */
-    chromeVersion: string;
+    chromeVersion?: string;
     signal?: AbortSignal;
     /** Trusted profile-owned installed package, supplied only for an update. */
     existingDirectory?: string;
@@ -43,6 +43,7 @@ export async function acquireBrowserExtension(params: BrowserExtensionAcquisitio
         const directory = staging;
         let publicKey: Buffer | undefined;
         if (params.source.kind === 'webStore') {
+            if (!params.chromeVersion) throw new Error('Chrome Web Store acquisition requires a managed browser version');
             const response = await fetch(storeDownloadUrl(params.source.extensionId, params.chromeVersion), {
                 credentials: 'omit', signal: params.signal,
             });

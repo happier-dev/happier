@@ -45,12 +45,17 @@ async function openGitHubReleaseAssetResponse(
   headers: Readonly<Record<string, string>>,
   redirectCount = 0,
   signal?: AbortSignal,
+  officialHosts?: readonly string[],
 ): Promise<IncomingMessage> {
   if (redirectCount > MAX_REDIRECTS) {
     throw new AgentCliDownloadError('download-failed', '[github-release] too many redirects while downloading asset');
   }
 
   const target = new URL(url);
+  if (officialHosts && (target.protocol !== 'https:' || target.port || target.username || target.password
+    || !officialHosts.includes(target.hostname))) {
+    throw new AgentCliDownloadError('download-failed', '[github-release] asset URL is outside the official HTTPS hosts');
+  }
   const requestImpl = target.protocol === 'https:' ? httpsRequest : httpRequest;
 
   return await new Promise<IncomingMessage>((resolve, reject) => {
@@ -59,8 +64,12 @@ async function openGitHubReleaseAssetResponse(
       const location = typeof response.headers.location === 'string' ? response.headers.location.trim() : '';
       if (isRedirect(statusCode) && location) {
         response.destroy();
-        const nextUrl = new URL(location, target).toString();
-        void openGitHubReleaseAssetResponse(nextUrl, headers, redirectCount + 1, signal).then(resolve, reject);
+        try {
+          const nextUrl = new URL(location, target).toString();
+          void openGitHubReleaseAssetResponse(nextUrl, headers, redirectCount + 1, signal, officialHosts).then(resolve, reject);
+        } catch (error) {
+          reject(error);
+        }
         return;
       }
       if (statusCode < 200 || statusCode >= 300) {
@@ -80,6 +89,9 @@ export async function downloadGitHubReleaseAsset(params: Readonly<{
   destinationPath: string;
   digest?: unknown;
   requireDigest?: boolean;
+  officialHosts?: readonly string[];
+  verifyGoogleStorageChecksum?: boolean;
+  onArchiveSha256?: (digest: string) => void;
   userAgent?: string;
   signal?: AbortSignal;
   onProgress?: AgentInstallProgressCallback;
@@ -101,8 +113,17 @@ export async function downloadGitHubReleaseAsset(params: Readonly<{
   const tempPath = `${destinationPath}.download`;
 
   try {
-    const response = await openGitHubReleaseAssetResponse(url, headers, 0, params.signal);
+    const response = await openGitHubReleaseAssetResponse(url, headers, 0, params.signal, params.officialHosts);
     const hash = createHash('sha256');
+    const googleChecksums = params.verifyGoogleStorageChecksum ? response.headers['x-goog-hash'] : undefined;
+    const checksumHeader = Array.isArray(googleChecksums) ? googleChecksums.join(',') : googleChecksums;
+    const expectedMd5 = checksumHeader?.split(',').map(value => value.trim())
+      .find(value => value.startsWith('md5='))?.slice('md5='.length);
+    if (googleChecksums !== undefined && (!expectedMd5 || !/^[A-Za-z0-9+/]{22}==$/.test(expectedMd5))) {
+      response.destroy();
+      throw new AgentCliDownloadError('verification-failed', '[github-release] invalid Google Storage MD5 checksum');
+    }
+    const md5 = expectedMd5 ? createHash('md5') : null;
     const rawTotal = response.headers['content-length'];
     const parsedTotal = rawTotal === undefined ? NaN : Number(rawTotal);
     const bytesTotal = Number.isSafeInteger(parsedTotal) && parsedTotal >= 0 ? parsedTotal : null;
@@ -111,20 +132,21 @@ export async function downloadGitHubReleaseAsset(params: Readonly<{
     const hashTap = new Transform({
       transform(chunk, _encoding, callback) {
         hash.update(chunk);
+        md5?.update(chunk);
         bytesDone += chunk.length;
         params.onProgress?.({ t: 'progress', bytesDone, bytesTotal });
         callback(null, chunk);
       },
     });
     await pipeline(response, hashTap, createWriteStream(tempPath), { signal: params.signal });
-    if (expectedSha256) {
-      const actualSha256 = hash.digest('hex');
-      if (actualSha256 !== expectedSha256) {
-        throw new AgentCliDownloadError('verification-failed', '[github-release] checksum verification failed');
-      }
+    const actualSha256 = hash.digest('hex');
+    if ((expectedSha256 && actualSha256 !== expectedSha256)
+      || (md5 && md5.digest('base64') !== expectedMd5)) {
+      throw new AgentCliDownloadError('verification-failed', '[github-release] checksum verification failed');
     }
     params.signal?.throwIfAborted();
     await rename(tempPath, destinationPath);
+    params.onArchiveSha256?.(`sha256:${actualSha256}`);
   } catch (error) {
     await rm(tempPath, { force: true }).catch(() => undefined);
     params.signal?.throwIfAborted();

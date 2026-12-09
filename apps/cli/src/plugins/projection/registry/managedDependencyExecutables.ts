@@ -39,7 +39,7 @@ type ManagedPypiWheelAssetSourceV2 = Extract<
 
 type PinnedArchiveSourceV2 = Extract<
     PluginManagedDependencyContributionV2['sources'][number],
-    { kind: 'pinnedArchive' }
+    { kind: 'pinnedArchive' | 'githubReleaseArchive' }
 >;
 
 export type ManagedDependencyProjectionHost = Readonly<{
@@ -211,14 +211,12 @@ export function projectManagedPypiWheelAssetInstallableDescriptor(
     return parsed.success ? parsed.data : null;
 }
 
-/**
- * Projects a complete Manifest V2 pinned-archive source into the same
- * installables descriptor contract, so a declarative managed executable is
- * reachable from capability status/install and from the UI installables
- * registry. The immutable digest-pinned artifact has no update discovery, so
- * the descriptor declares no auto-update mode; the pinned-archive installer
- * itself stays the single install owner.
- */
+// Keep projection and host authorization on the same archive descriptor.
+export function projectArchiveInstallableSource(source: PinnedArchiveSourceV2) {
+    const { installId: _installId, kind, ...declaration } = source;
+    return { ...declaration, kind: kind === 'pinnedArchive' ? 'pinned_archive' as const : 'github_release_archive' as const };
+}
+
 export function projectPinnedArchiveInstallableDescriptor(
     input: PinnedArchiveProjectionInput,
 ): InstallableDependencyDescriptor | null {
@@ -235,14 +233,7 @@ export function projectPinnedArchiveInstallableDescriptor(
         capabilityId: input.source.installId,
         display: { name: gate.title },
         description: gate.description,
-        source: {
-            kind: 'pinned_archive',
-            version: input.source.version,
-            ...(input.source.archiveExtractionLimits
-                ? { archiveExtractionLimits: input.source.archiveExtractionLimits }
-                : {}),
-            assetsByPlatform: input.source.assetsByPlatform,
-        },
+        source: projectArchiveInstallableSource(input.source),
         binary: {
             commands: [gate.executable],
             systemFirst: false,
@@ -291,7 +282,7 @@ export function selectExecutableManagedDependencies(
         const parsed = PluginManagedDependencyContributionV2Schema.safeParse(contribution.definition);
         if (!parsed.success) continue;
         for (const source of parsed.data.sources) {
-            if (source.kind !== 'managedPypiWheelAsset' && source.kind !== 'pinnedArchive' && source.kind !== 'githubReleaseBinary' && source.kind !== 'managedJavaScriptPackage') continue;
+            if (source.kind !== 'managedPypiWheelAsset' && source.kind !== 'pinnedArchive' && source.kind !== 'githubReleaseArchive' && source.kind !== 'githubReleaseBinary' && source.kind !== 'managedJavaScriptPackage') continue;
             const common = {
                 definition: parsed.data,
                 ...(contribution.pluginId ? { pluginId: contribution.pluginId } : {}),
@@ -300,7 +291,7 @@ export function selectExecutableManagedDependencies(
             };
             const descriptor = source.kind === 'managedPypiWheelAsset'
                 ? projectManagedPypiWheelAssetInstallableDescriptor({ ...common, source })
-                : source.kind === 'pinnedArchive'
+                : source.kind === 'pinnedArchive' || source.kind === 'githubReleaseArchive'
                     ? projectPinnedArchiveInstallableDescriptor({ ...common, source })
                     : source.kind === 'managedJavaScriptPackage'
                         ? projectManagedJavaScriptPackageInstallableDescriptor({ ...common, source })

@@ -8,7 +8,7 @@ import axios from 'axios';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { resolveManagedToolsRoot } from '@happier-dev/cli-common/agents';
 import { accountSettingsParse, normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol';
-import { COMPUTER_CUA_DRIVER_INSTALLABLE_DESCRIPTOR, COMPUTER_CUA_DRIVER_INSTALLABLE_KEY, COMPUTER_CUA_DRIVER_VERSION } from '@happier-dev/protocol/installables';
+import { COMPUTER_CUA_DRIVER_INSTALLABLE_DESCRIPTOR, COMPUTER_CUA_DRIVER_INSTALLABLE_KEY } from '@happier-dev/protocol/installables';
 import { ExternalActionRequestEnvelopeV1Schema, externalActionExecutionAuthorizationRequestSchemaForActionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -107,7 +107,7 @@ it('lets an ordinary owner Session agent list its own Machine through runner MCP
   // An installed native executable is filesystem custody. Only its subprocess
   // MCP boundary is substituted; provider resolution and output parsing are real.
   const descriptor = COMPUTER_CUA_DRIVER_INSTALLABLE_DESCRIPTOR;
-  if (descriptor.source.kind !== 'pinned_archive') throw new Error('Expected native driver archive');
+  if (descriptor.source.kind !== 'github_release_archive') throw new Error('Expected native driver archive');
   const asset = Object.entries(descriptor.source.assetsByPlatform).find(([key]) => key === `${process.platform}-${process.arch}`)?.[1];
   if (!asset) throw new Error('Unsupported native driver test platform');
   const root = join(resolveManagedToolsRoot({ ...process.env, HAPPIER_HOME_DIR: h.f.directory }), COMPUTER_CUA_DRIVER_INSTALLABLE_KEY, 'current');
@@ -115,7 +115,7 @@ it('lets an ordinary owner Session agent list its own Machine through runner MCP
   const bytes = 'synthetic Computer subprocess boundary';
   await mkdir(dirname(executable), { recursive: true });
   await writeFile(executable, bytes); await chmod(executable, 0o700);
-  await writeFile(join(root, '.happier-managed-version'), COMPUTER_CUA_DRIVER_VERSION);
+  await writeFile(join(root, '.happier-managed-version'), '0.73.7');
   await writeFile(join(root, '.happier-managed-executable-sha256'), `sha256:${createHash('sha256').update(bytes).digest('hex')}`);
   native.call.mockImplementation(async ({ name }) => name === 'list_windows'
     ? { structuredContent: { windows: [{ pid: 42, window_id: 123, title: 'Synthetic canary' }] } }

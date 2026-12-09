@@ -91,6 +91,7 @@ export function readMachineSetupStepExecutionUserV1(step: MachineRecipeStepV1 | 
         case 'package':
             return step.manager === 'brew' || step.manager === 'winget' ? 'daemon' : 'administrator';
         case 'cloudflaredArchive':
+        case 'chromeForTestingArchive':
             return 'daemon';
         case 'packageHold':
         case 'user':
@@ -107,6 +108,7 @@ export function readMachineSetupStepExecutionUserV1(step: MachineRecipeStepV1 | 
         case 'kernel':
         case 'reboot':
         case 'railpackArchive':
+        case 'coderPackage':
             return 'administrator';
         default: {
             const exhaustive: never = step;

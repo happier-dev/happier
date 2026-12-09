@@ -91,10 +91,11 @@ export async function createNativeRailpackBuilder(input: Readonly<{
     exporter(path: string): string;
     runPlanner: ProjectNativeToolchainIo['run'];
     runBuild(args: readonly string[]): Promise<void>;
+    resolveFrontendDigest(reference: string): Promise<string>;
     assertCurrent(): Promise<void>;
     signal?: AbortSignal;
 }>) {
-    const { resolveRailpackExecutable, RAILPACK_VERSION, RAILPACK_FRONTEND } = await import('@/packagedRuntime/installables/sourceAdapters/railpack');
+    const { resolveRailpackExecutable } = await import('@/packagedRuntime/installables/sourceAdapters/railpack');
     const tool = await resolveRailpackExecutable();
     if (!tool.ok) return refuse(tool.errorCode, 'The managed Railpack recipe is unavailable on this build machine');
     const root = await resolveNativeRailpackSourceRoot(input.source, input.overrides.root);
@@ -115,7 +116,7 @@ export async function createNativeRailpackBuilder(input: Readonly<{
     });
     const frameworkArgs: string[] = [];
     if (input.overrides.framework) {
-        // Pinned prepare resolves --config-file relative to the context.
+        // Railpack prepare resolves --config-file relative to the context.
         // Overlay only its documented provider key on the committed input.
         const config = await readRecord(join(root, 'railpack.json'));
         const configPath = join(input.directory, 'railpack.config.json');
@@ -142,7 +143,7 @@ export async function createNativeRailpackBuilder(input: Readonly<{
         return invalidPlan();
     }
     const buildPlan = await readRecord(planPath);
-    if (info.railpackVersion !== RAILPACK_VERSION || !buildPlan || !record(buildPlan.deploy)) return invalidPlan();
+    if (info.railpackVersion !== tool.version || !buildPlan || !record(buildPlan.deploy)) return invalidPlan();
     const steps = buildPlan.steps ?? [];
     if (!Array.isArray(steps)) return invalidPlan();
     const framework = Array.isArray(info.detectedProviders) ? info.detectedProviders[0] : undefined;
@@ -159,6 +160,10 @@ export async function createNativeRailpackBuilder(input: Readonly<{
         const alias = aliases.get(name);
         return alias === undefined ? [] : [{ name, alias }];
     });
+    const frontendTag = `ghcr.io/railwayapp/railpack-frontend:v${tool.version}`;
+    const frontendDigest = await input.resolveFrontendDigest(frontendTag);
+    if (!/^sha256:[a-f0-9]{64}$/u.test(frontendDigest)) return invalidPlan();
+    const frontend = `${frontendTag}@${frontendDigest}`;
     return async (item: Readonly<{ service: string; platform: string; tag: string; index: number; noCache: boolean }>): Promise<Readonly<{
         archivePath: string; metadata: unknown; facts: Omit<DeploymentRailpackBuildV1, 'manifestDigest'>;
     }>> => {
@@ -167,7 +172,7 @@ export async function createNativeRailpackBuilder(input: Readonly<{
         const archivePath = join(scratch, 'image.tar');
         const metadataPath = join(scratch, 'metadata.json');
         const buildArgs = ['buildx', 'build', '--platform', item.platform, '--provenance=false',
-            '--build-arg', `BUILDKIT_SYNTAX=${RAILPACK_FRONTEND}`, '--file', planPath, '--tag', item.tag,
+            '--build-arg', `BUILDKIT_SYNTAX=${frontend}`, '--file', planPath, '--tag', item.tag,
             '--output', input.exporter(archivePath), '--metadata-file', metadataPath];
         if (usedAliases.length && input.buildBindingRevision) {
             // The frontend includes this opaque cache key in secret-bearing layers.
@@ -179,6 +184,6 @@ export async function createNativeRailpackBuilder(input: Readonly<{
         await input.runBuild([...buildArgs, root]);
         const metadata: unknown = JSON.parse(await readFile(metadataPath, 'utf8'));
         return { archivePath, metadata, facts: { service: item.service, platform: item.platform,
-            root: input.overrides.root ?? '.', framework, start, port, railpackVersion: RAILPACK_VERSION, frontend: RAILPACK_FRONTEND, plan } };
+            root: input.overrides.root ?? '.', framework, start, port, railpackVersion: tool.version, frontend, plan } };
     };
 }

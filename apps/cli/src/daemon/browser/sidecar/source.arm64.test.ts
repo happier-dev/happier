@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const configurationState = vi.hoisted(() => ({ happyHomeDir: '' }));
@@ -21,42 +21,36 @@ import { installChromiumForTesting, resolveInstalledChromiumForTestingExecutable
 beforeEach(async () => { configurationState.happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-sidecar-source-')); });
 afterEach(async () => { await rm(configurationState.happyHomeDir, { recursive: true, force: true }); });
 
-async function installFixture(version: string): Promise<string> {
-    const current = join(configurationState.happyHomeDir, 'tools/browser-chromium/current');
-    const executable = join(current, 'chrome-linux-arm64/chrome');
-    const bytes = '#!/bin/sh\necho fixture';
-    await mkdir(dirname(executable), { recursive: true });
-    await writeFile(executable, bytes);
-    await chmod(executable, 0o755);
-    await writeFile(join(current, '.happier-managed-version'), version);
-    await writeFile(join(current, '.happier-managed-executable-sha256'), `sha256:${createHash('sha256').update(bytes).digest('hex')}`);
-    return executable;
-}
+const version = '159.0.8154.59';
+const archiveUrl = `https://storage.googleapis.com/chrome-for-testing-public/${version}/linux-arm64/chrome-linux-arm64.zip`;
+const integrityDigest = `sha256:${createHash('sha256').update(executableZip()).digest('hex')}`;
 
 describe('managed Linux ARM64 browser source', () => {
-    it('installs the asset version and resolves its real extracted executable', async () => {
-        downloadMock.mockImplementation(async (params: { destinationPath: string; url: string; digest: string }) => {
-            expect(params.url).toBe('https://storage.googleapis.com/chrome-for-testing-public/154.0.8037.92/linux-arm64/chrome-linux-arm64.zip');
-            expect(params.digest).toBe('sha256:c0af361aab66b24c72e36a4326dce4d7edf4bc23f9aede8af988c2cb6ea3fec0');
-            // Network fixture is a valid ZIP; extraction and promotion are not mocked.
+    it('launches the integrity-checked executable with provenance for the actual Stable release', async () => {
+        vi.stubGlobal('fetch', async () => Response.json({
+            channels: { Stable: { version, downloads: { chrome: [{ platform: 'linux-arm64', url: archiveUrl }] } } },
+        }));
+        downloadMock.mockImplementation(async (params: {
+            destinationPath: string;
+            url: string;
+            onArchiveSha256: (digest: string) => void;
+        }) => {
+            expect(params.url).toBe(archiveUrl);
             await writeFile(params.destinationPath, executableZip());
+            params.onArchiveSha256(integrityDigest);
         });
-        const result = await installChromiumForTesting({ platform: 'linux', arch: 'arm64' });
-        expect(result).toMatchObject({ ok: true, pinnedVersion: '154.0.8037.92' });
-        if (!result.ok) return;
-        expect(await resolveInstalledChromiumForTestingExecutable({ platform: 'linux', arch: 'arm64' })).toBe(result.executablePath);
-        expect(await resolveManagedBrowserSidecarCandidate({ platform: 'linux', arch: 'arm64' })).toMatchObject({
-            available: true, executablePath: result.executablePath, provenance: { pinnedVersion: '154.0.8037.92' },
-        });
-    });
-    it('resolves the installed platform version and provenance, rejecting a different installed version', async () => {
-        const executablePath = await installFixture('154.0.8037.92');
-        expect(await resolveManagedBrowserSidecarCandidate({ platform: 'linux', arch: 'arm64' })).toMatchObject({
-            available: true, executablePath,
-            provenance: { pinnedVersion: '154.0.8037.92', integrityDigest: 'sha256:c0af361aab66b24c72e36a4326dce4d7edf4bc23f9aede8af988c2cb6ea3fec0' },
-        });
-        await installFixture('127.0.6533.88');
-        expect(await resolveManagedBrowserSidecarCandidate({ platform: 'linux', arch: 'arm64' })).toMatchObject({ available: false });
+        try {
+            const result = await installChromiumForTesting({ platform: 'linux', arch: 'arm64' });
+            expect(result).toMatchObject({ ok: true, pinnedVersion: version, integrityDigest });
+            if (!result.ok) throw new Error(result.errorMessage);
+            const target = { platform: 'linux', arch: 'arm64' };
+            expect(await resolveInstalledChromiumForTestingExecutable(target)).toBe(result.executablePath);
+            expect(await resolveManagedBrowserSidecarCandidate(target)).toMatchObject({
+                available: true, executablePath: result.executablePath, provenance: { pinnedVersion: version, integrityDigest },
+            });
+            await writeFile(result.executablePath, 'bytes changed after promotion');
+            expect(await resolveManagedBrowserSidecarCandidate(target)).toMatchObject({ available: false });
+        } finally { vi.unstubAllGlobals(); }
     });
 });
 

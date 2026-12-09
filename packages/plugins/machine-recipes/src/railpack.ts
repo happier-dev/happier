@@ -10,10 +10,10 @@ export const railpack: Omit<MachineRecipeV1, 'id'> = {
     steps: [{
         id: 'install-railpack',
         kind: 'railpackArchive',
-        version: RAILPACK_RECIPE_REF_V1.revision,
+        version: 'latest',
         review: {
-            title: `Install Railpack ${RAILPACK_RECIPE_REF_V1.revision}`,
-            description: 'Download the checksum-pinned Railpack release for this Linux builder and install it for the Machine.',
+            title: 'Install Railpack',
+            description: 'Download the latest stable Railpack release for this Linux builder and install it for the Machine.',
         },
     }],
 };

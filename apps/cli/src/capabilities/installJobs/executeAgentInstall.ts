@@ -184,7 +184,7 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
             || await (async () => {
               for (const dependency of dependencies) {
                 const descriptor = dependency.definition;
-                if (descriptor.source.kind === 'pinned_archive') {
+                if (descriptor.source.kind === 'pinned_archive' || descriptor.source.kind === 'github_release_archive') {
                   if (await hasPinnedArchiveManagedInstall({ installId: descriptor.capabilityId, env })) return true;
                 } else {
                   const { getRuntimeInstallableAdapter } = await import('@/packagedRuntime/installables/registry');

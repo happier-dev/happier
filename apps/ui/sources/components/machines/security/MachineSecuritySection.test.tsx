@@ -152,16 +152,19 @@ describe('Machine → Security page', () => {
     const onPrepare = vi.fn();
     const revealed: string[] = [];
     const screen = await renderScreen(React.createElement(MachineSecurityView, {
-      updates: model({ status: 'drifted', backend: 'apt', pendingSecurity: 0, pendingAll: 1 }),
+      updates: model({ status: 'drifted', backend: 'apt', pendingSecurity: 0, pendingAll: 2 }),
       machineName: 'shop-prod', online: true, canManage: true,
       controls: controls({ onPrepare, review: { kind: 'review', scope: 'all', plan, canHold: true,
-        packages: [{ name: 'openssl', version: '3.0.2' }] } }),
+        packages: [{ name: 'openssl', version: '3.0.2' }, { name: 'cloudflared', version: '2089.2.0', recipeTool: true }] } }),
     }), {
       // The scroll boundary: the review's host reports itself when the page scrolls it into view.
       createNodeMock: (element) => (element.props as { nativeID?: unknown }).nativeID === 'machine-security-review'
         ? { scrollIntoView: () => { revealed.push('machine-security-review'); } } : null,
     });
     expect(findTestInstanceByTypeWithProps(screen, RoundButton, { testID: 'machine-security-hold-openssl' })).toBeUndefined();
+    expect(findTestInstanceByTypeWithProps(screen, Item, { testID: 'machine-security-package-cloudflared' })?.props.detail)
+      .toBe('2089.2.0');
+    expect(findTestInstanceByTypeWithProps(screen, ItemRowActions, { title: 'cloudflared' })).toBeUndefined();
     const menu = findTestInstanceByTypeWithProps(screen, ItemRowActions, { title: 'openssl' });
     const hold = (menu?.props.actions as { id: string; title: string; onPress?: () => void }[] | undefined)
       ?.find(action => action.title === t('machineDetailPage.security.holdPackage'));

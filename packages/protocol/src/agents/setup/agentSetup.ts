@@ -39,7 +39,7 @@ function resolveDependencyPlatform(
   if (dependency.architectures && !dependency.architectures.includes(arch)) return { supported: false, reason: 'arch' };
   const sources = dependency.sources.map((source): AgentSetupPlatform => {
     if (source.kind === 'system') return { supported: true };
-    if (source.kind === 'pinnedArchive') return resolveAssetPlatform(source.assetsByPlatform, platform, arch);
+    if (source.kind === 'pinnedArchive' || source.kind === 'githubReleaseArchive') return resolveAssetPlatform(source.assetsByPlatform, platform, arch);
     if (source.kind === 'managedPypiWheelAsset') return resolveAssetPlatform(source.assetPathByPlatform, platform, arch);
     // Manual declarations have no runtime executable source adapter.
     return { supported: false, reason: 'os' };

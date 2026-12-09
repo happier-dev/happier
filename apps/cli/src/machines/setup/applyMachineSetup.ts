@@ -4,7 +4,7 @@ import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import type { ActionOperationDomainRefV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { MachineSudoPasswordPromptV1Schema, type MachineSudoPasswordPromptV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
-import { createMachineSetupNativeBackend, applyMachineSetupEffectPlans, machineSetupPlansRequireAdministratorV1,
+import { createMachineSetupEffectPlan, createMachineSetupNativeBackend, applyMachineSetupEffectPlans, machineSetupPlansRequireAdministratorV1,
   runMachineSetupNativeCommand, buildUserManagerGroupRefreshStep,
   type MachineSetupApplyResultV1 } from '@happier-dev/cli-common/machineSetup';
 import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
@@ -17,6 +17,7 @@ import { selectMachineSetupRecipeItemsV1,
 import { runElevatedEffect, runElevatedMachineSetupIntent, type MachineElevationDependencies } from '../adminAccess/runElevatedEffect';
 import { resolveMachineSetupNativeEffects } from './machineSetupNativeEffects';
 import { createSetupOperationSnapshot, machineSetupScriptStepId } from './setupOperationSnapshot';
+import { createChromeForTestingArchiveEffects } from './chromeForTestingArchiveEffects';
 import { createCloudflaredArchiveEffects } from './cloudflaredArchiveEffects';
 import { readMachineSetupSessionRefreshRequirement, describeMachineSetupSessionRefresh, readSetupJournalRestartExpectation,
   type DaemonGroupRefreshNative } from '@/daemon/service/userManagerGroups';
@@ -191,11 +192,26 @@ export async function removeMachineSetup(input: RemoveMachineSetupInput): Promis
   return await startMachineSetup({ ...input, setup: {}, sources: [], taskKind: 'machine.setup.remove.v1' });
 }
 
+function isDaemonManagedArchive(step: MachineSetupEffectPlanV1['steps'][number]): boolean {
+  return step.kind === 'cloudflaredArchive' || step.kind === 'chromeForTestingArchive';
+}
+
 export async function applyMachineSetupUpdates(input: Omit<ApplyMachineSetupInput,
   'setup' | 'recipePlans' | 'removalPlans' | 'exclusions' | 'sourceChange' | 'secretEnvironment' | 'preset' | 'managedId'> & Readonly<{
     plan: MachineSetupEffectPlanV1;
   }>): Promise<ActionExecuteResult> {
-  return await startMachineSetup({ ...input, setup: {}, sources: [], plans: [input.plan], taskKind: 'machine.setup.apply.v1' });
+  const { plan } = input;
+  let plans: readonly MachineSetupEffectPlanV1[] = [plan];
+  if (machineSetupPlansRequireAdministratorV1(plans) && plan.steps.some(isDaemonManagedArchive)) {
+    // The reviewed update remains one operation. Each part retains its admitted
+    // target while managed archives stay under the daemon's user identity.
+    plans = [false, true].map(daemonOnly => {
+      const indexes = plan.steps.flatMap((step, index) => isDaemonManagedArchive(step) === daemonOnly ? [index] : []);
+      return createMachineSetupEffectPlan({ basis: plan.basis,
+        steps: indexes.map(index => plan.steps[index]!), nativeFacts: indexes.map(index => plan.nativeFacts[index]!) });
+    });
+  }
+  return await startMachineSetup({ ...input, setup: {}, sources: [], plans, taskKind: 'machine.setup.apply.v1' });
 }
 
 async function startMachineSetup(input: AdmittedMachineSetupInput): Promise<MachineSetupExecutionResult> {
@@ -317,18 +333,22 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
     const plans = input.plans.map(plan => ({ plan }));
     let daemonRestartRequired = false;
     const requiresAdministrator = machineSetupPlansRequireAdministratorV1(input.plans);
+    const daemonUpdates = requiresAdministrator && input.plans.every(plan => plan.basis.kind === 'updates')
+      ? plans.filter(({ plan }) => plan.steps.every(isDaemonManagedArchive))
+      : [];
+    const elevatedPlans = plans.filter(entry => !daemonUpdates.includes(entry));
     if ((requiresAdministrator || input.boundTarget)
-      && input.plans.some(plan => plan.steps.some(step => step.kind === 'cloudflaredArchive'))) {
+      && elevatedPlans.some(({ plan }) => plan.steps.some(isDaemonManagedArchive))) {
       return fail('cloudflared_daemon_setup_required');
     }
     if (input.boundTarget && requiresAdministrator && !input.boundTarget.administrator) return fail('admin_access_unavailable');
     if (requiresAdministrator && !input.boundTarget) {
       if (!input.elevation) return fail('admin_access_unavailable');
       const elevated = await runElevatedEffect({ machineId: input.machineId, operationId, signal,
-        effect: { kind: 'setupOperation', plans },
+        effect: { kind: 'setupOperation', plans: elevatedPlans },
         ...(input.onTailnetMembershipDispatch ? { onTailnetMembershipDispatch: input.onTailnetMembershipDispatch } : {}),
         onSetupApplied: result => { daemonRestartRequired = result.daemonRestartRequired;
-          input.onSetupApplied?.(input.plans, result); },
+          input.onSetupApplied?.(elevatedPlans.map(({ plan }) => plan), result); },
       }, input.elevation);
       if (elevated.outcome !== 'applied') {
         const code = elevated.outcome === 'not_applied'
@@ -339,15 +359,21 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
           ...('failure' in elevated && elevated.failure
             ? { details: { kind: 'machineSetup', failure: elevated.failure } } : {}) };
       }
-    } else {
+    }
+    const localPlans = requiresAdministrator && !input.boundTarget ? daemonUpdates : plans;
+    if (localPlans.length) {
+      // Elevated plans lead the update program, matching the operation's review.
+      const offset = localPlans === daemonUpdates ? elevatedPlans.length : 0;
       const onProgress: NonNullable<Parameters<typeof applyMachineSetupEffectPlans>[0]['onProgress']> = event => input.emit?.({ type: 'machine.setup.progress', stepId: event.stepId,
-        data: { phase: event.phase, status: event.status, planIndex: event.planIndex,
+        data: { phase: event.phase, status: event.status, planIndex: event.planIndex + offset,
           ...(event.reason ? { reason: event.reason } : {}) } });
       if (input.boundTarget && !input.boundTarget.applyPlans) return fail('machine_setup_operation_unavailable');
       const result = input.boundTarget
         ? await input.boundTarget.applyPlans!(input.plans, signal, onProgress)
-        : await applyMachineSetupEffectPlans({ plans, signal,
-        backend: createMachineSetupNativeBackend({ signal, platform, cloudflaredArchive: createCloudflaredArchiveEffects({ signal, platform }), run: async command => {
+        : await applyMachineSetupEffectPlans({ plans: localPlans, signal,
+        backend: createMachineSetupNativeBackend({ signal, platform,
+          cloudflaredArchive: createCloudflaredArchiveEffects({ signal, platform }),
+          chromeForTestingArchive: createChromeForTestingArchiveEffects({ signal, platform }), run: async command => {
           signal.throwIfAborted();
           const env = input.produceProcessEnvironment ? (await input.produceProcessEnvironment({ ...hostEnv, ...command.env }, signal)).environment : command.env;
           return runMachineSetupNativeCommand({ ...command, ...(env ? { env } : {}) }, { terminateOnAbort: terminateProcessTree });
@@ -355,8 +381,8 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
         onProgress,
       });
       input.emit?.({ type: 'machine.setup.result', data: result });
-      daemonRestartRequired = result.daemonRestartRequired;
-      if (result.status === 'applied') input.onSetupApplied?.(input.plans, result);
+      daemonRestartRequired ||= result.daemonRestartRequired;
+      if (result.status === 'applied') input.onSetupApplied?.(localPlans.map(({ plan }) => plan), result);
       if (result.status !== 'applied') {
         if (signal.aborted) return fail('cancelled');
         const code = result.status === 'plan_changed' ? 'plan_changed' : result.failure?.kind ?? result.reason ?? result.status;

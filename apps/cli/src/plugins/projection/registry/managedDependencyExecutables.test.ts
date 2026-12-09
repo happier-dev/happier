@@ -504,8 +504,8 @@ describe('managed dependency descriptions (Tools copy)', () => {
         const definition = manifest.contributes.managedDependencies
             .map(candidate => PluginManagedDependencyContributionV2Schema.parse(candidate))
             .find(candidate => candidate.id === 'marksman');
-        const source = definition?.sources.find(candidate => candidate.kind === 'pinnedArchive');
-        if (!definition || !source || source.kind !== 'pinnedArchive') throw new Error('Bundled Marksman archive source is missing');
+        const source = definition?.sources.find(candidate => candidate.kind === 'githubReleaseArchive');
+        if (!definition || !source || source.kind !== 'githubReleaseArchive') throw new Error('Bundled Marksman archive source is missing');
         const descriptor = projectPinnedArchiveInstallableDescriptor({ definition, source, pluginId: locator.pluginId,
             manifestPath: locator.manifestPath, host: { platform: 'linux', architecture: 'x64' } });
         expect(descriptor?.display.name).toBe('Marksman');

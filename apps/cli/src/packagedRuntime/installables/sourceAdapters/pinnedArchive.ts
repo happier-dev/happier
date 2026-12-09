@@ -17,6 +17,9 @@ import { ArchiveExtractionTimeoutError, extractArchivePayloadToDirectory } from 
 
 import type { InstallableDependencyDescriptor, InstallChecksumStateV1 } from '@happier-dev/protocol/installables';
 
+import { GitHubReleaseRateLimitError } from '@happier-dev/release-runtime/github';
+import { resolveStableGitHubReleaseArchive } from './stableGitHubReleaseArchive';
+
 import { configuration } from '@/configuration';
 import { writeBytesAtomic } from '@/utils/fs/writeJsonAtomic';
 import type { RuntimeInstallableAdapter, RuntimeInstallableCapabilityStatusParams, RuntimeInstallableInstallErrorCode, RuntimeInstallableInstallOptions, RuntimeInstallableLaunchCommandParams } from '../registry';
@@ -24,6 +27,8 @@ import type { RuntimeInstallableAdapter, RuntimeInstallableCapabilityStatusParam
 export type PinnedArchiveAsset = Readonly<{
   archiveUrl: string;
   sha256?: string;
+  officialHosts?: readonly string[];
+  verifyGoogleStorageChecksum?: boolean;
   kind?: 'archive' | 'executable';
   executableSubpath: string;
   args?: readonly string[];
@@ -48,9 +53,16 @@ const PinnedArchiveManagedDefinitionReceiptSchema = z.strictObject({
 });
 const PinnedArchiveManagedDefinitionStoredReceiptSchema = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(PinnedArchiveManagedDefinitionReceiptSchema);
 
+const ArchiveReleaseReceiptSchema = z.strictObject({
+  version: z.string().check(z.minLength(1)),
+  kind: z.literal('archiveRelease'),
+  archiveIntegrityDigest: z.string().check(z.regex(/^sha256:[0-9a-f]{64}$/)),
+});
+
 export type PinnedArchiveManagedVersion =
   | Readonly<{ version: string; kind?: undefined; definitionId?: undefined; title?: undefined }>
-  | Readonly<z.infer<typeof PinnedArchiveManagedDefinitionReceiptSchema>>;
+  | Readonly<z.infer<typeof PinnedArchiveManagedDefinitionReceiptSchema>>
+  | Readonly<z.infer<typeof ArchiveReleaseReceiptSchema> & { definitionId?: undefined; title?: undefined }>;
 
 export async function readPinnedArchiveManagedVersion(params: Readonly<{
   installId: string;
@@ -64,7 +76,9 @@ export async function readPinnedArchiveManagedVersion(params: Readonly<{
     if (!stored.trimStart().startsWith('{')) return { version: stored };
     const decoded: unknown = JSON.parse(stored);
     const parsed = PinnedArchiveManagedDefinitionStoredReceiptSchema.safeParse(decoded);
-    return parsed.success ? parsed.data : null;
+    if (parsed.success) return parsed.data;
+    const release = ArchiveReleaseReceiptSchema.safeParse(decoded);
+    return release.success ? release.data : null;
   } catch {
     return null;
   }
@@ -146,6 +160,7 @@ export async function installPinnedArchive(params: Readonly<{
   version: string;
   asset: PinnedArchiveAsset;
   archiveExtractionLimits?: Extract<InstallableDependencyDescriptor['source'], { kind: 'pinned_archive' }>['archiveExtractionLimits'];
+  retainArchiveDigest?: boolean;
   platform?: NodeJS.Platform | string;
 }> & RuntimeInstallableInstallOptions): Promise<PinnedArchiveInstallResult> {
   const platform = params.platform ?? process.platform;
@@ -159,16 +174,23 @@ export async function installPinnedArchive(params: Readonly<{
     const extractDir = join(scratchDir, 'extract');
     const candidateDir = join(scratchDir, 'candidate');
     const integrityDigest = params.asset.sha256 ? `sha256:${params.asset.sha256}` : null;
+    let archiveIntegrityDigest = integrityDigest;
     await downloadGitHubReleaseAsset({
       signal: params.signal,
       onProgress: params.onProgress,
       url: params.asset.archiveUrl,
+      ...(params.asset.officialHosts ? { officialHosts: params.asset.officialHosts } : {}),
+      ...(params.asset.verifyGoogleStorageChecksum ? { verifyGoogleStorageChecksum: true } : {}),
+      ...(params.retainArchiveDigest ? { onArchiveSha256: digest => { archiveIntegrityDigest = digest; } } : {}),
       destinationPath: archivePath,
       digest: integrityDigest,
       userAgent: 'happier-cli',
     });
     params.signal?.throwIfAborted();
     errorCode = 'verification-failed';
+    if (params.retainArchiveDigest && !archiveIntegrityDigest) {
+      return { ok: false, errorCode, errorMessage: 'Managed archive SHA-256 is missing' };
+    }
     const candidateExecutable = safeExecutablePath(candidateDir, params.asset.executableSubpath);
     if (!candidateExecutable) {
       return { ok: false, errorMessage: 'Pinned archive executable path is unsafe', errorCode };
@@ -206,7 +228,11 @@ export async function installPinnedArchive(params: Readonly<{
         title: params.managedAcpDefinition.title,
         kind: 'archive',
       }))
-      : params.version;
+      : params.retainArchiveDigest
+        ? JSON.stringify(ArchiveReleaseReceiptSchema.parse({
+          version: params.version, kind: 'archiveRelease', archiveIntegrityDigest,
+        }))
+        : params.version;
     await writeBytesAtomic(join(candidateDir, MANAGED_VERSION_FILENAME), new TextEncoder().encode(versionContent));
     await writeBytesAtomic(join(candidateDir, MANAGED_EXECUTABLE_DIGEST_FILENAME), new TextEncoder().encode(executableDigest));
     await promoteManagedCurrentInstall({
@@ -218,7 +244,7 @@ export async function installPinnedArchive(params: Readonly<{
     });
     const executablePath = safeExecutablePath(currentRoot(params.installId, params.env), params.asset.executableSubpath);
     if (!executablePath) return { ok: false, errorMessage: 'Pinned archive executable path is unsafe' };
-    return { ok: true, executablePath, version: params.version, integrityDigest, checksum: integrityDigest ? 'verified' : 'not_published' };
+    return { ok: true, executablePath, version: params.version, integrityDigest: archiveIntegrityDigest, checksum: integrityDigest ? 'verified' : 'not_published' };
   } catch (error) {
     if (error instanceof ExecFileTerminationError) throw error;
     if (!(error instanceof AgentCliDownloadError) && !(error instanceof ArchiveExtractionTimeoutError)
@@ -236,60 +262,97 @@ export async function installPinnedArchive(params: Readonly<{
   }
 }
 
+type ArchiveInstallableAssetLayout = Omit<PinnedArchiveAsset, 'archiveUrl' | 'sha256'>;
+type StableArchiveSource = Extract<InstallableDependencyDescriptor['source'], { kind: 'github_release_archive' }>;
+
+type ArchiveInstallTarget =
+  | { version: string; asset: PinnedArchiveAsset }
+  | { releaseSource: StableArchiveSource; asset: ArchiveInstallableAssetLayout & { assetName: string } };
+
+export async function resolveReleaseArchiveInstallTarget(
+  source: StableArchiveSource,
+  asset: ArchiveInstallableAssetLayout & { assetName: string },
+  options: RuntimeInstallableInstallOptions,
+  requireChecksum?: boolean,
+) {
+  const nameFromTemplate = (name: string, version: string, tag: string) => name.replaceAll('{version}', version).replaceAll('{tag}', tag);
+  const checksums = source.checksumAssetName;
+  const release = await resolveStableGitHubReleaseArchive({
+    repo: source.repo, tagPrefix: source.tagPrefix, requireChecksum,
+    assetName: (version, tag) => nameFromTemplate(asset.assetName, version, tag),
+    ...(checksums ? { checksumAssetName: (version, tag) => nameFromTemplate(checksums, version, tag) } : {}),
+    signal: options.signal, env: options.env,
+  });
+  return { version: release.version, asset: { ...asset, ...release } };
+}
+
 export function createPinnedArchiveRuntimeInstallableAdapter(params: Readonly<{
   installId: `dep.${string}`;
   /** Retained product-source storage, when older installs predate their dep.* capability. */
   managedInstallId?: string;
-  version: string;
-  asset: PinnedArchiveAsset;
   archiveExtractionLimits?: Extract<InstallableDependencyDescriptor['source'], { kind: 'pinned_archive' }>['archiveExtractionLimits'];
   platform?: NodeJS.Platform | string;
-}>): RuntimeInstallableAdapter {
+  requireChecksum?: boolean;
+}> & ArchiveInstallTarget): RuntimeInstallableAdapter {
   const managedInstallId = params.managedInstallId ?? params.installId;
-  const resolve = async (env?: NodeJS.ProcessEnv) => await resolveInstalledPinnedArchiveExecutable({
-    env,
-    installId: managedInstallId,
-    executableSubpath: params.asset.executableSubpath,
-    version: params.version,
-    platform: params.platform,
-  });
+  const unavailableMessage = 'version' in params
+    ? 'Pinned archive executable is not installed' : 'Managed archive executable is not installed';
+  const resolve = async (env?: NodeJS.ProcessEnv) => {
+    const version = 'version' in params ? params.version
+      : (await readPinnedArchiveManagedVersion({ installId: managedInstallId, env }))?.version;
+    if (!version) return null;
+    const executablePath = await resolveInstalledPinnedArchiveExecutable({
+      env, installId: managedInstallId, executableSubpath: params.asset.executableSubpath,
+      version, platform: params.platform,
+    });
+    return executablePath ? { executablePath, version } : null;
+  };
+  const installTarget = async (options: RuntimeInstallableInstallOptions) => 'version' in params
+    ? { version: params.version, asset: params.asset }
+    : await resolveReleaseArchiveInstallTarget(params.releaseSource, params.asset, options, params.requireChecksum);
   return Object.freeze({
     key: params.installId,
     capabilityId: params.installId,
     async detectCapabilityStatus(options: RuntimeInstallableCapabilityStatusParams = {}) {
-      const executablePath = await resolve(options.env);
-      // One status shape for both readers: the managed-dependency host reads
-      // `version`/`availableVersion`, the capability/UI installables path reads
-      // the `installed` projection. A pinned artifact has no update discovery,
-      // so the installed version is also the available version. This installer
-      // writes no install log, and the installed executable is not one.
+      const current = await resolve(options.env);
       return Object.freeze({
-        installed: executablePath !== null,
-        installedVersion: executablePath ? params.version : null,
-        sourceKind: 'pinned_archive' as const,
+        installed: current !== null,
+        installedVersion: current?.version ?? null,
+        sourceKind: 'version' in params ? 'pinned_archive' as const : 'github_release_archive' as const,
         lastInstallLogPath: null,
         lastBackgroundUpdateCheckAtMs: null,
-        ...(executablePath ? { version: params.version, availableVersion: params.version } : {}),
+        ...(current ? { version: current.version } : {}),
+        ...(current && 'version' in params ? { availableVersion: current.version } : {}),
       });
     },
     async detectLaunchResolution(options: Readonly<{ env?: NodeJS.ProcessEnv }> = {}) {
-      const executablePath = await resolve(options.env);
+      const current = await resolve(options.env);
       return Object.freeze({
-        availability: executablePath
+        availability: current
           ? Object.freeze({ ok: true as const })
-          : Object.freeze({ ok: false as const, errorMessage: 'Pinned archive executable is not installed' }),
+          : Object.freeze({ ok: false as const, errorMessage: unavailableMessage }),
         canAutoInstall: true,
         canBackgroundAutoUpdate: false,
       });
     },
     async resolveLaunchCommand(options: RuntimeInstallableLaunchCommandParams = {}) {
-      const command = await resolve(options.env);
-      return command
-        ? Object.freeze({ ok: true as const, command, args: Object.freeze([...(params.asset.args ?? [])]), source: 'managed' as const })
-        : Object.freeze({ ok: false as const, errorMessage: 'Pinned archive executable is not installed', canAutoInstall: true });
+      const current = await resolve(options.env);
+      return current
+        ? Object.freeze({ ok: true as const, command: current.executablePath, args: Object.freeze([...(params.asset.args ?? [])]), source: 'managed' as const })
+        : Object.freeze({ ok: false as const, errorMessage: unavailableMessage, canAutoInstall: true });
     },
     async installOrUpgrade(options: RuntimeInstallableInstallOptions = {}) {
-      const result = await installPinnedArchive({ ...params, ...options, installId: managedInstallId });
+      let target: Awaited<ReturnType<typeof installTarget>>;
+      try {
+        target = await installTarget(options);
+      } catch (error) {
+        options.signal?.throwIfAborted();
+        const errorCode = error instanceof AgentCliDownloadError ? error.errorCode
+          : error instanceof GitHubReleaseRateLimitError ? 'rate-limited' : 'download-failed';
+        return Object.freeze({ ok: false as const, errorCode, logPath: null,
+          errorMessage: error instanceof Error ? error.message : 'Stable release lookup failed' });
+      }
+      const result = await installPinnedArchive({ ...params, ...options, ...target, installId: managedInstallId });
       return result.ok
         ? Object.freeze({ ok: true as const, logPath: null, checksum: result.checksum })
         : Object.freeze({ ok: false as const, errorMessage: result.errorMessage, errorCode: result.errorCode, logPath: null });
@@ -314,19 +377,18 @@ export function getPinnedArchiveRuntimeInstallableAdapter(
   descriptor: InstallableDependencyDescriptor,
   host: Readonly<{ platform?: NodeJS.Platform; architecture?: string }> = {},
 ): RuntimeInstallableAdapter | null {
-  if (descriptor.source.kind !== 'pinned_archive') return null;
+  const source = descriptor.source;
+  if (source.kind !== 'pinned_archive' && source.kind !== 'github_release_archive') return null;
   const platform = host.platform ?? process.platform;
   const architecture = host.architecture ?? process.arch;
   if (platform !== 'darwin' && platform !== 'linux' && platform !== 'win32') return null;
   if (architecture !== 'arm64' && architecture !== 'x64') return null;
-  const platformKey = `${platform}-${architecture}` as keyof PinnedArchiveSource['assetsByPlatform'];
-  const asset = descriptor.source.assetsByPlatform[platformKey];
-  if (!asset) return null;
-  return createPinnedArchiveRuntimeInstallableAdapter({
-    installId: descriptor.capabilityId,
-    version: descriptor.source.version,
-    asset,
-    archiveExtractionLimits: descriptor.source.archiveExtractionLimits,
-    platform,
-  });
+  const key: keyof PinnedArchiveSource['assetsByPlatform'] = `${platform}-${architecture}`;
+  const common = { installId: descriptor.capabilityId, archiveExtractionLimits: source.archiveExtractionLimits, platform };
+  if (source.kind === 'github_release_archive') {
+    const asset = source.assetsByPlatform[key];
+    return asset ? createPinnedArchiveRuntimeInstallableAdapter({ ...common, releaseSource: source, asset }) : null;
+  }
+  const asset = source.assetsByPlatform[key];
+  return asset ? createPinnedArchiveRuntimeInstallableAdapter({ ...common, version: source.version, asset }) : null;
 }

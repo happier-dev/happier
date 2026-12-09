@@ -134,6 +134,103 @@ function deferred(): Readonly<{ promise: Promise<void>; resolve: () => void }> {
 }
 
 describe('chromium-for-testing managed source adapter', () => {
+  it('acquires the platform archive from the vendor Stable channel metadata', async () => {
+    configurationState.happyHomeDir = await makeTempHome();
+    const version = '2089.2.0.1';
+    const archiveUrl = `https://storage.googleapis.com/chrome-for-testing-public/${version}/linux64/chrome-linux64.zip`;
+    const fetchVendor = vi.fn(async (url: string | URL | Request) => {
+      expect(String(url)).toBe('https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json');
+      return Response.json({ channels: {
+        Stable: { version, downloads: { chrome: [{ platform: 'linux64', url: archiveUrl }] } },
+        Beta: { version: '2090.0.0.1', downloads: { chrome: [] } },
+      } });
+    });
+    vi.stubGlobal('fetch', fetchVendor);
+    downloadMock.mockImplementation(async ({ destinationPath, onArchiveSha256 }: {
+      destinationPath: string; onArchiveSha256: (digest: string) => void;
+    }) => {
+      await writeFile(destinationPath, 'stable-release-fixture');
+      onArchiveSha256(`sha256:${'a'.repeat(64)}`);
+    });
+    extractRootMock.mockImplementation(async ({ extractDir }: { extractDir: string }) => {
+      const root = join(extractDir, 'chrome-linux64');
+      await mkdir(root, { recursive: true });
+      await writeFile(join(root, 'chrome'), '#!/bin/sh\necho chrome');
+    });
+    try {
+      const { installChromiumForTesting } = await import('./chromiumForTesting');
+      await expect(installChromiumForTesting({ platform: 'linux', arch: 'x64' }))
+        .resolves.toMatchObject({ ok: true, pinnedVersion: version });
+      expect(downloadMock).toHaveBeenCalledWith(expect.objectContaining({
+        url: archiveUrl, verifyGoogleStorageChecksum: true, officialHosts: ['storage.googleapis.com'],
+      }));
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it.skipIf(process.platform !== 'linux' || process.arch !== 'x64')(
+    'reviews the Chrome Stable patch update, verifies it on apply, and then omits it',
+    async () => {
+      configurationState.happyHomeDir = await makeTempHome();
+      const { installChromiumForTesting, resolveInstalledChromiumForTesting } = await import('./chromiumForTesting');
+      const { prepareMachineSetupUpdatesPlanV1 } = await import('@/machines/setup/machineSetupUpdatesAction');
+      const { applyMachineSetupUpdates } = await import('@/machines/setup/applyMachineSetup');
+      const installed = '2089.2.0.9';
+      const stable = '2089.2.0.10';
+      let upstream = installed;
+      const archive = (version: string) => `https://storage.googleapis.com/chrome-for-testing-public/${version}/linux64/chrome-linux64.zip`;
+      const fetchVendor = vi.fn(async () => Response.json({
+        channels: { Stable: { version: upstream, downloads: { chrome: [{ platform: 'linux64', url: archive(upstream) }] } } },
+      }));
+      vi.stubGlobal('fetch', fetchVendor);
+      downloadMock.mockImplementation(async ({ destinationPath, onArchiveSha256 }) => {
+        await writeFile(destinationPath, upstream);
+        onArchiveSha256(`sha256:${'a'.repeat(64)}`);
+      });
+      extractRootMock.mockImplementation(async ({ extractDir }) => {
+        await mkdir(join(extractDir, 'chrome-linux64'), { recursive: true });
+        await writeFile(join(extractDir, 'chrome-linux64', 'chrome'), upstream);
+      });
+      try {
+        expect(await installChromiumForTesting()).toMatchObject({ ok: true, pinnedVersion: installed });
+        upstream = stable;
+        fetchVendor.mockClear();
+        downloadMock.mockClear();
+        const signal = new AbortController().signal;
+        const check = () => prepareMachineSetupUpdatesPlanV1({
+          machineId: 'machine', scope: 'all', signal,
+          runNative: async () => ({ code: 127, stdout: '', stderr: '' }),
+        });
+        const reviewed = await check();
+        expect(fetchVendor).toHaveBeenCalled();
+        expect(downloadMock).not.toHaveBeenCalled();
+        expect(reviewed.observation).toMatchObject({ pendingAll: 1 });
+        expect(reviewed.plan?.steps).toMatchObject([{ kind: 'chromeForTestingArchive', updateTo: stable }]);
+        if (!reviewed.plan) throw new Error('Missing reviewed update');
+        const apply = () => applyMachineSetupUpdates({
+          homeId: 'home', machineId: 'machine', requesterAccountId: 'requester',
+          userHomeDirectory: configurationState.happyHomeDir, isCurrent: async () => true,
+          plan: reviewed.plan!, signal,
+          operation: { actionRequestId: 'chrome-update', signal,
+            operationOwnerUpdate: { update() {} }, operationProgress: { update() {} } },
+          environmentIo: {
+            async resolveTool() { throw new Error('Chrome uses its managed archive'); },
+            async run() { throw new Error('Chrome uses its managed archive'); },
+          },
+        });
+        upstream = '2089.2.0.11';
+        expect(await apply()).toMatchObject({ ok: false });
+        expect(downloadMock).not.toHaveBeenCalled();
+        upstream = stable;
+        expect(await apply()).toMatchObject({ ok: true });
+        expect(downloadMock).toHaveBeenCalledWith(expect.objectContaining({
+          url: archive(stable), verifyGoogleStorageChecksum: true,
+        }));
+        expect(await resolveInstalledChromiumForTesting()).toMatchObject({ pinnedVersion: stable });
+        expect((await check()).plan?.steps ?? []).toEqual([]);
+      } finally { vi.unstubAllGlobals(); }
+    },
+  );
+
   it('downloads the pinned archive digest-verified, unpacks, and promotes an executable into current', async () => {
     configurationState.happyHomeDir = await makeTempHome();
     const mod = await import('./chromiumForTesting').catch(() => null);
@@ -326,7 +423,6 @@ describe('chromium-for-testing managed source adapter', () => {
     await expect(mod.resolveInstalledChromiumForTestingExecutable({
       platform: 'linux',
       arch: 'x64',
-      executableSubpath: 'chrome-linux64/chrome',
     })).resolves.toBeNull();
   });
 });

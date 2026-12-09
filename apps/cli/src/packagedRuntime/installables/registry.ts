@@ -128,7 +128,7 @@ export async function getRuntimeInstallableAdapterForDescriptor(
     }
   }
 
-  if (descriptor.source.kind === 'pinned_archive') {
+  if (descriptor.source.kind === 'pinned_archive' || descriptor.source.kind === 'github_release_archive') {
     if (key === COMPUTER_CUA_DRIVER_INSTALLABLE_KEY) return getComputerCuaDriverRuntimeInstallableAdapter(descriptor);
     if (key === COMPUTER_AGENT_DESKTOP_INSTALLABLE_KEY) return getComputerAgentDesktopRuntimeInstallableAdapter(descriptor);
     const adapter = getPinnedArchiveRuntimeInstallableAdapter(descriptor, host);

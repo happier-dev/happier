@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 
+import { projectArchiveInstallableSource } from '@/plugins/projection/registry/managedDependencyExecutables';
+
 import { resolveExecutableCommand } from '@happier-dev/cli-common/process';
 import { PluginError } from '@happier-dev/plugin-sdk';
 
@@ -90,7 +92,7 @@ export async function createProductionManagedDependencySourceAdapter(input: Read
         return await getGitHubReleaseBinaryRuntimeInstallableAdapter(descriptor)
             ?? fail('plugin_managed_dependency_source_invalid', 'GitHub release descriptor could not be adapted');
     }
-    if (input.source.kind === 'pinnedArchive' && input.source.declaration.kind === 'pinnedArchive') {
+    if (input.source.declaration.kind === 'pinnedArchive' || input.source.declaration.kind === 'githubReleaseArchive') {
         const source = input.source.declaration;
         const platform = input.platform ?? process.platform;
         const architecture = input.architecture ?? process.arch;
@@ -103,14 +105,7 @@ export async function createProductionManagedDependencySourceAdapter(input: Read
             );
         }
         const descriptor = input.sourceInstallable;
-        const expectedSource = Object.freeze({
-            kind: 'pinned_archive' as const,
-            version: source.version,
-            ...(source.archiveExtractionLimits
-                ? { archiveExtractionLimits: source.archiveExtractionLimits }
-                : {}),
-            assetsByPlatform: source.assetsByPlatform,
-        });
+        const expectedSource = projectArchiveInstallableSource(source);
         if (
             !descriptor
             || descriptor.id !== source.installId

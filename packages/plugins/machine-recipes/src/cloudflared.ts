@@ -10,9 +10,9 @@ export const cloudflared: Omit<MachineRecipeV1, 'id'> = {
     steps: [{
         id: 'install-cloudflared',
         kind: 'cloudflaredArchive',
-        version: CLOUDFLARED_RECIPE_REF_V1.revision,
+        version: 'latest',
         review: {
-            title: `Install cloudflared ${CLOUDFLARED_RECIPE_REF_V1.revision}`,
+            title: 'Install the stable cloudflared release',
             description: 'Install the verified native Cloudflare connector for the Happier daemon user.',
         },
     }],

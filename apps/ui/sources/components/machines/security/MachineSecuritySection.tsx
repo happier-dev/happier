@@ -881,7 +881,7 @@ function UpdatesReviewCard(
                 showChevron={false}
                 accessoryLayout="adaptive"
                 // Holding is rare: it waits in the row's … menu, not as a button on every package.
-                rightElement={props.canHold && review.kind === 'review' && review.canHold && item.version !== null ? (
+                rightElement={props.canHold && review.kind === 'review' && review.canHold && !item.recipeTool && item.version !== null ? (
                   <ItemRowActions
                     title={item.name}
                     overflowOnly

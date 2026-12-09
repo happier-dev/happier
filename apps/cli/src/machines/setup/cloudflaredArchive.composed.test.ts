@@ -5,8 +5,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { AgentCliDownloadError } from '@happier-dev/cli-common/agents';
 import { CLOUDFLARED_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
 import { PLUGIN_MANIFEST } from '@happier-dev/plugins-machine-recipes/manifest';
-import { resolveCloudflaredExecutable } from '@/packagedRuntime/installables/sourceAdapters/cloudflared';
-import { applyMachineSetup } from './applyMachineSetup';
+import { installCloudflaredArchive, resolveCloudflaredExecutable } from '@/packagedRuntime/installables/sourceAdapters/cloudflared';
+import { applyMachineSetup, applyMachineSetupUpdates } from './applyMachineSetup';
+import { prepareMachineSetupUpdatesPlanV1 } from './machineSetupUpdatesAction';
 import { prepareMachineRecipeProgramV1 } from './prepareMachineRecipeProgram';
 import { createReviewedMachineSetupBackend } from './prepareMachineSetupPlan';
 
@@ -21,6 +22,7 @@ vi.mock('@happier-dev/cli-common/agents', async importOriginal => ({
 
 afterEach(() => {
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     download.mockReset();
 });
 
@@ -28,6 +30,15 @@ it.skipIf(process.platform !== 'linux' || process.arch !== 'x64')('installs only
     const directory = await mkdtemp(join(tmpdir(), 'happier-cloudflared-setup-'));
     const tools = join(directory, 'tools');
     vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', tools);
+    const version = '2089.2.0';
+    const name = 'cloudflared-linux-amd64';
+    const url = `https://github.com/cloudflare/cloudflared/releases/download/${version}/${name}`;
+    const digest = `sha256:${'a'.repeat(64)}`;
+    const fetchVendor = vi.fn(async () => Response.json({
+        tag_name: version, draft: false, prerelease: false,
+        assets: [{ name, browser_download_url: url, digest }],
+    }));
+    vi.stubGlobal('fetch', fetchVendor);
     try {
         const selection = { ref: CLOUDFLARED_RECIPE_REF_V1, inputs: {} };
         const recipe = PLUGIN_MANIFEST.contributes.machineRecipes?.find(candidate => candidate.id === selection.ref.recipeId);
@@ -40,6 +51,7 @@ it.skipIf(process.platform !== 'linux' || process.arch !== 'x64')('installs only
         if (!plan) throw new Error('Cloudflare Quick Tunnel Setup plan is absent');
         expect(plan.nativeFacts).toMatchObject([{ status: 'drifted' }]);
         expect(download).not.toHaveBeenCalled();
+        expect(fetchVendor).not.toHaveBeenCalled();
         expect(await resolveCloudflaredExecutable()).toEqual({ ok: false, errorCode: 'cloudflared_setup_required' });
 
         const signal = new AbortController().signal;
@@ -60,14 +72,81 @@ it.skipIf(process.platform !== 'linux' || process.arch !== 'x64')('installs only
         download.mockImplementationOnce(async ({ destinationPath }: { destinationPath: string }) => writeFile(destinationPath, '#!/bin/sh\n'));
         expect(await apply()).toMatchObject({ ok: true });
         expect(download).toHaveBeenLastCalledWith(expect.objectContaining({
-            url: `https://github.com/cloudflare/cloudflared/releases/download/${selection.ref.revision}/cloudflared-linux-amd64`,
-            digest: 'sha256:56f13335143ec0e22772963290683a84a04114a35ec64cbc794a4d39ff9bb8cf',
+            url, digest, officialHosts: expect.arrayContaining(['github.com', 'release-assets.githubusercontent.com']),
         }));
         const executablePath = join(tools, 'cloudflared', 'current', 'cloudflared');
-        expect(await resolveCloudflaredExecutable()).toEqual({ ok: true, executablePath });
-        expect((await prepare())?.nativeFacts).toMatchObject([{ status: 'satisfied' }]);
+        expect(await resolveCloudflaredExecutable()).toEqual({ ok: true, executablePath, version });
+        expect((await prepare())?.nativeFacts).toMatchObject([{ status: 'satisfied', facts: { version } }]);
         await writeFile(executablePath, 'changed bytes');
         expect(await resolveCloudflaredExecutable()).toEqual({ ok: false, errorCode: 'cloudflared_install_conflict' });
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+});
+
+it.skipIf(process.platform !== 'linux' || process.arch !== 'x64').each([
+    { check: 'lists an older managed install', latest: '2089.2.0', apply: false },
+    { check: 'applies and verifies the reviewed latest stable release', latest: '2089.2.0', apply: true },
+    { check: 'leaves a current install out of the update plan', latest: '2089.1.0', apply: false },
+])('$check', async ({ latest, apply }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-cloudflared-update-'));
+    vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', join(directory, 'tools'));
+    const installed = '2089.1.0';
+    const name = 'cloudflared-linux-amd64';
+    const digest = `sha256:${'b'.repeat(64)}`;
+    const url = (version: string) => `https://github.com/cloudflare/cloudflared/releases/download/${version}/${name}`;
+    let upstream = installed;
+    const fetchVendor = vi.fn(async () => Response.json({
+        tag_name: upstream, draft: false, prerelease: false,
+        assets: [{ name, browser_download_url: url(upstream), digest }],
+    }));
+    vi.stubGlobal('fetch', fetchVendor);
+    download.mockImplementation(async ({ destinationPath }: { destinationPath: string }) =>
+        writeFile(destinationPath, `#!/bin/sh\nprintf '%s\\n' '${upstream}'\n`));
+    try {
+        expect(await installCloudflaredArchive({ version: 'latest' })).toMatchObject({ ok: true });
+        upstream = latest;
+        fetchVendor.mockClear();
+        download.mockClear();
+        const signal = new AbortController().signal;
+        const plan = () => prepareMachineSetupUpdatesPlanV1({
+            machineId: 'machine', scope: 'all', signal,
+            runNative: async () => ({ code: 127, stdout: '', stderr: '' }),
+        });
+        const reviewed = await plan();
+        expect(fetchVendor).toHaveBeenCalledWith(
+            expect.stringContaining('/cloudflare/cloudflared/releases/latest'), expect.anything(),
+        );
+        expect(download).not.toHaveBeenCalled();
+        if (latest === installed) {
+            expect(reviewed.plan?.steps ?? []).toEqual([]);
+            return;
+        }
+        expect(reviewed.observation).toMatchObject({ status: 'drifted', pendingAll: 1 });
+        expect(reviewed.plan?.steps).toMatchObject([{ kind: 'cloudflaredArchive', updateTo: latest }]);
+        if (!apply || !reviewed.plan) return;
+        const applyReviewed = () => applyMachineSetupUpdates({
+            homeId: 'home', machineId: 'machine', requesterAccountId: 'requester', userHomeDirectory: directory,
+            plan: reviewed.plan!, isCurrent: async () => true,
+            operation: { actionRequestId: 'cloudflared-update', signal,
+                operationProgress: { update() {} }, operationOwnerUpdate: { update() {} } },
+            environmentIo: {
+                async resolveTool() { throw new Error('The managed installer owns tool resolution'); },
+                async run() { throw new Error('The managed installer owns the download'); },
+            },
+        });
+        // A later vendor release cannot replace the exact update consented to.
+        upstream = '2089.3.0';
+        expect(await applyReviewed()).toMatchObject({ ok: false });
+        expect(download).not.toHaveBeenCalled();
+        upstream = latest;
+        download.mockRejectedValueOnce(new AgentCliDownloadError('verification-failed', 'Wrong vendor bytes'));
+        expect(await applyReviewed()).toMatchObject({ ok: false });
+        expect(await resolveCloudflaredExecutable()).toMatchObject({ ok: true, version: installed });
+        expect(await applyReviewed()).toMatchObject({ ok: true });
+        expect(download).toHaveBeenLastCalledWith(expect.objectContaining({ url: url(latest), digest }));
+        expect(await resolveCloudflaredExecutable()).toMatchObject({ ok: true, version: latest });
+        expect((await plan()).plan?.steps ?? []).toEqual([]);
     } finally {
         await rm(directory, { recursive: true, force: true });
     }

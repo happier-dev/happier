@@ -13,7 +13,7 @@ import type { RuntimeInstallableInstallErrorCode } from '../registry';
  * `managed_package` nor a `dep.*` system CLI. It therefore gets its OWN archive-download
  * source-kind + adapter rather than being forced through the `managed_package`/`managed_js_runtime`
  * branch. The adapter is binary-runtime compliant: it reuses `downloadGitHubReleaseAsset`
- * (digest-verified download) + `extractReleasePayloadRootFromArchive` (atomic promotion) via
+ * (vendor-verified download) and the managed archive promotion owner via
  * `installChromiumForTesting`, and never spawns a package manager.
  *
  * It is keyed by the protocol product-source `key` (`'browser-chromium'`) so the registry can route
@@ -37,7 +37,7 @@ export type ArchiveDownloadInstallableAdapter = Readonly<{
     platform?: NodeJS.Platform | string;
     arch?: string;
   }>) => Promise<string | null>;
-  /** Digest-verified download + atomic promotion of the pinned per-platform archive. */
+  /** Resolve Stable, verify the vendor checksum and promote the platform archive. */
   installOrUpgrade: (params?: Readonly<{
     platform?: NodeJS.Platform | string;
     arch?: string;

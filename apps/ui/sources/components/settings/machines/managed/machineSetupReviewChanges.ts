@@ -160,6 +160,12 @@ function visitMachineSetupTargetChanges(target: MachineSetupReviewChangeTarget,
                     add('packages', line(`${step.manager} · ${step.packages.map(item => [item.version ? `${item.name} ${item.version}` : item.name, item.kind, item.source, item.scope].filter(Boolean).join(' · ')).join(', ')}`),
                         step.packages.length);
                     break;
+                case 'chromeForTestingArchive':
+                    add('packages', line(`Chrome for Testing ${step.updateTo}`));
+                    break;
+                case 'coderPackage':
+                    add('packages', line('Coder · .deb'));
+                    break;
                 case 'railpackArchive':
                     add('packages', line(`Railpack ${step.version}`));
                     break;

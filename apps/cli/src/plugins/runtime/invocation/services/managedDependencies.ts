@@ -1,3 +1,4 @@
+import { projectArchiveInstallableSource } from '@/plugins/projection/registry/managedDependencyExecutables';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionOutputDiagnostic, withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { isDeepStrictEqual } from 'node:util';
@@ -184,6 +185,7 @@ function legacyUnsupportedCode(descriptor: InstallableDependencyDescriptor): str
         case 'github_release_binary':
         case 'managed_pypi_wheel_asset':
         case 'pinned_archive':
+        case 'github_release_archive':
             return null;
     }
 }
@@ -195,7 +197,7 @@ function legacyUnsupportedCode(descriptor: InstallableDependencyDescriptor): str
  */
 function projectedInstallId(source: ManagedDependencySourceModelEntry): string | null {
     if (source.declaration.kind === 'githubReleaseBinary') return source.declaration.installId.slice('dep.'.length);
-    return source.declaration.kind === 'managedPypiWheelAsset' || source.declaration.kind === 'pinnedArchive' || source.declaration.kind === 'managedJavaScriptPackage'
+    return source.declaration.kind === 'managedPypiWheelAsset' || source.declaration.kind === 'pinnedArchive' || source.declaration.kind === 'githubReleaseArchive' || source.declaration.kind === 'managedJavaScriptPackage'
         ? source.declaration.installId
         : null;
 }
@@ -268,15 +270,8 @@ export function createStablePluginManagedDependenciesHost(params: Readonly<{
             ? 'bundled_first_party_plugin'
             : 'external_plugin';
         const descriptor = winner?.descriptor;
-        const expectedSource = source.declaration.kind === 'pinnedArchive'
-            ? Object.freeze({
-                kind: 'pinned_archive' as const,
-                version: source.declaration.version,
-                ...(source.declaration.archiveExtractionLimits
-                    ? { archiveExtractionLimits: source.declaration.archiveExtractionLimits }
-                    : {}),
-                assetsByPlatform: source.declaration.assetsByPlatform,
-            })
+        const expectedSource = source.declaration.kind === 'pinnedArchive' || source.declaration.kind === 'githubReleaseArchive'
+            ? projectArchiveInstallableSource(source.declaration)
             : source.declaration.kind === 'managedPypiWheelAsset'
                 ? Object.freeze({
                     kind: 'managed_pypi_wheel_asset' as const,

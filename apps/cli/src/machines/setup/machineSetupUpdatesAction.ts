@@ -1,4 +1,5 @@
 import { homedir } from 'node:os';
+import { compareSemVer } from '@happier-dev/protocol/updates/semverComparison';
 import {
   checkMachineSetupEffectPlan, createMachineSetupNativeBackend, createNativeUpdatesSteps, createNativeUpdateHoldStep,
   observeNativeUpdates, readMachineSetupEffectPlanV1, runMachineSetupNativeCommand,
@@ -7,7 +8,7 @@ import {
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { MachineSetupUpdatesApplyInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import type { MachineSetupEffectPlanV1, MachineSetupPackageHoldV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
+import type { MachineRecipeStepV1, MachineSetupEffectPlanV1, MachineSetupPackageHoldV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { MachineSetupObservationV1 } from '@happier-dev/protocol/machines/setup/machineSetupObservationV1';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -16,6 +17,12 @@ import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAda
 import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
 import { createProjectNativeInvocationCustody, type ProjectSetupOperationContext } from '@/workspaces/projectSetup/projectSetupExecution';
 import { logger } from '@/ui/logger';
+import { resolveCloudflaredStableRelease } from '@/packagedRuntime/installables/sourceAdapters/cloudflared';
+import { resolveRailpackStableRelease } from '@/packagedRuntime/installables/sourceAdapters/railpack';
+import { createChromeForTestingArchiveEffects } from './chromeForTestingArchiveEffects';
+import { createCloudflaredArchiveEffects } from './cloudflaredArchiveEffects';
+import { createCoderPackageEffects } from './coderPackageEffects';
+import { createRailpackArchiveEffects } from './railpackArchiveEffects';
 import { resolveMachineEffectCli } from '../adminAccess/machineEffectCli';
 import { applyMachineSetupUpdates } from './applyMachineSetup';
 import { machineSetupTargetUnavailable, type MachineSetupInstallation } from './machineSetupHomeRequest';
@@ -28,6 +35,7 @@ export async function prepareMachineSetupUpdatesPlanV1(params: Readonly<{
   runNative?: (command: MachineSetupNativeCommand) => Promise<MachineSetupNativeCommandResult>;
   signal?: AbortSignal;
   platform?: NodeJS.Platform;
+  observationOnly?: boolean;
 }>): Promise<Readonly<{
   observation: NonNullable<MachineSetupObservationV1['updates']>;
   plan?: MachineSetupEffectPlanV1;
@@ -35,20 +43,64 @@ export async function prepareMachineSetupUpdatesPlanV1(params: Readonly<{
   const run = (command: MachineSetupNativeCommand) => (params.runNative ?? runMachineSetupNativeCommand)({
     ...command, ...(params.signal ? { signal: params.signal } : {}),
   });
+  const target = { platform: params.platform ?? process.platform, arch: process.arch, signal: params.signal };
+  const coderPackage = createCoderPackageEffects({ ...target, run });
+  const chromeForTestingArchive = createChromeForTestingArchiveEffects(target);
+  const backend = createMachineSetupNativeBackend({ ...target, run, coderPackage, chromeForTestingArchive,
+    railpackArchive: createRailpackArchiveEffects(target), cloudflaredArchive: createCloudflaredArchiveEffects(target) });
   const observed = await observeNativeUpdates({
     run: (executable, args, env) => run({ executable, args, ...(env ? { env } : {}) }),
-    ...(params.platform ? { platform: params.platform } : {}),
+    platform: target.platform,
   });
-  if (!observed.candidates) return { observation: observed.observation };
-  const holdStep = params.hold ? createNativeUpdateHoldStep(observed.candidates, params.hold) : null;
+  const holdStep = params.hold && observed.candidates ? createNativeUpdateHoldStep(observed.candidates, params.hold) : null;
   if (params.hold && !holdStep) return { observation: observed.observation };
-  const steps = holdStep ? [holdStep] : [...createNativeUpdatesSteps({ scope: params.scope, candidates: observed.candidates })];
+  let steps: MachineRecipeStepV1[] = holdStep ? [holdStep]
+    : observed.candidates ? [...createNativeUpdatesSteps({ scope: params.scope, candidates: observed.candidates })] : [];
+  let observation = observed.observation;
+  if (!params.hold) {
+    type RecipeTool = Extract<MachineRecipeStepV1, { kind: 'cloudflaredArchive' | 'railpackArchive' | 'coderPackage' }>;
+    const candidates: readonly Readonly<{ step: RecipeTool; stable(): Promise<Readonly<{ version: string }>> }>[] = [
+      { step: { id: 'update-cloudflared', kind: 'cloudflaredArchive', version: 'latest' },
+        stable: () => resolveCloudflaredStableRelease(target) },
+      { step: { id: 'update-railpack', kind: 'railpackArchive', version: 'latest' },
+        stable: () => {
+          if (target.arch !== 'x64' && target.arch !== 'arm64') throw new Error('Unsupported Railpack architecture');
+          return resolveRailpackStableRelease(target.arch, target.signal);
+        } },
+      { step: { id: 'update-coder', kind: 'coderPackage' }, stable: coderPackage.readStableRelease },
+    ];
+    const checks = await Promise.allSettled([
+      ...candidates.map(async ({ step, stable }) => {
+        const current = await backend.observe(step);
+        const installed = step.kind === 'coderPackage' ? current.facts.releaseVersion : current.facts.version;
+        if (current.status !== 'satisfied' || typeof installed !== 'string') return null;
+        const { version } = await stable();
+        return { update: compareSemVer(installed, version) === -1 ? { ...step, updateTo: version } : null };
+      }),
+      chromeForTestingArchive.checkForUpdate(),
+    ]);
+    params.signal?.throwIfAborted();
+    const checkedTools = checks.flatMap(check => check.status === 'fulfilled' && check.value ? [check.value] : []);
+    const available = checkedTools.flatMap<MachineRecipeStepV1>(check => check.update ? [check.update] : []);
+    const incomplete = checks.some(check => check.status === 'rejected');
+    if (incomplete) {
+      // A failed vendor lookup cannot be presented as a fully checked catalog.
+      observation = { ...observation, status: 'unavailable', reason: 'required_fact_unavailable' };
+    }
+    if (checkedTools.length && !observed.candidates && observation.status === 'unsupported') {
+      observation = { status: 'satisfied', pendingAll: 0, checkedAt: Date.now() };
+    }
+    if (available.length) {
+      observation = { ...observation, status: incomplete ? 'unavailable' : 'drifted', pendingAll: (observation.pendingAll ?? 0) + available.length };
+      if (params.scope === 'all') steps = [...steps, ...available];
+    }
+  }
+  if (params.observationOnly || (!steps.length && !observed.candidates)) return { observation };
   const plan = await checkMachineSetupEffectPlan({ basis: { kind: 'updates', machineId: params.machineId, scope: params.scope,
     ...(params.hold ? { hold: params.hold } : {}) },
-    steps, backend: createMachineSetupNativeBackend({ run, ...(params.signal ? { signal: params.signal } : {}),
-      ...(params.platform ? { platform: params.platform } : {}) }),
+    steps, backend,
   });
-  return { observation: observed.observation, plan };
+  return { observation, plan };
 }
 
 /** Updates change installed packages, never the Machine's desired setup copies. */
@@ -101,7 +153,10 @@ export function createMachineSetupUpdatesAction(params: Readonly<{
           }) }
           : await prepareMachineSetupUpdatesPlanV1({ machineId: params.machineId, scope: input.scope, signal: cancellationSignal });
         if (cancellationSignal.aborted) return fail('cancelled');
-        if (!planned.plan) return fail(planned.observation?.reason ?? 'required_fact_unavailable');
+        if (!planned.plan) {
+          const reason = 'observation' in planned ? planned.observation.reason : undefined;
+          return fail(reason ?? 'required_fact_unavailable');
+        }
         if (!reviewed || reviewed.planDigest !== planned.plan.planDigest) return fail('plan_changed');
         const isActive = async () => !cancellationSignal.aborted;
         const administrator = params.apiMachine.captureMachineAdminAccess();
@@ -111,7 +166,8 @@ export function createMachineSetupUpdatesAction(params: Readonly<{
         nativeStarted = true;
         return await applyMachineSetupUpdates({ homeId: input.homeId, machineId: input.machineId,
           plan: planned.plan, requesterAccountId, userHomeDirectory: homedir(), operation, signal: cancellationSignal,
-          terminalSessions, environmentIo: io, settleNative: () => custody.release(), isCurrent: isActive,
+          terminalSessions, environmentIo: io,
+          settleNative: () => custody.release(), isCurrent: isActive,
           elevation: { ...administrator, installationId: params.installation.installationId,
             ...resolveMachineEffectCli(), verifyCurrent: isActive },
         });

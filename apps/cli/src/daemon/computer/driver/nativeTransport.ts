@@ -1,4 +1,3 @@
-import { COMPUTER_CUA_DRIVER_VERSION } from '@happier-dev/protocol/installables';
 import { z } from 'zod/mini';
 
 export class ComputerDriverError extends Error {
@@ -10,10 +9,6 @@ const resultSchema = z.object({
   content: z.optional(z.array(z.object({ type: z.string(), mimeType: z.optional(z.string()), data: z.optional(z.string()) }))),
 });
 const refusalCodeObjectSchema = z.object({ code: z.string().check(z.minLength(1)) });
-const initializeResponseSchema = z.object({
-  protocolVersion: z.string(),
-  serverInfo: z.object({ name: z.string(), version: z.string() }),
-});
 export type NativeToolResult = z.infer<typeof resultSchema>;
 
 export function nativeRefusalCode(result: NativeToolResult): string {
@@ -25,11 +20,25 @@ export function nativeRefusalCode(result: NativeToolResult): string {
   return typeof code === 'string' && code ? code : 'driver_refused';
 }
 
-/** Private pinned MCP codec; host Actions retain all approval and target authority. */
+const initializedSchema = z.object({
+  protocolVersion: z.string(),
+  serverInfo: z.object({ name: z.string().check(z.minLength(1)), version: z.string().check(z.minLength(1)) }),
+  capabilities: z.object({ tools: z.object({ listChanged: z.optional(z.boolean()) }) }),
+});
+
+const toolsPageSchema = z.object({
+  tools: z.array(z.object({ name: z.string() })),
+  nextCursor: z.optional(z.string()),
+});
+
+/** Private MCP codec; host Actions retain all approval and target authority. */
 export async function openNativeComputerTransport(executablePath: string, displayId: string, context?: Readonly<{ signal?: AbortSignal;
   environment?: Readonly<Record<string, string>> }>) {
   if (context?.signal?.aborted) throw new ComputerDriverError('driver_unavailable');
-  const { getDefaultEnvironment, StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
+  const [{ getDefaultEnvironment, StdioClientTransport }, { LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS }] = await Promise.all([
+    import('@modelcontextprotocol/sdk/client/stdio.js'),
+    import('@modelcontextprotocol/sdk/types.js'),
+  ]);
   if (context?.signal?.aborted) throw new ComputerDriverError('driver_unavailable');
   const desktopEnvironment: Record<string, string> = {};
   if (process.platform === 'linux') {
@@ -97,13 +106,32 @@ export async function openNativeComputerTransport(executablePath: string, displa
     void close().catch(() => undefined);
   };
   context?.signal?.addEventListener('abort', cancelInitialization, { once: true });
+  const advertisedTools = new Set<string>();
   try {
     startRequested = true;
     await transport.start();
-    const initialized = initializeResponseSchema.safeParse(
-      await request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'happier-native-computer', version: '1.0.0' } }));
-    if (!initialized.success || initialized.data.serverInfo.version !== COMPUTER_CUA_DRIVER_VERSION) throw new ComputerDriverError('driver_version_mismatch');
+    const initialized = initializedSchema.safeParse(await request('initialize', {
+      protocolVersion: LATEST_PROTOCOL_VERSION, capabilities: {},
+      clientInfo: { name: 'happier-native-computer', version: '1.0.0' },
+    }));
+    if (!initialized.success || !SUPPORTED_PROTOCOL_VERSIONS.some(version => version === initialized.data.protocolVersion)) {
+      throw new ComputerDriverError('driver_protocol_error', 'Cua Driver did not negotiate a supported MCP version with tools');
+    }
     await transport.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    const cursors = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = toolsPageSchema.safeParse(await request('tools/list', cursor === undefined ? {} : { cursor }));
+      if (!page.success) throw new ComputerDriverError('driver_protocol_error', 'Cua Driver sent an invalid MCP tool catalog');
+      for (const tool of page.data.tools) advertisedTools.add(tool.name);
+      cursor = page.data.nextCursor;
+      if (cursor === undefined) break;
+      if (cursors.has(cursor)) throw new ComputerDriverError('driver_protocol_error', 'Cua Driver repeated an MCP tool catalog cursor');
+      cursors.add(cursor);
+    } while (true);
+    if (!advertisedTools.has('check_permissions')) {
+      throw new ComputerDriverError('driver_protocol_error', 'Cua Driver is missing the required MCP tool check_permissions');
+    }
   } catch (error) {
     await close();
     throw error;
@@ -112,6 +140,9 @@ export async function openNativeComputerTransport(executablePath: string, displa
     unavailable: () => unavailable,
     quarantine: lostConnection,
     async call(name: string, args: Record<string, unknown>): Promise<NativeToolResult> {
+      if (!advertisedTools.has(name)) {
+        throw new ComputerDriverError('driver_protocol_error', `Cua Driver is missing the required MCP tool ${name}`);
+      }
       const parsed = resultSchema.safeParse(await request('tools/call', { name, arguments: args }));
       if (!parsed.success) throw new ComputerDriverError('driver_result_invalid');
       return parsed.data;

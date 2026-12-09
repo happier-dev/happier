@@ -72,7 +72,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 
 // A tiny valid ZIP with an executable and companion file; no real Chromium is fetched.
 const archive = Buffer.from('UEsDBBQAAAAAAKCqIl2/ze6ZDgAAAA4AAAASAAAAYWd5X2FjcF9zZXJ2ZXIucGFyc2VydmVyLWZpeHR1cmVQSwMEFAAAAAAAoKoiXeOBVF8PAAAADwAAABUAAABsb2NhbGhhcm5lc3NfZXh0ZXJuYWxoYXJuZXNzLWZpeHR1cmVQSwECFAMUAAAAAACgqiJdv83umQ4AAAAOAAAAEgAAAAAAAAAAAAAA7YEAAAAAYWd5X2FjcF9zZXJ2ZXIucGFyUEsBAhQDFAAAAAAAoKoiXeOBVF8PAAAADwAAABUAAAAAAAAAAAAAAO2BPgAAAGxvY2FsaGFybmVzc19leHRlcm5hbFBLBQYAAAAAAgACAIMAAACAAAAAAAA=', 'base64');
-const asset = { archiveUrl: 'https://fixture.invalid/browser.zip', executableSubpath: 'agy_acp_server.par',
+const asset = { pinnedVersion: '127.0.6533.88', archiveUrl: 'https://fixture.invalid/browser.zip', executableSubpath: 'agy_acp_server.par',
     integrityDigest: `sha256:${createHash('sha256').update(archive).digest('hex')}` };
 const command = { kind: 'openView', commandId: 'approved-open', browserSessionId: 'session', viewId: 'view',
     platform: 'web', target: { kind: 'externalUrl', targetId: 'fixture', url: 'https://page.invalid' } } as const;

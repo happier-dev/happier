@@ -49,6 +49,16 @@ describe('Machine setup review changes', () => {
         }]);
     });
 
+    it('discloses a pending Coder package in the review', () => {
+        const plan = target({ recipePlans: [{ sourceIndex: 0, itemIndex: 0, plan: effects([
+            { id: 'install', kind: 'coderPackage' },
+        ]) }] });
+        expect(groupMachineSetupChanges([plan])).toMatchObject([{
+            kind: 'packages', added: 1, removed: 0,
+            lines: [{ machineIds: ['machine'], operand: 'Coder · .deb', removes: false }],
+        }]);
+    });
+
     it('does not call a truly empty or already-satisfied recipe plan a change', () => {
         const plan = target({ sources: [{ kind: 'direct', setup: { scripts: [{ body: '' }] } }],
             recipePlans: [{ sourceIndex: 0, itemIndex: 0, plan: effects([

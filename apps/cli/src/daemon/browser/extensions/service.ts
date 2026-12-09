@@ -1,6 +1,6 @@
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { CHROMIUM_FOR_TESTING_PRODUCT_SOURCE, resolveChromiumForTestingAssetVersion, resolveChromiumForTestingPlatform } from '@happier-dev/protocol/browser/sidecar/chromiumForTesting';
+import { resolveChromeForTestingVersionForExtension } from '@/packagedRuntime/installables/sourceAdapters/chromiumForTesting';
 import type { BrowserExtensionPermissionReviewV1, BrowserExtensionRecordV1 } from '@happier-dev/protocol/browser/profile/extensionsV1';
 import type { BrowserExtensionActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { BrowserExtensionActionInputV1, BrowserExtensionActionResultV1,
@@ -14,13 +14,6 @@ export type BrowserExtensionService = Readonly<{
   execute(actionId: BrowserExtensionActionIdV1, input: BrowserExtensionActionInputV1,
     context?: Parameters<typeof browserCommandScope>[0]): Promise<BrowserExtensionActionResultV1>;
 }>;
-
-/** The same pinned engine version used by managed installation selects compatible CWS packages. */
-export function managedBrowserExtensionChromeVersion(): string {
-  const platform = resolveChromiumForTestingPlatform(process.platform, process.arch);
-  return platform ? resolveChromiumForTestingAssetVersion(CHROMIUM_FOR_TESTING_PRODUCT_SOURCE.assetsByPlatform[platform])
-    : CHROMIUM_FOR_TESTING_PRODUCT_SOURCE.pinnedVersion;
-}
 
 function sameGrants(left: readonly string[], right: readonly string[]): boolean {
   const values = new Set(left);
@@ -89,9 +82,11 @@ export function createBrowserExtensionService(input: Readonly<{
         let reviewedChange = false;
         if (actionId === 'browser.extensions.install' || actionId === 'browser.extensions.update') {
           const source = 'source' in request ? request.source : existing!.source;
+          const chromeVersion = source.kind === 'webStore' ? await resolveChromeForTestingVersionForExtension(signal) : undefined;
+          if (source.kind === 'webStore' && !chromeVersion) return unavailable('managed_browser_required');
           const acquired = await acquireBrowserExtension({ source,
             storageDirectory: join(store.resolveProfileDirectory(profileId), 'extensions', 'packages'),
-            chromeVersion: managedBrowserExtensionChromeVersion(), signal,
+            chromeVersion, signal,
             ...(existing ? { existingDirectory: existing.directory } : {}) });
           if (!acquired.ok) return unavailable(signal?.aborted ? 'canceled'
             : acquired.errorCode === 'extension_acquisition_failed' ? 'source_unavailable'

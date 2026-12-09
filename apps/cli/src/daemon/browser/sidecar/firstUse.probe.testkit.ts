@@ -13,7 +13,7 @@ const server = createServer((_request, response) => response.end(archive));
 await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
 const address = server.address();
 assert(address && typeof address !== 'string');
-const asset = { archiveUrl: `http://127.0.0.1:${address.port}/browser.zip`, executableSubpath: 'agy_acp_server.par',
+const asset = { pinnedVersion: '127.0.6533.88', archiveUrl: `http://127.0.0.1:${address.port}/browser.zip`, executableSubpath: 'agy_acp_server.par',
     integrityDigest: `sha256:${createHash('sha256').update(archive).digest('hex')}` };
 const { FeaturesResponseSchema } = await import('@happier-dev/protocol');
 const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');

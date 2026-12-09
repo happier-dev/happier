@@ -13,6 +13,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { isMachineSetupBootstrapBasisV1, MachineRecipeTargetFactUnavailableErrorV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
 import { prepareMachineRecipeProgramV1, prepareMachineSetupInOrder } from './prepareMachineRecipeProgram';
+import { createCoderPackageEffects } from './coderPackageEffects';
 import { createRailpackArchiveEffects } from './railpackArchiveEffects';
 
 type ProcessIo = Readonly<{
@@ -114,6 +115,7 @@ export async function runMachineSetupEffectInternal(args: readonly string[], io:
             machineSetup.runMachineSetupNativeCommand(command, { terminateOnAbort: terminateProcessTree }));
         const railpackArchive = createRailpackArchiveEffects({ platform: io.platform, arch: io.arch,
             machineStateRoot: io.machineStateRoot, signal: controller.signal });
+        const coderPackage = createCoderPackageEffects({ platform: io.platform, signal: controller.signal, run: runNative });
         const nativePreparation = { signal: controller.signal, isUnsettled: isUnconfirmedNativeProcessStop };
         if ('preparation' in request) {
             const { basis, recipes } = request.preparation;
@@ -121,7 +123,7 @@ export async function runMachineSetupEffectInternal(args: readonly string[], io:
                 || request.preparation.basis.operationId !== currentInvocation.operationId) return refused('plan_changed', 'plan_stale');
             for await (const extra of frames) if (extra.trim()) return refused('unavailable', 'invalid_request');
             const backend = machineSetup.createMachineSetupNativeBackend({ signal: controller.signal, run: runNative,
-                railpackArchive,
+                railpackArchive, coderPackage,
                 ...(io.platform ? { platform: io.platform } : {}),
                 ...(io.readNativeInit ? { readNativeInit: io.readNativeInit } : {}) });
             const plans: { plan: machineSetup.MachineSetupEffectPlanV1 }[] = [];
@@ -223,7 +225,7 @@ export async function runMachineSetupEffectInternal(args: readonly string[], io:
             signal: controller.signal, runNative,
         }) : undefined;
         const backend = machineSetup.createMachineSetupNativeBackend({ signal: controller.signal,
-            railpackArchive,
+            railpackArchive, coderPackage,
             ...(io.platform ? { platform: io.platform } : {}),
             ...(io.readNativeInit ? { readNativeInit: io.readNativeInit } : {}),
             ...('machineId' in request ? { daemonUsername: 'daemonUsername' in request ? request.daemonUsername ?? null : null } : {}),

@@ -18,12 +18,9 @@ export {
 } from './v1.js';
 export {
   CHROMIUM_FOR_TESTING_PRODUCT_SOURCE,
-  ChromiumForTestingPlatformAssetSchema,
   ChromiumForTestingPlatformSchema,
-  ChromiumForTestingProductSourceV1Schema,
+  ChromiumForTestingVersionSchema,
   resolveChromiumForTestingPlatform,
-  resolveChromiumForTestingAssetVersion,
   type ChromiumForTestingPlatform,
   type ChromiumForTestingPlatformAsset,
-  type ChromiumForTestingProductSourceV1,
 } from './chromiumForTesting.js';

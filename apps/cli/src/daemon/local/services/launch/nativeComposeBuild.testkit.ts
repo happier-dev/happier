@@ -262,7 +262,7 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
                     { provider: options.railpack.framework, deploy: { variables: { REPOSITORY_INPUT: 'preserved' } } });
                 const hasStart = !options.railpackMissingStart || request.args.includes('--start-cmd');
                 await writeFile(argument('--info-out'), JSON.stringify(hasStart
-                    ? { success: true, railpackVersion: '0.44.0', detectedProviders: ['node'] }
+                    ? { success: true, railpackVersion: '77.1.2', detectedProviders: ['node'] }
                     : { success: false, logs: [{ Level: 'error', Msg: 'No start command detected. PRIVATE_PROCESS_SENTINEL' }] }));
                 if (hasStart) await writeFile(argument('--plan-out'), JSON.stringify({
                     steps: [{ name: 'build', secrets: ['BUILD_PUBLIC'], variables: { NODE_ENV: 'production' } }],
@@ -428,6 +428,15 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
                 throw new Error('Unexpected image operation');
             }
             if (request.args[0] === 'buildx' && request.args[1] === 'imagetools') {
+                const railpackFrontend = request.args.at(-1)!;
+                if (railpackFrontend.startsWith('ghcr.io/railwayapp/railpack-frontend:')) {
+                    assert.equal(request.args[request.args.indexOf('--format') + 1], '{{.Manifest.Digest}}');
+                    assert.equal(Object.hasOwn(request.env, 'BUILD_PUBLIC'), false);
+                    assert.equal(Object.hasOwn(request.env, 'BUILD_SECRET'), false);
+                    const config = JSON.parse(await readFile(join(request.env.DOCKER_CONFIG, 'config.json'), 'utf8'));
+                    assert.deepEqual(config, { auths: {}, credHelpers: { '': '' } });
+                    return { exitCode: 0, stdout: nativeBuildFixtureDigest(railpackFrontend) };
+                }
                 await assertRegistryOnly(request);
                 if (options?.failureOutput?.command === 'imagetools' && request.args[2] === 'inspect') {
                     return { exitCode: 1, stdout: options.failureOutput.stdout ?? '', stderr: options.failureOutput.stderr ?? '' };
@@ -520,7 +529,7 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
         const strategy = options?.railpack ? { railpack: options.railpack, railpackRuntimeVariableNames: ['RUNTIME_SECRET'] } : {};
         const createProject = (images: readonly DeploymentImageV1[]) => createNativeComposeLifecycle({ kind: 'environmentProject', phase: 'build', executionDirectory, exec, envPort, source,
             ...strategy, files: [composeFile], services: options?.sourceCompose?.services ?? (options?.selectedSubset || options?.railpack ? ['web'] : ['web', 'worker']), images,
-            ...(options?.publication ? { imageAcquisition: createOwnServerNativeImageAcquisition({ source,
+            ...(options?.publication || options?.railpack ? { imageAcquisition: createOwnServerNativeImageAcquisition({ source,
                 runtime: { exec, buildExecutionDirectory: executionDirectory, secrets: { installationXWingSeed: builderKeys.xWingSeed,
                     grants: prepared.grants, registryConfigBaseDir: join(root, 'registry-configs') } },
                 environment: { name: 'Native builder', retainPreviousDeployments: 3,

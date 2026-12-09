@@ -272,7 +272,7 @@ const railpackOs = vi.hoisted(() => ({ executable: undefined as string | undefin
 vi.mock('@/packagedRuntime/installables/sourceAdapters/railpack', async importOriginal => {
     const actual = await importOriginal<typeof import('@/packagedRuntime/installables/sourceAdapters/railpack')>();
     return { ...actual, resolveRailpackExecutable: (...args: Parameters<typeof actual.resolveRailpackExecutable>) => railpackOs.executable
-        ? Promise.resolve({ ok: true, executablePath: railpackOs.executable } as const)
+        ? Promise.resolve({ ok: true, executablePath: railpackOs.executable, version: '0.44.0' } as const)
         : actual.resolveRailpackExecutable(...args) };
 });
 

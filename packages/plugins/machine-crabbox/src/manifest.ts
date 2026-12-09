@@ -130,21 +130,15 @@ export const CRABBOX_PLUGIN = definePlugin({
     [CRABBOX_DEPENDENCY_ID]: { id: CRABBOX_DEPENDENCY_ID, title: 'Crabbox', executable: 'crabbox',
     platforms: ['macos', 'linux', 'windows'], architectures: ['x64', 'arm64'],
     sources: [{ kind: 'system', executableNames: ['crabbox'], versionArguments: ['--version'] }, {
-      // v0.72.0 release API digests and .goreleaser.yaml: retain the complete
+      // Retain the complete
       // archive, including crabbox-runtime beside its real executable.
-      kind: 'pinnedArchive', installId: 'dep.crabbox', version: '0.72.0', assetsByPlatform: {
-        'darwin-x64': { archiveUrl: 'https://github.com/openclaw/crabbox/releases/download/v0.72.0/crabbox_0.72.0_darwin_amd64.tar.gz',
-          sha256: '10ed0d477faafa3b426ccf2891231f885f140622f8e71d845ad197536e4ae674', executableSubpath: 'crabbox' },
-        'darwin-arm64': { archiveUrl: 'https://github.com/openclaw/crabbox/releases/download/v0.72.0/crabbox_0.72.0_darwin_arm64.tar.gz',
-          sha256: '2bb34a557f89274ccdc186719452dda19038302a6eeeb54029a1e422336d78c2', executableSubpath: 'crabbox' },
-        'linux-x64': { archiveUrl: 'https://github.com/openclaw/crabbox/releases/download/v0.72.0/crabbox_0.72.0_linux_amd64.tar.gz',
-          sha256: 'aa984d3f0954bafc67eea534c2b2e2a47c3abe90edbe1395a709b451cef1d942', executableSubpath: 'crabbox' },
-        'linux-arm64': { archiveUrl: 'https://github.com/openclaw/crabbox/releases/download/v0.72.0/crabbox_0.72.0_linux_arm64.tar.gz',
-          sha256: '9e7f04d9869e357c36021bdf1f93783e3ae998979cce95f05ac15340e08c500b', executableSubpath: 'crabbox' },
-        'win32-x64': { archiveUrl: 'https://github.com/openclaw/crabbox/releases/download/v0.72.0/crabbox_0.72.0_windows_amd64.zip',
-          sha256: 'ed0b407ed7edb45bdf4f7eaf23096c971e46b8da264cc21ace2394d540898b19', executableSubpath: 'crabbox.exe' },
-        'win32-arm64': { archiveUrl: 'https://github.com/openclaw/crabbox/releases/download/v0.72.0/crabbox_0.72.0_windows_arm64.zip',
-          sha256: '3abcbebe121e111a5b1af782ceb518de4dea547e130308b731a03dcb742fa9a8', executableSubpath: 'crabbox.exe' },
+      kind: 'githubReleaseArchive', installId: 'dep.crabbox', repo: 'openclaw/crabbox', checksumAssetName: 'checksums.txt', assetsByPlatform: {
+        'darwin-x64': { assetName: 'crabbox_{version}_darwin_amd64.tar.gz', executableSubpath: 'crabbox' },
+        'darwin-arm64': { assetName: 'crabbox_{version}_darwin_arm64.tar.gz', executableSubpath: 'crabbox' },
+        'linux-x64': { assetName: 'crabbox_{version}_linux_amd64.tar.gz', executableSubpath: 'crabbox' },
+        'linux-arm64': { assetName: 'crabbox_{version}_linux_arm64.tar.gz', executableSubpath: 'crabbox' },
+        'win32-x64': { assetName: 'crabbox_{version}_windows_amd64.zip', executableSubpath: 'crabbox.exe' },
+        'win32-arm64': { assetName: 'crabbox_{version}_windows_arm64.zip', executableSubpath: 'crabbox.exe' },
       },
     }] } },
   systemTools: { 'ssh-keyscan': { title: 'OpenSSH host key scanner', executableNames: ['ssh-keyscan'] } },

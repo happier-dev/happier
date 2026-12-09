@@ -13,6 +13,7 @@ import { InputPathSchema, InputPredicateSchema, InputPrimitiveSchema, createInpu
 import { resolveValueRefPlaintextV1 } from '../../valueRefs/valueRefV1.js';
 import { createInputHintsSchemasWithStaticOptionsOnly, InputOptionValueSchema } from '../../inputs/inputFields.js';
 import { resolveDeclaredInputLeaves } from '../../plugins/actions/inputSchemaTraversal.js';
+import { ChromiumForTestingVersionSchema } from '../../browser/sidecar/chromiumForTesting.js';
 import { MachineRecipeReferenceV1Schema } from './machineRecipeReferenceV1.js';
 import { MachineFirewallExposureV1Schema as FirewallExposure } from './machineFirewallV1.js';
 import { MachineCaddyFirewallObservationInputV1Schema, MachineFirewallOpenPortsV1Schema, renderMachineFirewallOpenPortsV1 } from './machineFirewallV1.js';
@@ -221,17 +222,22 @@ export const MachineRecipeFirewallStepV1Schema =
     }).strict();
 // Host-built concrete effect only; recipes cannot declare reboot.
 export const MachineRecipeRebootStepV1Schema = z.object({ ...Step, kind: z.literal('reboot') }).strict();
+const StableRecipeUpdateVersion = z.string().regex(/^\d+\.\d+\.\d+$/).optional();
 const RailpackArchiveStep = z.object({ ...Step, kind: z.literal('railpackArchive'),
-    version: z.string().min(1) }).strict();
+    version: z.string().min(1), updateTo: StableRecipeUpdateVersion }).strict();
 const CloudflaredArchiveStep = z.object({ ...Step, kind: z.literal('cloudflaredArchive'),
-    version: z.string().min(1) }).strict();
+    version: z.string().min(1), updateTo: StableRecipeUpdateVersion }).strict();
+const CoderPackageStep = z.object({ ...Step, kind: z.literal('coderPackage'), updateTo: StableRecipeUpdateVersion }).strict();
+const ChromeForTestingArchiveStep = z.object({
+    ...Step, kind: z.literal('chromeForTestingArchive'), updateTo: ChromiumForTestingVersionSchema,
+}).strict();
 export const MachineRecipeStepV1Schema = z.discriminatedUnion('kind', [
     MachineRecipeUserStepV1Schema, MachineRecipeGroupStepV1Schema, MachineRecipeDirectoryStepV1Schema,
     MachineRecipeWorkspaceAccessStepV1Schema, MachineRecipePathTraversalStepV1Schema, MachineRecipeFileStepV1Schema,
     MachineRecipeCommandStepV1Schema, MachineRecipeScriptStepV1Schema, MachineRecipePackageStepV1Schema,
     MachineRecipePackageHoldStepV1Schema, MachineRecipePackageSourceStepV1Schema,
     MachineRecipeServiceUnitStepV1Schema, MachineRecipeFirewallStepV1Schema, MachineRecipeRebootStepV1Schema, RailpackArchiveStep,
-    CloudflaredArchiveStep,
+    CloudflaredArchiveStep, CoderPackageStep, ChromeForTestingArchiveStep,
 ]);
 export type MachineRecipeStepV1 = z.infer<typeof MachineRecipeStepV1Schema>;
 
@@ -379,8 +385,9 @@ export const MachineRecipeStepDeclarationV1Schema = z.discriminatedUnion('kind',
     z.discriminatedUnion('manager', [AptPackageSource.safeExtend({ when: When }), DnfPackageSource.safeExtend({ when: When })]),
     ServiceDeclaration.safeExtend({ when: When }),
     FirewallDeclaration.safeExtend({ when: When }),
-    RailpackArchiveStep.safeExtend({ when: When }),
-    CloudflaredArchiveStep.safeExtend({ when: When }),
+    RailpackArchiveStep.omit({ updateTo: true }).safeExtend({ when: When }),
+    CloudflaredArchiveStep.omit({ updateTo: true }).safeExtend({ when: When }),
+    CoderPackageStep.omit({ updateTo: true }).safeExtend({ when: When }),
 ]);
 export type MachineRecipeStepDeclarationV1 = z.infer<typeof MachineRecipeStepDeclarationV1Schema>;
 export type MachineRecipeCheckV1 = z.infer<typeof MachineRecipeCheckV1Schema>;

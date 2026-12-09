@@ -75,18 +75,26 @@ it('offers Railpack as cold software with one reviewed native archive install', 
   if (!parsed.ok) throw new Error('First-party recipe declaration was refused');
   expect(parsed.manifest.entrypoints?.daemon).toBeUndefined();
   const recipe = parsed.manifest.contributes.machineRecipes?.find(entry => entry.id === 'railpack');
-  expect(recipe).toMatchObject({ software: true, steps: [{ kind: 'railpackArchive', version: '0.44.0' }] });
+  expect(recipe).toMatchObject({ software: true, steps: [{ kind: 'railpackArchive', version: 'latest' }] });
   if (!recipe) throw new Error('Railpack recipe is absent');
   const validator = compilePluginJsonSchema(recipe.inputSchema);
   expect(isValidPluginJsonSchemaValue(validator, {})).toBe(true);
   expect(isValidPluginJsonSchemaValue(validator, { url: 'https://example.com/archive.tar.gz' })).toBe(false);
 });
 
-it('offers cloudflared as cold software with only a reviewed pinned native install', () => {
+it('routes Coder server setup through the host-owned stable package installer', () => {
+  const parsed = parsePluginManifest(PLUGIN_MANIFEST);
+  if (!parsed.ok) throw new Error('First-party recipe declaration was refused');
+  const recipe = parsed.manifest.contributes.machineRecipes?.find(entry => entry.id === 'coder');
+  expect(recipe?.steps.find(step => step.id === 'install')).toMatchObject({ kind: 'coderPackage' });
+  expect(recipe?.steps.find(step => step.id === 'server')).toMatchObject({ kind: 'serviceUnit', unit: 'coder.service' });
+});
+
+it('offers cloudflared as cold software with only a reviewed stable native install', () => {
   const parsed = parsePluginManifest(PLUGIN_MANIFEST);
   if (!parsed.ok) throw new Error('First-party recipe declaration was refused');
   const recipe = parsed.manifest.contributes.machineRecipes?.find(entry => entry.id === 'cloudflared');
-  expect(recipe).toMatchObject({ software: true, steps: [{ kind: 'cloudflaredArchive', version: '2026.11.2' }] });
+  expect(recipe).toMatchObject({ software: true, steps: [{ kind: 'cloudflaredArchive', version: 'latest' }] });
   if (!recipe) throw new Error('Cloudflared recipe is absent');
   const validator = compilePluginJsonSchema(recipe.inputSchema);
   expect(isValidPluginJsonSchemaValue(validator, {})).toBe(true);

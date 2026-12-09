@@ -3,6 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 
 export const InstallableSourceKindSchema = lazyZodSchema(() => z.enum([
   'github_release_binary',
+  'github_release_archive',
   'managed_package',
   'managed_pypi_wheel_asset',
   'pinned_archive',
@@ -146,6 +147,26 @@ export const PinnedArchiveInstallableSourceSchema = lazyZodSchema(() => z.strict
   assetsByPlatform: PinnedArchiveAssetsByPlatformSchema,
 }));
 
+// Archive members keep the same path validation as exact archives. The filename
+// describes the vendor layout and is expanded only with a validated release tag.
+const GitHubReleaseArchiveAssetSchema = lazyZodSchema(() => z.extend(z.omit(PinnedArchiveInstallableAssetSchema, {
+  archiveUrl: true, sha256: true, sizeBytes: true,
+}), {
+  assetName: z.string().check(z.regex(/^(?:[A-Za-z0-9._-]|\{version\}|\{tag\})+$/)),
+}));
+const GitHubReleaseArchiveAssetsSchema = lazyZodSchema(() => z.partialRecord(
+  PinnedArchivePlatformSchema, GitHubReleaseArchiveAssetSchema,
+).check(z.refine(assets => Object.values(assets).some(Boolean), 'Release archive requires at least one asset')));
+
+export const GitHubReleaseArchiveInstallableSourceSchema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('github_release_archive'),
+  repo: z.string().check(z.regex(/^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/)),
+  tagPrefix: z.optional(z.string().check(z.regex(/^[A-Za-z0-9][A-Za-z0-9._-]*-v$/))),
+  checksumAssetName: z.optional(z.string().check(z.regex(/^(?:[A-Za-z0-9._-]|\{version\}|\{tag\})+$/))),
+  archiveExtractionLimits: z.optional(PinnedArchiveExtractionLimitsSchema),
+  assetsByPlatform: GitHubReleaseArchiveAssetsSchema,
+}));
+
 export const VendorRecipeInstallableSourceSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('vendor_recipe'),
   recipeId: z.string().check(z.trim(), z.minLength(1)),
@@ -167,6 +188,7 @@ export const FirstPartyRuntimeInstallableSourceSchema = lazyZodSchema(() => z.st
 export const InstallableSourceSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   FirstPartyRuntimeInstallableSourceSchema,
   GitHubReleaseBinaryInstallableSourceSchema,
+  GitHubReleaseArchiveInstallableSourceSchema,
   ManagedPackageInstallableSourceSchema,
   ManagedPypiWheelAssetInstallableSourceSchema,
   PinnedArchiveInstallableSourceSchema,

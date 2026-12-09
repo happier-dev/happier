@@ -1,6 +1,5 @@
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, beforeEach, vi } from 'vitest';
-import { COMPUTER_CUA_DRIVER_VERSION } from '@happier-dev/protocol/installables';
 
 const native = vi.hoisted(() => ({ instances: [] as Array<{
   onmessage?: (message: JSONRPCMessage) => void;
@@ -8,7 +7,7 @@ const native = vi.hoisted(() => ({ instances: [] as Array<{
   send: ReturnType<typeof vi.fn>;
   close: ReturnType<typeof vi.fn>;
   parameters: { command: string; args?: string[]; env?: Record<string, string> };
-}>, tools: [] as Array<{ name: string; arguments: Record<string, unknown> }>, call: vi.fn(), close: vi.fn(), initialize: vi.fn() }));
+}>, tools: [] as Array<{ name: string; arguments: Record<string, unknown> }>, call: vi.fn(), close: vi.fn(), initialize: vi.fn(), list: vi.fn() }));
 
 export { native };
 
@@ -40,6 +39,10 @@ export function captureResult() {
 
 beforeEach(() => {
   native.instances.length = 0; native.tools.length = 0; native.call.mockReset();
-  native.initialize.mockReset().mockResolvedValue({ protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'cua-driver', version: COMPUTER_CUA_DRIVER_VERSION } });
+  native.list.mockReset().mockResolvedValue({ tools: [
+    'check_permissions', 'get_desktop_state', 'get_window_state', 'get_screen_size', 'list_windows',
+    'click', 'drag', 'scroll', 'move_cursor', 'set_value', 'press_key', 'type_text', 'clipboard_read', 'clipboard_write',
+  ].map(name => ({ name })) });
+  native.initialize.mockReset().mockResolvedValue({ protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'cua-driver', version: '0.73.7' } });
   native.close.mockReset().mockImplementation(async (transport: { onclose?: () => void }) => { transport.onclose?.(); }); });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.useRealTimers(); });

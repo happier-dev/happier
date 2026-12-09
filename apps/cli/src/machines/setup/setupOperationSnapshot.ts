@@ -19,8 +19,10 @@ type SetupStep = MachineSetupEffectPlanV1['steps'][number];
 function describeUntitledSetupStep(step: SetupStep): string {
   switch (step.kind) {
     case 'package': return `${step.state === 'absent' ? 'Remove' : 'Install'} ${step.packages.map(pkg => pkg.name).join(', ')}`;
-    case 'railpackArchive': return `Install Railpack ${step.version}`;
-    case 'cloudflaredArchive': return `Install cloudflared ${step.version}`;
+    case 'railpackArchive': return step.updateTo ? `Update Railpack to ${step.updateTo}` : 'Install Railpack';
+    case 'coderPackage': return step.updateTo ? `Update Coder to ${step.updateTo}` : 'Install Coder';
+    case 'chromeForTestingArchive': return `Update Chrome for Testing to ${step.updateTo}`;
+    case 'cloudflaredArchive': return step.updateTo ? `Update cloudflared to ${step.updateTo}` : 'Install cloudflared';
     case 'packageHold': return step.operation === 'hold' ? `Hold updates to ${step.name}` : `Release the hold on ${step.name}`;
     case 'packageSource': return `Add the ${step.manager} package source`;
     case 'serviceUnit': return `${step.running ? 'Start' : 'Stop'} ${step.unit}`;

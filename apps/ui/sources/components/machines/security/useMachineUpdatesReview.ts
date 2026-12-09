@@ -21,6 +21,7 @@ type Failure = Extract<ActionExecuteResult, { ok: false }>;
 export type MachineUpdatePackage = Readonly<{
   name: string;
   version: string | null;
+  recipeTool?: true;
 }>;
 
 /**
@@ -77,14 +78,16 @@ const invalidOutput = (error: string): Failure => ({
 export function readMachineUpdatePackages(
   plan: MachineSetupEffectPlanV1,
 ): readonly MachineUpdatePackage[] {
-  return plan.steps.flatMap((step) =>
-    step.kind === 'package'
-      ? step.packages.map((item) => ({
-          name: item.name,
-          version: item.version ?? null,
-        }))
-      : [],
-  );
+  return plan.steps.flatMap((step): MachineUpdatePackage[] => {
+    if (step.kind === 'package') {
+      return step.packages.map((item) => ({ name: item.name, version: item.version ?? null }));
+    }
+    if (step.kind === 'coderPackage' && step.updateTo) return [{ name: 'Coder', version: step.updateTo, recipeTool: true }];
+    if (step.kind === 'railpackArchive' && step.updateTo) return [{ name: 'Railpack', version: step.updateTo, recipeTool: true }];
+    if (step.kind === 'chromeForTestingArchive') return [{ name: 'Chrome for Testing', version: step.updateTo, recipeTool: true }];
+    if (step.kind === 'cloudflaredArchive' && step.updateTo) return [{ name: 'cloudflared', version: step.updateTo, recipeTool: true }];
+    return [];
+  });
 }
 
 export function useMachineUpdatesReview(

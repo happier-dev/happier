@@ -46,6 +46,7 @@ afterEach(async () => {
     boundary.root = '';
     boundary.foreign = '';
     boundary.download.mockReset();
+    vi.unstubAllGlobals();
 });
 
 const basis = { machineId: 'builder', desiredRevision: 1 };
@@ -93,7 +94,7 @@ it('discovers the Railpack setup choice from a cold registry without downloading
 it.skipIf(process.platform !== 'linux').each([
     { arch: 'x64', vendorArch: 'x86_64', digest: '50b55b6762321c4eb2a2b8850ea0ffcb70b3250f1a2b15519b4901b17ce09411' },
     { arch: 'arm64', vendorArch: 'arm64', digest: '8f0d88077cf903faeaa463db192221900609f5d7c89d9430d9c3a0800479d18f' },
-])('applies the approved $arch pin through the existing root Setup interpreter', async ({ arch, vendorArch, digest }) => {
+])('applies the approved $arch stable installation through the existing root Setup interpreter', async ({ arch, vendorArch, digest }) => {
     const root = boundary.root = await mkdtemp(join(tmpdir(), 'happier-railpack-setup-'));
     const binary = '#!/bin/sh\nprintf "railpack fixture\\n"\n';
     const fixtureExecutable = join(root, 'railpack');
@@ -102,10 +103,19 @@ it.skipIf(process.platform !== 'linux').each([
     await createTarArchive({ cwd: root, file: fixtureArchive, gzip: true, portable: true }, [fixtureExecutable.slice(root.length + 1)]);
     await rm(fixtureExecutable);
 
+    const version = '77.1.2';
+    const name = `railpack-v${version}-${vendorArch}-unknown-linux-musl.tar.gz`;
+    const url = `https://github.com/railwayapp/railpack/releases/download/v${version}/${name}`;
+    const fetch = vi.fn(async () => Response.json({
+        tag_name: `v${version}`, prerelease: false, draft: false,
+        assets: [{ name, browser_download_url: url, digest: `sha256:${digest}` }],
+    }));
+    vi.stubGlobal('fetch', fetch);
     const input = { platform: 'linux' as const, arch, machineStateRoot: root };
     const plan = await reviewInstall(input);
     expect(plan.nativeFacts).toMatchObject([{ status: 'drifted' }]);
     expect(boundary.download).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
     const unavailable = await applyReviewedInstall(plan, input, 1000);
     expect(unavailable.result).toMatchObject({ status: 'unavailable', reason: 'needs_admin_to_check' });
     expect(boundary.download).not.toHaveBeenCalled();
@@ -116,11 +126,11 @@ it.skipIf(process.platform !== 'linux').each([
     boundary.download.mockImplementationOnce(async ({ destinationPath }: { destinationPath: string }) => copyFile(fixtureArchive, destinationPath));
     expect(await applyReviewedInstall(plan, input)).toMatchObject({ code: 0, result: { status: 'applied', completedStepIds: ['install-railpack'] } });
     expect(boundary.download).toHaveBeenLastCalledWith(expect.objectContaining({
-        url: `https://github.com/railwayapp/railpack/releases/download/v${selection.ref.revision}/railpack-v${selection.ref.revision}-${vendorArch}-unknown-linux-musl.tar.gz`,
+        url,
         digest: `sha256:${digest}`,
     }));
     const executablePath = join(root, 'railpack', 'current', 'railpack');
-    expect(await resolveRailpackExecutable(input)).toEqual({ ok: true, executablePath });
+    expect(await resolveRailpackExecutable(input)).toEqual({ ok: true, executablePath, version });
     expect(await resolveRailpackExecutable({ ...input, arch: arch === 'x64' ? 'arm64' : 'x64' }))
         .toEqual({ ok: false, errorCode: 'railpack_setup_required' });
     expect(await applyReviewedInstall(plan, input)).toMatchObject({ code: 0, result: { status: 'applied', completedStepIds: [] } });

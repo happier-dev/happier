@@ -3,29 +3,16 @@ import { join } from 'node:path';
 import { MANAGED_TOOLS_ROOT_ENV_KEY } from '@happier-dev/cli-common/firstPartyRuntime';
 import { assertProtectedNativeTarget, inspectNativeAncestors, isMissingNativeFile, machineStateRootStep, MachineSetupEffectError } from '@happier-dev/cli-common/machineSetup';
 import { RAILPACK_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
-import { installPinnedArchive, resolveInstalledPinnedArchiveExecutable, type PinnedArchiveAsset } from './pinnedArchive';
+import { installPinnedArchive, readPinnedArchiveManagedVersion, resolveInstalledPinnedArchiveExecutable } from './pinnedArchive';
+import { resolveStableGitHubReleaseArchive } from './stableGitHubReleaseArchive';
 
-export const RAILPACK_VERSION = RAILPACK_RECIPE_REF_V1.revision;
-export const RAILPACK_FRONTEND = 'ghcr.io/railwayapp/railpack-frontend:v0.44.0@sha256:ca7b4f62a572e1910cf51dc181bd5b51111a07efe6604f80536e16a9923ffae2';
 const installId = RAILPACK_RECIPE_REF_V1.recipeId;
 const executableSubpath = 'railpack';
-
-// Both release archives contain the native executable at their root.
-const releaseAssets = {
-  x64: { machine: 'x86_64', sha256: '50b55b6762321c4eb2a2b8850ea0ffcb70b3250f1a2b15519b4901b17ce09411' },
-  arm64: { machine: 'arm64', sha256: '8f0d88077cf903faeaa463db192221900609f5d7c89d9430d9c3a0800479d18f' },
-} as const;
+const releaseArch = { x64: 'x86_64', arm64: 'arm64' } as const;
 
 type RailpackMachine = Readonly<{ platform?: string; arch?: string; machineStateRoot?: string }>;
-export type RailpackExecutableAvailability = Readonly<{ ok: true; executablePath: string }>
+export type RailpackExecutableAvailability = Readonly<{ ok: true; executablePath: string; version: string }>
   | Readonly<{ ok: false; errorCode: 'railpack_unsupported_platform' | 'railpack_setup_required' | 'railpack_install_conflict' }>;
-
-function selectAsset(platform: string, arch: string): (PinnedArchiveAsset & Readonly<{ installedVersion: string }>) | null {
-  if (platform !== 'linux' || (arch !== 'arm64' && arch !== 'x64')) return null;
-  const asset = releaseAssets[arch];
-  return { archiveUrl: `https://github.com/railwayapp/railpack/releases/download/v${RAILPACK_VERSION}/railpack-v${RAILPACK_VERSION}-${asset.machine}-unknown-linux-musl.tar.gz`,
-    sha256: asset.sha256, executableSubpath, installedVersion: `${RAILPACK_VERSION}-${arch}` };
-}
 
 function machineInstallEnvironment(root: string): NodeJS.ProcessEnv {
   return { [MANAGED_TOOLS_ROOT_ENV_KEY]: root };
@@ -34,8 +21,8 @@ function machineInstallEnvironment(root: string): NodeJS.ProcessEnv {
 /** Deploy admission reads the reviewed Machine install. A user PATH binary cannot satisfy it. */
 export async function resolveRailpackExecutable(input: RailpackMachine = {}): Promise<RailpackExecutableAvailability> {
   const platform = input.platform ?? process.platform;
-  const asset = selectAsset(platform, input.arch ?? process.arch);
-  if (!asset) return { ok: false, errorCode: 'railpack_unsupported_platform' };
+  const arch = input.arch ?? process.arch;
+  if (platform !== 'linux' || (arch !== 'x64' && arch !== 'arm64')) return { ok: false, errorCode: 'railpack_unsupported_platform' };
   const root = input.machineStateRoot ?? machineStateRootStep.path;
   try {
     await assertProtectedNativeTarget(join(root, installId, 'current', executableSubpath), 0o755, true);
@@ -46,17 +33,23 @@ export async function resolveRailpackExecutable(input: RailpackMachine = {}): Pr
     }
     throw error;
   }
+  const env = machineInstallEnvironment(root);
+  const receipt = await readPinnedArchiveManagedVersion({ installId, env });
+  const version = receipt?.version.endsWith(`-${arch}`) ? receipt.version.slice(0, -arch.length - 1) : null;
+  if (!receipt || !version || !/^\d+\.\d+\.\d+$/.test(version)) {
+    return { ok: false, errorCode: 'railpack_setup_required' };
+  }
   const executablePath = await resolveInstalledPinnedArchiveExecutable({ installId, executableSubpath,
-    env: machineInstallEnvironment(root), platform, version: asset.installedVersion });
-  return executablePath ? { ok: true, executablePath } : { ok: false, errorCode: 'railpack_setup_required' };
+    env, platform, version: receipt.version });
+  return executablePath ? { ok: true, executablePath, version } : { ok: false, errorCode: 'railpack_setup_required' };
 }
 
 /** Only the reviewed, administrator-owned Machine Setup step calls this installer. */
-export async function installRailpackArchive(input: RailpackMachine & Readonly<{ version: string; signal?: AbortSignal }>) {
-  if (input.version !== RAILPACK_VERSION) throw new MachineSetupEffectError('required_fact_unavailable');
+export async function installRailpackArchive(input: RailpackMachine & Readonly<{ version: string; updateTo?: string; signal?: AbortSignal }>) {
+  if (input.version !== 'latest') throw new MachineSetupEffectError('required_fact_unavailable');
   const platform = input.platform ?? process.platform;
-  const asset = selectAsset(platform, input.arch ?? process.arch);
-  if (!asset) throw new MachineSetupEffectError('required_fact_unavailable');
+  const arch = input.arch ?? process.arch;
+  if (platform !== 'linux' || (arch !== 'x64' && arch !== 'arm64')) throw new MachineSetupEffectError('required_fact_unavailable');
   const root = input.machineStateRoot ?? machineStateRootStep.path;
   const installRoot = join(root, installId);
   // The same protected ancestor policy used by other root-owned Setup paths
@@ -66,6 +59,15 @@ export async function installRailpackArchive(input: RailpackMachine & Readonly<{
   const created = await mkdir(root, { mode: machineStateRootStep.mode, recursive: true });
   if (created) await chmod(root, machineStateRootStep.mode);
   input.signal?.throwIfAborted();
-  return installPinnedArchive({ installId, version: asset.installedVersion, asset, platform,
-    env: machineInstallEnvironment(root), signal: input.signal });
+  const asset = await resolveRailpackStableRelease(arch, input.signal);
+  if (input.updateTo && asset.version !== input.updateTo) throw new MachineSetupEffectError('validation_failed');
+  return installPinnedArchive({ installId, version: `${asset.version}-${arch}`,
+    asset: { ...asset, executableSubpath }, platform, env: machineInstallEnvironment(root), signal: input.signal });
+}
+
+export function resolveRailpackStableRelease(arch: keyof typeof releaseArch, signal?: AbortSignal) {
+  return resolveStableGitHubReleaseArchive({
+    repo: 'railwayapp/railpack', assetName: (_version, tag) => `railpack-${tag}-${releaseArch[arch]}-unknown-linux-musl.tar.gz`,
+    checksumAssetName: () => 'checksums.txt', signal: signal,
+  });
 }

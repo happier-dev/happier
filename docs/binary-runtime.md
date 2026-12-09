@@ -898,11 +898,13 @@ rendering performance. No second storage writer or profile migration is added.
 
 ## Native computer driver (0.3 development source)
 
-The built-in `computer-cua-driver` installable descriptor owns native driver
-0.37.0 asset/version pins (`cua-driver-rs-v0.37.0`; macOS universal, Linux
-x86_64/arm64 and Windows x86_64/arm64 `-binary` archives, each SHA256-pinned). `apps/cli/src/packagedRuntime/installables/sourceAdapters/computerCuaDriver.ts`
-projects native launch and capability repair through the shared pinned-archive
-installer, checksum/version validation and executable resolution.
+The built-in `computer-cua-driver` installer selects the newest stable-form tag
+in the vendor's Cua Driver release family, excluding withdrawn versions. It acquires
+the official platform archive over HTTPS and requires a SHA-256 digest from the
+same release before promotion. Native launch and capability repair share the
+resolved version, install receipt and executable validation. The stdio client
+accepts a supported MCP version returned by the driver, checks the tool catalog
+before use, and reports a typed compatibility error if a required tool is absent.
 Explicit repair uses the admitted `machines.capabilities.install`
 Action with `dep.computer-cua-driver`, sharing the native launch installer's
 retained `tools/computer-cua-driver/current` directory and executable validation.
@@ -913,8 +915,8 @@ The Computer picker and viewer re-read native grants and source/control facts
 after repair; successful installation alone never grants permission or input.
 `daemon/computer/driver/nativeTransport.ts` launches that installed absolute executable
 directly in embedded MCP mode; no system Node, package manager or second launcher is involved.
-The contained Agent Desktop trial adds `computer-agent-desktop` v1.0.2 through
-the same pinned-archive owner, with checksummed Linux, macOS and Windows archives
+The contained Agent Desktop trial installs the latest stable `computer-agent-desktop`
+through the same archive owner, with checksummed Linux, macOS and Windows archives
 for x64 and arm64. Its installed absolute executable speaks CLI JSON envelope
 2.5; it is never launched through npm. Sibling native helpers remain in the
 retained archive. Each selected source has a private temporary ref namespace,
@@ -2543,13 +2545,13 @@ The managed server code artifact is independent of static web UI. Runtime launch
 
 ### Managed browser acquisition (0.3 development)
 
-The browser source installs the protocol-pinned Chrome-for-Testing archive through
-the CLI's `chromiumForTesting` projection and canonical pinned-archive installer.
-It verifies the archive digest before streamed extraction and checks the installed
-executable when resolving the source. System browsers are not substitutes for this
-managed source.
+The CLI selects the Chrome-for-Testing archive from Google's Stable channel on
+install. It downloads from Google Cloud Storage, verifies the published checksum
+before extraction, and records the selected version and archive SHA-256. It checks
+the installed executable when resolving the managed browser. An older install
+without an archive digest in its receipt is reacquired from Stable.
 
-Pinned Chromium executables exceed the generic extractor's per-file allowance.
+Managed Chromium executables exceed the generic extractor's per-file allowance.
 This source reuses the extractor's existing total-expanded-byte budget for each
 file; total expansion, entry/path admission, compression-ratio, and extraction
 deadline policies remain enforced. This describes development source, not a
@@ -2577,14 +2579,29 @@ Happier home as the browser runtime. Retry browser open after installation.
 
 ### Railpack on build Machines (0.3 development)
 
-The Railpack Machine Setup recipe is a cold declaration. Its reviewed Apply
-uses the existing administrator interpreter and pinned-archive installer to
-verify and install Railpack 0.44.0 on Linux x64 or arm64. The executable and
-its managed version and checksum live under the root-owned
-`/var/lib/happier/railpack/current` directory. The daemon checks that installation
-before admitting Railpack builds. It reports missing, incompatible, or untrusted
-installations through the deployment review. Opening the recipe or selecting the
-strategy does not download the executable.
+Applying the reviewed Railpack Machine Setup recipe on Linux x64 or arm64
+selects the latest stable Railpack release from GitHub and verifies the vendor
+checksum when published. The root-owned `/var/lib/happier/railpack/current`
+installation records the resolved version and executable checksum. The daemon
+checks them before admitting a build. BuildKit uses the matching frontend
+version by registry digest. Opening the recipe or selecting the strategy only
+reads local setup facts.
+
+The reviewed Cloudflared Machine Setup recipe also resolves GitHub Stable at
+install time. It records the selected release and checks the retained executable
+when resolving the tunnel connector.
+
+The Coder server setup recipe uses the administrator interpreter to resolve the
+latest stable vendor Debian package on a supported systemd Machine. It verifies
+the same-release SHA-256 before invoking the package manager and reads the
+installed Coder version from the package database.
+
+Machine Setup Checks read the installed recipe tools locally. Machine Setup
+Updates compares installed Railpack, cloudflared, Coder server, and Chrome
+for Testing versions with stable vendor releases. Older releases appear in the reviewed **All
+updates** plan. Apply rechecks the reviewed release before downloading and
+runs each update under its existing execution user. Vendor updates without
+a security classification do not enter **Security updates**.
 
 ### Optional CLI payloads (0.3 development)
 
