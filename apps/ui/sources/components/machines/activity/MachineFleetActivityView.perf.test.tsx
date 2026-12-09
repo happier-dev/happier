@@ -174,7 +174,7 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
   const person = (id: string, name = id.replace('activity-person-', 'Activity person ')) => ({
     id, name, firstName: '', lastName: null, username: '',
     avatar: id === 'activity-person-1' ? { path: '/person-1.png', url: avatarUrl } : null,
-    bio: null, status: 'none' as const, publicKey: null,
+    bio: null, status: 'none' as const, publicKey: null, badges: [],
   });
   const profileVectors: string[][] = [];
   homes.answer(serverId, 'POST /v1/user/profiles', {
@@ -485,9 +485,12 @@ it.each([390, 860])('pauses actor display work and offers the exact failed page 
   try {
     for (const environment of environments) await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
       header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Retry target' }, body: '{}' });
-    for (const [index, row] of rows.entries()) await account.createArtifactDocument({ artifactId: row.contentArtifactId,
-      header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Retry release', steps: receipt.content.steps },
-      body: JSON.stringify({ ...receipt.content, actor: index === 0 ? { actorKind: 'workflow', runId, automationId } : undefined }) });
+    for (const [index, row] of rows.entries()) {
+      if (!row.contentArtifactId) throw new Error('Retry receipt fixture requires a content Artifact');
+      await account.createArtifactDocument({ artifactId: row.contentArtifactId,
+        header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Retry release', steps: receipt.content.steps },
+        body: JSON.stringify({ ...receipt.content, actor: index === 0 ? { actorKind: 'workflow', runId, automationId } : undefined }) });
+    }
   } finally { account.dispose(); }
   homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: environments, nextCursor: null } });
   const cutoffs: Array<number | undefined> = [];

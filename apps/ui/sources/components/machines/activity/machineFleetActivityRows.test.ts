@@ -9,15 +9,12 @@ import {
   activityHeadingWithoutActor,
 } from './machineFleetActivityRows';
 
-const NO_ACCOUNTS = new Map();
-
 describe('Machines Activity rows without a captured actor (FIDELITY G14)', () => {
   it('names nobody for a record that captured no actor, never "another person"', () => {
     const view = activityActorView(
       null,
       { actorKind: null, displayName: null, onBehalfOf: null },
       null,
-      NO_ACCOUNTS,
     );
     expect(view.name).toBeNull();
     expect(view.kind).toBeNull();
