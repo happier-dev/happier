@@ -10,6 +10,7 @@ import {
     captureGitRepositoryCheckpoint,
     diffGitRepositoryCheckpoints,
 } from './gitRepositoryCheckpointOperations';
+import { tryResolveDirectLocalGitCheckpointContext } from './gitCheckpointIndexCache';
 import type { CheckpointRollbackOrchestrationDependencies } from './rollback/types';
 import {
     applyGitCheckpointReversePatch,
@@ -72,6 +73,25 @@ export async function resolveGitCheckpointBackendContext(input: Readonly<{
     workingDirectory?: string;
     scmCommandRunner?: ScmCommandRunner;
 }>): Promise<GitCheckpointBackendContext | null> {
+    if (!input.scmCommandRunner) {
+        const direct = await tryResolveDirectLocalGitCheckpointContext(input.cwd);
+        if (direct.kind === 'not_repo') return null;
+        if (direct.kind === 'repo') {
+            return {
+                cwd: input.cwd,
+                projectKey: `${resolve(input.workingDirectory ?? input.cwd)}:${input.cwd}`,
+                detection: {
+                    isRepo: true,
+                    rootPath: direct.rootPath,
+                    mode: '.git',
+                },
+                checkpointGitPaths: {
+                    index: direct.indexPath,
+                    checkpointEvidence: direct.checkpointEvidencePath,
+                },
+            };
+        }
+    }
     // One process discovers the root and the Git paths every capture and evidence write needs.
     const detectedRoot = await runWithScmCommandRunner(input.scmCommandRunner, () => runHostScmCommand({
         bin: 'git',

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { realpath } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { deflateSync } from 'node:zlib';
+import { deflateSync, inflateSync } from 'node:zlib';
 
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { currentWorkspaceSource, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
@@ -300,14 +301,274 @@ export function isTempIndexStatUnchanged(
 
 const SHA1_OID_PATTERN = /^[a-f0-9]{40}$/;
 const NON_STANDARD_GIT_STORAGE_CONFIG_PATTERN = /\b(?:sharedrepository|objectformat|refstorage)\s*=/i;
-const GIT_LOOSE_WRITE_OVERRIDE_ENV_KEYS = [
+const BARE_OR_CUSTOM_WORKTREE_CONFIG_PATTERN = /\b(?:bare\s*=\s*true|worktree\s*=)/i;
+const GIT_LOOSE_READ_OVERRIDE_ENV_KEYS = [
     'GIT_OBJECT_DIRECTORY',
     'GIT_ALTERNATE_OBJECT_DIRECTORIES',
     'GIT_DIR',
     'GIT_COMMON_DIR',
+] as const;
+const GIT_LOOSE_WRITE_OVERRIDE_ENV_KEYS = [
+    ...GIT_LOOSE_READ_OVERRIDE_ENV_KEYS,
     'GIT_AUTHOR_DATE',
     'GIT_COMMITTER_DATE',
 ] as const;
+const GIT_DISCOVERY_OVERRIDE_ENV_KEYS = [
+    'GIT_DIR',
+    'GIT_WORK_TREE',
+    'GIT_INDEX_FILE',
+    'GIT_COMMON_DIR',
+    'GIT_CEILING_DIRECTORIES',
+    'GIT_DISCOVERY_ACROSS_FILESYSTEM',
+] as const;
+
+function hasNonEmptyEnvKey(env: Readonly<Record<string, string | undefined>>, keys: readonly string[]): boolean {
+    for (const key of keys) {
+        const value = env[key];
+        if (typeof value === 'string' && value.trim().length > 0) return true;
+    }
+    return false;
+}
+
+function isSafeCheckpointLooseRef(ref: string): boolean {
+    return ref.startsWith('refs/happier/checkpoints/')
+        && !ref.includes('..')
+        && !ref.includes('\0')
+        && !ref.includes('\\');
+}
+
+type StandardLocalGitStorage = Readonly<{
+    gitDir: string;
+    commonGitDir: string;
+    objectsDir: string;
+}>;
+
+async function resolveStandardLocalGitStorage(input: Readonly<{
+    source: WorkspaceSource;
+    sourceIndexPath: string;
+    requireWriteAccess: boolean;
+    overrideEnvKeys: readonly string[];
+}>): Promise<StandardLocalGitStorage | null> {
+    if (input.source.kind !== 'local') return null;
+    if (input.requireWriteAccess && !input.source.filePublication) return null;
+    if (hasNonEmptyEnvKey(sessionProcessEnvironment(), input.overrideEnvKeys)) return null;
+
+    const gitDir = dirname(input.sourceIndexPath);
+    const commonGitDir = await resolveCommonGitDir(input.source, gitDir);
+    const objectsDir = join(commonGitDir, 'objects');
+    const [objectsStat, reftableStat, commonConfigRaw, gitDirConfigRaw] = await Promise.all([
+        statFingerprint(input.source, objectsDir),
+        statFingerprint(input.source, join(commonGitDir, 'reftable')),
+        input.source.readFile(join(commonGitDir, 'config')).then((buf) => buf.toString('utf8')).catch(() => null),
+        commonGitDir === gitDir
+            ? Promise.resolve<string | null>(null)
+            : input.source.readFile(join(gitDir, 'config')).then((buf) => buf.toString('utf8')).catch(() => null),
+    ]);
+    if (!objectsStat || reftableStat !== null || commonConfigRaw === null) return null;
+    if (NON_STANDARD_GIT_STORAGE_CONFIG_PATTERN.test(commonConfigRaw)) return null;
+    if (gitDirConfigRaw !== null && NON_STANDARD_GIT_STORAGE_CONFIG_PATTERN.test(gitDirConfigRaw)) return null;
+    return { gitDir, commonGitDir, objectsDir };
+}
+
+function parseLooseCommitTreeSha(inflated: Buffer): string | null {
+    const nulIdx = inflated.indexOf(0);
+    if (nulIdx < 8) return null;
+    const header = inflated.subarray(0, nulIdx).toString('utf8');
+    if (!header.startsWith('commit ')) return null;
+    const declaredLen = Number(header.slice('commit '.length));
+    const body = inflated.subarray(nulIdx + 1);
+    if (!Number.isInteger(declaredLen) || declaredLen !== body.length) return null;
+    const firstNewline = body.indexOf(0x0a);
+    const firstLine = (firstNewline === -1 ? body : body.subarray(0, firstNewline)).toString('utf8');
+    if (!firstLine.startsWith('tree ')) return null;
+    const treeSha = firstLine.slice('tree '.length);
+    return SHA1_OID_PATTERN.test(treeSha) ? treeSha : null;
+}
+
+/**
+ * Reads the exact `tree <sha1>` OID from a standard local loose Git commit object
+ * without spawning Git. Fails closed (`null`) for packed objects, non-commit objects,
+ * non-standard Git storage, custom env overrides, non-local workspaces, or any fs error.
+ */
+export async function tryReadLooseCommitTreeSha(input: Readonly<{
+    sourceIndexPath: string;
+    commitSha: string;
+}>): Promise<string | null> {
+    if (!SHA1_OID_PATTERN.test(input.commitSha)) return null;
+    const source = currentWorkspaceSource();
+    try {
+        const storage = await resolveStandardLocalGitStorage({
+            source,
+            sourceIndexPath: input.sourceIndexPath,
+            requireWriteAccess: false,
+            overrideEnvKeys: GIT_LOOSE_READ_OVERRIDE_ENV_KEYS,
+        });
+        if (!storage) return null;
+        const objPath = join(storage.objectsDir, input.commitSha.slice(0, 2), input.commitSha.slice(2));
+        const compressed = await source.readFile(objPath);
+        return parseLooseCommitTreeSha(inflateSync(compressed));
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Reads a standard local loose checkpoint ref (`refs/happier/checkpoints/...`) and verifies
+ * that its target is a real loose commit object (`^{commit}` parity) without spawning Git.
+ * Fails closed (`null`) for packed refs, missing refs, non-standard repos, or any fs error.
+ */
+export async function tryReadLooseCheckpointRefCommitSha(input: Readonly<{
+    sourceIndexPath: string;
+    ref: string;
+}>): Promise<string | null> {
+    if (!isSafeCheckpointLooseRef(input.ref)) return null;
+    const source = currentWorkspaceSource();
+    try {
+        const storage = await resolveStandardLocalGitStorage({
+            source,
+            sourceIndexPath: input.sourceIndexPath,
+            requireWriteAccess: false,
+            overrideEnvKeys: GIT_LOOSE_READ_OVERRIDE_ENV_KEYS,
+        });
+        if (!storage) return null;
+        const candidateDirs = storage.commonGitDir === storage.gitDir
+            ? [storage.gitDir]
+            : [storage.gitDir, storage.commonGitDir];
+        let commitSha: string | null = null;
+        for (const dir of candidateDirs) {
+            try {
+                const raw = (await source.readFile(join(dir, ...input.ref.split('/')))).toString('utf8').trim();
+                if (SHA1_OID_PATTERN.test(raw)) {
+                    commitSha = raw;
+                    break;
+                }
+                if (raw.length > 0) return null;
+            } catch (error) {
+                if (!isEnoent(error)) return null;
+            }
+        }
+        if (!commitSha) return null;
+        const objPath = join(storage.objectsDir, commitSha.slice(0, 2), commitSha.slice(2));
+        const compressed = await source.readFile(objPath);
+        return parseLooseCommitTreeSha(inflateSync(compressed)) ? commitSha : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Atomically writes a standard local loose checkpoint ref (`refs/happier/checkpoints/...`)
+ * without spawning `git update-ref`. Fails closed (`false`) on any non-standard layout,
+ * env override, remote workspace, or fs error so callers fall back to Git subprocesses.
+ */
+export async function tryWriteLooseCheckpointRef(input: Readonly<{
+    sourceIndexPath: string;
+    ref: string;
+    commitSha: string;
+}>): Promise<boolean> {
+    if (!SHA1_OID_PATTERN.test(input.commitSha) || !isSafeCheckpointLooseRef(input.ref)) return false;
+    const source = currentWorkspaceSource();
+    let tmpRefPath: string | null = null;
+    try {
+        const storage = await resolveStandardLocalGitStorage({
+            source,
+            sourceIndexPath: input.sourceIndexPath,
+            requireWriteAccess: true,
+            overrideEnvKeys: GIT_LOOSE_READ_OVERRIDE_ENV_KEYS,
+        });
+        if (!storage) return false;
+        const refPath = join(storage.commonGitDir, ...input.ref.split('/'));
+        await source.mkdir(dirname(refPath), { recursive: true });
+        tmpRefPath = `${refPath}.${randomUUID()}.tmp`;
+        await source.writeFile(tmpRefPath, Buffer.from(`${input.commitSha}\n`, 'utf8'));
+        await source.rename(tmpRefPath, refPath);
+        tmpRefPath = null;
+        return true;
+    } catch {
+        if (tmpRefPath) {
+            try {
+                await source.rm(tmpRefPath, { force: true });
+            } catch {
+                // Best-effort cleanup.
+            }
+        }
+        return false;
+    }
+}
+
+export type DirectLocalGitCheckpointContextResult =
+    | Readonly<{ kind: 'not_repo' }>
+    | Readonly<{ kind: 'repo'; rootPath: string; indexPath: string; checkpointEvidencePath: string }>
+    | Readonly<{ kind: 'fallback' }>;
+
+/**
+ * Fast-path local repository discovery for `resolveGitCheckpointBackendContext` when no
+ * external `scmCommandRunner` is bound. Avoids spawning `git rev-parse` for both non-git
+ * directories and standard local `.git/` repositories; fails closed (`fallback`) for linked
+ * worktrees/submodules (`.git` files), symlinks, bare repos, custom `GIT_*` env overrides,
+ * remote workspaces, or any fs error.
+ */
+export async function tryResolveDirectLocalGitCheckpointContext(
+    cwd: string,
+): Promise<DirectLocalGitCheckpointContextResult> {
+    const source = currentWorkspaceSource();
+    if (source.kind !== 'local') return { kind: 'fallback' };
+    if (hasNonEmptyEnvKey(sessionProcessEnvironment(), GIT_DISCOVERY_OVERRIDE_ENV_KEYS)) {
+        return { kind: 'fallback' };
+    }
+    let dir: string;
+    try {
+        dir = await realpath(cwd);
+        const cwdStat = await source.stat(dir);
+        if (!cwdStat.isDirectory()) return { kind: 'fallback' };
+    } catch {
+        return { kind: 'fallback' };
+    }
+
+    for (;;) {
+        const gitPath = join(dir, '.git');
+        let gitStat: Awaited<ReturnType<WorkspaceSource['lstat']>> | null = null;
+        try {
+            gitStat = await source.lstat(gitPath);
+        } catch (error) {
+            if (!isEnoent(error)) return { kind: 'fallback' };
+        }
+        if (gitStat) {
+            // Linked worktrees/submodules use a `.git` file; symlinks may redirect outside `dir`.
+            if (!gitStat.isDirectory() || gitStat.isSymbolicLink()) return { kind: 'fallback' };
+            try {
+                const [headStat, objectsStat, reftableStat, configRaw] = await Promise.all([
+                    source.lstat(join(gitPath, 'HEAD')),
+                    source.lstat(join(gitPath, 'objects')),
+                    source.lstat(join(gitPath, 'reftable')).catch((error: unknown) => {
+                        if (isEnoent(error)) return null;
+                        throw error;
+                    }),
+                    source.readFile(join(gitPath, 'config')).then((buf) => buf.toString('utf8')),
+                ]);
+                if (
+                    !headStat.isFile()
+                    || !objectsStat.isDirectory()
+                    || reftableStat !== null
+                    || BARE_OR_CUSTOM_WORKTREE_CONFIG_PATTERN.test(configRaw)
+                ) {
+                    return { kind: 'fallback' };
+                }
+                return {
+                    kind: 'repo',
+                    rootPath: dir,
+                    indexPath: join(gitPath, 'index'),
+                    checkpointEvidencePath: join(gitPath, 'happier', 'checkpoint-evidence'),
+                };
+            } catch {
+                return { kind: 'fallback' };
+            }
+        }
+        const parent = dirname(dir);
+        if (parent === dir) return { kind: 'not_repo' };
+        dir = parent;
+    }
+}
 
 /**
  * Fast-path writer for standard local SHA-1 + `files`-ref-storage repositories.
@@ -327,39 +588,19 @@ export async function tryPublishLooseCheckpointCommitAndRef(input: Readonly<{
     committerEmail: string;
 }>): Promise<string | null> {
     const source = currentWorkspaceSource();
-    if (source.kind !== 'local' || !source.filePublication) return null;
-    if (!SHA1_OID_PATTERN.test(input.treeSha)) return null;
-    if (
-        !input.ref.startsWith('refs/happier/checkpoints/')
-        || input.ref.includes('..')
-        || input.ref.includes('\0')
-        || input.ref.includes('\\')
-    ) {
-        return null;
-    }
-    const env = sessionProcessEnvironment();
-    for (const key of GIT_LOOSE_WRITE_OVERRIDE_ENV_KEYS) {
-        const value = env[key];
-        if (typeof value === 'string' && value.trim().length > 0) return null;
-    }
+    if (!SHA1_OID_PATTERN.test(input.treeSha) || !isSafeCheckpointLooseRef(input.ref)) return null;
 
-    const gitDir = dirname(input.sourceIndexPath);
     let tmpObjPath: string | null = null;
     let tmpRefPath: string | null = null;
     try {
-        const commonGitDir = await resolveCommonGitDir(source, gitDir);
-        const objectsDir = join(commonGitDir, 'objects');
-        const [objectsStat, reftableStat, commonConfigRaw, gitDirConfigRaw] = await Promise.all([
-            statFingerprint(source, objectsDir),
-            statFingerprint(source, join(commonGitDir, 'reftable')),
-            source.readFile(join(commonGitDir, 'config')).then((buf) => buf.toString('utf8')).catch(() => null),
-            commonGitDir === gitDir
-                ? Promise.resolve<string | null>(null)
-                : source.readFile(join(gitDir, 'config')).then((buf) => buf.toString('utf8')).catch(() => null),
-        ]);
-        if (!objectsStat || reftableStat !== null || commonConfigRaw === null) return null;
-        if (NON_STANDARD_GIT_STORAGE_CONFIG_PATTERN.test(commonConfigRaw)) return null;
-        if (gitDirConfigRaw !== null && NON_STANDARD_GIT_STORAGE_CONFIG_PATTERN.test(gitDirConfigRaw)) return null;
+        const storage = await resolveStandardLocalGitStorage({
+            source,
+            sourceIndexPath: input.sourceIndexPath,
+            requireWriteAccess: true,
+            overrideEnvKeys: GIT_LOOSE_WRITE_OVERRIDE_ENV_KEYS,
+        });
+        if (!storage) return null;
+        const { commonGitDir, objectsDir } = storage;
 
         const timestampSec = Math.floor(Date.now() / 1000);
         const commitBody = Buffer.from(

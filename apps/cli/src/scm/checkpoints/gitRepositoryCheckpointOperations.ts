@@ -27,7 +27,9 @@ import {
     persistCheckpointIndexCacheBestEffort,
     readTempIndexStatIdentity,
     tryPublishLooseCheckpointCommitAndRef,
+    tryReadLooseCheckpointRefCommitSha,
     trySeedTemporaryIndexFromCheckpointCache,
+    tryWriteLooseCheckpointRef,
 } from './gitCheckpointIndexCache';
 
 export { diffGitRepositoryCheckpoints } from './gitRepositoryCheckpointDiff';
@@ -376,8 +378,15 @@ export async function aliasGitRepositoryCheckpoint(
         };
     }
 
-    const source: ScmExecResult = input.sourceCommitSha
-        ? { success: true, stdout: input.sourceCommitSha, stderr: '', exitCode: 0 }
+    const allowDirectLocalRefAccess = !input.context.scmCommandRunner;
+    const sourceIndexPath = allowDirectLocalRefAccess ? input.context.checkpointGitPaths?.index : undefined;
+    const directSourceCommitSha = !input.sourceCommitSha && sourceIndexPath
+        ? await tryReadLooseCheckpointRefCommitSha({ sourceIndexPath, ref: input.sourceRef.ref })
+        : null;
+    const resolvedSourceCommitSha = input.sourceCommitSha ?? directSourceCommitSha ?? undefined;
+
+    const source: ScmExecResult = resolvedSourceCommitSha
+        ? { success: true, stdout: resolvedSourceCommitSha, stderr: '', exitCode: 0 }
         : await runGitCheckpointCommand({
             cwd: availability.repoRoot,
             args: ['rev-parse', '--verify', `${input.sourceRef.ref}^{commit}`],
@@ -414,19 +423,24 @@ export async function aliasGitRepositoryCheckpoint(
         };
     }
 
-    const update = await runGitCheckpointCommand({
-        cwd: availability.repoRoot,
-        args: ['update-ref', input.targetRef.ref, commitSha],
-    });
-    if (!update.success) {
-        const failure = classifyGitCheckpointCommandFailure(update, 'Failed to update checkpoint alias target ref');
-        return {
-            success: false,
-            kind: 'unavailable',
-            reason: failure.reason,
-            error: failure.error,
-            receipts: [],
-        };
+    const wroteDirectRef = sourceIndexPath
+        ? await tryWriteLooseCheckpointRef({ sourceIndexPath, ref: input.targetRef.ref, commitSha })
+        : false;
+    if (!wroteDirectRef) {
+        const update = await runGitCheckpointCommand({
+            cwd: availability.repoRoot,
+            args: ['update-ref', input.targetRef.ref, commitSha],
+        });
+        if (!update.success) {
+            const failure = classifyGitCheckpointCommandFailure(update, 'Failed to update checkpoint alias target ref');
+            return {
+                success: false,
+                kind: 'unavailable',
+                reason: failure.reason,
+                error: failure.error,
+                receipts: [],
+            };
+        }
     }
 
     return {
