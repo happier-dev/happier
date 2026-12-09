@@ -77,6 +77,7 @@ it.each([
         expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: expectedMode }));
       };
       try {
+        if (!session.updateConfiguration) throw new Error('Grok Session configuration is unavailable');
         expect(publications.modesSource.read().modes?.map(mode => mode.id) ?? []).toEqual(modes);
         const plan = { ...configuration, mode: { value: 'plan', updatedAtMs: 2 } };
         if (!supportsModes) {

@@ -5,7 +5,9 @@ import { resolveNativeAgentModelApplyPolicy } from './resolveNativeAgentModelApp
 
 describe('resolveNativeAgentModelApplyPolicy', () => {
   it('admits a native Codex model change on the existing Session', () => {
-    expect(resolveNativeAgentModelApplyPolicy(getAgentModelConfig('codex'))).toBe('live');
+    const config = getAgentModelConfig('codex');
+    if (!config) throw new Error('Codex model configuration is missing');
+    expect(resolveNativeAgentModelApplyPolicy(config)).toBe('live');
   });
 
   it.each([
