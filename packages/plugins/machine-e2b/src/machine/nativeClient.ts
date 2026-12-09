@@ -32,6 +32,12 @@ const unknown = (operation: E2bOperation): Acquisition => ({ kind: 'unknown', re
   reference: operation.managedId, reason: 'e2b_acquisition_unconfirmed', consoleUrl: 'https://e2b.dev/dashboard',
 } });
 
+// Linux MAX_ARG_STRLEN is 128 KiB per env/argv entry and default pipe capacity
+// is 64 KiB; 48 KiB raw bytes (65,536 base64 chars) fits safely inside both
+// without touching guest disk or blocking base64 -d when the child ignores stdin.
+const E2B_INLINE_STDIN_MAX_BYTES = 48 * 1024;
+const E2B_INLINE_STDIN_ENV = 'HAPPIER_E2B_STDIN_B64';
+
 export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal, observedAt: number) {
   async function http(path: string, method = 'GET', body?: unknown, headers?: HeadersInit) {
     signal.throwIfAborted();
@@ -143,17 +149,29 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
         return { kind: 'process-configured' as const };
       }
       let argv = input.argv;
+      let environment: Readonly<Record<string, string>> | undefined;
       if (input.inputBase64 !== undefined) {
-        // Buffered HTTP cannot obtain a running PID to SendInput. Carry stdin in
-        // a private guest directory, never command-line arguments.
-        const temporary = await run(['mktemp', '-d']);
-        assertMachineProvisionerGuestCommandSucceeded(temporary, details => new E2bNativeError({ code: 'e2b_guest_command_failed', details }));
-        const directory = new TextDecoder().decode(temporary.stdout).trim();
-        if (!directory.startsWith('/') || /[\r\n\0]/u.test(directory)) throw invalid();
-        await upload(session, directory + '/input', decodeBase64(input.inputBase64));
-        argv = ['sh', '-c', `trap ${quote('rm -rf -- ' + quote(directory))} EXIT; ${input.argv.map(quote).join(' ')} < ${quote(directory + '/input')}`];
+        const stdinBytes = decodeBase64(input.inputBase64);
+        if (stdinBytes.byteLength === 0) {
+          argv = ['sh', '-c', `${input.argv.map(quote).join(' ')} < /dev/null`];
+        } else if (stdinBytes.byteLength <= E2B_INLINE_STDIN_MAX_BYTES) {
+          // Carry small/medium stdin in a transient root-private env var (never argv)
+          // and unset it before executing the child command so only 1 envd RTT runs.
+          const normalized = encodeBase64(stdinBytes);
+          argv = ['sh', '-c', `__h_in="$${E2B_INLINE_STDIN_ENV}"; unset ${E2B_INLINE_STDIN_ENV}; printf '%s' "$__h_in" | base64 -d | ${input.argv.map(quote).join(' ')}`];
+          environment = { [E2B_INLINE_STDIN_ENV]: normalized };
+        } else {
+          // Buffered HTTP cannot obtain a running PID to SendInput. Carry large stdin
+          // in a private guest directory, never command-line arguments.
+          const temporary = await run(['mktemp', '-d']);
+          assertMachineProvisionerGuestCommandSucceeded(temporary, details => new E2bNativeError({ code: 'e2b_guest_command_failed', details }));
+          const directory = new TextDecoder().decode(temporary.stdout).trim();
+          if (!directory.startsWith('/') || /[\r\n\0]/u.test(directory)) throw invalid();
+          await upload(session, directory + '/input', stdinBytes);
+          argv = ['sh', '-c', `trap ${quote('rm -rf -- ' + quote(directory))} EXIT; ${input.argv.map(quote).join(' ')} < ${quote(directory + '/input')}`];
+        }
       }
-      const result = await run(argv);
+      const result = await run(argv, environment);
       return { stdoutBase64: encodeBase64(result.stdout), stderrBase64: encodeBase64(result.stderr),
         termination: { observed: { kind: 'exit' as const, exitCode: result.exitCode }, requestedBy: { kind: 'none' as const } },
         stdoutTruncated: false, stderrTruncated: false };

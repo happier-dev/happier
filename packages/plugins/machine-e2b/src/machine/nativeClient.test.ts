@@ -6,6 +6,7 @@ import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 const launch = { templateId: 'base', timeoutSeconds: 300 };
 const resource = { sandboxId: 'sandbox-one', managedId: 'managed-one', timeoutSeconds: 300 };
 const token = 'private-envd-token';
+const largeInputBase64 = Buffer.alloc(48 * 1024 + 1, 0x61).toString('base64');
 const native = { sandboxID: resource.sandboxId, templateID: 'base', clientID: 'team', envdVersion: '0.5.3', envdAccessToken: token,
   state: 'running', endAt: '2026-11-03T12:00:00Z', metadata: { 'happier-managed-id': resource.managedId }, lifecycle: { onTimeout: 'pause', autoResume: false } };
 function frame(value: unknown, flag = 0) {
@@ -39,7 +40,7 @@ function vendor(options: { failCreate?: boolean; duplicate?: boolean; processByt
 describe('E2B native REST leaf', () => {
   it('classifies a failed guest stdin prerequisite as a command failure', async () => {
     const h = vendor({ processBytes: output('', 28, Buffer.from('Bearer private-token; mktemp: No space left on device').toString('base64')) });
-    const operation = h.client.exec({ resource, argv: ['cat'], inputBase64: 'YQ==' });
+    const operation = h.client.exec({ resource, argv: ['cat'], inputBase64: largeInputBase64 });
     const failure: unknown = await operation.catch((error: unknown) => error);
     expect(failure).toMatchObject({ code: 'e2b_guest_command_failed', details: { exitCode: 28,
       nativeCause: { localCause: 'native_command_failed', command: 'run', exitCode: 28, stderr: expect.stringContaining('No space left on device') } } });
@@ -47,7 +48,7 @@ describe('E2B native REST leaf', () => {
   });
   it('keeps malformed successful guest stdin output distinct from command failure', async () => {
     const h = vendor({ processBytes: output('') });
-    const operation = h.client.exec({ resource, argv: ['cat'], inputBase64: 'YQ==' });
+    const operation = h.client.exec({ resource, argv: ['cat'], inputBase64: largeInputBase64 });
     await expect(operation).rejects.toMatchObject({ code: 'e2b_invalid_response' });
   });
   it.each(['headers', 'body'] as const)('retains completed native execution output after late cancellation at %s', async phase => {
@@ -89,7 +90,7 @@ describe('E2B native REST leaf', () => {
       if (path === '/process.Process/Start') return new Response(output(Buffer.from('/tmp/input\n').toString('base64')));
       return Response.json(native);
     };
-    await expect(createE2bNativeClient(request, abort.signal, 1000).exec({ resource, argv: ['cat'], inputBase64: 'YQ==' }))
+    await expect(createE2bNativeClient(request, abort.signal, 1000).exec({ resource, argv: ['cat'], inputBase64: largeInputBase64 }))
       .rejects.toMatchObject({ code: 'e2b_http_503' });
   });
   it('cancels before dispatch and keeps incomplete allocation bodies unconfirmed', async () => {
