@@ -305,12 +305,12 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
   const open = (name: string) =>
     setAdded((current) => new Set(current).add(name));
 
-  const entries = designShadowEntries(styles);
+  const filter = parseDesignFilter(styles.filter);
+  const entries = designShadowEntries(styles, filter ?? null);
   const writeShadows = (next: readonly DesignShadowEntry[]) =>
     patch?.(designShadowsPatch(styles, next));
-  const filter = parseDesignFilter(styles.filter);
   const adjusted = filter ? designFilterAdjusted(filter) : [];
-  const blur = designBlurOf(styles);
+  const blur = designBlurOf(styles, filter ?? null);
   const progressive = designProgressiveBlurOf(tree, layerId);
   const clip = designClipOf(styles);
   const fade = designMaskFadeOf(styles);
@@ -419,7 +419,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
           icon: 'progressiveBlur',
           title: 'Progressive blur',
           hint: 'Fades in across the layer',
-          run: canAddDesignProgressiveBlur(tree, layerId)
+          run: !progressive && canAddDesignProgressiveBlur(tree, layerId)
             ? () =>
                 batch?.(
                   addDesignProgressiveBlur(

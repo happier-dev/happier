@@ -7,9 +7,10 @@
  */
 import type { DesignLayerV1 } from '../../artifacts/designMarkup.js';
 import { DEFAULT_DESIGN_BREAKPOINTS, type DesignBreakpointProjection } from '../../artifacts/designSystemV1.js';
-import type {
-  DesignFrameV1,
-  DesignWorkV1,
+import {
+  designLayerLocation,
+  type DesignFrameV1,
+  type DesignWorkV1,
 } from '../../artifacts/designWorkV1.js';
 
 type ElementLayer = Extract<DesignLayerV1, { kind: 'element' }>;
@@ -214,19 +215,41 @@ function elementChildren(
   );
 }
 
-/** A layer's name: its `data-name` (agents and imports set it), its label, its text, or its element's role. */
-export function designLayerName(frame: DesignFrameV1, layerId: string): string {
-  const layer = frame.layerTree.nodes[layerId];
-  if (!layer) return '';
-  if (layer.kind === 'text') return layer.text.trim().slice(0, 40) || 'Text';
+function nameOfElement(layer: ElementLayer, text: string | null): string {
   const named =
     layer.attributes['data-name'] ??
     layer.attributes['aria-label'] ??
     layer.attributes.title;
   if (named) return named;
-  const text = textOf(frame, layer);
   if (text) return text.length > 32 ? `${text.slice(0, 31)}…` : text;
   return TAG_NAMES[layer.tag] ?? layer.tag;
+}
+
+/** A layer's name: its `data-name` (agents and imports set it), its label, its text, or its element's role. */
+export function designLayerName(frame: DesignFrameV1, layerId: string): string {
+  const layer = frame.layerTree.nodes[layerId];
+  if (!layer) return '';
+  if (layer.kind === 'text') return layer.text.trim().slice(0, 40) || 'Text';
+  return nameOfElement(layer, textOf(frame, layer));
+}
+
+function glyphOfElement(
+  layerId: string,
+  layer: ElementLayer,
+  hasText: boolean,
+  stylesOf: DesignStylesOf,
+): DesignLayerGlyph {
+  const styles = stylesOf(layerId, layer);
+  if (layer.attributes['data-component']) return 'component';
+  if (layer.tag === 'img') return 'image';
+  if (layer.namespace === 'svg') return 'vector';
+  if (hasText) return 'text';
+  if (styles.display === 'flex' || styles.display === 'inline-flex') {
+    return styles['flex-direction']?.startsWith('column')
+      ? 'autoV'
+      : 'autoH';
+  }
+  return 'box';
 }
 
 export function designLayerGlyph(
@@ -235,17 +258,7 @@ export function designLayerGlyph(
   layer: ElementLayer,
   stylesOf: DesignStylesOf = inlineStyles,
 ): DesignLayerGlyph {
-  const styles = stylesOf(layerId, layer);
-  if (layer.attributes['data-component']) return 'component';
-  if (layer.tag === 'img') return 'image';
-  if (layer.namespace === 'svg') return 'vector';
-  if (textOf(frame, layer) !== null) return 'text';
-  if (styles.display === 'flex' || styles.display === 'inline-flex') {
-    return styles['flex-direction']?.startsWith('column')
-      ? 'autoV'
-      : 'autoH';
-  }
-  return 'box';
+  return glyphOfElement(layerId, layer, textOf(frame, layer) !== null, stylesOf);
 }
 
 /**
@@ -275,14 +288,14 @@ export function designLayerRows(
   const visit = (id: string, depth: number) => {
     const layer = frame.layerTree.nodes[id];
     if (layer?.kind !== 'element' || definitionsHolder(frame, layer)) return;
-    const children =
-      textOf(frame, layer) === null ? elementChildren(frame, layer) : [];
+    const text = textOf(frame, layer);
+    const children = text === null ? elementChildren(frame, layer) : [];
     const open = expanded.has(id);
     rows.push({
       id,
       depth,
-      name: designLayerName(frame, id),
-      glyph: designLayerGlyph(frame, id, layer, stylesOf),
+      name: nameOfElement(layer, text),
+      glyph: glyphOfElement(id, layer, text !== null, stylesOf),
       expandable: children.length > 0,
       expanded: open,
     });
@@ -297,17 +310,15 @@ export function designLayerPath(
   frame: DesignFrameV1,
   layerId: string,
 ): readonly string[] {
-  const parents = new Map<string, string>();
-  for (const [id, layer] of Object.entries(frame.layerTree.nodes)) {
-    if (layer.kind === 'element')
-      for (const child of layer.children) parents.set(child, id);
-  }
   const path = [layerId];
-  let at = parents.get(layerId);
-  while (at !== undefined) {
-    path.unshift(at);
-    at = parents.get(at);
+  const seen = new Set<string>([layerId]);
+  let at = designLayerLocation(frame.layerTree, layerId)?.parentId ?? null;
+  while (at !== null && !seen.has(at)) {
+    seen.add(at);
+    path.push(at);
+    at = designLayerLocation(frame.layerTree, at)?.parentId ?? null;
   }
+  path.reverse();
   return path;
 }
 

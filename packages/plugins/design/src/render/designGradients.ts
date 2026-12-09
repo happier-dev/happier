@@ -63,12 +63,20 @@ export function readDesignGradientTarget(handle: Element): DesignGradientTarget 
         return { kind, layerId, property };
 }
 
+type GradientHandleDomCache = Readonly<{
+    key: string;
+    handles: ReadonlyMap<DesignGradientHandle, HTMLElement>;
+    lines: readonly Element[];
+}>;
+const gradientHandleDomCache = new WeakMap<ParentNode, GradientHandleDomCache>();
+
 /** Draws (or moves) the handle nodes and the vector line for `gradient` inside `layer`, in viewport pixels. */
 export function paintDesignGradientHandles(layer: HTMLElement, gradient: DesignGradient | undefined, target: DesignGradientTarget | undefined,
     box: Readonly<{ x: number; y: number; width: number; height: number }>, designBox: DesignGradientBox) {
     if (!gradient || !target) {
         if (layer.childElementCount) layer.replaceChildren();
         delete layer.dataset.key;
+        gradientHandleDomCache.delete(layer);
         return;
     }
     const handles = designGradientHandles(gradient, designBox);
@@ -86,20 +94,26 @@ export function paintDesignGradientHandles(layer: HTMLElement, gradient: DesignG
         const line = layer.ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'line');
         line.setAttribute('data-design-gradient-line', '');
         svg.append(line);
+        const lines: Element[] = [line];
         if (gradient.kind === 'linear') {
             // A wider transparent twin is the press target that adds a stop on a linear vector.
             const hit = line.cloneNode() as SVGLineElement;
             hit.setAttribute('class', 'hit');
             address(hit);
             svg.append(hit);
+            lines.push(hit);
         }
-        layer.replaceChildren(svg, ...handles.map(({ handle }) => {
+        const handleMap = new Map<DesignGradientHandle, HTMLElement>();
+        const handleNodes = handles.map(({ handle }) => {
             const node = layer.ownerDocument.createElement('i');
             node.className = handle.startsWith('stop:') ? 'h stop' : 'h';
             node.setAttribute('data-design-gradient-handle', handle);
             address(node);
+            handleMap.set(handle, node);
             return node;
-        }));
+        });
+        layer.replaceChildren(svg, ...handleNodes);
+        gradientHandleDomCache.set(layer, { key, handles: handleMap, lines });
     }
     placeDesignGradientHandles(layer, gradient, box, designBox);
 }
@@ -112,6 +126,24 @@ export function placeDesignGradientHandles(container: ParentNode, gradient: Desi
     box: Readonly<{ x: number; y: number; width: number; height: number }>, designBox: DesignGradientBox) {
     const screen = (at: DesignGradientPoint) => ({ left: box.x + at.x * box.width, top: box.y + at.y * box.height });
     const positions = new Map(designGradientHandles(gradient, designBox).map(({ handle, at }) => [handle, screen(at)]));
+    const cached = gradientHandleDomCache.get(container);
+    const key = container instanceof HTMLElement ? container.dataset.key : undefined;
+    if (cached && key !== undefined && cached.key === key) {
+        for (const [handle, node] of cached.handles) {
+            const position = positions.get(handle);
+            if (!position) continue;
+            node.style.left = `${position.left}px`;
+            node.style.top = `${position.top}px`;
+        }
+        const from = positions.get(gradient.kind === 'linear' ? 'start' : 'center');
+        const to = positions.get(gradient.kind === 'linear' ? 'end' : gradient.kind === 'radial' ? 'radius' : 'angle');
+        if (!from || !to) return;
+        for (const line of cached.lines) {
+            line.setAttribute('x1', `${from.left}`); line.setAttribute('y1', `${from.top}`);
+            line.setAttribute('x2', `${to.left}`); line.setAttribute('y2', `${to.top}`);
+        }
+        return;
+    }
     for (const node of container.querySelectorAll<HTMLElement>('[data-design-gradient-handle]')) {
         const position = positions.get(node.getAttribute('data-design-gradient-handle') as DesignGradientHandle);
         if (!position) continue;
@@ -213,13 +245,17 @@ function parsePosition(words: readonly string[]): DesignGradientPoint {
   return { x: percent(words[0]) ?? 0.5, y: percent(words[1]) ?? 0.5 };
 }
 
+const GRADIENT_PREFIX = /^(?:linear|radial|conic)-gradient\(/iu;
+
 /** The gradient a CSS value draws, when it is one this editor can show handles for. */
 export function parseDesignGradient(
   css: string | undefined,
   box: DesignGradientBox,
 ): DesignGradient | undefined {
   if (!css) return undefined;
-  const nodes = valueParser(css.trim()).nodes.filter(
+  const trimmed = css.trim();
+  if (!GRADIENT_PREFIX.test(trimmed)) return undefined;
+  const nodes = valueParser(trimmed).nodes.filter(
     (node) => node.type !== 'space',
   );
   const fn =

@@ -207,25 +207,32 @@ async function saveRepo(context: PluginAccountActionContext, basis: RepoMutation
 }
 
 type SavedArtifactWork = Awaited<ReturnType<typeof saveDesignPackageContent>> | Awaited<ReturnType<typeof saveDesignSnapshotContent>>;
+function persistWork(context: PluginAccountActionContext, basis: OpenArtifactWork, work: DesignWorkV1, title?: string, media?: DesignParameterMedia): Promise<SavedArtifactWork>;
+function persistWork(context: PluginAccountActionContext, basis: RepoMutationBasis, work: DesignWorkV1, title?: string, media?: DesignParameterMedia): ReturnType<typeof saveRepo>;
+function persistWork(context: PluginAccountActionContext, basis: WorkMutationBasis, work: DesignWorkV1, title?: string, media?: DesignParameterMedia): Promise<SavedArtifactWork | Awaited<ReturnType<typeof saveRepo>>>;
+async function persistWork(context: PluginAccountActionContext, basis: WorkMutationBasis, work: DesignWorkV1, title?: string, media?: DesignParameterMedia) {
+    if ('repoSaveBasis' in basis) return saveRepo(context, basis, work, title, media);
+    if (media) {
+        const { bytes } = mergeDesignWorkMedia(work, basis.media, { assets: [...media.assets.values()], faces: media.fontFaces });
+        return saveDesignPackageContent(context, basis.artifact, bytes, title);
+    }
+    if (basis.media) {
+        const snapshot = JSON.stringify(work);
+        const bytes = basis.media.rewriteSnapshot?.(snapshot) ?? encodeDesignPackageV1({
+            snapshot, assets: [...basis.media.assets.values()], fontFaces: basis.media.fontFaces,
+        });
+        return saveDesignPackageContent(context, basis.artifact, bytes, title);
+    }
+    return saveDesignSnapshotContent(context, basis.artifact, JSON.stringify(work), title);
+}
+
 export function save(context: PluginAccountActionContext, basis: OpenArtifactWork, work: DesignWorkV1, title?: string, media?: DesignParameterMedia): Promise<SavedArtifactWork>;
 export function save(context: PluginAccountActionContext, basis: RepoMutationBasis, work: DesignWorkV1, title?: string, media?: DesignParameterMedia): ReturnType<typeof saveRepo>;
 export function save(context: PluginAccountActionContext, basis: WorkMutationBasis, work: DesignWorkV1, title?: string, media?: DesignParameterMedia): Promise<SavedArtifactWork | Awaited<ReturnType<typeof saveRepo>>>;
 export async function save(context: PluginAccountActionContext, basis: WorkMutationBasis, work: DesignWorkV1, title?: string, media?: DesignParameterMedia) {
     const parsed = DesignWorkV1Schema.safeParse(work);
     if (!parsed.success) fail('design_invalid_edit', 'The updated work has invalid scene references.');
-    if ('repoSaveBasis' in basis) return saveRepo(context, basis, parsed.data, title, media);
-    if (media) {
-        const { bytes } = mergeDesignWorkMedia(parsed.data, basis.media, { assets: [...media.assets.values()], faces: media.fontFaces });
-        return saveDesignPackageContent(context, basis.artifact, bytes, title);
-    }
-    if (basis.media) {
-        const snapshot = JSON.stringify(parsed.data);
-        const bytes = basis.media.rewriteSnapshot?.(snapshot) ?? encodeDesignPackageV1({
-            snapshot, assets: [...basis.media.assets.values()], fontFaces: basis.media.fontFaces,
-        });
-        return saveDesignPackageContent(context, basis.artifact, bytes, title);
-    }
-    return saveDesignSnapshotContent(context, basis.artifact, JSON.stringify(parsed.data), title);
+    return persistWork(context, basis, parsed.data, title, media);
 }
 
 function designPackageUpload(context: WorkActionContext, artifactId: string, bytes: Uint8Array,
@@ -290,6 +297,20 @@ async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z
     const expected = input.expectedRevision;
     const asset = image && decodeDesignImageAsset(image);
     const withAsset = (work: DesignWorkV1) => asset ? includeDesignWorkAssetIds(work, [asset.assetId]) : work;
+    const assertInsertedAssets = (work: DesignWorkV1) => {
+        let assetIds: Set<string> | undefined;
+        for (const edit of operations) {
+            if (edit.op !== 'insert_layers') continue;
+            for (const layer of Object.values(edit.layerTree.nodes)) {
+                if (layer.kind === 'element' && layer.assetId !== undefined) {
+                    assetIds ??= new Set(work.assets);
+                    if (!assetIds.has(layer.assetId)) {
+                        fail('design_invalid_edit', 'The updated work has invalid scene references.');
+                    }
+                }
+            }
+        }
+    };
     const addedMedia = asset ? { assets: new Map([[asset.assetId, asset]]), fontFaces: [] } : undefined;
     if (target.kind === 'repo') {
         const basis = await readMutation(context, { ...input, ref: target }, { includeAssets: false });
@@ -298,8 +319,10 @@ async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z
             fail('version_mismatch', 'The repository Design frame changed. Refresh to open the current version.',
                 frame ? { frameRevision: frame.frameRevision } : undefined);
         }
-        const next = editDesignWorkLayers(withAsset(basis.work), input.frameId, operations, 1, { allowLocked });
-        const saved = await save(context, basis, next.work, undefined, addedMedia);
+        const workWithAsset = withAsset(basis.work);
+        assertInsertedAssets(workWithAsset);
+        const next = editDesignWorkLayers(workWithAsset, input.frameId, operations, 1, { allowLocked });
+        const saved = await persistWork(context, basis, next.work, undefined, addedMedia);
         return { repoSaveBasis: saved.repoSaveBasis, frameRevision: saved.work.frames[input.frameId]!.frameRevision,
             result: { inverse: next.inverse }, rebased: false };
     }
@@ -316,21 +339,23 @@ async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z
             || frame?.frameRevision !== input.expectedFrameRevision) {
             conflict(expectedRevision, artifact.revision, frame?.frameRevision);
         }
-        return editDesignWorkLayers(withAsset(work), input.frameId, operations, artifact.revision.bodyVersion + 1, { allowLocked });
+        const workWithAsset = withAsset(work);
+        assertInsertedAssets(workWithAsset);
+        return editDesignWorkLayers(workWithAsset, input.frameId, operations, artifact.revision.bodyVersion + 1, { allowLocked });
     }
 
     const packageRead = asset ? undefined : { prepareSnapshotRewrite: true } as const;
     let basis = await openWork(context, target, packageRead);
     let next = apply(basis, expected);
     let saved;
-    try { saved = await save(context, basis, next.work, undefined, addedMedia); }
+    try { saved = await persistWork(context, basis, next.work, undefined, addedMedia); }
     catch (error) {
         if (!isPluginError(error) || error.code !== 'version_mismatch') throw error;
         const latest = await openWork(context, target, packageRead);
         if (pluginJsonValuesEqual(latest.artifact.revision, basis.artifact.revision)) throw error;
         basis = latest;
         next = apply(basis, expected);
-        saved = await save(context, basis, next.work, undefined, addedMedia);
+        saved = await persistWork(context, basis, next.work, undefined, addedMedia);
     }
     return { ...saved, frameRevision: next.work.frames[input.frameId]!.frameRevision, result: { inverse: next.inverse },
         rebased: !pluginJsonValuesEqual(expected, basis.artifact.revision) };

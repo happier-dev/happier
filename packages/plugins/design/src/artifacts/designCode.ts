@@ -75,8 +75,19 @@ export function findDesignLayers(tree: DesignLayerTreeV1, selector: string): str
     return [...designDom(tree)].filter(([, element]) => matches(element)).map(([id]) => id);
 }
 
+function inlineStylesOnly(frame: DesignFrameV1): ReadonlyMap<string, DesignStylesV1> {
+    const out = new Map<string, DesignStylesV1>();
+    for (const id in frame.layerTree.nodes) {
+        if (!Object.hasOwn(frame.layerTree.nodes, id)) continue;
+        const layer = frame.layerTree.nodes[id]!;
+        if (layer.kind === 'element') out.set(id, layer.styles);
+    }
+    return out;
+}
+
 /** Apply author rules in specificity and source order, then author inline declarations. */
 export function inlineDesignCascade(frame: DesignFrameV1): ReadonlyMap<string, DesignStylesV1> {
+    if (!frame.stylesheet.trim()) return inlineStylesOnly(frame);
     return computeDesignCascade(frame, postcss.parse(frame.stylesheet));
 }
 
@@ -87,9 +98,13 @@ export function projectDesignFrameReferences(frame: DesignFrameV1, scope = frame
 }
 
 function computeDesignCascade(frame: DesignFrameV1, stylesheet: postcss.Root): ReadonlyMap<string, DesignStylesV1> {
+    let hasTopLevelRule = false;
+    for (const node of stylesheet.nodes) {
+        if (node.type === 'rule') { hasTopLevelRule = true; break; }
+    }
+    if (!hasTopLevelRule) return inlineStylesOnly(frame);
     const elements = designDom(frame.layerTree);
     const matchesById = new Map<string, Map<string, { weight: Specificity; value: string }>>();
-    for (const id of elements.keys()) matchesById.set(id, new Map());
     stylesheet.walkRules(rule => {
         if (rule.parent?.type !== 'root') return;
         let selectors: Selector[][];
@@ -101,7 +116,11 @@ function computeDesignCascade(frame: DesignFrameV1, stylesheet: postcss.Root): R
             if (!matches) continue;
             for (const [id, element] of elements) {
                 if (!matches(element)) continue;
-                const properties = matchesById.get(id)!;
+                let properties = matchesById.get(id);
+                if (!properties) {
+                    properties = new Map();
+                    matchesById.set(id, properties);
+                }
                 rule.walkDecls(declaration => {
                     const weight: Specificity = [...rank];
                     weight[0] = Number(declaration.important) * 2;
@@ -113,15 +132,22 @@ function computeDesignCascade(frame: DesignFrameV1, stylesheet: postcss.Root): R
             }
         }
     });
-    return new Map([...matchesById].map(([id, properties]) => {
+    const out = new Map<string, DesignStylesV1>();
+    for (const id of elements.keys()) {
         const layer = frame.layerTree.nodes[id]!;
+        const properties = matchesById.get(id);
+        if (!properties) {
+            if (layer.kind === 'element') out.set(id, layer.styles);
+            continue;
+        }
         if (layer.kind === 'element') {
             for (const [property, value] of Object.entries(layer.styles)) {
                 if ((properties.get(property)?.weight[0] ?? 0) < 2) properties.set(property, { value, weight: [1, 0, 0, 0] });
             }
         }
-        return [id, Object.fromEntries([...properties].map(([property, declaration]) => [property, declaration.value]))];
-    }));
+        out.set(id, Object.fromEntries([...properties].map(([property, declaration]) => [property, declaration.value])));
+    }
+    return out;
 }
 
 const utilities: Readonly<Record<string, Readonly<Record<string, string>>>> = {

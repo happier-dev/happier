@@ -111,16 +111,6 @@ type Drawn =
       parent: Node;
     };
 
-function sameRecord(
-  a: Readonly<Record<string, string>>,
-  b: Readonly<Record<string, string>>,
-): boolean {
-  if (a === b) return true;
-  const keys = Object.keys(a);
-  if (keys.length !== Object.keys(b).length) return false;
-  return keys.every((key) => Object.hasOwn(b, key) && a[key] === b[key]);
-}
-
 function patchRecord(
   before: Readonly<Record<string, string>>,
   after: Readonly<Record<string, string>>,
@@ -128,10 +118,10 @@ function patchRecord(
   set: (key: string, value: string) => void,
 ) {
   if (before === after) return;
-  for (const key of Object.keys(before))
-    if (!Object.hasOwn(after, key)) remove(key);
-  for (const [key, value] of Object.entries(after))
-    if (before[key] !== value) set(key, value);
+  for (const key in before)
+    if (Object.hasOwn(before, key) && !Object.hasOwn(after, key)) remove(key);
+  for (const key in after)
+    if (Object.hasOwn(after, key) && before[key] !== after[key]) set(key, after[key]!);
 }
 
 const fontDigests = new WeakMap<Uint8Array, string>();
@@ -255,6 +245,7 @@ export function attachDesignFrameRenderer(
 
   /** Patch one drawn layer to `next`; returns false when the node cannot be reused (another kind, tag or namespace). */
   function patch(entry: Drawn, next: DesignLayerV1): boolean {
+    if (entry.layer === next) return true;
     if (entry.kind === 'text') {
       if (next.kind !== 'text') return false;
       if (entry.layer.text !== next.text) entry.node.data = next.text;
@@ -269,22 +260,18 @@ export function attachDesignFrameRenderer(
       return false;
     const before = entry.layer;
     const node = entry.node;
-    if (!sameRecord(before.attributes, next.attributes)) {
-      patchRecord(
-        before.attributes,
-        next.attributes,
-        (name) => { if (name !== DESIGN_LAYER_ATTRIBUTE && name !== DESIGN_BLOCK_BASE_ATTRIBUTE) node.removeAttribute(name); },
-        (name, value) => { if (name !== DESIGN_LAYER_ATTRIBUTE && name !== DESIGN_BLOCK_BASE_ATTRIBUTE) node.setAttribute(name, value); },
-      );
-    }
-    if (!sameRecord(before.styles, next.styles)) {
-      patchRecord(
-        before.styles,
-        next.styles,
-        (property) => node.style.removeProperty(property),
-        (property, value) => node.style.setProperty(property, value),
-      );
-    }
+    patchRecord(
+      before.attributes,
+      next.attributes,
+      (name) => { if (name !== DESIGN_LAYER_ATTRIBUTE && name !== DESIGN_BLOCK_BASE_ATTRIBUTE) node.removeAttribute(name); },
+      (name, value) => { if (name !== DESIGN_LAYER_ATTRIBUTE && name !== DESIGN_BLOCK_BASE_ATTRIBUTE) node.setAttribute(name, value); },
+    );
+    patchRecord(
+      before.styles,
+      next.styles,
+      (property) => node.style.removeProperty(property),
+      (property, value) => node.style.setProperty(property, value),
+    );
     if (before.assetId !== next.assetId) setAssetSource(node, next.assetId);
     entry.layer = next;
     return true;

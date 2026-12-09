@@ -314,9 +314,10 @@ export type DesignShadowEntry = Readonly<{
 
 export function designShadowEntries(
   styles: Readonly<Record<string, string>>,
+  parsedFilter?: readonly DesignFilterPart[] | null,
 ): DesignShadowEntry[] | undefined {
   const box = parseDesignShadows(styles['box-shadow']);
-  const filter = parseDesignFilter(styles.filter);
+  const filter = parsedFilter === undefined ? parseDesignFilter(styles.filter) : parsedFilter;
   if (!box || !filter) return undefined;
   return [
     ...box.map((shadow) => ({ shadow, follow: false })),
@@ -351,16 +352,15 @@ export type DesignBlur = Readonly<{ mode: 'layer' | 'glass'; amount: number }>;
 
 export function designBlurOf(
   styles: Readonly<Record<string, string>>,
+  parsedFilter?: readonly DesignFilterPart[] | null,
 ): DesignBlur | undefined {
   const glass = designFilterAmount(
     parseDesignFilter(styles['backdrop-filter']) ?? [],
     'blur',
   );
   if (glass !== undefined) return { mode: 'glass', amount: glass };
-  const layer = designFilterAmount(
-    parseDesignFilter(styles.filter) ?? [],
-    'blur',
-  );
+  const filter = parsedFilter === undefined ? parseDesignFilter(styles.filter) : parsedFilter;
+  const layer = designFilterAmount(filter ?? [], 'blur');
   return layer === undefined ? undefined : { mode: 'layer', amount: layer };
 }
 

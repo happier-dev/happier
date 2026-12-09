@@ -31,7 +31,8 @@ type Reference = Readonly<{
   value: string;
 }>;
 
-const mayReference = (value: string) => value.toLowerCase().includes('url(');
+const URL_CALL = /url\(/iu;
+const mayReference = (value: string) => value.includes('(') && URL_CALL.test(value);
 
 function referencedIds(value: string): string[] {
   const ids: string[] = [];
@@ -97,13 +98,19 @@ export function projectDesignFrameReferenceScene(
 function projectReferences(tree: DesignLayerTreeV1, scope: string, source: string, maskStylesOf?: (id: string) => DesignStylesV1 | undefined) {
   tree = projectDesignMaskLayers(tree, maskStylesOf);
   const references: Reference[] = [];
-  for (const [layerId, layer] of Object.entries(tree.nodes)) {
+  for (const layerId in tree.nodes) {
+    if (!Object.hasOwn(tree.nodes, layerId)) continue;
+    const layer = tree.nodes[layerId]!;
     if (layer.kind !== 'element') continue;
-    for (const [name, value] of Object.entries(layer.attributes)) {
+    for (const name in layer.attributes) {
+      if (!Object.hasOwn(layer.attributes, name)) continue;
+      const value = layer.attributes[name]!;
       if (designSvgPresentationAttributes.has(name) && mayReference(value))
         references.push({ layerId, where: 'attribute', name, value });
     }
-    for (const [name, value] of Object.entries(layer.styles)) {
+    for (const name in layer.styles) {
+      if (!Object.hasOwn(layer.styles, name)) continue;
+      const value = layer.styles[name]!;
       if (mayReference(value))
         references.push({ layerId, where: 'style', name, value });
     }

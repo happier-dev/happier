@@ -11,6 +11,9 @@ function offset(value: string, delta: number): string {
   return `calc(${value} ${delta < 0 ? '-' : '+'} ${Math.abs(delta)}px)`;
 }
 
+const SIMPLE_TRANSLATE =
+  /^(-?(?:\d+(?:\.\d+)?|\.\d+)px|0)(?:\s+(-?(?:\d+(?:\.\d+)?|\.\d+)px|0))?(?:\s+(-?(?:\d+(?:\.\d+)?|\.\d+)px|0))?$/u;
+
 /** Keep translate independent of the authored transform/rotate/scale. Preserve CSS lengths such as percentages. */
 export function designPositionPatch(styles: Styles, dx: number, dy: number): Record<string, string> {
   const position: Record<string, string> = {};
@@ -24,51 +27,203 @@ export function designPositionPatch(styles: Styles, dx: number, dy: number): Rec
     dy = 0;
   }
   if (dx || dy) {
-    const values = !styles.translate || styles.translate === 'none' ? [] : valueParser(styles.translate).nodes
-      .filter(token => token.type !== 'space').map(token => valueParser.stringify(token));
-    const [x = '0px', y = '0px', z] = values;
-    position.translate = [offset(x, dx), offset(y, dy), z].filter(Boolean).join(' ');
+    const raw = styles.translate;
+    let x = '0px';
+    let y = '0px';
+    let z: string | undefined;
+    if (raw && raw !== 'none') {
+      const simple = SIMPLE_TRANSLATE.exec(raw.trim());
+      if (simple) {
+        x = simple[1] ?? '0px';
+        y = simple[2] ?? '0px';
+        z = simple[3];
+      } else {
+        const values = valueParser(raw).nodes
+          .filter(token => token.type !== 'space').map(token => valueParser.stringify(token));
+        x = values[0] ?? '0px';
+        y = values[1] ?? '0px';
+        z = values[2];
+      }
+    }
+    position.translate = z ? `${offset(x, dx)} ${offset(y, dy)} ${z}` : `${offset(x, dx)} ${offset(y, dy)}`;
   }
   return position;
 }
 
-type Axis = 'x' | 'y';
+type SnapEdge = Readonly<{
+  at: number;
+  order: number;
+  otherStart: number;
+  otherEnd: number;
+}>;
 
-function edges(box: DesignBox, axis: Axis) {
-  const start = box[axis];
-  const size = axis === 'x' ? box.width : box.height;
-  return [start, start + size / 2, start + size];
+export type DesignSnapIndex = Readonly<{
+  x: readonly SnapEdge[];
+  y: readonly SnapEdge[];
+}>;
+
+function compareSnapEdge(a: SnapEdge, b: SnapEdge): number {
+  return a.at - b.at || a.order - b.order;
+}
+
+/** Pre-sorted sibling snap edges built once at gesture start so pointermove snapping is O(log N) with zero allocations. */
+export function createDesignSnapIndex(siblings: readonly DesignBox[]): DesignSnapIndex {
+  const x: SnapEdge[] = [];
+  const y: SnapEdge[] = [];
+  for (let i = 0; i < siblings.length; i += 1) {
+    const s = siblings[i]!;
+    const base = i * 3;
+    const xEnd = s.x + s.width;
+    const yEnd = s.y + s.height;
+    x.push(
+      { at: s.x, order: base, otherStart: s.y, otherEnd: yEnd },
+      { at: s.x + s.width / 2, order: base + 1, otherStart: s.y, otherEnd: yEnd },
+      { at: xEnd, order: base + 2, otherStart: s.y, otherEnd: yEnd },
+    );
+    y.push(
+      { at: s.y, order: base, otherStart: s.x, otherEnd: xEnd },
+      { at: s.y + s.height / 2, order: base + 1, otherStart: s.x, otherEnd: xEnd },
+      { at: yEnd, order: base + 2, otherStart: s.x, otherEnd: xEnd },
+    );
+  }
+  x.sort(compareSnapEdge);
+  y.sort(compareSnapEdge);
+  return { x, y };
+}
+
+function lowerBound(entries: readonly SnapEdge[], target: number): number {
+  let low = 0;
+  let high = entries.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (entries[mid]!.at < target) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+function snapAxisIndexed(
+  axis: 'x' | 'y',
+  start: number,
+  size: number,
+  otherStart: number,
+  otherEnd: number,
+  entries: readonly SnapEdge[],
+  tolerance: number,
+  handle?: string,
+): { delta: number; guide: DesignSnapGuide | undefined } {
+  if (!entries.length) return { delta: 0, guide: undefined };
+  const startChar = axis === 'x' ? 'w' : 'n';
+  const endChar = axis === 'x' ? 'e' : 's';
+  let m0 = start;
+  let m1 = start + size / 2;
+  let m2 = start + size;
+  let count = 3;
+  if (handle) {
+    if (handle.includes(startChar)) {
+      count = 1;
+    } else if (handle.includes(endChar)) {
+      m0 = m2;
+      count = 1;
+    } else {
+      return { delta: 0, guide: undefined };
+    }
+  }
+  let distance = tolerance;
+  let delta = 0;
+  let bestRank = Number.POSITIVE_INFINITY;
+  let best: DesignSnapGuide | undefined;
+  for (let m = 0; m < count; m += 1) {
+    const current = m === 0 ? m0 : m === 1 ? m1 : m2;
+    const minAt = current - distance;
+    const maxAt = current + distance;
+    for (let idx = lowerBound(entries, minAt); idx < entries.length; idx += 1) {
+      const entry = entries[idx]!;
+      if (entry.at > maxAt) break;
+      const correction = entry.at - current;
+      const abs = Math.abs(correction);
+      const rank = entry.order * 3 + m;
+      if (abs > distance || (best && abs === distance && rank >= bestRank)) continue;
+      distance = abs;
+      delta = correction;
+      bestRank = rank;
+      best = {
+        axis,
+        at: entry.at,
+        from: otherStart < entry.otherStart ? otherStart : entry.otherStart,
+        to: otherEnd > entry.otherEnd ? otherEnd : entry.otherEnd,
+      };
+    }
+  }
+  return { delta, guide: best };
+}
+
+export function snapDesignBoxIndexed(
+  box: DesignBox,
+  index: DesignSnapIndex,
+  tolerance: number,
+  handle?: string,
+) {
+  const xSnap = snapAxisIndexed('x', box.x, box.width, box.y, box.y + box.height, index.x, tolerance, handle);
+  const ySnap = snapAxisIndexed('y', box.y, box.height, box.x, box.x + box.width, index.y, tolerance, handle);
+  const guides: DesignSnapGuide[] = [];
+  if (xSnap.guide) guides.push(xSnap.guide);
+  if (ySnap.guide) guides.push(ySnap.guide);
+  return { x: xSnap.delta, y: ySnap.delta, guides };
 }
 
 /** Closest edge or center within the pointer magnet (converted from screen pixels by the gesture). */
 export function snapDesignBox(box: DesignBox, siblings: readonly DesignBox[], tolerance: number, handle?: string) {
   const guides: DesignSnapGuide[] = [];
-  const delta = { x: 0, y: 0 };
-  for (const axis of ['x', 'y'] as const) {
-    const start = axis === 'x' ? 'w' : 'n';
-    const end = axis === 'x' ? 'e' : 's';
-    const positions = edges(box, axis);
-    const moving = !handle ? positions : handle.includes(start) ? positions.slice(0, 1)
-      : handle.includes(end) ? positions.slice(-1) : [];
-    const other = axis === 'x' ? 'y' : 'x';
-    const [a, , b] = edges(box, other) as [number, number, number];
+  let dx = 0;
+  let dy = 0;
+  for (let axisIndex = 0; axisIndex < 2; axisIndex += 1) {
+    const isX = axisIndex === 0;
+    const axis = isX ? 'x' : 'y';
+    const startChar = isX ? 'w' : 'n';
+    const endChar = isX ? 'e' : 's';
+    const pos = isX ? box.x : box.y;
+    const size = isX ? box.width : box.height;
+    let m0 = pos;
+    const m1 = pos + size / 2;
+    const m2 = pos + size;
+    let count = 3;
+    if (handle) {
+      if (handle.includes(startChar)) count = 1;
+      else if (handle.includes(endChar)) { m0 = m2; count = 1; }
+      else continue;
+    }
+    const a = isX ? box.y : box.x;
+    const b = a + (isX ? box.height : box.width);
     let best: DesignSnapGuide | undefined;
     let distance = tolerance;
-    for (const sibling of siblings) {
-      for (const at of edges(sibling, axis)) {
-        for (const current of moving) {
+    let bestDelta = 0;
+    for (let i = 0; i < siblings.length; i += 1) {
+      const sibling = siblings[i]!;
+      const sStart = isX ? sibling.x : sibling.y;
+      const sSize = isX ? sibling.width : sibling.height;
+      const c = isX ? sibling.y : sibling.x;
+      const d = c + (isX ? sibling.height : sibling.width);
+      for (let e = 0; e < 3; e += 1) {
+        const at = e === 0 ? sStart : e === 1 ? sStart + sSize / 2 : sStart + sSize;
+        for (let m = 0; m < count; m += 1) {
+          const current = m === 0 ? m0 : m === 1 ? m1 : m2;
           const correction = at - current;
-          if (Math.abs(correction) > distance || (best && Math.abs(correction) === distance)) continue;
-          distance = Math.abs(correction);
-          delta[axis] = correction;
-          const [c, , d] = edges(sibling, other) as [number, number, number];
-          best = { axis, at, from: Math.min(a, c), to: Math.max(b, d) };
+          const abs = Math.abs(correction);
+          if (abs > distance || (best && abs === distance)) continue;
+          distance = abs;
+          bestDelta = correction;
+          best = { axis, at, from: a < c ? a : c, to: b > d ? b : d };
         }
       }
     }
-    if (best) guides.push(best);
+    if (best) {
+      if (isX) dx = bestDelta;
+      else dy = bestDelta;
+      guides.push(best);
+    }
   }
-  return { ...delta, guides };
+  return { x: dx, y: dy, guides };
 }
 
 export type DesignAlignment = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom';

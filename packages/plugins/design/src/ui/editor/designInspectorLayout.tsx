@@ -7,7 +7,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { DESIGN_RASTER_MIME_TYPES } from '../../artifacts/designMediaImport.js';
 import {
-  designLayerLocks,
+  designLayerLockFor,
   isDesignLayerEditLocked,
   type DesignFrameV1,
   type DesignLayerEditV1,
@@ -45,7 +45,7 @@ export function designInspectorLock(
   styleLocked: boolean;
 }> {
   const layer = frame.layerTree.nodes[layerId];
-  const covering = designLayerLocks(frame.layerTree).get(layerId);
+  const covering = designLayerLockFor(frame.layerTree, layerId);
   return {
     covering,
     own: layer?.kind === 'element' ? designBrandLockOf(layer.attributes) : null,

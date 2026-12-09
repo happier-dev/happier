@@ -347,21 +347,20 @@ function DesignGradientBody({
     setStops(
       stops.map((stop, at) => (at === index ? { ...stop, ...change } : stop)),
     );
-  const barAt = (clientX: number) => {
-    const rect = bar.current!.getBoundingClientRect();
-    return clampPercent(((clientX - rect.left) / (rect.width || 1)) * 100);
-  };
+  const barAt = (clientX: number, rect = bar.current!.getBoundingClientRect()) =>
+    clampPercent(((clientX - rect.left) / (rect.width || 1)) * 100);
 
   /** A stop thumb follows the pointer along the bar in place and writes its position once, on release. */
   const dragStop =
     (index: number) => (event: ReactPointerEvent<HTMLButtonElement>) => {
       event.stopPropagation();
       const thumb = event.currentTarget;
+      const rect = bar.current!.getBoundingClientRect();
       let at = stops[index]!.at;
       drag.start(
         event.pointerId,
         (move) => {
-          at = barAt(move.clientX);
+          at = barAt(move.clientX, rect);
           const moved = stops.map((stop, other) => (other === index ? { ...stop, at } : stop));
           thumb.style.left = `${at}%`;
           bar.current!.style.background = stopBar(moved);
@@ -378,16 +377,13 @@ function DesignGradientBody({
   const dragDial = (event: ReactPointerEvent<HTMLDivElement>) => {
     const dial = event.currentTarget;
     const root = dial.closest('.dce') ?? dial.ownerDocument;
+    const rect = dial.getBoundingClientRect();
+    const centerX = rect.left + rect.width / 2;
+    const centerY = rect.top + rect.height / 2;
     let turned: DesignGradient | null = null;
     const turn = (clientX: number, clientY: number) => {
-      const rect = dial.getBoundingClientRect();
       const degrees =
-        (Math.atan2(
-          clientX - (rect.left + rect.width / 2),
-          rect.top + rect.height / 2 - clientY,
-        ) *
-          180) /
-        Math.PI;
+        (Math.atan2(clientX - centerX, centerY - clientY) * 180) / Math.PI;
       turned = setDesignGradientAngle(
         gradient,
         Math.round(normalizeDesignAngle(degrees)),

@@ -53,6 +53,8 @@ export function isDesignCssProperty(property: string): boolean {
 export function isDesignCssValue(value: string): boolean {
     // Reject CSS escapes and comments so the token parser and browser see the same function names.
     if (/[\\<>{};@\u0000]/u.test(value) || value.includes('/*')) return false;
+    // Without functions or quoted strings, no CSS function allowlist or unclosed token checks can fail.
+    if (!value.includes('(') && !value.includes('"') && !value.includes("'")) return true;
     let safe = true;
     valueParser(value).walk(token => {
         if ('unclosed' in token && token.unclosed) safe = false;

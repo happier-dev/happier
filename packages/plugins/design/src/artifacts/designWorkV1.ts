@@ -2,7 +2,7 @@ import { z } from 'zod/v4';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { CanvasEditOperationV1Schema, CanvasInsertLayersV1Schema, DESIGN_LAYER_EDIT_BATCH_LIMIT_V1 } from '@happier-dev/plugin-sdk/resources';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { designId, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, replaceDesignCssValue,
+import { designId, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, replaceDesignCssValue,
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
 import { DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema, type DesignTokenModeV1 } from './designSystemV1.js';
 import { DesignParametersV1Schema } from './designParameterSchema.js';
@@ -127,13 +127,54 @@ function invalidEdit(message: string): never {
     throw new PluginError({ code: 'design_invalid_edit', message });
 }
 
-export function designLayerLocation(tree: DesignLayerTreeV1, nodeId: string): { parentId: string | null; index: number } | null {
-    const root = tree.roots.indexOf(nodeId);
-    if (root >= 0) return { parentId: null, index: root };
-    for (const [parentId, parent] of Object.entries(tree.nodes)) {
+type TreeLocationIndex = {
+    roots: readonly string[];
+    byId: Map<string, { parentId: string | null; index: number }>;
+};
+const treeLocationIndexCache = new WeakMap<DesignLayerTreeV1['nodes'], TreeLocationIndex>();
+
+function buildTreeLocationIndex(tree: DesignLayerTreeV1): TreeLocationIndex {
+    const byId = new Map<string, { parentId: string | null; index: number }>();
+    const { roots, nodes } = tree;
+    for (let index = 0; index < roots.length; index += 1) {
+        byId.set(roots[index]!, { parentId: null, index });
+    }
+    for (const parentId in nodes) {
+        if (!Object.hasOwn(nodes, parentId)) continue;
+        const parent = nodes[parentId]!;
         if (parent.kind !== 'element') continue;
-        const index = parent.children.indexOf(nodeId);
-        if (index >= 0) return { parentId, index };
+        const { children } = parent;
+        for (let index = 0; index < children.length; index += 1) {
+            byId.set(children[index]!, { parentId, index });
+        }
+    }
+    const entry: TreeLocationIndex = { roots, byId };
+    treeLocationIndexCache.set(nodes, entry);
+    return entry;
+}
+
+function verifyTreeLocation(tree: DesignLayerTreeV1, nodeId: string, loc: { parentId: string | null; index: number }): boolean {
+    if (loc.parentId === null) return tree.roots[loc.index] === nodeId;
+    const parent = tree.nodes[loc.parentId];
+    return parent?.kind === 'element' && parent.children[loc.index] === nodeId;
+}
+
+export function designLayerLocation(tree: DesignLayerTreeV1, nodeId: string): { parentId: string | null; index: number } | null {
+    let index = treeLocationIndexCache.get(tree.nodes);
+    if (!index || index.roots !== tree.roots) {
+        index = buildTreeLocationIndex(tree);
+    }
+    let loc = index.byId.get(nodeId);
+    if (loc) {
+        if (verifyTreeLocation(tree, nodeId, loc)) return { parentId: loc.parentId, index: loc.index };
+        index = buildTreeLocationIndex(tree);
+        loc = index.byId.get(nodeId);
+        return loc ? { parentId: loc.parentId, index: loc.index } : null;
+    }
+    if (Object.hasOwn(tree.nodes, nodeId)) {
+        index = buildTreeLocationIndex(tree);
+        loc = index.byId.get(nodeId);
+        return loc ? { parentId: loc.parentId, index: loc.index } : null;
     }
     return null;
 }
@@ -250,6 +291,30 @@ export function designLayerLocks(tree: DesignLayerTreeV1): ReadonlyMap<string, D
     return locks;
 }
 
+/** Effective covering lock for one layer (`full` or `content`), walking only its ancestor chain. */
+export function designLayerLockFor(tree: DesignLayerTreeV1, layerId: string): DesignLayerLock | undefined {
+    if (!Object.hasOwn(tree.nodes, layerId)) return undefined;
+    const chain: string[] = [];
+    const seen = new Set<string>();
+    let at: string | null = layerId;
+    while (at !== null && !seen.has(at)) {
+        seen.add(at);
+        chain.push(at);
+        const loc = designLayerLocation(tree, at);
+        if (!loc) break;
+        at = loc.parentId;
+    }
+    let lock: DesignLayerLock | undefined;
+    for (let i = chain.length - 1; i >= 0; i -= 1) {
+        const layer = tree.nodes[chain[i]!];
+        if (!layer) continue;
+        const own = ownLayerLock(layer);
+        if (own === 'full') return 'full';
+        if (own) lock = own;
+    }
+    return lock;
+}
+
 type DesignLayerEditOptions = { allowLocked?: boolean };
 
 export function isDesignLayerEditLocked(lock: DesignLayerLock | undefined, changesContent: boolean): boolean {
@@ -258,18 +323,35 @@ export function isDesignLayerEditLocked(lock: DesignLayerLock | undefined, chang
 
 function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly DesignLayerEditV1[],
     revision: number, options?: DesignLayerEditOptions, modes?: ReadonlyMap<string, DesignTokenModeV1>, assets?: readonly string[]) {
-    const next = structuredClone(frame);
-    const tree = next.layerTree;
-    let locks = options?.allowLocked ? undefined : designLayerLocks(tree);
+    const nodes: DesignLayerTreeV1['nodes'] = { ...frame.layerTree.nodes };
+    const tree: DesignLayerTreeV1 = { roots: frame.layerTree.roots, nodes };
+    let rootsCloned = false;
+    let frameStyles = frame.styles;
+    let frameStylesDirty = false;
+    let stylesheet = frame.stylesheet;
+    let structuralChanged = false;
+    const clonedNodes = new Set<string>();
+    const dirtyNodes = new Set<string>();
+    const insertedIds = new Set<string>();
+    const allowLocked = options?.allowLocked === true;
+
     function checkLock(id: string | null, allowsContent = false) {
-        if (id === null) return;
-        const lock = locks?.get(id);
+        if (allowLocked || id === null) return;
+        const lock = designLayerLockFor(tree, id);
         if (isDesignLayerEditLocked(lock, allowsContent)) {
             throw new PluginError({ code: 'design_layer_locked', message: `Design layer "${id}" is locked.`, details: { nodeId: id } });
         }
     }
-    function checkSubtree(layers: DesignLayerTreeV1) {
-        if (locks?.size) for (const id of Object.keys(layers.nodes)) checkLock(id);
+    function checkSubtree(rootId: string, layers: DesignLayerTreeV1) {
+        if (allowLocked) return;
+        checkLock(rootId);
+        for (const id in layers.nodes) {
+            if (!Object.hasOwn(layers.nodes, id)) continue;
+            const lock = ownLayerLock(layers.nodes[id]!);
+            if (isDesignLayerEditLocked(lock, false)) {
+                throw new PluginError({ code: 'design_layer_locked', message: `Design layer "${id}" is locked.`, details: { nodeId: id } });
+            }
+        }
     }
     const inverse: DesignLayerEditV1[][] = [];
     const changedModes = new Map<string, DesignTokenModeV1>();
@@ -278,6 +360,42 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
         const mode = changedModes.get(modeId) ?? modes?.get(modeId);
         if (!mode) invalidEdit('The selected Design mode is missing.');
         return mode;
+    }
+    function node(id: string): DesignLayerV1 {
+        if (!Object.hasOwn(nodes, id)) invalidEdit('The selected layer is missing.');
+        return nodes[id]!;
+    }
+    function mutableNode(id: string): DesignLayerV1 {
+        const current = node(id);
+        if (!clonedNodes.has(id)) {
+            const copy: DesignLayerV1 = current.kind === 'text'
+                ? { kind: 'text', text: current.text }
+                : {
+                    ...current,
+                    attributes: { ...current.attributes },
+                    styles: { ...current.styles },
+                    children: [...current.children],
+                };
+            nodes[id] = copy;
+            clonedNodes.add(id);
+        }
+        dirtyNodes.add(id);
+        return nodes[id]!;
+    }
+    function mutableElement(id: string) {
+        const selected = mutableNode(id);
+        if (selected.kind !== 'element') invalidEdit('The selected layer is text.');
+        return selected;
+    }
+    function mutableChildren(parentId: string | null) {
+        if (parentId === null) {
+            if (!rootsCloned) {
+                tree.roots = [...tree.roots];
+                rootsCloned = true;
+            }
+            return tree.roots;
+        }
+        return mutableElement(parentId).children;
     }
     function applyTokenBinding(edit: Extract<DesignLayerEditV1, { op: 'restore_token_binding' }>): DesignLayerEditV1 {
         for (const id of Object.keys(edit.layers)) checkLock(id);
@@ -290,21 +408,8 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
             changedModes.set(mode.id, { ...mode, tokens });
         }
         const layers = Object.fromEntries(Object.entries(edit.layers).map(([id, styles]) =>
-            [id, updateProperties(element(id).styles, styles)]));
+            [id, updateProperties(mutableElement(id).styles, styles)]));
         return { ...edit, value: previous, layers };
-    }
-
-    function node(id: string): DesignLayerV1 {
-        if (!Object.hasOwn(tree.nodes, id)) invalidEdit('The selected layer is missing.');
-        return tree.nodes[id]!;
-    }
-    function element(id: string) {
-        const selected = node(id);
-        if (selected.kind !== 'element') invalidEdit('The selected layer is text.');
-        return selected;
-    }
-    function children(parentId: string | null) {
-        return parentId === null ? tree.roots : element(parentId).children;
     }
     function location(id: string) {
         node(id);
@@ -313,20 +418,33 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
     function remove(id: string) {
         const source = location(id);
         const layerTree = collectDesignLayerSubtree(tree, id);
-        checkSubtree(layerTree);
-        children(source.parentId).splice(source.index, 1);
-        for (const key of Object.keys(layerTree.nodes)) delete tree.nodes[key];
+        checkSubtree(id, layerTree);
+        mutableChildren(source.parentId).splice(source.index, 1);
+        for (const key of Object.keys(layerTree.nodes)) {
+            delete nodes[key];
+            clonedNodes.delete(key);
+            dirtyNodes.delete(key);
+            insertedIds.delete(key);
+        }
+        structuralChanged = true;
         return { op: 'insert_layers' as const, ...source, layerTree };
     }
     function insert(at: { parentId: string | null; index?: number }, layers: DesignLayerTreeV1): DesignLayerEditV1[] {
         checkLock(at.parentId);
-        const list = children(at.parentId);
+        const list = mutableChildren(at.parentId);
         const index = at.index ?? list.length;
         if (index > list.length) invalidEdit('The layer position is outside its parent.');
-        if (Object.keys(layers.nodes).some(id => Object.hasOwn(tree.nodes, id))) invalidEdit('A layer identity already exists.');
-        Object.assign(tree.nodes, layers.nodes);
+        for (const id of Object.keys(layers.nodes)) {
+            if (Object.hasOwn(nodes, id)) invalidEdit('A layer identity already exists.');
+        }
+        for (const [id, layer] of Object.entries(layers.nodes)) {
+            nodes[id] = layer;
+            clonedNodes.add(id);
+            dirtyNodes.add(id);
+            insertedIds.add(id);
+        }
         list.splice(index, 0, ...layers.roots);
-        if (locks && Object.values(layers.nodes).some(ownLayerLock)) locks = designLayerLocks(tree);
+        structuralChanged = true;
         return layers.roots.map(nodeId => ({ op: 'delete', nodeId }));
     }
 
@@ -337,14 +455,14 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
         }
         switch (edit.op) {
             case 'set_text': {
-                const selected = node(edit.nodeId);
+                const selected = mutableNode(edit.nodeId);
                 if (selected.kind !== 'text') invalidEdit('The selected layer has no text value.');
                 inverse.push([{ ...edit, text: selected.text }]);
                 selected.text = edit.text;
                 break;
             }
             case 'set_asset': {
-                const selected = node(edit.nodeId);
+                const selected = mutableNode(edit.nodeId);
                 if (selected.kind !== 'element' || selected.namespace !== 'html' || selected.tag !== 'img') {
                     invalidEdit('The selected layer is not an HTML image.');
                 }
@@ -356,16 +474,20 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
                 break;
             }
             case 'set_styles':
-                inverse.push([{ ...edit, styles: updateProperties(element(edit.nodeId).styles, edit.styles) }]);
+                inverse.push([{ ...edit, styles: updateProperties(mutableElement(edit.nodeId).styles, edit.styles) }]);
                 break;
             case 'set_frame_styles':
-                inverse.push([{ ...edit, styles: updateProperties(next.styles, edit.styles) }]);
+                if (!frameStylesDirty) {
+                    frameStyles = { ...frameStyles };
+                    frameStylesDirty = true;
+                }
+                inverse.push([{ ...edit, styles: updateProperties(frameStyles, edit.styles) }]);
                 break;
             case 'set_stylesheet': {
                 const parsed = DesignStylesheetV1Schema.safeParse(edit.stylesheet);
                 if (!parsed.success) invalidEdit('The stylesheet is invalid.');
-                inverse.push([{ ...edit, stylesheet: next.stylesheet }]);
-                next.stylesheet = parsed.data;
+                inverse.push([{ ...edit, stylesheet }]);
+                stylesheet = parsed.data;
                 break;
             }
             case 'make_token': {
@@ -374,7 +496,7 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
                     invalidEdit('This token name is already in use with a different value.');
                 }
                 const subtree = collectDesignLayerSubtree(tree, edit.nodeId);
-                const cascade = inlineDesignCascade(next);
+                const cascade = inlineDesignCascade({ ...frame, styles: frameStyles, stylesheet, layerTree: tree });
                 const layers: Record<string, Record<string, string>> = Object.create(null);
                 for (const [id, layer] of Object.entries(subtree.nodes)) {
                     if (layer.kind !== 'element') continue;
@@ -393,8 +515,7 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
                 inverse.push([applyTokenBinding(edit)]);
                 break;
             case 'set_attributes':
-                inverse.push([{ ...edit, attributes: updateProperties(element(edit.nodeId).attributes, edit.attributes) }]);
-                if (locks && designLayerEditChangesBrandLock(edit)) locks = designLayerLocks(tree);
+                inverse.push([{ ...edit, attributes: updateProperties(mutableElement(edit.nodeId).attributes, edit.attributes) }]);
                 break;
             case 'insert_html':
                 inverse.push(insert(edit, importDesignHtml(edit.html)));
@@ -405,16 +526,17 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
             case 'move': {
                 const from = location(edit.nodeId);
                 checkLock(edit.parentId);
-                if (edit.parentId !== null || locks?.size) {
+                if (edit.parentId !== null || !allowLocked) {
                     const subtree = collectDesignLayerSubtree(tree, edit.nodeId);
-                    checkSubtree(subtree);
+                    checkSubtree(edit.nodeId, subtree);
                     if (edit.parentId !== null && Object.hasOwn(subtree.nodes, edit.parentId)) invalidEdit('A layer cannot move inside itself.');
                 }
-                children(from.parentId).splice(from.index, 1);
-                const to = children(edit.parentId);
+                mutableChildren(from.parentId).splice(from.index, 1);
+                const to = mutableChildren(edit.parentId);
                 const index = edit.index ?? to.length;
                 if (index > to.length) invalidEdit('The layer position is outside its parent.');
                 to.splice(index, 0, edit.nodeId);
+                structuralChanged = true;
                 inverse.push([{ op: 'move', nodeId: edit.nodeId, ...from }]);
                 break;
             }
@@ -433,10 +555,31 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
             }
         }
     }
-    // Both scene writes and inverse operations use this same safe frame boundary.
-    const parsed = DesignFrameV1Schema.safeParse({ ...next, frameRevision: Math.max(revision, frame.frameRevision + 1) });
-    if (!parsed.success) invalidEdit('The batch contains invalid layer properties.');
-    return { frame: parsed.data, inverse: inverse.reverse().flat(), changedModes };
+    // Validate only what changed against the same canonical schemas; unchanged layers keep their admitted object identity.
+    const frameRevision = Math.max(revision, frame.frameRevision + 1);
+    if (!Number.isSafeInteger(frameRevision) || frameRevision <= 0) invalidEdit('The batch contains invalid layer properties.');
+    if (frameStylesDirty) {
+        const parsedStyles = DesignStylesV1Schema.safeParse(frameStyles);
+        if (!parsedStyles.success) invalidEdit('The batch contains invalid layer properties.');
+        frameStyles = parsedStyles.data;
+    }
+    for (const id of insertedIds) {
+        if (!designId.safeParse(id).success) invalidEdit('The batch contains invalid layer properties.');
+    }
+    for (const id of dirtyNodes) {
+        if (!Object.hasOwn(nodes, id)) continue;
+        const parsedLayer = DesignLayerV1Schema.safeParse(nodes[id]);
+        if (!parsedLayer.success) invalidEdit('The batch contains invalid layer properties.');
+        nodes[id] = parsedLayer.data;
+    }
+    if (structuralChanged && !isDesignForest(tree.roots, nodes, layer => layer.kind === 'element' ? layer.children : [])) {
+        invalidEdit('The batch contains invalid layer properties.');
+    }
+    return {
+        frame: { ...frame, frameRevision, styles: frameStyles, stylesheet, layerTree: { roots: tree.roots, nodes } },
+        inverse: inverse.reverse().flat(),
+        changedModes,
+    };
 }
 
 export function editLayers(frame: DesignFrameV1, operations: readonly DesignLayerEditV1[], revision: number, options?: DesignLayerEditOptions) {
@@ -454,7 +597,7 @@ export function editDesignWorkLayers(work: DesignWorkV1, frameId: string, operat
         : work;
     return {
         work: { ...affected, frames: { ...affected.frames, [frameId]: replacement },
-            themeModes: work.themeModes.map(mode => changedModes.get(mode.id) ?? mode) },
+            themeModes: changedModes.size ? work.themeModes.map(mode => changedModes.get(mode.id) ?? mode) : work.themeModes },
         inverse,
     };
 }
