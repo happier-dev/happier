@@ -25,7 +25,7 @@ import { assertSessionEncryptionModeAllowedByEffectiveClientRequirement } from '
 import { encodeBase64 } from '@/api/encryption';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { addSessionInitialAccessTeamShareStatement, buildSessionInitialAccessCreateFields, materializeSessionInitialAccessCreateFields, prepareSessionInitialAccessDataKeyEnvelopes, readSessionTeamCredentialBindingRejectedError, readSessionTeamCredentialBindingUpdateRequiredError, readSessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
-import type { SessionCreationAuthorizationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { deriveRestrictedSpawnSessionCreationTagV1, type SessionCreationAuthorizationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { SessionCreationCorrespondenceConflictError } from '@/api/session/sessionCreationCorrespondenceConflictError';
 import { SESSION_RECORD_ASSOCIATION_CONFLICT } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { buildManagedSessionBirthProofPayloadV1, MANAGED_SESSION_BIRTH_HEADER_V1, readSessionCreationCorrespondence, SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, SESSION_LAUNCH_HEADER_V1, type SessionLaunchHeaderV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -72,15 +72,20 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
   creationAuthorizationToken?: string;
   /** Binds the admitted Action's child-creation proof to the exact birth body posted here. */
   prepareCreationAuthorizationProof?: SessionCreationAuthorizationV1['prepareRequestProof'];
+  /** The installed spawn binds birth to the same Action identity Home uses for its first reads. */
+  restrictedSpawn?: Parameters<typeof deriveRestrictedSpawnSessionCreationTagV1>[0];
   /** Host-only signer for the exact birth request under the admitted Action. */
   authorizeRequest?: (request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>>;
   signal?: AbortSignal;
   validateStatus?: (status: number) => boolean;
 }>): Promise<AxiosResponse<T>> {
   params.signal?.throwIfAborted();
-  const creationAuthorizationProof = await params.prepareCreationAuthorizationProof?.(params.body);
-  const body = creationAuthorizationProof ? { ...params.body, creationAuthorizationProof } : params.body;
-  const managedBirthHeader = readManagedSessionBirthHeader(params.localBirthMachineId, params.token, body);
+  if (params.restrictedSpawn && !params.authorizeRequest) throw new Error('Restricted Session birth requires the admitted Action signer');
+  const creationAuthorizationProof = params.restrictedSpawn ? undefined : await params.prepareCreationAuthorizationProof?.(params.body);
+  const body = params.restrictedSpawn
+    ? { ...params.body, tag: deriveRestrictedSpawnSessionCreationTagV1(params.restrictedSpawn) }
+    : creationAuthorizationProof ? { ...params.body, creationAuthorizationProof } : params.body;
+  const managedBirthHeader = params.restrictedSpawn ? undefined : readManagedSessionBirthHeader(params.localBirthMachineId, params.token, body);
   const launch: SessionLaunchHeaderV1 = {
     ...(params.launchMachineId ? { machineId: params.launchMachineId,
       ...(params.launchInstallationId ? { installationId: params.launchInstallationId } : {}),
@@ -111,7 +116,7 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
       ...requestOriginHeaders(REQUEST_ORIGIN),
       ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
       ...(params.requestLaunchWitness ? { [SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1]: '1' } : {}),
-      ...(params.initialProjectKey !== undefined
+      ...(!params.restrictedSpawn && params.initialProjectKey !== undefined
         ? { [SESSION_BIRTH_PROJECT_HEADER_V1]: encodeURIComponent(JSON.stringify(params.initialProjectKey)) } : {}),
       ...(managedBirthHeader ? { [MANAGED_SESSION_BIRTH_HEADER_V1]: managedBirthHeader } : {}),
       ...(launch.machineId || launch.profileDigest ? { [SESSION_LAUNCH_HEADER_V1]: JSON.stringify(launch) } : {}),
