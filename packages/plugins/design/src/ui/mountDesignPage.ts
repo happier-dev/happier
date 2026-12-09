@@ -137,6 +137,7 @@ export async function mountDesignPage(context: RenderContext) {
             'discussion.list',
             {
                 state: 'active',
+                publicReviewArtifactId: query.artifactId,
                 ...(query.after ? { cursor: query.after } : {}),
                 ...(query.limit !== undefined ? { limit: query.limit } : {}),
             } as JsonValue,

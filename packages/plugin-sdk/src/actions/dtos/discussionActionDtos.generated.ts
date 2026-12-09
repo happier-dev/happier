@@ -54,6 +54,7 @@ export type DiscussionActionInputById = {
         anchorSessionId?: string | undefined;
         anchorDocArtifactId?: string | undefined;
         anchorCanvasArtifactId?: string | undefined;
+        publicReviewArtifactId?: string | undefined;
         creationLocalId?: string | undefined;
         limit?: number | undefined;
         anchorKinds?: ('canvas' | 'doc' | 'session' | 'task')[] | undefined;

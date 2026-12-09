@@ -269,7 +269,12 @@ vi.mock('@/components/plugins/hostedWeb/PluginHostedWebPane', async () => {
                         },
                     }],
                 }
-                : {
+                : subPath === 'notes/routed-record'
+                    ? {
+                        entity: { kind: 'issue', label: 'Foreign Issue', reference: { number: 42 } },
+                        recordRef: { kind: 'issue', id: '42' },
+                    }
+                    : {
                     entity: { kind: 'issue', label: 'Issue B', reference: { number: 2 } },
                     commands: [{
                         title: 'Open issue C',
@@ -615,12 +620,18 @@ function renderComposedSurface(input: Readonly<{
     );
 }
 
-async function establishActiveServer(serverId: string, accountId: string, nativeBundles = false): Promise<void> {
+async function establishActiveServer(
+    serverId: string,
+    accountId: string,
+    nativeBundles = false,
+    additionalRequestOrigins?: readonly string[],
+): Promise<void> {
     const profile = getServerProfileById(serverId);
     if (!profile) throw new Error('Expected the saved fixture Home.');
     connection = await restoreServerAccountForTest({
         serverUrl: profile.serverUrl,
         accountId,
+        ...(additionalRequestOrigins ? { additionalRequestOrigins } : {}),
         request: async (url, init) => {
             const path = new URL(String(url)).pathname;
             if (path === '/health') return Response.json({ status: 'ok' });
@@ -1523,5 +1534,51 @@ describe('CurrentUiContextProvider + PluginSurfaceHost composition', () => {
 
         await screen.unmount();
         expect(currentReader.resolveCurrentUiCommand(commandB)).toBeNull();
+    });
+
+    it('stamps routed Home recordScope on plugin CurrentUiContext publication so active-Home Side Chat cannot pin a foreign-Home record', async () => {
+        const profileB = await upsertServerProfile({
+            serverUrl: 'https://acme.current-ui-routed-b.test',
+            name: 'Routed Home B',
+        });
+        await establishActiveServer(profileB.id, 'account-routed-b');
+        const homeBScope = Object.freeze({ serverId: profileB.id, accountId: 'account-routed-b' });
+
+        const profileA = await upsertServerProfile({
+            serverUrl: 'https://acme.current-ui-active-a.test',
+            name: 'Active Home A',
+        });
+        await establishActiveServer(profileA.id, 'account-active-a', false, [profileB.serverUrl]);
+        const homeAScope = Object.freeze({ serverId: profileA.id, accountId: 'account-active-a' });
+        storage.getState().activateProfileScope(homeAScope);
+        storage.getState().applyMachines([createHydratedPlainMachineFixture({
+            id: CLIENT_ACTION_ORIGIN.materializationRef.machineId,
+            accountId: 'account-routed-b',
+            machine: { activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState },
+        })], false, { sourceServerId: profileB.id });
+
+        let reader: CurrentUiContextReader | null = null;
+        const screen = await renderScreen(renderComposedSurface({
+            serverId: profileB.id,
+            subPath: 'notes/routed-record',
+            onReader: (next) => { reader = next; },
+        }));
+        const currentReader = requireReader(reader);
+        await vi.waitFor(() => {
+            expect(currentReader.readCurrentUiContext()?.entity?.label).toBe('Foreign Issue');
+        });
+
+        // Side Chat on active Home A MUST NOT pin Home B's routed plugin record as local.
+        expect(currentReader.readCurrentRecordRef?.(homeAScope)).toBeNull();
+        expect(currentReader.readCurrentUiContext(undefined, homeAScope)).toBeNull();
+
+        // Readers scoped to routed Home B receive the exact qualified record and snapshot.
+        expect(currentReader.readCurrentRecordRef?.(homeBScope)).toEqual({
+            kind: 'acme.current-ui-composition/issue',
+            id: '42',
+        });
+        expect(currentReader.readCurrentUiContext(undefined, homeBScope)?.entity?.label).toBe('Foreign Issue');
+
+        await screen.unmount();
     });
 });

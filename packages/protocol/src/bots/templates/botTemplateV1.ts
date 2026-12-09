@@ -9,6 +9,7 @@ import { SessionBotFaceV1Schema, SessionBotFaceV1AuthoringSchema, type SessionBo
 import { MachineRecipeReferenceV1Schema } from '../../machines/setup/machineRecipeReferenceV1.js';
 import { RegistryItemPointerV1Schema } from '../../registries/registryContentRefV1.js';
 import { PromptBundleActionEntryV1Schema, validatePromptBundleBodyV1AgainstSchemaId } from '../../prompts/library/promptBundleSchemas.js';
+import { RegistryCopyLineageV1Schema, StorePublishedAsV1Schema } from '../../registries/registryCopyLineageV1.js';
 import { BotTemplateMcpDefinitionV1Schema } from '../../mcp/servers/portableMcpDefinitionV1.js';
 
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
@@ -130,7 +131,11 @@ export type BotTemplateArtifactV1 = z.infer<typeof BotTemplateArtifactV1Schema>;
 const artifactHeaderFields = () => ({ v: z.literal(1), kind: z.literal(BOT_TEMPLATE_ARTIFACT_KIND_V1),
   title: text(), description: z.string(), face: z.optional(SessionBotFaceV1Schema),
   // The ordinary Artifact writer owns this body-derived projection.
-  excerpt: z.optional(z.string()) });
+  excerpt: z.optional(z.string()),
+  /** Recipient-owned Store copy lineage; absent on locally authored templates. */
+  storeCopy: z.optional(z.strictObject({ lineage: RegistryCopyLineageV1Schema })),
+  /** Publisher-owned source listing identity so later edits publish v2 to the same listing. */
+  publishedAs: z.optional(StorePublishedAsV1Schema) });
 export const BotTemplateArtifactHeaderV1Schema = lazyZodSchema(() => z.discriminatedUnion('state', [
   z.strictObject({ ...artifactHeaderFields(), state: z.literal('draft') }),
   z.strictObject({ ...artifactHeaderFields(), state: z.literal('released'), version: BotTemplateVersionV1Schema, changelog: z.string() }),

@@ -3147,13 +3147,23 @@ function PluginSurfaceHostMount(props: Readonly<(
             ? Object.freeze({
                 publish: (enrichment: CurrentUiContextMountedEnrichment | null): boolean => {
                     if (!input.isCurrent()) return false;
-                    retainedEnrichment = enrichment;
-                    hasRetainedEnrichment = enrichment !== null;
+                    // Routed plugin surfaces must never fall back to the active shell Home scope.
+                    if (enrichment && !enrichment.recordScope && !accountLifetime && serverId) {
+                        hasRetainedEnrichment = false;
+                        retainedEnrichment = null;
+                        suspendCurrentUiContext();
+                        return false;
+                    }
+                    const scopedEnrichment = enrichment && !enrichment.recordScope && accountLifetime
+                        ? { ...enrichment, recordScope: accountLifetime.scope }
+                        : enrichment;
+                    retainedEnrichment = scopedEnrichment;
+                    hasRetainedEnrichment = scopedEnrichment !== null;
                     // A child may publish from its own committed layout effect
                     // before this host's layout effect has delivered focus.
                     // Retain only the exact mount's latest bounded data and
                     // expose it once that incumbent presentation fact arrives.
-                    return !canPublish() || getMountPublication()?.publish(enrichment) === true;
+                    return !canPublish() || getMountPublication()?.publish(scopedEnrichment) === true;
                 },
                 clear: (): void => {
                     hasRetainedEnrichment = false;
@@ -3210,7 +3220,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             },
         });
     }, [accountLifetime, baseCreateMountedHostApiHandlers, controllerBindingWithConnectedAccounts.mountedHostApiHandlers?.setUnsavedChanges, controllerFacts.sessionId, currentUiContextMountPublisher, entityDragMountKey, entityDragRuntime, mountedPluginId,
-        configurationTarget?.serverId, configurationTarget?.machineId, configurationTarget?.homeId, configurationTarget?.installationId, router, unsavedChanges]);
+        configurationTarget?.serverId, configurationTarget?.machineId, configurationTarget?.homeId, configurationTarget?.installationId, router, serverId, unsavedChanges]);
     const { approval: pluginActionApproval, pendingApproval, execute: defaultPluginActionExecute } = usePluginSurfaceActionApproval({
         accountLifetime,
         scopeKey: JSON.stringify([accountLifetime?.scope ?? null, mountedSurfaceId, surfaceTargetAuthorityKey, props.mountInstanceKey ?? null]),

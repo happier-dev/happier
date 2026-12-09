@@ -1,6 +1,7 @@
 import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, hashRegistryCopyContentV1, isWave2CommunityArtifactKindV1, materializeRegistryWorkflowV1,
   type RegistryItemPointerV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
+import { readBotTemplateArtifactV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { buildWidgetDefinitionArtifactHeaderV1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import { WidgetDefinitionV1StoredSchema } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
@@ -117,6 +118,10 @@ export async function adoptStoreWave2Artifact(
       storeCopy,
     };
     nextBody = JSON.stringify(remapped);
+  } else if (kind === 'botTemplate') {
+    if (!readBotTemplateArtifactV1({ header: nextHeader, body: nextBody })) {
+      throw new Error('invalid_payload');
+    }
   }
   const account = await captureLazyActionAccountContext(recipient.scope.serverId, undefined, undefined, recipient.scope);
   try {

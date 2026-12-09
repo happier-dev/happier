@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  BOT_TEMPLATE_ARTIFACT_KIND_V1,
+  BotTemplateArtifactV1Schema,
+  BotTemplateContentV1Schema,
+  projectBotTemplateArtifactHeaderV1,
+  readBotTemplateArtifactV1,
+} from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import {
   buildWidgetDefinitionArtifactHeaderV1,
   readWidgetDefinitionArtifactSummaryV1,
   readWidgetDefinitionArtifactV1,
@@ -131,5 +138,69 @@ describe('adoptStoreWave2Artifact (R9)', () => {
     expect(written!.header.storeCopy).toMatchObject({
       lineage: { source },
     });
+  });
+
+  it('produces a Bot template artifact accepted by readBotTemplateArtifactV1', async () => {
+    const source = { sourceId: 'community', itemId: 'garden-bot', version: '1.0.0' };
+    const botArtifact = BotTemplateArtifactV1Schema.parse({
+      v: 1,
+      state: 'released',
+      release: {
+        v: 1,
+        version: '1.0.0',
+        releasedAtMs: 1_700_000_000_000,
+        changelog: 'Initial release',
+        content: BotTemplateContentV1Schema.parse({
+          v: 1,
+          identity: { name: 'Garden Bot', description: 'Helpful gardening advisor' },
+          instructions: { markdown: 'Give practical native-plant advice.' },
+          memoryRules: [],
+          skills: [],
+          needs: { software: [], connectedAccounts: [], mcpServers: [] },
+        }),
+      },
+    });
+    const sourceHeader = projectBotTemplateArtifactHeaderV1(botArtifact);
+
+    mockExecute.mockResolvedValueOnce({
+      ok: true,
+      result: {
+        item: {
+          summary: { sourceId: 'community', itemId: 'garden-bot', kind: 'botTemplate', title: 'Garden Bot', version: '1.0.0' },
+          payload: {
+            kind: 'botTemplate',
+            version: '1.0.0',
+            artifactKind: BOT_TEMPLATE_ARTIFACT_KIND_V1,
+            header: sourceHeader,
+            body: JSON.stringify(botArtifact),
+          },
+          fetchedAt: 1,
+        },
+      },
+    });
+
+    let written: { artifactId: string; header: Record<string, unknown>; body: string } | undefined;
+    mockCreateArtifactDocument.mockImplementationOnce(async (args: { artifactId: string; header: Record<string, unknown>; body: string }) => {
+      written = args;
+      return {
+        artifactId: args.artifactId,
+        artifact: { id: args.artifactId, isDecrypted: true, headerVersion: 1, bodyVersion: 1 },
+        revision: { headerVersion: 1, bodyVersion: 1 },
+      };
+    });
+
+    const createdId = await adoptStoreWave2Artifact('botTemplate', source, recipient);
+
+    expect(createdId).toEqual(expect.any(String));
+    expect(written).toBeDefined();
+    expect(written!.header.storeCopy).toMatchObject({
+      lineage: { source },
+    });
+    // Canonical Bot template reader MUST accept the adopted Bot release cleanly.
+    const parsedBot = readBotTemplateArtifactV1({
+      header: written!.header,
+      body: written!.body,
+    });
+    expect(parsedBot).toEqual(botArtifact);
   });
 });

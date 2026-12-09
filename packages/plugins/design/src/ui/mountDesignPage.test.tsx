@@ -579,6 +579,116 @@ it('wires fetchPublicReviewDiscussions through owner-admitted discussion.list so
     expect(executeAction).toHaveBeenCalledWith('discussion.read', expect.objectContaining({ discussionId: 'disc-revoked-1' }), expect.anything());
 });
 
+it('scopes fetchPublicReviewDiscussions strictly to the requested preview artifactId so comments from Work B never appear under Work A', async () => {
+    const { root, artifact, context, discussions } = studioFixture(1440);
+    const makeDiscussion = (id: string, shareId: string, text: string, reviewer: string) => ({
+        id,
+        ownerAccountId: 'owner',
+        encryptionMode: 'plain' as const,
+        anchor: null,
+        access: 'owner' as const,
+        keyReadiness: true,
+        dataEncryptionKey: null,
+        creationLocalId: null,
+        title: 'Public review',
+        latestMessage: {
+            id: `msg-${id}`,
+            localId: null,
+            seq: 1,
+            authorAccountId: null,
+            accountActor: null,
+            producerV1: { v: 1 as const, kind: 'public_share_guest' as const, shareId },
+            content: { v: 1 as const, parts: [{ t: 'text' as const, text }], publicReview: { name: reviewer } },
+            createdAt: 1_700_000_000_000,
+        },
+        messageSeq: 1,
+        lastReadSeq: 0,
+        unreadCount: 1,
+        unreadMentionCount: 0,
+        recentAuthorAccountIds: [],
+        archivedAt: null,
+        capabilities: {
+            postMessages: true,
+            rename: true,
+            archive: true,
+            restore: false,
+            askAgent: false,
+            sendToSession: false,
+            manageAccess: true,
+            leave: false,
+        },
+    });
+    const workADiscussion = makeDiscussion('disc-work-a', 'share-a', 'Work A feedback', 'Alice');
+    const workBDiscussion = makeDiscussion('disc-work-b', 'share-b', 'Work B feedback', 'Bob');
+    const executeAction = vi.fn(async (id: string, input: Record<string, unknown>) => {
+        if (id === 'artifact.get') return { artifact };
+        if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+        if (id === DESIGN_ACTION_IDS.commentsList) return discussions;
+        if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'preview-work-a' }] };
+        if (id === 'artifact.public_link.list') return { publicShares: [] };
+        if (id === 'discussion.list') {
+            const scoped = input.publicReviewArtifactId === 'preview-work-a'
+                ? [workADiscussion]
+                : input.publicReviewArtifactId === 'preview-work-b'
+                    ? [workBDiscussion]
+                    : [workADiscussion, workBDiscussion];
+            return {
+                v: 1,
+                serverId: 'home',
+                nextCursor: null,
+                incomplete: false,
+                discussions: scoped,
+            };
+        }
+        if (id === 'discussion.read' && (input.discussionId === 'disc-work-a' || input.discussionId === 'disc-work-b')) {
+            const isWorkA = input.discussionId === 'disc-work-a';
+            return {
+                v: 1,
+                serverId: 'home',
+                discussionId: input.discussionId,
+                messageSeq: 1,
+                hasMoreOlder: false,
+                incomplete: false,
+                messages: [
+                    {
+                        id: isWorkA ? 'msg-disc-work-a' : 'msg-disc-work-b',
+                        discussionId: input.discussionId,
+                        localId: null,
+                        seq: 1,
+                        authorAccountId: null,
+                        accountActor: null,
+                        producerV1: { v: 1, kind: 'public_share_guest', shareId: isWorkA ? 'share-a' : 'share-b' },
+                        mentionedAccountIds: [],
+                        messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId: input.discussionId }, messageId: isWorkA ? 'msg-disc-work-a' : 'msg-disc-work-b' },
+                        content: { v: 1, parts: [{ t: 'text', text: isWorkA ? 'Work A feedback' : 'Work B feedback' }], publicReview: { name: isWorkA ? 'Alice' : 'Bob' } },
+                        createdAt: 1_700_000_000_000,
+                    },
+                ],
+            };
+        }
+        throw new Error(`unexpected action: ${id} (${JSON.stringify(input)})`);
+    });
+    await act(() => mountDesignPageFixture({ ...context, hostApi: { executeAction } }));
+    const commentsTab = [...root.querySelectorAll<HTMLButtonElement>('button[role="tab"]')]
+        .find(btn => btn.textContent?.includes('Comments'));
+    expect(commentsTab).toBeTruthy();
+    await act(async () => { commentsTab!.click(); });
+    await vi.waitFor(() => {
+        expect(root.textContent).toContain('Work A feedback');
+    });
+    expect(root.textContent).not.toContain('Work B feedback');
+    expect(executeAction).toHaveBeenCalledWith(
+        'discussion.list',
+        expect.objectContaining({ state: 'active', publicReviewArtifactId: 'preview-work-a' }),
+        expect.anything(),
+    );
+    expect(executeAction).not.toHaveBeenCalledWith(
+        'discussion.read',
+        expect.objectContaining({ discussionId: 'disc-work-b' }),
+        expect.anything(),
+    );
+});
+
 it('routes figma and assets starters to their respective intake views instead of the DESIGN.md importer', async () => {
     const executeAction = vi.fn(async (id: string) => {
         if (id === DESIGN_ACTION_IDS.importFigma) return { artifactId: 'imported-figma-1', diagnostics: [] };

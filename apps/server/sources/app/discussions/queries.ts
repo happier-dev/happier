@@ -502,6 +502,7 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
             const discussions: DiscussionSummaryV1[] = [];
             const anchorKind = discussionJsonText(sql.sql`d.${name('anchorV1')}`, ['kind']);
             const exactSelector = artifactAnchor !== undefined || input.anchorSessionId !== undefined
+                || input.publicReviewArtifactId !== undefined
                 || input.creationLocalId !== undefined || input.sharedWithTeamId !== undefined;
             const kindPredicate = input.anchorKinds !== undefined
                 ? sql.sql`AND ${anchorKind} IN (${sql.join(input.anchorKinds)})`
@@ -528,6 +529,7 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                         ${artifactAnchor === undefined ? sql.empty : sql.sql`AND ${anchorKind} = ${artifactAnchor.kind}
                             AND ${discussionJsonText(sql.sql`d.${name('anchorV1')}`, [artifactAnchor.kind, 'ref', 'artifactId'])} = ${artifactAnchor.artifactId}`}
                         ${input.anchorSessionId ? sql.sql`AND d.${name('anchorSessionId')} = ${input.anchorSessionId}` : sql.empty}
+                        ${input.publicReviewArtifactId ? sql.sql`AND d.${name('ownerAccountId')} = ${input.actorAccountId} AND d.${name('publicReviewArtifactId')} = ${input.publicReviewArtifactId}` : sql.empty}
                         ${input.creationLocalId ? sql.sql`AND d.${name('createdByAccountId')} = ${input.actorAccountId} AND d.${name('creationLocalId')} = ${input.creationLocalId}` : sql.empty}
                         ${frontier ? sql.sql`AND (d.${name('lastMessageAt')} < ${position} OR (d.${name('lastMessageAt')} = ${position} AND d.${name('id')} < ${frontier.id}))` : sql.empty}
                     ORDER BY d.${name('lastMessageAt')} DESC, d.${name('id')} DESC LIMIT ${take + 1}`);
@@ -577,6 +579,7 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                                 ...(frontier ? [buildDiscussionListCursorPredicate(frontier)] : [])],
                             archivedAt: state === 'archived' ? { not: null } : null,
                             ...(input.anchorSessionId ? { anchorSessionId: input.anchorSessionId } : {}),
+                            ...(input.publicReviewArtifactId ? { ownerAccountId: input.actorAccountId, publicReviewArtifactId: input.publicReviewArtifactId } : {}),
                             ...(input.creationLocalId ? { createdByAccountId: input.actorAccountId, creationLocalId: input.creationLocalId } : {}),
                         }, select: { id: true, lastMessageAt: true }, orderBy: [{ lastMessageAt: 'desc' }, { id: 'desc' }], take: take + 1,
                     });

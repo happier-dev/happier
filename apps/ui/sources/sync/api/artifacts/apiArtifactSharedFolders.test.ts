@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 
 import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import {
   createArtifactSharedFolder,
   listArtifactSharedFolders,
@@ -230,5 +231,77 @@ describe('apiArtifactSharedFolders', () => {
     const moved = await placeArtifactInSharedFolder(scope, 'art-plain', null);
     expect(moved.ok).toBe(true);
     expect(committed).toHaveLength(1);
+  });
+
+  it('honors expected Account scope and catches encryption setup failures inside keyPreparation.failedArtifactIds after placement commits', async () => {
+    let placementCalls = 0;
+    let encryptionCalls = 0;
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId: ownerAccountId, accountMode: 'e2ee', currentAccount: true }],
+      route: (request) => {
+        if (request.path === '/v1/artifacts/art-e2ee/folder' && request.method === 'PUT') {
+          placementCalls += 1;
+          return Response.json({
+            folder: {
+              id: 'folder-1',
+              name: 'Design Specs',
+              parentId: null,
+              projectKey: null,
+              ownerAccountId,
+              access: 'owner',
+            },
+            prepare: [{ artifactId: 'art-e2ee', recipientAccountIds: ['acct-bob'] }],
+          });
+        }
+        if (request.path === '/v1/account/encryption/currentness' && request.method === 'GET') {
+          encryptionCalls += 1;
+          return Response.json({ error: 'encryption_unavailable' }, { status: 503 });
+        }
+        return undefined;
+      },
+    });
+    const scope = { serverId: served.homes.home!.id, accountId: ownerAccountId };
+    invalidateAccountEncryptionModeCache(served.homes.home!.id);
+
+    // Placement commits on the server; encryption setup failure must NOT escape as an uncaught rejection.
+    const placed = await placeArtifactInSharedFolder(scope, 'art-e2ee', 'folder-1');
+    expect(placementCalls).toBe(1);
+    expect(encryptionCalls).toBeGreaterThanOrEqual(1);
+    expect(placed).toEqual({
+      ok: true,
+      value: {
+        folder: expect.objectContaining({ id: 'folder-1', name: 'Design Specs' }),
+        keyPreparation: {
+          preparedPairs: 0,
+          skippedPlain: 0,
+          failedArtifactIds: ['art-e2ee'],
+        },
+      },
+    });
+  });
+
+  it('refuses to open keys under a mismatched Account scope and records failedArtifactIds instead of opening wrong Account keys', async () => {
+    const censusReads: string[] = [];
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId: ownerAccountId, currentAccount: true }],
+      route: (request) => {
+        if (request.path === '/v1/artifacts/art-e2ee/access/recipients' && request.method === 'GET') {
+          censusReads.push(request.path);
+          return Response.json({ error: 'unexpected_wrong_account_read' }, { status: 500 });
+        }
+        return undefined;
+      },
+    });
+    const wrongAccountScope = { serverId: served.homes.home!.id, accountId: 'account-other' };
+    const { prepareSharedFolderArtifactKeys } = await import('./apiArtifactSharedFolders');
+    const outcome = await prepareSharedFolderArtifactKeys(wrongAccountScope, [
+      { artifactId: 'art-e2ee', recipientAccountIds: ['acct-bob'] },
+    ]);
+    expect(censusReads).toEqual([]);
+    expect(outcome).toEqual({
+      preparedPairs: 0,
+      skippedPlain: 0,
+      failedArtifactIds: ['art-e2ee'],
+    });
   });
 });

@@ -72,6 +72,27 @@ describe('Bot template release boundary', () => {
       expect(readBotTemplateArtifactV1({ header, body })).toEqual(artifact);
     }
   });
+
+  it('accepts optional Store copy lineage and publishedAs metadata on Bot template headers', () => {
+    const source = draft();
+    if (source.state !== 'draft') throw new Error('fixture must be a draft');
+    const released = { v: 1 as const, state: 'released' as const, release: projectBotTemplateReleaseV1(source, metadata) };
+    const body = JSON.stringify(released);
+    const header = {
+      ...projectBotTemplateArtifactHeaderV1(released),
+      storeCopy: {
+        lineage: {
+          source: { sourceId: 'community', itemId: 'garden-bot', version: '1.0.0' },
+          baseContentHash: 'a'.repeat(64),
+        },
+      },
+      publishedAs: {
+        indexUrl: 'https://store.happier.dev',
+        listingId: 'garden-bot',
+      },
+    };
+    expect(readBotTemplateArtifactV1({ header, body })).toEqual(released);
+  });
   it('allows selected template headers while ordinary browsing still excludes them', () => {
     expect(artifactActionListSelectionV1({ kinds: ['bot_template.v1'] }).kinds).toEqual(['bot_template.v1']);
     expect(artifactActionListSelectionV1({}).browserListed).toBe(true);

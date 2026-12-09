@@ -26,6 +26,8 @@ export const DiscussionListQueryV1Schema = lazyZodSchema(() => z.strictObject({
   /** Preparation for one Doc in the authenticated Home; never an archived count. */
   anchorDocArtifactId: z.optional(DiscussionIdSchema),
   anchorCanvasArtifactId: z.optional(DiscussionIdSchema),
+  /** Owner-scoped public review history for one Artifact in the authenticated Home. */
+  publicReviewArtifactId: z.optional(DiscussionIdSchema),
   anchorTask: z.optional(z.pipe(z.transform(value => {
     if (typeof value !== 'string') return value;
     try { return JSON.parse(value) as unknown; } catch { return undefined; }
@@ -37,7 +39,7 @@ export const DiscussionListQueryV1Schema = lazyZodSchema(() => z.strictObject({
 z.refine(value => value.anchorDocArtifactId === undefined || value.anchorCanvasArtifactId === undefined,
   'Select one Artifact source'),
 z.refine(value => !value.anchorTask || (value.anchorSessionId === undefined && value.anchorDocArtifactId === undefined
-  && value.anchorCanvasArtifactId === undefined
+  && value.anchorCanvasArtifactId === undefined && value.publicReviewArtifactId === undefined
   && value.anchorKinds === undefined && value.creationLocalId === undefined && value.sharedWithTeamId === undefined
   && value.cursor === undefined && value.limit === undefined), 'A Task anchor selects one Discussion')));
 export type DiscussionListQueryV1 = z.infer<typeof DiscussionListQueryV1Schema>;

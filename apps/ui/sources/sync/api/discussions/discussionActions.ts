@@ -444,6 +444,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
             const listRead = actionId === 'discussion.list' ? DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.list'].parse(input) : undefined;
             const archiveDemand = listRead?.state === 'active' && listRead.cursor === undefined
                 && listRead.anchorDocArtifactId === undefined && listRead.anchorCanvasArtifactId === undefined
+                && listRead.publicReviewArtifactId === undefined
                 && listRead.creationLocalId === undefined && listRead.anchorTask === undefined;
             const payload = byteUpload ? await requestDiscussionAttachmentUpload(dispatchOptions, byteUpload.metadata, byteUpload.segments, signal)
                 : await readJson(dispatchOptions, actionId, input, signal, body,

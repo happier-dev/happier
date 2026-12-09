@@ -121,17 +121,18 @@ export async function prepareSharedFolderArtifactKeys(
     return { preparedPairs: 0, skippedPlain: 0, failedArtifactIds: [] };
   }
 
-  const accountContext = options.openDataKey
-    ? null
-    : await captureLazyActionAccountContext(scope.serverId, options.signal, undefined, scope);
-  const transport = accountContext
-    ? null
-    : await captureActionAccountTransport(scope, options.signal);
+  let accountContext: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | null = null;
+  let transport: Awaited<ReturnType<typeof captureActionAccountTransport>> | null = null;
   const artifactDataKeys: ArtifactDataKeyCache = new Map();
   let preparedPairs = 0;
   let skippedPlain = 0;
   const failedArtifactIds: string[] = [];
   try {
+    if (options.openDataKey) {
+      transport = await captureActionAccountTransport(scope, options.signal);
+    } else {
+      accountContext = await captureLazyActionAccountContext(scope.serverId, options.signal, undefined, scope);
+    }
     const credentials = accountContext ? accountContext.credentials : transport!.credentials;
     const request = accountContext ? accountContext.request : transport!.request;
     const accessApi = createArtifactAccessApi(credentials, {
@@ -194,6 +195,8 @@ export async function prepareSharedFolderArtifactKeys(
         failedArtifactIds.push(artifactId);
       }
     }
+  } catch {
+    return { preparedPairs, skippedPlain, failedArtifactIds: [...byArtifact.keys()] };
   } finally {
     accountContext?.dispose();
     transport?.dispose();
