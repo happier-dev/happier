@@ -69,7 +69,7 @@ export const KIRO_PLUGIN = definePlugin({
             nativeRoots: { user: [['.kiro', 'skills']], project: [['.kiro', 'skills']] } },
           sessions: {
             open: ['create', 'resume'],
-            delivery: ['newTurn', 'followUp'],
+            delivery: ['newTurn', 'steer', 'followUp'],
             cancel: true,
             executionRunContext: { versions: [1] },
           },

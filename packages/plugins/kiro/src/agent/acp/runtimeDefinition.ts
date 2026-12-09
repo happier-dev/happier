@@ -4,10 +4,28 @@ import type { AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runt
 import { KIRO_ACP_STDERR_RULES } from './transport.js';
 
 const CHECKPOINT_KIND = 'kiro_user_message_id';
+const KIRO_STEER_METHOD = '_session/steer';
 
 export const KIRO_ACP_RUNTIME_DEFINITION = Object.freeze({
   modelConfigOptionId: 'model',
   stderrRules: KIRO_ACP_STDERR_RULES,
+  delivery: {
+    steer: {
+      method: KIRO_STEER_METHOD,
+      isSupported(capabilities) {
+        if (!isRecord(capabilities) || !isRecord(capabilities._meta)) return false;
+        const { kiro } = capabilities._meta;
+        return isRecord(kiro) && Array.isArray(kiro.extensionMethods)
+          && kiro.extensionMethods.includes(KIRO_STEER_METHOD);
+      },
+      buildParams({ providerSessionId, content }) {
+        const [block] = content;
+        if (content.length !== 1 || !isRecord(block) || block.type !== 'text' || typeof block.text !== 'string') return null;
+        return { sessionId: providerSessionId, message: block.text };
+      },
+      isAccepted: response => isRecord(response) && response.queued === true,
+    },
+  },
   history: {
     projectSessionInfoProviderCheckpoint(input) {
       if (!isRecord(input) || !isRecord(input._meta)) return null;
