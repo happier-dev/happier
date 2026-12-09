@@ -1,10 +1,18 @@
 type Parser = typeof import('css-tree/lib/parser')['default'];
+type ReadNativeThemeCssLayers = typeof import('./prepareThemeCss')['readNativeThemeCssLayers'];
 let parser: Parser | undefined;
+let nativeThemeCssLayersReader: ReadNativeThemeCssLayers | undefined;
 let acquisition: Promise<void> | undefined;
 
 /** The parser-only chunk is acquired by a nonempty CSS preparation, never startup imports. */
 export function acquireThemeCssParser(): Promise<void> {
-    return acquisition ??= import('css-tree/lib/parser').then(module => { parser = module.default; }).catch(error => {
+    return acquisition ??= Promise.all([
+        import('css-tree/lib/parser'),
+        import('./prepareThemeCss'),
+    ]).then(([parserModule, prepareModule]) => {
+        parser = parserModule.default;
+        nativeThemeCssLayersReader = prepareModule.readNativeThemeCssLayers;
+    }).catch(error => {
         acquisition = undefined;
         throw error;
     });
@@ -12,6 +20,13 @@ export function acquireThemeCssParser(): Promise<void> {
 
 export function isThemeCssParserAcquired(): boolean {
     return parser !== undefined;
+}
+
+export function readAcquiredNativeThemeCssLayers(
+    layers: Parameters<ReadNativeThemeCssLayers>[0],
+    mode: Parameters<ReadNativeThemeCssLayers>[1],
+): ReturnType<ReadNativeThemeCssLayers> {
+    return nativeThemeCssLayersReader ? nativeThemeCssLayersReader(layers, mode) : null;
 }
 
 export type CssPosition = Readonly<{ offset: number; line: number; column: number }>;

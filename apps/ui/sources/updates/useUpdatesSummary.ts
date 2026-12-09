@@ -59,39 +59,16 @@ export function useUpdatesSummary(): UpdatesSummary {
     return published.current;
 }
 
-const NOTHING_TO_SHOW: UpdatesSummary = {
-    actionableCount: 0,
-    manualCount: 0,
-    failedCount: 0,
-    runningCount: 0,
-    phase: 'none',
-    status: 'upToDate',
-    visible: false,
-};
+import {
+    NOTHING_TO_SHOW,
+    registerUpdatesSummaryRuntime,
+    UpdatesSummaryProvider,
+    useSharedUpdatesSummary,
+} from './updatesSummaryContext';
 
-/** Hosts without the provider (the pet overlay webview) show no Updates entry. */
-const UpdatesSummaryContext = React.createContext<UpdatesSummary>(NOTHING_TO_SHOW);
+export { UpdatesSummaryProvider, useSharedUpdatesSummary };
 
-/**
- * Computes the summary once for the whole app shell; every always-mounted entry (sidebar pill,
- * collapsed rail, phone header, Settings row, tray) reads it through `useSharedUpdatesSummary`
- * instead of rebuilding every machine's rows itself (the inbox summary pattern).
- */
-export function UpdatesSummaryProvider(props: Readonly<{ children: React.ReactNode; enabled?: boolean }>) {
-    const enabled = props.enabled !== false;
-    const [summary, setSummary] = React.useState(NOTHING_TO_SHOW);
-    const publish = React.useCallback((next: UpdatesSummary) => {
-        setSummary(previous => isSameUpdatesSummary(previous, next) ? previous : next);
-    }, []);
-
-    // Own the subscriptions separately so a sign-in transition keeps the current route mounted.
-    return React.createElement(UpdatesSummaryContext.Provider, { value: enabled ? summary : NOTHING_TO_SHOW },
-        props.children,
-        enabled ? React.createElement(UpdatesSummaryRuntime, { publish }) : null,
-    );
-}
-
-function UpdatesSummaryRuntime(props: Readonly<{ publish: (summary: UpdatesSummary) => void }>) {
+export function UpdatesSummaryRuntime(props: Readonly<{ publish: (summary: UpdatesSummary) => void }>) {
     const { publish } = props;
     const summary = useUpdatesSummary();
     React.useLayoutEffect(() => { publish(summary); }, [publish, summary]);
@@ -99,6 +76,4 @@ function UpdatesSummaryRuntime(props: Readonly<{ publish: (summary: UpdatesSumma
     return null;
 }
 
-export function useSharedUpdatesSummary(): UpdatesSummary {
-    return React.useContext(UpdatesSummaryContext);
-}
+registerUpdatesSummaryRuntime(UpdatesSummaryRuntime);

@@ -95,15 +95,16 @@ export function HappierDataMetric(props: HappierDataMetricProps) {
   const text = useHappierDataTextStyles(props.theme);
   const typography = useOptionalHappierUiTypography();
   const chartInteractionAvailable = useChartInteractionAvailable();
-  const exact = formatHappierDataValue(props.value, text.locale);
-  const value =
-    typeof props.value === 'number' &&
-    Number.isFinite(props.value) &&
-    props.valueFormatter
+  const exact = props.pending ? '' : formatHappierDataValue(props.value, text.locale);
+  const value = props.pending
+    ? ''
+    : typeof props.value === 'number' &&
+        Number.isFinite(props.value) &&
+        props.valueFormatter
       ? props.valueFormatter(props.value)
       : exact;
-  const preciseValue = formatHappierDataValueWithPrecision(exact, value);
-  const spokenValue = [props.qualifier, preciseValue, props.unit].filter(Boolean).join(' ');
+  const preciseValue = props.pending ? '' : formatHappierDataValueWithPrecision(exact, value);
+  const spokenValue = props.pending ? '' : [props.qualifier, preciseValue, props.unit].filter(Boolean).join(' ');
   const accessibilityLabel = props.pending ? props.label : describeHappierDataFact(
     props.label, spokenValue,
     props.comparison ? `${props.comparison.value} ${props.comparison.label}` : null,
@@ -137,9 +138,11 @@ export function HappierDataMetric(props: HappierDataMetricProps) {
   const inlineUnit = size !== 'default' && !props.pending && props.unit;
   // A number is bound to the unit that follows it, so a narrow cell wraps between "3 h" and
   // "22 min" and never leaves "min" alone on a line.
-  const shown = bindNumbersToUnits(
-    props.unit && !inlineUnit ? `${value} ${props.unit}` : value,
-  );
+  const shown = props.pending
+    ? ''
+    : bindNumbersToUnits(
+        props.unit && !inlineUnit ? `${value} ${props.unit}` : value,
+      );
   const comparison = props.pending ? (props.comparison || props.comparisonRoom ? (
     <HappierSkeletonTitle theme={props.theme} lineHeight={text.caption.lineHeight ?? props.theme.typography.caption.lineHeight} line="meta" />
   ) : null) : props.comparison ? (

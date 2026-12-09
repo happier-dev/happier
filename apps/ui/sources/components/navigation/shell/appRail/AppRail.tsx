@@ -28,7 +28,7 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { t, type TranslationKeyNoParams } from '@/text';
-import { useSharedUpdatesSummary } from '@/updates/useUpdatesSummary';
+import { useSharedUpdatesSummary } from '@/updates/updatesSummaryContext';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { SidebarFooterPopoverButton, type SidebarFooterDestination, type SidebarFooterPopoverContentProps, type SidebarFooterPopoverTrigger } from '../sidebarFooter/SidebarFooterPopoverButton';

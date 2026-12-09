@@ -5,7 +5,6 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { UiContributedActionExecuteRequestV1Schema, UiContributedActionExecuteResponseV1Schema } from '@happier-dev/protocol/plugins/actions/clientInvocationV1';
 import type { MessageActionReferenceV1 } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import type { ActionDefinitionSummaryV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
@@ -699,6 +698,14 @@ export function useCurrentUiContextVoiceToolPort(): CurrentUiContextVoiceToolPor
     return React.useMemo(() => createPort('voice'), [createPort]);
 }
 
+let clientInvocationSchemasPromise: Promise<typeof import('@happier-dev/protocol/plugins/actions/clientInvocationV1')> | null = null;
+function loadClientInvocationSchemas(): Promise<typeof import('@happier-dev/protocol/plugins/actions/clientInvocationV1')> {
+    return clientInvocationSchemasPromise ??= import('@happier-dev/protocol/plugins/actions/clientInvocationV1').catch((error) => {
+        clientInvocationSchemasPromise = null;
+        throw error;
+    });
+}
+
 /** Strict reverse ingress; execution still enters the ordinary Action front door. */
 export function createCurrentUiContributedActionRpcHandler(input: Readonly<{
     machineId: string;
@@ -710,6 +717,10 @@ export function createCurrentUiContributedActionRpcHandler(input: Readonly<{
     execute: PluginSurfaceHostActionExecute;
 }>) {
     return async (params: unknown, context?: Readonly<{ signal: AbortSignal }>) => {
+        const {
+            UiContributedActionExecuteRequestV1Schema,
+            UiContributedActionExecuteResponseV1Schema,
+        } = await loadClientInvocationSchemas();
         const parsed = UiContributedActionExecuteRequestV1Schema.safeParse(params);
         if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters', actionHandlerInvocation: 'notStarted' };
         const request = parsed.data;

@@ -7,7 +7,15 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { teamSetupStepId, type TeamAddress } from '@/sync/domains/teams/teamAddress';
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
-import { openTeamSetupFirstTask, prepareTeamSetupPlan, runTeamSetupPlan, type TeamSetupActionContext, type TeamSetupTarget, type TeamSetupRunResult } from './teamSetupPlan';
+import type { openTeamSetupFirstTask, prepareTeamSetupPlan, runTeamSetupPlan, TeamSetupActionContext, TeamSetupTarget, TeamSetupRunResult } from './teamSetupPlan';
+
+let teamSetupPlanModulePromise: Promise<typeof import('./teamSetupPlan')> | null = null;
+function loadTeamSetupPlanModule(): Promise<typeof import('./teamSetupPlan')> {
+    return teamSetupPlanModulePromise ??= import('./teamSetupPlan').catch((error) => {
+        teamSetupPlanModulePromise = null;
+        throw error;
+    });
+}
 
 export type TeamSetupBatchSelection = Readonly<{
     team: TeamAddress;
@@ -67,11 +75,12 @@ export function useTeamSetupPlan(executeAction: FrontDoorActionExecute, context:
             return true;
         };
         return { complete,
-        prepare: (input: Omit<Parameters<typeof prepareTeamSetupPlan>[0], 'executeAction' | 'context'>) =>
-            prepareTeamSetupPlan({ ...input, executeAction, context }),
+        prepare: async (input: Omit<Parameters<typeof prepareTeamSetupPlan>[0], 'executeAction' | 'context'>) =>
+            (await loadTeamSetupPlanModule()).prepareTeamSetupPlan({ ...input, executeAction, context }),
         run: async (input: Omit<Parameters<typeof runTeamSetupPlan>[0], 'executeAction' | 'context' | 'actionRequestId'>
             & Readonly<{ selection?: TeamSetupBatchSelection }>) => {
             const { selection: selected, ...run } = input;
+            const { runTeamSetupPlan } = await loadTeamSetupPlanModule();
             if (!selected) return runTeamSetupPlan({ ...run, executeAction, context });
             const sourcesById = new Map(selected.sources.map(source => [source.id, source]));
             const actionRequestId = randomUUID();
@@ -135,8 +144,8 @@ export function useTeamSetupPlan(executeAction: FrontDoorActionExecute, context:
                 setBatch(current => current?.selection === selection ? { ...current, running: false, settlement } : current);
             }
         },
-        openFirstTask: (input: Omit<Parameters<typeof openTeamSetupFirstTask>[0], 'executeAction' | 'context'>) =>
-            openTeamSetupFirstTask({ ...input, executeAction, context }),
+        openFirstTask: async (input: Omit<Parameters<typeof openTeamSetupFirstTask>[0], 'executeAction' | 'context'>) =>
+            (await loadTeamSetupPlanModule()).openTeamSetupFirstTask({ ...input, executeAction, context }),
         };
     }, [executeAction, context]);
     return React.useMemo(() => ({ ...actions, batch }), [actions, batch]);

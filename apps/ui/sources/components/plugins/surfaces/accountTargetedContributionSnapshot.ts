@@ -26,6 +26,7 @@ type CachedDeclarationFingerprint = Readonly<{
 }>;
 
 type CachedTargetedAdmissionEntry = Readonly<{
+    scopeKey: string | null;
     declarations: readonly CachedDeclarationFingerprint[];
     unavailablePlugins: TargetedContributionManifestSnapshot['unavailablePlugins'];
     result: ReturnType<typeof resolveManifestTargetedContributions>;
@@ -109,20 +110,27 @@ function scopeTargetedDeclarations(
 const MAX_CACHED_TARGETED_ADMISSION_ENTRIES = 32;
 const cachedTargetedAdmissions: CachedTargetedAdmissionEntry[] = [];
 
+const serializedOperationSourcesCache = new WeakMap<object, string>();
+
 function serializeOperationSources(
     sources: TargetedContributionManifestDeclaration['operationSourcesByContributionId'],
 ): string {
     if (!sources) return '';
+    const cached = serializedOperationSourcesCache.get(sources);
+    if (cached !== undefined) return cached;
     const contributionIds = Object.keys(sources).sort();
-    if (contributionIds.length === 0) return '';
-    return contributionIds.map((contributionId) => {
-        const roles = sources[contributionId]!;
-        const entries = Object.keys(roles).sort().map((role) => {
-            const op = roles[role]!;
-            return `${role}:${op.occurrenceId}:${op.localId}:${op.unavailable ? '1' : '0'}`;
-        }).join(',');
-        return `${contributionId}=${entries}`;
-    }).join(';');
+    const serialized = contributionIds.length === 0
+        ? ''
+        : contributionIds.map((contributionId) => {
+            const roles = sources[contributionId]!;
+            const entries = Object.keys(roles).sort().map((role) => {
+                const op = roles[role]!;
+                return `${role}:${op.occurrenceId}:${op.localId}:${op.unavailable ? '1' : '0'}`;
+            }).join(',');
+            return `${contributionId}=${entries}`;
+        }).join(';');
+    serializedOperationSourcesCache.set(sources, serialized);
+    return serialized;
 }
 
 function sameOptionalSourceCustody(
@@ -166,15 +174,18 @@ function matchesCachedTargetedAdmission(
     return true;
 }
 
-/** Shares the canonical `resolveManifestTargetedContributions` result across identical declaration snapshots. */
-export function resolveCachedManifestTargetedContributions(
-    declarations: readonly TargetedContributionManifestDeclaration[],
-    unavailablePlugins?: TargetedContributionManifestSnapshot['unavailablePlugins'],
-    scope?: TargetedContributionAdmissionScope,
-): ReturnType<typeof resolveManifestTargetedContributions> {
-    const effectiveDeclarations = scope ? scopeTargetedDeclarations(declarations, scope) : declarations;
+function buildAdmissionScopeKey(scope: TargetedContributionAdmissionScope | undefined): string | null {
+    return scope ? `${scope.targetPluginId}\u0000${scope.pointId ?? '*'}` : null;
+}
+
+function findCachedTargetedAdmissionByScope(
+    scopeKey: string | null,
+    effectiveDeclarations: readonly TargetedContributionManifestDeclaration[],
+    unavailablePlugins: TargetedContributionManifestSnapshot['unavailablePlugins'],
+): ReturnType<typeof resolveManifestTargetedContributions> | null {
     for (let i = cachedTargetedAdmissions.length - 1; i >= 0; i -= 1) {
         const entry = cachedTargetedAdmissions[i]!;
+        if (entry.scopeKey !== scopeKey) continue;
         if (!matchesCachedTargetedAdmission(entry, effectiveDeclarations, unavailablePlugins)) continue;
         if (i !== cachedTargetedAdmissions.length - 1) {
             cachedTargetedAdmissions.splice(i, 1);
@@ -182,8 +193,22 @@ export function resolveCachedManifestTargetedContributions(
         }
         return entry.result;
     }
+    return null;
+}
+
+/** Shares the canonical `resolveManifestTargetedContributions` result across identical declaration snapshots. */
+export function resolveCachedManifestTargetedContributions(
+    declarations: readonly TargetedContributionManifestDeclaration[],
+    unavailablePlugins?: TargetedContributionManifestSnapshot['unavailablePlugins'],
+    scope?: TargetedContributionAdmissionScope,
+): ReturnType<typeof resolveManifestTargetedContributions> {
+    const scopeKey = buildAdmissionScopeKey(scope);
+    const effectiveDeclarations = scope ? scopeTargetedDeclarations(declarations, scope) : declarations;
+    const hit = findCachedTargetedAdmissionByScope(scopeKey, effectiveDeclarations, unavailablePlugins);
+    if (hit) return hit;
     const result = resolveManifestTargetedContributions(effectiveDeclarations, unavailablePlugins);
     cachedTargetedAdmissions.push({
+        scopeKey,
         declarations: effectiveDeclarations.map((row) => ({
             manifest: row.manifest,
             occurrenceId: row.occurrenceId,
@@ -206,6 +231,25 @@ export function resolveCachedPointTargetedContribution(
     query: Readonly<{ targetPluginId: string; pointId: string; protocol: Readonly<{ id: string; version: number }> }>,
     unavailablePlugins?: TargetedContributionManifestSnapshot['unavailablePlugins'],
 ): ReturnType<ReturnType<typeof resolveManifestTargetedContributions>['read']> {
+    if (cachedTargetedAdmissions.length > 0) {
+        const targetScopeKey = `${query.targetPluginId}\u0000*`;
+        let hasTargetEntry = false;
+        let hasFullEntry = false;
+        for (let i = cachedTargetedAdmissions.length - 1; i >= 0; i -= 1) {
+            const key = cachedTargetedAdmissions[i]!.scopeKey;
+            if (key === targetScopeKey) hasTargetEntry = true;
+            else if (key === null) hasFullEntry = true;
+        }
+        if (hasTargetEntry) {
+            const targetDeclarations = scopeTargetedDeclarations(declarations, { targetPluginId: query.targetPluginId });
+            const targetHit = findCachedTargetedAdmissionByScope(targetScopeKey, targetDeclarations, unavailablePlugins);
+            if (targetHit) return targetHit.read(query);
+        }
+        if (hasFullEntry) {
+            const fullHit = findCachedTargetedAdmissionByScope(null, declarations, unavailablePlugins);
+            if (fullHit) return fullHit.read(query);
+        }
+    }
     return resolveCachedManifestTargetedContributions(declarations, unavailablePlugins, {
         targetPluginId: query.targetPluginId,
         pointId: query.pointId,

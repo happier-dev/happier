@@ -28,7 +28,6 @@ import { View, Platform, type LayoutChangeEvent } from 'react-native';
 import { AppPaneModalProvider } from '@/components/appShell/providers/AppPaneModalProvider';
 import { ModalProvider } from '@/modal/ModalProvider';
 import { CurrentUiContextProvider } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
-import { CurrentUiContextActionHost } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
 import { PostHogProvider } from 'posthog-react-native';
 import { tracking } from '@/track/tracking';
 import { restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
@@ -54,7 +53,7 @@ import { useWorkspaceNavigationActive } from '@/components/appShell/workspace/Wo
 import { BrowserPresentationRetentionProvider } from '@/components/browser/surfaces/browserPresentationRetention';
 import { SessionCockpitChromeRegistryProvider } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { StatusBarProvider } from '@/components/ui/layout/StatusBarProvider';
-import { UpdatesSummaryProvider } from '@/updates/useUpdatesSummary';
+import { UpdatesSummaryProvider } from '@/updates/updatesSummaryContext';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 // import * as SystemUI from 'expo-system-ui';
 import { monkeyPatchConsoleForRemoteLoggingForFasterAiAutoDebuggingOnlyInLocalBuilds } from '@/utils/system/remoteLogger';
@@ -160,6 +159,9 @@ const DeferredFaviconPermissionIndicator = createDeferredLayoutMount(
 );
 const DeferredSettingsAnalyticsRuntime = createDeferredLayoutMount(
     () => import('@/track/settingsAnalytics/SettingsAnalyticsRuntime').then((module) => module.SettingsAnalyticsRuntime),
+);
+const DeferredCurrentUiContextActionHost = createDeferredLayoutMount(
+    () => import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort').then((module) => module.CurrentUiContextActionHost),
 );
 const DeferredOrganizationPolicyDiagnostic = createDeferredLayoutMount(
     () => import('@/components/organizationPolicy/OrganizationPolicyFieldNotice').then((module) => module.OrganizationPolicyDiagnostic),
@@ -1102,7 +1104,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
     const appContent = (
         <ThemePreferenceTransitionHost>
             <HorizontalSafeAreaRoot>
-                <CurrentUiContextActionHost />
+                <DeferredCurrentUiContextActionHost />
                 <DeferredOrganizationPolicyDiagnostic />
                 {/* Routes and hosted workspace destinations share the retained source owner.
                     Keep its portal beneath the same keyboard and current-UI contexts. */}

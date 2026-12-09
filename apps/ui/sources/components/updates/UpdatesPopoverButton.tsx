@@ -15,7 +15,7 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { t } from '@/text';
 import type { UpdatesSummary } from '@/updates/items/buildUpdatesSummary';
-import { useSharedUpdatesSummary } from '@/updates/useUpdatesSummary';
+import { useSharedUpdatesSummary } from '@/updates/updatesSummaryContext';
 
 import { UPDATES_ROUTE } from './updatesRoute';
 

@@ -17,8 +17,7 @@ import { findActiveThemeProfileForMode } from './themeProfilePersistence';
 import { createThemeProfileResolver } from './resolveThemeProfile';
 import { applyThemeFontFamilyVariables } from '../themeFontFamilyVariables';
 import { applyThemeStylesheet, type ThemeStylesheetInput } from '../css/themeStylesheet';
-import { readNativeThemeCssLayers } from '../css/prepareThemeCss';
-import { acquireThemeCssParser, isThemeCssParserAcquired } from '../css/cssTreeBoundary';
+import { acquireThemeCssParser, isThemeCssParserAcquired, readAcquiredNativeThemeCssLayers } from '../css/cssTreeBoundary';
 import { themeCssLaunch } from '../css/themeCssLaunch';
 import type { PersonalThemeCss } from '@happier-dev/protocol/account/settings/themeProfiles';
 import type { ThemeSurfaceStyleTable } from '../css/types';
@@ -171,7 +170,7 @@ function composeNativeCss(
 ): ThemeRuntimeThemes {
     if (platform === 'web') return themes;
     const layers = readRuntimeCss(input, mode);
-    const surfaces = layers && readNativeThemeCssLayers(layers, mode);
+    const surfaces = layers && readAcquiredNativeThemeCssLayers(layers, mode);
     if (!surfaces) return themes;
     const base = themes[mode];
     const previous = nativeCssThemes.get(base);

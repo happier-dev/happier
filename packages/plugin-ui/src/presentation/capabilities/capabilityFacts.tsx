@@ -5,6 +5,7 @@ import {
   type ReactNode,
 } from 'react';
 import { View } from 'react-native';
+import { createNumberFormatter } from '../data/numberFormatter.js';
 
 /**
  * The one owner of a capability's source · trust · cost facts, for list rows and entity headers alike, shared by
@@ -71,14 +72,14 @@ export type HappierCapabilityFactsLabels = Readonly<{
   onDemand: () => string;
 }>;
 
+const formatCompactCapabilityCount = createNumberFormatter({
+  notation: 'compact',
+  maximumFractionDigits: 1,
+});
+
 /** The one compact number for tool counts and token costs ("1.2k"), wherever a capability states them. */
 export function formatHappierCapabilityCount(value: number): string {
-  return new Intl.NumberFormat(undefined, {
-    notation: 'compact',
-    maximumFractionDigits: 1,
-  })
-    .format(value)
-    .toLowerCase();
+  return formatCompactCapabilityCount(value).toLowerCase();
 }
 
 function sourceFact(
