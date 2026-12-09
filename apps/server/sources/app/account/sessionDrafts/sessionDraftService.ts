@@ -1,3 +1,4 @@
+import { accountWriteLaneKey } from '@/storage/transactionRetryGate';
 import {
     SESSION_DRAFT_SOCKET_EVENT,
     SessionDraftAddressV1Schema,
@@ -343,5 +344,5 @@ export async function mutateSessionDraft(params: Readonly<{
         const record = mapRow(mutation.rows[0]!, params.address);
         await publishDraftMutationInTx(tx, { accountId: params.accountId, address: params.address, record });
         return { status: 'updated', record };
-    });
+    }, { writeLaneKey: accountWriteLaneKey(params.accountId) });
 }

@@ -1,3 +1,4 @@
+import { accountWriteLaneKey } from "@/storage/transactionRetryGate";
 import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { markSessionParticipantsChanged, type SessionParticipantCursor } from "@/app/session/changeTracking/markSessionParticipantsChanged";
 import { db } from "@/storage/db";
@@ -1313,7 +1314,7 @@ export async function createSessionMessage(
                 participantCursors,
                 ...(readyProjection ? { readyProjection } : {}),
             };
-        });
+        }, { writeLaneKey: accountWriteLaneKey(actorUserId) });
     } catch (e) {
         if (localId && isPrismaErrorCode(e, "P2002")) {
             const target = (e as any)?.meta?.target;

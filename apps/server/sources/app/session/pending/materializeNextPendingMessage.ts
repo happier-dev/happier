@@ -1,3 +1,4 @@
+import { accountWriteLaneKey } from "@/storage/transactionRetryGate";
 import { type SessionParticipantCursor } from "@/app/session/changeTracking/markSessionParticipantsChanged";
 import { markPendingStateChangedParticipants } from "@/app/session/pending/markPendingStateChangedParticipants";
 import { applyPendingSessionStateChange } from "@/app/session/pending/applyPendingSessionStateChange";
@@ -240,7 +241,10 @@ export async function materializeNextPendingMessageForCurrentPublisher(params: R
     try {
         return await inTx(
             async (tx) => await materializeNextPendingMessageForCurrentPublisherInTx({ ...params, tx }),
-            params.deadlineAtMs === undefined ? {} : { deadlineAtMs: params.deadlineAtMs },
+            {
+                writeLaneKey: accountWriteLaneKey(params.actorUserId),
+                ...(params.deadlineAtMs === undefined ? {} : { deadlineAtMs: params.deadlineAtMs }),
+            },
         );
     } catch (error) {
         return mapPendingMaterializationError(error);

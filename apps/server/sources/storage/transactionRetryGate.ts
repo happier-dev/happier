@@ -1,0 +1,204 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { warn } from "@/utils/logging/log";
+
+/**
+ * In-process gate that lets a Postgres transaction retry run on its own.
+ *
+ * Every inTx attempt holds the gate in "shared" mode, so normal traffic runs concurrently as
+ * before. When an attempt fails with a serialization conflict (P2034), its retry asks for the
+ * gate in "exclusive" mode: it waits for in-flight attempts to finish, holds back new ones,
+ * runs alone, then lets everyone through again. A transaction that runs alone cannot collide
+ * with another transaction from this process, so a write that lost a conflict once succeeds on
+ * the next attempt instead of losing again until its retries run out (which surfaced as HTTP
+ * 500 on message send when many writers bumped the same Account.seq row).
+ *
+ * Waiting is capped: a waiter that is not let in within `maxWaitMs` proceeds without the gate,
+ * so a stuck transaction can slow writes down but never stall them. A transaction with a request
+ * deadline does not wait at all: it takes the gate if it is free and otherwise runs without it.
+ */
+export type TransactionGateMode = "shared" | "exclusive";
+
+export type TransactionGateRelease = () => void;
+
+type Waiter = {
+    mode: TransactionGateMode;
+    grant: () => void;
+};
+
+export class TransactionRetryGate {
+    private sharedHolders = 0;
+    private exclusiveHeld = false;
+    private readonly waiters: Waiter[] = [];
+
+    /** Number of attempts currently holding the gate (for tests and diagnostics). */
+    get activeCount(): number {
+        return this.sharedHolders + (this.exclusiveHeld ? 1 : 0);
+    }
+
+    get waitingCount(): number {
+        return this.waiters.length;
+    }
+
+    acquire(mode: TransactionGateMode, maxWaitMs: number): Promise<TransactionGateRelease> {
+        if (this.waiters.length === 0 && this.canGrant(mode)) {
+            return Promise.resolve(this.grantNow(mode));
+        }
+
+        return new Promise<TransactionGateRelease>((resolve) => {
+            let settled = false;
+            const waiter: Waiter = {
+                mode,
+                grant: () => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(timer);
+                    resolve(this.grantNow(mode));
+                },
+            };
+            const timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                const index = this.waiters.indexOf(waiter);
+                if (index >= 0) this.waiters.splice(index, 1);
+                // Give up on the gate rather than stall the request; later waiters may now fit.
+                this.drain();
+                warn({ module: "db-tx" }, `Transaction retry gate wait exceeded ${maxWaitMs}ms (${mode}); running without the gate`);
+                resolve(() => {});
+            }, Math.max(0, maxWaitMs));
+            timer.unref?.();
+            this.waiters.push(waiter);
+        });
+    }
+
+    /**
+     * Takes the gate only if it can be granted right now, without joining the queue. Returns null
+     * when another attempt holds or waits for it. Used by deadline-bound transactions, so another
+     * writer's conflict retry never spends their request budget.
+     */
+    tryAcquire(mode: TransactionGateMode): TransactionGateRelease | null {
+        if (this.waiters.length > 0 || !this.canGrant(mode)) return null;
+        return this.grantNow(mode);
+    }
+
+    private canGrant(mode: TransactionGateMode): boolean {
+        if (this.exclusiveHeld) return false;
+        return mode === "shared" || this.sharedHolders === 0;
+    }
+
+    private grantNow(mode: TransactionGateMode): TransactionGateRelease {
+        if (mode === "exclusive") {
+            this.exclusiveHeld = true;
+        } else {
+            this.sharedHolders += 1;
+        }
+        let released = false;
+        return () => {
+            if (released) return;
+            released = true;
+            if (mode === "exclusive") {
+                this.exclusiveHeld = false;
+            } else {
+                this.sharedHolders -= 1;
+            }
+            this.drain();
+        };
+    }
+
+    private drain(): void {
+        // FIFO: a queued exclusive waiter blocks shared waiters behind it, so retries are not starved.
+        while (this.waiters.length > 0) {
+            const head = this.waiters[0]!;
+            if (!this.canGrant(head.mode)) return;
+            this.waiters.shift();
+            head.grant();
+            if (head.mode === "exclusive") return;
+        }
+    }
+}
+
+/**
+ * In-process write lanes: transactions that name the same lane run one after another.
+ *
+ * Every message write, pending-queue write and draft save of an account bumps the same
+ * Account.seq row (markAccountChanged), and every message write of a session bumps Session.seq.
+ * Run concurrently under Serializable isolation, those writers abort each other and retry. A
+ * lane makes them wait their turn in arrival order instead, so a write from the user is never
+ * rolled back because an agent of the same account wrote at the same moment, and conflicts no
+ * longer push other accounts' transactions behind an exclusive retry of the gate above.
+ *
+ * Waiting uses the gate's cap: a waiter that is not let in within `maxWaitMs` proceeds without
+ * the lane and falls back to conflict retries, so a stuck holder slows a lane but never stalls it.
+ */
+export class TransactionWriteLanes {
+    private readonly lanes = new Map<string, Array<() => void>>();
+
+    /** Number of lanes with a holder (for tests and diagnostics). */
+    get activeLaneCount(): number {
+        return this.lanes.size;
+    }
+
+    acquire(key: string, maxWaitMs: number): Promise<TransactionGateRelease> {
+        const queue = this.lanes.get(key);
+        if (!queue) {
+            this.lanes.set(key, []);
+            return Promise.resolve(this.releaseFor(key));
+        }
+        return new Promise<TransactionGateRelease>((resolve) => {
+            let settled = false;
+            const grant = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve(this.releaseFor(key));
+            };
+            const timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                const index = queue.indexOf(grant);
+                if (index >= 0) queue.splice(index, 1);
+                warn({ module: "db-tx" }, `Transaction write lane wait exceeded ${maxWaitMs}ms; running outside the lane`);
+                resolve(() => {});
+            }, Math.max(0, maxWaitMs));
+            timer.unref?.();
+            queue.push(grant);
+        });
+    }
+
+    private releaseFor(key: string): TransactionGateRelease {
+        let released = false;
+        return () => {
+            if (released) return;
+            released = true;
+            const queue = this.lanes.get(key);
+            const next = queue?.shift();
+            if (next) {
+                next();
+            } else {
+                this.lanes.delete(key);
+            }
+        };
+    }
+}
+
+/** Lane shared by the transactions that bump one account's Account.seq on the hot write paths. */
+export function accountWriteLaneKey(accountId: string): string {
+    return `account:${accountId}`;
+}
+
+const insideGatedTransaction = new AsyncLocalStorage<true>();
+
+/**
+ * True while running inside a transaction callback that holds the gate. A nested inTx must not
+ * wait on the gate there: an exclusive retry would wait for the outer attempt, which in turn
+ * waits for the nested one.
+ */
+export function isInsideGatedTransaction(): boolean {
+    return insideGatedTransaction.getStore() === true;
+}
+
+export function runInsideGatedTransaction<T>(fn: () => Promise<T>): Promise<T> {
+    return insideGatedTransaction.run(true, fn);
+}
+
+export const transactionRetryGate = new TransactionRetryGate();
+export const transactionWriteLanes = new TransactionWriteLanes();
