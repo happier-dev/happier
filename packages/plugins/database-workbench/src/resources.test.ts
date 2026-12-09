@@ -1,6 +1,6 @@
 import { createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture } from './accountCollections.testkit.js';
 import { createDeferred } from '../../../../apps/cli/src/testkit/async/deferred.js';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -349,5 +349,38 @@ describe('database connection Resource', () => {
         await expect(runtime.createProducer!(withoutCustody))
             .rejects.toMatchObject({ code: 'plugin_resource_demand_unavailable' });
         expect(acquisitions).toBe(1);
+    });
+
+    it('does not re-parse already-admitted same-plugin operands on held invoke and notify', async () => {
+        const { DatabaseOperationInputV1Schema: nativeOperationInputSchema } = await import('../../../plugin-sdk/src/database/schemas/databaseOperations.js');
+        const runtime = createDatabaseConnectionResourceRuntime({
+            async resolve() {
+                return { descriptor, connection: { execute: unavailable, async close() {} } };
+            },
+        });
+        const signal = new AbortController().signal;
+        const options: PluginDynamicResourceInvocationOptionsV1 = {
+            signal,
+            context: { kind: 'surface', mountInstanceKey: 'single-parse', launchInput: { operation: 'describe', target } },
+            requesterAccount: { accountId: 'alice' },
+            secrets: { readSavedSecret: unavailable },
+            resources: { describe: unavailable, read: unavailable, watch: unavailable, invokeDemand: unavailable, notifyDemands: unavailable },
+            readAction: unavailable,
+            observeAction: unavailable,
+        };
+        const producer = await runtime.createProducer!(options);
+        const operationParseSpy = vi.spyOn(nativeOperationInputSchema._zod, 'run');
+        try {
+            const invoked = await producer.invoke!({ operation: 'describe', target }, { signal });
+            expect(invoked).toMatchObject({ result: { ok: true, operation: 'describe' } });
+            // Same-plugin invokeDemand already admitted input via createDatabaseActions; held invoke must not re-parse.
+            expect(operationParseSpy).toHaveBeenCalledTimes(0);
+
+            producer.notify!({ target });
+            expect(JSON.parse(String(await producer.read(options)))).toMatchObject({ ownWriteRevision: 1 });
+        } finally {
+            operationParseSpy.mockRestore();
+            await producer.dispose();
+        }
     });
 });

@@ -815,4 +815,57 @@ describe('capture demanded Resource through real public Actions', () => {
             await host.dispose();
         }
     });
+
+    it('admits a finite costs launch input once instead of re-parsing capture.input', async () => {
+        const fixture = createCaptureSqliteFixture();
+        const consumer = new AbortController();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+        const selectedSource = { kind: 'environment' as const, serverId: 'home', environmentId: 'app' };
+        const deploymentDatabases = {
+            admitTelemetryRead: vi.fn(async () => ({
+                environment: { serverId: 'home', environmentId: 'app', revision: 1 },
+                collectorMachineId: 'collector',
+                capabilities: { queries: true, traces: true, appLlmCost: true },
+            })),
+        } as unknown as PluginServices['deploymentDatabases'];
+        const host = await createPluginTestkit({
+            manifest: DATABASE_CAPTURE_PLUGIN.manifest,
+            module: DATABASE_CAPTURE_PLUGIN,
+            services: { storage, deploymentDatabases },
+        });
+        const { DatabaseCaptureCostsReadInputV1Schema: nativeCostsInputSchema } = await import('../../../plugin-sdk/src/database/databaseCaptureCosts.js');
+        const parseSpy = vi.spyOn(nativeCostsInputSchema._zod, 'run');
+        try {
+            const options = {
+                signal: consumer.signal,
+                requesterAccount: { accountId: 'requester' },
+                chosenMachine: { machineId: 'collector', installationId: 'installation' },
+                daemonStorage: storage.daemon,
+                deploymentDatabases,
+                context: {
+                    kind: 'surface',
+                    mountInstanceKey: 'costs-single-parse',
+                    launchInput: { view: 'costs', input: { source: selectedSource, since: 0, until: 100 } },
+                },
+                resources: { describe: unavailable, read: unavailable, watch: unavailable, invokeDemand: unavailable, notifyDemands: unavailable },
+                observeAction: unavailable,
+                readAction: unavailable,
+            } satisfies PluginDynamicResourceInvocationOptionsV1;
+            const resource = host.registration('resources', database.DATABASE_CAPTURE_RESOURCE_ID_V1);
+            if (!resource?.createProducer) throw new Error('Capture Resource is missing');
+            const producer = await resource.createProducer(options);
+            try {
+                // DatabaseCaptureResourceInputV1Schema.parse(launch) already validated the finite costs input once.
+                expect(parseSpy).toHaveBeenCalledTimes(1);
+            } finally {
+                await producer.dispose();
+            }
+        } finally {
+            parseSpy.mockRestore();
+            consumer.abort();
+            await host.dispose();
+            fixture.close();
+        }
+    });
 });

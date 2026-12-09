@@ -4,14 +4,14 @@ import type { PluginDynamicResourceInvocationOptionsV1, PluginDynamicResourceRun
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import {
     DatabaseDescribeInputV1Schema,
-    DatabaseOperationInputV1Schema,
     type DatabaseDescribeInputV1,
     type DatabaseDescriptorV1,
     type DatabaseFindingObservationV1,
+    type DatabaseOperationInputV1,
     type DatabaseOperationResultV1,
     type DatabaseRelationV1,
 } from '@happier-dev/plugin-sdk/database';
-import { DatabaseOwnWriteV1Schema, type DatabaseDemandSnapshotV1 } from '@happier-dev/database-protocol';
+import type { DatabaseDemandSnapshotV1, DatabaseOwnWriteV1 } from '@happier-dev/database-protocol';
 import type { DatabaseWorkbenchConnection } from './connection.js';
 import { projectDatabaseDescriptor } from './descriptor.js';
 import { workbenchTargetKey } from './targetIdentity.js';
@@ -95,7 +95,8 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                     return { dispose() { if (invalidate === callback) invalidate = undefined; } };
                 },
                 async invoke(operand: JsonValue, invocation: Readonly<{ signal: AbortSignal }>) {
-                    const operation = DatabaseOperationInputV1Schema.parse(operand);
+                    // Same-plugin invokeDemand carries the input already admitted by the Action's inputSchema.
+                    const operation = operand as DatabaseOperationInputV1;
                     if (workbenchTargetKey(operation.target) !== targetKey) {
                         throw new PluginError({ code: 'database_demand_target_mismatch' });
                     }
@@ -140,7 +141,8 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                         ...(cleanupFailureCode ? { cleanupFailureCode } : {}) } satisfies DatabaseOperationExecution;
                 },
                 notify(operand: JsonValue) {
-                    const change = DatabaseOwnWriteV1Schema.parse(operand);
+                    // Same-plugin notifyDemands carries the target/relation already admitted by the write Action.
+                    const change = operand as DatabaseOwnWriteV1;
                     if (workbenchTargetKey(change.target) !== targetKey) return;
                     if (change.relation) {
                         lastRelationWrite = { relation: change.relation, revision: (lastRelationWrite?.revision ?? 0) + 1 };

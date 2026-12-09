@@ -233,9 +233,11 @@ export function createCaptureResourceRuntime(options: Readonly<{
                 : capture && isRollingCaptureDemand(capture) && capture.windowMs !== undefined
                     ? { kind: 'rolling' as const, input: capture, windowMs: capture.windowMs }
                     : options.acquireSelection && capture.view !== 'metrics' && capture.view !== 'status'
-                        ? { kind: 'finite' as const, input: capture.view === 'costs'
-                            ? { view: capture.view, input: database.DatabaseCaptureCostsReadInputV1Schema.parse(capture.input) }
-                            : capture }
+                        ? capture.view === 'costs'
+                            ? ('since' in capture.input
+                                ? { kind: 'finite' as const, input: { view: capture.view, input: capture.input } }
+                                : null)
+                            : { kind: 'finite' as const, input: capture }
                         : null;
             if (follow) {
                 const selected = follow.input;
