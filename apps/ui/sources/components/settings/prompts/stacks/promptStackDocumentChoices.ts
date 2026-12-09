@@ -35,8 +35,14 @@ export function promptStackDocumentChoices(input: Readonly<{
     untitled: string;
     purpose?: 'context' | 'instructions';
 }>): readonly PromptStackDocumentChoice[] {
+    const attachedIdsInHome = new Set<string>();
+    for (const ref of input.attachedRefs) {
+        if (isPromptLibraryReferenceInHome(ref, ref.artifactId, input.serverId)) {
+            attachedIdsInHome.add(ref.artifactId);
+        }
+    }
     return input.artifacts.flatMap(artifact => {
-        if (artifact.isDecrypted === false || input.attachedRefs.some(ref => isPromptLibraryReferenceInHome(ref, artifact.id, input.serverId))) return [];
+        if (artifact.isDecrypted === false || attachedIdsInHome.has(artifact.id.trim())) return [];
         const presentation = promptStackArtifactPresentation(artifact.header, artifact.access);
         if (presentation.kind === 'unknown' || presentation.kind === 'skill'
             || (input.purpose === 'instructions' && presentation.kind !== 'doc')) return [];

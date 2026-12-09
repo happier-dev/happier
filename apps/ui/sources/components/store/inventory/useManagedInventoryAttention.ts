@@ -6,7 +6,8 @@ import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { useSetting } from '@/sync/store/hooks';
 import { useHeldMcpServerMachineTests } from '@/components/settings/mcpServers/status/useMcpServerMachineTests';
-import { findMcpSignInGrant, mcpSignInGrantView, mcpSignInFact } from '@/components/settings/mcpServers/signIn/mcpSignInGrantView';
+import { isMcpSignInService, mcpSignInGrantView, mcpSignInFact } from '@/components/settings/mcpServers/signIn/mcpSignInGrantView';
+import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { mcpServerAttentionStatus } from '@/components/settings/mcpServers/status/mcpServerStatus';
 import { mcpServerRoute } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
 import { getSavedSecretCatalogSnapshot, resolveSavedSecretReference,
@@ -26,7 +27,8 @@ import { buildAgentCollection } from '@/components/settings/agents/collection/ag
 import { presentInventoryRow } from './inventoryRows';
 import { useReachMachines } from '@/sync/domains/capabilities/reach/useReachProjection';
 
-const NO_NOTICES: ReturnType<typeof useInboxArtifactItems>['openAccountNotices'] = [];
+const NO_NOTICES: ReturnType<typeof useInboxArtifactItems>['openAccountNotices'] = Object.freeze([]);
+const EMPTY_ATTENTION: readonly ManagedInventoryAttention[] = Object.freeze([]);
 function sameScope(left: ServerAccountScope | null | undefined, right: ServerAccountScope | null | undefined): boolean {
     return Boolean(left && right && left.accountId === right.accountId
         && areServerProfileIdentifiersEquivalent(left.serverId, right.serverId));
@@ -38,16 +40,21 @@ export function useManagedInventoryAttention(query: ManagedInventoryQuery, famil
     const source = useInboxArtifactSource();
     const items = useInboxArtifactItems();
     const machineAttention = useMachinesNeedingAttention();
-    const profileScope = useStorage(state => state.profileScope);
-    const grants = useStorage(state => state.profile.connectedAccountsV4);
+    const profileScope = useStorage(state => state.profileScope, { profileScope: true });
+    const grants = useStorage(state => state.profile.connectedAccountsV4, { profile: ['connectedAccountsV4'] });
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
     const tests = useHeldMcpServerMachineTests();
     const readSecrets = React.useCallback(() => getSavedSecretCatalogSnapshot(scope), [scope]);
     const secrets = React.useSyncExternalStore(subscribeSavedSecretCatalogSnapshots, readSecrets, readSecrets);
     const machineIds = React.useMemo(() => [...new Set(families.skill.rows.flatMap(row => row.reach.map(place => place.machineId)))], [families.skill.rows]);
     // Names and presence only for the Machines the rows place: other Machines opening redraw nothing here.
-    const placedMachineIds = React.useMemo(() => [...machineIds, ...families.mcpServer.rows.flatMap(row => row.reach.map(place => place.machineId))],
-        [machineIds, families.mcpServer.rows]);
+    const placedMachineIds = React.useMemo(() => {
+        const ids = new Set<string>(machineIds);
+        for (const row of families.mcpServer.rows) {
+            for (const place of row.reach) ids.add(place.machineId);
+        }
+        return [...ids];
+    }, [machineIds, families.mcpServer.rows]);
     const reach = useReachMachines({ machineIds: placedMachineIds });
     const found = useFoundSkillsCache(machineIds, scope);
     const agentMachineIds = React.useMemo(() => [...new Set(families.agent.rows.flatMap(row => row.subject === 'machineAgent' ? row.machineIds : []))],
@@ -60,8 +67,16 @@ export function useManagedInventoryAttention(query: ManagedInventoryQuery, famil
         // S40 owns membership. The existing Reach presentation owner supplies
         // only current presence/names for those already admitted placements.
         const machines = new Map(sameScope(reach.scope, scope) ? reach.machines.map(machine => [machine.machineId, machine]) : []);
+        const mcpGrantByServerId = new Map<string, QualifiedConnectedAccountProfileV4>();
+        if (activeFacts && grants && families.mcpServer.rows.length > 0) {
+            for (const grant of grants) {
+                if (isMcpSignInService(grant.ref.service) && !mcpGrantByServerId.has(grant.ref.accountId)) {
+                    mcpGrantByServerId.set(grant.ref.accountId, grant);
+                }
+            }
+        }
         for (const row of families.mcpServer.rows) {
-            const signIn = activeFacts ? mcpSignInFact(mcpSignInGrantView(row.native, findMcpSignInGrant(grants, row.native.id), null)) : null;
+            const signIn = activeFacts ? mcpSignInFact(mcpSignInGrantView(row.native, mcpGrantByServerId.get(row.native.id) ?? null, null)) : null;
             const status = mcpServerAttentionStatus({ entry: row.native, signIn,
                 savedSecretCatalog: { resolveReference: ref => resolveSavedSecretReference(scope, [], ref) },
                 tests: activeFacts ? tests.get(row.native.id) ?? {} : {},
@@ -91,12 +106,22 @@ export function useManagedInventoryAttention(query: ManagedInventoryQuery, famil
                 row, scope, native: { kind: 'provider', status: native.status }, href: providerConnectionDetailRoute(row.native.id) });
         }
         const entries = getResolvedAgentCatalogEntries({ enabledAgentIds: [], backendEnabledByTargetKey });
+        const agentRowByMachineAndId = new Map<string, InstalledRow>();
+        if (activeFacts && agentMachineIds.length > 0) {
+            for (const row of families.agent.rows) {
+                if (row.subject !== 'machineAgent') continue;
+                for (const id of row.machineIds) {
+                    const key = `${id}\u0000${row.native}`;
+                    if (!agentRowByMachineAndId.has(key)) agentRowByMachineAndId.set(key, row);
+                }
+            }
+        }
         for (const machineId of activeFacts ? agentMachineIds : []) {
             const agents = agentFacts.get(machineId)?.agents ?? [];
             const native = buildAgentCollection({ entries, agents, query: '' });
             for (const value of native.onMachine) {
                 if (!value.trouble) continue;
-                const row = families.agent.rows.find(row => row.subject === 'machineAgent' && row.machineIds.includes(machineId) && row.native === value.entry.agentId);
+                const row = agentRowByMachineAndId.get(`${machineId}\u0000${value.entry.agentId}`);
                 if (!row) continue;
                 const serverIdentityId = getServerProfileById(scope.serverId)?.serverIdentityId;
                 const home = presentInventoryRow(row, { ...query,
@@ -109,8 +134,10 @@ export function useManagedInventoryAttention(query: ManagedInventoryQuery, famil
         return result;
     }, [agentFacts, agentMachineIds, backendEnabledByTargetKey, families.agent.rows, families.mcpServer.rows, families.skill, families.provider.rows,
         found, grants, machineIds, profileScope, query, reach, scope, secrets, tests]);
-    const notices = sameScope(source.scope, scope) ? items.openAccountNotices : NO_NOTICES;
+    const sourceMatchesScope = sameScope(source.scope, scope);
+    const notices = sourceMatchesScope ? items.openAccountNotices : NO_NOTICES;
     const attention = React.useMemo(() => scope ? collectManagedInventoryAttention({ query, rows,
-        notices, machines: machineAttention, capabilities }) : [], [capabilities, machineAttention, notices, query, rows, scope]);
-    return { attention, noticeSource: sameScope(source.scope, scope) ? source : null };
+        notices, machines: machineAttention, capabilities }) : EMPTY_ATTENTION, [capabilities, machineAttention, notices, query, rows, scope]);
+    const noticeSource = sourceMatchesScope ? source : null;
+    return React.useMemo(() => ({ attention, noticeSource }), [attention, noticeSource]);
 }

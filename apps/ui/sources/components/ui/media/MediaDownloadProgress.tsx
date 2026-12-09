@@ -13,13 +13,16 @@ import { getPreferredLanguage, t } from '@/text';
 
 import type { FilePreviewProgress } from './useFilePreviewSource';
 
-/** "2.1" and "8.4" (megabytes, one decimal, the reader's locale) for "2.1 of 8.4 MB". */
-export function formatPreviewProgressMegabytes(
-  progress: FilePreviewProgress,
-): Readonly<{ loaded: string; total: string }> {
+let cachedProgressLocale: string | null = null;
+let cachedProgressFormatter: ((value: number) => string) | null = null;
+
+function getProgressMegabytesFormatter(locale: string): (value: number) => string {
+  if (cachedProgressFormatter && cachedProgressLocale === locale) {
+    return cachedProgressFormatter;
+  }
   let format: (value: number) => string;
   try {
-    const numberFormat = new Intl.NumberFormat([getPreferredLanguage()], {
+    const numberFormat = new Intl.NumberFormat([locale], {
       minimumFractionDigits: 1,
       maximumFractionDigits: 1,
     });
@@ -27,6 +30,16 @@ export function formatPreviewProgressMegabytes(
   } catch {
     format = (value) => value.toFixed(1);
   }
+  cachedProgressLocale = locale;
+  cachedProgressFormatter = format;
+  return format;
+}
+
+/** "2.1" and "8.4" (megabytes, one decimal, the reader's locale) for "2.1 of 8.4 MB". */
+export function formatPreviewProgressMegabytes(
+  progress: FilePreviewProgress,
+): Readonly<{ loaded: string; total: string }> {
+  const format = getProgressMegabytesFormatter(getPreferredLanguage());
   const total = Math.max(0, progress.totalBytes);
   return {
     loaded: format(

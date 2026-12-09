@@ -156,18 +156,45 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
         const declarations = reader?.readCurrentAccountExecutionDeclarations() ?? [];
         const installed = reader?.readInstalledPlugins();
         const projection = reader?.readAccountUiProjection();
+        const manifestByPluginId = new Map<string, (typeof declarations)[number]['manifest']>();
+        for (const candidate of declarations) {
+            if (!manifestByPluginId.has(candidate.manifest.id)) {
+                manifestByPluginId.set(candidate.manifest.id, candidate.manifest);
+            }
+        }
+        const installedByPluginId = new Map<string, NonNullable<Extract<typeof installed, { kind: 'available' }>>['plugins'][number]>();
+        if (installed?.kind === 'available') {
+            for (const plugin of installed.plugins) {
+                if (!installedByPluginId.has(plugin.pluginId)) {
+                    installedByPluginId.set(plugin.pluginId, plugin);
+                }
+            }
+        }
+        const healthCheckKindsByManifest = new WeakMap<object, Map<string, { id: string; title: any }>>();
+        const findHealthCheckKind = (manifest: { contributes: { healthCheckKinds?: readonly { id: string; title: any }[] } } | null | undefined, localId: string) => {
+            if (!manifest) return undefined;
+            let byId = healthCheckKindsByManifest.get(manifest);
+            if (!byId) {
+                byId = new Map();
+                for (const candidate of manifest.contributes.healthCheckKinds ?? []) {
+                    if (!byId.has(candidate.id)) byId.set(candidate.id, candidate);
+                }
+                healthCheckKindsByManifest.set(manifest, byId);
+            }
+            return byId.get(localId);
+        };
         return new Map<string, ConfiguredCheckDefinitionFacts>(base.map(entry => {
             if (entry.home) return [entry.key, { kind: 'available', checks: [projectHomeServiceCheckDefinition(entry.home)], observerMachineId: null }];
             if (!entry.source) return [entry.key, entry.loading ? CONFIGURED_CHECK_DEFINITION_LOADING : UNAVAILABLE];
             const observer = entry.observation?.kind === 'durablePush' ? entry.observation.endpointMaterializationRef
                 : entry.observation?.watcher;
             const checks = readServiceCheckDefinitions(entry.source, { domains, kindName: kind => {
-                const manifest = declarations.find(candidate => candidate.manifest.id === kind.pluginId)?.manifest
-                    ?? (observer && installed?.kind === 'available' ? installed.plugins.find(plugin => plugin.pluginId === kind.pluginId)
+                const manifest = manifestByPluginId.get(kind.pluginId)
+                    ?? (observer ? installedByPluginId.get(kind.pluginId)
                         ?.installations.find(({ materialization }) => materialization.machineId === observer.machineId
                             && materialization.pluginId === observer.pluginId && materialization.materializationId === observer.materializationId)
                         ?.contributorDeclaration : null);
-                const declaration = manifest?.contributes.healthCheckKinds?.find(candidate => candidate.id === kind.localId);
+                const declaration = findHealthCheckKind(manifest, kind.localId);
                 return declaration ? resolvePluginLocalizedText({ projection, pluginId: kind.pluginId, value: declaration.title }) : null;
             } });
             return [entry.key, checks ? { kind: 'available', checks: checks.map(({ checkId, customName, name, targetLabel, titleTarget, periodMs, domainId, keyFlow }) =>

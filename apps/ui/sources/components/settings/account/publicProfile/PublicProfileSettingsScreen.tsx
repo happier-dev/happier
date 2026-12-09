@@ -49,7 +49,7 @@ export const PublicProfileSettingsScreen = React.memo(
       scopeKind: 'runtime',
     });
     const friendsEnabled = useFriendsEnabled();
-    const profile = useProfile();
+    const profileUsername = useProfile((profile) => profile.username ?? null, ['username']);
     const activeServer = useActiveServerSnapshot();
     const homeName = resolveHomeDisplayName(getServerProfileById(activeServer.serverId));
     const { state, reload, acknowledge } = usePublicProfileOwnerRead(execution, scope);
@@ -91,7 +91,7 @@ export const PublicProfileSettingsScreen = React.memo(
     const record = read?.kind === 'ready' ? read.record : null;
     const live = record !== null && record.state !== 'draft';
     const pageUrl = read?.context.urls?.page ?? null;
-    const handle = read?.context.handle ?? profile.username ?? null;
+    const handle = read?.context.handle ?? profileUsername;
 
     const header = (
       <SettingsPageHeader

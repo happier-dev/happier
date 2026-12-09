@@ -180,9 +180,9 @@ export function NavigationPlacementCustomizer(props: CustomizerProps & CustomMod
     const owner = useNavigationSurfacePlacement(customizerAddress(props));
     const placementsBySurface = useLocalSetting('navigationSurfacePlacementsV1');
     const setPreferences = useNavigationSurfacePlacementActionWriter(customizerAddress(props));
-    const profile = useProfile();
+    const profileId = useProfile((profile) => profile.id, ['id']);
     const home = useActiveServerSnapshot();
-    const scope = React.useMemo(() => home.serverId && profile.id ? { serverId: home.serverId, accountId: profile.id } : null, [home.serverId, profile.id]);
+    const scope = React.useMemo(() => home.serverId && profileId ? { serverId: home.serverId, accountId: profileId } : null, [home.serverId, profileId]);
     const scrollsInBody = useSheetBodyScrolls();
     const footer = React.useMemo(() => <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
         <RoundButton testID={`${props.testID ?? 'navigation-placement-customizer'}.reset`} title={t('navigationPlacement.reset')} display="secondary" size="small" onPress={() => { void setPreferences({ orderedIds: [], placements: {} }); }} />
@@ -248,7 +248,12 @@ function PlacementRows(props: PlacementRowsProps) {
     const offered = offeredPlacements(props.items);
     // Reading order, one reorder list: a move stays inside its own group, so the page shows what the row does.
     const items = sections.flatMap(section => section.items);
-    const groupIdsOf = (id: string) => (sections.find(section => section.items.some(item => item.id === id))?.items ?? []).map(item => item.id);
+    const groupIdsByItemId = new Map<string, readonly string[]>();
+    for (const section of sections) {
+        const ids = section.items.map(item => item.id);
+        for (const item of section.items) groupIdsByItemId.set(item.id, ids);
+    }
+    const groupIdsOf = (id: string) => groupIdsByItemId.get(id) ?? EMPTY_GROUP_IDS;
     const grouped = sections.some(section => section.title !== undefined);
     // Titles align down the list: when any row has a glyph, a row without one keeps the glyph's column.
     const hasGlyphColumn = items.some(item => item.icon || item.glyph) || (props.fixedItems ?? []).some(item => item.icon);
@@ -405,9 +410,9 @@ export function DetailNavigationCustomizer(props: DetailNavigationCustomizerProp
     const { theme } = useUnistyles();
     const testID = props.testID ?? 'detail-navigation-customizer';
     const [device, setDevice] = React.useState<DetailNavigationDevice>(props.device);
-    const profile = useProfile();
+    const profileId = useProfile((profile) => profile.id, ['id']);
     const home = useActiveServerSnapshot();
-    const scope = React.useMemo(() => home.serverId && profile.id ? { serverId: home.serverId, accountId: profile.id } : null, [home.serverId, profile.id]);
+    const scope = React.useMemo(() => home.serverId && profileId ? { serverId: home.serverId, accountId: profileId } : null, [home.serverId, profileId]);
     const scrollsInBody = useSheetBodyScrolls();
     const sheetScroll = usePopoverScrollSourceRef();
     const footer = React.useMemo(() => <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
@@ -488,5 +493,6 @@ function useSheetBodyScrolls(): boolean {
 const IN_BODY_LIST_PROPS = { scrollEnabled: false, style: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto' } } as const;
 
 const LEADING_STYLE = { flexDirection: 'row', alignItems: 'center', gap: 8 } as const;
+const EMPTY_GROUP_IDS: readonly string[] = Object.freeze([]);
 const GLYPH_SLOT_STYLE = { width: ICON_SIZE.md, height: ICON_SIZE.md } as const;
 const LOCK_STYLE = { flexDirection: 'row', alignItems: 'center', gap: 4 } as const;

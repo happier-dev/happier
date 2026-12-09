@@ -5,7 +5,7 @@ import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHead
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { useArtifacts, useArtifactsLoaded } from '@/sync/domains/state/storage';
+import { useArtifactsLoaded, useStorage } from '@/sync/domains/state/storage';
 import { PROMPT_LIBRARY_ARTIFACT_KINDS } from '@/sync/domains/artifacts/artifactInventory';
 import { usePromptLibraryCatalogValue } from '@/sync/store/usePromptLibraryCatalog';
 import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
@@ -20,7 +20,13 @@ import { Icon } from '@/components/ui/icons/Icon';
  */
 export const PromptsSettingsHome = React.memo(() => {
   const router = useRouter();
-  const artifacts = useArtifacts('promptLibrary');
+  const promptDocCount = useStorage((state) => {
+    let docs = 0;
+    for (const artifact of Object.values(state.artifactPromptLibraryArtifacts)) {
+      if (!artifact.draft && artifact.header?.kind === 'prompt_doc.v2') docs += 1;
+    }
+    return docs;
+  }, { artifactPromptLibraryArtifacts: true });
   const artifactsLoaded = useArtifactsLoaded(PROMPT_LIBRARY_ARTIFACT_KINDS);
   const invocations = usePromptLibraryCatalogValue('invocations').value;
   const folders = usePromptLibraryCatalogValue('folders').value;
@@ -32,13 +38,6 @@ export const PromptsSettingsHome = React.memo(() => {
       + profiles.reduce((sum, profile) => sum + (profile.promptStack?.length ?? 0), 0)
     : null;
 
-  const counts = React.useMemo(() => {
-    let docs = 0;
-    for (const artifact of artifacts) {
-      if (artifact.header?.kind === 'prompt_doc.v2') docs += 1;
-    }
-    return { docs };
-  }, [artifacts]);
   const count = (value: number | null | undefined) => value == null
     ? undefined : t('promptLibrary.surface.itemCount', { count: value });
 
@@ -52,7 +51,7 @@ export const PromptsSettingsHome = React.memo(() => {
           icon={<Icon name="file-text" />}
           title={t('promptLibrary.prompts')}
           subtitle={t('promptLibrary.surface.promptsLinkDescription')}
-          detail={count(artifactsLoaded ? counts.docs : null)}
+          detail={count(artifactsLoaded ? promptDocCount : null)}
           onPress={() => router.push('/settings/prompts/docs')}
         />
         <Item

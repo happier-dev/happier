@@ -37,19 +37,34 @@ export function collectManagedInventoryAttention(input: Readonly<{
     if (!query.scope) return [];
     const scope = query.scope;
     const rows = input.rows;
-    const placements = query.projectKey ? rows.map(row => presentInventoryRow(row, query)) : [];
+    const pluginRowById = new Map<string, InstalledRow>();
+    const projectMachineIds = query.projectKey ? new Set<string>() : null;
+    for (const row of rows) {
+        if (row.kind === 'plugin' && !pluginRowById.has(row.native.pluginId)) {
+            pluginRowById.set(row.native.pluginId, row);
+        }
+        if (projectMachineIds) {
+            const presented = presentInventoryRow(row, query);
+            if (presented.machines) {
+                for (const machine of presented.machines) {
+                    if (areServerProfileIdentifiersEquivalent(machine.serverIdentityId, scope.serverId)) {
+                        projectMachineIds.add(machine.machineId);
+                    }
+                }
+            }
+        }
+    }
     const admittedMachine = (serverId: string, machineId: string) => areServerProfileIdentifiersEquivalent(serverId, scope.serverId)
         && (!query.machine || query.machine.machineId === machineId
             && areServerProfileIdentifiersEquivalent(query.machine.serverIdentityId, serverId))
-        && (!query.projectKey || placements.some(row => row.machines?.some(machine => machine.machineId === machineId
-            && areServerProfileIdentifiersEquivalent(machine.serverIdentityId, serverId))));
+        && (!projectMachineIds || projectMachineIds.has(machineId));
     const attention: ManagedInventoryAttention[] = [...input.capabilities];
     for (const native of input.notices) {
         const { header, artifact } = native;
         const serverId = artifact.sourceServerId ?? scope.serverId;
         if (!areServerProfileIdentifiersEquivalent(serverId, scope.serverId)) continue;
         const source = header.source;
-        const row = source.kind === 'plugin' ? rows.find(row => row.kind === 'plugin' && row.native.pluginId === source.pluginId) : undefined;
+        const row = source.kind === 'plugin' ? pluginRowById.get(source.pluginId) : undefined;
         const page = header.page;
         const belongs = source.kind === 'plugin'
             ? row !== undefined

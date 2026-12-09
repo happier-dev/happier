@@ -39,7 +39,7 @@ import type { AccountSecurityGetResponseV1 } from '@happier-dev/protocol/auth/ac
 import { serverFetch } from '@/sync/http/client';
 import { captureActiveServerAccountScopeCurrentness, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { useProfile } from '@/sync/domains/state/storage';
+import { storage, useProfile } from '@/sync/domains/state/storage';
 import {
     prepareE2eeAccountPasswordChange,
     prepareE2eeAccountPasswordEnroll,
@@ -141,12 +141,12 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
     onProjection?: (projection: AccountSecurityGetResponseV1 | null) => void;
 }>) {
     const auth = useAuth();
-    const profile = useProfile();
+    const profileId = useProfile((profile) => profile.id, ['id']);
     const activeServer = useActiveServerSnapshot();
     // The credential-bound active scope is authoritative while profile storage
     // catches up after a Home switch. The profile remains the compatibility
     // fallback for the initial unbound render and test fixtures.
-    const accountId = props.accountId ?? getActiveServerAccountScope()?.accountId ?? profile.id;
+    const accountId = props.accountId ?? getActiveServerAccountScope()?.accountId ?? profileId;
     const { theme } = useUnistyles();
     const client = React.useMemo(() => props.client ?? createAccountSecurityActionClient(), [props.client]);
     // Start from the last projection read for this Account and Home, so a page opened after the
@@ -850,7 +850,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                     const started = await startAccountPasswordEnrollmentExternalAuth({
                         accountId,
                         currentCredentials,
-                        linkedProviderIds: (profile.linkedProviders ?? []).map((linked) => linked.id),
+                        linkedProviderIds: (storage.getState().profile.linkedProviders ?? []).map((linked) => linked.id),
                         normalizedNativeEmail: validated.normalizedEmail,
                         newPassword: validated.password,
                         signal,

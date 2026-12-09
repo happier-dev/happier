@@ -17,7 +17,7 @@ import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { Modal } from '@/modal';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
-import { useProfile, useMachineListByServerId } from '@/sync/domains/state/storage';
+import { getStorage, useMachineListForServer, useProfile } from '@/sync/domains/state/storage';
 import type { ServerFetch } from '@/sync/http/client';
 import { t } from '@/text';
 import { getMachineDisplayName, resolveMachineDisplayNames } from '@/utils/sessions/machineUtils';
@@ -206,8 +206,8 @@ export const DiagnosisView = React.memo(function DiagnosisView() {
         () => normalizeUrl(activeServerSnapshot.serverUrl),
         [activeServerSnapshot.serverUrl],
     );
-    const profile = useProfile();
-    const machineListByServerId = useMachineListByServerId();
+    const profileId = useProfile((profile) => profile.id ?? null, ['id']);
+    const activeServerMachineList = useMachineListForServer(activeServerSnapshot.serverId);
     const reachabilityRevision = useMachineReachabilityRevision();
 
     const serverProfiles = React.useMemo(() => {
@@ -232,10 +232,9 @@ export const DiagnosisView = React.memo(function DiagnosisView() {
     }, [execution.binding]);
 
     const machinesActiveServer = React.useMemo(() => {
-        const list = machineListByServerId[activeServerSnapshot.serverId];
-        if (!Array.isArray(list)) return [];
-        return list.filter(machine => isMachineVisibleForLaunchSelection(machine) && machine.availability?.kind !== 'locked');
-    }, [activeServerSnapshot.serverId, machineListByServerId]);
+        if (!Array.isArray(activeServerMachineList)) return [];
+        return activeServerMachineList.filter(machine => isMachineVisibleForLaunchSelection(machine) && machine.availability?.kind !== 'locked');
+    }, [activeServerMachineList]);
     const presenceNowMs = useMachinePresenceNowMs(machinesActiveServer);
     const onlineMachinesActiveServer = React.useMemo(() => machinesActiveServer.filter(machine =>
         isMachineReachable(execution.isCurrent() ? execution.binding?.scope : null, machine, presenceNowMs)),
@@ -283,15 +282,16 @@ export const DiagnosisView = React.memo(function DiagnosisView() {
             setPastedSnapshot(parsedPasted.snapshot);
         }
 
+        const currentMachineListByServerId = getStorage().getState().machineListByServerId ?? {};
         const diagnosisReport = buildDiagnosisReport({
             ui: {
                 activeServerId: activeServerSnapshot.serverId,
                 activeServerUrl: activeServerUrl,
-                profileId: profile?.id ?? null,
+                profileId,
             },
             serverProfiles: serverProfiles.map((p) => ({ id: p.id, serverUrl: normalizeUrl(p.serverUrl) })),
             machinesByServerId: Object.fromEntries(
-                Object.entries(machineListByServerId)
+                Object.entries(currentMachineListByServerId)
                     .map(([serverId, list]) => [serverId, Array.isArray(list) ? list.map((m) => ({ id: m.id, active: m.active })) : []]),
             ),
             machineDoctorSnapshots: results.filter((result) => result !== null),
@@ -303,7 +303,7 @@ export const DiagnosisView = React.memo(function DiagnosisView() {
         const output = DiagnosticsActionOutputSchemas['diagnostics.diagnosis.run'].parse({ status: 'completed', report: diagnosisReport });
         setReport(diagnosisReport);
         return output;
-    }, [activeServerSnapshot, activeServerUrl, profile?.id, serverProfiles, machineListByServerId, machinesActiveServer, fetchMachineDoctorSnapshot, pastedJson]);
+    }, [activeServerSnapshot, activeServerUrl, profileId, serverProfiles, machinesActiveServer, fetchMachineDoctorSnapshot, pastedJson]);
     const running = useMountedDiagnosticAction('diagnostics.diagnosis.run', execution, performDiagnosis);
     const [, runDiagnosis] = useHappyAction(async () => {
         requireActionSuccess(await execution.execute('diagnostics.diagnosis.run', {}));
@@ -331,15 +331,14 @@ export const DiagnosisView = React.memo(function DiagnosisView() {
     });
 
     const cachedAttributionCount = React.useMemo(() => {
-        const list = machineListByServerId[activeServerSnapshot.serverId];
-        if (!Array.isArray(list)) return 0;
+        if (!Array.isArray(activeServerMachineList)) return 0;
         let count = 0;
-        for (const m of list) {
+        for (const m of activeServerMachineList) {
             const cached = readMachineDoctorSnapshot({ serverId: activeServerSnapshot.serverId, machineId: m.id });
             if (cached) count += 1;
         }
         return count;
-    }, [activeServerSnapshot.serverId, machineListByServerId, readMachineDoctorSnapshot]);
+    }, [activeServerSnapshot.serverId, activeServerMachineList, readMachineDoctorSnapshot]);
 
     const failedMachineNames = React.useMemo(() => machinesActiveServer
         .filter((machine) => machineRunById[machine.id]?.status === 'error')
@@ -423,8 +422,8 @@ export const DiagnosisView = React.memo(function DiagnosisView() {
                     />
                     <Item
                         title={t('diagnosis.overview.account')}
-                        detail={profile?.id ?? UNKNOWN_VALUE}
-                        copy={profile?.id ?? false}
+                        detail={profileId ?? UNKNOWN_VALUE}
+                        copy={profileId ?? false}
                     />
                     <Item
                         title={t('diagnosis.overview.onlineMachines')}

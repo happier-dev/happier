@@ -35,6 +35,26 @@ export function resolveTimeColumnScrollOffset(params: Readonly<{
     return Math.max(0, rowTop - centringInset);
 }
 const MONDAY = new Date(2024, 0, 1, 12);
+const HOURS_24: readonly number[] = Object.freeze(Array.from({ length: 24 }, (_, value) => value));
+const MINUTES_60: readonly number[] = Object.freeze(Array.from({ length: 60 }, (_, value) => value));
+
+let cachedWeekdayFormatter: Intl.DateTimeFormat | null = null;
+let cachedMonthFormatter: Intl.DateTimeFormat | null = null;
+let cachedFullDateFormatter: Intl.DateTimeFormat | null = null;
+let cachedTimeHeaderFormatter: Intl.DateTimeFormat | null = null;
+
+function getWeekdayFormatter(): Intl.DateTimeFormat {
+    return (cachedWeekdayFormatter ??= new Intl.DateTimeFormat(undefined, { weekday: 'narrow' }));
+}
+function getMonthFormatter(): Intl.DateTimeFormat {
+    return (cachedMonthFormatter ??= new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' }));
+}
+function getFullDateFormatter(): Intl.DateTimeFormat {
+    return (cachedFullDateFormatter ??= new Intl.DateTimeFormat(undefined, { dateStyle: 'full' }));
+}
+function getTimeHeaderFormatter(): Intl.DateTimeFormat {
+    return (cachedTimeHeaderFormatter ??= new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }));
+}
 
 function dayOrdinal(value: Date): number {
     return Date.UTC(value.getFullYear(), value.getMonth(), value.getDate());
@@ -72,9 +92,12 @@ function CalendarPicker(props: DateTimePickerPopoverProps) {
     const paintColor = useHappierMaterialColorResolver();
     const [visibleMonth, setVisibleMonth] = React.useState(() => new Date(props.value.getFullYear(), props.value.getMonth(), 1, 12));
     const days = React.useMemo(() => monthGrid(visibleMonth), [visibleMonth]);
-    const weekdayLabels = React.useMemo(() => Array.from({ length: 7 }, (_, index) =>
-        new Intl.DateTimeFormat(undefined, { weekday: 'narrow' }).format(new Date(2024, 0, MONDAY.getDate() + index, 12))), []);
-    const monthLabel = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' }).format(visibleMonth);
+    const weekdayLabels = React.useMemo(() => {
+        const formatter = getWeekdayFormatter();
+        return Array.from({ length: 7 }, (_, index) =>
+            formatter.format(new Date(2024, 0, MONDAY.getDate() + index, 12)));
+    }, []);
+    const monthLabel = getMonthFormatter().format(visibleMonth);
     const selectedOrdinal = dayOrdinal(props.value);
     const minimumOrdinal = props.minimumDate === undefined ? undefined : dayOrdinal(props.minimumDate);
     const todayOrdinal = dayOrdinal(new Date());
@@ -98,7 +121,7 @@ function CalendarPicker(props: DateTimePickerPopoverProps) {
                     key={ordinal}
                     testID={`date-time-picker-calendar-day-${day.getFullYear()}-${day.getMonth() + 1}-${day.getDate()}`}
                     accessibilityRole="button"
-                    accessibilityLabel={new Intl.DateTimeFormat(undefined, { dateStyle: 'full' }).format(day)}
+                    accessibilityLabel={getFullDateFormatter().format(day)}
                     accessibilityState={{ selected, disabled }}
                     disabled={disabled}
                     onPress={() => {
@@ -164,11 +187,11 @@ function TimePicker(props: DateTimePickerPopoverProps) {
     const selectedMinute = props.value.getMinutes();
     return <View testID="date-time-picker-time-picker" style={styles.timePicker}>
         <View style={styles.timeInset}>
-            <PickerHeader title={new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(props.value)} />
+            <PickerHeader title={getTimeHeaderFormatter().format(props.value)} />
         </View>
         <View style={styles.timeColumns}>
-            <TimeColumn label="HH" values={Array.from({ length: 24 }, (_, value) => value)} selected={selectedHour} accentColor={props.accentColor} onSelect={(hour) => props.onChange(withTimePart(props.value, hour, selectedMinute))} />
-            <TimeColumn label="MM" divided values={Array.from({ length: 60 }, (_, value) => value)} selected={selectedMinute} accentColor={props.accentColor} onSelect={(minute) => props.onChange(withTimePart(props.value, selectedHour, minute))} />
+            <TimeColumn label="HH" values={HOURS_24} selected={selectedHour} accentColor={props.accentColor} onSelect={(hour) => props.onChange(withTimePart(props.value, hour, selectedMinute))} />
+            <TimeColumn label="MM" divided values={MINUTES_60} selected={selectedMinute} accentColor={props.accentColor} onSelect={(minute) => props.onChange(withTimePart(props.value, selectedHour, minute))} />
         </View>
         <View style={styles.timeFooter}><RoundButton size="small" title={t('common.done')} onPress={props.onDismiss} /></View>
     </View>;

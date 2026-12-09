@@ -25,7 +25,7 @@ import type { StatusPillVariant } from '@/components/ui/status/StatusPill';
 import { SELECTION_LIST_MODAL_MAX_HEIGHT, SELECTION_LIST_MODAL_CARD_SCROLL, SelectionList, resolveSelectionListModalHeightBehavior, type SelectionListStep } from '@/components/ui/selectionList';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { useMachineListStatusByServerId, useMachineListByServerId } from '@/sync/domains/state/storage';
+import { useMachineListForServer, useStorage } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
@@ -112,12 +112,15 @@ type MachinePoolEditorContentProps = MachinePoolEditorScreenProps & Readonly<{
  * unbound or replacement Account, without teaching Settings how credentials are observed.
  */
 export function MachinePoolEditorScreen(props: MachinePoolEditorScreenProps) {
-    const machineListByServerId = useMachineListByServerId();
-    const machines = React.useMemo(
-        () => machineListByServerId[props.serverId] ?? NO_MACHINES,
-        [machineListByServerId, props.serverId],
+    const serverMachines = useMachineListForServer(props.serverId);
+    const machines = serverMachines ?? NO_MACHINES;
+    const machineListStatus = useStorage(
+        React.useCallback(
+            (state) => state.machineListStatusByServerId?.[props.serverId] ?? 'idle',
+            [props.serverId],
+        ),
+        { machineListStatusByServerId: true },
     );
-    const machineListStatus = useMachineListStatusByServerId()[props.serverId] ?? 'idle';
     const poolScopes = React.useMemo(
         () => props.serverId ? [{ serverId: props.serverId, machines }] : [],
         [machines, props.serverId],
