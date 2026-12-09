@@ -49,17 +49,22 @@ export function createRegistryUpdateCheck(params: Readonly<{
       tracker, items: await tracker.list(filter.keys),
     })));
     params.ctx.signal?.throwIfAborted();
-    const listed = groups.flatMap(group => group.items.map(item => ({ tracker: group.tracker, item })));
+    const listed: { tracker: RegistryUpdateTrackerV1; item: RegistryTrackedItemV1 }[] = [];
+    const groupRanges: { group: typeof groups[number]; start: number }[] = [];
+    for (const group of groups) {
+      groupRanges.push({ group, start: listed.length });
+      for (const item of group.items) listed.push({ tracker: group.tracker, item });
+    }
     if (listed.length === 0) return { checkedAt: Date.now(), results: [] };
     const observations = new Map<string, RegistryUpstreamCheckV1>();
-    const projected: RegistrySourceDescriptorV1[] = [];
-    await Promise.all(groups.filter(group => group.tracker.check && group.items.length > 0).map(async group => {
+    const projectedById = new Map<string, RegistrySourceDescriptorV1>();
+    await Promise.all(groupRanges.filter(({ group }) => group.tracker.check && group.items.length > 0).map(async ({ group, start }) => {
       const native = await group.tracker.check!(group.items);
-      for (const [index, entry] of listed.entries()) {
-        if (entry.tracker !== group.tracker) continue;
-        const observation = native.get(entry.item.key);
+      for (let offset = 0; offset < group.items.length; offset += 1) {
+        const entry = group.items[offset]!;
+        const observation = native.get(entry.key);
         if (!observation) throw new Error('registry_update_observation_missing');
-        observations.set(String(index), observation);
+        observations.set(String(start + offset), observation);
       }
     }));
     const catalogItems = listed.flatMap(({ tracker, item }, index) => {
@@ -71,12 +76,18 @@ export function createRegistryUpdateCheck(params: Readonly<{
       try {
         const sources = await params.readSources();
         params.ctx.signal?.throwIfAborted();
-        projected.push(...sources);
+        for (const source of sources) {
+          const id = source.id;
+          if (!projectedById.has(id)) projectedById.set(id, source);
+        }
         for (const { item } of listed) {
-          if (item.source && !projected.some(source => source.id === item.source!.id)) projected.push(item.source);
+          if (item.source) {
+            const id = item.source.id;
+            if (!projectedById.has(id)) projectedById.set(id, item.source);
+          }
         }
         // Run-local keys preserve independent tracked kinds that share an item key.
-        const catalog = await checkRegistryUpstreamV1(params.ctx, { sources: projected, admitSource: params.admitSource,
+        const catalog = await checkRegistryUpstreamV1(params.ctx, { sources: [...projectedById.values()], admitSource: params.admitSource,
           items: catalogItems });
         for (const [key, observation] of catalog) observations.set(key, observation);
       } catch (error) {
@@ -93,7 +104,7 @@ export function createRegistryUpdateCheck(params: Readonly<{
       const upstream = observations.get(String(index));
       if (!upstream) throw new Error('registry_update_observation_missing');
       const sourceId = item.provenance ? resolveLegacyRegistrySourceRefV1(item.provenance.sourceId) : undefined;
-      const source = projected.find(source => source.id === sourceId) ?? item.source;
+      const source = (sourceId ? projectedById.get(sourceId) : undefined) ?? item.source;
       results.push({ kind: tracker.kind, key: item.key, upstream,
         ...(upstream.state === 'unchecked' && sourceId ? { sourceId, ...(source?.title ? { sourceTitle: source.title } : {}) } : {}) });
       if (upstream.state === 'unchecked') continue;

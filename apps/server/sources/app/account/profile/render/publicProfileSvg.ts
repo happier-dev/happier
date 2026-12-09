@@ -88,18 +88,18 @@ async function renderSummary(result: PublicProfileReadResultV1, options: PublicP
         : result.kind === 'paused' ? result.identity.name ?? `@${result.handle}` : labels.brand;
     const identity = result.kind === 'published' ? `@${result.view.handle} · ${result.view.service.displayName}`
         : result.kind === 'paused' ? `@${result.handle}` : '';
-    const parts = [await glyph(heading, { x: card ? 24 : width / 2, y: card ? 25 : 145, size: card ? 15 : 64,
+    const parts: Promise<string>[] = [glyph(heading, { x: card ? 24 : width / 2, y: card ? 25 : 145, size: card ? 15 : 64,
         maxWidth: width - (card ? 48 : 96), color: palette.foreground, face: 'semiBold', center: !card })];
-    if (identity) parts.push(await glyph(identity, { x: card ? 24 : width / 2, y: card ? 46 : 218,
+    if (identity) parts.push(glyph(identity, { x: card ? 24 : width / 2, y: card ? 46 : 218,
         size: card ? 12 : 26, maxWidth: width - (card ? 48 : 96), color: palette.secondary, center: !card }));
     if (result.kind !== 'published') {
-        parts.push(await glyph(result.kind === 'paused' ? labels.paused : labels.unavailable,
+        parts.push(glyph(result.kind === 'paused' ? labels.paused : labels.unavailable,
             { x: card ? 24 : width / 2, y: card ? 94 : 295, size: card ? 20 : 30,
                 maxWidth: width - 48, color: palette.secondary, center: !card }));
-        return parts.join('');
+        return (await Promise.all(parts)).join('');
     }
     if (result.view.identity.supporter) {
-        parts.push(await glyph(labels.supporter(result.view.identity.supporter), {
+        parts.push(glyph(labels.supporter(result.view.identity.supporter), {
             x: card ? 24 : width / 2, y: card ? 67 : 253, size: card ? 11 : 21,
             maxWidth: width - (card ? 48 : 96), color: palette.foreground, center: !card,
         }));
@@ -108,20 +108,20 @@ async function renderSummary(result: PublicProfileReadResultV1, options: PublicP
     if (card) {
         const column = (width - 48) / 3;
         for (const [index, item] of figures.entries()) {
-            parts.push(await glyph(formatMetric(item, labels), { x: 24 + index * column, y: 94,
+            parts.push(glyph(formatMetric(item, labels), { x: 24 + index * column, y: 94,
                 size: 20, maxWidth: column - 16, color: palette.foreground, face: 'semiBold' }));
-            parts.push(await glyph(labels.metricLabel(item.metric), { x: 24 + index * column, y: 119,
+            parts.push(glyph(labels.metricLabel(item.metric), { x: 24 + index * column, y: 119,
                 size: 11, maxWidth: column - 16, color: palette.secondary }));
         }
-        parts.push(await glyph([labels.period(result.view.snapshot.period), labels.synced(result.view.snapshot.computedAtMs)].join(' · '),
+        parts.push(glyph([labels.period(result.view.snapshot.period), labels.synced(result.view.snapshot.computedAtMs)].join(' · '),
             { x: 24, y: height - 30, size: 10, maxWidth: width - 48, color: palette.secondary }));
     } else {
         const line = figures.length ? figures.map(item => `${formatMetric(item, labels)} ${labels.metricLabel(item.metric)}`).join(' · ') : labels.empty;
-        parts.push(await glyph(line, { x: width / 2, y: 292, size: 30, maxWidth: width - 96, color: palette.foreground, face: 'semiBold', center: true }));
-        parts.push(await glyph(labels.period(result.view.snapshot.period), { x: width / 2, y: 342, size: 20, maxWidth: width - 96, color: palette.secondary, center: true }));
-        parts.push(await glyph(labels.brand, { x: 48, y: height - 50, size: 20, maxWidth: width - 96, color: palette.foreground, face: 'semiBold' }));
+        parts.push(glyph(line, { x: width / 2, y: 292, size: 30, maxWidth: width - 96, color: palette.foreground, face: 'semiBold', center: true }));
+        parts.push(glyph(labels.period(result.view.snapshot.period), { x: width / 2, y: 342, size: 20, maxWidth: width - 96, color: palette.secondary, center: true }));
+        parts.push(glyph(labels.brand, { x: 48, y: height - 50, size: 20, maxWidth: width - 96, color: palette.foreground, face: 'semiBold' }));
     }
-    return parts.join('');
+    return (await Promise.all(parts)).join('');
 }
 
 async function renderAtmosphere(view: Extract<PublicProfileReadResultV1, { kind: 'published' }>['view'], options: PublicProfileSvgOptions,
@@ -217,8 +217,10 @@ async function renderBadge(result: PublicProfileReadResultV1, options: PublicPro
     const { labels } = options;
     const { message } = publicProfileBadgeMessage(result, options.metric, labels);
     const title = `${labels.brand}: ${message}`;
-    const brandSize = await glyphSize(labels.brand, 11, 'semiBold');
-    const sizes = await Promise.all([message, labels.paused, labels.unavailable].map(text => glyphSize(text, 11, 'regular')));
+    const [brandSize, ...sizes] = await Promise.all([
+        glyphSize(labels.brand, 11, 'semiBold'),
+        ...[message, labels.paused, labels.unavailable].map(text => glyphSize(text, 11, 'regular')),
+    ]);
     const labelWidth = 24 + brandSize.width + 8;
     const valueWidth = Math.max(...sizes.map(size => size.width)) + 16;
     const width = labelWidth + valueWidth;
@@ -227,7 +229,11 @@ async function renderBadge(result: PublicProfileReadResultV1, options: PublicPro
         const palette = options.palette[theme];
         const cell = createPlanetStatusCell({ kind: 'done', size: 14, theme: theme === 'light' ? 'dark' : 'light' })
             .map(dot => `<circle cx="${dot.x + 6}" cy="${dot.y + 3}" r="${dot.radius}" fill="rgb(${dot.rgb.join(',')})" fill-opacity="${dot.opacity}"/>`).join('');
-        return `<g class="edition-${theme}"><rect width="${labelWidth}" height="20" fill="${xml(palette.foreground)}"/><rect x="${labelWidth}" width="${valueWidth}" height="20" fill="${xml(palette.background)}"/>${cell}${await glyph(labels.brand, { x: 24, y: 4, size: 11, maxWidth: brandSize.width, color: palette.background, face: 'semiBold' })}${await glyph(message, { x: labelWidth + 8, y: 4, size: 11, maxWidth: valueWidth - 16, color: palette.foreground })}<rect x=".5" y=".5" width="${width - 1}" height="19" rx="2.5" fill="none" stroke="${xml(palette.border)}"/></g>`;
+        const [brandGlyph, messageGlyph] = await Promise.all([
+            glyph(labels.brand, { x: 24, y: 4, size: 11, maxWidth: brandSize.width, color: palette.background, face: 'semiBold' }),
+            glyph(message, { x: labelWidth + 8, y: 4, size: 11, maxWidth: valueWidth - 16, color: palette.foreground }),
+        ]);
+        return `<g class="edition-${theme}"><rect width="${labelWidth}" height="20" fill="${xml(palette.foreground)}"/><rect x="${labelWidth}" width="${valueWidth}" height="20" fill="${xml(palette.background)}"/>${cell}${brandGlyph}${messageGlyph}<rect x=".5" y=".5" width="${width - 1}" height="19" rx="2.5" fill="none" stroke="${xml(palette.border)}"/></g>`;
     }));
     return root(width, 20, title, `${autoThemeStyle(themes.length > 1)}<defs><clipPath id="badge"><rect width="${width}" height="20" rx="3"/></clipPath></defs><g clip-path="url(#badge)">${layers.join('')}</g>`);
 }

@@ -19,7 +19,20 @@ export function readPublicProfilePlanetFont(): Promise<{ path: string; bytes: Bu
     return readBundledFace('IBMPlexMono-Regular.ttf', false);
 }
 
-async function readBundledFace(filename: string, authoredInServer: boolean): Promise<{ path: string; bytes: Buffer }> {
+const cachedBundledFaces = new Map<string, Promise<{ path: string; bytes: Buffer }>>();
+
+function readBundledFace(filename: string, authoredInServer: boolean): Promise<{ path: string; bytes: Buffer }> {
+    const existing = cachedBundledFaces.get(filename);
+    if (existing) return existing;
+    const pending = loadBundledFace(filename, authoredInServer).catch(error => {
+        if (cachedBundledFaces.get(filename) === pending) cachedBundledFaces.delete(filename);
+        throw error;
+    });
+    cachedBundledFaces.set(filename, pending);
+    return pending;
+}
+
+async function loadBundledFace(filename: string, authoredInServer: boolean): Promise<{ path: string; bytes: Buffer }> {
     const candidates = [
         // esbuild runtime: faces staged beside the chunks.
         fileURLToPath(new URL(`./assets/public-profile/${filename}`, import.meta.url)),

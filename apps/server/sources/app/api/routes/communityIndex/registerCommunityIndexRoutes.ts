@@ -131,7 +131,7 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
     app.delete(listing, { ...publisher, schema: { params } }, async (request, reply) =>
         sendResult(reply, await withdrawCommunityIndexListing(request.userId, request.params.slug)));
     app.get(`${root}/mine`, { ...publisher, schema: { response: { 200: CommunityIndexMineV1Schema } } }, async (request, reply) =>
-        reply.header('Cache-Control', 'no-store').send(CommunityIndexMineV1Schema.parse(await readOwnedCommunityIndexListings(request.userId))));
+        reply.header('Cache-Control', 'no-store').send(await readOwnedCommunityIndexListings(request.userId)));
 
     app.post(homeDomainActionPathForMethod(action.use, 'POST'), { ...native, schema: { params, response: { 200: CommunityIndexAdoptionReceiptV1Schema } } },
         async (request, reply) => sendResult(reply, await recordCommunityIndexAdoption(request.userId, request.params.slug, 'use')));

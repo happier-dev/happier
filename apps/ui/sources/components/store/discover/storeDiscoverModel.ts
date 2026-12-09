@@ -140,25 +140,25 @@ export function projectStoreDiscover(
     placed.add(item.key);
     return true;
   };
+  const placedByPage = curation.map((page) => ({
+    page,
+    items: placeAll(page.sourceId, page.discovery.items),
+  }));
   let featured: StoreDiscoverPage['featured'] = null;
-  for (const page of curation) {
+  for (const { page, items } of placedByPage) {
     const chosen = page.discovery.featured;
-    const item = chosen
-      ? page.discovery.items.find((candidate) => candidate.id === chosen.item)
-      : undefined;
-    if (!chosen || !item) continue;
-    const projected = place(page.sourceId, item);
+    const projected = chosen ? items.get(chosen.item) : undefined;
+    if (!chosen || !projected) continue;
     if (claim(projected)) featured = { item: projected, reason: chosen.reason };
     break;
   }
   const suggestions = held
     .map((suggestion) => ({ ...place(suggestion.sourceId, suggestion.item), because: suggestion.because }))
     .filter(claim);
-  const jobs = listStoreDiscoverJobs(curation);
+  const jobs = listStoreDiscoverJobsFromPlaced(placedByPage);
   const picks: StoreDiscoverItem[] = [];
   const categories: StoreDiscoverSection[] = [];
-  for (const page of curation) {
-    const items = placeAll(page.sourceId, page.discovery.items);
+  for (const { page, items } of placedByPage) {
     const categorized = new Set(
       page.discovery.categories.flatMap((category) => category.items),
     );
@@ -245,13 +245,12 @@ export function findStoreDiscoverJob(
   return null;
 }
 
-export function listStoreDiscoverJobs(
-  curation: readonly CurationPage[],
+function listStoreDiscoverJobsFromPlaced(
+  placedByPage: readonly Readonly<{ page: CurationPage; items: ReadonlyMap<string, StoreDiscoverItem> }>[],
 ): readonly StoreDiscoverJob[] {
   const placed = new Set<string>();
-  return curation.flatMap((page) => {
-    const items = placeAll(page.sourceId, page.discovery.items);
-    return page.discovery.jobs
+  return placedByPage.flatMap(({ page, items }) =>
+    page.discovery.jobs
       .map((job) => projectJob(page.sourceId, job, items))
       .filter((job) => {
         if (job.ways === 0) return false;
@@ -262,6 +261,14 @@ export function listStoreDiscoverJobs(
         if (placed.has(key)) return false;
         placed.add(key);
         return true;
-      });
-  });
+      }),
+  );
+}
+
+export function listStoreDiscoverJobs(
+  curation: readonly CurationPage[],
+): readonly StoreDiscoverJob[] {
+  return listStoreDiscoverJobsFromPlaced(
+    curation.map((page) => ({ page, items: placeAll(page.sourceId, page.discovery.items) })),
+  );
 }

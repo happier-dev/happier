@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { AccountPetLibraryEntryV1 } from '@happier-dev/protocol/pets/accountLibrary';
 import { createAccountPetReferenceV1, type PetAccountReferenceV1 } from '@happier-dev/protocol/pets/selection';
 
 import {
@@ -24,8 +25,6 @@ import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import {
-  accountPetRegistryKey,
-  collectAddedRegistryPets,
   storePetArt,
 } from './catalog/storePets';
 import {
@@ -120,14 +119,23 @@ function RegistryPetListing(
     presented,
   );
   const sourceTitle = useRegistrySourceDescriptor(props.sourceId, presented)?.title ?? t('capabilities.store.unnamedCatalog');
-  const accountPetsById = useStorage((state) => state.accountPetsById);
-  const held = React.useMemo(
-    () =>
-      collectAddedRegistryPets(accountPetsById).get(
-        accountPetRegistryKey(props.sourceId, props.itemId),
-      ) ?? null,
-    [accountPetsById, props.sourceId, props.itemId],
+  const selectHeldPet = React.useCallback(
+    (state: { accountPetsById: Readonly<Record<string, AccountPetLibraryEntryV1>> }): AccountPetLibraryEntryV1 | null => {
+      let matched: AccountPetLibraryEntryV1 | null = null;
+      for (const pet of Object.values(state.accountPetsById)) {
+        if (
+          pet.origin.kind === 'registry'
+          && pet.origin.sourceId === props.sourceId
+          && pet.origin.itemId === props.itemId
+        ) {
+          matched = pet;
+        }
+      }
+      return matched;
+    },
+    [props.sourceId, props.itemId],
   );
+  const held = useStorage(selectHeldPet);
   const importPet = usePetImport();
   const selectPet = usePetSelectionAction();
   const open = usePetSettingsOpeners();

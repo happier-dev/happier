@@ -85,6 +85,11 @@ export function matchesInventoryQuery(facts: SettingsCollectionRowFacts<ManagedI
     return !normalized || `${facts.title} ${facts.context ?? ''}`.toLocaleLowerCase().includes(normalized);
 }
 
+type PresentInventoryBatchContext = Readonly<{
+    agentEntriesById?: ReadonlyMap<string, ReturnType<typeof getResolvedAgentCatalogEntries>[number]>;
+    serverIdentityByServerId?: Map<string, string | undefined>;
+}>;
+
 /** Native attention supplies status words; this join never reclassifies a condition. */
 export function presentInventoryRows(rows: readonly InstalledRow[], input: StoreInstalledInput,
     attention: readonly ManagedInventoryAttention[]): ReadonlyMap<string, ManagedInventoryRowPresentation> {
@@ -96,8 +101,15 @@ export function presentInventoryRows(rows: readonly InstalledRow[], input: Store
         const values = statuses.get(entry.row.key);
         if (values) values.push(status); else statuses.set(entry.row.key, [status]);
     }
+    const needsAgentCatalog = rows.some(row => row.kind === 'agent' && row.subject === 'machineAgent');
+    const context: PresentInventoryBatchContext = {
+        ...(needsAgentCatalog ? {
+            agentEntriesById: new Map(getResolvedAgentCatalogEntries({ enabledAgentIds: [] }).map(entry => [entry.agentId, entry])),
+        } : {}),
+        serverIdentityByServerId: new Map(),
+    };
     return new Map(rows.map(row => {
-        const presentation = presentInventoryRow(row, input);
+        const presentation = presentInventoryRowInternal(row, input, context);
         const held = statuses.get(row.key);
         if (!held) return [row.key, presentation];
         const values = [...new Set([...held, ...(presentation.facts.fields.status ?? [])])];
@@ -138,7 +150,25 @@ export function presentInventoryAttention(entry: ManagedInventoryAttention, inpu
 
 /** Placement comes only from the adapter's admitted reach/materializations, never a catalog or checkout join. */
 export function presentInventoryRow(row: InstalledRow, input: StoreInstalledInput): ManagedInventoryRowPresentation {
-    const serverIdentityId = getServerProfileById(row.scope.serverId)?.serverIdentityId;
+    return presentInventoryRowInternal(row, input);
+}
+
+function presentInventoryRowInternal(
+    row: InstalledRow,
+    input: StoreInstalledInput,
+    batchContext?: PresentInventoryBatchContext,
+): ManagedInventoryRowPresentation {
+    let serverIdentityId: string | undefined;
+    if (batchContext?.serverIdentityByServerId) {
+        if (batchContext.serverIdentityByServerId.has(row.scope.serverId)) {
+            serverIdentityId = batchContext.serverIdentityByServerId.get(row.scope.serverId);
+        } else {
+            serverIdentityId = getServerProfileById(row.scope.serverId)?.serverIdentityId;
+            batchContext.serverIdentityByServerId.set(row.scope.serverId, serverIdentityId);
+        }
+    } else {
+        serverIdentityId = getServerProfileById(row.scope.serverId)?.serverIdentityId;
+    }
     const portable = (machineId: string): MachineAdministrationTargetV1 | null => serverIdentityId ? { serverIdentityId, machineId } : null;
     let title: string;
     let context: string | null = null;
@@ -239,7 +269,9 @@ export function presentInventoryRow(row: InstalledRow, input: StoreInstalledInpu
                 machines = [];
             } else {
                 title = resolveAgentCatalogTitle(row.native);
-                const entry = getResolvedAgentCatalogEntries({ enabledAgentIds: [] }).find(candidate => candidate.agentId === row.native);
+                const entry = batchContext?.agentEntriesById
+                    ? batchContext.agentEntriesById.get(row.native)
+                    : getResolvedAgentCatalogEntries({ enabledAgentIds: [] }).find(candidate => candidate.agentId === row.native);
                 href = createAgentSettingsRoute({ agentId: row.native, identity: entry?.identity ?? null,
                     ...(input.machine ? { machine: input.machine } : {}) });
                 machines = serverIdentityId ? row.machineIds.flatMap(id => portable(id) ?? []) : null;

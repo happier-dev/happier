@@ -79,23 +79,29 @@ export async function deletePublicProfileInTx(tx: Tx, row: ProfileRow): Promise<
 
 const storedMetadataSchema = z.strictObject({ disclosure: PublicProfileMetadataV1Schema,
     projectSelections: PublicProfilePublishBodyV1Schema.shape.projectSelections });
+const storedPolicyReadSchema = createStoredReadSchema(PublicProfilePolicyV1Schema);
+const storedMetadataReadSchema = createStoredReadSchema(storedMetadataSchema);
+const storedQueryReadSchema = createStoredReadSchema(UsageQuerySchema);
+const storedSnapshotReadSchema = createStoredReadSchema(PublicProfileSnapshotV1Schema);
+const storedLayoutReadSchema = createStoredReadSchema(PublicProfileLayoutV1Schema);
+const storedAppearanceReadSchema = createStoredReadSchema(PublicProfileAppearanceV1Schema);
 
 function parseStored<T>(schema: z.core.$ZodType<T>, raw: string | null): T | null {
     if (raw === null) return null;
-    try { return z.parse(createStoredReadSchema(schema), JSON.parse(raw)); } catch { return null; }
+    try { return z.parse(schema, JSON.parse(raw)); } catch { return null; }
 }
 
 export function readStoredPublicProfileAppearance(raw: string | null): PublicProfileAppearanceV1 | null {
-    return parseStored(PublicProfileAppearanceV1Schema, raw);
+    return parseStored(storedAppearanceReadSchema, raw);
 }
 
 /** A malformed known authority or payload never becomes a published record. */
 export function parsePublicProfileRecord(row: ProfileRow): PublicProfileOwnerRecordV1 | null {
-    const metadata = parseStored(storedMetadataSchema, row.metadataJson);
-    const record = { state: row.state, policy: parseStored(PublicProfilePolicyV1Schema, row.policyJson),
+    const metadata = parseStored(storedMetadataReadSchema, row.metadataJson);
+    const record = { state: row.state, policy: parseStored(storedPolicyReadSchema, row.policyJson),
         metadata: metadata?.disclosure ?? null, projectSelections: metadata?.projectSelections ?? [],
-        query: parseStored(UsageQuerySchema, row.queryJson), snapshot: parseStored(PublicProfileSnapshotV1Schema, row.snapshotJson),
-        layout: parseStored(PublicProfileLayoutV1Schema, row.layoutJson), appearance: readStoredPublicProfileAppearance(row.appearanceJson),
+        query: parseStored(storedQueryReadSchema, row.queryJson), snapshot: parseStored(storedSnapshotReadSchema, row.snapshotJson),
+        layout: parseStored(storedLayoutReadSchema, row.layoutJson), appearance: readStoredPublicProfileAppearance(row.appearanceJson),
         updatedAtMs: row.updatedAt.getTime(), publishedAtMs: row.publishedAt?.getTime() ?? null,
         restriction: row.removedAt ? { removedAtMs: row.removedAt.getTime(), reason: row.removalReason ?? '' } : null };
     const payloads: readonly (readonly [string | null, unknown])[] = [[row.policyJson, record.policy], [row.metadataJson, metadata],

@@ -1,10 +1,8 @@
 import * as React from 'react';
 import { findHeldSkillV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
-import { areProviderContributionKeysEqualV1 } from '@happier-dev/protocol/providers/contribution-identity';
+import { canonicalizeProviderContributionKeyV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import type { ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 
-import { findAddedMcpServer } from '@/components/settings/mcpServers/add/mcpAddModalConfig';
-import { findAddedAgentDefinition } from '@/components/settings/agents/add/agentAddRows';
 import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
 import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
 import { useSkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
@@ -17,6 +15,7 @@ const EMPTY_SERVERS = Object.freeze([]);
 const EMPTY_DEFINITIONS = Object.freeze([]);
 const EMPTY_CONNECTIONS: ProviderConnectionsCatalogV1['connections'] = [];
 const readConnections = (snapshot: ProviderCatalogSnapshot | null) => snapshot?.data?.connections ?? EMPTY_CONNECTIONS;
+const registryItemKey = (sourceId: string, itemId: string) => `${sourceId}\0${itemId}`;
 
 // Added is Account membership. Machine placement, reach and attention belong to
 // Installed; acquiring them here wakes every catalog row for unrelated Machine arrivals.
@@ -24,7 +23,17 @@ export function useMcpAdded(presented: boolean): (item: RegistryCatalogItemSumma
     const scope = useActiveServerAccountScopeLifetime()?.scope ?? null;
     const native = useMcpServerCatalogForServer(scope?.serverId, presented, scope);
     const servers = native.value?.servers ?? EMPTY_SERVERS;
-    return React.useCallback(item => findAddedMcpServer(servers, item) !== null, [servers]);
+    const keys = React.useMemo(() => {
+        const indexed = new Set<string>();
+        for (const server of servers) {
+            const origin = server.origin;
+            if (origin?.kind === 'registry') {
+                indexed.add(registryItemKey(origin.provenance.sourceId, origin.provenance.itemId));
+            }
+        }
+        return indexed;
+    }, [servers]);
+    return React.useCallback(item => keys.size > 0 && keys.has(registryItemKey(item.sourceId, item.itemId)), [keys]);
 }
 
 export function useSkillAdded(presented: boolean): (item: RegistryCatalogItemSummary) => boolean {
@@ -37,13 +46,30 @@ export function useAgentAdded(presented: boolean): (item: RegistryCatalogItemSum
     const scope = useActiveServerAccountScopeLifetime()?.scope ?? null;
     const catalog = useAcpCatalogData(scope, { enabled: presented });
     const definitions = catalog?.definitions ?? EMPTY_DEFINITIONS;
-    return React.useCallback(item => findAddedAgentDefinition(definitions, item) !== null, [definitions]);
+    const keys = React.useMemo(() => {
+        const indexed = new Set<string>();
+        for (const definition of definitions) {
+            const origin = definition.origin;
+            if (origin?.kind === 'registry') {
+                indexed.add(registryItemKey(origin.provenance.sourceId, origin.provenance.itemId));
+            }
+        }
+        return indexed;
+    }, [definitions]);
+    return React.useCallback(item => keys.size > 0 && keys.has(registryItemKey(item.sourceId, item.itemId)), [keys]);
 }
 
 export function useProviderAdded(presented: boolean): (contributionKey: string) => boolean {
     const scope = useActiveServerAccountScopeLifetime()?.scope ?? null;
     const connections = useProviderCatalogSelection(readConnections, scope, { enabled: presented });
-    const keys = React.useMemo(() => connections.flatMap(connection => connection.source.kind === 'contribution'
-        ? [connection.source.contributionKey] : []), [connections]);
-    return React.useCallback(key => keys.some(held => areProviderContributionKeysEqualV1(held, key)), [keys]);
+    const keys = React.useMemo(() => {
+        const indexed = new Set<string>();
+        for (const connection of connections) {
+            if (connection.source.kind === 'contribution') {
+                indexed.add(canonicalizeProviderContributionKeyV1(connection.source.contributionKey));
+            }
+        }
+        return indexed;
+    }, [connections]);
+    return React.useCallback(key => keys.size > 0 && keys.has(canonicalizeProviderContributionKeyV1(key)), [keys]);
 }

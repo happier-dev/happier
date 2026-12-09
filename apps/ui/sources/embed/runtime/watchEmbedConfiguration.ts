@@ -32,6 +32,7 @@ export function watchEmbedConfiguration(input: Readonly<{
         })(), { tag: 'embed.configuration.refresh' });
     };
     const detachPush = apiSocket.onMessage('ephemeral', value => {
+        if (typeof value !== 'object' || value === null || (value as { type?: unknown }).type !== 'api-token-embed-config-changed') return;
         if (ApiTokenEmbedConfigChangedV1Schema.safeParse(value).success) refresh();
     });
     // The server sends the same wake after room admission on initial connect

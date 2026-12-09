@@ -125,10 +125,16 @@ function decodeVersionPayload(payloadBytes: Uint8Array): RegistryItemPayloadV1 {
 
 export async function readCommunityIndexVersion(slug: string, version: string | undefined, ifNoneMatch: IfNoneMatch): Promise<Conditional<RegistryItemV1>> {
     return inReadSnapshot(async tx => {
+        const eagerPayload = ifNoneMatch === undefined;
         const listing = await tx.communityIndexListing.findUnique({
             where: { slug },
             select: { ...listingFields, status: true, restrictionReason: true,
-                versions: { where: { version }, select: versionFields, orderBy: versionOrder, take: 1 } },
+                versions: {
+                    where: { version },
+                    select: eagerPayload ? { ...versionFields, payloadBytes: true } : versionFields,
+                    orderBy: versionOrder,
+                    take: 1,
+                } },
         });
         const unavailable = availability(listing);
         if (unavailable || !listing) return unavailable ?? notFound;
@@ -138,9 +144,11 @@ export async function readCommunityIndexVersion(slug: string, version: string | 
         const summary = summaryForVersion(listing, exact);
         const etag = makeHttpEntityTag(JSON.stringify([summary, exact.id, exact.createdAt]));
         if (matchesHttpIfNoneMatch(ifNoneMatch, etag)) return { status: 'not_modified', etag };
-        const row = await tx.communityIndexVersion.findUniqueOrThrow({ where: { id: exact.id }, select: { payloadBytes: true } });
+        const payloadBytes = 'payloadBytes' in exact
+            ? exact.payloadBytes
+            : (await tx.communityIndexVersion.findUniqueOrThrow({ where: { id: exact.id }, select: { payloadBytes: true } })).payloadBytes;
         return { status: 'ready', etag, value: {
-            summary, payload: decodeVersionPayload(row.payloadBytes), fetchedAt: exact.createdAt.getTime(),
+            summary, payload: decodeVersionPayload(payloadBytes), fetchedAt: exact.createdAt.getTime(),
         } };
     });
 }
@@ -150,13 +158,17 @@ export async function readPublishedCommunityAssetPackInTx(
 ): Promise<RegistryAssetPackPayloadV1 | null> {
     const listing = await tx.communityIndexListing.findUnique({
         where: { slug: input.packId },
-        select: { id: true, slug: true, kind: true, status: true, restrictionReason: true },
+        select: {
+            id: true, slug: true, kind: true, status: true, restrictionReason: true,
+            versions: {
+                where: { version: input.version },
+                select: { version: true, payloadBytes: true },
+                take: 1,
+            },
+        },
     });
     if (!listing || listing.slug !== input.packId || listing.kind !== 'asset' || availability(listing, input.allowRetained)) return null;
-    const version = await tx.communityIndexVersion.findUnique({
-        where: { listingId_version: { listingId: listing.id, version: input.version } },
-        select: { version: true, payloadBytes: true },
-    });
+    const version = listing.versions[0];
     if (!version || version.version !== input.version) return null;
     const payload = decodeVersionPayload(version.payloadBytes);
     return payload.kind === 'asset' ? payload : null;
