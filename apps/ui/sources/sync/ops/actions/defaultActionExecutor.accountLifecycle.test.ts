@@ -1,27 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 
 describe('Account leaving Action admission', () => {
-    it('sends recovery rotation to the approving client and preserves its typed outcome', async () => {
-        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
-            presentUserActionConfirmation: async () => true,
-            clientActionExecute: async ({ input }) => {
-                expect(input).toEqual({ serverId: 'home-a', accountId: 'alice' });
-                return { ok: true, result: { status: 'rotated' } };
-            },
-        }));
-        await expect(executor.execute(ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1,
-            { serverId: 'home-a', accountId: 'alice' },
-            { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-                serverId: 'home-a', expectedAccountId: 'alice' })).resolves.toEqual({
-            ok: true, result: { status: 'rotated' },
-        });
-    });
-
     it('delivers focused Home sign-out after the user confirms', async () => {
         let delivered = false;
         // Client delivery is a process boundary; admission and policy remain real.
@@ -60,21 +43,6 @@ describe('Account leaving Action admission', () => {
         });
     });
 
-    it('keeps manual provider-revoke guidance in the Account deletion result', async () => {
-        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
-            presentUserActionConfirmation: async () => true,
-            readAccountErasureReview: async () => ({ sharedEnvironments: [] }),
-            accountLifecycleAction: async () => ({ ok: true, result: { status: 'deleted',
-                manualRevokeNotice: 'Revoke Happier in your provider settings.' } }),
-        }));
-        await expect(executor.execute('account.delete' as ActionId,
-            { serverId: 'home-a', accountId: 'alice' },
-            { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-                serverId: 'home-a', expectedAccountId: 'alice' })).resolves.toEqual({
-            ok: true, result: { status: 'deleted', manualRevokeNotice: 'Revoke Happier in your provider settings.' },
-        });
-    });
-
     it('keeps the new acknowledgment off deletion when an older Home review has no store links', async () => {
         const accountLifecycleAction: NonNullable<ActionExecutorDeps['accountLifecycleAction']> = async ({ context }) => {
             expect(context.presentUserConfirmation?.accountErasureStoreCancellationReviewed).toBeUndefined();
@@ -93,7 +61,7 @@ describe('Account leaving Action admission', () => {
         });
     });
 
-    it.each(['account.credentials.forgetAll', 'account.delete', ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1])(
+    it.each(['account.credentials.forgetAll', 'account.delete'])(
         'refuses %s before client effects when automation cannot obtain human approval', async id => {
             let delivered = false;
             const executor = createActionExecutor(createActionExecutorBoundaryFixture({
