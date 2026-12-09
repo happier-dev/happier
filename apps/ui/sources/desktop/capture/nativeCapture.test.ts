@@ -152,7 +152,7 @@ describe('native capture byte transport', () => {
             'desktop_capture_write_prepared_png', 'desktop_capture_read_prepared_png',
         ]);
         expect(invoke.mock.calls[0]?.[1]).toEqual({ captureRef: 'capture-1', bytes: [0, 255, 42],
-            disclosure: { hasMarks: true, includeWindowText: false } });
+            disclosure: { hasMarks: true, includeWindowText: false }, note: null });
     });
 
     it('preserves a prepared-missing refusal instead of reading source bytes', async () => {

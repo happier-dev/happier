@@ -149,7 +149,9 @@ describe('approval failure outcome', () => {
         const failure = { errorCode: 'machine_setup_setup_failed', error: 'machine_setup_setup_failed',
             details: { kind: 'finiteCommand', phase: 'setup', step: 1, exitCode: 23, signal: 0 } };
         const outcome = presentActionFailureOutcome(failure);
-        expect(outcome.reason).toBe(t('localServices.actions.failure.exitCode', { code: '23' }));
+        expect(outcome.reason).toBe(t('machinePresets.setup.commandStoppedWithExit', {
+            step: t('projects.scripts.setup.step', { n: 2 }), code: 23,
+        }));
         expect(outcome.technicalDetails).toEqual(expect.arrayContaining([
             expect.objectContaining({ key: 'failure-phase', value: 'setup' }),
             expect.objectContaining({ key: 'failure-step', value: '2' }),
