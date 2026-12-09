@@ -3248,6 +3248,7 @@
 | `./providers` | `formatProviderReasoningEffortLevelLabel` | value | any |
 | `./providers` | `formatReasoningEffortTierLabel` | value | any |
 | `./providers` | `normalizeProviderCredentialHeaderName` | value | any |
+| `./providers` | `providerCatalogFields` | value | any |
 | `./providers` | `readProviderReasoningEffortOption` | value | any |
 | `./providers` | `resolveProviderBindingCompatibilityWithFingerprintV1` | value | any |
 | `./providers` | `resolveProviderCatalogFormatParser` | value | any |

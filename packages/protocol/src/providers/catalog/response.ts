@@ -1,3 +1,4 @@
+import { providerCatalogFields } from './fields.js';
 import { ProviderCatalogParserV1Schema, readBundledProviderCatalogParserFactV1 } from './descriptorV1.js';
 import type { BundledProviderCatalogParserV1, ProviderCatalogParserV1 } from './descriptorV1.js';
 import { ProviderCatalogProbeModelV1Schema } from './merge.js';
@@ -6,6 +7,8 @@ import { ProviderModelLoadStateV1Schema } from '../runtimeState/v1.js';
 import type { ProviderModelLoadStateV1 } from '../runtimeState/v1.js';
 import { parseAnthropicModelCatalog } from './anthropic.js';
 
+export { providerCatalogFields } from './fields.js';
+
 export type ParsedProviderCatalogResponse = Readonly<{
   models: readonly ProviderCatalogProbeModelV1[];
   loadStates: readonly Readonly<{
@@ -13,40 +16,6 @@ export type ParsedProviderCatalogResponse = Readonly<{
     loadState: ProviderModelLoadStateV1;
   }>[];
 }>;
-
-function ownDataProperty(value: unknown, key: string): unknown {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new TypeError('Provider catalog response must be an object');
-  }
-  const descriptor = Object.getOwnPropertyDescriptor(value, key);
-  if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) {
-    throw new TypeError(`Provider catalog response is missing ${key}`);
-  }
-  return descriptor.value;
-}
-
-function boundedArray(value: unknown, label: string): readonly unknown[] {
-  if (!Array.isArray(value)) throw new TypeError(`${label} must be an array`);
-  return value;
-}
-
-function optionalOwnString(value: unknown, key: string): string | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new TypeError('Provider model row must be an object');
-  }
-  const descriptor = Object.getOwnPropertyDescriptor(value, key);
-  if (!descriptor) return undefined;
-  if (!descriptor.enumerable || !('value' in descriptor) || typeof descriptor.value !== 'string') {
-    throw new TypeError(`Provider model ${key} must be a string`);
-  }
-  return descriptor.value;
-}
-
-function requiredOwnString(value: unknown, key: string): string {
-  const output = optionalOwnString(value, key);
-  if (output === undefined) throw new TypeError(`Provider model is missing ${key}`);
-  return output;
-}
 
 function normalizeModels(models: readonly ProviderCatalogProbeModelV1[]): readonly ProviderCatalogProbeModelV1[] {
   const parsed = models.map((model) => ProviderCatalogProbeModelV1Schema.parse(model));
@@ -59,11 +28,11 @@ function normalizeModels(models: readonly ProviderCatalogProbeModelV1[]): readon
 }
 
 function parseOpenAiModels(input: unknown): ParsedProviderCatalogResponse {
-  const rows = boundedArray(ownDataProperty(input, 'data'), 'OpenAI model list');
+  const rows = providerCatalogFields.array(providerCatalogFields.requiredData(input, 'data'), 'OpenAI model list');
   return {
     models: normalizeModels(rows.map((row) => {
-      const id = requiredOwnString(row, 'id');
-      const name = optionalOwnString(row, 'name');
+      const id = providerCatalogFields.requiredString(row, 'id');
+      const name = providerCatalogFields.optionalString(row, 'name');
       // OpenRouter exposes the author and canonical slug explicitly. Plain OpenAI-compatible
       // ids are opaque, even if they also happen to contain a slash.
       const canonicalSlug = Object.getOwnPropertyDescriptor(row, 'canonical_slug');
@@ -146,11 +115,11 @@ function normalizeLoadStates(
   models: readonly ProviderCatalogProbeModelV1[],
 ): ParsedProviderCatalogResponse['loadStates'] {
   if (loadStates === undefined) return Object.freeze([]);
-  const rows = boundedArray(loadStates, 'Provider model load state list');
+  const rows = providerCatalogFields.array(loadStates, 'Provider model load state list');
   const modelIds = new Set(models.map((model) => model.id));
   const seen = new Set<string>();
   const normalized = rows.map((row) => {
-    const modelId = requiredOwnString(row, 'modelId');
+    const modelId = providerCatalogFields.requiredString(row, 'modelId');
     if (!modelIds.has(modelId)) {
       throw new TypeError('Provider model load state names a model absent from the catalog');
     }
@@ -169,7 +138,7 @@ function normalizeLoadStates(
 function normalizeParsedCatalog(
   result: ReturnType<ProviderCatalogFormatParser>,
 ): ParsedProviderCatalogResponse {
-  const models = boundedArray(result.models, 'Provider model list');
+  const models = providerCatalogFields.array(result.models, 'Provider model list');
   const normalizedModels = normalizeModels(models as readonly ProviderCatalogProbeModelV1[]);
   return {
     models: normalizedModels,

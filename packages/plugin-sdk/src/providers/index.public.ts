@@ -89,5 +89,5 @@ export { createProviderErrorV1, ProviderErrorCodeV1Schema } from './projections.
 export type { ProviderErrorV1 } from './projections.js';
 export { ProviderBrokerAdmissionFailureCodeV1Schema } from './projections.js';
 
-export { resolveProviderCatalogFormatParser } from './projections.js';
+export { providerCatalogFields, resolveProviderCatalogFormatParser } from './projections.js';
 export type { ProviderCatalogFormatParser } from './projections.js';

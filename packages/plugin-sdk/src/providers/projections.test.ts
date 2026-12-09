@@ -138,6 +138,7 @@ const PROVIDER_RUNTIME_ADDITIONS = [
     'createProviderErrorV1',
     'formatProviderReasoningEffortLevelLabel',
     'formatReasoningEffortTierLabel',
+    'providerCatalogFields',
     'resolveProviderCatalogFormatParser',
 ] as const;
 

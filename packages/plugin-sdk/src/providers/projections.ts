@@ -355,5 +355,5 @@ export { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/p
 export type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 export { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
-export { resolveProviderCatalogFormatParser } from '@happier-dev/protocol/providers/catalog/response';
+export { providerCatalogFields, resolveProviderCatalogFormatParser } from '@happier-dev/protocol/providers/catalog/response';
 export type { ProviderCatalogFormatParser } from '@happier-dev/protocol/providers/catalog/response';

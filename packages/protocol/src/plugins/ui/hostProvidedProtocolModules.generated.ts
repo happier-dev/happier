@@ -2322,6 +2322,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1': () => import('../../providers/catalog/brokerApplicationProjectionV1.js'),
     '@happier-dev/protocol/providers/catalog/currentSelectionRecoveryV1': () => import('../../providers/catalog/currentSelectionRecoveryV1.js'),
     '@happier-dev/protocol/providers/catalog/descriptorV1': () => import('../../providers/catalog/descriptorV1.js'),
+    '@happier-dev/protocol/providers/catalog/fields': () => import('../../providers/catalog/fields.js'),
     '@happier-dev/protocol/providers/catalog/limits': () => import('../../providers/catalog/limits.js'),
     '@happier-dev/protocol/providers/catalog/merge': () => import('../../providers/catalog/merge.js'),
     '@happier-dev/protocol/providers/catalog/modelPickerVisibility': () => import('../../providers/catalog/modelPickerVisibility.js'),

@@ -1,3 +1,4 @@
+import { providerCatalogFields } from './fields.js';
 import { ProviderModelDescriptorV1Schema } from '../../models/descriptor.js';
 import type { ProviderCatalogProbeModelV1 } from './merge.js';
 import {
@@ -5,40 +6,6 @@ import {
   buildProviderReasoningModelOptions,
   type ProviderReasoningEffortLevelV1,
 } from './reasoningEffort.js';
-
-function ownDataProperty(value: unknown, key: string): unknown {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new TypeError('Provider catalog response must be an object');
-  }
-  const descriptor = Object.getOwnPropertyDescriptor(value, key);
-  if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) {
-    throw new TypeError(`Provider catalog response is missing ${key}`);
-  }
-  return descriptor.value;
-}
-
-function boundedArray(value: unknown, label: string): readonly unknown[] {
-  if (!Array.isArray(value)) throw new TypeError(`${label} must be an array`);
-  return value;
-}
-
-function optionalOwnString(value: unknown, key: string): string | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new TypeError('Provider model row must be an object');
-  }
-  const descriptor = Object.getOwnPropertyDescriptor(value, key);
-  if (!descriptor) return undefined;
-  if (!descriptor.enumerable || !('value' in descriptor) || typeof descriptor.value !== 'string') {
-    throw new TypeError(`Provider model ${key} must be a string`);
-  }
-  return descriptor.value;
-}
-
-function requiredOwnString(value: unknown, key: string): string {
-  const output = optionalOwnString(value, key);
-  if (output === undefined) throw new TypeError(`Provider model is missing ${key}`);
-  return output;
-}
 
 function optionalOwnObject(value: unknown, key: string, label: string): Record<string, unknown> | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -107,11 +74,11 @@ function readAnthropicEffortCapability(value: unknown): Readonly<{
 }
 
 export function parseAnthropicModelCatalog(input: unknown): Readonly<{ models: readonly ProviderCatalogProbeModelV1[]; loadStates: readonly [] }> {
-  const rows = boundedArray(ownDataProperty(input, 'data'), 'Anthropic model list');
+  const rows = providerCatalogFields.array(providerCatalogFields.requiredData(input, 'data'), 'Anthropic model list');
   return {
     models: rows.map((row) => {
-      const id = requiredOwnString(row, 'id');
-      const name = optionalOwnString(row, 'display_name');
+      const id = providerCatalogFields.requiredString(row, 'id');
+      const name = providerCatalogFields.optionalString(row, 'display_name');
       const contextWindowTokens = optionalOwnContextWindowTokens(row);
       const effort = readAnthropicEffortCapability(row);
       const modelOptions = effort?.supported

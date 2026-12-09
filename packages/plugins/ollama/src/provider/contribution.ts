@@ -1,3 +1,4 @@
+import { providerCatalogFields } from '@happier-dev/plugin-sdk/providers';
 import type { ProviderContribution as ProviderContributionV1, ProviderCatalogParser } from '@happier-dev/plugin-sdk/providers';
 
 const OLLAMA_LOCAL_ORIGINS = [
@@ -159,40 +160,6 @@ export const OLLAMA_CLOUD_PROVIDER_CONTRIBUTION = {
   },
 } satisfies ProviderContributionV1;
 
-function ownDataProperty(value: unknown, key: string): unknown {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new TypeError('Provider catalog response must be an object');
-  }
-  const descriptor = Object.getOwnPropertyDescriptor(value, key);
-  if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) {
-    throw new TypeError(`Provider catalog response is missing ${key}`);
-  }
-  return descriptor.value;
-}
-
-function boundedArray(value: unknown, label: string): readonly unknown[] {
-  if (!Array.isArray(value)) throw new TypeError(`${label} must be an array`);
-  return value;
-}
-
-function optionalOwnString(value: unknown, key: string): string | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new TypeError('Provider model row must be an object');
-  }
-  const descriptor = Object.getOwnPropertyDescriptor(value, key);
-  if (!descriptor) return undefined;
-  if (!descriptor.enumerable || !('value' in descriptor) || typeof descriptor.value !== 'string') {
-    throw new TypeError(`Provider model ${key} must be a string`);
-  }
-  return descriptor.value;
-}
-
-function requiredOwnString(value: unknown, key: string): string {
-  const output = optionalOwnString(value, key);
-  if (output === undefined) throw new TypeError(`Provider model is missing ${key}`);
-  return output;
-}
-
 function optionalOwnStringArray(
   value: unknown,
   key: string,
@@ -216,7 +183,7 @@ function optionalOwnStringArray(
 }
 
 export const parseOllamaTags: ProviderCatalogParser = (input) => {
-  const rows = boundedArray(ownDataProperty(input, 'models'), 'Ollama model list');
+  const rows = providerCatalogFields.array(providerCatalogFields.requiredData(input, 'models'), 'Ollama model list');
   return {
     models: rows.flatMap((row) => {
       const capabilities = optionalOwnStringArray(row, 'capabilities');
@@ -226,7 +193,7 @@ export const parseOllamaTags: ProviderCatalogParser = (input) => {
       // the model stays visible rather than being guessed incompatible.
       if (capabilities !== undefined && !capabilities.includes('completion')) return [];
       return [{
-        id: optionalOwnString(row, 'model') ?? requiredOwnString(row, 'name'),
+        id: providerCatalogFields.optionalString(row, 'model') ?? providerCatalogFields.requiredString(row, 'name'),
         ...(capabilities === undefined
           ? {}
           : {

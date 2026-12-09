@@ -1,5 +1,6 @@
 import {
   buildProviderReasoningModelOptions,
+  providerCatalogFields,
   PROVIDER_REASONING_EFFORT_LEVELS_V1,
   type ProviderContribution as ProviderContributionV1,
   type ProviderCatalogParser,
@@ -105,63 +106,23 @@ export const LMSTUDIO_PROVIDER_CONTRIBUTION = {
   },
 } satisfies ProviderContributionV1;
 
-function ownDataProperty(value: unknown, key: string): unknown {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new TypeError('Provider catalog response must be an object');
-  }
-  const descriptor = Object.getOwnPropertyDescriptor(value, key);
-  if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) {
-    throw new TypeError(`Provider catalog response is missing ${key}`);
-  }
-  return descriptor.value;
-}
-
-function boundedArray(value: unknown, label: string): readonly unknown[] {
-  if (!Array.isArray(value)) throw new TypeError(`${label} must be an array`);
-  return value;
-}
-
-function optionalOwnString(value: unknown, key: string): string | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new TypeError('Provider model row must be an object');
-  }
-  const descriptor = Object.getOwnPropertyDescriptor(value, key);
-  if (!descriptor) return undefined;
-  if (!descriptor.enumerable || !('value' in descriptor) || typeof descriptor.value !== 'string') {
-    throw new TypeError(`Provider model ${key} must be a string`);
-  }
-  return descriptor.value;
-}
-
-function requiredOwnString(value: unknown, key: string): string {
-  const output = optionalOwnString(value, key);
-  if (output === undefined) throw new TypeError(`Provider model is missing ${key}`);
-  return output;
-}
-
-function optionalOwnValue(value: unknown, key: string): unknown {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
-  const descriptor = Object.getOwnPropertyDescriptor(value, key);
-  return descriptor?.enumerable && 'value' in descriptor ? descriptor.value : undefined;
-}
-
 export const parseLmStudioModels: ProviderCatalogParser = (input) => {
-  const rows = boundedArray(ownDataProperty(input, 'models'), 'LM Studio model list');
+  const rows = providerCatalogFields.array(providerCatalogFields.requiredData(input, 'models'), 'LM Studio model list');
   const loadStates: Array<{ modelId: string; loadState: ProviderCatalogParsedModelLoadState['loadState'] }> = [];
   const models = rows.flatMap((row) => {
-    const type = optionalOwnString(row, 'type');
+    const type = providerCatalogFields.optionalString(row, 'type');
     // The native list also inventories embedding and decision models, which
     // use APIs distinct from these chat, Messages and Responses endpoints.
     if (type === 'embedding' || type === 'decision') return [];
     if (type !== undefined && type !== 'llm') throw new TypeError('Unrecognized LM Studio model type');
-    const id = requiredOwnString(row, 'key');
-    const name = optionalOwnString(row, 'display_name');
-    const contextWindow = optionalOwnValue(row, 'max_context_length');
-    const capabilities = optionalOwnValue(row, 'capabilities');
-    const trainedForToolUse = optionalOwnValue(capabilities, 'trained_for_tool_use') === true;
-    const reasoning = optionalOwnValue(capabilities, 'reasoning');
-    const allowed = optionalOwnValue(reasoning, 'allowed_options');
-    const defaultEffort = optionalOwnValue(reasoning, 'default');
+    const id = providerCatalogFields.requiredString(row, 'key');
+    const name = providerCatalogFields.optionalString(row, 'display_name');
+    const contextWindow = providerCatalogFields.optionalData(row, 'max_context_length');
+    const capabilities = providerCatalogFields.optionalData(row, 'capabilities');
+    const trainedForToolUse = providerCatalogFields.optionalData(capabilities, 'trained_for_tool_use') === true;
+    const reasoning = providerCatalogFields.optionalData(capabilities, 'reasoning');
+    const allowed = providerCatalogFields.optionalData(reasoning, 'allowed_options');
+    const defaultEffort = providerCatalogFields.optionalData(reasoning, 'default');
     const modelOptions = buildProviderReasoningModelOptions({
       supportedLevels: Array.isArray(allowed) ? PROVIDER_REASONING_EFFORT_LEVELS_V1.filter(level => allowed.includes(level)) : [],
       defaultEffort: PROVIDER_REASONING_EFFORT_LEVELS_V1.find(level => level === defaultEffort) ?? null,
