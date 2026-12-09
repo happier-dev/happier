@@ -828,6 +828,18 @@ export function resolveOriginalAccountPluginInvocation(caller: ActionExecutorCon
         : { kind: 'mountedPluginSurface', mountedBinding: binding } };
 }
 
+/** Project a UI-local profile alias in an Action input to this Home's portable identity before wire sealing. */
+export function projectPortableActionHomeInput(
+    input: unknown,
+    account: Readonly<{ serverId: string; serverIdentityId?: string }>,
+): unknown {
+    if (!account.serverIdentityId || !input || typeof input !== 'object' || Array.isArray(input)) return input;
+    const record = input as Readonly<Record<string, unknown>>;
+    if (typeof record.serverId !== 'string' || record.serverId === account.serverIdentityId
+        || !areServerProfileIdentifiersEquivalent(record.serverId, account.serverId)) return input;
+    return { ...record, serverId: account.serverIdentityId };
+}
+
 export function executeOriginalAccountMachineAction(params: OriginalAccountMachineActionParams & Readonly<{ foreignTargetOnly: true }>): Promise<ActionExecuteResult | null>;
 export function executeOriginalAccountMachineAction(params: OriginalAccountMachineActionParams): Promise<ActionExecuteResult>;
 /** A stopped Machine is valid; foreign custody uses the incumbent private requester carrier. */
@@ -960,7 +972,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const preparedSpawnInput = sessionInput
         ? projectSessionSpawnHome(sessionInput, { serverId: account.serverIdentityId, machineId: params.machineId }) : undefined;
     const transport: OriginalAccountActionTransportParams = {
-        account, input: preparedSpawnInput ?? params.input, authority: params.authority,
+        account, input: preparedSpawnInput ?? projectPortableActionHomeInput(params.input, account), authority: params.authority,
         ...(workflowPlacement ? { workflowPlacement } : {}),
         ...(params.deploymentReview ? { deploymentReview: params.deploymentReview } : {}),
         ...(params.responseRecovery ? { responseRecovery: params.responseRecovery } : {}),

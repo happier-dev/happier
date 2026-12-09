@@ -35,6 +35,17 @@ function resourceKey(reference: MachineReference, targetMachineId: string | unde
     return admissionKey === undefined ? machineKey : `${machineKey}\u0000${admissionKey}`;
 }
 
+function canonicalizeMachineResourceReference(
+    accountLifetime: ServerAccountScopeLifetime | null,
+    reference: MachineReference | null,
+): MachineReference | null {
+    if (!accountLifetime || !reference || reference.hostRead === 'telemetry.capture') return reference;
+    const lifetime = readServerAccountScopeOwnerLifetime(accountLifetime);
+    if (reference.input.serverId === lifetime.scope.serverId
+        || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, reference.input.serverId)) return reference;
+    return { ...reference, input: { ...reference.input, serverId: lifetime.scope.serverId } } as MachineReference;
+}
+
 export function hasRetainedMachineServiceResource(
     accountLifetime: ServerAccountScopeLifetime | null,
     reference: MachineReference | null,
@@ -43,7 +54,8 @@ export function hasRetainedMachineServiceResource(
 ): boolean {
     if (!accountLifetime || !reference) return false;
     const lifetime = readServerAccountScopeOwnerLifetime(accountLifetime);
-    return resources.get(lifetime)?.has(resourceKey(reference, targetMachineId, admissionKey)) === true;
+    const canonical = canonicalizeMachineResourceReference(lifetime, reference) ?? reference;
+    return resources.get(lifetime)?.has(resourceKey(canonical, targetMachineId, admissionKey)) === true;
 }
 const emptySnapshot = Object.freeze({ freshness: 'unknown' as const, pending: 'initial' as const,
     subscription: 'unsupported' as const });
@@ -60,8 +72,8 @@ export function createMachineServiceResourceBinding<T>(input: MachineBinding & R
 }
 
 export function createMachineServiceResourceEntry(input: MachineBinding) {
-    const { reference } = input;
     const lifetime = readServerAccountScopeOwnerLifetime(input.accountLifetime);
+    const reference = canonicalizeMachineResourceReference(lifetime, input.reference) ?? input.reference;
     const key = resourceKey(reference, input.targetMachineId, input.admissionKey);
     const capture = reference.hostRead === 'telemetry.capture';
     const machineId = capture ? input.targetMachineId ?? null : reference.input.machineId;
@@ -182,16 +194,21 @@ export function useMachineServiceResource<T>(input: Input<T> & Readonly<{
 }>): Read<T>;
 export function useMachineServiceResource<T>(input: Input<T>): Read<T> | null;
 export function useMachineServiceResource<T>(input: Input<T>): Read<T> | null {
-    const key = input.reference ? resourceKey(input.reference, input.targetMachineId, input.admissionKey) : null;
+    const ownerLifetime = input.accountLifetime ? readServerAccountScopeOwnerLifetime(input.accountLifetime) : null;
     const retainedLifetime = React.useRef<Readonly<{ key: string | null; lifetime: ServerAccountScopeLifetime }> | null>(null);
-    const lifetime = input.accountLifetime ? readServerAccountScopeOwnerLifetime(input.accountLifetime)
-        : input.resolving && retainedLifetime.current?.key === key && retainedLifetime.current.lifetime.isCurrent()
-            ? retainedLifetime.current.lifetime : null;
+    const resolvingLifetime = !ownerLifetime && input.resolving && retainedLifetime.current?.lifetime.isCurrent()
+        ? retainedLifetime.current.lifetime : null;
+    const canonicalReference = React.useMemo(
+        () => canonicalizeMachineResourceReference(ownerLifetime ?? resolvingLifetime, input.reference),
+        [ownerLifetime, resolvingLifetime, input.reference],
+    );
+    const key = canonicalReference ? resourceKey(canonicalReference, input.targetMachineId, input.admissionKey) : null;
+    const lifetime = ownerLifetime
+        ?? (resolvingLifetime && retainedLifetime.current?.key === key ? resolvingLifetime : null);
     retainedLifetime.current = lifetime ? { key, lifetime } : null;
     const owner = React.useMemo(() => {
-        const reference = input.reference;
-        if (!reference || !lifetime) return null;
-        return createMachineServiceResourceBinding({ reference, accountLifetime: lifetime, projection: input.projection,
+        if (!canonicalReference || !lifetime) return null;
+        return createMachineServiceResourceBinding({ reference: canonicalReference, accountLifetime: lifetime, projection: input.projection,
             targetMachineId: input.targetMachineId, admissionKey: input.admissionKey, createClient: input.createClient,
             initialSnapshot: input.initialSnapshot });
     }, [lifetime, key, input.projection, input.targetMachineId, input.admissionKey, input.createClient, input.initialSnapshot]);

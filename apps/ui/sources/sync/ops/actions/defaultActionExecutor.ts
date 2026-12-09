@@ -253,10 +253,9 @@ import type { ApiTokenDeploymentAuthoringHost } from '@happier-dev/protocol/acti
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { completeUiProjectOpenResult } from './projectOpenResult';
 import { ROLLBACK_RESPONSE_UNAVAILABLE } from './actionResult';
-import { executeOriginalAccountActionTransport, executeOriginalAccountMachineAction, projectSessionSpawnHome,
+import { executeOriginalAccountActionTransport, executeOriginalAccountMachineAction, projectPortableActionHomeInput, projectSessionSpawnHome,
   readOriginalAccountActionAuthentication, type UiActionResponseRecovery } from '@/sync/api/externalActionAccountTransport';
 import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
-import { readDeploymentRolloutSemanticInput } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 import { createUiLanguageIntelligenceApplyAction, createUiWorkspaceFileReplaceAction } from './workspaceFileReplaceAction';
 import { readSpawnSessionRpcTimeoutMsFromEnv } from '@/sync/domains/session/spawn/spawnSessionRpcTimeout';
 import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -1370,7 +1369,10 @@ function deferActionPort<T>(create: () => T): () => T {
     }
     const machineId = requestedMachineId ?? mountedMachineId;
     if (!accountContext || !machineId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
-    const relayInput = sessionId ? { ...readRecord(args.input), sessionId } : args.input;
+    const relayInput = projectPortableActionHomeInput(
+      sessionId ? { ...readRecord(args.input), sessionId } : args.input,
+      accountContext,
+    );
     const sessionTarget = sessionRollback && sessionId ? { kind: 'session' as const, sessionId } : undefined;
     const address = sessionTarget ?? (externalTarget && !(sessionId && externalTarget.kind === 'session')
       ? externalTarget : { kind: 'machine' as const, machineId });

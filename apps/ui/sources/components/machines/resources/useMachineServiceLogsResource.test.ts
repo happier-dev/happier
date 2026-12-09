@@ -80,7 +80,7 @@ describe('native Machine logs Resource demand', () => {
                 serverIdentityId: 'srv_native_logs_resource', accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
                 actionId, requestId: envelope.requestId, target: { kind: 'machine', machineId: 'machine' },
                 machineId: 'machine', installationId: 'installation', custodianAccountId: 'account', accountEncryptionMode: 'plain',
-                ...(kind === 'build' ? { deploymentReadAdmission: projectDeploymentReadAdmissionV1(actionId, reference.input) } : {}),
+                ...(kind === 'build' ? { deploymentReadAdmission: projectDeploymentReadAdmissionV1(actionId, envelope.input) } : {}),
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
             } } };
         } });

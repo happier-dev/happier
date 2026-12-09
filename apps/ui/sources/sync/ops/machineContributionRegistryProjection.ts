@@ -65,7 +65,7 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { isEnvironmentDatabaseAdmissionV1, projectDeploymentReadAdmissionV1, projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { PluginActionFailureResponseV1Schema } from '@happier-dev/protocol/plugins/actions/failureResponse';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
+import { executeOriginalAccountMachineAction, projectPortableActionHomeInput } from '@/sync/api/externalActionAccountTransport';
 import { randomUUID } from '@/platform/randomUUID';
 // The projection revision/listener registry lives in its own dependency-light
 // owner so the canonical machine-state writer can advance it without importing
@@ -1396,13 +1396,18 @@ async function invokeOriginalAccountHostResource(
             runtimeAccountId: account.accountId, serverId: account.serverId, serverIdentityId: account.serverIdentityId,
             actionRequestId: randomUUID(), externalActionTarget: { kind: 'machine', machineId },
             ...(options.signal ? { signal: options.signal } : {}) };
+        const portableResource = 'serverId' in resource.input
+            ? { ...resource, input: projectPortableActionHomeInput(resource.input, account) as typeof resource.input }
+            : resource;
+        const portableContinuation = portableResource === resource ? continuation
+            : { ...continuation, params: { ...continuation.params, resource: portableResource } } as typeof continuation;
         const issue = (input: unknown, invocationContext: ActionExecutorContext, confirmed = false) => {
             const invocation = confirmed || mounted ? projectExternalActionRequesterInvocationV1({ actionId,
                 context: invocationContext, account, target: { kind: 'machine', machineId } }) : null;
             if ((confirmed || mounted) && !invocation) return Promise.resolve({ ok: false as const,
                 errorCode: 'admission_unavailable', error: 'admission_unavailable' });
             return executeOriginalAccountMachineAction({ account, actionId, requestId: invocationContext.actionRequestId!,
-                machineId, input, authority, resourceContinuation: continuation,
+                machineId, input, authority, resourceContinuation: portableContinuation,
                 ...(mounted ? { pluginInvocation: mounted } : {}),
                 ...(invocation ? { invocation: { ...invocation,
                     ...(options.selectedActionInput ? { selectedActionInput: options.selectedActionInput } : {}),
@@ -1410,7 +1415,7 @@ async function invokeOriginalAccountHostResource(
                 ...(options.onHostResourceFrame ? { onHostResourceFrame: options.onHostResourceFrame } : {}),
                 ...(options.signal ? { signal: options.signal } : {}) });
         };
-        const originalInput = options.selectedActionInput?.input ?? resource.input;
+        const originalInput = options.selectedActionInput?.input ?? portableResource.input;
         const first = await issue(originalInput, context);
         const result = mounted ? first : await confirmOwnUiRefusal(actionId, originalInput, context, first, async args => {
             const { createActionConfirmationPresenter } = await import('./actions/actionConfirmationPresenter');

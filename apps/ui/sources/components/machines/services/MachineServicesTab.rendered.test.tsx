@@ -235,7 +235,7 @@ it('shows a watched service in Machine Overview from the same live Resource as S
     });
     const resource = answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }),
         'machines.services.list', (value, reference) => {
-            expect(reference).toEqual({ hostRead: 'machines.services.list', input: { serverId, machineId } });
+            expect(reference).toEqual({ hostRead: 'machines.services.list', input: { serverId: serverIdentityId, machineId } });
             return value;
         });
     const { useManagedInventory } = await import('@/components/store/inventory/useManagedInventory');
@@ -382,7 +382,7 @@ it('offers only executable current services when setting up a scheduled Environm
     const unresolved = service('Replacing worker', { environmentId, generation: null });
     const resource = answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot',
         services: [executable, unsupported, unresolved] }), 'machines.services.list', (value, reference) => {
-        expect(reference.input).toMatchObject({ serverId, machineId, environmentId });
+        expect(reference.input).toMatchObject({ serverId: serverIdentityId, machineId, environmentId });
         return value;
     });
     const { ScheduledServiceJobSetup } = await import('@/components/workflows/triggers/ScheduledServiceJobSetup');
@@ -601,7 +601,7 @@ describe('MachineServicesTab rendered production wiring', () => {
         await screen.pressByTestIdAsync('machine-service-more');
         await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-stop')).not.toBeNull());
         await screen.pressByTestIdAsync('machine-service-stop');
-        await vi.waitFor(() => expect(controls).toEqual([{ serverId, machineId,
+        await vi.waitFor(() => expect(controls).toEqual([{ serverId: serverIdentityId, machineId,
             serviceId: row.serviceId, expectedGeneration: row.generation, operation: 'stop' }]));
         await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-control-outcome-details-toggle'), screen.getTextContent()).not.toBeNull());
         expect(screen.getTextContent()).toContain(t('errors.machineNativeEffectFailed'));
@@ -717,7 +717,7 @@ describe('MachineServicesTab rendered production wiring', () => {
             commandScreen.changeTextByTestId('service-command.input', "printf '%s' 'literal; $(not-a-shell)'");
             await vi.waitFor(() => expect(commandScreen.findHostByTestId('service-command.run')?.props.accessibilityState?.disabled).toBe(false));
             await commandScreen.pressByTestIdAsync('service-command.run');
-            await vi.waitFor(() => expect(commands).toEqual([{ serverId, machineId,
+            await vi.waitFor(() => expect(commands).toEqual([{ serverId: serverIdentityId, machineId,
                 target: { kind: 'current', serviceId: row.serviceId, expectedGeneration: row.generation },
                 mode: 'exec', argv: ['printf', '%s', 'literal; $(not-a-shell)'] }]));
             await vi.waitFor(() => expect(commandScreen.findHostByTestId('service-command.unknown')).not.toBeNull());
@@ -740,7 +740,7 @@ describe('MachineServicesTab rendered production wiring', () => {
         await screen.pressByTestIdAsync('machine-service-more');
         await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-unwatch')).not.toBeNull());
         await screen.pressByTestIdAsync('machine-service-unwatch');
-        await vi.waitFor(() => expect(unwatches).toEqual([{ serverId, machineId,
+        await vi.waitFor(() => expect(unwatches).toEqual([{ serverId: serverIdentityId, machineId,
             watchId: row.watchId, expectedRevision: row.watchRevision }]));
     });
 
@@ -827,7 +827,7 @@ describe('MachineServicesTab rendered production wiring', () => {
             commandScreen.changeTextByTestId('service-command.input', 'ls');
             await vi.waitFor(() => expect(commandScreen.findHostByTestId('service-command.run')?.props.accessibilityState?.disabled).toBe(false));
             await commandScreen.pressByTestIdAsync('service-command.run');
-            await vi.waitFor(() => expect(commands).toEqual([{ serverId, machineId,
+            await vi.waitFor(() => expect(commands).toEqual([{ serverId: serverIdentityId, machineId,
                 target: { kind: 'current', serviceId: row.serviceId, expectedGeneration: row.generation, service: 'worker' },
                 mode: 'exec', argv: ['ls'] }]));
         } finally { await commandScreen.unmount(); }
@@ -871,7 +871,7 @@ describe('MachineServicesTab rendered production wiring', () => {
         await vi.waitFor(() => {
             const outcome = screen.findByTestId('machine-service-control-outcome');
             expect({ controls, outcome: outcome ? textOf(outcome) : null }).toEqual({
-                controls: [{ serverId, machineId, serviceId: row.serviceId, expectedGeneration: row.generation, operation: 'stop' }],
+                controls: [{ serverId: serverIdentityId, machineId, serviceId: row.serviceId, expectedGeneration: row.generation, operation: 'stop' }],
                 outcome: null,
             });
         });
@@ -1493,7 +1493,7 @@ it('withdrawn secret notice stops the admitted generation and offers Start only 
     await screen.pressByTestIdAsync(id + '.stop');
     await vi.dynamicImportSettled();
     await vi.waitFor(() => expect({ operations, pending: screen.findHostByTestId(id + '.stop')?.props.accessibilityState, requests: homes.requests.map(request => request.path), outcome: screen.findByTestId(id + '.outcome') ? textOf(screen.findByTestId(id + '.outcome')!) : null }).toMatchObject({ operations: [expect.anything()], outcome: null }));
-    expect(operations[0]).toMatchObject({ serverId, machineId, serviceId: row.serviceId,
+    expect(operations[0]).toMatchObject({ serverId: serverIdentityId, machineId, serviceId: row.serviceId,
         expectedGeneration: row.generation, operation: 'stop' });
     expect(screen.findHostByTestId(id + '.start')).toBeNull();
     expect(screen.findHostByTestId(id + '.stop')!.props.accessibilityState).toMatchObject({ disabled: true });
