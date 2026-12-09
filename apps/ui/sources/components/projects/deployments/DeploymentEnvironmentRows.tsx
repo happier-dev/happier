@@ -5,6 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   Collection,
   ContextMenu,
+  List,
   type CollectionAnatomy,
   type CollectionGroupAction,
   type CollectionRowActions,
@@ -519,6 +520,37 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
       ? HAPPIER_PAGE_METRICS.collectionLineSheetGapPx
       : 0;
 
+  const renderRow = (row: Row, index: number) => {
+    const rowTestID = `${props.testID}.row.${row.environmentId}`;
+    const accessibilityLabel = [
+      row.projectName,
+      row.title,
+      row.titleQualifier,
+      row.state?.text,
+      row.state?.causeTitle,
+      row.runsOn,
+    ].filter(Boolean).join(', ');
+    return (
+      <DeploymentEnvironmentFlatRow
+        key={row.environmentId}
+        row={row}
+        index={index}
+        testID={rowTestID}
+        accessibilityLabel={accessibilityLabel}
+        secondaryActions={secondaryActions}
+        hereMachine={hereMachine}
+        showColumns={showColumns}
+        visibleColumns={visibleColumns}
+        shownColumnKeySet={shownColumnKeySet}
+        contributedByline={contributed.byline}
+        highlighted={highlightedEnvironmentId === row.environmentId}
+        onPress={openRow}
+        onOpenCheck={openCheck}
+        onSecondaryAction={openTab}
+      />
+    );
+  };
+
   const flatList = (
     <CoreCollectionScope>
       <View
@@ -534,36 +566,15 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
           },
         ]}
       >
-        {rows.map((row, index) => {
-          const rowTestID = `${props.testID}.row.${row.environmentId}`;
-          const accessibilityLabel = [
-            row.projectName,
-            row.title,
-            row.titleQualifier,
-            row.state?.text,
-            row.state?.causeTitle,
-            row.runsOn,
-          ].filter(Boolean).join(', ');
-          return (
-            <DeploymentEnvironmentFlatRow
-              key={row.environmentId}
-              row={row}
-              index={index}
-              testID={rowTestID}
-              accessibilityLabel={accessibilityLabel}
-              secondaryActions={secondaryActions}
-              hereMachine={hereMachine}
-              showColumns={showColumns}
-              visibleColumns={visibleColumns}
-              shownColumnKeySet={shownColumnKeySet}
-              contributedByline={contributed.byline}
-              highlighted={highlightedEnvironmentId === row.environmentId}
-              onPress={openRow}
-              onOpenCheck={openCheck}
-              onSecondaryAction={openTab}
-            />
-          );
-        })}
+        {props.columns ? (
+          <List
+            density="flush"
+            items={rows}
+            keyForItem={row => row.environmentId}
+            pageLayout={APPS_ROW_LAYOUT}
+            renderItem={renderRow}
+          />
+        ) : rows.map(renderRow)}
       </View>
     </CoreCollectionScope>
   );
@@ -590,6 +601,8 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
 }
 
 const EMPTY_COLUMNS: readonly DeploymentEnvironmentColumn[] = Object.freeze([]);
+const TWO_LINE_ROW_HEIGHT = 54;
+const APPS_ROW_LAYOUT = { estimatedRowHeight: TWO_LINE_ROW_HEIGHT };
 
 type EnvironmentRowMenuTab = 'variables' | 'settings';
 const EnvironmentRowMenuContext = React.createContext<((row: Row, tab: EnvironmentRowMenuTab) => void) | null>(null);
@@ -794,7 +807,7 @@ const flatStyles = StyleSheet.create((theme) => ({
     paddingVertical: theme.space.s8,
   },
   rowTwoLine: {
-    minHeight: 54,
+    minHeight: TWO_LINE_ROW_HEIGHT,
     paddingVertical: 7,
   },
   markSlot: {

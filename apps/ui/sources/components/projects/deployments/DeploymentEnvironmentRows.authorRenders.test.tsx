@@ -1,5 +1,10 @@
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
+import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarationProjection';
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
+import { normalizePluginInstalledUiDeclarations } from '@/sync/domains/plugins/ui/projection';
+import { createServiceColumnSource } from '../../../../../../packages/plugin-sdk/fixtures/external-targeted-packages/list-extension-source';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import type { DeploymentEnvironmentCollectionV1 } from '@happier-dev/deployments/contracts/v1';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -82,6 +87,92 @@ it('draws Services Apps columns in the saved order', async () => {
   const columns = screen.findAll(node => typeof node.type === 'string'
     && typeof node.props.testID === 'string' && node.props.testID.startsWith(prefix));
   expect(columns.map(node => node.props.testID.slice(prefix.length))).toEqual(['state', 'lastDeploy', 'runsOn']);
+});
+
+it('registers Requests only for the Apps viewport and releases them on scroll and hide', async () => {
+  const serverId = await homes.addHome({ name: 'Services', serverUrl: 'https://services-window.test', accountId: 'viewer' });
+  storage.setState({ profileScope: { serverId, accountId: 'viewer' } });
+  homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+
+  const manifest = PluginManifestV2Schema.parse(createServiceColumnSource().manifest);
+  const projection = normalizePluginInstalledUiDeclarations(projectPluginPortableUiDeclarationsV1(manifest), undefined, {
+    id: manifest.id, version: manifest.version, displayName: 'Requests', enabled: true,
+    source: { kind: 'bundled', locator: manifest.id },
+  });
+  const requests = 'com.acme.requests/requests';
+  const columns = { collectionId: SERVICES_APPS_COLLECTION_ID };
+  const setRequests = (placement: 'pinned' | 'hidden') => storage.setState({ settings: settingsParse({
+    collectionColumnPreferencesV1: {
+      [SERVICES_APPS_COLLECTION_ID]: { orderedIds: ['state', requests, 'lastDeploy'], placements: { [requests]: placement } },
+    },
+  }) });
+  setRequests('pinned');
+  const items: EnvironmentItem[] = Array.from({ length: 60 }, (_, index) => ({
+    environment: createDeploymentEnvironmentHeaderV1({
+      id: `window-app-${index}`, serverId, projectSourceId: 'window-project', telemetryMachineId: 'collector',
+    }),
+    title: `Window App ${index}`,
+    currentDeployment: createDeploymentReceiptHeaderV1({ state: 'succeeded' }),
+  }));
+  const listeners = new Set<() => void>();
+  let window = { top: 0, bottom: 160 };
+  const tracker = {
+    onScroll() {}, onLayout() {}, onContentSizeChange() {},
+    subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    getWindow: () => window, measureSpan: async () => ({ top: 0 }), invalidateLayout() {}, getLayoutRevision: () => 0,
+  };
+
+  function Rows() {
+    const lifetime = useServerCredentialAccountScopeBindings([serverId]).get(serverId) ?? null;
+    const fallback = declarations.useAppShellPluginUiProjection(value => value);
+    return lifetime ? <declarations.AppShellPluginUiProjectionValueProvider
+      value={{ ...fallback, phase: 'ready', accountLifetime: lifetime, pluginUiProjection: projection }}>
+      <PluginUiScrollActivityProvider tracker={tracker}>
+        <AllDeploymentsGroups items={items} serverId={serverId} lifetime={lifetime} columns={columns} />
+      </PluginUiScrollActivityProvider>
+    </declarations.AppShellPluginUiProjectionValueProvider> : null;
+  }
+
+  const demands = await import('@/components/plugins/surfaces/pluginMountedResourceDemand');
+  const createDemand = demands.createPluginMountedResourceDemand;
+  const mounted = new Set<string>();
+  const instrument = vi.spyOn(demands, 'createPluginMountedResourceDemand').mockImplementation(<Demand, Value>() => {
+    const owner = createDemand<Demand, Value>();
+    return { ...owner, mount(key: string, demand: Demand) {
+      const dispose = owner.mount(key, demand);
+      if (key.includes(requests)) mounted.add(key);
+      return () => { dispose(); mounted.delete(key); };
+    } };
+  });
+  try {
+    const screen = await renderScreen(<Rows />);
+    const renderedRows = () => screen.findAll(node => typeof node.type === 'string'
+      && /^all-deployments\.row\.window-app-\d+$/.test(node.props.testID ?? ''))
+      .map(node => String(node.props.testID).slice('all-deployments.row.'.length));
+    const requestedIds = () => [...mounted].map(key => JSON.parse(key)[2]).sort();
+    await vi.waitFor(() => expect(mounted.size).toBeGreaterThan(0));
+    const first = renderedRows();
+    expect(first).toContain('window-app-0');
+    expect(first).not.toContain('window-app-59');
+    expect(requestedIds()).toEqual([...first].sort());
+    expect(first).toEqual(items.map(item => item.environment.id).filter(id => first.includes(id)));
+    const columnsOfFirst = screen.findAll(node => typeof node.type === 'string'
+      && node.props.testID?.startsWith('all-deployments.row.window-app-0:column:'))
+      .map(node => node.props.testID.split(':column:')[1]);
+    expect(columnsOfFirst.slice(0, 3)).toEqual(['state', requests, 'lastDeploy']);
+    expect(screen.findByTestId('all-deployments.row.window-app-0')?.props.onPress).toBeTypeOf('function');
+
+    await act(async () => { window = { top: 1600, bottom: 1760 }; for (const listener of listeners) listener(); });
+    const afterScroll = renderedRows();
+    expect(afterScroll.length).toBeGreaterThan(0);
+    expect(afterScroll).not.toContain('window-app-0');
+    expect(requestedIds()).toEqual([...afterScroll].sort());
+    expect(afterScroll).toEqual(items.map(item => item.environment.id).filter(id => afterScroll.includes(id)));
+    await act(async () => setRequests('hidden'));
+    expect(mounted.size).toBe(0);
+    expect(renderedRows()).toEqual(afterScroll);
+    await screen.unmount();
+  } finally { instrument.mockRestore(); }
 });
 
 it('subscribes to extension declarations only when the Environment rows opt in', async () => {
