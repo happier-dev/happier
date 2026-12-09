@@ -63,8 +63,11 @@ function collectCorePatchTargets(repoRootDir) {
 
 function declaresSourceBuild(appConfigContents, platform) {
     // A structural read would mean evaluating app.config.js, which needs the Expo
-    // env; the declaration is a single literal, so match it directly.
-    const platformBlock = new RegExp(`${platform}\\s*:\\s*\\{[^}]*buildReactNativeFromSource\\s*:\\s*true`, 's');
+    // env; the declaration is a single literal, so match it directly. Android may
+    // instead derive it from plugins/withReactNativeAndroidArtifact.js, which builds
+    // from source unless a react-android artifact keyed by this exact patch exists.
+    const value = platform === 'android' ? '(?:true|buildReactNativeAndroidFromSource)\\b' : 'true';
+    const platformBlock = new RegExp(`${platform}\\s*:\\s*\\{[^}]*buildReactNativeFromSource\\s*:\\s*${value}`, 's');
     return platformBlock.test(appConfigContents);
 }
 

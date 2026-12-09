@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { artifactPreparationProcessBoundary } from './nativeArtifactTestkit.mjs';
 import { resolveMobileOtaRuntimeVersions } from './mobile-release-environments.mjs';
 
 const root = path.resolve(import.meta.dirname, '../../..');
@@ -36,6 +37,7 @@ if (args.includes('fingerprint:generate')) {
       for (const name of ['pnpm', 'npx']) fs.writeFileSync(path.join(bin, name), stub, { mode: 0o700 });
       const env = {
         ...process.env,
+        NODE_OPTIONS: artifactPreparationProcessBoundary(tmp),
         PATH: `${bin}:${process.env.PATH}`,
         npm_execpath: path.join(bin, 'pnpm'),
         CI: 'true',

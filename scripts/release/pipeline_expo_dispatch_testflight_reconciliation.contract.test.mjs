@@ -23,11 +23,11 @@ process.exit(Number(process.env.TEST_GH_EXIT || 0));
   const buildJson = path.join(dir, 'build.json');
   return {
     dir, buildJson,
-    run(build, env = {}) {
+    run(build, env = {}, workflowRef = 'dev') {
       fs.writeFileSync(buildJson, JSON.stringify(build));
       return spawnSync(process.execPath, [
         path.join(repoRoot, 'scripts/pipeline/expo/dispatch-testflight-reconciliation.mjs'),
-        '--repository', 'happier-dev/happier', '--workflow-ref', 'dev', '--source-sha', 'a'.repeat(40),
+        '--repository', 'happier-dev/happier', '--workflow-ref', workflowRef, '--source-sha', 'a'.repeat(40),
         '--environment', 'dev', '--profile', 'dev', '--build-json', buildJson,
       ], {
         cwd: repoRoot, encoding: 'utf8',
@@ -85,5 +85,15 @@ test('missing build identity and failed dispatch remain visible failures', { ski
   assert.notEqual(f.run({ platform: 'ios' }).status, 0);
   assert.deepEqual(f.requests(), []);
   assert.notEqual(f.run({ id: easBuildId, platform: 'ios' }, { TEST_GH_EXIT: '7' }).status, 0);
+  assert.equal(f.requests().length, 1);
+});
+
+test('v0.3 control dispatches exact dev TestFlight reconciliation while unknown refs fail closed', { skip: process.platform === 'win32' }, (t) => {
+  const f = fixture(t);
+  const build = { id: easBuildId, platform: 'ios' };
+  const result = f.run(build, {}, 'v0.3');
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(f.requests()[0].slice(0, 7), ['workflow', 'run', 'build-ui-mobile-local.yml', '--repo', 'happier-dev/happier', '--ref', 'v0.3']);
+  assert.notEqual(f.run(build, {}, 'feature/untrusted').status, 0);
   assert.equal(f.requests().length, 1);
 });

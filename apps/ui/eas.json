@@ -183,8 +183,17 @@
       "autoIncrement": true,
       "distribution": "store",
       "channel": "preview",
+      "android": {
+        "gradleCommand": ":app:bundleRelease :app:assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease",
+        "applicationArchivePath": "android/app/build/outputs/bundle/release/*.aab",
+        "buildArtifactPaths": ["android/app/build/outputs/apk/release/*arm64-v8a*.apk"]
+      },
       "env": {
-        "APP_ENV": "preview"
+        "APP_ENV": "preview",
+        "HAPPIER_ANDROID_APK_ARCHS": "arm64-v8a",
+        "HAPPIER_ANDROID_ENABLE_MINIFY": "1",
+        "HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES": "1",
+        "HAPPIER_ANDROID_BUILD_ARCHS": "armeabi-v7a,arm64-v8a"
       }
     },
     "preview-apk": {
@@ -207,9 +216,18 @@
       "autoIncrement": true,
       "distribution": "store",
       "channel": "alpha",
+      "android": {
+        "gradleCommand": ":app:bundleRelease :app:assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease",
+        "applicationArchivePath": "android/app/build/outputs/bundle/release/*.aab",
+        "buildArtifactPaths": ["android/app/build/outputs/apk/release/*arm64-v8a*.apk"]
+      },
       "env": {
         "APP_ENV": "alpha",
-        "EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL": "alpha"
+        "EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL": "alpha",
+        "HAPPIER_ANDROID_APK_ARCHS": "arm64-v8a",
+        "HAPPIER_ANDROID_ENABLE_MINIFY": "1",
+        "HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES": "1",
+        "HAPPIER_ANDROID_BUILD_ARCHS": "armeabi-v7a,arm64-v8a"
       }
     },
     "alpha-apk": {
@@ -217,7 +235,9 @@
       "distribution": "internal",
       "android": {
         "buildType": "apk",
-        "gradleCommand": ":app:assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease"
+        "gradleCommand": ":app:assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease",
+        "applicationArchivePath": "android/app/build/outputs/apk/release/*arm64-v8a*.apk",
+        "buildArtifactPaths": []
       }
     },
     "production": {
@@ -225,8 +245,17 @@
       "environment": "production",
       "autoIncrement": true,
       "channel": "production",
+      "android": {
+        "gradleCommand": ":app:bundleRelease :app:assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease",
+        "applicationArchivePath": "android/app/build/outputs/bundle/release/*.aab",
+        "buildArtifactPaths": ["android/app/build/outputs/apk/release/*arm64-v8a*.apk"]
+      },
       "env": {
-        "APP_ENV": "production"
+        "APP_ENV": "production",
+        "HAPPIER_ANDROID_APK_ARCHS": "arm64-v8a",
+        "HAPPIER_ANDROID_ENABLE_MINIFY": "1",
+        "HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES": "1",
+        "HAPPIER_ANDROID_BUILD_ARCHS": "armeabi-v7a,arm64-v8a"
       }
     },
     "production-preview": {
@@ -235,11 +264,20 @@
       "autoIncrement": true,
       "distribution": "store",
       "channel": "preview",
+      "android": {
+        "gradleCommand": ":app:bundleRelease :app:assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease",
+        "applicationArchivePath": "android/app/build/outputs/bundle/release/*.aab",
+        "buildArtifactPaths": ["android/app/build/outputs/apk/release/*arm64-v8a*.apk"]
+      },
       "env": {
         "APP_ENV": "production",
         "HAPPIER_APP_VARIANT_OVERRIDE": "preview",
         "EXPO_UPDATES_CHANNEL": "preview",
-        "EXPO_APP_BUNDLE_ID": "dev.happier.app"
+        "EXPO_APP_BUNDLE_ID": "dev.happier.app",
+        "HAPPIER_ANDROID_APK_ARCHS": "arm64-v8a",
+        "HAPPIER_ANDROID_ENABLE_MINIFY": "1",
+        "HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES": "1",
+        "HAPPIER_ANDROID_BUILD_ARCHS": "armeabi-v7a,arm64-v8a"
       }
     },
     "production-apk": {
@@ -253,7 +291,11 @@
         "gradleCommand": ":app:assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease"
       },
       "env": {
-        "APP_ENV": "production"
+        "APP_ENV": "production",
+        "HAPPIER_ANDROID_BUILD_ARCHS": "arm64-v8a",
+        "HAPPIER_ANDROID_ENABLE_MINIFY": "1",
+        "HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES": "1",
+        "HAPPIER_ANDROID_GRADLE_JVMARGS": "-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
       }
     },
     "production-preview-apk": {
@@ -270,7 +312,11 @@
         "APP_ENV": "production",
         "HAPPIER_APP_VARIANT_OVERRIDE": "preview",
         "EXPO_UPDATES_CHANNEL": "preview",
-        "EXPO_APP_BUNDLE_ID": "dev.happier.app"
+        "EXPO_APP_BUNDLE_ID": "dev.happier.app",
+        "HAPPIER_ANDROID_BUILD_ARCHS": "arm64-v8a",
+        "HAPPIER_ANDROID_ENABLE_MINIFY": "1",
+        "HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES": "1",
+        "HAPPIER_ANDROID_GRADLE_JVMARGS": "-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
       }
     },
     "development": {

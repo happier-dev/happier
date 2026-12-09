@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { artifactPreparationProcessBoundary } from '../pipeline/expo/nativeArtifactTestkit.mjs';
 import { spawnSync } from 'node:child_process';
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
@@ -41,6 +42,7 @@ fs.writeFileSync(args[args.indexOf('--output') + 1], Buffer.alloc(1_000_001));
     cwd: repoRoot,
     env: {
       ...process.env,
+      NODE_OPTIONS: artifactPreparationProcessBoundary(dir),
       PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
       EXPO_TOKEN: 'test-token',
       HAPPIER_PIPELINE_STAGE_EAS_LOCAL_BUILD: 'false',

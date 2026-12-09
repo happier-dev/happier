@@ -6,6 +6,8 @@ import { createEasLocalBuildEnv } from '../pipeline/expo/eas-local-build-env.mjs
 test('EAS local builds disable expo doctor step by default', () => {
   const env = createEasLocalBuildEnv({ baseEnv: {}, platform: 'ios' });
   assert.equal(env.EAS_BUILD_DISABLE_EXPO_DOCTOR_STEP, '1');
+  assert.equal(env.EAS_SKIP_AUTO_FINGERPRINT, '1');
+  assert.equal(env.EAS_BUILD_DISABLE_BUNDLE_JAVASCRIPT_STEP, '1');
   assert.equal(env.FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT, '30');
   assert.equal(env.RCT_USE_RN_DEP, '0');
   assert.equal(env.RCT_USE_PREBUILT_RNCORE, '0');
@@ -15,6 +17,8 @@ test('EAS local builds do not override explicit expo doctor setting', () => {
   const env = createEasLocalBuildEnv({
     baseEnv: {
       EAS_BUILD_DISABLE_EXPO_DOCTOR_STEP: '0',
+      EAS_SKIP_AUTO_FINGERPRINT: '',
+      EAS_BUILD_DISABLE_BUNDLE_JAVASCRIPT_STEP: '',
       FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT: '5',
       RCT_USE_RN_DEP: '1',
       RCT_USE_PREBUILT_RNCORE: '1',
@@ -22,6 +26,8 @@ test('EAS local builds do not override explicit expo doctor setting', () => {
     platform: 'ios',
   });
   assert.equal(env.EAS_BUILD_DISABLE_EXPO_DOCTOR_STEP, '0');
+  assert.equal(env.EAS_SKIP_AUTO_FINGERPRINT, '');
+  assert.equal(env.EAS_BUILD_DISABLE_BUNDLE_JAVASCRIPT_STEP, '');
   assert.equal(env.FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT, '5');
   assert.equal(env.RCT_USE_RN_DEP, '1');
   assert.equal(env.RCT_USE_PREBUILT_RNCORE, '1');
@@ -30,6 +36,8 @@ test('EAS local builds do not override explicit expo doctor setting', () => {
 test('EAS local builds do not set fastlane xcode settings timeout for android', () => {
   const env = createEasLocalBuildEnv({ baseEnv: {}, platform: 'android' });
   assert.equal(env.EAS_BUILD_DISABLE_EXPO_DOCTOR_STEP, '1');
+  assert.equal(env.EAS_SKIP_AUTO_FINGERPRINT, '1');
+  assert.equal(env.EAS_BUILD_DISABLE_BUNDLE_JAVASCRIPT_STEP, '1');
   assert.ok(!('FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT' in env));
 });
 
@@ -44,7 +52,7 @@ test('EAS local Android builds do not force IPv4 preference when disabled', () =
     baseEnv: { HAPPIER_EAS_ANDROID_PREFER_IPV4: '0' },
     platform: 'android',
   });
-  assert.match(env.JAVA_TOOL_OPTIONS, /-Xmx8192m/);
+  assert.doesNotMatch(env.JAVA_TOOL_OPTIONS, /-Xmx/i);
   assert.doesNotMatch(env.JAVA_TOOL_OPTIONS, /preferIPv4/);
 });
 
@@ -60,15 +68,16 @@ test('EAS local Android builds append IPv4 preferences to existing JAVA_TOOL_OPT
 
 test('EAS local Android builds set default Gradle heap tuning for dex-heavy local release builds', () => {
   const env = createEasLocalBuildEnv({ baseEnv: {}, platform: 'android' });
-  assert.match(env.JAVA_TOOL_OPTIONS, /-Xmx8192m/);
-  assert.match(env.GRADLE_OPTS, /-Xmx8192m/);
+  assert.doesNotMatch(env.JAVA_TOOL_OPTIONS, /-Xmx/i);
+  assert.match(env.GRADLE_OPTS, /-Xmx4096m/);
   assert.match(env.GRADLE_OPTS, /-Dorg\.gradle\.daemon=false/);
-  assert.match(env.GRADLE_OPTS, /-Dorg\.gradle\.parallel=false/);
-  assert.match(env.GRADLE_OPTS, /-Dorg\.gradle\.workers\.max=1/);
+  assert.match(env.GRADLE_OPTS, /-Dorg\.gradle\.parallel=true/);
+  assert.match(env.GRADLE_OPTS, /-Dorg\.gradle\.caching=true/);
+  assert.match(env.GRADLE_OPTS, /-Dorg\.gradle\.workers\.max=2/);
   assert.match(env.GRADLE_OPTS, /-Dkotlin\.daemon\.jvm\.options=-Xmx2048m/);
-  assert.equal(env['ORG_GRADLE_PROJECT_org.gradle.jvmargs'], '-Xmx8192m -Dfile.encoding=UTF-8');
+  assert.equal(env['ORG_GRADLE_PROJECT_org.gradle.jvmargs'], '-Xmx4096m -Dfile.encoding=UTF-8');
   assert.equal(env['ORG_GRADLE_PROJECT_kotlin.daemon.jvmargs'], '-Xmx2048m');
-  assert.equal(env.HAPPIER_ANDROID_GRADLE_JVMARGS, '-Xmx8192m -Dfile.encoding=UTF-8');
+  assert.equal(env.HAPPIER_ANDROID_GRADLE_JVMARGS, '-Xmx4096m -Dfile.encoding=UTF-8');
 });
 
 test('EAS local Android builds honor explicit heap tuning overrides', () => {
@@ -79,7 +88,7 @@ test('EAS local Android builds honor explicit heap tuning overrides', () => {
     },
     platform: 'android',
   });
-  assert.match(env.JAVA_TOOL_OPTIONS, /-Xmx7168m/);
+  assert.doesNotMatch(env.JAVA_TOOL_OPTIONS, /-Xmx/i);
   assert.match(env.GRADLE_OPTS, /-Xmx7168m/);
   assert.match(env.GRADLE_OPTS, /-Dkotlin\.daemon\.jvm\.options=-Xmx3072m/);
   assert.equal(env['ORG_GRADLE_PROJECT_org.gradle.jvmargs'], '-Xmx7168m -Dfile.encoding=UTF-8');
@@ -122,4 +131,19 @@ test('EAS local builds do not override explicit SENTRY_DISABLE_AUTO_UPLOAD setti
     platform: 'android',
   });
   assert.equal(env.SENTRY_DISABLE_AUTO_UPLOAD, 'false');
+});
+
+// Operator controls remain available on other runner sizes.
+test('EAS local Android builds preserve explicit worker, parallel and cache settings', () => {
+  const env = createEasLocalBuildEnv({
+    baseEnv: {
+      HAPPIER_EAS_ANDROID_GRADLE_WORKERS_MAX: '3',
+      GRADLE_OPTS: '-Dorg.gradle.parallel=false -Dorg.gradle.caching=false',
+    },
+    platform: 'android',
+  });
+  assert.match(env.GRADLE_OPTS, /-Dorg\.gradle\.workers\.max=3/);
+  assert.match(env.GRADLE_OPTS, /-Dorg\.gradle\.parallel=false/);
+  assert.match(env.GRADLE_OPTS, /-Dorg\.gradle\.caching=false/);
+  assert.doesNotMatch(env.GRADLE_OPTS, /-Dorg\.gradle\.(?:parallel|caching)=true/);
 });

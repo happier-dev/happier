@@ -164,7 +164,8 @@ function resolveUiFlowCompletion(value, identity) {
     // The historical direct workflow published within its build; current control owns publication separately.
     completed.apk = accepted('Mobile APK release (local runner) / Sign and publish Android APK',
       ['Sign and publish APK with trusted control'],
-      'Mobile APK release (local runner) / Build (android)', ['EAS build (local runner) (pipeline)'], 'Publish native APK / Sign and publish Android APK');
+      'Mobile APK release (local runner) / Build (android)', ['EAS build (local runner) (pipeline)'], 'Publish native APK / Sign and publish Android APK')
+      || accepted('Mobile native (local runner) / Sign and publish Android APK', ['Sign and publish APK with trusted control'], undefined, undefined, 'Publish native store builds / Sign and publish Android APK');
   }
   return completed;
 }

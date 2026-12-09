@@ -23,12 +23,21 @@ static def findNodeModules(baseDir) {
 
 def nodeModules = findNodeModules(projectDir)
 
+def reactNativeArchitectures = project.findProperty("reactNativeArchitectures")?.split(",")
+
 android {
+  ndkVersion rootProject.ext.ndkVersion
   namespace "dev.happier.cryptoworker"
 
   defaultConfig {
     versionCode 1
     versionName "0.0.0"
+
+    if (reactNativeArchitectures) {
+      ndk {
+        abiFilters(*reactNativeArchitectures)
+      }
+    }
 
     externalNativeBuild {
       cmake {

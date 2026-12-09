@@ -266,6 +266,22 @@ const config = {
         delete parsed.runtimeVersion;
         delete parsed.ios?.runtimeVersion;
         delete parsed.android?.runtimeVersion;
+        const pluginPath = plugin => Array.isArray(plugin)
+          ? normalizeRelPath(plugin[0]).replace(/^\.\//, '') : '';
+        const artifactPlugin = parsed.plugins?.find(plugin => pluginPath(plugin) === 'plugins/withReactNativeAndroidArtifact.js');
+        if (artifactPlugin) {
+          // A cached AAR and the source build compile the same patched RN inputs.
+          // Its key owns native identity; availability, cache paths and diagnostics
+          // describe only how this machine acquires that exact artifact.
+          artifactPlugin[1] = { key: artifactPlugin[1].key };
+          for (const plugin of parsed.plugins) {
+            if (pluginPath(plugin) === 'expo-build-properties') {
+              delete plugin[1]?.android?.buildReactNativeFromSource;
+            } else if (pluginPath(plugin) === 'plugins/withAndroidNetworkSecurityConfig.js') {
+              delete plugin[1]?.buildReactNativeFromSource;
+            }
+          }
+        }
         const extra = parsed?.extra;
         const app = extra?.app;
         if (app && typeof app === 'object') {

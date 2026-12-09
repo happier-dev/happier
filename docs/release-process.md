@@ -793,6 +793,12 @@ then verify a real layered-icon bundle with a fresh macOS build worker.
 
 ### Production mobile store publication (development follow-up)
 
+New Play Store AABs built from this source include only `armeabi-v7a` and
+`arm64-v8a`. They cannot be installed from Play on x86 Chromebooks or emulators.
+Direct-download release APKs remain arm64-only; local development profiles keep
+their existing architecture selection. This changes future builds, not binaries
+already published to Play.
+
 This follow-up is source-level release automation, not evidence that an existing
 App Store or Google Play version is public. Use these controls only after the
 store-publication changes are integrated into the trusted workflow checkout.

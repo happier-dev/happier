@@ -318,6 +318,15 @@ test('combined resume selects one channel artifact and exact matching UI job nam
   const apk = { ...job('Release preview channel / deploy_ui / Mobile APK release (local runner) / Sign and publish Android APK'),
     id: 78, steps: [{ name: 'Sign and publish APK with trusted control', status: 'completed', conclusion: 'success' }] };
   assert.equal(resolveReleaseResume({ ...scoped, jobs: [...scoped.jobs, apk] }).uiCompleted.apk, true);
+  for (const name of [
+    'Release preview channel / deploy_ui / Mobile native (local runner) / Sign and publish Android APK',
+    'Release preview channel / Publish native store builds / Sign and publish Android APK',
+  ]) {
+    const combined = { ...apk, name };
+    assert.equal(resolveReleaseResume({ ...scoped, jobs: [...scoped.jobs, combined] }).uiCompleted.apk, true);
+    assert.equal(resolveReleaseResume({ ...scoped, jobs: [...scoped.jobs, { ...combined, conclusion: 'failure' }] }).uiCompleted.apk, false);
+    assert.equal(resolveReleaseResume({ ...scoped, jobs: [...scoped.jobs, { ...combined, steps: [{ ...combined.steps[0], conclusion: 'failure' }] }] }).uiCompleted.apk, false);
+  }
   assert.equal(resolveReleaseResume({ ...scoped, jobs: [...scoped.jobs,
     job('Release preview channel / deploy_ui / Mobile APK release (local runner) / Build (android)')] }).uiCompleted.apk, false);
   assert.equal(resolveReleaseResume({ ...scoped, jobs: [scoped.jobs[1]] }).uiCompleted.nativeIos, false);

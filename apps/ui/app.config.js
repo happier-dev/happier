@@ -159,15 +159,20 @@ const androidUsesCleartextTraffic = readBoolEnv('HAPPIER_ANDROID_USES_CLEARTEXT_
 // FabricUIManager DISPATCH_UI, NativeAnimatedModule; facebook/react-native#58367). With
 // prebuilt RNCore / the react-android AAR those patches apply to node_modules and are then
 // silently discarded at compile time. Android from source needs the SDK's
-// cmdline-tools (sdkmanager) and installs CMake 3.30.5 for Hermes. `deploymentTarget` stays at
+// cmdline-tools (sdkmanager) and installs CMake 3.30.5 for Hermes. Android skips the source
+// build only when withReactNativeAndroidArtifact.js finds a react-android AAR published for this
+// exact patch (scripts/buildReactNativeAndroidArtifact.mjs). `deploymentTarget` stays at
 // 16.4 because the ExpoGlassEffect pod refuses to build below it.
 // Enforced by the verify-native-patch-compilation postinstall task.
+const withReactNativeAndroidArtifact = require("./plugins/withReactNativeAndroidArtifact.js");
+const reactNativeAndroidArtifact = withReactNativeAndroidArtifact.resolveReactNativeAndroidArtifact({ uiDir: __dirname });
+const buildReactNativeAndroidFromSource = !reactNativeAndroidArtifact.available;
 const expoBuildPropertiesPlugin = [
     "expo-build-properties",
     {
         android: {
             usesCleartextTraffic: androidUsesCleartextTraffic === true,
-            buildReactNativeFromSource: true,
+            buildReactNativeFromSource: buildReactNativeAndroidFromSource,
         },
         ios: {
             buildReactNativeFromSource: true,
@@ -523,6 +528,7 @@ const baseExpoConfig = {
             ["./plugins/withIosRustFrameworks.js", { excludedModules: excludedOptionalNativeModules }],
             require("./plugins/withEinkCompatibility.js"),
             require("./plugins/withAndroidReactNativeArchitectures.js"),
+            ["./plugins/withReactNativeAndroidArtifact.js", reactNativeAndroidArtifact],
             require("./plugins/withAndroidRootBackToBackground.js"),
             ...(terminalNativeRendererEnabled ? [[
                 "./plugins/withTerminalNativeBuildInputs.js",

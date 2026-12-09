@@ -41,7 +41,7 @@ const { values } = parseArgs({
 const repository = String(values.repository ?? '').trim();
 if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(repository)) fail('--repository must be an owner/repository slug');
 const workflowRef = String(values['workflow-ref'] ?? '').trim();
-if (!['dev', 'preview', 'main'].includes(workflowRef)) fail('--workflow-ref must be dev, preview, or main');
+if (!['v0.3', 'dev', 'preview', 'main'].includes(workflowRef)) fail('--workflow-ref must be v0.3, dev, preview, or main');
 const sourceSha = String(values['source-sha'] ?? '').trim();
 if (!/^[a-f0-9]{40}$/u.test(sourceSha)) fail('--source-sha must be an exact lowercase commit SHA');
 const environment = normalizeMobileReleaseEnvironment(values.environment);

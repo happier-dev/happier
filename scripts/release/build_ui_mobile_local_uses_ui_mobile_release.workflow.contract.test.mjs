@@ -12,7 +12,7 @@ test('Android source build cannot publish APKs and trusted control publishes the
   const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8'));
   const build = workflow.jobs.build_android;
   assert.equal(build.permissions.contents, 'read');
-  assert.doesNotMatch(JSON.stringify(build), /MINISIGN_|GH_TOKEN|RELEASE_BOT_|publish-apk-release\.mjs/);
+  assert.doesNotMatch(JSON.stringify(build), /MINISIGN_|RELEASE_BOT_|publish-apk-release\.mjs/);
   assert.match(build.steps.find((step) => step.name === 'EAS build (local runner) (pipeline)').run, /--publish-apk-release false/);
   assert.equal(build.outputs.candidate_sha, '${{ steps.candidate.outputs.candidate_sha }}');
   assert.equal(build.outputs.app_version, '${{ steps.candidate.outputs.app_version }}');
@@ -241,4 +241,61 @@ test('optional store arguments expand safely under macOS bash 3.2 set -u', () =>
   const expansions = [...source.matchAll(/\S*"\$\{store_args\[@\]\}"\S*/g)].map(([text]) => text);
   assert.ok(expansions.length > 0);
   for (const text of expansions) assert.equal(text, '${store_args[@]+"${store_args[@]}"}');
+});
+
+test('local native builds reuse independent Android caches and honor fingerprint admission', () => {
+  const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8'));
+  assert.equal(workflow.on.workflow_call.inputs.fingerprint_mode.default, 'always');
+  assert.equal(workflow.on.workflow_call.inputs.ios_best_effort.default, false);
+  assert.equal(workflow.jobs.build_ios['continue-on-error'], '${{ inputs.ios_best_effort }}');
+  assert.equal(workflow.jobs.validate_apple_api_private_key['continue-on-error'], '${{ inputs.ios_best_effort }}');
+  for (const platform of ['android', 'ios']) {
+    const job = workflow.jobs[`build_${platform}`];
+    const build = job.steps.find(step => step.run?.includes('ui-mobile-release'));
+    assert.match(build.run, /--fingerprint-mode "\$FINGERPRINT_MODE"/);
+    assert.match(build.run, /--native-local-runtime host/);
+    assert.equal(build.env.FINGERPRINT_MODE, '${{ inputs.fingerprint_mode }}');
+    assert.equal(job.steps.find(step => step.uses?.startsWith('actions/checkout@')).with['fetch-depth'], 1);
+  }
+  const cache = workflow.jobs.build_android.steps.find(step => step.uses?.startsWith('actions/cache@'));
+  assert.ok(cache);
+  for (const location of ['~/.gradle/caches', '~/.gradle/wrapper', '~/.ccache']) assert.ok(cache.with.path.includes(location));
+  assert.match(cache.with.key, /android-native-v1-/);
+  assert.doesNotMatch(cache.with.key, /modules-v1/);
+  const toolchain = workflow.jobs.build_android.steps.find(step => step.name === 'Select hosted Android toolchain and compiler cache');
+  assert.match(toolchain.run, /command -v ccache/);
+  for (const variable of ['CCACHE_EXECUTABLE', 'CMAKE_C_COMPILER_LAUNCHER', 'CMAKE_CXX_COMPILER_LAUNCHER']) assert.ok(toolchain.run.includes(`${variable}=$ccache_executable`));
+
+});
+
+test('Android releases restore and save the canonical patched React Native AAR around admitted EAS builds', () => {
+  const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8'));
+  const steps = workflow.jobs.build_android.steps;
+  const restore = steps.find(step => step.name === 'Restore patched React Native Android artifact');
+  const build = steps.find(step => step.run?.includes('ui-mobile-release'));
+  const save = steps.find(step => step.name === 'Save patched React Native Android artifact');
+  assert.equal(restore.id, 'rn_android_artifact_cache');
+  assert.equal(save.if, "steps.rn_android_artifact_cache.outputs.cache-hit != 'true' && steps.native_build.outputs.skipped != 'true'");
+  assert.equal(save.with.key, restore.with.key);
+  assert.equal(save.with.path, restore.with.path);
+  assert.ok(steps.indexOf(restore) < steps.indexOf(build));
+  assert.ok(steps.indexOf(build) < steps.indexOf(save));
+  assert.equal(build.id, 'native_build');
+  assert.match(build.run, /native-build_android.json/);
+});
+
+test('store builds can request a companion APK through the same native invocation', () => {
+  const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8'));
+  assert.equal(workflow.on.workflow_call.inputs.build_android_apk.default, false);
+  const build = workflow.jobs.build_android.steps.find(step => step.run?.includes('ui-mobile-release'));
+  assert.equal(build.env.BUILD_ANDROID_APK, '${{ inputs.build_android_apk }}');
+  assert.equal(build.env.GH_TOKEN, '${{ github.token }}');
+  assert.equal(workflow.jobs.build_android.permissions.contents, 'read');
+  assert.equal(workflow.on.workflow_call.inputs.apk_release_message.default, '');
+  assert.match(build.run, /apk_args=\(--apk-artifact-out/);
+  assert.match(build.run, /\$\{apk_args\[@\]\+/);
+  assert.match(build.run, /--build-json "dist\/ui-mobile\/native-build_\$\{EAS_PLATFORM\}.json"/);
+  const publish = workflow.jobs.publish_android_apk.steps.find(step => step.run?.includes('publish-apk-release.mjs'));
+  assert.match(publish.run, /--build-json "dist\/ui-mobile\/native-build_android.json"/);
+  assert.equal(publish.env.RELEASE_MESSAGE, "${{ inputs.apk_release_message != '' && inputs.apk_release_message || inputs.release_message }}");
 });

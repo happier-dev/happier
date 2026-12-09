@@ -114,6 +114,18 @@ test('selected pre-release native validation compiles Android and iOS without pu
   const android = steps.find(step => /\.\/gradlew/.test(step.run ?? ''));
   assert.equal(android?.if, "${{ matrix.platform == 'android' }}");
   assert.match(android.run, /\.\/gradlew :app:assembleDebug/);
+  // Patched react-android: restored before prebuild decides the source build, published and saved only on a miss.
+  const artifactKey = steps.findIndex(step => /buildReactNativeAndroidArtifact\.mjs --print-key/.test(step.run ?? ''));
+  const artifactRestore = steps.findIndex(step => step.uses?.startsWith('actions/cache/restore@') && /react-native-android/.test(step.with?.path ?? ''));
+  const artifactPublish = steps.findIndex(step => /buildReactNativeAndroidArtifact\.mjs$/m.test(step.run ?? ''));
+  const artifactSave = steps.findIndex(step => step.uses?.startsWith('actions/cache/save@') && /react-native-android/.test(step.with?.path ?? ''));
+  const androidCompile = steps.indexOf(android);
+  assert.ok(artifactKey >= 0 && artifactRestore > artifactKey && prebuild > artifactRestore, 'restore the artifact before prebuild');
+  assert.ok(artifactPublish > androidCompile && artifactSave > artifactPublish, 'publish and save after the source compile');
+  assert.match(steps[artifactPublish].if, /cache-hit != 'true'/);
+  assert.match(steps[artifactSave].if, /cache-hit != 'true'/);
+  assert.match(steps[artifactSave].if, /github\.event_name != 'pull_request'/);
+  assert.equal(steps[artifactSave].with.key, steps[artifactRestore].with.key);
   assert.match(commands, /JAVA_HOME_17_X64/);
   const xcode = steps.find(step => step.uses === './.github/actions/setup-xcode');
   assert.equal(xcode?.with.xcode_version, '27.1');

@@ -101,6 +101,16 @@ on:
         required: false
         default: ""
         type: string
+      fingerprint_mode:
+        description: "Native builds — Build always or only when the native fingerprint changed"
+        required: false
+        default: always
+        type: string
+      ios_best_effort:
+        description: "Keep optional development TestFlight failures non-blocking"
+        required: false
+        default: false
+        type: boolean
       release_message:
         description: "Release notes — Exact approved candidate changelog projection"
         required: false
@@ -132,6 +142,11 @@ on:
         required: false
         default: build_only
         type: string
+      build_android_apk:
+        description: "Build a companion APK in the same Android store build"
+        required: false
+        default: false
+        type: boolean
       publish_apk_release:
         required: false
         default: "false"
@@ -164,6 +179,21 @@ on:
         required: false
         default: ""
         type: string
+      fingerprint_mode:
+        description: "Native builds — Build always or only when the native fingerprint changed"
+        required: false
+        default: always
+        type: string
+      ios_best_effort:
+        description: "Keep optional development TestFlight failures non-blocking"
+        required: false
+        default: false
+        type: boolean
+      apk_release_message:
+        description: "APK GitHub release notes when store submission uses different notes"
+        required: false
+        default: ""
+        type: string
       release_message:
         required: false
         default: ""
@@ -174,6 +204,8 @@ on:
         type: string
     secrets:
       EXPO_TOKEN:
+        required: false
+      SENTRY_AUTH_TOKEN:
         required: false
       APPLE_API_PRIVATE_KEY:
         required: false
@@ -345,6 +377,7 @@ jobs:
           fi
 
   validate_apple_api_private_key:
+    continue-on-error: ${{ inputs.ios_best_effort }}
     timeout-minutes: 240
     name: Validate APPLE_API_PRIVATE_KEY (iOS submit)
     needs:
@@ -386,6 +419,7 @@ jobs:
       EAS_CLI_VERSION: 18.0.1
       APP_ENV: ${{ inputs.environment }}
       EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
       EAS_PLATFORM: android
       GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
     steps:
@@ -393,7 +427,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ inputs.source_ref != '' && inputs.source_ref || github.sha }}
-          fetch-depth: 0
+          fetch-depth: 1
       - name: Checkout trusted mobile publication control bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -425,14 +459,58 @@ jobs:
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
-
+      - name: Select hosted Android toolchain and compiler cache
+        run: |
+          set -euo pipefail
+          test -d "$JAVA_HOME_17_X64"
+          test -d "$ANDROID_HOME"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+          if ! command -v ccache >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ccache
+          fi
+          ccache_executable="$(command -v ccache)"
+          echo "CCACHE_EXECUTABLE=$ccache_executable" >> "$GITHUB_ENV"
+          echo "CMAKE_C_COMPILER_LAUNCHER=$ccache_executable" >> "$GITHUB_ENV"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=$ccache_executable" >> "$GITHUB_ENV"
+          ccache --version
+      - name: Cache Android native build inputs
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.ccache
+          key: android-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'pnpm-lock.yaml', 'patches/**') }}-${{ steps.candidate.outputs.candidate_sha }}
+          restore-keys: |
+            android-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'pnpm-lock.yaml', 'patches/**') }}-
+      - name: Resolve patched React Native Android artifact key
+        id: rn_android_artifact
+        working-directory: apps/ui
+        run: echo "key=$(node scripts/buildReactNativeAndroidArtifact.mjs --print-key)" >> "$GITHUB_OUTPUT"
+      - name: Restore patched React Native Android artifact
+        id: rn_android_artifact_cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/happier/react-native-android/${{ steps.rn_android_artifact.outputs.key }}
+          key: ${{ steps.rn_android_artifact.outputs.key }}
       - name: EAS build (local runner) (pipeline)
+        id: native_build
         env:
+          BUILD_ANDROID_APK: ${{ inputs.build_android_apk }}
+          GH_TOKEN: ${{ github.token }}
+          FINGERPRINT_MODE: ${{ inputs.fingerprint_mode }}
           RELEASE_MESSAGE: ${{ inputs.release_message }}
           RELEASE_NOTES_ID: ${{ inputs.release_notes_id }}
           HAPPIER_PIPELINE_REPO_ROOT: ${{ github.workspace }}
         run: |
           set -euo pipefail
+          apk_args=()
+          if [ "$BUILD_ANDROID_APK" = true ]; then
+            apk_args=(--apk-artifact-out "dist/ui-mobile/happier-android.apk")
+          fi
           store_args=()
           if [ "$RELEASE_ENVIRONMENT" = production ] && [ "$RELEASE_ACTION" = build_and_submit ]; then
             node .mobile-control/scripts/pipeline/release/release-notes/project-release-notes.mjs \
@@ -447,12 +525,22 @@ jobs:
             --platform "${EAS_PLATFORM}" \
             --profile "$RELEASE_PROFILE" \
             --native-build-mode local \
-            --build-json "/tmp/eas_build_${EAS_PLATFORM}.json" \
+            --native-local-runtime host \
+            --fingerprint-mode "$FINGERPRINT_MODE" \
+            --build-json "dist/ui-mobile/native-build_${EAS_PLATFORM}.json" \
             --out-dir "dist/ui-mobile" \
             --publish-apk-release false \
             --release-message="$RELEASE_MESSAGE" \
+            ${apk_args[@]+"${apk_args[@]}"} \
             ${store_args[@]+"${store_args[@]}"} \
             --secrets-source env
+          printf 'skipped=%s\n' "$(node -p "require('./dist/ui-mobile/native-build_android.json').skipped === true")" >> "$GITHUB_OUTPUT"
+      - name: Save patched React Native Android artifact
+        if: steps.rn_android_artifact_cache.outputs.cache-hit != 'true' && steps.native_build.outputs.skipped != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/happier/react-native-android/${{ steps.rn_android_artifact.outputs.key }}
+          key: ${{ steps.rn_android_artifact.outputs.key }}
       - name: Persist Android candidate identity for recovery
         if: ${{ always() }}
         env:
@@ -539,7 +627,7 @@ jobs:
           MINISIGN_PASSPHRASE: ${{ secrets.MINISIGN_PASSPHRASE }}
           APP_VERSION: ${{ needs.build_android.outputs.app_version }}
           AUTHORIZED_SHA: ${{ needs.build_android.outputs.candidate_sha }}
-          RELEASE_MESSAGE: ${{ inputs.release_message }}
+          RELEASE_MESSAGE: ${{ inputs.apk_release_message != '' && inputs.apk_release_message || inputs.release_message }}
         run: |
           set -euo pipefail
           mapfile -t apks < <(find dist/ui-mobile -type f -name '*.apk' -print)
@@ -550,11 +638,13 @@ jobs:
           node scripts/pipeline/expo/publish-apk-release.mjs \
             --environment "$RELEASE_ENVIRONMENT" \
             --apk-path "${apks[0]}" \
+            --build-json "dist/ui-mobile/native-build_android.json" \
             --version "$APP_VERSION" \
             --target-sha "$AUTHORIZED_SHA" \
             --release-message="$RELEASE_MESSAGE"
 
   build_ios:
+    continue-on-error: ${{ inputs.ios_best_effort }}
     timeout-minutes: 240
     name: Build (ios)
     if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.validate_expo_token.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.retry_version == '' && inputs.action != 'ota' && inputs.action != 'retry_android_store_submit' && inputs.action != 'retry_testflight_distribution' && inputs.action != 'retry_store_publication' && (inputs.platform == 'all' || inputs.platform == 'ios')) }}
@@ -590,7 +680,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ inputs.source_ref != '' && inputs.source_ref || github.sha }}
-          fetch-depth: 0
+          fetch-depth: 1
       - name: Checkout trusted deferred TestFlight control bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -620,6 +710,8 @@ jobs:
           args: --frozen-lockfile
       - name: EAS build (local runner) (pipeline)
         env:
+          GH_TOKEN: ${{ github.token }}
+          FINGERPRINT_MODE: ${{ inputs.fingerprint_mode }}
           RELEASE_MESSAGE: ${{ inputs.release_message }}
           HAPPIER_PIPELINE_REPO_ROOT: ${{ github.workspace }}
           RELEASE_NOTES_ID: ${{ inputs.release_notes_id }}
@@ -639,7 +731,9 @@ jobs:
             --platform "${EAS_PLATFORM}" \
             --profile "$RELEASE_PROFILE" \
             --native-build-mode local \
-            --build-json "/tmp/eas_build_${EAS_PLATFORM}.json" \
+            --native-local-runtime host \
+            --fingerprint-mode "$FINGERPRINT_MODE" \
+            --build-json "dist/ui-mobile/native-build_${EAS_PLATFORM}.json" \
             --out-dir "dist/ui-mobile" \
             --publish-apk-release false \
             --testflight-distribution-mode deferred \
@@ -647,7 +741,7 @@ jobs:
             ${store_args[@]+"${store_args[@]}"} \
             --secrets-source env
       - name: Dispatch exact TestFlight reconciliation
-        if: ${{ inputs.action == 'build_and_submit' }}
+        if: ${{ inputs.action == 'build_and_submit' && inputs.environment != 'alpha' }}
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ENVIRONMENT: ${{ inputs.environment }}
@@ -662,7 +756,7 @@ jobs:
             --environment "$RELEASE_ENVIRONMENT" \
             --profile "$RELEASE_PROFILE" \
             --release-id "$RELEASE_NOTES_ID" \
-            --build-json "/tmp/eas_build_${EAS_PLATFORM}.json"
+            --build-json "dist/ui-mobile/native-build_${EAS_PLATFORM}.json"
       - name: Upload mobile build artifact
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

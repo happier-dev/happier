@@ -164,3 +164,24 @@ test('fails for an Android core patch without an Android source-build declaratio
     assert.match(result.errors[0], /ReactEditText\.java/);
     assert.match(result.errors[0], /android/);
 });
+
+test('accepts the Android source-build decision derived from the patched react-android artifact', () => {
+    // withReactNativeAndroidArtifact.js builds from source unless a react-android
+    // artifact keyed by this exact patch is available, so the patch still ships.
+    const patch = `--- a/node_modules/react-native/ReactAndroid/src/main/java/com/facebook/react/modules/core/JavaTimerManager.kt
++++ b/node_modules/react-native/ReactAndroid/src/main/java/com/facebook/react/modules/core/JavaTimerManager.kt
+@@ -1,3 +1,4 @@
++// HAPPIER PATCH(idle-timers)
+`;
+    const derived = createUiDir({
+        'patches/react-native+0.83.5.patch': patch,
+        'app.config.js': `const plugin = ["expo-build-properties", { android: { buildReactNativeFromSource: buildReactNativeAndroidFromSource } }];\n`,
+    });
+    const unrelated = createUiDir({
+        'patches/react-native+0.83.5.patch': patch,
+        'app.config.js': `const plugin = ["expo-build-properties", { android: { buildReactNativeFromSource: someOtherFlag } }];\n`,
+    });
+
+    assert.deepEqual(verifyNativePatchCompilation({ uiDir: derived }).errors, []);
+    assert.equal(verifyNativePatchCompilation({ uiDir: unrelated }).ok, false);
+});

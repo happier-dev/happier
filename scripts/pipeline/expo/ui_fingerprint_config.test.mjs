@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import url from 'node:url';
 import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
 
 const require = createRequire(import.meta.url);
 
@@ -22,6 +23,65 @@ function loadUiFingerprintConfig() {
   // eslint-disable-next-line import/no-dynamic-require
   return require(abs);
 }
+
+test('patched React Native artifact transport does not change the native fingerprint', async t => {
+  const { tmpdir } = await import('node:os');
+  const repoRoot = path.resolve(import.meta.dirname, '../../..');
+  const uiDir = path.join(repoRoot, 'apps/ui');
+  const uiRequire = createRequire(path.join(uiDir, 'package.json'));
+  const fingerprintRoot = path.dirname(uiRequire.resolve('@expo/fingerprint/package.json'));
+  const { getExpoConfigSourcesAsync } = require(path.join(fingerprintRoot, 'build/sourcer/Expo.js'));
+  const { normalizeOptionsAsync } = require(path.join(fingerprintRoot, 'build/Options.js'));
+  const { createFingerprintFromSourcesAsync } = require(path.join(fingerprintRoot, 'build/hash/Hash.js'));
+  const artifactOwner = require(path.join(uiDir, 'plugins/withReactNativeAndroidArtifact.js'));
+  const temporary = fs.mkdtempSync(path.join(tmpdir(), 'native-artifact-fingerprint-'));
+  const previous = { APP_ENV: process.env.APP_ENV, HAPPIER_REACT_NATIVE_ANDROID_ARTIFACTS_DIR: process.env.HAPPIER_REACT_NATIVE_ANDROID_ARTIFACTS_DIR };
+  t.after(() => {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    fs.rmSync(temporary, { recursive: true, force: true });
+  });
+  process.env.APP_ENV = 'publicdev';
+  const options = await normalizeOptionsAsync(uiDir, { platforms: ['android'] });
+  // Fingerprinting and EAS prebuild run in different processes. Load each config
+  // afresh so app-config module caching cannot hide cold-to-warm transport changes.
+  const readConfig = () => JSON.parse(execFileSync(process.execPath, ['-e',
+    "console.log(JSON.stringify(require('expo/config').getConfig(process.cwd())))",
+  ], { cwd: uiDir, env: process.env, encoding: 'utf8' }).trim().split('\n').at(-1));
+  const fingerprint = async config => {
+    const sources = await getExpoConfigSourcesAsync(uiDir, config, [], options);
+    return createFingerprintFromSourcesAsync(sources.filter(source => source.id === 'expoConfig'), uiDir, options);
+  };
+  process.env.HAPPIER_REACT_NATIVE_ANDROID_ARTIFACTS_DIR = path.join(temporary, 'cold-cache');
+  const cold = await fingerprint(readConfig());
+  let warmConfig;
+  let warmArtifact;
+  for (const cacheName of ['cold-cache', 'different-machine-cache']) {
+    process.env.HAPPIER_REACT_NATIVE_ANDROID_ARTIFACTS_DIR = path.join(temporary, cacheName);
+    const artifact = artifactOwner.resolveReactNativeAndroidArtifact({ uiDir });
+    warmArtifact = artifact;
+    assert.ok(artifact.key, artifact.reason);
+    const version = artifact.inputs.reactNativeVersion;
+    const versionDir = path.join(artifact.mavenDir, 'com/facebook/react/react-android', version);
+    fs.mkdirSync(versionDir, { recursive: true });
+    fs.writeFileSync(path.join(versionDir, `react-android-${version}.module`), '{}');
+    fs.writeFileSync(path.join(artifact.artifactDir, 'artifact.json'), JSON.stringify({ key: artifact.key }));
+    warmConfig = readConfig();
+    const warm = await fingerprint(warmConfig);
+    assert.equal(warm.hash, cold.hash, `artifact availability/cache location changed expoConfig fingerprint (${cacheName})`);
+  }
+  // Artifact identity is native input even though availability and local paths are not.
+  const changed = structuredClone(warmConfig);
+  const descriptor = changed.exp.plugins.find(plugin => Array.isArray(plugin) && plugin[1]?.key?.startsWith('react-android-'));
+  assert.ok(descriptor, 'actual app config must carry the artifact owner descriptor');
+  descriptor[1].key = artifactOwner.computeReactNativeAndroidArtifactKey({
+    ...warmArtifact.inputs,
+    patchContents: `${warmArtifact.inputs.patchContents}\n+native source changed\n`,
+  });
+  assert.notEqual((await fingerprint(changed)).hash, cold.hash);
+});
 
 test('UI fingerprint config canonicalizes eas.json by APP_ENV', () => {
   const config = loadUiFingerprintConfig();
