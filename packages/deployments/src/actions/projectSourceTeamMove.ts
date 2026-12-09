@@ -75,31 +75,46 @@ async function readProjectSourceTeamMoveInventory(account: ProjectSourceTeamMove
         headers.push(...page.items);
         cursor = page.nextCursor ?? undefined;
     } while (cursor);
-    const environments = await Promise.all(headers.map(async header => {
-        const response = await ports.deploymentAction('deployments.environments.get', { serverId: input.serverId,
-            environmentId: header.id, includeRetainedTargetLinkCleanup: true }, context);
-        const failure = readActionFailureEnvelope(response);
-        if (failure) throw new ProjectSourceTeamMoveReadFailure(failure);
-        const detail = DeploymentEnvironmentGetResultV1Schema.parse(response);
-        if (!detail.ok) return refuse(detail.error);
-        if (!detail.retainedTargetLinkCleanupCompleteIds) return refuse('deployment_content_unavailable');
-        if (detail.environment.id !== header.id || detail.environment.projectSourceId !== source.id
-            || !ports.isSameHome(detail.environment.serverId, input.serverId)) return refuse('deployment_invalid');
-        const receipts = [];
-        let receiptCursor: string | undefined;
-        do {
-            const response = await ports.deploymentAction('deployments.receipts.list', { serverId: input.serverId,
-                environmentId: header.id, ...(receiptCursor ? { cursor: receiptCursor } : {}) }, context);
+    const [environmentsSettled, defaultsSettled] = await Promise.allSettled([
+        Promise.all(headers.map(async header => {
+            const [detailSettled, firstReceiptSettled] = await Promise.allSettled([
+                ports.deploymentAction('deployments.environments.get', { serverId: input.serverId,
+                    environmentId: header.id, includeRetainedTargetLinkCleanup: true }, context),
+                ports.deploymentAction('deployments.receipts.list', { serverId: input.serverId,
+                    environmentId: header.id }, context),
+            ]);
+            if (detailSettled.status === 'rejected') throw detailSettled.reason;
+            const response = detailSettled.value;
             const failure = readActionFailureEnvelope(response);
             if (failure) throw new ProjectSourceTeamMoveReadFailure(failure);
-            const page = decodeDeploymentReceiptHistoryPageV1(response, header.id);
-            if (!page.ok) return refuse(page.error);
-            receipts.push(...page.items);
-            receiptCursor = page.nextCursor ?? undefined;
-        } while (receiptCursor);
-        return { ...detail, retainedTargetLinkCleanupCompleteIds: detail.retainedTargetLinkCleanupCompleteIds, receipts };
-    }));
-    const defaults = await ports.readDefaults(source.id, context);
+            const detail = DeploymentEnvironmentGetResultV1Schema.parse(response);
+            if (!detail.ok) return refuse(detail.error);
+            if (!detail.retainedTargetLinkCleanupCompleteIds) return refuse('deployment_content_unavailable');
+            if (detail.environment.id !== header.id || detail.environment.projectSourceId !== source.id
+                || !ports.isSameHome(detail.environment.serverId, input.serverId)) return refuse('deployment_invalid');
+            if (firstReceiptSettled.status === 'rejected') throw firstReceiptSettled.reason;
+            const receipts = [];
+            let receiptResponse = firstReceiptSettled.value;
+            let receiptCursor: string | undefined;
+            for (;;) {
+                const failure = readActionFailureEnvelope(receiptResponse);
+                if (failure) throw new ProjectSourceTeamMoveReadFailure(failure);
+                const page = decodeDeploymentReceiptHistoryPageV1(receiptResponse, header.id);
+                if (!page.ok) return refuse(page.error);
+                receipts.push(...page.items);
+                receiptCursor = page.nextCursor ?? undefined;
+                if (!receiptCursor) break;
+                receiptResponse = await ports.deploymentAction('deployments.receipts.list', { serverId: input.serverId,
+                    environmentId: header.id, cursor: receiptCursor }, context);
+            }
+            return { ...detail, retainedTargetLinkCleanupCompleteIds: detail.retainedTargetLinkCleanupCompleteIds, receipts };
+        })),
+        ports.readDefaults(source.id, context),
+    ]);
+    if (environmentsSettled.status === 'rejected') throw environmentsSettled.reason;
+    if (defaultsSettled.status === 'rejected') throw defaultsSettled.reason;
+    const environments = environmentsSettled.value;
+    const defaults = defaultsSettled.value;
     if ('errorCode' in defaults) throw new ProjectSourceTeamMoveReadFailure(defaults);
     if (!defaults.ok) refuse(defaults.error);
     if (defaults.sourceRevision !== source.revision || defaults.projectSourceId !== source.id) refuse('source_conflict');

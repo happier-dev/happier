@@ -155,3 +155,66 @@ it.each(['Machine access', 'Workflows'] as const)('preserves the typed %s invent
         actionId: PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, input, context: {},
     }), port).toEqual(port === 'Machine access' ? homeRefusal : workflowRefusal);
 });
+
+it('overlaps environments.get, receipts.list page-1, and readDefaults in one round-trip stage', async () => {
+    const accountId = 'account';
+    const input = { serverId: 'home', sourceId: 'source', teamId: 'team', expectedRevision: 2, requestKey: 'source-move' };
+    const environment = createDeploymentEnvironmentHeaderV1({ serverId: input.serverId, projectSourceId: input.sourceId, deletedAtMs: 2000 });
+    const { content } = createDeploymentEnvironmentDetailV1({ environment });
+    const artifact = {
+        artifactId: environment.contentArtifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+        header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Staging' }, body: JSON.stringify(content),
+    };
+    const pending = new Map<string, () => void>();
+    let released = false;
+    let signalFirst!: () => void;
+    const firstStarted = new Promise<void>(resolve => { signalFirst = resolve; });
+    const gate = async (label: string) => {
+        if (!released) await new Promise<void>(resolve => {
+            pending.set(label, resolve);
+            signalFirst();
+        });
+    };
+    const preparation = createProjectSourceTeamMovePreparationV1({
+        accountId, credentialAuthorityKind: 'account', assertCurrent: () => {},
+    }, {
+        projectSourcesRead: async () => ProjectSourcesReadOutputV1Schema.parse({
+            ok: true, canManage: true, source: {
+                id: input.sourceId, revision: input.expectedRevision, name: 'Source',
+                owner: { kind: 'account', accountId }, audience: [], createdByAccountId: accountId,
+            },
+        }),
+        deploymentAction: async (actionId) => {
+            if (actionId === 'deployments.environments.list') return { ok: true, items: [environment], nextCursor: null };
+            if (actionId === 'deployments.environments.get') {
+                await gate('environments.get');
+                return { ok: true, environment, targetLinks: [], retainedTargetLinkCleanupCompleteIds: [] };
+            }
+            if (actionId === 'deployments.receipts.list') {
+                await gate('receipts.list');
+                return { ok: true, items: [], nextCursor: null };
+            }
+            throw new Error(`Unexpected deployment action: ${actionId}`);
+        },
+        readDefaults: async () => {
+            await gate('readDefaults');
+            return { ok: true, projectSourceId: input.sourceId, sourceRevision: input.expectedRevision, revision: 0, content: null };
+        },
+        readArtifactContents: async ids => ids.map(() => ({ status: 'fulfilled', value: artifact })),
+        machineAccessAction: async () => { throw new Error('Unexpected machineAccessAction'); },
+        workflowAction: async () => ({ sets: [] }),
+        readApiTokens: async () => [],
+        isSameHome: (left, right) => left === right,
+    });
+    const resultPromise = preparation.prepareHostReviewedChildren({
+        actionId: PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, input, context: {},
+    });
+    await firstStarted;
+    await Promise.resolve();
+    const firstStage = [...pending.keys()].sort();
+    released = true;
+    for (const release of pending.values()) release();
+    const result = await resultPromise;
+    expect(result).toMatchObject({ children: expect.any(Array) });
+    expect(firstStage).toEqual(['environments.get', 'readDefaults', 'receipts.list']);
+});

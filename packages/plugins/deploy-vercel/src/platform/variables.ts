@@ -20,6 +20,11 @@ type VariablesContext = VercelAccountIo & Readonly<{
   services: Readonly<{ secrets?: Pick<PluginAccountActionContext['services']['secrets'], 'readSavedSecret'> }>;
 }>;
 type FailureCode = DeploymentTargetVariablesSyncResultV1['failures'][number]['code'];
+function readFailureCode(status: number): 'deployment_access_denied' | 'deployment_unavailable' | 'provider_request_failed' {
+  if (status === 401 || status === 403) return 'deployment_access_denied';
+  if (status === 404) return 'deployment_unavailable';
+  return 'provider_request_failed';
+}
 function writeFailureCode(error: unknown): FailureCode {
   if (!isPluginError(error) || error.code === 'outcome_unknown') return 'outcome_unknown';
   // A received refusal carries its native HTTP status.
@@ -50,7 +55,12 @@ function metadata(row: unknown, input: Read): DeploymentTargetObservedVariableV1
 async function readSnapshot(input: Read, ctx: VercelAccountIo) {
   const url = vercelEndpoint(`/v10/projects/${encodeURIComponent(input.providerIdentity.providerResourceId)}/env`, input.providerIdentity.providerAccountId);
   const response = await vercelRequest(io(ctx), url, ['read', 'GET']);
-  if (response.status < 200 || response.status >= 300) throw new PluginError({ code: 'provider_request_failed' });
+  if (response.status < 200 || response.status >= 300) {
+    throw new PluginError({
+      code: readFailureCode(response.status),
+      failureCause: { phase: 'deployment.vercel.variables.read', errorClass: 'Error', errorCode: null, httpStatus: response.status },
+    });
+  }
   const body = parsed(response);
   const rows = record(body) && Array.isArray(body.envs) ? body.envs : Array.isArray(body) ? body : null;
   if (!rows) throw new PluginError({ code: 'provider_response_invalid' });

@@ -370,6 +370,61 @@ describe('deployment Activity history read', () => {
         expect(second.items.at(-1)?.id).toBe('receipt:dep-0-old');
         expect(second.nextCursor).toBeNull();
     });
+    it('stops paging environments once query.environmentId is found instead of draining later pages', async () => {
+        const other = createDeploymentEnvironmentHeaderV1({ id: 'env-other', projectSourceId: 'src-other' });
+        const listEnvironments = vi.fn(async (cursor?: string) => cursor
+            ? { items: [other], nextCursor: null }
+            : { items: [environment], nextCursor: 'page-2' });
+        const source = {
+            ...owners(),
+            listEnvironments,
+        };
+        const page = await readDeploymentActivityPageV1({
+            scope,
+            owners: source,
+            machineIds: ['machine-a'],
+            query: { limit: 10, environmentId: environment.id },
+        });
+        expect(listEnvironments).toHaveBeenCalledTimes(1);
+        expect(page.items.map(item => item.id)).toEqual(['receipt:new', 'receipt:old']);
+    });
+    it('stops operation cursor pagination per machine once remaining timestamps fall below the limit-th collected item', async () => {
+        const machineAOps = [
+            [operation('a-1', 100), operation('a-2', 90)],
+            [operation('a-3', 80), operation('a-4', 70)],
+            [operation('a-5', 60), operation('a-6', 50)],
+        ];
+        const machineBOps = [
+            [{ ...operation('b-1', 95), scope: { accountId: scope.accountId, machineId: 'machine-b' } },
+             { ...operation('b-2', 85), scope: { accountId: scope.accountId, machineId: 'machine-b' } }],
+            [{ ...operation('b-3', 75), scope: { accountId: scope.accountId, machineId: 'machine-b' } },
+             { ...operation('b-4', 65), scope: { accountId: scope.accountId, machineId: 'machine-b' } }],
+        ];
+        const listOperations = vi.fn<DeploymentActivityReadOwnersV1['listOperations']>(async (machineId, cursor) => {
+            const pages = machineId === 'machine-a' ? machineAOps : machineBOps;
+            const index = cursor ? Number(cursor) : 0;
+            return {
+                items: pages[index] ?? [],
+                nextCursor: index + 1 < pages.length ? String(index + 1) : null,
+            };
+        });
+        const source = {
+            listEnvironments: vi.fn(async () => ({ items: [], nextCursor: null })),
+            listReceipts: vi.fn<DeploymentActivityReadOwnersV1['listReceipts']>(async () => ({ items: [], nextCursor: null })),
+            listOperations,
+        };
+        const page = await readDeploymentActivityPageV1({
+            scope,
+            owners: source,
+            machineIds: ['machine-a', 'machine-b'],
+            query: { limit: 2, kind: 'operation' },
+        });
+        expect(page.items.map(item => item.id)).toEqual(['operation:machine-a:a-1', 'operation:machine-b:b-1']);
+        expect(page.nextCursor).toEqual({ requestedAtMs: 95, id: 'operation:machine-b:b-1' });
+        // Page 1 of machine-a ends at 90 (< 95, the 2nd item) and page 1 of machine-b ends at 85 (< 95).
+        // Neither machine should drain page 2 or page 3.
+        expect(listOperations).toHaveBeenCalledTimes(2);
+    });
     it('continues unfinished batched receipt sources when Machine filtering empties the head batch (31-row sparse match and truly empty)', async () => {
         const receiptsById = new Map<string, ReturnType<typeof receipt>>();
         const allHeaders = Array.from({ length: 31 }, (_, index) => {

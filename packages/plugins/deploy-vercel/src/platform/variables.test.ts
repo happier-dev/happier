@@ -375,3 +375,19 @@ it('executes planned.remove HTTP mutations concurrently and preserves index-orde
     });
   } finally { await kit.dispose(); }
 });
+
+it.each([
+  { status: 401, expectedCode: 'deployment_access_denied' },
+  { status: 403, expectedCode: 'deployment_access_denied' },
+  { status: 404, expectedCode: 'deployment_unavailable' },
+] as const)('preserves typed error code $expectedCode on HTTP $status in variables-read and variables-sync preflight', async ({ status, expectedCode }) => {
+  const http = createPluginHttpFixture({ async request() {
+    return { status, headers: {}, body: new TextEncoder().encode('plain error body') };
+  } });
+  const kit = await createVercelPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
+  try {
+    await expect(kit.invokeAction('variables-read', { ...common, owned: [] })).rejects.toMatchObject({ code: expectedCode });
+    await expect(kit.invokeAction('variables-sync', { ...common, desiredRevision: 2, owned: [],
+      set: [], remove: [], useOurs: [], keepTheirs: [] })).rejects.toMatchObject({ code: expectedCode });
+  } finally { await kit.dispose(); }
+});

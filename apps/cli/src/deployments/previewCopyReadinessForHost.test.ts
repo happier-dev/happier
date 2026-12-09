@@ -109,3 +109,29 @@ it.each(['missing', 'not-created', 'review-only', 'main-incomplete', 'legacy-man
             outcome === 'missing' || outcome === 'legacy-managed' ? null : companion))
             .toBe(outcome === 'restored' || outcome === 'legacy-managed' || outcome === 'empty' || outcome === 'empty-app-failed');
     });
+
+it('stops paging workflow invocations once appDeployAdmitted is found without a companion', async () => {
+    const child = createDeploymentEnvironmentDetailV1();
+    child.content.previewCreationRunId = 'creation-run';
+    const index = { id: 'preview-deploy', runId: 'creation-run', sequence: '1', parentRecordId: null, memberOrdinal: '0',
+        attempt: '0', contentRevision: '0', lifecycle: 'completed', createdAt: '2026-11-10T00:00:00.000Z',
+        updatedAt: '2026-11-10T00:00:01.000Z' };
+    const page1 = WorkflowInvocationListResultV1Schema.parse({
+        invocations: [index], parentRevision: 1, nextCursor: 'page-2',
+        invocationDetails: [{ index, parentRevision: 1, progress: { kind: 'happier.workflow-progress.v1', blockKind: 'action',
+            invocationPath: { blockId: 'preview-deploy', scope: [] }, logicalInvocationRecordId: index.id, attempt: '0',
+            execution: { kind: 'action', actionId: 'deployments.deploy', actionRequestId: 'req', localInputId: 'loc',
+                input: { serverId: child.environment.serverId, environmentId: child.environment.id,
+                    targetLinkId: child.environment.runtimeTargetLinkId, requestKey: 'preview-request-deploy', sha: 'c'.repeat(40) },
+                output: { ok: true, state: 'succeeded', environmentId: child.environment.id, revision: 2,
+                    deploymentId: 'dep-1', deploymentRevision: 1 } } } }],
+    });
+    let calls = 0;
+    const readInvocations = async ({ cursor }: { cursor?: string }) => {
+        calls += 1;
+        if (!cursor) return page1;
+        throw new Error('Should not fetch page 2 after appDeployAdmitted');
+    };
+    expect(await readPreviewCopyReadinessForHost(child, readInvocations)).toBe(true);
+    expect(calls).toBe(1);
+});

@@ -63,6 +63,7 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
         partial = true;
     };
     const environments = new Map<string, DeploymentEnvironmentHeaderV1>();
+    let environmentReadsDone = false;
     const representedOperations = new Set<string>();
     const candidateOperations: Array<Readonly<{
         row: Extract<DeploymentActivityItemV1, { kind: 'operation' }>;
@@ -70,6 +71,7 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
     }>> = [];
     signal?.throwIfAborted();
     const environmentReads = (async () => {
+        try {
         let cursor: string | undefined;
         let hasCurrentDeploymentsSummary = query.environmentId === undefined;
         const currentDeploymentsByEnv = new Map<string, DeploymentReceiptHeaderV1>();
@@ -93,6 +95,7 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                     }
                 }
             }
+            if (query.environmentId !== undefined && environments.has(query.environmentId)) break;
             cursor = page.nextCursor ?? undefined;
         } while (cursor);
         if (environments.size === 0) return;
@@ -338,26 +341,78 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                 } while (cursor);
             } catch (error) { failed('environment', environment.id, error); }
         }));
+        } finally {
+            environmentReadsDone = true;
+        }
     })();
-    const machineIds = query.kind === 'receipt' ? [] : query.machineId ? [query.machineId] : [...new Set(input.machineIds)];
-    const operationReads = Promise.all(machineIds.map(async machineId => {
-        let cursor: string | undefined;
-        try {
-            do {
-                signal?.throwIfAborted();
-                const page = await owners.listOperations(machineId, cursor, operationFilters);
-                partial ||= page.coverage === 'partial';
-                for (const operation of page.items) {
-                    if (operation.scope.accountId !== scope.accountId || operation.scope.machineId !== machineId) continue;
-                    if (!operation.actionId.startsWith('machines.') && !isDeploymentActionIdV1(operation.actionId)) continue;
-                    const row = { id: `operation:${machineId}:${operation.operationId}`, requestedAtMs: operation.createdAt,
-                        kind: 'operation' as const, operation };
-                    if (after(row)) candidateOperations.push({ row, operation });
+    const isSettledOperation = (operation: ActionOperationSnapshotV1) => operation.settledAt !== undefined
+        || operation.state === 'succeeded' || operation.state === 'failed' || operation.state === 'cancelled';
+    const operationEnvironmentId = (operation: ActionOperationSnapshotV1) => {
+        const domain = operation.domainRef;
+        return domain?.kind === 'deploymentTargetLink' || domain?.kind === 'deployment'
+            ? domain.environmentId : undefined;
+    };
+    const operationCutoffMs = (): number | null => {
+        const needsEnvironmentScope = query.environmentId !== undefined
+            || query.projectSourceId !== undefined || scope.projectSourceId !== undefined;
+        const timestamps: number[] = items.map(item => item.requestedAtMs);
+        if (!needsEnvironmentScope || environmentReadsDone) {
+            for (const { row, operation } of candidateOperations) {
+                if (representedOperations.has(operation.operationId)) continue;
+                if (query.kind === 'operation' && !environmentReadsDone && !operation.actionId.startsWith('machines.')) continue;
+                if (needsEnvironmentScope) {
+                    const environmentId = operationEnvironmentId(operation);
+                    if (!environmentId || !environments.has(environmentId)) continue;
                 }
-                cursor = page.nextCursor ?? undefined;
-            } while (cursor);
-        } catch (error) { failed('machine', machineId, error); }
-    }));
+                timestamps.push(row.requestedAtMs);
+            }
+        }
+        if (timestamps.length < query.limit) return null;
+        timestamps.sort((a, b) => b - a);
+        return timestamps[query.limit - 1]!;
+    };
+    const machineIds = query.kind === 'receipt' ? [] : query.machineId ? [query.machineId] : [...new Set(input.machineIds)];
+    const operationReads = (async () => {
+        let activeMachines = machineIds.map(machineId => ({ machineId, cursor: undefined as string | undefined }));
+        while (activeMachines.length > 0) {
+            const settled = await Promise.all(activeMachines.map(async entry => {
+                try {
+                    signal?.throwIfAborted();
+                    const page = await owners.listOperations(entry.machineId, entry.cursor, operationFilters);
+                    partial ||= page.coverage === 'partial';
+                    for (const operation of page.items) {
+                        if (operation.scope.accountId !== scope.accountId || operation.scope.machineId !== entry.machineId) continue;
+                        if (!operation.actionId.startsWith('machines.') && !isDeploymentActionIdV1(operation.actionId)) continue;
+                        if (query.environmentId && operationEnvironmentId(operation) !== query.environmentId) continue;
+                        const row = { id: `operation:${entry.machineId}:${operation.operationId}`, requestedAtMs: operation.createdAt,
+                            kind: 'operation' as const, operation };
+                        if (after(row)) candidateOperations.push({ row, operation });
+                    }
+                    const nextCursor = page.nextCursor ?? undefined;
+                    const lastOperation = page.items.at(-1);
+                    return {
+                        machineId: entry.machineId,
+                        nextCursor,
+                        lastSettledAt: lastOperation && isSettledOperation(lastOperation) ? lastOperation.createdAt : null,
+                    };
+                } catch (error) {
+                    failed('machine', entry.machineId, error);
+                    return null;
+                }
+            }));
+            const cutoffMs = operationCutoffMs();
+            const nextWave: typeof activeMachines = [];
+            for (const result of settled) {
+                if (!result || result.nextCursor === undefined) continue;
+                if (cutoffMs !== null && result.lastSettledAt !== null && result.lastSettledAt < cutoffMs) {
+                    more = true;
+                    continue;
+                }
+                nextWave.push({ machineId: result.machineId, cursor: result.nextCursor });
+            }
+            activeMachines = nextWave;
+        }
+    })();
     await Promise.all([environmentReads, operationReads]);
     signal?.throwIfAborted();
     for (const { row, operation } of candidateOperations) {

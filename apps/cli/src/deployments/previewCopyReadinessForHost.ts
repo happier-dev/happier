@@ -86,6 +86,16 @@ export async function readPreviewCopyReadinessForHost(
             const destination = input.data.destination;
             restored.add(restoreKey(input.data.environmentId, input.data.targetLinkId, destination.service, destination.database));
         }
+        const companionSatisfied = !companionRequired || (Boolean(companionChild) && companionData.length > 0 && companionBindings.length > 0
+            && connections.some(connection => companionBindings.every(expected =>
+                connection.set.some(binding => sameStrictJsonValue(binding, expected)))));
+        if (appDeployAdmitted && companionSatisfied) return true;
+        if (companionSatisfied && (expected.length > 0 || companionData.length > 0)
+            && expected.every(target => restored.has(restoreKey(child.environment.id, child.environment.runtimeTargetLinkId, target.service, target.database)))
+            && companionData.every(target => restored.has(restoreKey(companionChild!.environment.id,
+                companionChild!.environment.runtimeTargetLinkId, target.service, target.database)))) {
+            return true;
+        }
         cursor = page.nextCursor;
     } while (cursor);
     if (companionRequired && (!companionChild || !companionData.length || !companionBindings.length
