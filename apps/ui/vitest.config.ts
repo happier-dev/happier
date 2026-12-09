@@ -1,5 +1,6 @@
 import { defineConfig } from 'vitest/config'
 import { createVitestExpoRouterAliases } from '../../scripts/testing/vitestExpoRouterAliases'
+import { createVitestWorkletsAliases, vitestWorkletsInlineDependencies } from '../../scripts/testing/vitestWorkletsAliases'
 import { dirname, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
@@ -159,7 +160,7 @@ export default defineConfig({
                 // The enriched Markdown emitted web renderer also reaches React Native's
                 // color/platform boundary; keep that boundary on the same node-safe alias.
                 // Keep Expo Crypto's JavaScript real so its platform adapter can test the native boundary.
-                inline: [/expo-router/, /react-native-worklets/, /@react-navigation\/native/, /@react-navigation\/elements/, /@react-navigation\/bottom-tabs/, /@legendapp\/list/, /react-native-svg/, /react-native-enriched-markdown/, /expo-crypto/,
+                inline: [/expo-router/, ...vitestWorkletsInlineDependencies, /@react-navigation\/native/, /@react-navigation\/elements/, /@react-navigation\/bottom-tabs/, /@legendapp\/list/, /react-native-svg/, /react-native-enriched-markdown/, /expo-crypto/,
                     /expo-linking/, /expo-status-bar/,
                     ...(useNativePlatform ? [/expo-secure-store/, /react-native-quick-base64/] : [])],
             },
@@ -215,8 +216,7 @@ export default defineConfig({
                 find: /^(?:\.\/|.*[\\/]sync[\\/]domains[\\/]plugins[\\/]availability[\\/])generatedBundledPluginUiArtifacts(?:\.js)?$/,
                 replacement: resolve('./sources/dev/testkit/mocks/bundledPluginUiAssets.ts'),
             },
-            // Worklets ships its own native scheduler test boundary; keep SDK mock semantics.
-            { find: /^react-native-worklets$/, replacement: requireUiDependency.resolve('react-native-worklets/lib/module/mock.js') },
+            ...createVitestWorkletsAliases(packageRoot),
             // Reanimated's package exports can resolve to ESM internals with extensionless relative imports.
             // Route all Vitest imports to the node-safe stub before Vite/Node load those internals.
             { find: /^react-native-reanimated(?:\/.*)?$/, replacement: resolve('./sources/dev/reactNativeReanimatedStub.ts') },

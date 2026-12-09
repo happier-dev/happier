@@ -1,5 +1,6 @@
 import { statSync } from 'node:fs';
 import { createVitestExpoRouterAliases } from '../../scripts/testing/vitestExpoRouterAliases';
+import { createVitestWorkletsAliases, vitestWorkletsInlineDependencies } from '../../scripts/testing/vitestWorkletsAliases';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -187,7 +188,7 @@ export function createUiProductionHooksVitestConfig(): UserConfig {
         deps: {
           // Production UI modules can reach React Navigation and Legend's React Native
           // entrypoints. Inline them so the node-safe aliases above see their Flow sources.
-          inline: [/@react-navigation\/native/, /@react-navigation\/elements/, /@react-navigation\/bottom-tabs/,
+          inline: [...vitestWorkletsInlineDependencies, /@react-navigation\/native/, /@react-navigation\/elements/, /@react-navigation\/bottom-tabs/,
             /@legendapp\/list/, /react-native-svg/, /react-native-enriched-markdown/,
             /expo-secure-store/, /expo-crypto/, /react-native-quick-base64/,
             // Vite must apply the renderer's React alias to Zustand's hook imports.
@@ -226,6 +227,7 @@ export function createUiProductionHooksVitestConfig(): UserConfig {
           find: /^use-sync-external-store\/shim\/with-selector(?:\.js)?$/,
           replacement: zustandRequire.resolve('use-sync-external-store/shim/with-selector'),
         },
+        ...createVitestWorkletsAliases(uiRoot),
         { find: /^react-native-reanimated(?:\/.*)?$/, replacement: uiDev('reactNativeReanimatedStub.ts') },
         { find: /(?:^|[\\/])node_modules[\\/]react-native-reanimated[\\/].*$/, replacement: uiDev('reactNativeReanimatedStub.ts') },
         { find: /^react-native-keyboard-controller(?:\/.*)?$/, replacement: uiDev('reactNativeKeyboardControllerStub.ts') },
