@@ -92,7 +92,9 @@ export function useConfiguredWidgetTarget(input: ConfiguredWidgetTargetOptions):
 function useConfiguredWidgetTargetFacts(input: ConfiguredWidgetTargetOptions, retentionOwner: WidgetInstanceV1, isSessionVisible: SessionRecordingVisibility): ConfiguredWidgetTargetResolution {
     const enabled = input.enabled !== false;
     const providedContext = React.useMemo(
-        () => composeWidgetGroupContextV1({ providedContext: input.providedContext, groupBindings: input.groupBindings }),
+        () => !input.groupBindings
+            ? input.providedContext
+            : composeWidgetGroupContextV1({ providedContext: input.providedContext, groupBindings: input.groupBindings }),
         [input.providedContext, input.groupBindings],
     );
     const targetDeclaration = readCachedWidgetInputTarget(input.descriptor);
@@ -166,15 +168,41 @@ function useConfiguredWidgetTargetFacts(input: ConfiguredWidgetTargetOptions, re
             : readCachedResourceValues(executableRuntime.pluginUiProjection?.resourcesById),
         [executableRuntime.pluginUiProjection?.resourcesById, resolutionRuntime.pluginUiProjection?.resourcesById, resolutionResources],
     );
+    const hasViewerBindingInputs = React.useMemo(() => {
+        if ((resolvedDescriptor.connectedAccountPurposeBindings?.length ?? 0) > 0) return true;
+        if (resolvedDescriptor.inputs?.fields.some(field => field.connectedAccountOptions === true)) return true;
+        for (const binding of Object.values(input.instance.bindings)) {
+            if (binding.kind === 'viewer') return true;
+        }
+        return false;
+    }, [input.instance.bindings, resolvedDescriptor.connectedAccountPurposeBindings, resolvedDescriptor.inputs?.fields]);
+    // Non-viewer widgets (e.g. Usage & Machine builtin widgets) do not read viewer profile,
+    // connectedAccountProjection, or resolutionResources during input admission; decouple them
+    // from those volatile dependencies so projection churn causes 0 re-validations.
+    const boundProfile = hasViewerBindingInputs ? profile : null;
+    const boundViewer = hasViewerBindingInputs ? viewer : null;
+    const boundAdmittedViewer = hasViewerBindingInputs ? input.admittedViewer : undefined;
+    const boundScope = hasViewerBindingInputs ? input.scope : undefined;
+    const boundPurposeBindings = hasViewerBindingInputs ? purposeBindings : NO_PURPOSE_BINDINGS;
+    const boundResolutionResources = hasViewerBindingInputs ? resolutionResources : EMPTY_WIDGET_RESOURCES;
+    const boundConnectedAccountProjection = hasViewerBindingInputs ? resolutionRuntime.connectedAccountProjection : undefined;
     const bound = React.useMemo(() => {
         if (!enabled) return EMPTY_BOUND_UNAVAILABLE;
+        if (!hasViewerBindingInputs) {
+            return resolveConfiguredWidgetInputs({
+                instance: input.instance,
+                descriptor: resolvedDescriptor,
+                providedContext,
+                viewerValues: EMPTY_DRAFT_INPUT,
+            });
+        }
         const now = Date.now();
         const current = needsPurposeCatalog && !purposeCatalogReady ? { values: {}, fields: purposePaths.map(path => ({ path,
             status: 'unavailable' as const, reasonCode: 'connected_account_purpose_catalog_unavailable' })) }
-            : profile?.id === viewer?.accountId ? resolveWidgetViewerPurposeValuesV1({ instance: input.instance, descriptor: resolvedDescriptor,
-            profile, purposeBindings, resources: resolutionResources, now,
-            readAuthentication: service => resolutionRuntime.connectedAccountProjection?.kind === 'ready'
-                ? resolutionRuntime.connectedAccountProjection.descriptors.find(descriptor => descriptor.pluginId === service.pluginId && descriptor.id === service.localId
+            : boundProfile?.id === boundViewer?.accountId ? resolveWidgetViewerPurposeValuesV1({ instance: input.instance, descriptor: resolvedDescriptor,
+            profile: boundProfile, purposeBindings: boundPurposeBindings, resources: boundResolutionResources, now,
+            readAuthentication: service => boundConnectedAccountProjection?.kind === 'ready'
+                ? boundConnectedAccountProjection.descriptors.find(descriptor => descriptor.pluginId === service.pluginId && descriptor.id === service.localId
                     && descriptor.availability.state === 'available')?.authentication ?? null : null,
         }) : { values: {}, fields: [] };
         const resolved = resolveConfiguredWidgetInputs({ instance: input.instance, descriptor: resolvedDescriptor, providedContext,
@@ -183,14 +211,14 @@ function useConfiguredWidgetTargetFacts(input: ConfiguredWidgetTargetOptions, re
                 if (input.instance.bindings[field.path]?.kind !== 'viewer' && !field.connectedAccountOptions) return { status: 'valid' };
                 const selected = WidgetConnectedAccountSelectionReadSchema.safeParse(value);
                 if (!selected.success) return { status: 'invalid', reasonCode: 'widgets_viewer_selection_invalid' };
-                if (!viewer) return { status: 'denied', reasonCode: 'widgets_viewer_scope_mismatch' };
-                const refusal = admitWidgetViewerSelectionMetadataV1({ viewer,
-                    admittedViewer: input.admittedViewer,
-                    ref: { surface: input.scope, instanceId: input.instance.id }, instance: input.instance,
-                    descriptor: { ...resolvedDescriptor, connectedAccountDescriptors: resolutionRuntime.connectedAccountProjection?.kind === 'ready'
-                        ? resolutionRuntime.connectedAccountProjection.descriptors : [] }, profile,
-                    values: { [field.path]: selected.data }, now, purposeBindings,
-                    resources: resolutionResources });
+                if (!boundViewer || !boundScope) return { status: 'denied', reasonCode: 'widgets_viewer_scope_mismatch' };
+                const refusal = admitWidgetViewerSelectionMetadataV1({ viewer: boundViewer,
+                    admittedViewer: boundAdmittedViewer,
+                    ref: { surface: boundScope, instanceId: input.instance.id }, instance: input.instance,
+                    descriptor: { ...resolvedDescriptor, connectedAccountDescriptors: boundConnectedAccountProjection?.kind === 'ready'
+                        ? boundConnectedAccountProjection.descriptors : [] }, profile: boundProfile,
+                    values: { [field.path]: selected.data }, now, purposeBindings: boundPurposeBindings,
+                    resources: boundResolutionResources });
                 return refusal ? { status: 'denied', reasonCode: refusal.errorCode ?? 'widgets_viewer_selection_unavailable' } : { status: 'valid' };
             },
         });
@@ -202,18 +230,19 @@ function useConfiguredWidgetTargetFacts(input: ConfiguredWidgetTargetOptions, re
         return resolved;
     }, [
         enabled,
+        hasViewerBindingInputs,
         needsPurposeCatalog,
         purposeCatalogReady,
         purposePaths,
-        profile,
-        viewer,
+        boundProfile,
+        boundViewer,
         input.instance,
-        input.admittedViewer,
-        input.scope,
+        boundAdmittedViewer,
+        boundScope,
         resolvedDescriptor,
-        purposeBindings,
-        resolutionResources,
-        resolutionRuntime.connectedAccountProjection,
+        boundPurposeBindings,
+        boundResolutionResources,
+        boundConnectedAccountProjection,
         providedContext,
     ]);
     const fields = React.useMemo(

@@ -680,6 +680,11 @@ export type PluginUiClientExecutableComposition = Readonly<{
     isAdmitted(admission: PluginUiClientExecutableAdmission): boolean;
     /** A preparing or committed activation still owns its exact controller and index target. */
     isCurrentActivation(activation: PluginUiClientExecutableActivation): boolean;
+    /** An incumbent activation is already committed and current for this exact admitted target. */
+    hasCurrentActivation?(
+        admission: PluginUiClientExecutableAdmission,
+        accountLifetime?: ActiveServerAccountScopeLifetime | null,
+    ): boolean;
     /** Publish ready targets against the complete set already admitted by retain. */
     adopt(
         activations: readonly PluginUiClientExecutableActivation[],
@@ -992,6 +997,21 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
         );
     };
 
+    const hasCurrentActivation = (
+        admission: PluginUiClientExecutableAdmission,
+        accountLifetime?: ActiveServerAccountScopeLifetime | null,
+    ): boolean => {
+        const key = getPluginUiClientExecutableTargetAddressKey(admission);
+        const admitted = admittedByTargetKey.get(key);
+        if (!admitted) return false;
+        const fingerprint = clientExecutableActivationFingerprint(admission, admitted.registrationContributes);
+        if (admitted.fingerprint !== fingerprint) return false;
+        const active = activeByTargetKey.get(key);
+        if (!active || active.fingerprint !== fingerprint || active.controller.signal.aborted) return false;
+        if (accountLifetime && active.activation.accountLifetime !== accountLifetime) return false;
+        return isClientExecutableActivationCurrent(active.activation);
+    };
+
     const adopt = async (
         activations: readonly PluginUiClientExecutableActivation[],
     ): Promise<readonly PluginUiClientExecutableCompositionAttempt[]> => {
@@ -1241,6 +1261,7 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
             const active = activeByTargetKey.get(getPluginUiClientExecutableTargetAddressKey(activation));
             return active?.activation === activation && !active.controller.signal.aborted;
         },
+        hasCurrentActivation,
         adopt,
         reconcile: async (activations) => {
             const retention = retain(activations);

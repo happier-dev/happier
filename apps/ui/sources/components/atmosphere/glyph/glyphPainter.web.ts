@@ -270,7 +270,9 @@ export function createWebGlyphPainter(canvas: HTMLCanvasElement, onLost: () => v
 }
 
 const MAX_STILL_CACHE_ENTRIES = 16;
-const MAX_STILL_CACHE_BYTES = 32 * 1024 * 1024;
+// Sized to hold two full-window DPR=2 route stills (e.g. 1440x960 @ 2x = ~22.1 MiB each for Home + /new)
+// plus smaller atmosphere surfaces without thrashing Home's cached still on route navigation/reveal.
+const MAX_STILL_CACHE_BYTES = 64 * 1024 * 1024;
 type StillCacheEntry = Readonly<{ canvas: HTMLCanvasElement; bytes: number; sceneKeys: Set<string> }>;
 type StillDocumentCache = {
     entries: Map<string, StillCacheEntry>;

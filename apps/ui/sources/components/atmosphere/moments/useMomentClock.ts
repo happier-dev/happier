@@ -26,6 +26,7 @@ export function useGlyphClock(
         digitSeconds: number;
         readiness: GlyphSurfaceReadiness;
     }> | null>(null);
+    const effectiveDigitCadence = readiness === 'ready' && digitCadence;
     React.useEffect(() => {
         let scheduled: (() => void) | undefined;
         let digitStart: number | undefined;
@@ -75,7 +76,7 @@ export function useGlyphClock(
         const resume = (force = false) => {
             const presented = readHostActivelyViewed() && presentation.get();
             const inViewport = viewport?.get();
-            const hostFocused = digitCadence ? readHostActivelyFocused() : false;
+            const hostFocused = effectiveDigitCadence ? readHostActivelyFocused() : false;
             const nextResumeStateKey = `${presented ? 1 : 0}|${inViewport ?? ''}|${hostFocused ? 1 : 0}`;
             if (!force && lastResumeStateKey === nextResumeStateKey) return;
             lastResumeStateKey = nextResumeStateKey;
@@ -90,7 +91,7 @@ export function useGlyphClock(
                 }
                 return;
             }
-            if (visible && inViewport !== 'backdrop' && readiness === 'ready' && digitCadence && hostFocused) digitStart = performance.now();
+            if (visible && inViewport !== 'backdrop' && effectiveDigitCadence && hostFocused) digitStart = performance.now();
 
             if (!motion) {
                 if (visible) { draw(0, performance.now(), true); digitsAtRest(0); }
@@ -155,5 +156,5 @@ export function useGlyphClock(
         const unsubscribeHost = subscribeToHostActivelyViewed(onEnvironmentChange);
         const unsubscribeViewport = viewport?.subscribe(onEnvironmentChange);
         return () => { stop(); unsubscribePresentation(); unsubscribeHost(); unsubscribeViewport?.(); };
-    }, [motion, readiness, paint, presentation, warmWhenHidden, viewport, digitCadence]);
+    }, [motion, readiness, paint, presentation, warmWhenHidden, viewport, effectiveDigitCadence]);
 }

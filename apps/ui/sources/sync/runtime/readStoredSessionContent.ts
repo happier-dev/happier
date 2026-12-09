@@ -35,38 +35,53 @@ function isStoredSessionPlainContent(value: unknown): value is StoredSessionPlai
     );
 }
 
-export async function readStoredSessionRawRecord(params: Readonly<{
-    content: unknown;
-    decryptEncrypted?: (ciphertext: string) => Promise<unknown> | unknown;
-}>): Promise<RawRecord | null> {
-    const { content, decryptEncrypted } = params;
-
-    const decodedContent = typeof content === 'string'
-        ? (() => {
-            try {
-                return JSON.parse(content);
-            } catch {
-                return content;
-            }
-        })()
-        : content;
-
-    const rawContent = isStoredSessionPlainContent(decodedContent)
-        ? decodedContent.v
-        : isStoredSessionEncryptedContent(decodedContent) && decryptEncrypted
-            ? await decryptEncrypted(decodedContent.c)
-            : null;
-
+function parseRawRecordCandidate(candidate: unknown): RawRecord | null {
     // The reserved structured-presentation discriminator is Message-owned in
     // Protocol; the transport reader consumes it rather than re-deriving it,
     // so a change to the persisted profile reservation cannot diverge here.
-    const candidate = rawContent ?? decodedContent;
     if (isMessageStructuredPresentationV1Candidate(candidate)) {
         return null;
     }
 
     const parsed = RawRecordSchema.safeParse(candidate);
     return parsed.success ? parsed.data : null;
+}
+
+function decodeStoredContentInput(content: unknown): unknown {
+    if (typeof content !== 'string') return content;
+    try {
+        return JSON.parse(content);
+    } catch {
+        return content;
+    }
+}
+
+/** Synchronous raw-record admission for already-decrypted or plain stored message payloads. */
+export function readStoredSessionRawRecordSync(content: unknown): RawRecord | null {
+    const decodedContent = decodeStoredContentInput(content);
+    const candidate = isStoredSessionPlainContent(decodedContent)
+        ? decodedContent.v
+        : decodedContent;
+    return parseRawRecordCandidate(candidate);
+}
+
+export async function readStoredSessionRawRecord(params: Readonly<{
+    content: unknown;
+    decryptEncrypted?: (ciphertext: string) => Promise<unknown> | unknown;
+}>): Promise<RawRecord | null> {
+    const { content, decryptEncrypted } = params;
+    if (!decryptEncrypted) {
+        return readStoredSessionRawRecordSync(content);
+    }
+
+    const decodedContent = decodeStoredContentInput(content);
+    const rawContent = isStoredSessionPlainContent(decodedContent)
+        ? decodedContent.v
+        : isStoredSessionEncryptedContent(decodedContent)
+            ? await decryptEncrypted(decodedContent.c)
+            : null;
+
+    return parseRawRecordCandidate(rawContent ?? decodedContent);
 }
 
 export async function readStoredSessionMessage(params: Readonly<{
@@ -85,7 +100,7 @@ export async function readStoredSessionMessage(params: Readonly<{
     }
 
     if (isStoredSessionPlainContent(message.content)) {
-        const content = await readStoredSessionRawRecord({ content: message.content });
+        const content = readStoredSessionRawRecordSync(message.content);
         const resolution = readStoredSessionMessageDeliveryResolutionV1(message.deliveryResolution);
         const acceptedDelivery = resolution?.kind === 'provider_accepted' && resolution.content.t === 'plain'
             ? resolution.content.v : undefined;

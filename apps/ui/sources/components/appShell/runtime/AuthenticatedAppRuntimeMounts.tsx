@@ -1,8 +1,6 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 
-import { ReleaseNotesAutoShowMount } from '@/changelog/releaseNotes';
-import { OnboardingShowcaseAutoShowMount } from '@/onboarding/showcase';
 import { tryRenderWebPortal } from '@/components/ui/popover/portal';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { resolveVerifiedLocalBrowserRecordingCaptureMachineId } from '@/sync/domains/browser/recording/localReverseCaptureOwnership';
@@ -104,6 +102,14 @@ const DeferredEntityDragRealmPreview = createDeferredRuntimeMount(
 
 const DeferredClientActionReverseRuntime = createDeferredRuntimeMount<Readonly<{ sideChatOnly?: boolean }>>(
     () => import('./ClientActionReverseRuntime').then((module) => module.ClientActionReverseRuntime),
+);
+
+const DeferredOnboardingShowcaseAutoShowMount = createDeferredRuntimeMount(
+    () => import('@/onboarding/showcase').then((module) => module.OnboardingShowcaseAutoShowMount),
+);
+
+const DeferredReleaseNotesAutoShowMount = createDeferredRuntimeMount(
+    () => import('@/changelog/releaseNotes').then((module) => module.ReleaseNotesAutoShowMount),
 );
 
 type DesktopBrowserRecordingLoadedDeps = Readonly<{
@@ -231,7 +237,7 @@ function AppWideRuntimeMounts(props: Readonly<{ isAuthenticated: boolean; isDesk
             {props.isAuthenticated ? <DeferredRequesterMachineNoticeRuntime /> : null}
             <IosActivitySurfacesRuntimeMount />
             <DeferredActivityLocalNotificationRuntime />
-            <OnboardingShowcaseAutoShowMount />
+            <DeferredOnboardingShowcaseAutoShowMount />
             {props.isAuthenticated ? <DeferredPushNotificationPermissionPrimingRuntime /> : null}
             <DeferredDesktopPetOverlayRuntimeMount />
             {/*
@@ -245,7 +251,7 @@ function AppWideRuntimeMounts(props: Readonly<{ isAuthenticated: boolean; isDesk
                 getBoundaryDomElement: () => null,
                 content: floatingCompanions,
             }) ?? floatingCompanions}
-            {props.isAuthenticated ? <ReleaseNotesAutoShowMount /> : null}
+            {props.isAuthenticated ? <DeferredReleaseNotesAutoShowMount /> : null}
             {props.isDesktopShell ? <DeferredDesktopActivityOverlayRuntime /> : null}
         </>
     );

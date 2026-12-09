@@ -97,9 +97,17 @@ export function resolveExternalSessionOperationMachineSubscriptionTarget(params:
         : null;
 }
 
+function buildNumericRecordSignature(record: Readonly<Record<string, number>>): string {
+    let signature = '';
+    for (const key in record) {
+        if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+        signature = signature ? `${signature}|${key}:${record[key]}` : `${key}:${record[key]}`;
+    }
+    return signature;
+}
+
 export function useChatListRootState(props: ChatListProps) {
     const sessionSurfaceKey = props.sessionSurfaceKey;
-    const clientExecutableRegistrationRevision = usePluginUiClientExecutableRegistrationRevision();
     const currentUiContextReader = useOptionalCurrentUiContextReader();
     const destinationNavigation = usePluginSurfaceDestinationNavigationBinding();
     const {
@@ -158,8 +166,10 @@ export function useChatListRootState(props: ChatListProps) {
     );
     const ownerMetadata = readSessionOwnerMetadataView(props.session);
     const sessionMetadataSignature = React.useMemo(
-        () => buildStableJsonSignature(buildSessionMetadataStabilitySignatureValue(ownerMetadata)),
-        [ownerMetadata],
+        () => ownerMetadata === (props.session.metadata ?? null)
+            ? sharedSessionMetadataSignature
+            : buildStableJsonSignature(buildSessionMetadataStabilitySignatureValue(ownerMetadata)),
+        [ownerMetadata, props.session.metadata, sharedSessionMetadataSignature],
     );
     const stableSessionMetadata = useStableValueBySignature(ownerMetadata, sessionMetadataSignature);
     const operationMachineId = React.useMemo(
@@ -215,6 +225,12 @@ export function useChatListRootState(props: ChatListProps) {
         sessionId: props.session.id,
         sessionRemoved: sessionReferenceTarget.deleted,
     });
+    // Observe client-executable registration revisions only while this transcript actually has
+    // plugin transcript activities whose action-availability projection depends on them.
+    const clientExecutableRegistrationRevision = usePluginUiClientExecutableRegistrationRevision(
+        undefined,
+        pluginTranscriptActivities.length > 0,
+    );
     const externalSessionOperationOwnerTarget = React.useMemo(() => (
         operationMachineSubscriptionTarget === null
             ? null
@@ -282,10 +298,13 @@ export function useChatListRootState(props: ChatListProps) {
         groupToolCalls && toolCallsGroupStrategy === 'by_plan_step' ? stableSessionMetadata : null,
     );
 
-    const latestCommittedActivityKey = resolveLatestCommittedActivityKey({
-        messageIdsOldestFirst,
-        messagesById,
-    });
+    const latestCommittedActivityKey = React.useMemo(
+        () => resolveLatestCommittedActivityKey({
+            messageIdsOldestFirst,
+            messagesById,
+        }),
+        [messageIdsOldestFirst, messagesById],
+    );
     const { rollbackActionsByMessageId, rollbackRanges } = useTranscriptRootRollbackActions({
         messageIdsOldestFirst,
         messagesById,
@@ -315,18 +334,26 @@ export function useChatListRootState(props: ChatListProps) {
     const hostWakeCounts = React.useMemo(() => (
         resolveTranscriptHostWakeCountByMessageId({ messageIdsOldestFirst, messagesById })
     ), [messageIdsOldestFirst, messagesById]);
+    const hostWakeCountsSignature = React.useMemo(
+        () => buildNumericRecordSignature(hostWakeCounts),
+        [hostWakeCounts],
+    );
     // Rows re-render only when a wake's count changes, not on every transcript update.
     const hostWakeCountByMessageId = useStableValueBySignature(
         hostWakeCounts,
-        Object.entries(hostWakeCounts).map(([id, count]) => `${id}:${count}`).join('|'),
+        hostWakeCountsSignature,
     );
     const runtimeIssueRepeatCounts = React.useMemo(() => (
         resolveTranscriptRuntimeIssueRepeatCountByMessageId({ messageIdsOldestFirst, messagesById })
     ), [messageIdsOldestFirst, messagesById]);
+    const runtimeIssueRepeatCountsSignature = React.useMemo(
+        () => buildNumericRecordSignature(runtimeIssueRepeatCounts),
+        [runtimeIssueRepeatCounts],
+    );
     // Only the drawn failure row of a repeated run reads this; it changes only when a run grows.
     const runtimeIssueRepeatCountByMessageId = useStableValueBySignature(
         runtimeIssueRepeatCounts,
-        Object.entries(runtimeIssueRepeatCounts).map(([id, count]) => `${id}:${count}`).join('|'),
+        runtimeIssueRepeatCountsSignature,
     );
 
     const hasWorkflowPrompt = transcriptSource.useHasWorkflowPrompt?.();
@@ -364,7 +391,7 @@ export function useChatListRootState(props: ChatListProps) {
     }, [isExactOwner, pluginMessageActionProjection.machineId, pluginMessageActionProjection.pluginUiProjection,
         pluginMessageActionProjection.serverId]);
     useMountedClientActionDemand(pluginMessageActionProjection.accountLifetime, pluginMessageActionClientSource);
-    const pluginMessageActionSnapshotRef = React.useRef<PluginContributedActionCurrentSnapshot | null>(null);
+    const resolvePluginMessageActionSnapshotRef = React.useRef<() => PluginContributedActionCurrentSnapshot | null>(() => null);
     const pluginMessageActionScope = React.useMemo(
         () => new AbortController(),
         [
@@ -378,7 +405,14 @@ export function useChatListRootState(props: ChatListProps) {
         ],
     );
     React.useEffect(() => () => pluginMessageActionScope.abort(), [pluginMessageActionScope]);
-    const pluginMessageActionSnapshot = React.useMemo<PluginContributedActionCurrentSnapshot | null>(() => {
+    const hasPluginMessageActionSnapshot = isExactOwner
+        && interaction.canSendMessages === true
+        && pluginMessageActionProjection.interactionEnabled === true
+        && pluginMessageActionProjection.pluginUiProjection !== null;
+    // Build the V2 plugin projection map and action resolver lazily on first read
+    // (when a message action menu opens or a plugin transcript activity resolves)
+    // instead of paying that cost eagerly on every Session mount/switch.
+    const resolvePluginMessageActionSnapshot = React.useMemo<() => PluginContributedActionCurrentSnapshot | null>(() => {
         const projection = pluginMessageActionProjection.pluginUiProjection;
         if (
             !isExactOwner
@@ -386,36 +420,43 @@ export function useChatListRootState(props: ChatListProps) {
             || pluginMessageActionProjection.interactionEnabled !== true
             || !projection
         ) {
-            return null;
+            return () => null;
         }
-        const resolveContributedAction = createPluginUiProjectedActionResolver(projection.actionsById);
-        const snapshot: PluginContributedActionCurrentSnapshot = {
-            pluginProjectionById: buildV2PluginProjectionById({ generation: projection.generation,
-                installedPackagesById: projection.installedPackagesById,
-                actionsById: projection.actionsById, resourcesById: projection.resourcesById }),
-            pluginUiProjection: projection,
-            resolveContributedAction,
-            pluginSlices: pluginMessageActionSlices,
-            host: {
-                machineId: pluginMessageActionProjection.machineId,
-                serverId: pluginMessageActionProjection.serverId,
-                sessionId: props.session.id,
-                signal: pluginMessageActionScope.signal,
-                accountLifetime: pluginMessageActionProjection.accountLifetime,
-                ...(destinationNavigation ? { openSurface: destinationNavigation.openSurface } : {}),
-                ...(currentUiContextReader
-                    ? { readCurrentUiContext: currentUiContextReader.readCurrentUiContext }
-                    : {}),
-                isCurrent: () => !pluginMessageActionScope.signal.aborted
-                    && pluginMessageActionSnapshotRef.current?.host.signal === pluginMessageActionScope.signal,
-                isActionCurrent: (identity) => {
-                    const action = resolveContributedAction(identity);
-                    return action !== null
-                        && pluginMessageActionSnapshotRef.current?.resolveContributedAction?.(identity) === action;
+        let cached: PluginContributedActionCurrentSnapshot | null = null;
+        return () => {
+            if (cached) return cached;
+            const resolveContributedAction = createPluginUiProjectedActionResolver(projection.actionsById);
+            cached = {
+                pluginProjectionById: buildV2PluginProjectionById({
+                    generation: projection.generation,
+                    installedPackagesById: projection.installedPackagesById,
+                    actionsById: projection.actionsById,
+                    resourcesById: projection.resourcesById,
+                }),
+                pluginUiProjection: projection,
+                resolveContributedAction,
+                pluginSlices: pluginMessageActionSlices,
+                host: {
+                    machineId: pluginMessageActionProjection.machineId,
+                    serverId: pluginMessageActionProjection.serverId,
+                    sessionId: props.session.id,
+                    signal: pluginMessageActionScope.signal,
+                    accountLifetime: pluginMessageActionProjection.accountLifetime,
+                    ...(destinationNavigation ? { openSurface: destinationNavigation.openSurface } : {}),
+                    ...(currentUiContextReader
+                        ? { readCurrentUiContext: currentUiContextReader.readCurrentUiContext }
+                        : {}),
+                    isCurrent: () => !pluginMessageActionScope.signal.aborted
+                        && resolvePluginMessageActionSnapshotRef.current()?.host.signal === pluginMessageActionScope.signal,
+                    isActionCurrent: (identity) => {
+                        const action = resolveContributedAction(identity);
+                        return action !== null
+                            && resolvePluginMessageActionSnapshotRef.current()?.resolveContributedAction?.(identity) === action;
+                    },
                 },
-            },
+            };
+            return cached;
         };
-        return snapshot;
     }, [
         interaction.canSendMessages,
         isExactOwner,
@@ -430,21 +471,21 @@ export function useChatListRootState(props: ChatListProps) {
         pluginMessageActionSlices,
         props.session.id,
     ]);
-    pluginMessageActionSnapshotRef.current = pluginMessageActionSnapshot;
+    resolvePluginMessageActionSnapshotRef.current = resolvePluginMessageActionSnapshot;
     // Transcript Activity rows retain only opaque Action capability references.
     // Re-resolve each one through the same current Session controller that owns
     // catalog Actions; the row neither caches a descriptor nor creates a local
     // input/dispatch path.
     const pluginTranscriptActivityActionController = React.useMemo(() => (
-        pluginMessageActionSnapshot
+        hasPluginMessageActionSnapshot
             ? createPluginContributedActionController({
-                resolveCurrent: () => pluginMessageActionSnapshotRef.current,
+                resolveCurrent: () => resolvePluginMessageActionSnapshotRef.current(),
             })
             : null
     ), [
         clientExecutableRegistrationRevision,
         pluginMessageActionScope,
-        pluginMessageActionSnapshot !== null,
+        hasPluginMessageActionSnapshot,
         pluginMessageActionProjection.pluginUiProjection?.actionsById,
         pluginMessageActionProjection.pluginUiProjection?.installedPackagesById,
         pluginMessageActionProjection.pluginUiProjection?.translationsByPluginId,
@@ -497,16 +538,16 @@ export function useChatListRootState(props: ChatListProps) {
         }), { tag: 'PluginTranscriptActivity.openAction' });
     }, [pluginMessageActionScope, pluginTranscriptActivityActionController]);
     const pluginMessageActionHost = React.useMemo<PluginMessageActionHost | null>(() => (
-        pluginMessageActionSnapshot
+        hasPluginMessageActionSnapshot
             ? createPluginMessageActionHost({
-                resolveCurrent: () => pluginMessageActionSnapshotRef.current,
+                resolveCurrent: () => resolvePluginMessageActionSnapshotRef.current(),
                 sessionId: props.session.id,
                 signal: pluginMessageActionScope.signal,
             })
             : null
     ), [
         pluginMessageActionScope,
-        pluginMessageActionSnapshot !== null,
+        hasPluginMessageActionSnapshot,
         pluginMessageActionProjection.pluginUiProjection?.actionsById,
         pluginMessageActionProjection.pluginUiProjection?.installedPackagesById,
         pluginMessageActionProjection.pluginUiProjection?.translationsByPluginId,

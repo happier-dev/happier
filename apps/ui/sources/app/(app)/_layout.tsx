@@ -20,10 +20,11 @@ import { AppHeaderCloseButton } from '@/components/navigation/AppHeaderCloseButt
 import { DefaultBackButton } from '@/components/navigation/Header';
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/PageHeader';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
-import { MobileBottomChromePortal } from '@/components/navigation/mobile/chrome/MobileBottomChromePortal';
-import { AuthenticatedAppRuntimeMounts } from '@/components/appShell/runtime/AuthenticatedAppRuntimeMounts';
-import { PresentationNoticeHost } from '@/components/sessions/presentation/PresentationNoticeHost';
-import { DesktopMainWindowRuntimes } from '@/desktop/DesktopMainWindowRuntimes';
+import { useWorkspaceNavigationActive } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import {
+    readPresentationNotices,
+    subscribePresentationNotices,
+} from '@/components/sessions/presentation/presentationNotices';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { useAccountInventoryDemand, useSetting } from '@/sync/domains/state/storage';
@@ -34,7 +35,6 @@ import {
 } from '@/components/sessions/new/navigation/newSessionPresentation';
 import { RootLayoutNavigationEffects } from '@/components/navigation/root/RootLayoutNavigationEffects';
 import { renderRootLayoutRedirectGate } from '@/components/navigation/root/RootLayoutRedirectGate';
-import { VoiceAnnouncer } from '@/components/voice/surface/VoiceAnnouncer';
 import { buildUniversalSearchRouteScreenOptions } from '@/components/appShell/search/universalSearchRouteScreenOptions';
 import { buildSessionRouteScreenOptions } from '@/components/navigation/sessionRouteScreenOptions';
 import { NavigatorSafeAreaBleed } from '@/components/navigation/safeArea/HorizontalSafeArea';
@@ -71,6 +71,89 @@ const sessionRouteScreenOptions = ({ route }: { route: RouteProp<ParamListBase, 
 );
 
 /**
+ * Loads non-boot root layout subtrees asynchronously on demand so Metro does not emit their
+ * transitive chunks as eager `<link rel="preload">` scripts on cold boot (`J1`).
+ */
+function createDeferredLayoutMount<TProps extends Record<string, unknown> = Record<string, never>>(
+    load: () => Promise<React.ComponentType<TProps>>,
+) {
+    let cached: React.ComponentType<TProps> | null = null;
+    let pending: Promise<React.ComponentType<TProps>> | null = null;
+    const ensureLoaded = (): Promise<React.ComponentType<TProps>> => {
+        if (cached) return Promise.resolve(cached);
+        if (!pending) {
+            pending = load()
+                .then((Component) => {
+                    cached = Component;
+                    return Component;
+                })
+                .catch((error) => {
+                    pending = null;
+                    throw error;
+                });
+        }
+        return pending;
+    };
+    return React.memo(function DeferredLayoutMount(props: TProps) {
+        const [Loaded, setLoaded] = React.useState<React.ComponentType<TProps> | null>(() => cached);
+        React.useEffect(() => {
+            if (Loaded !== null) return;
+            let mounted = true;
+            void ensureLoaded().then((Component) => {
+                if (mounted) setLoaded(() => Component);
+            });
+            return () => {
+                mounted = false;
+            };
+        }, [Loaded]);
+        return Loaded ? <Loaded {...props} /> : null;
+    });
+}
+
+const DeferredAuthenticatedAppRuntimeMounts = createDeferredLayoutMount<Readonly<{
+    isAuthenticated: boolean;
+    isDesktopShell: boolean;
+}>>(
+    () => import('@/components/appShell/runtime/AuthenticatedAppRuntimeMounts').then((module) => module.AuthenticatedAppRuntimeMounts),
+);
+
+const DeferredDesktopMainWindowRuntimes = createDeferredLayoutMount(
+    () => import('@/desktop/DesktopMainWindowRuntimes').then((module) => module.DesktopMainWindowRuntimes),
+);
+
+const DeferredVoiceAnnouncer = createDeferredLayoutMount(
+    () => import('@/components/voice/surface/VoiceAnnouncer').then((module) => module.VoiceAnnouncer),
+);
+
+const DeferredPresentationNoticeHostInner = createDeferredLayoutMount(
+    () => import('@/components/sessions/presentation/PresentationNoticeHost').then((module) => module.PresentationNoticeHost),
+);
+
+const DeferredMobileBottomChromePortalInner = createDeferredLayoutMount<Readonly<{ site: 'shell' | 'route' }>>(
+    () => import('@/components/navigation/mobile/chrome/MobileBottomChromePortal').then((module) => module.MobileBottomChromePortal),
+);
+
+const hasPresentationNotices = () => readPresentationNotices().length > 0;
+
+/** Keeps notice-host UI unloaded on cold boot until a presentation notice is actually published. */
+const DeferredPresentationNoticeHost = React.memo(function DeferredPresentationNoticeHost(): React.ReactElement | null {
+    const hasNotices = React.useSyncExternalStore(
+        subscribePresentationNotices,
+        hasPresentationNotices,
+        hasPresentationNotices,
+    );
+    const [everPresented, setEverPresented] = React.useState(hasNotices);
+    if (hasNotices && !everPresented) setEverPresented(true);
+    return everPresented ? <DeferredPresentationNoticeHostInner /> : null;
+});
+
+/** Skips loading route-level mobile bottom chrome on desktop web while the workspace shell owns chrome. */
+const DeferredMobileBottomChromeRoutePortal = React.memo(function DeferredMobileBottomChromeRoutePortal(): React.ReactElement | null {
+    const shellHolds = useWorkspaceNavigationActive() && Platform.OS === 'web';
+    return shellHolds ? null : <DeferredMobileBottomChromePortalInner site="route" />;
+});
+
+/**
  * Preserves the desktop-overlay/terminal-connect route exclusions for authenticated runtimes.
  *
  * Keeping these subscriptions in this leaf prevents their updates from reaching
@@ -98,11 +181,11 @@ function AuthenticatedAppRuntimeMountsGate({
 
     return (
         <>
-            {windowRole === 'primary' ? <AuthenticatedAppRuntimeMounts
+            {windowRole === 'primary' ? <DeferredAuthenticatedAppRuntimeMounts
                 isAuthenticated={isAuthenticated}
                 isDesktopShell={isDesktopShell}
             /> : null}
-            {isAuthenticated ? <PresentationNoticeHost /> : null}
+            {isAuthenticated ? <DeferredPresentationNoticeHost /> : null}
         </>
     );
 }
@@ -223,9 +306,9 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
               * and the composer planet expose labels and states only; two live regions do
               * not coalesce.
               */}
-            {windowContext.role === 'primary' ? <VoiceAnnouncer /> : null}
+            {windowContext.role === 'primary' ? <DeferredVoiceAnnouncer /> : null}
             {/* The main window's tray and Quit handoff, outside the onboarding gate (R13C-F3). */}
-            {isDesktopShell && windowContext.role === 'primary' ? <DesktopMainWindowRuntimes /> : null}
+            {isDesktopShell && windowContext.role === 'primary' ? <DeferredDesktopMainWindowRuntimes /> : null}
             <AuthenticatedAppRuntimeMountsGate
                 windowRole={windowContext.role}
                 isAuthenticated={isAuthenticated}
@@ -626,7 +709,7 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
             </Stack>
             </NavigatorSafeAreaBleed>
             </NavigationTitleChromeProvider>
-            <MobileBottomChromePortal site="route" />
+            <DeferredMobileBottomChromeRoutePortal />
             </>
     );
 });

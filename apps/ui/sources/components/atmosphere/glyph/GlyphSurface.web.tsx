@@ -71,6 +71,31 @@ function buildStaticLayersSignature(layers: readonly GlyphLayer[]): string | nul
     return appendVisualSignature(parts, layers, 0) ? parts.join('') : null;
 }
 
+/**
+ * Matches `createGlyphFrameSampler` in `@happier-dev/brand/glyph-scene`:
+ * only layers whose sampling actually reads `motion.time` need `seconds` in the still cache key.
+ * Static resting planets (explicit `digitTimeS`, no `assemble`/`fall`/`settle`) and `still` fields
+ * produce bit-identical frames regardless of whether `motion` ended at `seconds=5` or `motion=null` (`seconds=0`).
+ */
+function layersDependOnSampleTime(layers: readonly GlyphLayer[]): boolean {
+    for (let i = 0; i < layers.length; i += 1) {
+        const layer = layers[i]!;
+        if (layer.kind === 'placed') continue;
+        if (layer.kind === 'field') {
+            if (layer.mode === 'off' || layer.mode === 'still') continue;
+            if (layer.stampTimeS === undefined || layer.elapsedS === undefined) return true;
+            continue;
+        }
+        if (layer.kind === 'planet') {
+            if (layer.assemble !== undefined || layer.fall !== undefined || layer.settle !== undefined) return true;
+            if (layer.digits && layer.digitTimeS === undefined) return true;
+            continue;
+        }
+        return true;
+    }
+    return false;
+}
+
 export function warmGlyphSurface(): WebGlyphSurfaceWarmup {
     const dpr = readPixelRatio();
     const atlas = import('./glyphPainter.web').then(backend => backend.warmWebGlyphAtlas(atlasGrid(...defaultCell, dpr), dpr));
@@ -208,11 +233,12 @@ export const GlyphSurface = React.memo(function GlyphSurface({
         const layersKey = state && (canReuseStaticFrame || !state.painter.ready)
             ? buildStaticLayersSignature(layers)
             : null;
+        const needsSampleTime = layersKey !== null && layersDependOnSampleTime(layers);
         if (state && expectedTarget && canReuseStaticFrame && layersKey !== null && lastPaint
             && lastPaint.state === state
             && lastPaint.target === expectedTarget
             && lastPaint.layersKey === layersKey
-            && lastPaint.seconds === seconds
+            && (!needsSampleTime || lastPaint.seconds === seconds)
             && lastPaint.width === width
             && lastPaint.height === height
             && lastPaint.pixelWidth === pixelWidth
@@ -232,7 +258,7 @@ export const GlyphSurface = React.memo(function GlyphSurface({
             if (target.width !== pixelWidth) target.width = pixelWidth;
             if (target.height !== pixelHeight) target.height = pixelHeight;
             const stillSceneKey = !state.painter.ready && !copyLastWebFrame && layersKey !== null
-                ? `${pixelWidth}x${pixelHeight}:${dpr}:${theme}:${cellW}x${cellH}:${seconds}:${state.backend.readWebGlyphAtlasDigest(state.atlas)}:${layersKey}`
+                ? `${pixelWidth}x${pixelHeight}:${dpr}:${theme}:${cellW}x${cellH}:${needsSampleTime ? seconds : 'static'}:${state.backend.readWebGlyphAtlasDigest(state.atlas)}:${layersKey}`
                 : undefined;
             if (stillSceneKey && state.backend.paintCachedWebStill(target, stillSceneKey, pixelWidth, pixelHeight)) {
                 // Reused cached offscreen still bitmap directly, skipping both glyph-scene sampling and CPU rasterization.

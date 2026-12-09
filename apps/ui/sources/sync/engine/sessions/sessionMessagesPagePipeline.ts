@@ -7,7 +7,7 @@ import { applyTranscriptAccountActorMetadata, qualifyTranscriptAccountActor } fr
 import { isLegacyMemoryArtifactTranscriptRow } from './legacyMemoryArtifactTranscriptRows';
 import {
     readStoredSessionMessage,
-    readStoredSessionRawRecord,
+    readStoredSessionRawRecordSync,
 } from '@/sync/runtime/readStoredSessionContent';
 import { writeSyncDebugLog } from '@/sync/runtime/syncDebugLogging';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
@@ -531,15 +531,6 @@ export async function runSessionMessagesPagePipeline(params: {
     } catch (cause) {
         throw new SessionMessagePageDecryptionError(params.sessionId, cause);
     }
-    if (!isCurrent()) return skippedMissingSessionResult(params.page.direction);
-    if (params.shouldContinue?.() === false) return skippedSupersededResult(params.page.direction);
-    const replayableMessages = await Promise.all(decryptedMessages.map(async (decrypted) => {
-        if (!decrypted) return null;
-        return {
-            ...decrypted,
-            content: await readStoredSessionRawRecord({ content: decrypted.content }),
-        };
-    }));
     // The request can outlive a delete/share-revocation. Recheck after the
     // asynchronous decrypt boundary and before any page or transcript state is
     // published so an old response cannot recreate a deleted session.
@@ -555,9 +546,11 @@ export async function runSessionMessagesPagePipeline(params: {
     const lifecycleEvents: TaskLifecycleEvent[] = [];
     const appliedRowCurrentness: Array<Readonly<{ messageId: string; updatedAt: number; localId: string | null; record: RawRecord | null }>> = [];
     const normalizationState = createRawMessageNormalizationSequenceState();
-    measureMessageNormalization(params.purpose, replayableMessages.length, () => {
-        for (let i = 0; i < replayableMessages.length; i++) {
-            const decrypted = replayableMessages[i];
+    const isPlainAlreadyAdmitted = params.sessionEncryptionMode === 'plain';
+    const sessionReceivedAtNormalize = params.sessionReceivedMessages.get(params.sessionId);
+    measureMessageNormalization(params.purpose, decryptedMessages.length, () => {
+        for (let i = 0; i < decryptedMessages.length; i++) {
+            const decrypted = decryptedMessages[i];
             if (!decrypted) continue;
 
             const inputMessage = messagesToDecrypt[i];
@@ -566,9 +559,7 @@ export async function runSessionMessagesPagePipeline(params: {
                 : decrypted.createdAt;
             const isAuthoritativeUpdate = inputMessage !== undefined
                 && params.authoritativeUpdateMessageIds?.has(inputMessage.id) === true;
-            const currentUpdatedAt = params.sessionReceivedMessages
-                .get(params.sessionId)
-                ?.get(decrypted.id);
+            const currentUpdatedAt = sessionReceivedAtNormalize?.get(decrypted.id);
             // Decryption yields, so a newer same-row socket/page delivery can
             // advance the shared currentness watermark after the first filter.
             // Recheck at the apply boundary; an exact stale marker admits only
@@ -581,14 +572,18 @@ export async function runSessionMessagesPagePipeline(params: {
                 if (inputMessage && currentUpdatedAt === inputUpdatedAt) metadataOnlyRows.push(inputMessage);
                 continue;
             }
-            if (decrypted.content === null) {
+            // Plain-mode rows were already validated by `readStoredSessionMessage -> readStoredSessionRawRecordSync`.
+            const rawRecord: RawRecord | null = isPlainAlreadyAdmitted
+                ? (decrypted.content as RawRecord | null)
+                : readStoredSessionRawRecordSync(decrypted.content);
+            if (rawRecord === null) {
                 continue;
             }
-            if (isLegacyMemoryArtifactTranscriptRow(decrypted)) {
+            if (isLegacyMemoryArtifactTranscriptRow({ localId: decrypted.localId, content: rawRecord })) {
                 continue;
             }
             if (params.lifecyclePolicy === 'emit' && !isRecoveredHistoryTranscriptObservation(inputMessage)) {
-                const lifecycleEvent = getTaskLifecycleEventFromRawContent(decrypted.content, decrypted.createdAt);
+                const lifecycleEvent = getTaskLifecycleEventFromRawContent(rawRecord, decrypted.createdAt);
                 if (lifecycleEvent) {
                     lifecycleEvents.push(lifecycleEvent);
                 }
@@ -597,7 +592,7 @@ export async function runSessionMessagesPagePipeline(params: {
                 id: decrypted.id,
                 localId: decrypted.localId,
                 createdAt: decrypted.createdAt,
-                raw: decrypted.content,
+                raw: rawRecord,
                 seq: decrypted.seq ?? undefined,
                 messageRole: decrypted.messageRole ?? undefined,
             }, normalizationState);
@@ -609,7 +604,7 @@ export async function runSessionMessagesPagePipeline(params: {
                 applyTranscriptAccountActorMetadata(normalized, {
                     accountActor: qualifyTranscriptAccountActor(inputMessage?.accountActor, params.serverId),
                 });
-                if (params.authoritativeUpdateMessageIds?.has(normalized.id)) {
+                if (isAuthoritativeUpdate || params.authoritativeUpdateMessageIds?.has(normalized.id)) {
                     normalized.isAuthoritativeUpdate = true;
                 }
                 applySidechainScopeMetadata({
@@ -623,7 +618,7 @@ export async function runSessionMessagesPagePipeline(params: {
                     messageId: normalized.id,
                     updatedAt: inputUpdatedAt,
                     localId: decrypted.localId ?? null,
-                    record: decrypted.content,
+                    record: rawRecord,
                 });
             }
         }
@@ -634,21 +629,24 @@ export async function runSessionMessagesPagePipeline(params: {
     // lifecycle/content for an already-applied revision. Recheck after yields
     // so an older page cannot retract a newer socket delivery's metadata.
     const metadataUpdates: TranscriptMessageMetadataUpdate[] = [];
-    for (const row of metadataOnlyRows) {
-        if (params.sessionReceivedMessages.get(params.sessionId)?.get(row.id) !== (row.updatedAt ?? row.createdAt)) continue;
-        const update: TranscriptMessageMetadataUpdate = { id: row.id, localId: row.localId ?? null, seq: row.seq };
-        applyTranscriptObservationMetadata(update, row);
-        applyTranscriptAccountActorMetadata(update, {
-            accountActor: qualifyTranscriptAccountActor(row.accountActor, params.serverId),
-        });
-        metadataUpdates.push(update);
+    if (metadataOnlyRows.length > 0) {
+        const sessionReceivedForMetadata = params.sessionReceivedMessages.get(params.sessionId);
+        for (const row of metadataOnlyRows) {
+            if (sessionReceivedForMetadata?.get(row.id) !== (row.updatedAt ?? row.createdAt)) continue;
+            const update: TranscriptMessageMetadataUpdate = { id: row.id, localId: row.localId ?? null, seq: row.seq };
+            applyTranscriptObservationMetadata(update, row);
+            applyTranscriptAccountActorMetadata(update, {
+                accountActor: qualifyTranscriptAccountActor(row.accountActor, params.serverId),
+            });
+            metadataUpdates.push(update);
+        }
     }
     if (metadataUpdates.length > 0) params.applyMessageMetadata?.(params.sessionId, metadataUpdates);
     params.onNormalizedMessages?.(normalizedMessages);
     if (normalizedMessages.length > 0 || metadataUpdates.length === 0 || !params.applyMessageMetadata) {
         recordMessageApplyTelemetry(
             params.purpose,
-            replayableMessages.length,
+            decryptedMessages.length,
             params.sessionId,
             normalizedMessages,
             params.applyMessages,
@@ -677,8 +675,9 @@ export async function runSessionMessagesPagePipeline(params: {
         params.onTaskLifecycleEvent?.(event);
     }
 
+    const sessionReceivedAfterApply = params.sessionReceivedMessages.get(params.sessionId);
     const isUnresolvedRowCurrent = (message: SessionMessageV1) => isSessionMessageRowCurrent({
-        existingUpdatedAt: params.sessionReceivedMessages.get(params.sessionId)?.get(message.id),
+        existingUpdatedAt: sessionReceivedAfterApply?.get(message.id),
         incomingUpdatedAt: message.updatedAt ?? message.createdAt,
         isAuthoritativeUpdate: params.authoritativeUpdateMessageIds?.has(message.id) === true,
     });
@@ -696,16 +695,29 @@ export async function runSessionMessagesPagePipeline(params: {
     }
     params.onMessagesPage?.(data);
 
+    const appliedMessageIds: string[] = new Array(normalizedMessages.length);
+    const appliedSeqs: number[] = [];
+    for (let i = 0; i < normalizedMessages.length; i++) {
+        const message = normalizedMessages[i]!;
+        appliedMessageIds[i] = message.id;
+        if (typeof message.seq === 'number' && Number.isFinite(message.seq)) {
+            appliedSeqs.push(message.seq);
+        }
+    }
+    const rawSeqs: number[] = [];
+    for (let i = 0; i < data.messages.length; i++) {
+        const seq = data.messages[i]!.seq;
+        if (typeof seq === 'number' && Number.isFinite(seq)) {
+            rawSeqs.push(seq);
+        }
+    }
+
     return {
         applied: normalizedMessages.length,
         page: data,
-        appliedMessageIds: normalizedMessages.map((message) => message.id),
-        appliedSeqs: normalizedMessages
-            .map((message) => message.seq)
-            .filter((seq): seq is number => typeof seq === 'number' && Number.isFinite(seq)),
-        rawSeqs: data.messages
-            .map((message) => message.seq)
-            .filter((seq): seq is number => typeof seq === 'number' && Number.isFinite(seq)),
+        appliedMessageIds,
+        appliedSeqs,
+        rawSeqs,
         normalizedMessages,
         skippedMissingSession: false,
     };

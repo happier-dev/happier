@@ -61,6 +61,8 @@ function isCurrent(input: Readonly<{
     }
 }
 
+const REUSED_ACTIVE_CLIENT_EXECUTABLE_RESULT = Object.freeze({ ok: true as const });
+
 function release(releaseResource: () => void): void {
     try {
         releaseResource();
@@ -342,6 +344,17 @@ export async function reconcileProjectedPluginUiClientExecutables(input: Readonl
         const cache = getInstalledPluginReactNativeBundleCache();
         const backend = input.loaderBackend ?? resolveDefaultReactNativeLoaderBackend();
         return Promise.all(targets.map(async (target) => {
+            const admission = targetAdmission(target);
+            // If this exact target is already committed and current in the composition under the
+            // same Account lifetime, reuse it directly without acquiring a redundant artifact lease,
+            // running preload, or round-tripping through adopt().
+            if (isCurrent(input) && composition.hasCurrentActivation?.(admission, input.accountLifetime)) {
+                return [Object.freeze({
+                    activation: admission,
+                    result: REUSED_ACTIVE_CLIENT_EXECUTABLE_RESULT,
+                    reused: true,
+                })];
+            }
             const candidate = await createProjectedClientExecutableActivation({
                 target,
                 composition,
@@ -354,7 +367,7 @@ export async function reconcileProjectedPluginUiClientExecutables(input: Readonl
                 createDerivedScope,
             });
             if (!candidate) return [];
-            if ('refusal' in candidate) return [{ activation: targetAdmission(target), result: candidate.refusal, reused: false }];
+            if ('refusal' in candidate) return [{ activation: admission, result: candidate.refusal, reused: false }];
             try {
                 const attempts = await composition.adopt([candidate.activation]);
                 if (!attempts[0]?.result.ok || attempts[0]?.reused) release(candidate.release);
