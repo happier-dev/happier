@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM debian:12-slim AS devbox-artifacts
+FROM debian:13.8-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS devbox-artifacts
 ARG TARGETARCH
 ARG HAPPIER_RELEASE_BASE_URL="https://github.com/happier-dev/happier/releases/download"
 ARG HAPPIER_DEVBOX_CLI_RELEASE_TAG=""
@@ -30,7 +30,7 @@ RUN set -eux; \
     --dest /opt/happier/cli \
     --pubkey /tmp/happier-release.pub
 
-FROM debian:12-slim AS devbox
+FROM debian:13.8-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS devbox
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \

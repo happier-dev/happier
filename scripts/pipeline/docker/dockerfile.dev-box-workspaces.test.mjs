@@ -8,13 +8,13 @@ test('dev-box Dockerfile consumes the CLI release artifact without stack/source 
   const dockerfilePath = path.join(repoRoot, 'docker', 'dev-box', 'Dockerfile');
   const raw = fs.readFileSync(dockerfilePath, 'utf8');
 
-  assert.match(raw, /FROM debian:12-slim AS devbox-artifacts/);
+  assert.match(raw, /^FROM .+ AS devbox-artifacts$/m);
   assert.match(raw, /fetch-verified-release-artifact/);
   assert.match(raw, /HAPPIER_DEVBOX_CLI_RELEASE_TAG/);
   assert.match(raw, /HAPPIER_DEVBOX_CLI_VERSION/);
   assert.match(raw, /--product happier/);
   assert.match(raw, /--dest \/opt\/happier\/cli/);
-  assert.match(raw, /FROM debian:12-slim AS devbox/);
+  assert.match(raw, /^FROM .+ AS devbox$/m);
   assert.match(raw, /COPY --from=devbox-artifacts --chown=happier:happier \/opt\/happier\/cli \/opt\/happier\/cli/);
   assert.match(raw, /ln -sf \/opt\/happier\/cli\/happier \/usr\/local\/bin\/happier/);
 
