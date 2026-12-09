@@ -32,9 +32,8 @@ import { useSharedUpdatesSummary } from '@/updates/useUpdatesSummary';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { SidebarFooterPopoverButton, type SidebarFooterDestination, type SidebarFooterPopoverContentProps, type SidebarFooterPopoverTrigger } from '../sidebarFooter/SidebarFooterPopoverButton';
-import { SidebarUsagePopoverContent } from '../sidebarFooter/SidebarUsagePopoverContent';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { RAIL_POPOVER_WIDE_WIDTH_PX } from '../sidebarFooter/sidebarFooterLayout';
-import { InboxPopoverContent } from '@/components/inbox/InboxPopover';
 import { AppRailAccount } from './AppRailAccount';
 import { AppRailMachines } from './AppRailMachines';
 import { AppRailBotMenuIcon, AppRailBotPin, AppRailBots, useAppRailBotHomes } from './AppRailBots';
@@ -91,7 +90,19 @@ function appRailItemBand(item: AppRailTopItem): AppRailBand {
 }
 
 const renderUsageIcon = (open: boolean) => <AppRailIcon name="speedometer" active={open} />;
-const renderUsage = (content: SidebarFooterPopoverContentProps) => <SidebarUsagePopoverContent {...content} />;
+const LazySidebarUsagePopoverContent = retryableLazy(async () => ({
+    default: (await import('../sidebarFooter/SidebarUsagePopoverContent')).SidebarUsagePopoverContent,
+}));
+const LazyInboxPopoverContent = retryableLazy(async () => ({
+    default: (await import('@/components/inbox/InboxPopover')).InboxPopoverContent,
+}));
+const SELECT_NOT_WAITING_SESSION_PATH = () => false;
+
+const renderUsage = (content: SidebarFooterPopoverContentProps) => (
+    <React.Suspense fallback={null}>
+        <LazySidebarUsagePopoverContent {...content} />
+    </React.Suspense>
+);
 
 /**
  * The app's rail (lab `xrail-R1`): every destination as an icon, the open one filled. The app's own
@@ -132,9 +143,13 @@ export const AppRail = React.memo(function AppRail() {
     const expoPathname = useExpoPathname();
     const launching = useLaunchCurtainState() !== 'gone';
     const checkWaitingSessionPath = Platform.OS === 'web' && launching && scope === null;
-    const selectWaitingSessionPath = React.useCallback((focusedPathname: string | null) => (
-        checkWaitingSessionPath ? (focusedPathname ?? expoPathname).startsWith('/session/') : false
-    ), [checkWaitingSessionPath, expoPathname]);
+    const expoPathnameForLaunchWait = checkWaitingSessionPath ? expoPathname : null;
+    const selectWaitingSessionPath = React.useMemo(
+        () => (expoPathnameForLaunchWait !== null
+            ? (focusedPathname: string | null) => (focusedPathname ?? expoPathnameForLaunchWait).startsWith('/session/')
+            : SELECT_NOT_WAITING_SESSION_PATH),
+        [expoPathnameForLaunchWait],
+    );
     // Reserve the rail frame while the returning Account's device-local arrivals are still unaddressable.
     const waitingForPlacement = useWorkspaceFocusedPathnameSelector(selectWaitingSessionPath);
     const arrived = useAppRailArrivals(scope);
@@ -367,7 +382,9 @@ const AppRailInbox = React.memo(function AppRailInbox(props: Readonly<{
     const { entry, active, onOpenPage } = props;
     const openPage = React.useCallback(() => onOpenPage(entry), [entry, onOpenPage]);
     const renderContent = React.useCallback((content: SidebarFooterPopoverContentProps) => (
-        <InboxPopoverContent close={content.close} onOpenInbox={openPage} scrollProps={content.scrollProps} />
+        <React.Suspense fallback={null}>
+            <LazyInboxPopoverContent close={content.close} onOpenInbox={openPage} scrollProps={content.scrollProps} />
+        </React.Suspense>
     ), [openPage]);
     const renderIcon = React.useCallback((open: boolean) => <AppRailIcon name={entry.icon} active={open || active} />, [active, entry.icon]);
     return (

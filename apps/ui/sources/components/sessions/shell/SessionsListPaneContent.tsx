@@ -27,7 +27,8 @@ import { PhoneTabNavRowLine, usePhoneTabNavRow } from '@/components/navigation/s
 import { HomeReachabilityGate } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { markLaunchDestinationBodyMounted, useMarkLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { HomeHub } from '@/components/hub/HomeHub';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+import { HomeHubLoading } from '@/components/hub/HomeHubLoading';
 import {
     normalizeSessionListSurfaceOwnership,
     type SessionListSurfaceOwnership,
@@ -44,6 +45,10 @@ import {
     useSessionListViewFilterController,
     type SessionListViewFilterController,
 } from './search/useSessionListViewFilterController';
+
+const LazyHomeHub = retryableLazy(async () => ({
+    default: (await import('@/components/hub/HomeHub')).HomeHub,
+}));
 
 type SessionsListPaneContentProps = Readonly<{
     fallbackGuidanceVariant: SessionGettingStartedGuidanceVariant;
@@ -130,7 +135,13 @@ function SessionsListPaneEmptyState(props: Pick<SessionsListPaneContentViewProps
     // One first run on every device (owner 2026-11-04): with no machine yet the phone's Sessions tab is the
     // same Home the desktop main pane shows, with its Get set up first step; Home draws the tab shell's line.
     if (showsHome) {
-        return <View style={styles.emptyStateContainer}><HomeHub /></View>;
+        return (
+            <View style={styles.emptyStateContainer}>
+                <React.Suspense fallback={<HomeHubLoading testID="home-hub.loading" />}>
+                    <LazyHomeHub />
+                </React.Suspense>
+            </View>
+        );
     }
 
     if (props.storageKind === 'persisted' && props.sessionListPaneState.hasHiddenInactiveSessions) {
