@@ -1,8 +1,15 @@
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import type { AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
+import type { AutomationOverlapPolicyV1 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { Prisma } from '@prisma/client';
 
+import {
+    evaluateWorkflowTriggerPreflightV1,
+    resolveWorkflowOverlapAdmissionV1,
+    type WorkflowActiveRunSnapshotV1,
+} from "@/app/workflows/workflowPreflightAndDedupe";
 import { resolveReadableWorkflowRunIdsInTx } from "@/app/workflows/workflowRunAccess";
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
@@ -146,6 +153,9 @@ export type DueAutomationScheduleTriggerCandidate = Readonly<{
     triggerId: string;
     expectedRevision: number;
     expectedNextRunAt: Date;
+    overlapPolicy?: AutomationOverlapPolicyV1 | null;
+    preflightFilter?: AutomationEventFilterV1 | null;
+    eventFacts?: Readonly<Record<string, unknown>> | null;
 }>;
 
 /**
@@ -228,39 +238,68 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
             evidence: { v: 1, kind: "schedule", scheduledFor },
         });
         const oneOpen = hasOneOpenScheduleOccurrence(trigger.automation.scopeSessionId);
-        return [{ trigger, triggerId, scheduledFor, occurrenceKey, oneOpen }];
+        if (candidate.preflightFilter) {
+            const preflight = evaluateWorkflowTriggerPreflightV1({
+                preflightFilter: candidate.preflightFilter,
+                eventFacts: candidate.eventFacts ?? {
+                    triggerId,
+                    automationId: trigger.automationId,
+                    scheduledFor,
+                },
+            });
+            if (!preflight.admit) return [];
+        }
+        return [{
+            trigger,
+            triggerId,
+            scheduledFor,
+            occurrenceKey,
+            oneOpen,
+            overlapPolicy: candidate.overlapPolicy,
+        }];
     });
     if (matched.length === 0) return [];
     const accountId = params.accountId ?? matched[0]!.trigger.automation.accountId;
 
-    const oneOpenTriggerIds = [...new Set(matched.flatMap((item) => (item.oneOpen ? [item.trigger.id] : [])))];
-    const openRuns = oneOpenTriggerIds.length === 0
+    const overlapCheckTriggerIds = [...new Set(matched.flatMap((item) => (
+        item.oneOpen || item.overlapPolicy !== undefined ? [item.trigger.id] : []
+    )))];
+    const openRuns = overlapCheckTriggerIds.length === 0
         ? []
         : (await Promise.all(portableQueryChunks({
-            values: oneOpenTriggerIds,
+            values: overlapCheckTriggerIds,
             bindingsPerValue: 1,
             fixedBindings: 1 + AUTOMATION_RUN_TERMINAL_STATES.length,
         }).map((ids) => params.tx.automationRun.findMany({
             where: openScheduleOccurrencesWhere({ in: [...ids] }),
-            select: { triggerId: true, automationId: true, occurrenceKey: true },
+            select: { id: true, triggerId: true, automationId: true, occurrenceKey: true, subjectKey: true },
         })))).flat();
-    const openOccurrencesByKey = new Map<string, Set<string | null>>();
+    const openRunsByKey = new Map<string, Array<{ id: string; occurrenceKey: string | null; subjectKey: string | null }>>();
     for (const run of openRuns) {
         if (run.triggerId === null || run.automationId === null) continue;
         const key = `${run.triggerId}\u0000${run.automationId}`;
-        const set = openOccurrencesByKey.get(key) ?? new Set<string | null>();
-        set.add(run.occurrenceKey);
-        openOccurrencesByKey.set(key, set);
+        const list = openRunsByKey.get(key) ?? [];
+        list.push({ id: run.id, occurrenceKey: run.occurrenceKey, subjectKey: run.subjectKey });
+        openRunsByKey.set(key, list);
     }
 
     const eligible = matched.filter((item) => {
-        if (!item.oneOpen) return true;
-        const openKeys = openOccurrencesByKey.get(`${item.trigger.id}\u0000${item.trigger.automationId}`);
-        if (!openKeys) return true;
-        for (const existingKey of openKeys) {
-            if (existingKey !== item.occurrenceKey) return false;
+        if (!item.oneOpen && item.overlapPolicy === undefined) return true;
+        const openForTrigger = openRunsByKey.get(`${item.trigger.id}\u0000${item.trigger.automationId}`);
+        if (!openForTrigger || openForTrigger.length === 0) return true;
+        const activeRuns: WorkflowActiveRunSnapshotV1[] = [];
+        for (const run of openForTrigger) {
+            if (run.occurrenceKey !== item.occurrenceKey) {
+                activeRuns.push({ runId: run.id, subjectKey: run.subjectKey });
+            }
         }
-        return true;
+        if (activeRuns.length === 0) return true;
+        const overlap = resolveWorkflowOverlapAdmissionV1({
+            triggerKind: "schedule",
+            overlapPolicy: item.overlapPolicy,
+            activeRuns,
+        });
+        return overlap.action === "admit";
     });
     if (eligible.length === 0) return [];
 

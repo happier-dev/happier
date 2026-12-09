@@ -277,3 +277,60 @@ it('states consumption without claiming a start while the occurrence is unread',
   expect(screen.getTextContent()).toContain(t('workflows.triggers.once.noMoreOccurrences'));
   expect(screen.getTextContent()).not.toContain(t('workflows.runState.succeeded'));
 });
+
+it('renders compact trigger disposition rows when present and omits them when empty', async () => {
+  const emptyScreen = await renderScreen(
+    <WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} dispositions={[]} />,
+  );
+  await waitForHomeGovernance(() =>
+    expect(emptyScreen.getTextContent()).toContain(t('workflows.empty.runsTitle')),
+  );
+  expect(emptyScreen.findByTestId(`session-work-trigger-history:hourly-disposition:d1`)).toBeNull();
+
+  const screen = await renderScreen(
+    <WorkflowTriggerRunHistory
+      automationId="hourly"
+      triggerId={triggerId}
+      dispositions={[
+        {
+          v: 1,
+          id: 'd1',
+          triggerId,
+          automationId: 'hourly',
+          disposition: 'admitted_ran',
+          observedAt: 10_000,
+          runId: 'run-1',
+          reasonCode: 'admitted',
+          contentLocked: false,
+        },
+        {
+          v: 1,
+          id: 'd2',
+          triggerId,
+          automationId: 'hourly',
+          disposition: 'filter_rejected',
+          observedAt: 9_000,
+          reasonCode: 'filtered',
+          contentLocked: true,
+        },
+        {
+          v: 1,
+          id: 'd-other',
+          triggerId: AutomationTriggerIdSchema.parse('other-trigger'),
+          automationId: 'hourly',
+          disposition: 'failed',
+          observedAt: 8_000,
+          contentLocked: false,
+        },
+      ]}
+    />,
+  );
+  await waitForHomeGovernance(() =>
+    expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d1')).not.toBeNull(),
+  );
+  expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d2')).not.toBeNull();
+  // Dispositions for other triggers on the same automation are filtered out
+  expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d-other')).toBeNull();
+  expect(screen.getTextContent()).toContain(t('workflows.run.occurrenceTechnical.admitted'));
+  expect(screen.getTextContent()).toContain(t('workflows.triggers.activity.noMatch'));
+});

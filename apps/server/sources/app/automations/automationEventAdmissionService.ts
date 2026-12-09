@@ -5,6 +5,7 @@ import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/pro
 import { projectPluginAutomationSubjectsV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
 import { automationSubjectMatchesV1, projectAdmittedEventWorkflowSubjectV1, type WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import type { AutomationOverlapPolicyV1 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import {
     DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1,
     projectTriggerDispositionTrailV1,
@@ -26,6 +27,12 @@ import type { Prisma } from "@prisma/client";
 
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
+import {
+    evaluateWorkflowTriggerPreflightV1,
+    resolveWorkflowOverlapAdmissionV1,
+    type WorkflowActiveRunSnapshotV1,
+} from "@/app/workflows/workflowPreflightAndDedupe";
+import { AUTOMATION_RUN_TERMINAL_STATES } from "./automationTypes";
 import { type DeclarationIntentIdentity } from "@/app/plugins/availability/declarationReadRows";
 import {
     validateCurrentPluginWebhookInvocationReferenceTxV1,
@@ -133,6 +140,7 @@ type Candidate = Readonly<{
     occurrenceEvidenceEqualityTag: string | null;
     triggerEvidenceEnvelope: string;
     executionTriggerEvidenceEnvelope: string;
+    overlapPolicy?: AutomationOverlapPolicyV1;
 }>;
 
 type EncryptedCandidate = Readonly<{
@@ -256,7 +264,7 @@ function blocked(reason: Extract<AutomationEventAdmitItemResultV1, { kind: 'bloc
     return { kind: "blocked", reason, checkpointSafe: false };
 }
 
-function skipped(reason: "filtered" | "beforeObservationStart" | "outsideFreshness" | "definitionRetired" | "occurrenceRejected" | "bot_paused"):
+function skipped(reason: "filtered" | "beforeObservationStart" | "outsideFreshness" | "definitionRetired" | "occurrenceRejected" | "bot_paused" | "overlap_coalesced"):
     AutomationEventAdmitItemResultV1 {
     return { kind: "skipped", reason, checkpointSafe: true };
 }
@@ -399,7 +407,14 @@ function assignGroupResultInTx(
     if (triggerId && automationId) {
         const disposition = classifyAutomationAdmissionDispositionV1(result);
         const runId = result.kind === "admitted" || result.kind === "rejoined" ? result.runId : undefined;
-        const reasonCode = "reason" in result && typeof result.reason === "string" ? result.reason : undefined;
+        // Distinguish newly admitted (queued/pending) and rejoined runs from executed runs honestly.
+        const reasonCode = "reason" in result && typeof result.reason === "string"
+            ? result.reason
+            : result.kind === "admitted"
+                ? "admitted"
+                : result.kind === "rejoined"
+                    ? "rejoined"
+                    : undefined;
         const observedAt = Date.now();
         triggerDispositionSequence += 1;
         const entry: TriggerDispositionRecordInputV1 = {
@@ -425,7 +440,10 @@ export function classifyAutomationAdmissionDispositionV1(
         case "refreshDefinition":
             return "source_unavailable";
         case "skipped":
-            return "filter_rejected";
+            // Only explicit filter rejections map to `filter_rejected`; non-filter skips
+            // (freshness, observation start, overlap coalescing, retired/paused) map to `no_matching_event`
+            // with their exact `reasonCode` preserved on the disposition entry.
+            return result.reason === "filtered" ? "filter_rejected" : "no_matching_event";
         case "admitted":
         case "rejoined":
             return "admitted_ran";
@@ -1826,6 +1844,22 @@ export async function admitAutomationEventV1(
                 assignGroupResult(results, group, skipped("filtered"));
                 continue;
             }
+            if (triggerDefinition.data.preflightFilter) {
+                const preflight = evaluateWorkflowTriggerPreflightV1({
+                    preflightFilter: triggerDefinition.data.preflightFilter,
+                    eventFacts: input.payload as Readonly<Record<string, unknown>>,
+                });
+                if (!preflight.admit) {
+                    assignGroupResult(
+                        results,
+                        group,
+                        preflight.skippedReason === "source_unavailable"
+                            ? blocked("temporarilyUnavailable")
+                            : skipped("filtered"),
+                    );
+                    continue;
+                }
+            }
 
             const frozenTriggerEvidence = {
                 ...evidence,
@@ -1852,13 +1886,55 @@ export async function admitAutomationEventV1(
                 occurrenceEvidenceEqualityTag: null,
                 triggerEvidenceEnvelope: encodePlainAutomationOccurrenceEvidence(evidence),
                 executionTriggerEvidenceEnvelope: triggerEvidenceEnvelope,
+                ...(triggerDefinition.data.overlapPolicy !== undefined
+                    ? { overlapPolicy: triggerDefinition.data.overlapPolicy }
+                    : {}),
             });
         }
 
         const groupsByKey = new Map(groups.map((group) => [group.key, group]));
+        const overlapTriggerIds = [...new Set(
+            candidates
+                .filter((candidate) => candidate.overlapPolicy !== undefined)
+                .map((candidate) => candidate.triggerId),
+        )];
+        const activeRunsByTriggerId = new Map<string, WorkflowActiveRunSnapshotV1[]>();
+        if (overlapTriggerIds.length > 0) {
+            const activeRows = await tx.automationRun.findMany({
+                where: {
+                    triggerId: { in: overlapTriggerIds },
+                    state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
+                },
+                select: { id: true, triggerId: true, subjectKey: true },
+            });
+            for (const row of activeRows) {
+                if (!row.triggerId) continue;
+                const list = activeRunsByTriggerId.get(row.triggerId) ?? [];
+                list.push({ runId: row.id, subjectKey: row.subjectKey });
+                activeRunsByTriggerId.set(row.triggerId, list);
+            }
+        }
+        const admissibleCandidates: Candidate[] = [];
+        for (const candidate of candidates) {
+            if (candidate.overlapPolicy !== undefined) {
+                const overlap = resolveWorkflowOverlapAdmissionV1({
+                    triggerKind: "pluginEvent",
+                    overlapPolicy: candidate.overlapPolicy,
+                    subjectKey: candidate.workflowSubject?.subjectKey ?? null,
+                    activeRuns: activeRunsByTriggerId.get(candidate.triggerId) ?? [],
+                });
+                if (overlap.action === "skip") {
+                    const group = groupsByKey.get(candidate.groupKey)!;
+                    assignGroupResult(results, group, skipped("overlap_coalesced"));
+                    continue;
+                }
+            }
+            admissibleCandidates.push(candidate);
+        }
+
         const now = new Date();
         const preloadedTriggers = new Map(
-            candidates.flatMap((candidate) => {
+            admissibleCandidates.flatMap((candidate) => {
                 const trigger = currentTriggers.get(candidate.triggerId);
                 if (!trigger) return [];
                 return [[trigger.id, {
@@ -1872,13 +1948,13 @@ export async function admitAutomationEventV1(
                 }] as const];
             }),
         );
-        const admissions = await admitAutomationRunsTx({
+        const admissions = admissibleCandidates.length === 0 ? [] : await admitAutomationRunsTx({
             tx,
             accountId: params.accountId,
             presetPoolSelections,
             preloadedTriggers,
             knownAbsentOccurrences: true,
-            admissions: candidates.map((candidate) => ({
+            admissions: admissibleCandidates.map((candidate) => ({
                 automationId: candidate.automationId,
                 now,
                 cause: {
@@ -1899,7 +1975,7 @@ export async function admitAutomationEventV1(
                 occurrenceEvidenceEqualityTag: candidate.occurrenceEvidenceEqualityTag,
             })),
         });
-        for (const [index, candidate] of candidates.entries()) {
+        for (const [index, candidate] of admissibleCandidates.entries()) {
             const group = groupsByKey.get(candidate.groupKey)!;
             const admitted = admissions[index]!;
             if (admitted.kind === "ineligible") {

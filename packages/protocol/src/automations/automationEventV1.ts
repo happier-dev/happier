@@ -6,6 +6,7 @@ import { MachineTargetV1Schema } from '../machines/machineAccessV1.js';
 import { PluginSubjectKindContributionV1Schema } from '../plugins/contributions/subjectKinds.js';
 import { PluginSubjectProjectionV1Schema } from '../plugins/actions/v2.js';
 import { AutomationSubjectV1Schema, WorkflowRunTriageSubjectIndexV1Schema } from './automationSubjectV1.js';
+import { AutomationOverlapPolicyV1Schema } from './automationTriggerDefinition.js';
 import { AUTOMATION_EVENT_DECIMAL_V1_PATTERN, readAutomationJsonPointerArrayIndexV1 } from './automationEventFilterV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -695,6 +696,8 @@ export const AutomationEventTriggerDefinitionStoredPayloadV1Schema = lazyZodSche
   sourceConfig: asProtocolZod(AutomationEventSourceConfigV1Schema),
   displayLabel: AutomationEventSourceDisplayLabelV1Schema,
   filter: zMini.nullable(AutomationEventFilterV1Schema),
+  preflightFilter: zMini.optional(zMini.nullable(AutomationEventFilterV1Schema)),
+  overlapPolicy: zMini.optional(AutomationOverlapPolicyV1Schema),
   maximumObservationAgeMs: zMini.nullable(NONNEGATIVE_SAFE_INTEGER_SCHEMA),
   defaultApprovalProfileId: zMini.optional(zMini.nullable(ApprovalProfileIdV1Schema)),
 }));

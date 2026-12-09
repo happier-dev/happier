@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import type { AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -29,6 +30,36 @@ function joinSentences(...sentences: readonly (string | null)[]): string {
     return sentences.filter((sentence): sentence is string => Boolean(sentence)).join(' ');
 }
 
+function formatTriggerDispositionTitle(entry: AutomationTriggerDispositionEntryV1): string {
+    switch (entry.disposition) {
+        case 'source_unavailable':
+            return t('workflows.problem.preExecution.selectionUnavailable');
+        case 'filter_rejected':
+            return t('workflows.triggers.activity.noMatch');
+        case 'no_matching_event':
+            if (entry.reasonCode === 'outsideFreshness') {
+                return t('workflows.triggers.activity.tooOld');
+            }
+            if (entry.reasonCode && entry.reasonCode !== 'observed') {
+                return t('workflows.runState.skipped');
+            }
+            return t('workflows.triggers.activity.noMatch');
+        case 'admitted_ran':
+            return entry.reasonCode === 'admitted' || entry.reasonCode === 'rejoined'
+                ? t('workflows.run.occurrenceTechnical.admitted')
+                : t('workflows.runState.completed');
+        case 'failed':
+            return t('workflows.runState.failed');
+    }
+}
+
+function formatTriggerDispositionSubtitle(entry: AutomationTriggerDispositionEntryV1): string | undefined {
+    if (entry.contentLocked) {
+        return t('workflows.contentUnavailable');
+    }
+    return entry.payloadExcerpt ?? entry.reasonCode;
+}
+
 /** Mounted only for the expanded trigger; the shared Run window owns reads and pagination. */
 export const WorkflowTriggerRunHistory = React.memo(function WorkflowTriggerRunHistory(props: Readonly<{
     automationId: string;
@@ -42,6 +73,8 @@ export const WorkflowTriggerRunHistory = React.memo(function WorkflowTriggerRunH
     trigger?: OnceScheduleSource;
     /** The server's reason this recurring schedule waits, from the same trigger set read. */
     hold?: ScheduleHold;
+    /** Optional bounded trigger disposition trail entries; omitted/empty renders at zero cost. */
+    dispositions?: readonly AutomationTriggerDispositionEntryV1[];
 }>) {
     const read = useWorkflowRunWindow(`trigger:${props.triggerId}`, { accountLifetime: props.accountLifetime });
     const automation = useAutomation(props.automationId, { serverId: props.accountLifetime?.scope.serverId });
@@ -72,6 +105,11 @@ export const WorkflowTriggerRunHistory = React.memo(function WorkflowTriggerRunH
     const holdingRun = heldRunId === undefined ? undefined : read.rows.find(row => row.id === heldRunId)?.summary;
     const holdPresentation = presentScheduleHold(props.hold, holdingRun);
     const held = holdPresentation !== null && (nextRunAt === null || nextRunAt <= nowMs) ? holdPresentation : null;
+    const matchingDispositions = React.useMemo(() => {
+        if (!props.dispositions || props.dispositions.length === 0) return null;
+        const filtered = props.dispositions.filter(entry => entry.triggerId === props.triggerId);
+        return filtered.length > 0 ? filtered : null;
+    }, [props.dispositions, props.triggerId]);
     const router = useRouter();
     const holdingRunId = held?.runId ?? null;
     const openHoldingRun = useEventCallback(() => {
@@ -110,6 +148,15 @@ export const WorkflowTriggerRunHistory = React.memo(function WorkflowTriggerRunH
             key={row.id} row={row} serverId={serverId} accountLifetime={read.accountLifetime}
             fallbackName={props.triggerName} inTriggerHistory
             outcomeStated={spent !== null && spent.state !== 'unknown' && row.id === occurrence?.id} testID={`session-work-trigger-history-row:${row.id}`} />)}</ListPresentationProvider> : null}
+        {matchingDispositions !== null ? <ListPresentationProvider value="page">{matchingDispositions.map(entry => <Item
+            key={entry.id}
+            testID={`session-work-trigger-history:${props.automationId}-disposition:${entry.id}`}
+            mode="info"
+            title={formatTriggerDispositionTitle(entry)}
+            titleLines={0}
+            subtitle={formatTriggerDispositionSubtitle(entry)}
+            subtitleLines={0}
+        />)}</ListPresentationProvider> : null}
         {read.hasMore ? <ToolbarButton testID={`session-work-trigger-history:${props.automationId}-loadMore`}
             label={t(read.loadMoreFailed ? 'workflows.retry' : 'workflows.destination.history.loadMore')}
             busy={read.loadingMore} disabled={read.loadingMore} onPress={read.loadMore} /> : null}

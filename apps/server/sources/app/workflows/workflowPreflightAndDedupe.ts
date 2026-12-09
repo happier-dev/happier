@@ -149,16 +149,19 @@ export type WorkflowObservationFingerprintClaimResultV1 =
 
 interface FingerprintSlot {
     lastCommittedFingerprint: string | null;
-    inFlightClaimToken: string | null;
-    inFlightFingerprint: string | null;
+    inFlightClaims: Map<string, string>;
 }
 
 /**
  * Atomic `(workflowRevision, observationFingerprint)` compare-and-claim owner.
  *
- * Commits the fingerprint ONLY after the chosen terminal or accepted handoff so that
- * rejected approvals or failed repairs leave the fingerprint uncommitted and retryable.
- * `"Run again anyway"` (`bypassDedupe: true`) overrides dedupe on demand.
+ * Tracks both in-flight claimed fingerprints and committed fingerprints so two
+ * concurrent claims for the same fingerprint cannot both be granted before the
+ * first commits or releases. Commits the fingerprint ONLY after the chosen
+ * terminal or accepted handoff so rejected approvals or failed repairs leave
+ * the fingerprint uncommitted and retryable. `"Run again anyway"`
+ * (`bypassDedupe: true`) overrides dedupe on demand without clobbering active
+ * in-flight claim tokens.
  */
 export class WorkflowObservationFingerprintLedgerV1 {
     private readonly slots = new Map<string, FingerprintSlot>();
@@ -167,19 +170,35 @@ export class WorkflowObservationFingerprintLedgerV1 {
         return `${key.automationId}::rev:${key.workflowRevision}`;
     }
 
+    private hasInFlightFingerprint(slot: FingerprintSlot, fingerprint: string): boolean {
+        for (const claimed of slot.inFlightClaims.values()) {
+            if (claimed === fingerprint) return true;
+        }
+        return false;
+    }
+
     compareAndClaim(params: Readonly<{
         key: WorkflowObservationFingerprintKeyV1;
         fingerprint: string;
         bypassDedupe?: boolean;
     }>): WorkflowObservationFingerprintClaimResultV1 {
         const storageKey = this.slotKey(params.key);
-        const slot = this.slots.get(storageKey) ?? {
-            lastCommittedFingerprint: null,
-            inFlightClaimToken: null,
-            inFlightFingerprint: null,
-        };
+        let slot = this.slots.get(storageKey);
+        if (!slot) {
+            slot = {
+                lastCommittedFingerprint: null,
+                inFlightClaims: new Map<string, string>(),
+            };
+            this.slots.set(storageKey, slot);
+        }
 
-        if (!params.bypassDedupe && slot.lastCommittedFingerprint === params.fingerprint) {
+        if (
+            !params.bypassDedupe
+            && (
+                slot.lastCommittedFingerprint === params.fingerprint
+                || this.hasInFlightFingerprint(slot, params.fingerprint)
+            )
+        ) {
             return {
                 action: 'skip',
                 state: 'skipped',
@@ -188,11 +207,7 @@ export class WorkflowObservationFingerprintLedgerV1 {
         }
 
         const claimToken = crypto.randomUUID();
-        this.slots.set(storageKey, {
-            lastCommittedFingerprint: slot.lastCommittedFingerprint,
-            inFlightClaimToken: claimToken,
-            inFlightFingerprint: params.fingerprint,
-        });
+        slot.inFlightClaims.set(claimToken, params.fingerprint);
         return {
             action: 'run',
             claimToken,
@@ -206,14 +221,11 @@ export class WorkflowObservationFingerprintLedgerV1 {
     }>): boolean {
         const storageKey = this.slotKey(params.key);
         const slot = this.slots.get(storageKey);
-        if (!slot || slot.inFlightClaimToken !== params.claimToken || slot.inFlightFingerprint === null) {
-            return false;
-        }
-        this.slots.set(storageKey, {
-            lastCommittedFingerprint: slot.inFlightFingerprint,
-            inFlightClaimToken: null,
-            inFlightFingerprint: null,
-        });
+        if (!slot) return false;
+        const fingerprint = slot.inFlightClaims.get(params.claimToken);
+        if (fingerprint === undefined) return false;
+        slot.inFlightClaims.delete(params.claimToken);
+        slot.lastCommittedFingerprint = fingerprint;
         return true;
     }
 
@@ -223,14 +235,10 @@ export class WorkflowObservationFingerprintLedgerV1 {
     }>): boolean {
         const storageKey = this.slotKey(params.key);
         const slot = this.slots.get(storageKey);
-        if (!slot || slot.inFlightClaimToken !== params.claimToken) {
+        if (!slot || !slot.inFlightClaims.has(params.claimToken)) {
             return false;
         }
-        this.slots.set(storageKey, {
-            lastCommittedFingerprint: slot.lastCommittedFingerprint,
-            inFlightClaimToken: null,
-            inFlightFingerprint: null,
-        });
+        slot.inFlightClaims.delete(params.claimToken);
         return true;
     }
 

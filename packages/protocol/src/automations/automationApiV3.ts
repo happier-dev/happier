@@ -19,12 +19,14 @@ import {
 } from './automationReplyHandoffStateV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 
+import { AutomationExecutionRunLifecycleSourcesResponseSchema } from './automationRunLifecycle.js';
 import { AutomationRunStateV3Schema } from './automationRunStateV3.js';
 import { WorkflowRunStateV1Schema } from '../workflows/workflowRunStateV1.js';
 import { WorkflowRunSummaryV1Schema } from '../workflows/workflowProgressV1.js';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '../workflows/workflowRunKeyV1.js';
 import { AutomationOccurrenceKeyV1Schema } from './automationOccurrenceV1.js';
 import { AutomationIdV1Schema } from './automationIdV1.js';
+import { AutomationTriggerDispositionEntryV1Schema } from './automationTriggerDispositionV1.js';
 import {
   AutomationAccountCurrentnessWitnessV1Schema,
   AutomationEventPayloadV1Schema,
@@ -1339,6 +1341,7 @@ export const AUTOMATION_V3_RUN_LIST_MAX_ITEMS = 100;
 export const AutomationV3RunListResponseSchema = lazyZodSchema(() => z.strictObject({
   runs: z.array(AutomationV3RunListItemSchema).check(z.maxLength(AUTOMATION_V3_RUN_LIST_MAX_ITEMS)),
   nextCursor: z.nullable(z.string()),
+  dispositions: z.optional(z.array(AutomationTriggerDispositionEntryV1Schema)),
 }));
 export type AutomationV3RunListResponse = z.infer<typeof AutomationV3RunListResponseSchema>;
 

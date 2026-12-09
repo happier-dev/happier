@@ -2,6 +2,7 @@ import { inTx } from "@/storage/inTx";
 import { db } from "@/storage/db";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
+import { resolveWorkflowOverlapAdmissionV1 } from "@/app/workflows/workflowPreflightAndDedupe";
 import { warn } from "@/utils/logging/log";
 import { withWebLatencyProducerTrace } from "@/utils/webLatencyTrace";
 import { armDeadlineTimer } from "@happier-dev/protocol/common/deadlineTimer";
@@ -105,7 +106,13 @@ async function findEligibleScheduleTriggerPage(params: Readonly<{
     )));
     const last = candidates.at(-1);
     return {
-        eligible: candidates.filter((candidate) => !openTriggerIds.has(candidate.id)),
+        eligible: candidates.filter((candidate) => {
+            if (!openTriggerIds.has(candidate.id)) return true;
+            return resolveWorkflowOverlapAdmissionV1({
+                triggerKind: "schedule",
+                activeRuns: [{ runId: candidate.id }],
+            }).action === "admit";
+        }),
         continuationCursor: candidates.length === take
             && last?.nextRunAt
             ? { nextRunAt: last.nextRunAt, id: last.id }

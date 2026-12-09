@@ -104,7 +104,11 @@ describe("bounded 5-state trigger disposition trail", () => {
         expect(classifyAutomationAdmissionDispositionV1({ kind: "blocked", reason: "temporarilyUnavailable", checkpointSafe: false })).toBe("source_unavailable");
         expect(classifyAutomationAdmissionDispositionV1({ kind: "refreshDefinition", reason: "observationTargetChanged", checkpointSafe: false })).toBe("source_unavailable");
         expect(classifyAutomationAdmissionDispositionV1({ kind: "skipped", reason: "filtered", checkpointSafe: true })).toBe("filter_rejected");
-        expect(classifyAutomationAdmissionDispositionV1({ kind: "skipped", reason: "outsideFreshness", checkpointSafe: true })).toBe("filter_rejected");
+        // Non-filter skips must NOT be mislabeled as filter_rejected
+        expect(classifyAutomationAdmissionDispositionV1({ kind: "skipped", reason: "outsideFreshness", checkpointSafe: true })).toBe("no_matching_event");
+        expect(classifyAutomationAdmissionDispositionV1({ kind: "skipped", reason: "beforeObservationStart", checkpointSafe: true })).toBe("no_matching_event");
+        expect(classifyAutomationAdmissionDispositionV1({ kind: "skipped", reason: "bot_paused", checkpointSafe: true })).toBe("no_matching_event");
+        expect(classifyAutomationAdmissionDispositionV1({ kind: "skipped", reason: "overlap_coalesced" as never, checkpointSafe: true })).toBe("no_matching_event");
         expect(classifyAutomationAdmissionDispositionV1({ kind: "admitted", runId: "run-1", checkpointSafe: true })).toBe("admitted_ran");
         expect(classifyAutomationAdmissionDispositionV1({ kind: "rejoined", runId: "run-1", checkpointSafe: true })).toBe("admitted_ran");
         expect(classifyAutomationAdmissionDispositionV1({ kind: "observed", checkpointSafe: true })).toBe("no_matching_event");
@@ -429,11 +433,12 @@ describe("bounded 5-state trigger disposition trail", () => {
         expect(response.results.map((r) => r.kind)).toEqual(["admitted", "skipped", "refreshDefinition"]);
 
         // Verify per-trigger trail reader reflects live admission dispositions
+        // Newly admitted run carries reasonCode "admitted" to distinguish admitted-not-yet-finished from executed
         const admitTrail = readTriggerDispositionTrailV1({
             triggerId: triggerAdmitId,
             canDecryptContent: true,
         });
-        expect(admitTrail.entries.some((e) => e.disposition === "admitted_ran" && e.runId === "run-live-disp-1")).toBe(true);
+        expect(admitTrail.entries.some((e) => e.disposition === "admitted_ran" && e.runId === "run-live-disp-1" && e.reasonCode === "admitted")).toBe(true);
 
         const filterTrail = readTriggerDispositionTrailV1({
             triggerId: triggerFilterId,
@@ -646,5 +651,153 @@ describe("bounded 5-state trigger disposition trail", () => {
         } finally {
             (db as unknown as { $transaction: typeof db.$transaction }).$transaction = originalTransaction;
         }
+    });
+
+    it("enforces configured preflightFilter and overlapPolicy during live admitAutomationEventV1 calls", async () => {
+        const accountId = "acct-disposition-d1-live-1";
+        const automationId = "auto-disposition-d1-live-1";
+        const triggerPreflightId = AutomationTriggerIdSchema.parse("trig_disppreflight11111111");
+        const triggerOverlapId = AutomationTriggerIdSchema.parse("trig_dispoverlap1111111111");
+        const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse("33333333-3333-4333-8333-333333333333");
+        const now = Date.now();
+        const createdAt = new Date(now - 60_000);
+
+        const makeRow = (id: string, extraDef: Record<string, unknown>) => ({
+            id,
+            automationId,
+            enabled: true,
+            deletedAt: null,
+            revision: 1,
+            createdAt,
+            kind: "pluginEvent",
+            scheduleKind: null,
+            eventPluginId: "com.happier.disposition-live-test",
+            eventLocalId: "issue-opened",
+            sourceSelectorId,
+            sourceContractVersion: 1,
+            observationTransport: "checkpointedPull",
+            webhookEndpointId: null,
+            observationStartsAt: createdAt,
+            watcherMachineId: "machine-1",
+            watcherMachineInstallationId: "install-1",
+            watcherPluginId: "com.happier.disposition-live-test",
+            watcherMaterializationId: "mat-1",
+            definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                mode: "plain",
+                binding: {
+                    v: 1,
+                    automationId,
+                    triggerId: id,
+                    triggerRevision: 1,
+                    triggerKind: "pluginEvent",
+                    eventRef: { pluginId: "com.happier.disposition-live-test", localId: "issue-opened" },
+                    sourceSelectorId,
+                },
+                definition: {
+                    v: 1,
+                    sourceInstanceId: "src-d1-live-1",
+                    sourceConfig: {},
+                    displayLabel: "D1 live test source",
+                    filter: null,
+                    maximumObservationAgeMs: 60_000,
+                    ...extraDef,
+                } as never,
+            })),
+            automation: {
+                id: automationId,
+                enabled: true,
+                deletedAt: null,
+                scopeSessionId: null,
+            },
+        });
+
+        const triggerRows = [
+            makeRow(triggerPreflightId, {
+                preflightFilter: { v: 1, all: [{ field: "/conclusion", op: "eq", value: "failure" }] },
+            }),
+            makeRow(triggerOverlapId, {
+                overlapPolicy: "skip_duplicate",
+            }),
+        ];
+
+        admissionTestState.admitRunsResult = [];
+        let runFindCount = 0;
+        admissionTestState.currentTx = {
+            $queryRaw: async () => [{ statement_timeout: "0" }],
+            $executeRawUnsafe: async () => 0,
+            $queryRawUnsafe: async () => [],
+            account: {
+                findUnique: async () => ({ encryptionMode: "plain" }),
+            },
+            automationRun: {
+                findMany: async () => {
+                    runFindCount += 1;
+                    // First call checks existing occurrences; second checks active runs for overlapPolicy
+                    if (runFindCount === 1) return [];
+                    return [{ id: "run-active-overlap-1", triggerId: triggerOverlapId, subjectKey: null }];
+                },
+            },
+            automationEventCatalogState: {
+                findUnique: async () => ({ eventSourceDefinitionsRevision: 1n }),
+            },
+            automationTrigger: {
+                findMany: async () => triggerRows,
+            },
+        } as unknown as Tx;
+
+        const caller = {
+            pluginId: "com.happier.disposition-live-test",
+            machineId: "machine-1",
+            machineInstallationId: "install-1",
+            materializationId: "mat-1",
+            occurrenceId: "occ-d1-live-1",
+            sourceCustody: {
+                kind: "managed" as const,
+                immutableGenerationId: "gen-1",
+                installSource: "archive" as const,
+            },
+        };
+
+        const response = await admitAutomationEventV1({
+            accountId,
+            caller,
+            request: {
+                v: 1,
+                caller: {
+                    pluginId: caller.pluginId,
+                    occurrenceId: caller.occurrenceId,
+                    sourceCustody: caller.sourceCustody,
+                    materialization: {
+                        pluginId: caller.pluginId,
+                        machineId: caller.machineId,
+                        materializationId: caller.materializationId,
+                    },
+                },
+                hostEvidence: {
+                    v: 1,
+                    t: "plain",
+                    accountCurrentness: { mode: "plain", version: 1, contentKeyFingerprint: null },
+                },
+                input: {
+                    eventRef: { pluginId: "com.happier.disposition-live-test", localId: "issue-opened" },
+                    occurrenceId: "occ-d1-live-1",
+                    occurredAt: now - 1_000,
+                    observationReceivedAt: now,
+                    payload: { conclusion: "success" },
+                    definitions: [
+                        { automationId, triggerId: triggerPreflightId, triggerRevision: 1, sourceSelectorId },
+                        { automationId, triggerId: triggerOverlapId, triggerRevision: 1, sourceSelectorId },
+                    ],
+                },
+            },
+        });
+
+        expect(response.results).toEqual([
+            { kind: "skipped", reason: "filtered", checkpointSafe: true },
+            { kind: "skipped", reason: "overlap_coalesced", checkpointSafe: true },
+        ]);
+
+        const overlapTrail = readTriggerDispositionTrailV1({ triggerId: triggerOverlapId, canDecryptContent: true });
+        expect(overlapTrail.entries.some((e) => e.disposition === "no_matching_event" && e.reasonCode === "overlap_coalesced")).toBe(true);
     });
 });
