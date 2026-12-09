@@ -5,6 +5,11 @@ import { PGlite as LegacyPglite, type PGliteOptions } from 'pglite-pg17';
 
 declare const __HAPPIER_EMBED_LEGACY_PGLITE_ASSETS__: boolean;
 
+// Node supplies this API even in consumers that compile without the WebAssembly value declaration.
+declare const WebAssembly: {
+    compile(bytes: Uint8Array): Promise<NonNullable<PGliteOptions['wasmModule']>>;
+};
+
 // The pinned dump tool uses these three PG17 operations. Its published declaration
 // names the full PGlite class, which pnpm resolves to the active engine's declaration.
 const dumpPg17 = pgDump as (options: {

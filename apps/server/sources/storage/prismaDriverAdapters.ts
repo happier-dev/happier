@@ -451,8 +451,13 @@ function createMysqlAdapter(databaseUrl: string, sqlTelemetry: boolean): PrismaD
                 return connection;
             };
         }
+        // Prisma 7.10.1 declares a MariaDB 3.5.4 pool. Its adapter uses the query
+        // and connection lifecycle APIs, which 3.5.5 retains despite changes to
+        // the pool event overloads and connection metadata types.
+        type Adapter = Awaited<ReturnType<InstanceType<typeof PrismaMariaDb>['connect']>>;
+        const adapterPool = pool as unknown as ReturnType<Adapter['underlyingDriver']>;
         return {
-            factory: new PrismaMariaDb(pool, { disposeExternalPool: true }),
+            factory: new PrismaMariaDb(adapterPool, { disposeExternalPool: true }),
             poolStats: () => ({
                 open: pool.totalConnections(),
                 idle: pool.idleConnections(),
