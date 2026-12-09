@@ -19,13 +19,24 @@ import type { DaemonPluginChangeService } from './changeService';
 import type { DaemonPluginDevelopmentControlRequest } from './developmentRoots';
 import { createDaemonControlRequestLifetime } from '@/daemon/controlRequestLifetime';
 
-export const PLUGIN_CHANGE_REQUEST_PATH = '/plugins/change/request';
-export const PLUGIN_CHANGE_DECISION_PATH = '/plugins/change/decide';
-export const PLUGIN_CHANGE_STATUS_PATH = '/plugins/change/status';
-export const PLUGIN_CHANGE_LIST_PATH = '/plugins/change/list';
-export const PLUGIN_ACTION_EXECUTE_PATH = '/plugins/actions/execute';
-export const PLUGIN_CATALOG_READ_PATH = '/plugins/catalog/read';
-export const PLUGIN_DEVELOPMENT_CONTROL_PATH = '/plugins/development/control';
+import {
+  PLUGIN_ACTION_EXECUTE_PATH,
+  PLUGIN_CATALOG_READ_PATH,
+  PLUGIN_CHANGE_DECISION_PATH,
+  PLUGIN_CHANGE_LIST_PATH,
+  PLUGIN_CHANGE_REQUEST_PATH,
+  PLUGIN_CHANGE_STATUS_PATH,
+  PLUGIN_DEVELOPMENT_CONTROL_PATH,
+} from './controlRoutePaths';
+export {
+  PLUGIN_ACTION_EXECUTE_PATH,
+  PLUGIN_CATALOG_READ_PATH,
+  PLUGIN_CHANGE_DECISION_PATH,
+  PLUGIN_CHANGE_LIST_PATH,
+  PLUGIN_CHANGE_REQUEST_PATH,
+  PLUGIN_CHANGE_STATUS_PATH,
+  PLUGIN_DEVELOPMENT_CONTROL_PATH,
+} from './controlRoutePaths';
 
 const NonEmptyStringSchema = z.string().check(z.trim(), z.minLength(1), z.maxLength(32_768));
 const PluginIdSchema = z.string().check(z.trim(), z.minLength(1), z.maxLength(256));

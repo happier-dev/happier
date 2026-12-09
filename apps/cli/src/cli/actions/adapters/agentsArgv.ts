@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod/mini';
-import { resolveCanonicalAgentIdFromFlavor } from '@happier-dev/agents';
 import { DaemonAgentInstallStartResponseSchema, DaemonAgentInstallReadResponseSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import type {
   AgentInstallJobOutcome,
@@ -14,17 +13,16 @@ import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReac
 import { AgentsAcpBackendsGetOutputV1Schema } from '@happier-dev/protocol/acp/catalog/catalogMutationsV1';
 import { MachinesAgentsListOutputSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { AgentsBackendsListOutputSchema } from '@happier-dev/protocol/actions/agentBackendInventory';
-import { readRegistryAgentCliLocatorV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { readRegistryAgentCliLocatorV1 } from '@happier-dev/protocol/actions/specs/registries';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { readStoredCredentials, readStoredCredentialsForServerId, sameStoredCredentials } from '@/persistence';
 import { getServerProfile } from '@/server/serverProfiles';
 import { readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { findCatalogEntry } from '@/agent/catalog/registry';
 import { argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
+import { resolveAdmittedActionCliCommand } from '@/cli/commandRegistry';
 import { printJsonEnvelope } from '@/cli/output/jsonEnvelope';
-import { findCompiledActionCliCommand, listCompiledActionCliCommands } from '../compiledCommands';
 import { parseActionCliInput, composeActionCliInput } from '../parseCommandInput';
 import { readActionCliServerId, resolveActionCliCredentialTarget } from '../actionServerTarget';
 import { runCompiledActionCliCommand, stripTransportTokens, type ActionCliExecutionDeps } from '../executeCommand';
@@ -68,8 +66,7 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
   const argv = params.argv[0] === 'agent' ? ['agents', ...params.argv.slice(1)]
     : params.argv[0] === 'install' && params.argv[1] === 'provider' ? ['agents', 'install', ...params.argv.slice(2)] : params.argv;
   if (argv[0] !== 'agents') return false;
-  const commands = listCompiledActionCliCommands();
-  let command = findCompiledActionCliCommand(argv, commands);
+  let command = await resolveAdmittedActionCliCommand(argv);
   if (!command) return false;
   const machineAction = command.actionId.startsWith('machines.agents.install') || command.actionId === 'machines.agents.uninstall';
   const registryInstall = command.actionId === 'agents.acp.backends.installFromRegistry';
@@ -124,17 +121,27 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
   const json = options.includes('--json');
   const transport = [...(requestedServerId ? ['--server-id', requestedServerId] : [])];
   const runRead = async (path: readonly string[], input: unknown, consume: (value: unknown) => void) => {
-    const leaf = findCompiledActionCliCommand(path, commands);
+    const leaf = await resolveAdmittedActionCliCommand(path);
     if (!leaf) throw new Error(`Agent Action command unavailable: ${path.join(' ')}`);
     await runCompiledActionCliCommand({ command: leaf, argv: [...leaf.path, '--input-json', JSON.stringify(input), ...transport],
       signal: params.signal, deps: scopedDeps, consumeSuccess: payload => { consume(payload); return true; } });
   };
   let caller = parsed.callerOverlay;
-  const canonicalAgentId = typeof caller.agentId === 'string' ? resolveCanonicalAgentIdFromFlavor(caller.agentId) : null;
-  if (!parsed.canonicalBase && machineAction && typeof caller.agentId === 'string' && !caller.definitionId
-    && canonicalAgentId && !findCatalogEntry(caller.agentId)) caller = { ...caller, agentId: canonicalAgentId };
-  if (!parsed.canonicalBase && (definitionDelete || machineAction && typeof caller.agentId === 'string'
-    && !caller.definitionId && !canonicalAgentId && !findCatalogEntry(caller.agentId))) {
+  const hasCatalogEntry = async (id: string): Promise<boolean> => {
+    const { findCatalogEntry } = await import('@/agent/catalog/registry');
+    return Boolean(findCatalogEntry(id));
+  };
+  const callerAgentId = typeof caller.agentId === 'string' ? caller.agentId : null;
+  const callerInCatalog = !parsed.canonicalBase && callerAgentId && !caller.definitionId && (machineAction || definitionDelete)
+    ? await hasCatalogEntry(callerAgentId)
+    : false;
+  const canonicalAgentId = !parsed.canonicalBase && callerAgentId && !caller.definitionId && !callerInCatalog && (machineAction || definitionDelete)
+    ? (await import('@happier-dev/agents')).resolveCanonicalAgentIdFromFlavor(callerAgentId)
+    : null;
+  if (!parsed.canonicalBase && machineAction && callerAgentId && !caller.definitionId
+    && canonicalAgentId && !callerInCatalog) caller = { ...caller, agentId: canonicalAgentId };
+  if (!parsed.canonicalBase && (definitionDelete || machineAction && callerAgentId
+    && !caller.definitionId && !canonicalAgentId && !callerInCatalog)) {
     let inventory: ReturnType<typeof AgentsBackendsListOutputSchema.parse> | undefined;
     await runRead(['agents', 'backends', 'list'], { includeDisabled: true }, value => { inventory = AgentsBackendsListOutputSchema.parse(value); });
     if (!inventory) return true;
@@ -190,13 +197,13 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
       if (!observed) return true;
       if (observed.items.some(agent => agent.definitionId === definition.id && agent.installed)) installOn.push(machineId);
     }
-    const leaf = findCompiledActionCliCommand(['agents', 'acp', 'backends', 'install-from-registry'], commands);
+    const leaf = await resolveAdmittedActionCliCommand(['agents', 'acp', 'backends', 'install-from-registry']);
     if (!leaf) throw new Error('Registry Agent install Action is unavailable.');
     command = leaf;
     input = { fromRegistry: { sourceId: item.summary.sourceId, itemId: item.summary.itemId, version: item.summary.version }, installOn };
   } else if (registryInstall) {
     if (typeof caller.command === 'string') {
-      const leaf = findCompiledActionCliCommand(['agents', 'acp', 'backends', 'upsert'], commands);
+      const leaf = await resolveAdmittedActionCliCommand(['agents', 'acp', 'backends', 'upsert']);
       if (!leaf) throw new Error('Configured Agent Action is unavailable.');
       const name = typeof caller.name === 'string' ? caller.name : `agent-${randomUUID()}`;
       await runCompiledActionCliCommand({ command: leaf, argv: [...leaf.path, '--input-json', JSON.stringify({
@@ -249,8 +256,10 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
     signal: params.signal, deps: scopedDeps,
     ...(isStart ? { consumeSuccess: async (payload: unknown) => {
       const started = parseInstallStartPayload(payload);
-      const status = findCompiledActionCliCommand(['agents', 'install', 'status'], commands);
-      const cancel = findCompiledActionCliCommand(['agents', 'install', 'cancel'], commands);
+      const [status, cancel] = await Promise.all([
+        resolveAdmittedActionCliCommand(['agents', 'install', 'status']),
+        resolveAdmittedActionCliCommand(['agents', 'install', 'cancel']),
+      ]);
       if (!status || !cancel) throw new Error('Agent install observation Actions are unavailable.');
       const controller = new AbortController();
       const onInterrupt = () => controller.abort();

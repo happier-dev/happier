@@ -26,9 +26,7 @@ import {
   resolveAdmittedAgentCommandMetadata,
   staticCommandDescriptors,
 } from './commandDescriptors';
-import { BUNDLED_ACTION_CLI_COMMAND_ROOTS, BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
-import { BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS } from '@/plugins/projection/registry/sources/generatedBundledPlugins';
-import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { BUNDLED_ACTION_CLI_COMMAND_ROOTS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import type { CompiledActionCliCommand } from '@/cli/actions/compileSingleCommand';
 import { resolveCommandPathCompletionCandidates } from './commandCompletionPaths';
 import { findActionCliCommandPattern, resolveActionCliCommandPathCompletionCandidates } from './actions/commandPatterns';
@@ -551,8 +549,19 @@ export async function ensureMergedAgentCommandRegistryLoaded(params: Readonly<{
     if (pendingRoot === undefined || pendingRoot === params.commandRoot) return registry;
   }
   const pending = (async () => {
-    const { configuration } = await import('@/configuration');
-    const { resolveMergedContributionRegistry } = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
+    const [
+      { configuration },
+      { resolveMergedContributionRegistry },
+      { BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA },
+      { BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS },
+      { parseQualifiedPluginContributionKey },
+    ] = await Promise.all([
+      import('@/configuration'),
+      import('@/plugins/projection/registry/createResolvedContributionRegistry'),
+      import('@/plugins/projection/registry/sources/generatedBundledPluginManifests'),
+      import('@/plugins/projection/registry/sources/generatedBundledPlugins'),
+      import('@happier-dev/protocol/plugins/contribution-identity'),
+    ]);
     // Explicit ephemeral merged snapshot for the standalone CLI command
     // surface: it feeds only this command registry and is never written back
     // into any shared registry authority.

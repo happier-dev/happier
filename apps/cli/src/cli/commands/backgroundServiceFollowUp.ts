@@ -1,18 +1,11 @@
-import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import axios from '@/api/client/credentialAxios';
 import type { HappierService } from '@happier-dev/cli-common/happierRuntime';
-import { selectServingDaemonService } from '@happier-dev/cli-common/systemTasks';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { resolveLoopbackHttpUrl } from '@/api/client/loopbackUrl';
 import type { CliAuthState } from '@/capabilities/cliAuth/types';
-import { configuration } from '@/configuration';
-import { readStoredCredentials, type StoredCredentials } from '@/persistence';
-import { resolveDaemonServiceCliRuntimeFromEnv, type DaemonServiceListEntry } from '@/daemon/service/cli';
-import {
-    resolveInstalledDaemonServiceInventoryForCurrentRelay,
-} from '@/daemon/ownership/daemonServiceInventory';
+import type { StoredCredentials } from '@/persistence';
+import type { DaemonServiceListEntry } from '@/daemon/service/cli';
 
-import { promptInput, runCliAction } from './server/commandUtilities';
+import { promptInput } from '@/terminal/prompts/promptInput';
 
 type BackgroundServiceFollowUpMode = 'user' | 'system';
 type ServerChangeCredentialState = 'authenticated' | 'authentication-required' | 'unknown';
@@ -47,6 +40,10 @@ async function readServerChangeCredentialState(
     }
 
     try {
+        const [{ default: axios }, { buildCurrentAccountStoredContentCompatibilityHttpHeaders }] = await Promise.all([
+            import('@/api/client/credentialAxios'),
+            import('@/api/clientCompatibility/cliClientCompatibility'),
+        ]);
         const response = await axios.get(`${resolveLoopbackHttpUrl(targetServerUrl).replace(/\/+$/, '')}/v1/account/profile`, {
             headers: {
                 ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
@@ -70,6 +67,7 @@ async function resolveServerChangeCredentialState(params: Readonly<{
         return 'authentication-required';
     }
 
+    const { readStoredCredentials } = await import('@/persistence');
     const credentials = await readStoredCredentials().catch(() => null);
     return readServerChangeCredentialState(credentials, params.targetServerUrl);
 }
@@ -126,11 +124,15 @@ function hasDuplicateDefaultFollowingModes(
     return (modes?.length ?? 0) > 1;
 }
 
-function hasMissingHomeMetadataDefaultFollowingService(services: readonly BackgroundServiceInventoryEntry[]): boolean {
-    return services.some((service) =>
-        isInstalledDefaultFollowingDaemonService(service)
-        && !service.happierHomeDir
-        && String(('ring' in service ? service.ring : service.releaseChannel) ?? '').trim() !== String(configuration.publicReleaseRing ?? '').trim(),
+async function hasMissingHomeMetadataDefaultFollowingService(services: readonly BackgroundServiceInventoryEntry[]): Promise<boolean> {
+    const candidates = services.filter((service) =>
+        isInstalledDefaultFollowingDaemonService(service) && !service.happierHomeDir,
+    );
+    if (candidates.length === 0) return false;
+    const { configuration } = await import('@/configuration');
+    const activeRing = String(configuration.publicReleaseRing ?? '').trim();
+    return candidates.some((service) =>
+        String(('ring' in service ? service.ring : service.releaseChannel) ?? '').trim() !== activeRing,
     );
 }
 
@@ -315,7 +317,7 @@ export async function runDefaultFollowingBackgroundServiceServerChangeFollowUp(p
         return;
     }
 
-    if (hasMissingHomeMetadataDefaultFollowingService(params.services)) {
+    if (await hasMissingHomeMetadataDefaultFollowingService(params.services)) {
         for (const line of renderMissingHomeRepairGuidance({ modes })) {
             params.log(line);
         }
@@ -416,6 +418,15 @@ async function readSelectedRelayServices(): Promise<Readonly<{
     services: readonly DaemonServiceListEntry[];
     pinnedServices: readonly DaemonServiceListEntry[];
 }>> {
+    const [
+        { resolveDaemonServiceCliRuntimeFromEnv },
+        { resolveInstalledDaemonServiceInventoryForCurrentRelay },
+        { selectServingDaemonService },
+    ] = await Promise.all([
+        import('@/daemon/service/cli'),
+        import('@/daemon/ownership/daemonServiceInventory'),
+        import('@happier-dev/cli-common/systemTasks'),
+    ]);
     const runtime = resolveDaemonServiceCliRuntimeFromEnv({ processEnv: process.env });
     const services = await resolveInstalledDaemonServiceInventoryForCurrentRelay(runtime);
     const serving = selectServingDaemonService(services);
@@ -442,6 +453,10 @@ export async function runServerSelectionBackgroundServiceFollowUp(params: Readon
         return;
     }
 
+    const [{ readStoredCredentials }, { runCliAction }] = await Promise.all([
+        import('@/persistence'),
+        import('./server/commandUtilities'),
+    ]);
     const credentials = await readStoredCredentials().catch(() => null);
     await runDefaultFollowingBackgroundServiceServerChangeFollowUp({
         interactive: params.interactive,
@@ -474,7 +489,7 @@ export async function readServerSelectionBackgroundServiceFollowUp(): Promise<Se
         return null;
     }
     const servedByPinnedService = pinnedServices[0]?.label ?? null;
-    if (hasMissingHomeMetadataDefaultFollowingService(services) || hasDuplicateDefaultFollowingModes(modes)) {
+    if (await hasMissingHomeMetadataDefaultFollowingService(services) || hasDuplicateDefaultFollowingModes(modes)) {
         return { servedByPinnedService, commands: [repairCommand(modes)] };
     }
     return { servedByPinnedService, commands: modes.map(restartCommand) };

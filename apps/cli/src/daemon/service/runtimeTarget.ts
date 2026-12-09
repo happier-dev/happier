@@ -1,6 +1,6 @@
 import { basename } from 'node:path';
 
-import { resolvePackagedRuntimeEntrypoint } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
+import { resolvePackagedRuntimeEntrypoint } from '@/packagedRuntime/resolvePackagedRuntimeEntrypointCore';
 
 const JAVA_SCRIPT_RUNTIME_BASENAMES = new Set([
   'node',

@@ -1,7 +1,6 @@
 import chalk from 'chalk';
 import { renderHelpPage } from '@happier-dev/cli-common/output';
 
-import { applyBackgroundServiceRepairPlan } from '@/diagnostics/backgroundServiceRepair';
 import type { BackgroundServiceRepairPlan } from '@/diagnostics/backgroundServiceRepair';
 import { resolveDoctorRepairReport } from '@/diagnostics/doctorRepair';
 import type { DoctorRepairReport } from '@/diagnostics/doctorRepair/types';
@@ -12,13 +11,9 @@ import { formatReleaseChannel } from '@/ui/format/releaseChannel';
 import { bold, muted } from '@/ui/format/styles';
 import { configuration } from '@/configuration';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
-import { getServerProfile } from '@/server/serverProfiles';
+import { isInteractiveTerminal } from '@/terminal/prompts/promptInput';
 
-import { isInteractiveTerminal } from '../../server/commandUtilities';
 import { assertRepairPlanSystemUserAvailable, resolveBackgroundServiceRepairSystemUser } from './repairSystemUser';
-import { renderDoctorRepairReport } from './renderDoctorRepairReport';
-import { renderPlannedServiceRemovals } from './sections/renderPlannedServiceRemovals';
-import { runGuidedRepair } from './runGuidedRepair';
 
 function printMigrationBanner(params: Readonly<{ report: DoctorRepairReport }>): void {
   const activeProfile = params.report.authProfiles.find((p) => p.isActive);
@@ -122,6 +117,7 @@ async function resolveRepairTargetServerId(selector: string | null): Promise<str
   const value = String(selector ?? '').trim();
   if (!value) return null;
   try {
+    const { getServerProfile } = await import('@/server/serverProfiles');
     return (await getServerProfile(value)).id;
   } catch {
     // Preserve the absence-finding behavior introduced for `doctor repair
@@ -201,7 +197,8 @@ function buildDoctorRepairJsonSnapshot(snapshot: DoctorSnapshot | null): Readonl
   };
 }
 
-function printPlannedServiceRemovals(plan: BackgroundServiceRepairPlan): void {
+async function printPlannedServiceRemovals(plan: BackgroundServiceRepairPlan): Promise<void> {
+  const { renderPlannedServiceRemovals } = await import('./sections/renderPlannedServiceRemovals');
   const lines = renderPlannedServiceRemovals(plan);
   if (lines.length > 0) console.log(['', ...lines].join('\n'));
 }
@@ -303,6 +300,7 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
     }
 
     if (onMigration) printMigrationBanner({ report });
+    const { renderDoctorRepairReport } = await import('./renderDoctorRepairReport');
     console.log([
       ...renderDoctorRepairReport(report, { includeInteractiveFooter: parsed.reportOnly }),
       '',
@@ -344,6 +342,7 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
     }
     assertRepairPlanSystemUserAvailable({ plan, systemUser });
 
+    const { applyBackgroundServiceRepairPlan } = await import('@/diagnostics/backgroundServiceRepair');
     const result = await applyBackgroundServiceRepairPlan(plan, {
       platform: runtime.platform,
       systemUser,
@@ -366,23 +365,25 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
   }
 
   if (!parsed.execute) {
+    const { renderDoctorRepairReport } = await import('./renderDoctorRepairReport');
     if (parsed.reportOnly) {
       // --report-only is streamed by the installer in non-interactive
       // contexts (`curl | bash`). Include the CTA footer so users who can't
       // answer prompts know there's a follow-up command to run.
       if (onMigration) printMigrationBanner({ report });
       console.log(renderDoctorRepairReport(report, { includeInteractiveFooter: true }).join('\n'));
-      printPlannedServiceRemovals(plan);
+      await printPlannedServiceRemovals(plan);
       return;
     }
 
     if (onMigration) printMigrationBanner({ report });
     console.log(renderDoctorRepairReport(report).join('\n'));
-    printPlannedServiceRemovals(plan);
+    await printPlannedServiceRemovals(plan);
     if (report.findings.length === 0 || !isInteractiveTerminal()) {
       return;
     }
 
+    const { runGuidedRepair } = await import('./runGuidedRepair');
     const shouldApply = await runGuidedRepair({
       findings: report.findings,
       currentCli: {
@@ -406,8 +407,9 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
     // Print a banner so the user sees why these service actions are happening.
     printMigrationBanner({ report });
   }
-  if (parsed.execute) printPlannedServiceRemovals(plan);
+  if (parsed.execute) await printPlannedServiceRemovals(plan);
 
+  const { applyBackgroundServiceRepairPlan } = await import('@/diagnostics/backgroundServiceRepair');
   const result = await applyBackgroundServiceRepairPlan(plan, {
     platform: runtime.platform,
     systemUser,

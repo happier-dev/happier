@@ -1,9 +1,6 @@
 import { usage } from './agents/help';
 import { readResolvedAgentTitle as readAgentTitle } from '@/plugins/projection/registry/agentCommandTitle';
-import {
-    getAgentCliSetupRecommendedIds,
-    resolveCanonicalAgentIdFromFlavor,
-} from '@happier-dev/agents';
+import { getAgentCliSetupRecommendedIds } from '@happier-dev/agents/cli/runtime';
 import {
     installAgentCliForRuntime,
     planAgentCliInstallForRuntime,
@@ -211,8 +208,14 @@ async function resolveAgentsSetupSelection(args: readonly string[], rows: readon
             .map((value) => value.trim())
             .filter(Boolean);
     })();
-    const combined = Array.from(new Set([...explicit, ...csv].map(value => supportedById.has(value)
-        ? value : resolveCanonicalAgentIdFromFlavor(value) ?? value)));
+    const rawRequested = [...explicit, ...csv];
+    const unresolved = rawRequested.filter((value) => !supportedById.has(value));
+    const resolveFlavor = unresolved.length > 0
+        ? (await import('@happier-dev/agents')).resolveCanonicalAgentIdFromFlavor
+        : null;
+    const combined = Array.from(new Set(rawRequested.map((value) => (
+        supportedById.has(value) ? value : resolveFlavor?.(value) ?? value
+    ))));
     if (combined.length > 0) {
         const invalid = combined.filter((value) => !supportedById.has(value));
         if (invalid.length > 0) {
@@ -305,8 +308,12 @@ export async function handleAgentsCommand(args: string[], options: Readonly<{ si
         ? listAgentStatus(mergedRegistry!, process.env)
         : [];
     const agentRowsById = new Map(agentRows.map((row) => [row.id, row] as const));
-    const readAgentRow = (requestedId: string) => agentRowsById.get(requestedId)
-        ?? agentRowsById.get(resolveCanonicalAgentIdFromFlavor(requestedId) ?? requestedId);
+    const readAgentRow = async (requestedId: string) => {
+        const direct = agentRowsById.get(requestedId);
+        if (direct) return direct;
+        const { resolveCanonicalAgentIdFromFlavor } = await import('@happier-dev/agents');
+        return agentRowsById.get(resolveCanonicalAgentIdFromFlavor(requestedId) ?? requestedId);
+    };
 
     if (subcommand === 'probe') {
         const requestedId = String(args[1] ?? '').trim();
@@ -314,7 +321,7 @@ export async function handleAgentsCommand(args: string[], options: Readonly<{ si
             console.log(usage(agentRows));
             return;
         }
-        const agentRow = readAgentRow(requestedId);
+        const agentRow = await readAgentRow(requestedId);
         if (!agentRow) {
             if (json) {
                 await printUnknownAgentJsonEnvelope(kind, requestedId);
@@ -390,7 +397,7 @@ export async function handleAgentsCommand(args: string[], options: Readonly<{ si
             console.log(usage(agentRows));
             return;
         }
-        const agentRow = readAgentRow(requestedId);
+        const agentRow = await readAgentRow(requestedId);
         if (!agentRow || !mergedRegistry) {
             if (json) {
                 await printUnknownAgentJsonEnvelope(kind, requestedId);
@@ -428,7 +435,7 @@ export async function handleAgentsCommand(args: string[], options: Readonly<{ si
             console.log(usage());
             return;
         }
-        const agentRow = readAgentRow(agentIdRaw);
+        const agentRow = await readAgentRow(agentIdRaw);
         if (!agentRow) {
             if (json) {
                 await printUnknownAgentJsonEnvelope(kind, agentIdRaw);

@@ -39,7 +39,8 @@ import {
     syncInstalledFirstPartyShims,
     writeDefaultManagedReleaseChannel,
 } from '@happier-dev/cli-common/firstPartyRuntime';
-import { AGENTS_CORE, getAgentCliSetupRecommendedIds } from '@happier-dev/agents';
+import { AGENTS_CORE } from '@happier-dev/agents/manifest';
+import { getAgentCliSetupRecommendedIds } from '@happier-dev/agents/cli/runtime';
 import { resolvePublicReleaseRingIdForLabel } from '@happier-dev/release-runtime/releaseRings';
 import {
     buildSetupPlan,

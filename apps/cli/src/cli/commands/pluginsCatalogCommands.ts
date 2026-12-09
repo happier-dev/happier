@@ -3,11 +3,7 @@ import { createOutputBuilder, dim, errorFrame, fail, neutral, ok, sectionTitle }
 import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
 import { listDaemonPluginChanges, readDaemonPluginCatalog } from '@/plugins/daemon/controlClient';
 import type { PluginPendingChangeEntry } from '@/plugins/daemon/changeContract';
-import {
-  projectPluginCatalogEntrySnapshot,
-  type PluginCatalogEntryIntrospectionSnapshot,
-} from '@/plugins/projection/introspection/catalogSnapshot';
-import { readPluginDiagnosticDisplayMessage } from '@/plugins/projection/introspection/project';
+import type { PluginCatalogEntryIntrospectionSnapshot } from '@/plugins/projection/introspection/catalogSnapshot';
 import { printPluginUsage as printUsage } from './plugins';
 
 function readContributionIdentityDisplayValue(
@@ -30,14 +26,17 @@ function formatInstalledContributionSummary(entry: PluginCatalogEntryIntrospecti
     .join(', ');
 }
 
-function printHumanList(
+async function printHumanList(
   entries: readonly PluginCatalogEntryIntrospectionSnapshot[],
   pendingChanges: readonly PluginPendingChangeEntry[],
-): void {
+): Promise<void> {
   const out = createOutputBuilder();
   if (entries.length === 0) {
     out.line(neutral('(no plugins installed)'));
   } else {
+    const { readPluginDiagnosticDisplayMessage } = entries.some((entry) => entry.diagnostics.length > 0)
+      ? await import('@/plugins/projection/introspection/project')
+      : { readPluginDiagnosticDisplayMessage: null };
     for (const entry of entries) {
       const status = entry.enabled ? ok('enabled') : neutral('disabled');
       const source = dim(`(${entry.source.kind})`);
@@ -45,7 +44,7 @@ function printHumanList(
       out.line(`  ${dim('Version:')} ${entry.version}`);
       out.line(`  ${dim('Manifest:')} ${entry.manifestPath}`);
       out.line(`  ${dim('Contributions:')} ${formatInstalledContributionSummary(entry)}`);
-      if (entry.diagnostics.length > 0) {
+      if (entry.diagnostics.length > 0 && readPluginDiagnosticDisplayMessage) {
         out.line(`  ${fail('Diagnostics:')} ${entry.diagnostics.map(readPluginDiagnosticDisplayMessage).join('; ')}`);
       }
     }
@@ -66,7 +65,7 @@ function printHumanList(
   console.log(out.render());
 }
 
-function printHumanShow(entry: PluginCatalogEntryIntrospectionSnapshot): void {
+async function printHumanShow(entry: PluginCatalogEntryIntrospectionSnapshot): Promise<void> {
   const out = createOutputBuilder();
   out.line(sectionTitle(entry.title));
   out.line(`${dim('Plugin ID:')} ${entry.pluginId}`);
@@ -88,6 +87,7 @@ function printHumanShow(entry: PluginCatalogEntryIntrospectionSnapshot): void {
     out.line(`  ${dim(`${family}:`)} ${ids.join(', ')}`);
   }
   if (entry.diagnostics.length > 0) {
+    const { readPluginDiagnosticDisplayMessage } = await import('@/plugins/projection/introspection/project');
     out.blank();
     out.line(sectionTitle('Diagnostics'));
     for (const diagnostic of entry.diagnostics) {
@@ -111,20 +111,26 @@ export async function runPluginsListCommand(args: readonly string[]): Promise<vo
     return;
   }
   const entries = catalog.plugins;
+  const projectedEntries = entries.length === 0
+    ? []
+    : await (async () => {
+        const { projectPluginCatalogEntrySnapshot } = await import('@/plugins/projection/introspection/catalogSnapshot');
+        return entries.map((entry) => projectPluginCatalogEntrySnapshot(entry));
+      })();
   const json = wantsJson(args);
   if (json) {
     await printJsonEnvelope({
       ok: true,
       kind: 'plugins_list',
       data: {
-        plugins: entries.map((entry) => projectPluginCatalogEntrySnapshot(entry)),
+        plugins: projectedEntries,
         pendingChanges: pendingChanges.changes,
       },
     });
     return;
   }
 
-  printHumanList(entries.map((entry) => projectPluginCatalogEntrySnapshot(entry)), pendingChanges.changes);
+  await printHumanList(projectedEntries, pendingChanges.changes);
 }
 
 export async function runPluginsShowCommand(args: readonly string[]): Promise<void> {
@@ -145,18 +151,20 @@ export async function runPluginsShowCommand(args: readonly string[]): Promise<vo
     throw new Error(`Unknown plugin id: ${pluginId}`);
   }
 
+  const { projectPluginCatalogEntrySnapshot } = await import('@/plugins/projection/introspection/catalogSnapshot');
+  const projected = projectPluginCatalogEntrySnapshot(entry);
   if (wantsJson(args)) {
     await printJsonEnvelope({
       ok: true,
       kind: 'plugins_show',
       data: {
-        plugin: projectPluginCatalogEntrySnapshot(entry),
+        plugin: projected,
       },
     });
     return;
   }
 
-  printHumanShow(projectPluginCatalogEntrySnapshot(entry));
+  await printHumanShow(projected);
 }
 
 async function printPluginCatalogUnavailable(

@@ -75,13 +75,13 @@ import { stripCliApiTokenEnvironment } from '@/auth/cliApiToken';
 import { createRequire } from 'node:module';
 import { resolveJavaScriptRuntimeExecutable } from '@/packagedRuntime/js/resolveJavaScriptRuntimeExecutable';
 import { buildMissingJavaScriptRuntimeMessage } from '@/packagedRuntime/js/buildMissingJavaScriptRuntimeMessage';
-import { resolvePackagedRuntimeEntrypoint } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
+import { resolvePackagedRuntimeEntrypoint } from '@/packagedRuntime/resolvePackagedRuntimeEntrypointCore';
 import { parseOptionalBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
 import { isEmbeddedBunBundlePath } from '@/packagedRuntime/js/isEmbeddedBunBundlePath';
 import cliDistBuildManifest from '@happier-dev/cli-common/cliDistBuildManifest';
 import { CLI_RUNTIME_SIDECAR_ENTRIES } from '@happier-dev/cli-common/cliRuntimeSidecars';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH, parseBundledPluginPublicationFailures } from '@happier-dev/cli-common/bundledPluginPublicationPolicy';
-import { readAdmittedBundledPluginPublicationFailures } from '@/plugins/projection/registry/builtIn/locators';
+import { readAdmittedBundledPluginPublicationFailures } from '@/plugins/projection/registry/builtIn/publication';
 import {
   copyCliNodeWorkspaceRuntimePackages,
   copyCliNodeWorkspaceRuntimePackagesFromRuntimeRoot,

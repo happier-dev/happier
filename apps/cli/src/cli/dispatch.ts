@@ -519,26 +519,68 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
     // A Team logo is inline bytes on the wire, so the terminal's local-file
     // form is adapted to that same input before the compiled command runs. Kept
     // lazy for the same reason the workflow document path is.
-    if (subcommand === 'teams') {
+    if (subcommand === 'teams' && args[1] === 'logo' && args[2] === 'set') {
       const { tryHandleTeamLogoFileCliCommand } = await import('@/cli/commands/teams/teamLogoCommand');
       if (await tryHandleTeamLogoFileCliCommand({ argv: args, ...(signal ? { signal } : {}) })) return;
     }
 
-    if (subcommand === 'agents' || subcommand === 'agent' || subcommand === 'install' && args[1] === 'provider') {
+    if (
+      (subcommand === 'install' && args[1] === 'provider')
+      || ((subcommand === 'agents' || subcommand === 'agent') && (
+        args[1] === 'install'
+        || args[1] === 'update'
+        || args[1] === 'remove'
+        || args[1] === 'add'
+        || args[1] === 'delete'
+        || (args[1] === 'acp' && args[2] === 'backends' && (args[3] === 'install-from-registry' || args[3] === 'delete'))
+      ))
+    ) {
       const { tryHandleAgentCliCommand } = await import('@/cli/actions/adapters/agentsArgv');
       if (await tryHandleAgentCliCommand({ argv: args, ...(signal ? { signal } : {}) })) return;
     }
 
-    if (subcommand === 'mcp') {
+    if (
+      subcommand === 'mcp'
+      && (args[1] === 'found'
+        || (args[1] === 'servers' && (
+          args[2] === 'add'
+          || args[2] === 'list'
+          || args[2] === 'detect'
+          || args[2] === 'tools'
+          || args[2] === 'duplicate'
+          || args[2] === 'test'
+          || args[2] === 'sign-in'
+          || args[2] === 'sign-out'
+        )))
+    ) {
       const { tryHandleMcpServerCliCommand } = await import('@/cli/actions/adapters/mcpServersArgv');
       if (await tryHandleMcpServerCliCommand({ argv: args, ...(signal ? { signal } : {}) })) return;
     }
 
-    if (subcommand === 'registries') {
+    if (subcommand === 'registries' && args[1] === 'add' && args.includes('--dry-run')) {
       const { tryHandleRegistrySourceCliCommand } = await import('@/cli/actions/adapters/registrySourcesArgv');
       if (await tryHandleRegistrySourceCliCommand({ argv: args, ...(signal ? { signal } : {}) })) return;
     }
-    if (subcommand === 'skills') {
+    if (
+      subcommand === 'skills'
+      && actionCliCommand !== null
+      && (
+        actionCliCommand.actionId === 'skills.read'
+        || actionCliCommand.actionId === 'skills.create'
+        || actionCliCommand.actionId === 'skills.update'
+        || actionCliCommand.actionId === 'skills.duplicate'
+        || actionCliCommand.actionId === 'skills.delete'
+        || actionCliCommand.actionId === 'skills.install'
+        || actionCliCommand.actionId === 'skills.export'
+        || actionCliCommand.actionId === 'skills.updates.diff'
+        || actionCliCommand.actionId === 'skills.updates.apply'
+        || actionCliCommand.actionId === 'skills.machine.install'
+        || actionCliCommand.actionId === 'skills.machine.uninstall'
+        || actionCliCommand.actionId === 'skills.found.read'
+        || actionCliCommand.actionId === 'skills.found.adopt'
+        || actionCliCommand.actionId === 'registries.updates.check'
+      )
+    ) {
       const { tryHandleSkillsCliCommand } = await import('@/cli/actions/skillsNameArgAdapter');
       if (await tryHandleSkillsCliCommand({ argv: args, ...(signal ? { signal } : {}) })) return;
     }

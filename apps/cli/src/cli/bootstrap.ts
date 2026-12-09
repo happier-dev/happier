@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import packageJson from '../../package.json' with { type: 'json' };
 import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
 import { resolveNpmPackageNameOverride } from '@happier-dev/cli-common/update';
-import { CLI_API_TOKEN_ENV, CLI_API_TOKEN_HANDOFF_ENV } from '@/auth/cliApiTokenEnvironment';
+import { CLI_API_TOKEN_ENV, CLI_API_TOKEN_HANDOFF_ENV } from '@/auth/cliApiTokenEnvironmentCore';
 import { readCliProcessArgs } from '@/cli/processArgs';
 import { maybeReexecToRuntime } from '@/cli/runtime/update/runtimeReexec';
 import { resolveCliHappyHomeDir } from '@/configuration/resolveCliHappyHomeDir';

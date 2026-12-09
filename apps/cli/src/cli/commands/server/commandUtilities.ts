@@ -1,7 +1,6 @@
 import { resolveDefaultWebappUrl } from '@happier-dev/cli-common/happierCloud';
 
 import { configuration } from '@/configuration';
-import { spawnHappyCLI } from '@/utils/spawnHappyCLI';
 import { isInteractiveTerminal, promptInput } from '@/terminal/prompts/promptInput';
 
 export { isInteractiveTerminal, promptInput };
@@ -60,6 +59,7 @@ export function parseYesNoWithDefault(raw: string, defaultValue: boolean): boole
 }
 
 export async function runCliAction(args: string[]): Promise<void> {
+  const { spawnHappyCLI } = await import('@/utils/spawnHappyCLI');
   const child = spawnHappyCLI(args, {
     stdio: 'inherit',
     env: process.env,

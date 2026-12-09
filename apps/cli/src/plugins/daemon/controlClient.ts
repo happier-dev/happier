@@ -10,7 +10,6 @@ import {
   type PluginPendingChangeEntry,
 } from './changeContract';
 import type { UserPluginChangeListResult } from './changeClient';
-import { PluginChangePendingReviewResultSchema } from '@happier-dev/protocol/marketplace/internal';
 import type { PluginChangePendingReviewResult } from '@happier-dev/protocol/marketplace/internal';
 import {
   PLUGIN_ACTION_EXECUTE_PATH,
@@ -20,8 +19,8 @@ import {
   PLUGIN_CHANGE_REQUEST_PATH,
   PLUGIN_CHANGE_STATUS_PATH,
   PLUGIN_DEVELOPMENT_CONTROL_PATH,
-  type PluginActionExecuteRequest,
-} from './controlRoutes';
+} from './controlRoutePaths';
+import type { PluginActionExecuteRequest } from './controlRoutes';
 import type {
   DaemonPluginDevelopmentControlRequest,
   DaemonPluginDevelopmentControlResult,
@@ -31,13 +30,14 @@ import type { PluginCatalogEntry } from '@/plugins/projection/catalog/installed'
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import { resolveAbsolutePathFromWorkingDirectory } from '@/utils/path/expandHomeDirPath';
 
-function parseDaemonPluginChangeReviewResult(
+async function parseDaemonPluginChangeReviewResult(
   result: unknown,
-): PluginChangePendingReviewResult | null | undefined {
+): Promise<PluginChangePendingReviewResult | null | undefined> {
   if (!result || typeof result !== 'object') return undefined;
   const kind = (result as Readonly<Record<string, unknown>>).kind;
   // Non-review arms fall through to the caller's own result handling.
   if (kind !== 'reviewRequired') return undefined;
+  const { PluginChangePendingReviewResultSchema } = await import('@happier-dev/protocol/marketplace/internal');
   const parsed = PluginChangePendingReviewResultSchema.safeParse(result);
   return parsed.success ? parsed.data : null;
 }
@@ -58,7 +58,7 @@ export async function requestDaemonPluginChange(
   if (result && typeof result === 'object' && typeof result.error === 'string') {
     return { kind: 'unavailable', code: result.errorCode ?? 'daemon_unavailable' };
   }
-  const review = parseDaemonPluginChangeReviewResult(result);
+  const review = await parseDaemonPluginChangeReviewResult(result);
   if (review === null) return { kind: 'unavailable', code: 'daemon_invalid_response' };
   if (review) return review;
   return result as PluginChangeRequestResult;
@@ -75,7 +75,7 @@ export async function decideDaemonPluginChange(
   if (result && typeof result === 'object' && typeof result.error === 'string') {
     return { kind: 'unavailable', code: result.errorCode ?? 'daemon_unavailable' };
   }
-  const review = parseDaemonPluginChangeReviewResult(result);
+  const review = await parseDaemonPluginChangeReviewResult(result);
   if (review === null) return { kind: 'unavailable', code: 'daemon_invalid_response' };
   if (review) return review;
   return result as PluginChangeDecisionResult;
@@ -89,7 +89,7 @@ export async function readDaemonPluginChangeStatus(
   if (result && typeof result === 'object' && typeof result.error === 'string') {
     return { kind: 'daemonUnavailable' };
   }
-  const review = parseDaemonPluginChangeReviewResult(result);
+  const review = await parseDaemonPluginChangeReviewResult(result);
   if (review) return review;
   if (!result || typeof result !== 'object') return { kind: 'daemonUnavailable' };
   const record = result as Readonly<Record<string, unknown>>;
@@ -139,26 +139,31 @@ export async function listDaemonPluginChanges(
         : 'daemon_unavailable',
     };
   }
-  return parseDaemonPluginChangeListResult(result);
+  return await parseDaemonPluginChangeListResult(result);
 }
 
-export function parseDaemonPluginChangeListResult(result: Readonly<Record<string, unknown>>): UserPluginChangeListResult {
+export async function parseDaemonPluginChangeListResult(result: Readonly<Record<string, unknown>>): Promise<UserPluginChangeListResult> {
   const changes = result.changes;
   if (!Array.isArray(changes)) return { kind: 'unavailable', code: 'invalid_daemon_response' };
+  const parsedChanges: PluginPendingChangeEntry[] = [];
+  for (const entry of changes) {
+    const review = await parseDaemonPluginChangeReviewResult(entry);
+    if (review) {
+      parsedChanges.push(review);
+      continue;
+    }
+    if (!entry || typeof entry !== 'object') continue;
+    const record = entry as Readonly<Record<string, unknown>>;
+    const pendingChangeId = typeof record.pendingChangeId === 'string'
+      ? record.pendingChangeId.trim()
+      : '';
+    if (record.kind === 'applying' && pendingChangeId) {
+      parsedChanges.push({ kind: 'applying', pendingChangeId });
+    }
+  }
   return {
     kind: 'available',
-    changes: changes.flatMap((entry): readonly PluginPendingChangeEntry[] => {
-      const review = parseDaemonPluginChangeReviewResult(entry);
-      if (review) return [review];
-      if (!entry || typeof entry !== 'object') return [];
-      const record = entry as Readonly<Record<string, unknown>>;
-      const pendingChangeId = typeof record.pendingChangeId === 'string'
-        ? record.pendingChangeId.trim()
-        : '';
-      return record.kind === 'applying' && pendingChangeId
-        ? [{ kind: 'applying', pendingChangeId }]
-        : [];
-    }),
+    changes: parsedChanges,
   };
 }
 
