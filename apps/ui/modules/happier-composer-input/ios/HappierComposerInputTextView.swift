@@ -715,9 +715,12 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
     guard let position = closestPosition(to: point) else { return nil }
     return sourceOffset(forDisplay: offset(from: beginningOfDocument, to: position))
   }
-  func sourceCaretRect() -> [String: Double]? {
+  func sourceCaretFrame() -> CGRect? {
     guard let window, let selection = selectedTextRange else { return nil }
-    let rect = convert(caretRect(for: selection.end), to: window)
+    return convert(caretRect(for: selection.end), to: window)
+  }
+  func sourceCaretRect() -> [String: Double]? {
+    guard let rect = sourceCaretFrame() else { return nil }
     return ["x": Double(rect.minX), "y": Double(rect.minY), "width": Double(rect.width), "height": Double(rect.height)]
   }
   func setDropCaret(_ offset: Int?) { dropOffset = offset; updateDropCaret() }
@@ -730,7 +733,13 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
     dropCaret.isHidden = false
     bringSubviewToFront(dropCaret)
   }
-  func restoreScrollY(_ value: CGFloat) { initialScrollY = max(0, value); pendingScrollRestore = true; setNeedsLayout() }
+  func restoreScrollY(_ value: CGFloat) {
+    let clamped = max(0, value)
+    guard clamped != initialScrollY else { return }
+    initialScrollY = clamped
+    pendingScrollRestore = true
+    setNeedsLayout()
+  }
   func setScrollRestoreToken(_ token: String?) {
     guard token != scrollRestoreToken else { return }
     scrollRestoreToken = token; pendingScrollRestore = true; setNeedsLayout()
@@ -768,7 +777,12 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
     if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory { updatePresentation() }
   }
   func setTheme(_ value: [String: String]) { guard theme != value else { return }; theme = value; cachedThemeColors.removeAll(keepingCapacity: true); updatePresentation() }
-  func setTypography(_ value: [String: Any]) { guard !NSDictionary(dictionary: typography).isEqual(to: value) else { return }; typography = value; updatePresentation() }
+  func setTypography(_ value: [String: Any]) {
+    if typography.isEmpty && value.isEmpty { return }
+    guard !NSDictionary(dictionary: typography).isEqual(to: value) else { return }
+    typography = value
+    updatePresentation()
+  }
   func setPadding(_ value: [String: Double]) {
     let nextInset = UIEdgeInsets(top: value["top"] ?? 0, left: value["left"] ?? 0, bottom: value["bottom"] ?? 0, right: value["right"] ?? 0)
     guard textContainerInset != nextInset else { return }
@@ -778,6 +792,7 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
     setNeedsLayout()
   }
   func setDecorations(_ value: [[String: Any]]) {
+    if decorations.isEmpty && value.isEmpty { return }
     guard !NSArray(array: decorations).isEqual(to: value) else { return }
     decorations = value
     accessibilityHintDirty = true

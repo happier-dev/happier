@@ -27,6 +27,8 @@ private final class HardwareKeyboardTextViewInterceptor {
 
   private var activeModes = Set<HardwareKeyboardShortcutMode>()
   private var nativeConsumableEventSignatures = Set<String>()
+  private var consumableKeyMasks = [String: UInt16]()
+  private var unparsedConsumableSignatures = Set<String>()
   private var installedClassNames = Set<String>()
   private var onHardwareKey: HardwareKeyHandler?
 
@@ -39,7 +41,12 @@ private final class HardwareKeyboardTextViewInterceptor {
   ) {
     dispatchPrecondition(condition: .onQueue(.main))
     activeModes = modes
-    self.nativeConsumableEventSignatures = nativeConsumableEventSignatures
+    if self.nativeConsumableEventSignatures != nativeConsumableEventSignatures {
+      self.nativeConsumableEventSignatures = nativeConsumableEventSignatures
+      let parsed = Self.compileConsumableSignatures(nativeConsumableEventSignatures)
+      self.consumableKeyMasks = parsed.masks
+      self.unparsedConsumableSignatures = parsed.unparsed
+    }
     self.onHardwareKey = onHardwareKey
 
     if !modes.isEmpty {
@@ -123,20 +130,23 @@ private final class HardwareKeyboardTextViewInterceptor {
       return false
     }
 
-    guard let payload = makePayload(presses: presses) else {
+    guard let matched = makePayload(presses: presses) else {
       return false
     }
 
-    onHardwareKey(payload)
-    return shouldConsume(payload: payload)
+    onHardwareKey(matched.payload)
+    return matched.consumed
   }
 
-  private func makePayload(presses: NSSet) -> [String: Any]? {
+  private func makePayload(presses: NSSet) -> (payload: [String: Any], consumed: Bool)? {
     guard #available(iOS 13.4, *) else {
       return nil
     }
 
-    for object in presses.allObjects {
+    let hasGenericMode = activeModes.contains(.genericHardwareKey)
+    let hasLegacyShiftEnter = activeModes.contains(.legacyShiftEnter)
+
+    for object in presses {
       guard let press = object as? UIPress, let key = press.key else {
         continue
       }
@@ -144,22 +154,44 @@ private final class HardwareKeyboardTextViewInterceptor {
         continue
       }
 
-      let modifiers = modifierPayload(flags: key.modifierFlags)
-      guard shouldEmit(key: normalizedKey, modifiers: modifiers) else {
+      let flags = key.modifierFlags
+      let shift = flags.contains(.shift)
+      let ctrl = flags.contains(.control)
+      let meta = flags.contains(.command)
+      let alt = flags.contains(.alternate)
+
+      let genericMatch = hasGenericMode && isConsumableSignature(
+        key: normalizedKey,
+        shift: shift,
+        ctrl: ctrl,
+        meta: meta,
+        alt: alt
+      )
+      let legacyMatch = hasLegacyShiftEnter && normalizedKey == "Enter" && shift && !ctrl && !meta && !alt
+      guard genericMatch || legacyMatch else {
         continue
       }
 
-      return [
-        "key": normalizedKey,
-        "code": codeName(for: key),
-        "characters": key.characters,
-        "modifiers": modifiers,
-        "repeat": false,
-        "target": "reactNativeTextInput",
-        // This interceptor is installed on the first-responder RCT text input itself,
-        // so native owns an exact editable-focus fact instead of asking JS to guess.
-        "isEditableTarget": true,
+      let modifiers: [String: Bool] = [
+        "shift": shift,
+        "ctrl": ctrl,
+        "meta": meta,
+        "alt": alt,
       ]
+      return (
+        payload: [
+          "key": normalizedKey,
+          "code": codeName(for: key, normalizedKey: normalizedKey),
+          "characters": key.characters,
+          "modifiers": modifiers,
+          "repeat": false,
+          "target": "reactNativeTextInput",
+          // This interceptor is installed on the first-responder RCT text input itself,
+          // so native owns an exact editable-focus fact instead of asking JS to guess.
+          "isEditableTarget": true,
+        ],
+        consumed: true
+      )
     }
 
     return nil
@@ -187,7 +219,7 @@ private final class HardwareKeyboardTextViewInterceptor {
   }
 
   @available(iOS 13.4, *)
-  private func codeName(for key: UIKey) -> String {
+  private func codeName(for key: UIKey, normalizedKey: String) -> String {
     switch key.keyCode {
     case UIKeyboardHIDUsage.keyboardReturnOrEnter:
       return "Enter"
@@ -202,29 +234,29 @@ private final class HardwareKeyboardTextViewInterceptor {
     case UIKeyboardHIDUsage.keyboardK:
       return "KeyK"
     default:
-      return codeNameForPrintableKey(normalizedPrintableKey(key.charactersIgnoringModifiers))
+      return codeNameForPrintableKey(normalizedKey)
     }
   }
 
   private func normalizedPrintableKey(_ characters: String) -> String? {
-    let normalized = characters.lowercased()
-    guard normalized.count == 1,
-          normalized.unicodeScalars.allSatisfy({
-            $0.isASCII && !CharacterSet.controlCharacters.contains($0)
-          })
-    else {
+    guard characters.utf8.count == 1, let byte = characters.utf8.first else {
       return nil
     }
-    return normalized
+    guard byte >= 0x20 && byte < 0x7F else {
+      return nil
+    }
+    if byte >= 0x41 && byte <= 0x5A {
+      return String(UnicodeScalar(byte + 32))
+    }
+    return characters
   }
 
   private func codeNameForPrintableKey(_ key: String?) -> String {
-    guard let key, let scalar = key.unicodeScalars.first, key.unicodeScalars.count == 1 else {
+    guard let key, key.utf8.count == 1, let value = key.utf8.first else {
       return "Unidentified"
     }
-    let value = scalar.value
     if value >= 0x61 && value <= 0x7A {
-      return "Key\(Character(UnicodeScalar(value - 32)!))"
+      return "Key\(Character(UnicodeScalar(value - 32)))"
     }
     if value >= 0x30 && value <= 0x39 {
       return "Digit\(key)"
@@ -238,70 +270,51 @@ private final class HardwareKeyboardTextViewInterceptor {
     }
   }
 
-  @available(iOS 13.4, *)
-  private func modifierPayload(flags: UIKeyModifierFlags) -> [String: Bool] {
-    [
-      "shift": flags.contains(.shift),
-      "ctrl": flags.contains(.control),
-      "meta": flags.contains(.command),
-      "alt": flags.contains(.alternate),
-    ]
-  }
-
-  private func shouldEmit(key: String, modifiers: [String: Bool]) -> Bool {
-    if activeModes.contains(.genericHardwareKey),
-       nativeConsumableEventSignatures.contains(signatureForKey(key: key, modifiers: modifiers)) {
-      return true
+  private func isConsumableSignature(key: String, shift: Bool, ctrl: Bool, meta: Bool, alt: Bool) -> Bool {
+    if let bits = consumableKeyMasks[key] {
+      let mask = (shift ? 1 : 0) | (ctrl ? 2 : 0) | (meta ? 4 : 0) | (alt ? 8 : 0)
+      if (bits & (UInt16(1) << mask)) != 0 {
+        return true
+      }
     }
-    if activeModes.contains(.legacyShiftEnter) {
-      return key == "Enter" && isPureShiftEnter(modifiers)
-    }
-    return false
-  }
-
-  private func isSupportedEnterModifier(_ modifiers: [String: Bool]) -> Bool {
-    modifiers["shift"] == true || modifiers["ctrl"] == true || modifiers["meta"] == true
-  }
-
-  private func isPureShiftEnter(_ modifiers: [String: Bool]) -> Bool {
-    modifiers["shift"] == true &&
-      modifiers["ctrl"] != true &&
-      modifiers["meta"] != true &&
-      modifiers["alt"] != true
-  }
-
-  private func shouldConsume(payload: [String: Any]) -> Bool {
-    if activeModes.contains(.genericHardwareKey), shouldConsumeGenericHardwareKey(payload: payload) {
-      return true
-    }
-    if activeModes.contains(.legacyShiftEnter), shouldConsumeLegacyShiftEnter(payload: payload) {
-      return true
-    }
-    return false
-  }
-
-  private func shouldConsumeGenericHardwareKey(payload: [String: Any]) -> Bool {
-    nativeConsumableEventSignatures.contains(signatureForPayload(payload: payload))
-  }
-
-  private func shouldConsumeLegacyShiftEnter(payload: [String: Any]) -> Bool {
-    guard payload["key"] as? String == "Enter" else {
+    if unparsedConsumableSignatures.isEmpty {
       return false
     }
-    guard let modifiers = payload["modifiers"] as? [String: Bool] else {
-      return false
+    return unparsedConsumableSignatures.contains(
+      "\(key)|shift=\(shift)|ctrl=\(ctrl)|meta=\(meta)|alt=\(alt)"
+    )
+  }
+
+  private static func compileConsumableSignatures(
+    _ signatures: Set<String>
+  ) -> (masks: [String: UInt16], unparsed: Set<String>) {
+    var masks = [String: UInt16]()
+    var unparsed = Set<String>()
+    masks.reserveCapacity(signatures.count)
+    for signature in signatures {
+      let parts = signature.split(separator: "|", omittingEmptySubsequences: false)
+      guard parts.count == 5,
+            let shift = parseBoolField(parts[1], prefix: "shift="),
+            let ctrl = parseBoolField(parts[2], prefix: "ctrl="),
+            let meta = parseBoolField(parts[3], prefix: "meta="),
+            let alt = parseBoolField(parts[4], prefix: "alt=")
+      else {
+        unparsed.insert(signature)
+        continue
+      }
+      let key = String(parts[0])
+      let mask = (shift ? 1 : 0) | (ctrl ? 2 : 0) | (meta ? 4 : 0) | (alt ? 8 : 0)
+      masks[key, default: 0] |= (UInt16(1) << mask)
     }
-    return isPureShiftEnter(modifiers)
+    return (masks, unparsed)
   }
 
-  private func signatureForPayload(payload: [String: Any]) -> String {
-    let key = payload["key"] as? String ?? "Unidentified"
-    let modifiers = payload["modifiers"] as? [String: Bool] ?? [:]
-    return signatureForKey(key: key, modifiers: modifiers)
-  }
-
-  private func signatureForKey(key: String, modifiers: [String: Bool]) -> String {
-    "\(key)|shift=\(modifiers["shift"] == true)|ctrl=\(modifiers["ctrl"] == true)|meta=\(modifiers["meta"] == true)|alt=\(modifiers["alt"] == true)"
+  private static func parseBoolField(_ part: Substring, prefix: String) -> Bool? {
+    guard part.hasPrefix(prefix) else { return nil }
+    let value = part.dropFirst(prefix.count)
+    if value == "true" { return true }
+    if value == "false" { return false }
+    return nil
   }
 
   private static func callOriginalPressesBegan(
@@ -344,16 +357,20 @@ public final class HappierHardwareKeyboardShortcutsModule: Module {
   }
 
   private func setHardwareKeyEventsEnabled(_ enabled: Bool) {
+    guard hardwareKeyEventsEnabled != enabled else { return }
     hardwareKeyEventsEnabled = enabled
     updateInterceptorRegistration()
   }
 
   private func setHardwareKeyConsumableEventSignatures(_ signatures: [String]) {
-    nativeConsumableEventSignatures = Set(signatures)
+    let next = Set(signatures)
+    guard nativeConsumableEventSignatures != next else { return }
+    nativeConsumableEventSignatures = next
     updateInterceptorRegistration()
   }
 
   private func setLegacyShiftEnterEnabled(_ enabled: Bool) {
+    guard legacyShiftEnterEnabled != enabled else { return }
     // Legacy composer wiring only owns pure Shift+Enter. Generic shortcuts must
     // enable genericHardwareKey separately so Cmd/Ctrl+Enter and Escape are not
     // consumed before the registry subscription is installed.

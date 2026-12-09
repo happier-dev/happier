@@ -60,6 +60,34 @@ type GlyphCellProps = Readonly<{
     textStyle?: StyleProp<TextStyle>;
 }>;
 
+const OutgoingGlyph = React.memo(function OutgoingGlyph(props: Readonly<{
+    char: string;
+    isDigit: boolean;
+    dir: SharedValue<number>;
+    flash: SharedValue<number>;
+    progress: SharedValue<number>;
+    cellHeight: SharedValue<number>;
+    baseColor: string;
+    flashColor: string;
+    textStyle?: StyleProp<TextStyle>;
+}>) {
+    const { char, isDigit, dir, flash, progress, cellHeight, baseColor, flashColor, textStyle } = props;
+    const outgoingStyle = useAnimatedStyle(() => {
+        const travel = isDigit ? -progress.value * cellHeight.value * dir.value : 0;
+        return {
+            opacity: 1 - progress.value,
+            transform: [{ translateY: travel }],
+            color: interpolateColor(flash.value, [0, 1], [baseColor, flashColor]),
+        };
+    }, [baseColor, cellHeight, dir, flash, flashColor, isDigit, progress]);
+
+    return (
+        <Animated.Text style={[styles.glyphBase, styles.glyph, textStyle, styles.overlayGlyph, outgoingStyle]}>
+            {char}
+        </Animated.Text>
+    );
+});
+
 const GlyphCell = React.memo(function GlyphCell(props: GlyphCellProps) {
     const { char, isDigit, animate, dir, flash, baseColor, flashColor, textStyle } = props;
     // The glyph currently targeted by the animation (mid-flight it is `char`).
@@ -98,15 +126,6 @@ const GlyphCell = React.memo(function GlyphCell(props: GlyphCellProps) {
         };
     }, [baseColor, cellHeight, dir, flash, flashColor, isDigit, progress]);
 
-    const outgoingStyle = useAnimatedStyle(() => {
-        const travel = isDigit ? -progress.value * cellHeight.value * dir.value : 0;
-        return {
-            opacity: 1 - progress.value,
-            transform: [{ translateY: travel }],
-            color: interpolateColor(flash.value, [0, 1], [baseColor, flashColor]),
-        };
-    }, [baseColor, cellHeight, dir, flash, flashColor, isDigit, progress]);
-
     const handleLayout = React.useCallback((event: LayoutChangeEvent) => {
         const nextHeight = event.nativeEvent.layout.height;
         if (cellHeight.value !== nextHeight) {
@@ -127,19 +146,32 @@ const GlyphCell = React.memo(function GlyphCell(props: GlyphCellProps) {
                 {char}
             </Animated.Text>
             {outgoingChar !== null ? (
-                <Animated.Text style={[styles.glyphBase, styles.glyph, textStyle, styles.overlayGlyph, outgoingStyle]}>
-                    {outgoingChar}
-                </Animated.Text>
+                <OutgoingGlyph
+                    char={outgoingChar}
+                    isDigit={isDigit}
+                    dir={dir}
+                    flash={flash}
+                    progress={progress}
+                    cellHeight={cellHeight}
+                    baseColor={baseColor}
+                    flashColor={flashColor}
+                    textStyle={textStyle}
+                />
             ) : null}
         </View>
     );
 });
 
-export const AnimatedNumber = React.memo(function AnimatedNumber(props: AnimatedNumberProps) {
+const AnimatedNumberOdometer = React.memo(function AnimatedNumberOdometer(props: Readonly<{
+    value: number;
+    formatted: string;
+    emphasisPulse: boolean;
+    emphasisColor?: string;
+    textStyle?: StyleProp<TextStyle>;
+    testID?: string;
+}>) {
     const { theme } = useUnistyles();
-    const motion = useMotionPreferences();
-    const animate = motion.animatedNumbersEnabled;
-    const formatted = props.format(props.value);
+    const { value, formatted, emphasisPulse, emphasisColor, textStyle, testID } = props;
 
     const dir = useSharedValue(1);
     const flash = useSharedValue(0);
@@ -148,55 +180,41 @@ export const AnimatedNumber = React.memo(function AnimatedNumber(props: Animated
     // Direction must be resolved BEFORE the cells' change effects fire (child
     // effects run before parent effects), so it is written during render behind
     // an idempotent previous-value guard.
-    const prevValueRef = React.useRef(props.value);
-    if (prevValueRef.current !== props.value) {
-        dir.value = props.value >= prevValueRef.current ? 1 : -1;
-        prevValueRef.current = props.value;
+    const prevValueRef = React.useRef(value);
+    if (prevValueRef.current !== value) {
+        dir.value = value >= prevValueRef.current ? 1 : -1;
+        prevValueRef.current = value;
     }
 
-    const emphasisPulse = props.emphasisPulse === true;
     const prevFormattedRef = React.useRef(formatted);
     React.useEffect(() => {
         if (prevFormattedRef.current === formatted) return;
         prevFormattedRef.current = formatted;
-        if (!animate || !emphasisPulse) return;
+        if (!emphasisPulse) return;
         flash.value = 1;
         flash.value = withTiming(0, { duration: INSTRUMENT_DURATIONS.pulse });
         pulseScale.value = withSequence(
             withTiming(1.06, { duration: INSTRUMENT_DURATIONS.pulse / 2 }),
             withSpring(1, INSTRUMENT_SPRINGS.snappy),
         );
-    }, [animate, emphasisPulse, flash, formatted, pulseScale]);
+    }, [emphasisPulse, flash, formatted, pulseScale]);
 
     const pulseStyle = useAnimatedStyle(() => ({
         transform: [{ scale: pulseScale.value }],
     }), [pulseScale]);
 
     const baseColor = React.useMemo(() => {
-        const flat = RNStyleSheet.flatten(props.textStyle) as TextStyle | undefined;
+        const flat = RNStyleSheet.flatten(textStyle) as TextStyle | undefined;
         return typeof flat?.color === 'string' ? flat.color : theme.colors.text.primary;
-    }, [props.textStyle, theme.colors.text.primary]);
-    const flashColor = props.emphasisColor ?? theme.colors.text.link;
-
-    if (!animate) {
-        return (
-            <Text
-                testID={props.testID}
-                accessibilityLabel={formatted}
-                style={[styles.glyph, props.textStyle]}
-                numberOfLines={1}
-            >
-                {formatted}
-            </Text>
-        );
-    }
+    }, [textStyle, theme.colors.text.primary]);
+    const flashColor = emphasisColor ?? theme.colors.text.link;
 
     const chars = Array.from(formatted);
     const lastIndex = chars.length - 1;
 
     return (
         <Animated.View
-            testID={props.testID}
+            testID={testID}
             accessible
             accessibilityLabel={formatted}
             style={[styles.row, pulseStyle]}
@@ -213,16 +231,46 @@ export const AnimatedNumber = React.memo(function AnimatedNumber(props: Animated
                         key={lastIndex - index}
                         char={char}
                         isDigit={DIGIT_RE.test(char)}
-                        animate={animate}
+                        animate
                         dir={dir}
                         flash={flash}
                         baseColor={baseColor}
                         flashColor={flashColor}
-                        textStyle={props.textStyle}
+                        textStyle={textStyle}
                     />
                 ))}
             </View>
         </Animated.View>
+    );
+});
+
+export const AnimatedNumber = React.memo(function AnimatedNumber(props: AnimatedNumberProps) {
+    const motion = useMotionPreferences();
+    const animate = motion.animatedNumbersEnabled;
+    const formatted = props.format(props.value);
+
+    if (!animate) {
+        return (
+            <Text
+                testID={props.testID}
+                accessibilityLabel={formatted}
+                style={[styles.glyph, props.textStyle]}
+                numberOfLines={1}
+            >
+                {formatted}
+            </Text>
+        );
+    }
+
+    return (
+        <AnimatedNumberOdometer
+            value={props.value}
+            formatted={formatted}
+            emphasisPulse={props.emphasisPulse === true}
+            emphasisColor={props.emphasisColor}
+            textStyle={props.textStyle}
+            testID={props.testID}
+        />
     );
 });
 

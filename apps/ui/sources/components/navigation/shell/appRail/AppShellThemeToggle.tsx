@@ -137,8 +137,11 @@ function ThemeToggleGlyph(props: Readonly<{ dark: boolean; size: number; color?:
     const styles = stylesheet;
     const chromeInk = useChromeGlyphInk();
     const reducedMotion = useReducedMotionPreference();
-    const progress = React.useRef(new Animated.Value(props.dark ? 1 : 0)).current;
+    const [progress] = React.useState(() => new Animated.Value(props.dark ? 1 : 0));
+    const settledDarkRef = React.useRef(props.dark);
     React.useEffect(() => {
+        if (settledDarkRef.current === props.dark) return;
+        settledDarkRef.current = props.dark;
         const animation = Animated.timing(progress, {
             toValue: props.dark ? 1 : 0,
             duration: reducedMotion ? motionTokens.durationMs.instant : motionTokens.durationMs.fast,
@@ -148,10 +151,18 @@ function ThemeToggleGlyph(props: Readonly<{ dark: boolean; size: number; color?:
         animation.start();
         return () => animation.stop();
     }, [progress, props.dark, reducedMotion]);
-    const turn = { transform: [{ rotate: progress.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '180deg'] }) }] };
+    const turn = React.useMemo(
+        () => ({ transform: [{ rotate: progress.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '180deg'] }) }] }),
+        [progress],
+    );
+    const glyphSizeStyle = React.useMemo(
+        () => [styles.glyph, { width: props.size, height: props.size }],
+        [props.size, styles.glyph],
+    );
+    const layerStyle = React.useMemo(() => [styles.layer, turn], [styles.layer, turn]);
     return (
-        <View style={[styles.glyph, { width: props.size, height: props.size }]}>
-            <Animated.View style={[styles.layer, turn]}>
+        <View style={glyphSizeStyle}>
+            <Animated.View style={layerStyle}>
                 <Icon name="circle-half" weight="fill" size={props.size} color={props.color ?? chromeInk.color}
                     style={props.color ? undefined : chromeInk.style} />
             </Animated.View>

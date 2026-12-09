@@ -79,55 +79,22 @@ export function PluginHostedWebFrame(props: Readonly<{
 }>): React.ReactElement {
     const artifact = props.nativeArtifact;
     if (artifact) {
-        const bridge = props.bridge;
-        const nativeMessageBridge = bridge
-            ? createPluginHostedWebNativeMessageBridge({
-                bridge,
-            })
-            : undefined;
-        const loading = props.nativeArtifactLoadState === 'loading';
-        const artifactNavigationCommand = props.navigationCommand?.kind === 'goBack'
-            ? { commandId: props.navigationCommand.commandId, kind: 'goBack' as const }
-            : undefined;
         return (
-            <View style={styles.root}>
-                <View
-                    collapsable={false}
-                    accessibilityElementsHidden={loading}
-                    importantForAccessibility={loading ? 'no-hide-descendants' : 'auto'}
-                    style={styles.frame}
-                >
-                    <HostedArtifactFrame
-                        title={props.title}
-                        artifactHandleToken={artifact.artifactHandleToken}
-                        initialPathAndQuery={artifact.initialPathAndQuery}
-                        allowedNavigationOrigins={props.security.allowedNavigationOrigins}
-                        {...(bridge?.attachHostMessages ? { attachHostMessages: bridge.attachHostMessages } : {})}
-                        {...(nativeMessageBridge ? { onMessage: nativeMessageBridge } : {})}
-                        {...(props.onNativeArtifactUnavailable
-                            ? { onUnavailable: () => props.onNativeArtifactUnavailable?.() }
-                            : {})}
-                        {...(props.onNativeArtifactLoadStart ? { onLoadStart: props.onNativeArtifactLoadStart } : {})}
-                        {...(props.onNativeArtifactLoadEnd ? { onLoadEnd: props.onNativeArtifactLoadEnd } : {})}
-                        {...(props.onNativeArtifactLoadError ? { onLoadError: props.onNativeArtifactLoadError } : {})}
-                        {...(props.onNativeArtifactHistoryStateChange
-                            ? { onHistoryStateChange: props.onNativeArtifactHistoryStateChange }
-                            : {})}
-                        {...(artifactNavigationCommand
-                            ? { navigationCommand: artifactNavigationCommand }
-                            : {})}
-                        {...(props.onNativeArtifactGoBackResult
-                            ? { onGoBackResult: props.onNativeArtifactGoBackResult }
-                            : {})}
-                        testID={props.testID}
-                    />
-                </View>
-                {loading ? (
-                    <View pointerEvents="auto" style={styles.loadingOverlay}>
-                        <BrowserFrameLoading testID={props.testID} />
-                    </View>
-                ) : null}
-            </View>
+            <NativeArtifactHostedWebFrame
+                title={props.title}
+                artifact={artifact}
+                allowedNavigationOrigins={props.security.allowedNavigationOrigins}
+                bridge={props.bridge}
+                nativeArtifactLoadState={props.nativeArtifactLoadState}
+                navigationCommand={props.navigationCommand}
+                onNativeArtifactUnavailable={props.onNativeArtifactUnavailable}
+                onNativeArtifactLoadStart={props.onNativeArtifactLoadStart}
+                onNativeArtifactLoadEnd={props.onNativeArtifactLoadEnd}
+                onNativeArtifactLoadError={props.onNativeArtifactLoadError}
+                onNativeArtifactHistoryStateChange={props.onNativeArtifactHistoryStateChange}
+                onNativeArtifactGoBackResult={props.onNativeArtifactGoBackResult}
+                testID={props.testID}
+            />
         );
     }
     if (props.mcpApp !== undefined || props.bundle !== undefined) {
@@ -172,6 +139,85 @@ export function PluginHostedWebFrame(props: Readonly<{
         />
     );
 }
+
+const NativeArtifactHostedWebFrame = React.memo(function NativeArtifactHostedWebFrame(props: Readonly<{
+    title: string;
+    artifact: Readonly<{
+        artifactHandleToken: string;
+        initialPathAndQuery: string;
+    }>;
+    allowedNavigationOrigins: readonly string[];
+    bridge?: (PluginHostedWebNativeBridgeConfig & Partial<BrowserFrameHostMessageAttachment>) | null;
+    nativeArtifactLoadState?: 'loading' | 'ready';
+    navigationCommand?: BrowserFrameNavigationCommand;
+    onNativeArtifactUnavailable?: () => void;
+    onNativeArtifactLoadStart?: (event: unknown) => void;
+    onNativeArtifactLoadEnd?: (event: unknown) => void;
+    onNativeArtifactLoadError?: (event: unknown) => void;
+    onNativeArtifactHistoryStateChange?: (canGoBack: boolean) => void;
+    onNativeArtifactGoBackResult?: (handled: boolean) => void;
+    testID: string;
+}>): React.ReactElement {
+    const bridge = props.bridge;
+    const nativeMessageBridge = React.useMemo(
+        () => (bridge ? createPluginHostedWebNativeMessageBridge({ bridge }) : undefined),
+        [bridge],
+    );
+    const onUnavailableRef = React.useRef(props.onNativeArtifactUnavailable);
+    onUnavailableRef.current = props.onNativeArtifactUnavailable;
+    const hasOnUnavailable = props.onNativeArtifactUnavailable !== undefined;
+    const handleUnavailable = React.useCallback(() => {
+        onUnavailableRef.current?.();
+    }, []);
+    const goBackCommandId = props.navigationCommand?.kind === 'goBack'
+        ? props.navigationCommand.commandId
+        : undefined;
+    const artifactNavigationCommand = React.useMemo(
+        () => (goBackCommandId !== undefined
+            ? { commandId: goBackCommandId, kind: 'goBack' as const }
+            : undefined),
+        [goBackCommandId],
+    );
+    const loading = props.nativeArtifactLoadState === 'loading';
+    return (
+        <View style={styles.root}>
+            <View
+                collapsable={false}
+                accessibilityElementsHidden={loading}
+                importantForAccessibility={loading ? 'no-hide-descendants' : 'auto'}
+                style={styles.frame}
+            >
+                <HostedArtifactFrame
+                    title={props.title}
+                    artifactHandleToken={props.artifact.artifactHandleToken}
+                    initialPathAndQuery={props.artifact.initialPathAndQuery}
+                    allowedNavigationOrigins={props.allowedNavigationOrigins}
+                    {...(bridge?.attachHostMessages ? { attachHostMessages: bridge.attachHostMessages } : {})}
+                    {...(nativeMessageBridge ? { onMessage: nativeMessageBridge } : {})}
+                    {...(hasOnUnavailable ? { onUnavailable: handleUnavailable } : {})}
+                    {...(props.onNativeArtifactLoadStart ? { onLoadStart: props.onNativeArtifactLoadStart } : {})}
+                    {...(props.onNativeArtifactLoadEnd ? { onLoadEnd: props.onNativeArtifactLoadEnd } : {})}
+                    {...(props.onNativeArtifactLoadError ? { onLoadError: props.onNativeArtifactLoadError } : {})}
+                    {...(props.onNativeArtifactHistoryStateChange
+                        ? { onHistoryStateChange: props.onNativeArtifactHistoryStateChange }
+                        : {})}
+                    {...(artifactNavigationCommand
+                        ? { navigationCommand: artifactNavigationCommand }
+                        : {})}
+                    {...(props.onNativeArtifactGoBackResult
+                        ? { onGoBackResult: props.onNativeArtifactGoBackResult }
+                        : {})}
+                    testID={props.testID}
+                />
+            </View>
+            {loading ? (
+                <View pointerEvents="auto" style={styles.loadingOverlay}>
+                    <BrowserFrameLoading testID={props.testID} />
+                </View>
+            ) : null}
+        </View>
+    );
+});
 
 const styles = StyleSheet.create({
     root: {

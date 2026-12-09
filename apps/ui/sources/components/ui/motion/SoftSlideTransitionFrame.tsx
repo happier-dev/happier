@@ -22,25 +22,45 @@ type SoftSlideLayers = Readonly<{
     exit: SoftSlideTransitionLayer | null;
 }>;
 
+type StoredSoftSlideState = Readonly<{
+    currentKey: string | number;
+    currentDirection: StepTransitionDirection;
+    exit: SoftSlideTransitionLayer | null;
+}>;
+
 /** Keep keyed slide wrappers in the same sibling list while their visual role changes. */
 function useSoftSlideLayers(props: SoftSlideTransitionFrameProps) {
-    const [stored, setStored] = React.useState<SoftSlideLayers>(() => ({
-        current: { key: props.transitionKey, children: props.children, direction: props.direction },
+    const [stored, setStored] = React.useState<StoredSoftSlideState>(() => ({
+        currentKey: props.transitionKey,
+        currentDirection: props.direction,
         exit: null,
     }));
-    let layers = stored;
-    if (stored.current.key !== props.transitionKey) {
-        layers = {
-            current: { key: props.transitionKey, children: props.children, direction: props.direction },
-            exit: { ...stored.current, direction: props.direction },
+    const latestCurrentChildrenRef = React.useRef<React.ReactNode>(props.children);
+    let state = stored;
+    if (stored.currentKey !== props.transitionKey) {
+        state = {
+            currentKey: props.transitionKey,
+            currentDirection: props.direction,
+            exit: {
+                key: stored.currentKey,
+                children: latestCurrentChildrenRef.current,
+                direction: props.direction,
+            },
         };
-        setStored(layers);
-    } else if (stored.current.children !== props.children) {
-        layers = { ...stored, current: { ...stored.current, children: props.children } };
-        setStored(layers);
+        setStored(state);
+    } else {
+        latestCurrentChildrenRef.current = props.children;
     }
+    const layers: SoftSlideLayers = {
+        current: {
+            key: state.currentKey,
+            children: props.children,
+            direction: state.currentDirection,
+        },
+        exit: state.exit,
+    };
     const completeExit = React.useCallback((currentKey: string | number) => {
-        setStored((previous) => previous.current.key === currentKey && previous.exit
+        setStored((previous) => previous.currentKey === currentKey && previous.exit
             ? { ...previous, exit: null }
             : previous);
     }, []);
@@ -286,8 +306,8 @@ function NativeSoftSlideTransitionFrame(props: SoftSlideTransitionFrameProps) {
     const transitionTokens = roleTokens.timed;
     const enterMs = timedDurationMs(props, roleTokens, 'enter');
     const exitMs = timedDurationMs(props, roleTokens, 'exit');
-    const enterProgress = React.useRef(new Animated.Value(1)).current;
-    const exitProgress = React.useRef(new Animated.Value(0)).current;
+    const [enterProgress] = React.useState(() => new Animated.Value(1));
+    const [exitProgress] = React.useState(() => new Animated.Value(0));
     const lastKeyRef = React.useRef(props.transitionKey);
     const { layers, completeExit } = useSoftSlideLayers(props);
     const transitionRunRef = React.useRef(0);
@@ -350,16 +370,71 @@ function NativeSoftSlideTransitionFrame(props: SoftSlideTransitionFrameProps) {
         transitionTokens,
     ]);
 
-    const enterTranslateX = enterProgress.interpolate({
-        inputRange: [0, 1],
-        outputRange: [props.reducedMotion ? 0 : enterOffset(props.direction, transitionTokens.translatePx), 0],
-    });
-    const exitTranslateX = exitLayer
-        ? exitProgress.interpolate({
+    const enterStartX = props.reducedMotion ? 0 : enterOffset(props.direction, transitionTokens.translatePx);
+    const enterTranslateX = React.useMemo(
+        () => enterProgress.interpolate({
             inputRange: [0, 1],
-            outputRange: [0, props.reducedMotion ? 0 : exitOffset(exitLayer.direction, transitionTokens.translatePx)],
-        })
-        : 0;
+            outputRange: [enterStartX, 0],
+        }),
+        [enterProgress, enterStartX],
+    );
+    const enterBlurEnabled = !props.reducedMotion && transitionTokens.nativeBlurIntensity !== 0;
+    const enterBlurOpacity = React.useMemo(
+        () => (enterBlurEnabled
+            ? enterProgress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [1, 0],
+            })
+            : null),
+        [enterBlurEnabled, enterProgress],
+    );
+    const exitDirection = exitLayer?.direction ?? null;
+    const exitEndX = exitDirection === null || props.reducedMotion
+        ? 0
+        : exitOffset(exitDirection, transitionTokens.translatePx);
+    const exitTranslateX = React.useMemo(
+        () => (exitDirection !== null
+            ? exitProgress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [0, exitEndX],
+            })
+            : null),
+        [exitDirection, exitEndX, exitProgress],
+    );
+    const exitOpacity = React.useMemo(
+        () => (exitDirection !== null
+            ? exitProgress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [1, 0],
+            })
+            : null),
+        [exitDirection, exitProgress],
+    );
+    const exitBlurOpacity = React.useMemo(
+        () => (exitDirection !== null && enterBlurEnabled
+            ? exitProgress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [0, 1],
+            })
+            : null),
+        [enterBlurEnabled, exitDirection, exitProgress],
+    );
+    const currentAnimatedStyle = React.useMemo(
+        () => ({
+            opacity: enterProgress,
+            transform: [{ translateX: enterTranslateX }],
+        }),
+        [enterProgress, enterTranslateX],
+    );
+    const exitAnimatedStyle = React.useMemo(
+        () => (exitOpacity !== null && exitTranslateX !== null
+            ? {
+                opacity: exitOpacity,
+                transform: [{ translateX: exitTranslateX }],
+            }
+            : null),
+        [exitOpacity, exitTranslateX],
+    );
 
     return (
         <View style={[styles.container, props.style]} testID={props.testID}>
@@ -373,24 +448,15 @@ function NativeSoftSlideTransitionFrame(props: SoftSlideTransitionFrameProps) {
                     importantForAccessibility="no-hide-descendants"
                     style={[
                         styles.exitLayer,
-                        {
-                            opacity: exitProgress.interpolate({
-                                inputRange: [0, 1],
-                                outputRange: [1, 0],
-                            }),
-                            transform: [{ translateX: exitTranslateX }],
-                        },
+                        exitAnimatedStyle,
                     ]}
                     testID={props.testID ? `${props.testID}-exit-layer` : undefined}
                 >
                     {exitChildren(props, exitLayer)}
-                    {props.reducedMotion || transitionTokens.nativeBlurIntensity === 0 ? null : (
+                    {exitBlurOpacity === null ? null : (
                         <NativeSlideBlurOverlay
                             intensity={transitionTokens.nativeBlurIntensity}
-                            opacity={exitProgress.interpolate({
-                                inputRange: [0, 1],
-                                outputRange: [0, 1],
-                            })}
+                            opacity={exitBlurOpacity}
                         />
                     )}
                 </Animated.View>
@@ -400,21 +466,15 @@ function NativeSoftSlideTransitionFrame(props: SoftSlideTransitionFrameProps) {
                 style={[
                     styles.currentLayer,
                     props.contentStyle,
-                    {
-                        opacity: enterProgress,
-                        transform: [{ translateX: enterTranslateX }],
-                    },
+                    currentAnimatedStyle,
                 ]}
                 testID={props.testID ? `${props.testID}-current-layer` : undefined}
             >
                 {layers.current.children}
-                {props.reducedMotion || transitionTokens.nativeBlurIntensity === 0 ? null : (
+                {enterBlurOpacity === null ? null : (
                     <NativeSlideBlurOverlay
                         intensity={transitionTokens.nativeBlurIntensity}
-                        opacity={enterProgress.interpolate({
-                            inputRange: [0, 1],
-                            outputRange: [1, 0],
-                        })}
+                        opacity={enterBlurOpacity}
                     />
                 )}
             </Animated.View>,

@@ -22,6 +22,15 @@ class HappierHardwareKeyboardShortcutsModule : Module() {
   private var nativeConsumableEventSignatures = emptySet<String>()
 
   @Volatile
+  private var cachedSignatureSet: Set<String>? = null
+
+  @Volatile
+  private var cachedKeyModifierMasks: Map<String, Int> = emptyMap()
+
+  @Volatile
+  private var cachedUnparsedSignatures: Set<String> = emptySet()
+
+  @Volatile
   private var lastKeyboardPresence: Boolean? = null
 
   private var observedInputManager: InputManager? = null
@@ -65,12 +74,18 @@ class HappierHardwareKeyboardShortcutsModule : Module() {
     }
 
     AsyncFunction("setHardwareKeyEventsEnabled") { enabled: Boolean ->
-      hardwareKeyEventsEnabled = enabled
-      updateBridgeRegistration()
+      if (hardwareKeyEventsEnabled != enabled) {
+        hardwareKeyEventsEnabled = enabled
+        updateBridgeRegistration()
+      }
     }
 
     AsyncFunction("setHardwareKeyConsumableEventSignatures") { signatures: List<String> ->
-      nativeConsumableEventSignatures = signatures.toSet()
+      val next = signatures.toSet()
+      if (nativeConsumableEventSignatures != next) {
+        nativeConsumableEventSignatures = next
+        compileSignatureCache(next)
+      }
     }
 
     AsyncFunction("releaseFocusForward") { reactTag: Int ->
@@ -133,7 +148,68 @@ class HappierHardwareKeyboardShortcutsModule : Module() {
   ): Boolean {
     val signatures = nativeConsumableEventSignatures
     if (signatures.isEmpty()) return false
-    return signatures.contains(signatureForKey(key, shift, ctrl, meta, alt))
+    if (signatures !== cachedSignatureSet) {
+      compileSignatureCache(signatures)
+    }
+    val bits = cachedKeyModifierMasks[key]
+    if (bits != null) {
+      val mask = (if (shift) 1 else 0) or (if (ctrl) 2 else 0) or (if (meta) 4 else 0) or (if (alt) 8 else 0)
+      if ((bits and (1 shl mask)) != 0) return true
+    }
+    val unparsed = cachedUnparsedSignatures
+    if (unparsed.isEmpty()) return false
+    return unparsed.contains(signatureForKey(key, shift, ctrl, meta, alt))
+  }
+
+  private fun compileSignatureCache(signatures: Set<String>) {
+    if (signatures.isEmpty()) {
+      cachedKeyModifierMasks = emptyMap()
+      cachedUnparsedSignatures = emptySet()
+      cachedSignatureSet = signatures
+      return
+    }
+    val masks = HashMap<String, Int>(signatures.size)
+    var unparsed: HashSet<String>? = null
+    for (signature in signatures) {
+      val p1 = signature.indexOf('|')
+      if (p1 <= 0) {
+        (unparsed ?: HashSet<String>().also { unparsed = it }).add(signature)
+        continue
+      }
+      val p2 = signature.indexOf('|', p1 + 1)
+      val p3 = if (p2 > 0) signature.indexOf('|', p2 + 1) else -1
+      val p4 = if (p3 > 0) signature.indexOf('|', p3 + 1) else -1
+      val p5 = if (p4 > 0) signature.indexOf('|', p4 + 1) else -1
+      if (p2 < 0 || p3 < 0 || p4 < 0 || p5 >= 0) {
+        (unparsed ?: HashSet<String>().also { unparsed = it }).add(signature)
+        continue
+      }
+      val shift = parseBoolField(signature, p1 + 1, p2, "shift=")
+      val ctrl = parseBoolField(signature, p2 + 1, p3, "ctrl=")
+      val meta = parseBoolField(signature, p3 + 1, p4, "meta=")
+      val alt = parseBoolField(signature, p4 + 1, signature.length, "alt=")
+      if (shift == null || ctrl == null || meta == null || alt == null) {
+        (unparsed ?: HashSet<String>().also { unparsed = it }).add(signature)
+        continue
+      }
+      val key = signature.substring(0, p1)
+      val mask = (if (shift) 1 else 0) or (if (ctrl) 2 else 0) or (if (meta) 4 else 0) or (if (alt) 8 else 0)
+      masks[key] = (masks[key] ?: 0) or (1 shl mask)
+    }
+    cachedKeyModifierMasks = masks
+    cachedUnparsedSignatures = unparsed ?: emptySet()
+    cachedSignatureSet = signatures
+  }
+
+  private fun parseBoolField(value: String, start: Int, end: Int, prefix: String): Boolean? {
+    val prefixLen = prefix.length
+    val len = end - start
+    if (len < prefixLen || !value.regionMatches(start, prefix, 0, prefixLen)) return null
+    val valStart = start + prefixLen
+    val valLen = end - valStart
+    if (valLen == 4 && value.regionMatches(valStart, "true", 0, 4)) return true
+    if (valLen == 5 && value.regionMatches(valStart, "false", 0, 5)) return false
+    return null
   }
 
   private fun signatureForPayload(payload: Map<String, Any>): String {

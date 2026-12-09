@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { useUnistyles } from 'react-native-unistyles';
 
-import { encodeChunkedEnvelope, decodeChunkedEnvelope } from '@/components/ui/webview/bridge/chunkedBridge';
+import { serializeChunkedEnvelope, decodeChunkedEnvelope } from '@/components/ui/webview/bridge/chunkedBridge';
 import { buildTerminalRendererInteractionContract } from '@/components/terminal/interaction/rendererContract';
 import {
     buildXtermWriteCompleteEvent,
@@ -113,6 +113,9 @@ function readWriteCompleteEvent(value: unknown): XtermWriteCompleteEvent | null 
     };
 }
 
+const XTERM_WEBVIEW_STYLE = { flex: 1 } as const;
+const MemoizedWebView = React.memo(WebView);
+
 export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, XtermWebViewSurfaceProps>(
     function XtermWebViewSurface(props, ref) {
         const { theme } = useUnistyles();
@@ -132,7 +135,6 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
         const mountedRef = React.useRef(true);
         const maxChunkBytes = typeof props.bridgeMaxChunkBytes === 'number' ? props.bridgeMaxChunkBytes : 64_000;
         const maxPendingWriteBytes = props.maxPendingWriteBytes ?? DEFAULT_XTERM_WEBVIEW_MAX_PENDING_WRITE_BYTES;
-
         const allowCdnFallback = typeof __DEV__ === 'boolean' ? __DEV__ : true;
         const readOnlyRef = React.useRef(props.readOnly === true);
         readOnlyRef.current = props.readOnly === true;
@@ -168,6 +170,20 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
                 theme.dark,
                 theme.colors.find,
             ],
+        );
+
+        const webViewSource = React.useMemo(() => ({ html }), [html]);
+        const containerStyle = React.useMemo(
+            () => ({
+                flex: 1,
+                minHeight: 0,
+                minWidth: 0,
+                borderWidth: 1,
+                borderColor: theme.colors.border.default,
+                borderRadius: 10,
+                overflow: 'hidden' as const,
+            }),
+            [theme.colors.border.default],
         );
 
         const clearBootReadyTimeout = React.useCallback(() => {
@@ -206,9 +222,9 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
 
         const postEnvelope = React.useCallback(
             (envelope: { v: 1; type: string; payload: unknown }) => {
-                const messages = encodeChunkedEnvelope({ envelope, maxChunkBytes, messageId: createMessageId() });
+                const messages = serializeChunkedEnvelope({ envelope, maxChunkBytes, messageId: createMessageId() });
                 for (const msg of messages) {
-                    webViewRef.current?.postMessage(JSON.stringify(msg));
+                    webViewRef.current?.postMessage(msg);
                 }
             },
             [maxChunkBytes],
@@ -436,132 +452,141 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
             theme.dark,
         ]);
 
+        const onMessageRef = React.useRef<(event: { nativeEvent: { data: string } }) => void>(() => {});
+        onMessageRef.current = (event) => {
+            if (!mountedRef.current || reloadNonce !== activeWebViewGenerationRef.current) return;
+            const raw = event.nativeEvent.data;
+            let parsed: unknown = null;
+            try {
+                parsed = JSON.parse(raw);
+            } catch {
+                return;
+            }
+            const decoded = decodeChunkedEnvelope({ message: parsed });
+            if (!decoded) return;
+            if (decoded.type === 'find.results') { findBridge.accept(decoded.payload); return; }
+            if (decoded.type === 'find.key') {
+                const payload = decoded.payload;
+                if (!payload || typeof payload !== 'object') return;
+                const value = payload as Partial<NativeHardwareKeyboardEventLike>;
+                if (typeof value.key !== 'string' || typeof value.repeat !== 'boolean' || !value.modifiers) return;
+                const { shift, ctrl, meta, alt } = value.modifiers;
+                if ([shift, ctrl, meta, alt].some((flag) => typeof flag !== 'boolean')) return;
+                findKeyboard.dispatch({ key: value.key, ...(typeof value.code === 'string' ? { code: value.code } : {}), repeat: value.repeat, modifiers: { shift, ctrl, meta, alt } });
+                return;
+            }
+
+            if (decoded.type === 'ready') {
+                if (bootFailureReportedRef.current) return;
+                const payload = readTerminalSizePayload(decoded.payload);
+                if (!payload) return;
+                clearBootReadyTimeout();
+                readyRef.current = true;
+                onFindEngineRef.current?.(findBridge.engine);
+                postEnvelope({ v: 1, type: 'find.keybindings', payload: { signatures: findKeyboard.signatures } });
+                requestNativeFocus();
+                props.onReady(payload.cols, payload.rows);
+                postEnvelope({ v: 1, type: 'setReadOnly', payload: { readOnly: props.readOnly === true } });
+                postEnvelope({
+                    v: 1,
+                    type: 'setTheme',
+                    payload: {
+                        backgroundColor: theme.colors.surface.base,
+                        textColor: theme.colors.text.primary,
+                        cursorColor: theme.colors.text.primary,
+                        selectionBackgroundColor: theme.colors.surface.selected,
+                        isDark: Boolean(theme.dark),
+                        findColors: resolveXtermFindColors(theme.colors.find, theme.colors.surface.base),
+                    },
+                });
+                postEnvelope({
+                    v: 1,
+                    type: 'setFontSize',
+                    payload: {
+                        fontSizePx: Math.max(8, Math.round(props.fontSize)),
+                        lineHeight: Math.max(1, Math.min(2.5, props.lineHeightPx / Math.max(1, props.fontSize))),
+                    },
+                });
+                flushPendingWrite();
+                return;
+            }
+
+            if (decoded.type === 'resize') {
+                const payload = readTerminalSizePayload(decoded.payload);
+                if (!payload) return;
+                props.onResize(payload.cols, payload.rows);
+                return;
+            }
+
+            if (decoded.type === 'input') {
+                const data = readStringPayloadField(decoded.payload, 'data');
+                if (!data) return;
+                props.onInput(data);
+                return;
+            }
+
+            if (decoded.type === 'paste') {
+                const data = readStringPayloadField(decoded.payload, 'text');
+                if (!data) return;
+                void props.onPaste?.(data);
+                return;
+            }
+
+            if (decoded.type === 'copySelection') {
+                const text = readStringPayloadField(decoded.payload, 'text');
+                if (!text) return;
+                props.onCopySelection?.(text);
+                return;
+            }
+
+            if (decoded.type === 'link') {
+                const url = readStringPayloadField(decoded.payload, 'url');
+                if (!url) return;
+                props.onLink?.(url);
+                return;
+            }
+
+            if (decoded.type === 'writeComplete') {
+                const event = readWriteCompleteEvent(decoded.payload);
+                if (!event) return;
+                const writeKey = getWriteKey(event);
+                if (!pendingByteWritesRef.current.delete(writeKey)) return;
+                props.onWriteComplete?.(event);
+                return;
+            }
+
+            if (decoded.type === 'bootError') {
+                handleWebViewBootFailure(reloadNonce, readBootErrorCode(decoded.payload));
+                return;
+            }
+        };
+        const handleMessage = React.useCallback((event: { nativeEvent: { data: string } }) => {
+            onMessageRef.current(event);
+        }, []);
+        const handleWebViewError = React.useCallback(() => {
+            handleWebViewBootFailure(reloadNonce, XTERM_WEBVIEW_LOAD_ERROR_CODE);
+        }, [handleWebViewBootFailure, reloadNonce]);
+        const handleContentProcessDidTerminate = React.useCallback(() => {
+            handleWebViewBootFailure(reloadNonce, XTERM_WEBVIEW_PROCESS_TERMINATED_CODE);
+        }, [handleWebViewBootFailure, reloadNonce]);
+        const handleRenderProcessGone = React.useCallback(() => {
+            handleWebViewBootFailure(reloadNonce, XTERM_WEBVIEW_PROCESS_TERMINATED_CODE);
+        }, [handleWebViewBootFailure, reloadNonce]);
+
         return (
             <View
                 testID={props.testID}
-                style={{ flex: 1, minHeight: 0, minWidth: 0, borderWidth: 1, borderColor: theme.colors.border.default, borderRadius: 10, overflow: 'hidden' }}
+                style={containerStyle}
             >
-                <WebView
+                <MemoizedWebView
                     ref={webViewRef}
-                    source={{ html }}
-                    style={{ flex: 1 }}
+                    source={webViewSource}
+                    style={XTERM_WEBVIEW_STYLE}
                     keyboardDisplayRequiresUserAction={false}
-                    onMessage={(event) => {
-                        if (!mountedRef.current || reloadNonce !== activeWebViewGenerationRef.current) return;
-                        const raw = event.nativeEvent.data;
-                        let parsed: unknown = null;
-                        try {
-                            parsed = JSON.parse(raw);
-                        } catch {
-                            return;
-                        }
-                        const decoded = decodeChunkedEnvelope({ message: parsed });
-                        if (!decoded) return;
-                        if (decoded.type === 'find.results') { findBridge.accept(decoded.payload); return; }
-                        if (decoded.type === 'find.key') {
-                            const payload = decoded.payload;
-                            if (!payload || typeof payload !== 'object') return;
-                            const value = payload as Partial<NativeHardwareKeyboardEventLike>;
-                            if (typeof value.key !== 'string' || typeof value.repeat !== 'boolean' || !value.modifiers) return;
-                            const { shift, ctrl, meta, alt } = value.modifiers;
-                            if ([shift, ctrl, meta, alt].some((flag) => typeof flag !== 'boolean')) return;
-                            findKeyboard.dispatch({ key: value.key, ...(typeof value.code === 'string' ? { code: value.code } : {}), repeat: value.repeat, modifiers: { shift, ctrl, meta, alt } });
-                            return;
-                        }
-
-                        if (decoded.type === 'ready') {
-                            if (bootFailureReportedRef.current) return;
-                            const payload = readTerminalSizePayload(decoded.payload);
-                            if (!payload) return;
-                            clearBootReadyTimeout();
-                            readyRef.current = true;
-                            onFindEngineRef.current?.(findBridge.engine);
-                            postEnvelope({ v: 1, type: 'find.keybindings', payload: { signatures: findKeyboard.signatures } });
-                            requestNativeFocus();
-                            props.onReady(payload.cols, payload.rows);
-                            postEnvelope({ v: 1, type: 'setReadOnly', payload: { readOnly: props.readOnly === true } });
-                            postEnvelope({
-                                v: 1,
-                                type: 'setTheme',
-                                payload: {
-                                    backgroundColor: theme.colors.surface.base,
-                                    textColor: theme.colors.text.primary,
-                                    cursorColor: theme.colors.text.primary,
-                                    selectionBackgroundColor: theme.colors.surface.selected,
-                                    isDark: Boolean(theme.dark),
-                                    findColors: resolveXtermFindColors(theme.colors.find, theme.colors.surface.base),
-                                },
-                            });
-                            postEnvelope({
-                                v: 1,
-                                type: 'setFontSize',
-                                payload: {
-                                    fontSizePx: Math.max(8, Math.round(props.fontSize)),
-                                    lineHeight: Math.max(1, Math.min(2.5, props.lineHeightPx / Math.max(1, props.fontSize))),
-                                },
-                            });
-                            flushPendingWrite();
-                            return;
-                        }
-
-                        if (decoded.type === 'resize') {
-                            const payload = readTerminalSizePayload(decoded.payload);
-                            if (!payload) return;
-                            props.onResize(payload.cols, payload.rows);
-                            return;
-                        }
-
-                        if (decoded.type === 'input') {
-                            const data = readStringPayloadField(decoded.payload, 'data');
-                            if (!data) return;
-                            props.onInput(data);
-                            return;
-                        }
-
-                        if (decoded.type === 'paste') {
-                            const data = readStringPayloadField(decoded.payload, 'text');
-                            if (!data) return;
-                            void props.onPaste?.(data);
-                            return;
-                        }
-
-                        if (decoded.type === 'copySelection') {
-                            const text = readStringPayloadField(decoded.payload, 'text');
-                            if (!text) return;
-                            props.onCopySelection?.(text);
-                            return;
-                        }
-
-                        if (decoded.type === 'link') {
-                            const url = readStringPayloadField(decoded.payload, 'url');
-                            if (!url) return;
-                            props.onLink?.(url);
-                            return;
-                        }
-
-                        if (decoded.type === 'writeComplete') {
-                            const event = readWriteCompleteEvent(decoded.payload);
-                            if (!event) return;
-                            const writeKey = getWriteKey(event);
-                            if (!pendingByteWritesRef.current.delete(writeKey)) return;
-                            props.onWriteComplete?.(event);
-                            return;
-                        }
-
-                        if (decoded.type === 'bootError') {
-                            handleWebViewBootFailure(reloadNonce, readBootErrorCode(decoded.payload));
-                            return;
-                        }
-                    }}
-                    onError={() => {
-                        handleWebViewBootFailure(reloadNonce, XTERM_WEBVIEW_LOAD_ERROR_CODE);
-                    }}
-                    onContentProcessDidTerminate={() => {
-                        handleWebViewBootFailure(reloadNonce, XTERM_WEBVIEW_PROCESS_TERMINATED_CODE);
-                    }}
-                    onRenderProcessGone={() => {
-                        handleWebViewBootFailure(reloadNonce, XTERM_WEBVIEW_PROCESS_TERMINATED_CODE);
-                    }}
+                    onMessage={handleMessage}
+                    onError={handleWebViewError}
+                    onContentProcessDidTerminate={handleContentProcessDidTerminate}
+                    onRenderProcessGone={handleRenderProcessGone}
                     key={`xterm-webview-${reloadNonce}`}
                 />
             </View>

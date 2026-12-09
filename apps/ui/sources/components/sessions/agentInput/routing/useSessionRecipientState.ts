@@ -21,6 +21,27 @@ import {
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { getSessionDraftDocumentField } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
 import { readExecutionRunRequestedAction } from '@/sync/domains/input/participants/executionRunRequestedAction';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
+
+type PersistedRoutingSnapshot = Readonly<{
+    enabled: boolean;
+    rawRecipient: unknown;
+    rawDelivery: unknown;
+    rawSessionMessage: unknown;
+    parsedRouting: SessionDraftRecipientValueV1 | null;
+    requestedAction: PendingRequestedActionV1;
+    parsedSessionMessage: SessionDraftSessionMessagingValueV1 | null;
+}>;
+
+const DISABLED_ROUTING_SNAPSHOT: PersistedRoutingSnapshot = Object.freeze({
+    enabled: false,
+    rawRecipient: null,
+    rawDelivery: null,
+    rawSessionMessage: null,
+    parsedRouting: null,
+    requestedAction: DEFAULT_PENDING_REQUESTED_ACTION_V1,
+    parsedSessionMessage: null,
+});
 
 export type SessionRecipientDraftPersistence = Readonly<{
     sessionId: string | null | undefined;
@@ -58,31 +79,79 @@ export function useSessionRecipientState(params: Readonly<{
         if (!scope || !scopeIsCurrent() || !persistenceEnabled || !persistedSessionId) return () => undefined;
         return subscribeSessionDraft(scope, { kind: 'session', sessionId: persistedSessionId }, listener);
     }, [persistedSessionId, persistenceEnabled, scope, scopeIsCurrent]);
-    const readRoutingSignature = React.useCallback(() => {
-        if (!scope || !scopeIsCurrent() || !persistenceEnabled || !persistedSessionId) return 'disabled';
+    const snapshotCacheRef = React.useRef<PersistedRoutingSnapshot>(DISABLED_ROUTING_SNAPSHOT);
+    const readRoutingSnapshot = React.useCallback((): PersistedRoutingSnapshot => {
+        if (!scope || !scopeIsCurrent() || !persistenceEnabled || !persistedSessionId) {
+            snapshotCacheRef.current = DISABLED_ROUTING_SNAPSHOT;
+            return DISABLED_ROUTING_SNAPSHOT;
+        }
         const snapshot = getSessionDraftSnapshot(scope, { kind: 'session', sessionId: persistedSessionId });
         const routing = snapshot?.document.target.kind === 'session' ? snapshot.document.target.routing : null;
-        return JSON.stringify([
-            routing?.recipient.value ?? null,
-            routing?.executionRunDelivery.value ?? null,
-            getSessionDraftDocumentField(snapshot?.document ?? null, SESSION_MESSAGING_DRAFT_FIELD_PATH)?.value ?? null,
-        ]);
+        const rawRecipient = routing?.recipient.value ?? null;
+        const rawDelivery = routing?.executionRunDelivery.value ?? null;
+        const rawSessionMessage = getSessionDraftDocumentField(
+            snapshot?.document ?? null,
+            SESSION_MESSAGING_DRAFT_FIELD_PATH,
+        )?.value ?? null;
+
+        const prev = snapshotCacheRef.current;
+        if (
+            prev.enabled
+            && Object.is(prev.rawRecipient, rawRecipient)
+            && Object.is(prev.rawDelivery, rawDelivery)
+            && Object.is(prev.rawSessionMessage, rawSessionMessage)
+        ) {
+            return prev;
+        }
+
+        const nextRawRecipient = prev.enabled ? retainDeep(prev.rawRecipient, rawRecipient) : rawRecipient;
+        const nextRawDelivery = prev.enabled ? retainDeep(prev.rawDelivery, rawDelivery) : rawDelivery;
+        const nextRawSessionMessage = prev.enabled ? retainDeep(prev.rawSessionMessage, rawSessionMessage) : rawSessionMessage;
+
+        if (
+            prev.enabled
+            && Object.is(prev.rawRecipient, nextRawRecipient)
+            && Object.is(prev.rawDelivery, nextRawDelivery)
+            && Object.is(prev.rawSessionMessage, nextRawSessionMessage)
+        ) {
+            return prev;
+        }
+
+        const parsedRouting = prev.enabled && Object.is(prev.rawRecipient, nextRawRecipient)
+            ? prev.parsedRouting
+            : (() => {
+                const parsed = SessionDraftRecipientValueV1Schema.safeParse(nextRawRecipient);
+                return parsed.success ? parsed.data : null;
+            })();
+        const requestedAction = prev.enabled && Object.is(prev.rawDelivery, nextRawDelivery)
+            ? prev.requestedAction
+            : readExecutionRunRequestedAction(nextRawDelivery);
+        const parsedSessionMessage = prev.enabled && Object.is(prev.rawSessionMessage, nextRawSessionMessage)
+            ? prev.parsedSessionMessage
+            : (() => {
+                const parsed = SessionDraftSessionMessagingValueV1Schema.safeParse(nextRawSessionMessage);
+                return parsed.success ? parsed.data : null;
+            })();
+
+        const next: PersistedRoutingSnapshot = {
+            enabled: true,
+            rawRecipient: nextRawRecipient,
+            rawDelivery: nextRawDelivery,
+            rawSessionMessage: nextRawSessionMessage,
+            parsedRouting,
+            requestedAction,
+            parsedSessionMessage,
+        };
+        snapshotCacheRef.current = next;
+        return next;
     }, [persistedSessionId, persistenceEnabled, scope, scopeIsCurrent]);
-    const routingSignature = React.useSyncExternalStore(
+    const routingSnapshot = React.useSyncExternalStore(
         subscribeToRouting,
-        readRoutingSignature,
-        readRoutingSignature,
+        readRoutingSnapshot,
+        readRoutingSnapshot,
     );
-    const persistedRouting = React.useMemo(() => {
-        if (routingSignature === 'disabled') return null;
-        const parsed = SessionDraftRecipientValueV1Schema.safeParse(JSON.parse(routingSignature)[0]);
-        return parsed.success ? parsed.data : null;
-    }, [routingSignature]);
-    const persistedSessionMessage = React.useMemo(() => {
-        if (routingSignature === 'disabled') return null;
-        const parsed = SessionDraftSessionMessagingValueV1Schema.safeParse(JSON.parse(routingSignature)[2]);
-        return parsed.success ? parsed.data : null;
-    }, [routingSignature]);
+    const persistedRouting = routingSnapshot.parsedRouting;
+    const persistedSessionMessage = routingSnapshot.parsedSessionMessage;
     const [ephemeralSessionMessage, setEphemeralSessionMessage] = React.useState<Readonly<{
         lifetime: ServerAccountScopeLifetime | null | undefined;
         sessionId: string | null;
@@ -115,13 +184,10 @@ export function useSessionRecipientState(params: Readonly<{
     }, []);
 
     React.useEffect(() => {
-        if (!persistenceEnabled || !persistedSessionId || !scope || !scopeIsCurrent()) return;
+        if (!routingSnapshot.enabled) return;
 
-        const snapshot = getSessionDraftSnapshot(scope, { kind: 'session', sessionId: persistedSessionId });
-        const routing = snapshot?.document.target.kind === 'session' ? snapshot.document.target.routing : null;
-        const parsedRecipient = SessionDraftRecipientValueV1Schema.safeParse(routing?.recipient.value);
-        const persistedRecipient = parsedRecipient.success ? parsedRecipient.data : null;
-        const nextRequestedAction = readExecutionRunRequestedAction(routing?.executionRunDelivery.value);
+        const persistedRecipient = routingSnapshot.parsedRouting;
+        const nextRequestedAction = routingSnapshot.requestedAction;
         setExecutionRunRequestedAction((current) => (
             current.kind === nextRequestedAction.kind ? current : nextRequestedAction
         ));
@@ -143,7 +209,7 @@ export function useSessionRecipientState(params: Readonly<{
         }
 
         applyHydratedRecipient(recipient, true);
-    }, [applyHydratedRecipient, params.targets, persistedSessionId, persistenceEnabled, routingSignature, scope, scopeIsCurrent]);
+    }, [applyHydratedRecipient, params.targets, persistedSessionId, persistenceEnabled, routingSnapshot, scope]);
 
     // Team selection follows the roster. A Run's missing local roster entry cannot
     // authorize routing its message to the parent Agent; Pending decides Run availability.

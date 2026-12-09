@@ -51,11 +51,16 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
+const FULL_WIDTH_STYLE = { width: '100%' } as const;
+
 function AnimatedMeterFill(props: Readonly<{ percentage: number; color: string; testID?: string }>) {
     const reducedMotion = useReducedMotionPreference();
     const fraction = props.percentage / 100;
-    const value = React.useRef(new Animated.Value(fraction)).current;
+    const [value] = React.useState(() => new Animated.Value(fraction));
+    const settledFractionRef = React.useRef(fraction);
     React.useEffect(() => {
+        if (settledFractionRef.current === fraction) return;
+        settledFractionRef.current = fraction;
         if (reducedMotion) {
             value.setValue(fraction);
             return;
@@ -70,8 +75,17 @@ function AnimatedMeterFill(props: Readonly<{ percentage: number; color: string; 
         animation.start();
         return () => animation.stop();
     }, [fraction, reducedMotion, value]);
-    return <Animated.View testID={props.testID} style={{ width: '100%', height: '100%',
-        backgroundColor: props.color, transformOrigin: 'left', transform: [{ scaleX: value }] }} />;
+    const fillStyle = React.useMemo(
+        () => ({
+            width: '100%' as const,
+            height: '100%' as const,
+            backgroundColor: props.color,
+            transformOrigin: 'left' as const,
+            transform: [{ scaleX: value }],
+        }),
+        [props.color, value],
+    );
+    return <Animated.View testID={props.testID} style={fillStyle} />;
 }
 
 export const MeterBar = React.memo<MeterBarProps>((props) => {
@@ -85,6 +99,15 @@ export const MeterBar = React.memo<MeterBarProps>((props) => {
     // theme token (web var-ification turns such transforms into silent no-ops).
     const fillColor = props.fillColor ?? theme.colors.state[props.tone].foreground;
     const trackColor = props.trackColor ?? (theme.dark ? theme.colors.surface.pressedOverlay : theme.colors.border.default);
+    const fillTestID = props.testID ? `${props.testID}:fill` : undefined;
+    const renderAnimatedFill = React.useMemo(
+        () => (props.animated
+            ? (percentage: number) => (
+                <AnimatedMeterFill percentage={percentage} color={fillColor} testID={fillTestID} />
+            )
+            : undefined),
+        [fillColor, fillTestID, props.animated],
+    );
 
     return (
         <View
@@ -93,11 +116,8 @@ export const MeterBar = React.memo<MeterBarProps>((props) => {
         >
             <HappierProgress
                 testID={props.testID ? `${props.testID}:track` : undefined}
-                fillTestID={props.testID ? `${props.testID}:fill` : undefined}
-                renderFill={props.animated ? (percentage) => (
-                    <AnimatedMeterFill percentage={percentage} color={fillColor}
-                        testID={props.testID ? `${props.testID}:fill` : undefined} />
-                ) : undefined}
+                fillTestID={fillTestID}
+                renderFill={renderAnimatedFill}
                 value={fill}
                 label={props.progressAccessibilityLabel ?? ''}
                 semantics={props.progressAccessibilityLabel ? 'progress' : 'none'}
@@ -108,7 +128,7 @@ export const MeterBar = React.memo<MeterBarProps>((props) => {
                 fillOpacity={props.fillOpacity}
                 fillPattern={props.fillPattern}
                 trackColor={trackColor}
-                style={{ width: '100%' }}
+                style={FULL_WIDTH_STYLE}
             />
             {props.caption != null ? (
                 typeof props.caption === 'string' || typeof props.caption === 'number' ? (

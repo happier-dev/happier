@@ -35,24 +35,31 @@ final class HappierComposerInputView: ExpoView {
       guard let self else { return }
       var payload: [String: Any] = ["text": text, "selection": selection, "eventCount": self.input.eventCount, "references": self.input.referenceSnapshots()]
       if let history { payload["history"] = history }
-      self.onComposerChange(self.withCaret(payload))
+      self.applyCaret(to: &payload)
+      self.onComposerChange(payload)
     }
     input.onHistoryDiscard = { [weak self] ids in self?.onComposerHistoryDiscard(["ids": ids]) }
     input.onSelection = { [weak self] selection in
       guard let self, !self.applyingControlledProps else { return }
-      self.onComposerSelection(self.withCaret(["selection": selection]))
+      var payload: [String: Any] = ["selection": selection]
+      self.applyCaret(to: &payload)
+      self.onComposerSelection(payload)
     }
     input.onKeyPress = { [weak self] payload in self?.onComposerKeyPress(payload) }
     input.onSubmitEditing = { [weak self] payload in self?.onComposerSubmitEditing(payload) }
     input.onFocus = { [weak self] in
       guard let self else { return }
-      self.onComposerFocus(self.withCaret([:]))
+      var payload: [String: Any] = [:]
+      self.applyCaret(to: &payload)
+      self.onComposerFocus(payload)
     }
     input.onBlur = { [weak self] in self?.onComposerBlur([:]) }
     input.onContentHeightChange = { [weak self] height in self?.onComposerContentHeightChange(["height": height]) }
     input.onScroll = { [weak self] y in
       guard let self else { return }
-      self.onComposerScroll(self.withCaret(["y": y]))
+      var payload: [String: Any] = ["y": y]
+      self.applyCaret(to: &payload)
+      self.onComposerScroll(payload)
     }
     input.onReferencePress = { [weak self] ref in self?.onComposerReferencePress(["ref": ref]) }
     input.onDecorationPress = { [weak self] url in self?.onComposerDecorationPress(["url": url]) }
@@ -72,14 +79,16 @@ final class HappierComposerInputView: ExpoView {
       : false
     if let decorations { input.setDecorations(decorations) }
     applyingControlledProps = false
-    if documentMutated { onComposerSelection(withCaret(["selection": input.sourceSelection])) }
+    if documentMutated {
+      var payload: [String: Any] = ["selection": input.sourceSelection]
+      applyCaret(to: &payload)
+      onComposerSelection(payload)
+    }
   }
 
-  private func withCaret(_ payload: [String: Any]) -> [String: Any] {
-    guard let rect = input.sourceCaretRect(), let left = rect["x"], let top = rect["y"], let height = rect["height"] else { return payload }
-    var result = payload
-    result["caretRect"] = ["left": left, "top": top, "height": height]
-    return result
+  private func applyCaret(to payload: inout [String: Any]) {
+    guard let rect = input.sourceCaretFrame() else { return }
+    payload["caretRect"] = ["left": Double(rect.minX), "top": Double(rect.minY), "height": Double(rect.height)]
   }
 
   override func layoutSubviews() {

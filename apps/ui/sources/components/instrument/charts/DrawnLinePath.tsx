@@ -1,6 +1,6 @@
 import * as React from 'react';
-import { Canvas, Path as SkiaPath, Skia } from '@shopify/react-native-skia';
-import { useDerivedValue, useSharedValue, withTiming, Easing } from 'react-native-reanimated';
+import { Canvas, Path as SkiaPath, Skia, type SkPath } from '@shopify/react-native-skia';
+import { useSharedValue, withTiming, Easing } from 'react-native-reanimated';
 
 import { INSTRUMENT_DURATIONS } from '../motion/motionTokens';
 import { useMotionPreferences } from '../motion/useMotionPreferences';
@@ -29,6 +29,45 @@ export type DrawnLinePathProps = Readonly<{
     testID?: string;
 }>;
 
+const SkiaDrawnLinePath = React.memo(function SkiaDrawnLinePath(props: Readonly<{
+    skPath: SkPath;
+    width: number;
+    height: number;
+    color: string;
+    strokeWidth: number;
+    animateOnMount: boolean;
+    testID?: string;
+}>) {
+    const end = useSharedValue(props.animateOnMount ? 0 : 1);
+    React.useEffect(() => {
+        if (!props.animateOnMount) return;
+        end.value = withTiming(1, {
+            duration: INSTRUMENT_DURATIONS.entranceEmphasis,
+            easing: Easing.bezier(0.2, 0, 0, 1),
+        });
+        // Entrance plays at most ONCE per mount by design.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+    const canvasStyle = React.useMemo(
+        () => ({ width: props.width, height: props.height }),
+        [props.height, props.width],
+    );
+    return (
+        <Canvas testID={props.testID} style={canvasStyle}>
+            <SkiaPath
+                path={props.skPath}
+                style="stroke"
+                strokeWidth={props.strokeWidth}
+                strokeCap="round"
+                strokeJoin="round"
+                color={props.color}
+                start={0}
+                end={end}
+            />
+        </Canvas>
+    );
+});
+
 export const DrawnLinePath = React.memo(function DrawnLinePath(props: DrawnLinePathProps) {
     const motion = useMotionPreferences();
     const animateOnMount = props.animateOnMount ?? true;
@@ -37,21 +76,9 @@ export const DrawnLinePath = React.memo(function DrawnLinePath(props: DrawnLineP
         () => (motion.effectsEnabled ? Skia?.Path?.MakeFromSVGString?.(props.path) ?? null : null),
         [motion.effectsEnabled, props.path],
     );
+    React.useEffect(() => () => { skPath?.dispose?.(); }, [skPath]);
 
-    const end = useSharedValue(animateOnMount ? 0 : 1);
-    const trim = useDerivedValue(() => end.value);
-    const useTrim = skPath !== null;
-    React.useEffect(() => {
-        if (!useTrim || !animateOnMount) return;
-        end.value = withTiming(1, {
-            duration: INSTRUMENT_DURATIONS.entranceEmphasis,
-            easing: Easing.bezier(0.2, 0, 0, 1),
-        });
-        // Entrance plays at most ONCE per mount by design.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [useTrim]);
-
-    if (!useTrim) {
+    if (skPath === null) {
         return (
             <LineFade
                 path={props.path}
@@ -67,17 +94,14 @@ export const DrawnLinePath = React.memo(function DrawnLinePath(props: DrawnLineP
     }
 
     return (
-        <Canvas testID={props.testID} style={{ width: props.width, height: props.height }}>
-            <SkiaPath
-                path={skPath}
-                style="stroke"
-                strokeWidth={props.strokeWidth ?? 1.5}
-                strokeCap="round"
-                strokeJoin="round"
-                color={props.color}
-                start={0}
-                end={trim}
-            />
-        </Canvas>
+        <SkiaDrawnLinePath
+            skPath={skPath}
+            width={props.width}
+            height={props.height}
+            color={props.color}
+            strokeWidth={props.strokeWidth ?? 1.5}
+            animateOnMount={animateOnMount}
+            testID={props.testID}
+        />
     );
 });

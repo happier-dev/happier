@@ -9,6 +9,11 @@ import android.widget.EditText
 import java.lang.ref.WeakReference
 
 object HappierHardwareKeyboardShortcutsBridge {
+  private val LOWER_LETTER_KEYS = Array(26) { ('a'.code + it).toChar().toString() }
+  private val DIGIT_KEYS = Array(10) { ('0'.code + it).toChar().toString() }
+  private val CODE_LETTER_NAMES = Array(26) { "Key${('A'.code + it).toChar()}" }
+  private val CODE_DIGIT_NAMES = Array(10) { "Digit${('0'.code + it).toChar()}" }
+
   @Volatile
   private var enabled = false
 
@@ -56,20 +61,21 @@ object HappierHardwareKeyboardShortcutsBridge {
     // stay native without allocating payloads or crossing the JS bridge unless
     // explicitly registered in nativeConsumableEventSignatures.
     if (!shouldEmit(key, shift, ctrl, meta, alt, isEditableTarget) && !consumed) return false
-    val payload = mapOf(
-      "key" to key,
-      "code" to codeName(event.keyCode),
-      "characters" to charactersForKey(key),
-      "modifiers" to mapOf(
-        "shift" to shift,
-        "ctrl" to ctrl,
-        "meta" to meta,
-        "alt" to alt
-      ),
-      "repeat" to (event.repeatCount > 0),
-      "target" to "activity",
-      "isEditableTarget" to isEditableTarget
-    )
+    val modifiers = HashMap<String, Boolean>(6).apply {
+      put("shift", shift)
+      put("ctrl", ctrl)
+      put("meta", meta)
+      put("alt", alt)
+    }
+    val payload = HashMap<String, Any>(10).apply {
+      put("key", key)
+      put("code", codeName(event.keyCode))
+      put("characters", charactersForKey(key))
+      put("modifiers", modifiers)
+      put("repeat", event.repeatCount > 0)
+      put("target", "activity")
+      put("isEditableTarget", isEditableTarget)
+    }
     module.emitHardwareKey(payload)
     return consumed
   }
@@ -94,10 +100,8 @@ object HappierHardwareKeyboardShortcutsBridge {
   }
 
   private fun normalizedPrintableKey(keyCode: Int): String? = when {
-    keyCode in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z ->
-      ('a'.code + (keyCode - KeyEvent.KEYCODE_A)).toChar().toString()
-    keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 ->
-      ('0'.code + (keyCode - KeyEvent.KEYCODE_0)).toChar().toString()
+    keyCode in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> LOWER_LETTER_KEYS[keyCode - KeyEvent.KEYCODE_A]
+    keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> DIGIT_KEYS[keyCode - KeyEvent.KEYCODE_0]
     keyCode == KeyEvent.KEYCODE_PERIOD -> "."
     keyCode == KeyEvent.KEYCODE_LEFT_BRACKET -> "["
     keyCode == KeyEvent.KEYCODE_RIGHT_BRACKET -> "]"
@@ -106,10 +110,8 @@ object HappierHardwareKeyboardShortcutsBridge {
   }
 
   private fun codeNameForPrintableKey(keyCode: Int): String = when {
-    keyCode in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z ->
-      "Key${('A'.code + (keyCode - KeyEvent.KEYCODE_A)).toChar()}"
-    keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 ->
-      "Digit${('0'.code + (keyCode - KeyEvent.KEYCODE_0)).toChar()}"
+    keyCode in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> CODE_LETTER_NAMES[keyCode - KeyEvent.KEYCODE_A]
+    keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> CODE_DIGIT_NAMES[keyCode - KeyEvent.KEYCODE_0]
     keyCode == KeyEvent.KEYCODE_PERIOD -> "Period"
     keyCode == KeyEvent.KEYCODE_LEFT_BRACKET -> "BracketLeft"
     keyCode == KeyEvent.KEYCODE_RIGHT_BRACKET -> "BracketRight"

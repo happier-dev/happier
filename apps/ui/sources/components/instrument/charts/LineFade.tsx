@@ -23,14 +23,14 @@ export type LineFadeProps = Readonly<{
     testID?: string;
 }>;
 
-/** The incumbent single opacity engine, also used around filled chart ink. */
-export const ChartInkFade = React.memo(function ChartInkFade(props: Readonly<{
-    children: React.ReactNode; animateEntrance: boolean; durationMs?: number; testID?: string;
+const STATIC_VISIBLE_STYLE = Object.freeze({ opacity: 1 });
+
+const ChartInkFadeAnimated = React.memo(function ChartInkFadeAnimated(props: Readonly<{
+    children: React.ReactNode; durationMs?: number; testID?: string;
 }>) {
-    const opacity = useSharedValue(props.animateEntrance ? 0 : 1);
+    const opacity = useSharedValue(0);
 
     React.useEffect(() => {
-        if (!props.animateEntrance) return;
         opacity.value = withTiming(1, {
             duration: props.durationMs ?? INSTRUMENT_DURATIONS.entrance,
         });
@@ -38,12 +38,30 @@ export const ChartInkFade = React.memo(function ChartInkFade(props: Readonly<{
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    const style = useAnimatedStyle(() => ({ opacity: opacity.value }));
+    const style = useAnimatedStyle(() => ({ opacity: opacity.value }), [opacity]);
 
     return (
         <Animated.View testID={props.testID} style={style}>
             {props.children}
         </Animated.View>
+    );
+});
+
+/** The incumbent single opacity engine, also used around filled chart ink. */
+export const ChartInkFade = React.memo(function ChartInkFade(props: Readonly<{
+    children: React.ReactNode; animateEntrance: boolean; durationMs?: number; testID?: string;
+}>) {
+    if (!props.animateEntrance) {
+        return (
+            <Animated.View testID={props.testID} style={STATIC_VISIBLE_STYLE}>
+                {props.children}
+            </Animated.View>
+        );
+    }
+    return (
+        <ChartInkFadeAnimated durationMs={props.durationMs} testID={props.testID}>
+            {props.children}
+        </ChartInkFadeAnimated>
     );
 });
 
