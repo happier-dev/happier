@@ -1,4 +1,5 @@
 import { ProviderEndpointTemplateV1Schema } from '@happier-dev/protocol/providers/contributions';
+import { resolveProviderCatalogProbePathV1 } from '@happier-dev/protocol/providers/catalog/descriptorV1';
 
 import type { ResolvedProviderConnectionRecord } from './types';
 
@@ -41,7 +42,17 @@ export function projectProviderModelLoadCapability(record: ResolvedProviderConne
 /** Bound family declarations supply cold model facts until the Gateway observes membership. */
 export function resolveProviderSourceCatalog(record: ResolvedProviderConnectionRecord): ResolvedProviderSourceFacts['catalog'] {
   const catalog = record.source.kind === 'contribution' ? record.source.definition.catalog : record.source.template.catalog;
-  if (record.deployment.kind !== 'managedLocal') return catalog;
+  if (record.deployment.kind !== 'managedLocal') {
+    if (!('probes' in catalog) || !catalog.probes.some(probe => probe.pathBase !== undefined)) return catalog;
+    const probes = catalog.probes.flatMap(probe => {
+      if (probe.pathBase === undefined) return [probe];
+      const endpoint = record.endpoints.find(endpoint => endpoint.endpointTemplateId === probe.endpointTemplateId);
+      if (!endpoint) return [];
+      const path = resolveProviderCatalogProbePathV1(probe, endpoint.normalizedUrl);
+      return [{ ...probe, path, pathBase: undefined }];
+    });
+    return { ...catalog, probes };
+  }
   const purposes = new Set(record.deployment.purposeBindingIntents.bindings.map(binding => binding.purpose.purpose));
   const familyModels = record.deployment.managedRuntime.connectedAccounts
     .filter(family => purposes.has(family.purpose))

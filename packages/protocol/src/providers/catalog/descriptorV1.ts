@@ -64,7 +64,7 @@ export function readBundledProviderCatalogParserFactV1<T>(
   return isBundledProviderCatalogParserV1(parser) ? factsByParser[parser] : null;
 }
 
-export const ProviderCatalogProbeV1Schema = lazyZodSchema(() => z.strictObject({
+const originCatalogProbeFields = () => ({
   endpointTemplateId: ProviderLocalIdSchema,
   path: ProviderOriginRelativePathSchema,
   parser: ProviderCatalogParserV1Schema,
@@ -73,8 +73,23 @@ export const ProviderCatalogProbeV1Schema = lazyZodSchema(() => z.strictObject({
    * The declaring Provider owns this fact independently of parser identity.
    */
   reportsModelLoadState: z.optional(z.boolean()),
-}));
+});
+export const ProviderCatalogProbeV1Schema = lazyZodSchema(() => z.strictObject(originCatalogProbeFields()));
 export type ProviderCatalogProbeV1 = z.infer<typeof ProviderCatalogProbeV1Schema>;
+
+const ContributedCatalogProbeSchema = lazyZodSchema(() => z.strictObject({
+  ...originCatalogProbeFields(),
+  /** Resolve the declared suffix beside an external endpoint's final path segment. */
+  pathBase: z.optional(z.literal('endpoint-parent')),
+}));
+
+/** Materialize an external probe path before authorizing or fingerprinting its request. */
+export function resolveProviderCatalogProbePathV1(probe: z.infer<typeof ContributedCatalogProbeSchema>, endpointUrl: string): string {
+  if (probe.pathBase === undefined) return probe.path;
+  const { pathname } = new URL(endpointUrl);
+  const endpointPath = pathname.replace(/\/$/u, '');
+  return ProviderOriginRelativePathSchema.parse(endpointPath.slice(0, endpointPath.lastIndexOf('/')) + probe.path);
+}
 
 /**
  * Stable semantic identity for a Provider's dynamic catalog source. This is
@@ -117,7 +132,7 @@ const StaticCatalogSchema = lazyZodSchema(() => z.strictObject({
 const ProbeCatalogSchema = lazyZodSchema(() => z.strictObject({
   source: z.literal('probe'),
   manualModelPolicy: z.enum(['allowed', 'catalog-only']),
-  probes: z.array(ProviderCatalogProbeV1Schema).check(z.minLength(1)),
+  probes: z.array(ContributedCatalogProbeSchema).check(z.minLength(1)),
   sourceRegistryVersion: z.optional(ProviderCatalogSourceRegistryVersionV1Schema),
 }));
 const StaticProbeCatalogSchema = lazyZodSchema(() => z.strictObject({
@@ -125,7 +140,7 @@ const StaticProbeCatalogSchema = lazyZodSchema(() => z.strictObject({
   manualModelPolicy: z.enum(['allowed', 'catalog-only']),
   membershipPolicy: z.optional(ProviderCatalogMembershipPolicyV1Schema),
   staticModels: z.array(ProviderModelDescriptorV1Schema).check(z.minLength(1)),
-  probes: z.array(ProviderCatalogProbeV1Schema).check(z.minLength(1)),
+  probes: z.array(ContributedCatalogProbeSchema).check(z.minLength(1)),
   sourceRegistryVersion: z.optional(ProviderCatalogSourceRegistryVersionV1Schema),
 }));
 

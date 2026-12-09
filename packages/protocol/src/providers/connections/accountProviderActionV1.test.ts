@@ -262,6 +262,32 @@ describe('shared Provider Account Action producer', () => {
     })] } });
   });
 
+  it('can make a manual custom copy of a Provider with a plugin-only catalog', async () => {
+    const contributionKey = 'acme.provider/gateway';
+    const endpoint = customTemplate.endpointTemplates[0]!;
+    const definition = ProviderContributionV1Schema.parse({ ...customTemplate,
+      id: 'gateway', name: 'Gateway', kind: 'aggregator',
+      catalog: { source: 'probe', manualModelPolicy: 'allowed', probes: [
+        { endpointTemplateId: endpoint.id, path: '/models', parser: 'acme-catalog' },
+      ] },
+    });
+    const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_plugin_catalog',
+      source: { kind: 'contribution', contributionKey }, role: 'named', displayName: 'Gateway', displayNameMode: 'custom',
+      revision: 0, createdAt: 1, updatedAt: 1 });
+    const row = accountRow({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection],
+      manualModelsByConnectionId: { [connection.id]: [{ id: 'manual-model', addedAt: 1 }] } });
+    row.setDefinitions([{ contributionKey, definition, provenance: 'external' }]);
+    const newConnectionId = 'pc_custom_catalog';
+    expect(await row.execute(parseProviderActionRequestV1('providers.connections.duplicate', {
+      action: 'duplicate', connectionId: connection.id, newConnectionId, displayName: 'Copy', mode: 'asCustom',
+    }), {})).toMatchObject({ ok: true });
+    const copied = row.catalog.connections.find(connection => connection.id === newConnectionId);
+    expect(copied?.source).toMatchObject({ kind: 'custom', template: {
+      catalog: { source: 'manual', manualModelPolicy: 'allowed' },
+    } });
+    expect(row.catalog.manualModelsByConnectionId[newConnectionId]).toEqual([{ id: 'manual-model', addedAt: 1 }]);
+  });
+
   it.each([false, true])('duplicates an inherited-name connection using only stored model rows (stored: %s)', async stored => {
     const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'toString', source: { kind: 'custom', template: customTemplate },
       role: 'named', displayName: 'Custom', displayNameMode: 'custom', revision: 0, createdAt: 1, updatedAt: 1 });

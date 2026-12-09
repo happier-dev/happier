@@ -34,11 +34,13 @@ export function createProviderCustomCopyTemplateV1(input: Readonly<{
         statefulResponses: 'unknown' as const, reasoningControls: 'unknown' as const } };
   });
   const probes = 'probes' in definition.catalog ? definition.catalog.probes : [];
-  if (probes.some(probe => !isBundledProviderCatalogParserV1(probe.parser))) {
+  const bundledProbes = probes.filter(probe =>
+    isBundledProviderCatalogParserV1(probe.parser) && !('pathBase' in probe && probe.pathBase !== undefined));
+  if (bundledProbes.length !== probes.length && definition.catalog.manualModelPolicy !== 'allowed') {
     throw createProviderErrorV1('provider_connection_invalid', context);
   }
   return CustomProviderTemplateV1Schema.parse({ v: 1, name: input.displayName, endpointTemplates,
     ...(definition.credential ? { credential: { ...definition.credential, transports } } : {}),
-    catalog: probes.length ? { source: 'probe', manualModelPolicy: definition.catalog.manualModelPolicy, probes }
+    catalog: bundledProbes.length ? { source: 'probe', manualModelPolicy: definition.catalog.manualModelPolicy, probes: bundledProbes }
       : { source: 'manual', manualModelPolicy: 'allowed' } });
 }

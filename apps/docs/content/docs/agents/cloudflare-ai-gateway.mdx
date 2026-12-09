@@ -64,7 +64,7 @@ from the model metadata you declare, rather than guessed catalog facts.
 1. Set the Chat endpoint to `https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1`.
 2. Set the public `cf-aig-gateway-id` header to your gateway id. Missing routing information leaves this endpoint unready.
 3. Bind a Cloudflare API token with Workers AI Read permission as the connection's API key. A token used for both native endpoints and account Chat needs both endpoint permissions.
-4. Enter the exact prefixed wire model id, such as `openai/gpt-4.1`, and confirm the experimental pairing.
+4. Refresh the catalog and select a text model, or enter the exact prefixed wire model id, such as `openai/gpt-4.1`. Confirm the experimental pairing.
 5. Run a streaming test turn with a tool and inspect its continuation.
 
 An isolated OpenCode 1.19.0/Linux check completed a real Read and streamed
@@ -80,6 +80,10 @@ requires Workers AI Read for account Chat and bills third-party models through
 Unified Billing. Account Chat does not inherit the native endpoints' stored-BYOK
 contract. The default prepaid-billing restriction stays on until you explicitly
 review a different policy; a vendor refusal never triggers a billing fallback.
+
+Happier reads the language model pages from the Cloudflare account catalog
+using your bound token. If catalog access is refused, check the token and
+account ID. You can still add a supported model ID manually. [Cloudflare catalog](https://developers.cloudflare.com/ai/models/)
 
 ## Configure account Responses and Messages
 

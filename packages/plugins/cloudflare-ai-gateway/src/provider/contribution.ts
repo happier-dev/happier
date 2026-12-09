@@ -1,4 +1,5 @@
 import type { ProviderContribution } from '@happier-dev/plugin-sdk/providers';
+import { CLOUDFLARE_AI_CATALOG_FORMAT } from './catalog.js';
 
 const publicHeaders = {
   'cf-aig-collect-log': 'false',
@@ -109,7 +110,11 @@ export const CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION = {
       destination: accountBearer,
     }],
   },
-  catalog: { source: 'manual', manualModelPolicy: 'allowed' },
+  catalog: {
+    source: 'probe', manualModelPolicy: 'allowed',
+    probes: [{ endpointTemplateId: 'cloudflare-chat', path: '/catalog/models?page=1&per_page=100',
+      pathBase: 'endpoint-parent', parser: CLOUDFLARE_AI_CATALOG_FORMAT }],
+  },
 } satisfies ProviderContribution;
 
 const accountRoutingEndpoint = {

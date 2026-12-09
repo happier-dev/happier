@@ -52,6 +52,57 @@ type MutableProbeModelFixture = {
 };
 
 describe('provider probe HTTP client', () => {
+  it('reads every declared catalog page through the same endpoint', async () => {
+    const calls: string[] = [];
+    const client = createProviderProbeHttpClient({
+      resolveAddresses: async () => ['93.184.216.34'],
+      transport: async (request) => {
+        const url = new URL(request.url);
+        calls.push(url.href);
+        const page = Number(url.searchParams.get('page'));
+        return response({ body: Buffer.from(JSON.stringify({ page, id: `page-${page}` })) });
+      },
+    });
+    const { catalog } = await client.getCatalog({
+      endpointUrl: 'https://models.example/account',
+      path: '/account/catalog?per_page=1&page=1',
+      parser: 'paged-fixture',
+      contributedCatalogParsers: {
+        'paged-fixture': (body) => {
+          const { id, page } = body as { id: string; page: number };
+          return { models: [{ id }], pagination: { requestParameter: 'page', page, itemsOnPage: 1, totalItems: 2 } };
+        },
+      },
+      publicHeaders: {},
+      ...authorizedDestination,
+    });
+    expect(catalog.models).toEqual([{ id: 'page-1' }, { id: 'page-2' }]);
+    expect(calls).toEqual([
+      'https://models.example/account/catalog?per_page=1&page=1',
+      'https://models.example/account/catalog?per_page=1&page=2',
+    ]);
+  });
+
+  it('refuses an incomplete catalog when the vendor repeats an earlier page', async () => {
+    const client = createProviderProbeHttpClient({
+      resolveAddresses: async () => ['93.184.216.34'],
+      transport: async () => response(),
+    });
+    await expect(client.getCatalog({
+      endpointUrl: 'https://models.example/account',
+      path: '/account/catalog?page=1',
+      parser: 'paged-fixture',
+      contributedCatalogParsers: {
+        'paged-fixture': () => ({
+          models: [{ id: 'page-1' }],
+          pagination: { requestParameter: 'page', page: 1, itemsOnPage: 1, totalItems: 2 },
+        }),
+      },
+      publicHeaders: {},
+      ...authorizedDestination,
+    })).rejects.toMatchObject({ code: 'provider_probe_response_invalid' });
+  });
+
   it('preserves the declared upstream identity from an OpenAI-compatible catalog', async () => {
     const client = createProviderProbeHttpClient({
       resolveAddresses: async () => ['93.184.216.34'],

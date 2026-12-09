@@ -491,10 +491,10 @@ and [routing tiers](https://kilo.ai/docs/gateway/models-and-providers).
 
 The development integration uses the ordinary descriptor-backed connection,
 Saved Secret, Agent compatibility and Team source owners. It has no Cloudflare
-runtime, router, Connected Account or usage meter. The initial catalog is manual;
-local binding readiness is not a remote authentication result and unsupported
-probe/refresh requests make no vendor call. Runtime and tenant evidence remain
-separate from declaration and documentation presence.
+runtime, router, Connected Account or usage meter. Only account Chat declares
+a dynamic catalog. The remaining endpoint families keep their declared catalogs.
+Local binding readiness describes local configuration. Refresh the catalog to
+check whether Cloudflare accepts the account token.
 
 The fixed Messages endpoint requires a connection address under
 `https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/anthropic` and an
@@ -530,8 +530,12 @@ completed an isolated streaming Read/tool-result continuation using
 `openai/gpt-4.1`; its native title request preserved the same policy too. This
 proves that native configuration, not vendor entitlement or Workers AI model
 tool capability. Other Agent/model combinations remain unmeasured, and the
-manual catalog and unknown capability facts keep consent experimental. The
-[account REST contract](https://developers.cloudflare.com/ai-gateway/usage/rest-api/)
+unknown capability facts keep consent experimental. The catalog reads all pages
+of `/client/v4/accounts/<account>/ai/catalog/models` using the connection's bound
+Workers AI bearer. It exposes text-generation models and keeps manual IDs
+available for aliases and routes. The shared Provider probe derives the catalog
+path from the admitted account URL and authorizes each page on that same URL.
+The [account REST contract](https://developers.cloudflare.com/ai-gateway/usage/rest-api/)
 bills third-party inference through Unified Billing; it does not promise the
 native endpoints' stored-BYOK behavior. These
 families have distinct endpoint/auth/model contracts, so an ordinary address
@@ -543,8 +547,7 @@ is not offered.
 **Cloudflare AI Gateway (Account)** applies that account endpoint, routing
 header and Workers AI Read bearer contract to OpenAI Responses and Anthropic
 Messages. It preserves the vendor model ID and uses the existing manual
-catalog until the Cloudflare catalog can be read through the configured
-credential. Actual protocol and tool support depend on the tenant and model.
+catalog. Actual protocol and tool support depend on the tenant and model.
 Use the account Chat endpoint for a published `dynamic/<route>` model. A
 `custom/<alias>` model can use account Chat, Responses or Messages when the
 alias has a target compatible with that protocol. Both names resolve within the

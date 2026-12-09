@@ -708,6 +708,9 @@ export const ProviderContributionV1Schema = lazyZodSchema(() => z.strictObject({
   if ('probes' in value.catalog) {
     value.catalog.probes.forEach((probe, index) => {
       if (!endpointIds.has(probe.endpointTemplateId)) ctx.addIssue({ code: 'custom', path: ['catalog', 'probes', index, 'endpointTemplateId'], message: 'Catalog probe endpoint is not declared' });
+      if (probe.pathBase !== undefined && value.managedRuntime?.endpointTemplateIds.includes(probe.endpointTemplateId)) {
+        ctx.addIssue({ code: 'custom', path: ['catalog', 'probes', index, 'pathBase'], message: 'Endpoint-relative catalog probes require an external endpoint' });
+      }
     });
   }
   if (value.modelLoad) {

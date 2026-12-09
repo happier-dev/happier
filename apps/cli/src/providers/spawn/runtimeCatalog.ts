@@ -27,6 +27,7 @@ import {
   type ResolveManagedProviderPurposeBindingIntent,
 } from '../managed/resolvePurposeBindingSnapshot';
 import { createProviderCatalogRefreshFingerprint } from '../probe/catalog';
+import { resolveProviderSourceCatalog } from '../registry/sourceFacts';
 import { isRemoteProviderGatewayPlacement } from '../managed/gatewayPlacement';
 import type { SavedSecretCatalogResourceInputV1, SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
 import type { RuntimeProviderSavedSecretAdmission } from './runtimeCredential';
@@ -191,9 +192,7 @@ export async function resolveProviderRuntimeCatalogSelectionObservation(
   });
   if (resolution.status !== 'resolved' || !resolution.record.authorization.authorized) return null;
   const record = resolution.record;
-  const catalog = record.source.kind === 'contribution'
-    ? record.source.definition.catalog
-    : record.source.template.catalog;
+  const catalog = resolveProviderSourceCatalog(record);
   if (!('probes' in catalog) || catalog.probes.length === 0) return null;
 
   if (record.deployment.kind === 'managedLocal') {

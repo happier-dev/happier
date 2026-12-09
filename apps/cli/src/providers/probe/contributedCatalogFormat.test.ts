@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import { ProviderContributionV1Schema } from '@happier-dev/protocol';
+import { DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnectionIdSchema, ProviderContributionV1Schema } from '@happier-dev/protocol';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { PLUGIN_MANIFEST as cloudflareManifest, activate as activateCloudflare } from '../../../../../packages/plugins/cloudflare-ai-gateway/src/manifest';
 import { PLUGIN_MANIFEST as vercelManifest, activate as activateVercel } from '../../../../../packages/plugins/vercel-ai-gateway/src/manifest';
 import vercelCatalog from '../../../../../packages/plugins/vercel-ai-gateway/src/provider/catalog/fixtures/catalog.json';
 import { PLUGIN_MANIFEST as ollamaManifest, activate as activateOllama } from '../../../../../packages/plugins/ollama/src/manifest';
@@ -12,6 +13,8 @@ import { PLUGIN_MANIFEST as openrouterManifest } from '../../../../../packages/p
 import { CLAUDE_PLUGIN, PLUGIN_MANIFEST as claudeManifest } from '../../../../../packages/plugins/claude/src/manifest';
 import { parseProviderCatalogResponse } from './parsers';
 import { createProviderLocalCatalogFallbackRunner } from './localCommand';
+import { resolveProviderConnectionForMachine } from '../registry/resolve';
+import { resolveProviderSourceCatalog } from '../registry/sourceFacts';
 
 import {
   createProviderProbeHttpClient,
@@ -232,6 +235,61 @@ describe('externally contributed Provider catalog format', () => {
       expect(result.catalog.models).toEqual([{
         id: 'gemma4:31b', capabilities: { toolRoundTrips: 'supported', reasoningControls: 'supported' },
       }]);
+    } finally { await plugin.dispose(); }
+  });
+
+  it('reads Cloudflare account catalog pages and retains text-model IDs and context limits', async () => {
+    const plugin = await createPluginTestkit({ manifest: cloudflareManifest, module: { activate: activateCloudflare } });
+    try {
+      const provider = ProviderContributionV1Schema.parse(cloudflareManifest.contributes?.providers?.find(entry => entry.id === 'cloudflare-ai-gateway'));
+      const endpointUrl = 'https://api.cloudflare.com/client/v4/accounts/sample/ai/v1';
+      const pluginId = cloudflareManifest.id;
+      const contributionKey = `${pluginId}/${provider.id}`;
+      const connectionId = ProviderConnectionIdSchema.parse('pc_cloudflare');
+      const connection = resolveProviderConnectionForMachine({
+        connectionId, machineId: 'machine-a',
+        providerSettings: { ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [{
+          v: 1, id: connectionId, source: { kind: 'contribution', contributionKey }, deployment: { kind: 'external' }, role: 'named',
+          displayName: 'Cloudflare', displayNameMode: 'automatic', revision: 1, createdAt: 1, updatedAt: 1,
+          endpointOverrides: [{ endpointTemplateId: 'cloudflare-chat', baseUrl: endpointUrl,
+            publicHeaders: { 'cf-aig-gateway-id': 'gateway' } }],
+        }] },
+        registry: { providersByContributionKey: new Map([[contributionKey, { definition: provider, pluginId,
+          identity: { pluginId, localId: provider.id }, provenance: 'first_party', source: { kind: 'bundled' },
+        }]]) },
+        dnsEvidenceByEndpointUrl: new Map([[endpointUrl, ['93.184.216.34']]]),
+      });
+      if (connection.status !== 'resolved') throw new Error('Expected the Cloudflare account connection');
+      const source = resolveProviderSourceCatalog(connection.record);
+      const probe = source.source === 'probe' ? source.probes[0] : undefined;
+      if (!probe) throw new Error('Expected the materialized Cloudflare catalog probe');
+      const requests: string[] = [];
+      const client = createProviderProbeHttpClient({
+        resolveAddresses: async () => ['93.184.216.34'],
+        transport: async request => {
+          const url = new URL(request.url);
+          requests.push(url.pathname + url.search);
+          const page = Number(url.searchParams.get('page'));
+          const result = page === 1
+            ? [{ model_id: 'openai/gpt-5.5', name: 'GPT-5.5', task: 'Text Generation', context_length: 1_000_000 },
+              { model_id: 'example/embed', name: 'Embed', task: 'Text Embeddings' }]
+            : [{ model_id: '@cf/example/text', name: 'Text', task: 'Text Generation', context_length: null }];
+          return { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify({
+            success: true, result, result_info: { page, count: result.length, total_count: 3, per_page: 100 },
+          })) };
+        },
+      });
+      const { catalog } = await client.getCatalog({ endpointUrl, path: probe.path,
+        parser: probe.parser, contributedCatalogParsers: plugin.registration('providers', provider.id)?.catalogParsers,
+        publicHeaders: {}, authorizeDestination: async () => {} });
+      expect(requests).toEqual([
+        '/client/v4/accounts/sample/ai/catalog/models?page=1&per_page=100',
+        '/client/v4/accounts/sample/ai/catalog/models?page=2&per_page=100',
+      ]);
+      expect(catalog.models).toEqual([
+        { id: 'openai/gpt-5.5', name: 'GPT-5.5', contextWindowTokens: 1_000_000 },
+        { id: '@cf/example/text', name: 'Text' },
+      ]);
     } finally { await plugin.dispose(); }
   });
 

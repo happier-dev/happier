@@ -9,12 +9,20 @@ import { parseAnthropicModelCatalog } from './anthropic.js';
 
 export { providerCatalogFields } from './fields.js';
 
+type ProviderCatalogPage = Readonly<{
+  requestParameter: string;
+  page: number;
+  itemsOnPage: number;
+  totalItems: number;
+}>;
+
 export type ParsedProviderCatalogResponse = Readonly<{
   models: readonly ProviderCatalogProbeModelV1[];
   loadStates: readonly Readonly<{
     modelId: string;
     loadState: ProviderModelLoadStateV1;
   }>[];
+  pagination?: ProviderCatalogPage;
 }>;
 
 function normalizeModels(models: readonly ProviderCatalogProbeModelV1[]): readonly ProviderCatalogProbeModelV1[] {
@@ -73,6 +81,8 @@ export type ProviderCatalogFormatParser = (input: unknown) => Readonly<{
     modelId: string;
     loadState: ProviderModelLoadStateV1;
   }>[];
+  /** One-based numeric paging on the same admitted catalog URL. */
+  pagination?: ProviderCatalogPage;
 }>;
 
 /**
@@ -148,12 +158,20 @@ function normalizeParsedCatalog(
 ): ParsedProviderCatalogResponse {
   const models = providerCatalogFields.array(result.models, 'Provider model list');
   const normalizedModels = normalizeModels(models as readonly ProviderCatalogProbeModelV1[]);
+  const pagination = result.pagination;
+  if (pagination && (!/^[a-zA-Z0-9_-]+$/u.test(pagination.requestParameter)
+    || !Number.isSafeInteger(pagination.page) || pagination.page < 1
+    || !Number.isSafeInteger(pagination.itemsOnPage) || pagination.itemsOnPage < normalizedModels.length
+    || !Number.isSafeInteger(pagination.totalItems) || pagination.totalItems < pagination.itemsOnPage)) {
+    throw new TypeError('Invalid provider catalog pagination');
+  }
   return {
     models: normalizedModels,
     // Load states are contributed data exactly like the model rows: bound and
     // validate them here so an invalid contributed row is reported as an
     // invalid probe response instead of surfacing later as a storage failure.
     loadStates: normalizeLoadStates(result.loadStates, normalizedModels),
+    ...(pagination ? { pagination } : {}),
   };
 }
 

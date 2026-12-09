@@ -679,6 +679,41 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
       const result = await getProjectedJson(input,
         body => parseProviderCatalogResponse(input.parser, body, input.contributedCatalogParsers),
         catalogContainsSensitiveRequestValue);
+      const { pagination } = result.value;
+      if (pagination) {
+        const url = new URL(input.path, input.endpointUrl);
+        const { requestParameter } = pagination;
+        if (result.finalUrl !== url.href || (url.searchParams.get(requestParameter) ?? '1') !== String(pagination.page)) {
+          throw new ProviderProbeClientError('provider_probe_response_invalid');
+        }
+        const models = new Map(result.value.models.map(model => [model.id, model]));
+        const loadStates = [...result.value.loadStates];
+        let compatibilityDiagnostic = result.compatibilityDiagnostic;
+        let pageInfo = pagination;
+        let itemsRead = pagination.itemsOnPage;
+        while (itemsRead < pageInfo.totalItems) {
+          if (pageInfo.itemsOnPage === 0) throw new ProviderProbeClientError('provider_probe_response_invalid');
+          const nextPage = pageInfo.page + 1;
+          url.searchParams.set(requestParameter, String(nextPage));
+          const { value, compatibilityDiagnostic: pageDiagnostic } = await getProjectedJson({
+            ...input, path: `${url.pathname}${url.search}`, followRedirects: false,
+          }, body => parseProviderCatalogResponse(input.parser, body, input.contributedCatalogParsers),
+          catalogContainsSensitiveRequestValue);
+          if (value.pagination?.requestParameter !== requestParameter || value.pagination.page !== nextPage) {
+            throw new ProviderProbeClientError('provider_probe_response_invalid');
+          }
+          pageInfo = value.pagination;
+          itemsRead += pageInfo.itemsOnPage;
+          compatibilityDiagnostic ||= pageDiagnostic;
+          for (const model of value.models) {
+            if (models.has(model.id)) throw new ProviderProbeClientError('provider_probe_response_invalid');
+            models.set(model.id, model);
+          }
+          loadStates.push(...value.loadStates);
+        }
+        return { requestFingerprint, finalUrl: result.finalUrl, compatibilityDiagnostic,
+          catalog: { models: [...models.values()], loadStates } };
+      }
       return { requestFingerprint, finalUrl: result.finalUrl,
         compatibilityDiagnostic: result.compatibilityDiagnostic, catalog: result.value };
     },
