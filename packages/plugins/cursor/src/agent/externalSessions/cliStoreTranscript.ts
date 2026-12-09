@@ -97,7 +97,7 @@ export async function pageCursorCliStoreTranscript(
       if (previous && !verifyOrderedChatRecordPrefix(messageIds, previous)) {
         return { ok: false as const, code: 'source_invalid' as const };
       }
-      const cursor = (position: number) => encode({
+      const cursor = (position: number, atEnd: boolean) => encode({
         v: 1,
         kind: 'cursorCliStore',
         homeDir,
@@ -105,7 +105,7 @@ export async function pageCursorCliStoreTranscript(
         position,
         prefix: hashOrderedChatRecordPrefix(messageIds, position),
         signature,
-        atEnd: position === total,
+        atEnd,
         storePath: canonicalStorePath,
         origin: store.origin,
         metadataPath: store.metadataPath,

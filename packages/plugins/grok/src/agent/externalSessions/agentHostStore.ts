@@ -179,9 +179,9 @@ function pageHostSnapshot(
       request,
       total: ids.length,
       position: prior?.position,
-      cursor: position => encode({
+      cursor: (position, atEnd) => encode({
         v: 3, root, id: session.id, identity: database.identity, rootBlobId: summary.rootBlobId,
-        position, prefix: hashOrderedChatRecordPrefix(ids, position), atEnd: position === ids.length,
+        position, prefix: hashOrderedChatRecordPrefix(ids, position), atEnd,
       } satisfies HostCursor),
       readMessage,
       overflowMessage: 'Grok transcript record exceeds the caller result budget.',

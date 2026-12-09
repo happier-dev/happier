@@ -316,8 +316,8 @@ export async function pageCursorAppTranscript(store: CursorAppStore, request: Ag
       const { bubbleIds, settled: total } = conversation;
       if (previous && !verifyOrderedChatRecordPrefix(bubbleIds, previous, total)) return { ok: false, code: 'source_invalid' } as const;
       const bubble = db.prepare(BUBBLE_FIELDS);
-      const cursor = (position: number) => encodeJson({ v: 1, kind: 'cursorAppStore', dataDir: store.dataDir, id: request.remoteSessionId,
-        position, prefix: hashOrderedChatRecordPrefix(bubbleIds, position), signature, atEnd: position === total } satisfies StoreCursor);
+      const cursor = (position: number, atEnd: boolean) => encodeJson({ v: 1, kind: 'cursorAppStore', dataDir: store.dataDir, id: request.remoteSessionId,
+        position, prefix: hashOrderedChatRecordPrefix(bubbleIds, position), signature, atEnd } satisfies StoreCursor);
       return pageOrderedChatRecords({
         request,
         total,

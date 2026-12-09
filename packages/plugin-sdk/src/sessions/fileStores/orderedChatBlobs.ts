@@ -126,17 +126,18 @@ export function pageOrderedChatRecords(input: Readonly<{
   request: Pick<AgentExternalSessionsPageTranscriptRequest, 'direction' | 'maxItems' | 'maxSerializedBytes' | 'signal'>;
   total: number;
   position?: number;
-  cursor: (position: number) => string;
+  cursor: (position: number, atEnd: boolean) => string;
   readMessage: (index: number) => Pick<OrderedChatBlobMessage, 'items' | 'partial'>;
   overflowMessage: string;
 }>): Promise<AgentExternalSessionsResult<AgentExternalSessionsTranscriptPage>> {
   const { request, total, position, cursor, readMessage, overflowMessage } = input;
-  const tailCursor = cursor(total);
+  const encodeCursor = (position: number) => cursor(position, position === total);
+  const tailCursor = encodeCursor(total);
   const older = request.direction !== 'newer';
   const maxMessages = Math.max(1, request.maxItems);
   const rangeEnd = older ? position ?? total : Math.min(total, (position ?? 0) + maxMessages);
   const rangeStart = older ? Math.max(0, rangeEnd - maxMessages) : position ?? 0;
-  const sampleNextCursor = cursor(older ? rangeStart : rangeEnd);
+  const sampleNextCursor = encodeCursor(older ? rangeStart : rangeEnd);
   const envelopeBytes = Buffer.byteLength(JSON.stringify({
     ok: true as const,
     value: {
@@ -188,7 +189,7 @@ export function pageOrderedChatRecords(input: Readonly<{
     const hasMore = older ? start > 0 : end < total;
     return {
       items,
-      nextCursor: hasMore ? cursor(older ? start : end) : null,
+      nextCursor: hasMore ? encodeCursor(older ? start : end) : null,
       tailCursor,
       hasMore,
       ...(partial ? { diagnostics: [{ code: 'unsupported_native_record', severity: 'required' as const, count: partial, positions: [] }] } : {}),
