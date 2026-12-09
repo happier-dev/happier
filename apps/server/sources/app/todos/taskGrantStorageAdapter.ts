@@ -59,6 +59,12 @@ export async function resolveTaskAudienceInTx(tx: Tx, resourceId: string): Promi
     return resolveResourceGrantAudienceInTx(tx, taskGrantStorageAdapter, resourceId);
 }
 
+/** Project task recipient audiences as a set without repeating admission per task. */
+export async function resolveTaskAudiencesInTx(tx: Tx, resourceIds: readonly string[]): Promise<ReadonlyMap<string, readonly string[]>> {
+    const facts = await taskGrantStorageAdapter.readAccessFactsBatchInTx(tx, resourceIds);
+    return new Map([...facts].map(([id, row]) => [id, resolveResourceGrantAudienceFromFacts(row)]));
+}
+
 export function taskCredentialFactsSelect(actorAccountId?: string) {
     const facts = taskAccessFactsSelect(actorAccountId);
     const grants = facts.grants.select;

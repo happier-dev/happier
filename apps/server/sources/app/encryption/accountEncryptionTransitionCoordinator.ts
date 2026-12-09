@@ -11,10 +11,10 @@ import { ResourceRecipientKeyEnvelopesV1Schema } from '@happier-dev/protocol/tea
 import { type PluginCollectionContentEnvelopeV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 
 import { assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
-import { resolveArtifactAudienceInTx } from "@/app/artifacts/artifactAccessService";
-import { resolveDiscussionAudienceInTx } from "@/app/discussions/access";
-import { resolveTaskAudienceInTx, taskRowsWhere } from '@/app/todos/taskGrantStorageAdapter';
-import { resolveCurrentMachineRecipientAccountIdsInTx } from "@/app/machines/machineAccess";
+import { resolveArtifactAudiencesInTx } from "@/app/artifacts/artifactAccessService";
+import { resolveDiscussionAudiencesInTx } from "@/app/discussions/access";
+import { resolveTaskAudiencesInTx, taskRowsWhere } from '@/app/todos/taskGrantStorageAdapter';
+import { readMachineAudienceAccountIdsForMachinesInTx } from "@/app/machines/machineRecipientWork";
 import { readSessionAccountCursorAudienceInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { getWorkflowPublicationAudienceInTx } from "@/app/workflows/workflowPublicationAudience";
 import { assertAccountActive } from "@/app/auth/accountStatus";
@@ -356,20 +356,28 @@ async function readAccountEncryptionTransitionAudienceInTx(tx: Tx, accountId: st
     );
     const accountIds = new Set([accountId, ...sessionAudience.accountIds]);
     const machines = await tx.machine.findMany({ where: { accountId }, select: { id: true } });
-    for (const machine of machines) {
-        for (const recipient of await resolveCurrentMachineRecipientAccountIdsInTx(tx, machine.id)) accountIds.add(recipient);
+    if (machines.length > 0) {
+        for (const recipients of (await readMachineAudienceAccountIdsForMachinesInTx(tx, machines.map(machine => machine.id))).values()) {
+            for (const recipient of recipients) accountIds.add(recipient);
+        }
     }
     const artifacts = await tx.artifact.findMany({ where: { accountId }, select: { id: true } });
-    for (const artifact of artifacts) {
-        for (const recipient of await resolveArtifactAudienceInTx(tx, artifact.id)) accountIds.add(recipient);
+    if (artifacts.length > 0) {
+        for (const recipients of (await resolveArtifactAudiencesInTx(tx, artifacts.map(artifact => artifact.id))).values()) {
+            for (const recipient of recipients) accountIds.add(recipient);
+        }
     }
     const discussions = await tx.discussion.findMany({ where: { ownerAccountId: accountId }, select: { id: true } });
-    for (const discussion of discussions) {
-        for (const recipient of await resolveDiscussionAudienceInTx(tx, discussion.id)) accountIds.add(recipient);
+    if (discussions.length > 0) {
+        for (const recipients of (await resolveDiscussionAudiencesInTx(tx, discussions.map(discussion => discussion.id))).values()) {
+            for (const recipient of recipients) accountIds.add(recipient);
+        }
     }
     const tasks = await tx.userKVStore.findMany({ where: { accountId, ...taskRowsWhere, grants: { some: {} } }, select: { id: true } });
-    for (const task of tasks) {
-        for (const recipient of await resolveTaskAudienceInTx(tx, task.id)) accountIds.add(recipient);
+    if (tasks.length > 0) {
+        for (const recipients of (await resolveTaskAudiencesInTx(tx, tasks.map(task => task.id))).values()) {
+            for (const recipient of recipients) accountIds.add(recipient);
+        }
     }
     for (const recipient of await readCollectionSharingAudienceInTx(tx, { accountId, deletedAt: null })) accountIds.add(recipient);
     return [...accountIds].sort();

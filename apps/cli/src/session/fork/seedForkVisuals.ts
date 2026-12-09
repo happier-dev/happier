@@ -19,11 +19,14 @@ import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedService
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { logger } from '@/ui/logger';
 import { fetchForkTranscriptSegments, type ForkTranscriptSegment } from '@/session/replay/fetchForkTranscriptSegments';
-import type { ToolCallMessage } from '@happier-dev/session-core/messages';
+import type { Message, ToolCallMessage } from '@happier-dev/session-core/messages';
 import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveTranscriptVisualReference } from '@/session/board/resolveTranscriptVisualReference';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
+
+const FORK_VISUAL_ORIGIN_READ_SCHEMA = createStoredReadSchema(SessionForkVisualOriginV1Schema);
+const FORK_VISUAL_COPY_READ_SCHEMA = createStoredReadSchema(SessionForkVisualCopyV1Schema);
 
 function record(value: unknown): Record<string, unknown> | null {
     return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -51,6 +54,7 @@ async function readSegmentVisualCandidates(params: SeedParams, segment: ForkTran
     const sequence = createRawMessageNormalizationSequenceState();
     const reduceState = createReducer();
     let transcript: OrderedTranscript = { messageIdsOldestFirst: [], messagesById: {} };
+    const reducedById = new Map<string, Message>();
     const rowsByToolId = new Map<string, VisualRow[]>();
     let afterSeq = 0;
     const sourceFork = record(segment.metadata?.forkV1);
@@ -68,7 +72,7 @@ async function readSegmentVisualCandidates(params: SeedParams, segment: ForkTran
                     // Inherited seed rows precede this Session's own segment in the
                     // canonical projection, irrespective of their child storage seq.
                     if (row.seq > cutoffSeqInclusive && (!hasInheritedSeed
-                        || !createStoredReadSchema(SessionForkVisualOriginV1Schema).safeParse(record(raw.meta)?.forkVisualOriginV1).success)) continue;
+                        || !FORK_VISUAL_ORIGIN_READ_SCHEMA.safeParse(record(raw.meta)?.forkVisualOriginV1).success)) continue;
                     const normalized = normalizeRawMessageInSequence({ id: row.id, localId: typeof row.localId === 'string' ? row.localId : null,
                         createdAt: typeof row.createdAt === 'number' ? row.createdAt : 0, seq: row.seq, raw }, sequence);
                     if (!normalized) continue;
@@ -82,7 +86,9 @@ async function readSegmentVisualCandidates(params: SeedParams, segment: ForkTran
                             rowsByToolId.set(toolId, rows);
                         }
                     }
-                    transcript = applyReducedMessages(transcript, reducer(reduceState, [normalized], null).messages);
+                    for (const message of reducer(reduceState, [normalized], null).messages) {
+                        reducedById.set(message.id, message);
+                    }
                 } catch {
                     // One unreadable admitted row does not discard independent completed visuals.
                 }
@@ -93,6 +99,9 @@ async function readSegmentVisualCandidates(params: SeedParams, segment: ForkTran
         }
     } catch (error) {
         logger.debug('[fork] Visual transcript acquisition incomplete', { sourceSessionId: segment.sessionId, error });
+    }
+    if (reducedById.size > 0) {
+        transcript = applyReducedMessages(transcript, [...reducedById.values()]);
     }
     return transcript.messageIdsOldestFirst.flatMap(id => {
         const message = transcript.messagesById[id];
@@ -127,12 +136,27 @@ export async function seedForkVisualCopies(params: SeedParams): Promise<readonly
     const copiedByOrigin = new Map<string, { entry: SessionForkVisualCopyV1; revision: string | null }>();
     const attemptedSources = new Set<string>();
     const lineageIndexBySessionId = new Map(segments.map((segment, index) => [segment.sessionId, index]));
+    const parsedInheritedCopiesBySegment = new WeakMap<ForkTranscriptSegment, readonly SessionForkVisualCopyV1[]>();
+    const readParsedInheritedCopies = (segment: ForkTranscriptSegment): readonly SessionForkVisualCopyV1[] => {
+        const cached = parsedInheritedCopiesBySegment.get(segment);
+        if (cached) return cached;
+        const rawInherited = record(segment.metadata?.forkV1)?.visualCopies;
+        const parsed: SessionForkVisualCopyV1[] = [];
+        if (Array.isArray(rawInherited)) {
+            for (const value of rawInherited) {
+                const candidate = FORK_VISUAL_COPY_READ_SCHEMA.safeParse(value);
+                if (candidate.success) parsed.push(candidate.data);
+            }
+        }
+        parsedInheritedCopiesBySegment.set(segment, parsed);
+        return parsed;
+    };
     const importRows = new Map<string, { lineageIndex: number; sourceSeq: number;
         referencesBySource: Map<string, { originKey: string; reference: Pick<SessionTranscriptSurfaceItemReferenceMemberV1,
             'sourceAddress' | 'sourceItemId' | 'sourceItemRevision' | 'approvalRequestArtifactId'> }>;
         item: { id: string; raw: Record<string, unknown> } }>();
     for (const { message, rows, segment, crypto: sourceCrypto } of candidates) {
-        const originMeta = createStoredReadSchema(SessionForkVisualOriginV1Schema).safeParse(message.meta?.forkVisualOriginV1);
+        const originMeta = FORK_VISUAL_ORIGIN_READ_SCHEMA.safeParse(message.meta?.forkVisualOriginV1);
         const originAddress = originMeta.success
             ? { serverId: originMeta.data.serverId, sessionId: originMeta.data.sessionId }
             : { serverId: configuration.activeServerId, sessionId: segment.sessionId };
@@ -181,11 +205,10 @@ export async function seedForkVisualCopies(params: SeedParams): Promise<readonly
             try {
                 // An inherited raw acknowledgement still names its original Session. The
                 // source fork's settled map points to its independent local Item copy.
-                const inherited = record(segment.metadata?.forkV1)?.visualCopies;
-                const sourceCopy = Array.isArray(inherited) ? inherited.map(value => createStoredReadSchema(SessionForkVisualCopyV1Schema).safeParse(value))
-                    .find(value => value.success && areServerProfileIdentifiersEquivalent(value.data.originServerId, origin.originServerId, resolveServerScopeId)
-                        && value.data.originSessionId === origin.originSessionId && value.data.originItemId === origin.originItemId) : undefined;
-                const sourceItemId = sourceCopy?.success && sourceCopy.data.status === 'copied' ? sourceCopy.data.itemId
+                const sourceCopy = readParsedInheritedCopies(segment).find(value =>
+                    areServerProfileIdentifiersEquivalent(value.originServerId, origin.originServerId, resolveServerScopeId)
+                    && value.originSessionId === origin.originSessionId && value.originItemId === origin.originItemId);
+                const sourceItemId = sourceCopy && sourceCopy.status === 'copied' ? sourceCopy.itemId
                     : reference.address.sessionId === segment.sessionId ? reference.itemId : null;
                 const attemptKey = JSON.stringify([key, segment.sessionId, sourceItemId]);
                 if (!attemptedSources.has(attemptKey)) {

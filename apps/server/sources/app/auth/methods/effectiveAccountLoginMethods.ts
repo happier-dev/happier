@@ -3,6 +3,7 @@ import {
     resolveAuthMethodIdForAccountIdentityProvider,
 } from "@/app/auth/methods/registry";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import type { TeamAuthenticationReadCapture } from '@/app/auth/entry/teamAuthenticationReadCapture';
 
 import type { EffectiveAuthMethodDecision } from "@/app/auth/methods/effectiveAuthMethods";
@@ -135,29 +136,35 @@ export async function readAccountLoginViabilityFactsByAccountIdAfterProviderRemo
 ): Promise<ReadonlyMap<string, AccountLoginViabilityFacts>> {
     const accountIds = [...new Set(input.accountIds.map((id) => id.trim()).filter(Boolean))];
     if (accountIds.length === 0) return new Map();
-    const accounts = await tx.account.findMany({
-        where: { id: { in: accountIds } },
-        select: {
-            id: true,
-            status: true,
-            publicKey: true,
-            encryptionMode: true,
-            AccountPasswordCredential: { select: { accountId: true } },
-            AccountIdentity: {
-                select: { provider: true, eligibilityStatus: true },
+    const result = new Map<string, AccountLoginViabilityFacts>();
+    for (const chunk of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const accounts = await tx.account.findMany({
+            where: { id: { in: [...chunk] } },
+            select: {
+                id: true,
+                status: true,
+                publicKey: true,
+                encryptionMode: true,
+                AccountPasswordCredential: { select: { accountId: true } },
+                AccountIdentity: {
+                    select: { provider: true, eligibilityStatus: true },
+                },
             },
-        },
-    });
-    return new Map(accounts.map((account) => [
-        account.id,
-        buildAccountLoginViabilityFactsAfterProviderRemoval({
-            status: account.status,
-            publicKey: account.publicKey,
-            encryptionMode: account.encryptionMode,
-            hasPasswordCredential: account.AccountPasswordCredential !== null,
-            identities: account.AccountIdentity,
-        }, input),
-    ]));
+        });
+        for (const account of accounts) {
+            result.set(
+                account.id,
+                buildAccountLoginViabilityFactsAfterProviderRemoval({
+                    status: account.status,
+                    publicKey: account.publicKey,
+                    encryptionMode: account.encryptionMode,
+                    hasPasswordCredential: account.AccountPasswordCredential !== null,
+                    identities: account.AccountIdentity,
+                }, input),
+            );
+        }
+    }
+    return result;
 }
 
 type HomeAccountLoginViabilityFact = Readonly<{
@@ -246,19 +253,22 @@ export async function readAccountAdministrationAuthenticationByIdInTx(
 ): Promise<ReadonlyMap<string, AccountAdministrationAuthenticationProjection>> {
     const accountIds = [...new Set(input.accountIds.map((id) => id.trim()).filter(Boolean))];
     if (accountIds.length === 0) return new Map();
-    const accounts = await tx.account.findMany({
-        where: { id: { in: accountIds } },
-        select: {
-            id: true,
-            status: true,
-            publicKey: true,
-            encryptionMode: true,
-            AccountPasswordCredential: { select: { accountId: true } },
-            AccountIdentity: {
-                select: { provider: true, providerUserId: true, eligibilityStatus: true },
+    const accounts = [];
+    for (const chunk of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        accounts.push(...await tx.account.findMany({
+            where: { id: { in: [...chunk] } },
+            select: {
+                id: true,
+                status: true,
+                publicKey: true,
+                encryptionMode: true,
+                AccountPasswordCredential: { select: { accountId: true } },
+                AccountIdentity: {
+                    select: { provider: true, providerUserId: true, eligibilityStatus: true },
+                },
             },
-        },
-    });
+        }));
+    }
 
     return new Map(accounts.map((account) => {
         const facts = buildAccountLoginViabilityFactsAfterProviderRemoval({

@@ -1,5 +1,6 @@
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 import { publishHomeDiscordBindingChangeAfterCommit } from "./homeDiscordBindingChange";
 
@@ -50,35 +51,39 @@ export async function cleanupPluginWebhooksForAccountDeletionTxV1(
     })).count;
 
     const accountEndpointIds = accountEndpoints.map((endpoint) => endpoint.id);
-    const accountEndpointsDeleted = accountEndpointIds.length === 0
-        ? 0
-        : (await tx.pluginWebhookEndpoint.deleteMany({
+    let accountEndpointsDeleted = 0;
+    for (const chunk of portableQueryChunks({ values: accountEndpointIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        accountEndpointsDeleted += (await tx.pluginWebhookEndpoint.deleteMany({
             where: {
-                id: { in: accountEndpointIds },
+                id: { in: [...chunk] },
                 accountId: params.accountId,
                 routingKind: "accountEndpoint",
             },
         })).count;
+    }
     if (accountEndpointsDeleted !== accountEndpointIds.length) {
         throw new Error("Plugin webhook Account endpoint cleanup lost endpoint currentness");
     }
 
     const releasedSharedEndpointIds = sharedEndpoints.filter((endpoint) => endpoint.providerInstallationId === null).map((endpoint) => endpoint.id);
     if (releasedSharedEndpointIds.length > 0) {
-        const released = await tx.pluginWebhookEndpoint.deleteMany({
-            where: { id: { in: releasedSharedEndpointIds }, accountId: params.accountId, providerInstallationId: null },
-        });
-        if (released.count !== releasedSharedEndpointIds.length) {
+        let releasedCount = 0;
+        for (const chunk of portableQueryChunks({ values: releasedSharedEndpointIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+            releasedCount += (await tx.pluginWebhookEndpoint.deleteMany({
+                where: { id: { in: [...chunk] }, accountId: params.accountId, providerInstallationId: null },
+            })).count;
+        }
+        if (releasedCount !== releasedSharedEndpointIds.length) {
             throw new Error("Plugin webhook released endpoint cleanup lost endpoint currentness");
         }
     }
 
     const sharedEndpointIds = sharedEndpoints.filter((endpoint) => endpoint.providerInstallationId !== null).map((endpoint) => endpoint.id);
-    const sharedEndpointsScrubbed = sharedEndpointIds.length === 0
-        ? 0
-        : (await tx.pluginWebhookEndpoint.updateMany({
+    let sharedEndpointsScrubbed = 0;
+    for (const chunk of portableQueryChunks({ values: sharedEndpointIds, bindingsPerValue: 1, fixedBindings: 28 })) {
+        sharedEndpointsScrubbed += (await tx.pluginWebhookEndpoint.updateMany({
             where: {
-                id: { in: sharedEndpointIds },
+                id: { in: [...chunk] },
                 accountId: params.accountId,
                 routingKind: "providerInstallation",
                 providerInstallationId: { not: null },
@@ -109,17 +114,18 @@ export async function cleanupPluginWebhooksForAccountDeletionTxV1(
                 previousTargetPluginVersion: null,
             },
         })).count;
+    }
     if (sharedEndpointsScrubbed !== sharedEndpointIds.length) {
         throw new Error("Plugin webhook shared endpoint cleanup lost endpoint currentness");
     }
     publishHomeDiscordBindingChangeAfterCommit(tx, sharedEndpoints.map(endpoint => endpoint.setupKind));
 
     const accountRouteIds = [...new Set(accountEndpoints.map((endpoint) => endpoint.routeId))];
-    const accountRouteCredentialPointersCleared = accountRouteIds.length === 0
-        ? 0
-        : (await tx.pluginWebhookRoute.updateMany({
+    let accountRouteCredentialPointersCleared = 0;
+    for (const chunk of portableQueryChunks({ values: accountRouteIds, bindingsPerValue: 1, fixedBindings: 5 })) {
+        accountRouteCredentialPointersCleared += (await tx.pluginWebhookRoute.updateMany({
             where: {
-                id: { in: accountRouteIds },
+                id: { in: [...chunk] },
                 routingKind: "accountEndpoint",
                 endpoints: { none: {} },
             },
@@ -128,18 +134,20 @@ export async function cleanupPluginWebhooksForAccountDeletionTxV1(
                 previousCredentialId: null,
             },
         })).count;
+    }
     if (accountRouteCredentialPointersCleared !== accountRouteIds.length) {
         throw new Error("Plugin webhook Account route cleanup lost credential-pointer currentness");
     }
-    const accountRoutesDeleted = accountRouteIds.length === 0
-        ? 0
-        : (await tx.pluginWebhookRoute.deleteMany({
+    let accountRoutesDeleted = 0;
+    for (const chunk of portableQueryChunks({ values: accountRouteIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        accountRoutesDeleted += (await tx.pluginWebhookRoute.deleteMany({
             where: {
-                id: { in: accountRouteIds },
+                id: { in: [...chunk] },
                 routingKind: "accountEndpoint",
                 endpoints: { none: {} },
             },
         })).count;
+    }
     if (accountRoutesDeleted !== accountRouteIds.length) {
         throw new Error("Plugin webhook Account route cleanup found retained route custody");
     }

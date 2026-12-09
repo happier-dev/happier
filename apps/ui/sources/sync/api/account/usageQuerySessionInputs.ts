@@ -149,7 +149,7 @@ export function createUsageQuerySessionInputs(input: Readonly<{
     // A member's own change re-admits that member's input. A changed Session
     // outside the cohort is asked about by itself (row-level); only a removal,
     // scope, currentness or unnamed change re-discovers the whole window.
-    type Selection = { needsAdmission: boolean; sessionIds?: readonly string[];
+    type Selection = { needsAdmission: boolean; sessionIds?: readonly string[]; sessionIdSet?: ReadonlySet<string>;
         changedDuringRead: Set<string>; candidates: Set<string>; read: Promise<SessionInputSelection>; shared?: SharedRead };
     const selections = new Map<string, Selection>();
     // The opened selection owns its aggregate too. Widget output flags do not
@@ -205,7 +205,7 @@ export function createUsageQuerySessionInputs(input: Readonly<{
                 else for (const id of sessionIds) selection.changedDuringRead.add(id);
                 continue;
             }
-            const admitted = new Set(selection.sessionIds);
+            const admitted = selection.sessionIdSet ?? (selection.sessionIdSet = new Set(selection.sessionIds));
             if (left) { if (sessionIds.some(id => admitted.has(id))) selection.needsAdmission = true; }
             else for (const id of sessionIds) if (!admitted.has(id)) selection.candidates.add(id);
         }
@@ -455,6 +455,7 @@ export function createUsageQuerySessionInputs(input: Readonly<{
             for (const id of selection.changedDuringRead) if (!admitted.has(id)) selection.candidates.add(id);
             selection.changedDuringRead.clear();
             selection.sessionIds = ids;
+            selection.sessionIdSet = admitted;
             // Borrowers already hold the answer; the retained selection keeps ids only.
             selection.read = Promise.resolve({ ids });
         };
@@ -470,9 +471,10 @@ export function createUsageQuerySessionInputs(input: Readonly<{
                 for (const id of [...asked, ...selection.changedDuringRead]) retained.candidates.add(id);
                 selections.set(demandKey, retained);
             };
+            const memberSet = retained.sessionIdSet ?? new Set(members);
             selection.read = start(selection, asked).then(answer => {
                 // An answer that adds nobody keeps the admitted cohort's identity.
-                const ids = answer.ids.every(id => members.includes(id)) ? members : [...new Set([...members, ...answer.ids])].sort();
+                const ids = answer.ids.every(id => memberSet.has(id)) ? members : [...new Set([...members, ...answer.ids])].sort();
                 settle(selection, ids);
                 return { ...answer, ids };
             }).catch(error => { restore(); throw error; });
@@ -485,7 +487,11 @@ export function createUsageQuerySessionInputs(input: Readonly<{
             // next; a change after joining invalidates the owner, which reads again itself.
             const changedBeforeJoin = [...retained.changedDuringRead];
             return borrow(retained, () => { if (selections.get(demandKey) === retained) selections.delete(demandKey); })
-                .then(answer => changedBeforeJoin.some(id => !answer.ids.includes(id)) ? readSelection(demandKey, load, signal) : answer);
+                .then(answer => {
+                    if (changedBeforeJoin.length === 0) return answer;
+                    const answerIds = new Set(answer.ids);
+                    return changedBeforeJoin.some(id => !answerIds.has(id)) ? readSelection(demandKey, load, signal) : answer;
+                });
         }
         const selection: Selection = {
             needsAdmission: false, changedDuringRead: new Set(), candidates: new Set(), read: Promise.resolve({ ids: [] }),
@@ -544,14 +550,15 @@ export function createUsageQuerySessionInputs(input: Readonly<{
                 return !recordsOnly || changed
                     || workFactSessionIds.length > 0 && [...selections.values()].some(selection => !selection.sessionIds);
             }
-            if (event.source === 'connected' || event.entityIds === undefined) invalidateSelections();
-            else invalidateSelectionsFor(event.entityIds);
-            const selected = event.source === 'connected' || event.entityIds === undefined
-                ? allEntries() : entriesForSessions(event.entityIds);
+            const entityIds = event.entityIds === undefined ? undefined : [...new Set(event.entityIds)];
+            if (event.source === 'connected' || entityIds === undefined) invalidateSelections();
+            else invalidateSelectionsFor(entityIds);
+            const selected = event.source === 'connected' || entityIds === undefined
+                ? allEntries() : entriesForSessions(entityIds);
             for (const entry of selected) {
-                if (event.source === 'connected' || (event.entityIds === undefined
+                if (event.source === 'connected' || (entityIds === undefined
                     ? !readSessionState(entry.sessionId) && !readSessionRow(entry.sessionId)
-                    : event.entityIds.includes(entry.sessionId))) entry.needsAdmission = true;
+                    : true)) entry.needsAdmission = true;
             }
             return true;
         },
@@ -580,13 +587,17 @@ export function createUsageQuerySessionInputs(input: Readonly<{
             invalidateSelectionsFor(contentChangedIds);
             const membershipChanges = publication?.membershipChangedSessionIds;
             if (membershipChanges?.length) {
-                const left = membershipChanges.filter(id => !readSessionState(id) && !readSessionRow(id));
-                const arrived = membershipChanges.filter(id => !left.includes(id));
+                const left: string[] = [];
+                const arrived: string[] = [];
+                for (const id of membershipChanges) {
+                    if (!readSessionState(id) && !readSessionRow(id)) left.push(id);
+                    else arrived.push(id);
+                }
                 // A sibling's opened input does not establish membership in
                 // another demand's complete (possibly empty) selection.
                 changed ||= selections.size === 0 || [...selections.values()].some(selection => {
                     if (selection.needsAdmission || !selection.sessionIds) return true;
-                    const admittedIds = new Set(selection.sessionIds);
+                    const admittedIds = selection.sessionIdSet ?? (selection.sessionIdSet = new Set(selection.sessionIds));
                     return arrived.some(id => !admittedIds.has(id)) || left.some(id => admittedIds.has(id));
                 });
                 invalidateSelectionsFor(arrived);

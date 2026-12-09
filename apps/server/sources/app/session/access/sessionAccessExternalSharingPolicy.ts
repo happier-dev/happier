@@ -292,12 +292,17 @@ export async function enforceSessionContextExternalSharingPolicyInTx(
             select: { teamGroupId: true },
         }),
     ]);
-    const internalMemberships = audienceAccountIds.length === 0
-        ? []
-        : await tx.teamMembership.findMany({
+    const internalAccountIds = new Set<string>();
+    const uniqueAudienceAccountIds = [...new Set(audienceAccountIds)];
+    for (const chunk of portableQueryChunks({
+        values: uniqueAudienceAccountIds,
+        bindingsPerValue: 1,
+        fixedBindings: 4 + TEAM_PRINCIPAL_ROLES_V1.length,
+    })) {
+        const memberships = await tx.teamMembership.findMany({
             where: {
                 teamId: primaryTeamId,
-                accountId: { in: audienceAccountIds },
+                accountId: { in: [...chunk] },
                 status: TeamMembershipStatus.active,
                 role: { in: [...TEAM_PRINCIPAL_ROLES_V1] },
                 account: { status: AccountStatus.active },
@@ -305,7 +310,10 @@ export async function enforceSessionContextExternalSharingPolicyInTx(
             },
             select: { accountId: true },
         });
-    const internalAccountIds = new Set(internalMemberships.map((membership) => membership.accountId));
+        for (const membership of memberships) {
+            internalAccountIds.add(membership.accountId);
+        }
+    }
     // Collective grants retain their owning Team boundary even when every
     // current member happens to overlap with the proposed primary Team. Member
     // expansion alone cannot preserve that fact, so keep this policy-specific

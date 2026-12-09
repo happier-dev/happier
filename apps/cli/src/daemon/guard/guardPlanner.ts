@@ -6,7 +6,7 @@ import { processRef } from '../processes/view/processRef';
 import type { LiveWorkInventoryV1 } from '../lifecycle/managedActivity';
 import type { TrackedSession } from '../types';
 import type { SessionEligibility, SessionEligibilityReason } from './sessionEligibility';
-import { readSessionActivityEligibility } from './sessionEligibility';
+import { readSessionLiveWorkEligibility } from '@/agent/runtime/session/input/sessionLiveWorkEligibility';
 import type { MachineGuardLadderV1 } from '@happier-dev/protocol/machines/guard/guardViewV1';
 import type { ProcessCensusRow } from '@/processes/census/processCensus';
 import { isSustainedV1 } from '@happier-dev/protocol/machines/vitals/isSustainedV1';
@@ -63,19 +63,67 @@ export function isSharedGuardRoot(ownership: GuardOwnership, root: HappierProces
     && equalProcessStart(item.start, root.start) && processOwnerKey(item.owner) !== key);
 }
 
+type LiveRootIndexEntry = Readonly<{ start: HappierProcessRoot['start']; ownerKey: string }>;
+const EMPTY_LIVE_ROOTS: readonly LiveRootIndexEntry[] = [];
+const EMPTY_INVENTORY_ITEMS: readonly LiveWorkInventoryV1['items'][number][] = [];
+
+function indexInventoryByOwner(inventory: LiveWorkInventoryV1): Readonly<{
+  itemsByOwner: ReadonlyMap<unknown, readonly LiveWorkInventoryV1['items'][number][]>;
+  hasUnknownState: boolean;
+}> {
+  const itemsByOwner = new Map<unknown, LiveWorkInventoryV1['items'][number][]>();
+  let hasUnknownState = false;
+  for (const item of inventory.items) {
+    if (item.state === 'unknown') hasUnknownState = true;
+    const bucket = itemsByOwner.get(item.ownerRef);
+    if (bucket) bucket.push(item);
+    else itemsByOwner.set(item.ownerRef, [item]);
+  }
+  return { itemsByOwner, hasUnknownState };
+}
+
 /** Identity, ownership and optional measured footprint have one projection for both rules. */
 function createTargetCustodyReader(ownership: GuardOwnership, sessionPssByPid?: ReadonlyMap<number, number>) {
   const nativeByPid = ownership.status === 'ok' ? new Map(ownership.snapshot.rows.map(row => [row.pid, row])) : null;
-  const ownershipByPid = ownership.status === 'ok' ? new Map(ownership.rows.map(row => [row.pid, row])) : null;
+  type OwnershipRow = Extract<GuardOwnership, { status: 'ok' }>['rows'][number];
+  const ownershipByPid = ownership.status === 'ok' ? new Map<number, OwnershipRow>() : null;
+  const rowsByOwnerKey = ownership.status === 'ok' ? new Map<string, OwnershipRow[]>() : null;
+  const liveRootCountByOwnerKey = ownership.status === 'ok' ? new Map<string, number>() : null;
+  const liveRootsByPid = ownership.status === 'ok' ? new Map<number, LiveRootIndexEntry[]>() : null;
+  if (ownership.status === 'ok') {
+    for (const row of ownership.rows) {
+      ownershipByPid!.set(row.pid, row);
+      if (row.owner) {
+        const ownerKey = processOwnerKey(row.owner);
+        const bucket = rowsByOwnerKey!.get(ownerKey);
+        if (bucket) bucket.push(row);
+        else rowsByOwnerKey!.set(ownerKey, [row]);
+      }
+    }
+    for (const item of ownership.roots) {
+      if (!item.live) continue;
+      const ownerKey = processOwnerKey(item.owner);
+      liveRootCountByOwnerKey!.set(ownerKey, (liveRootCountByOwnerKey!.get(ownerKey) ?? 0) + 1);
+      const pidBucket = liveRootsByPid!.get(item.pid);
+      const entry = { start: item.start, ownerKey };
+      if (pidBucket) pidBucket.push(entry);
+      else liveRootsByPid!.set(item.pid, [entry]);
+    }
+  }
   return { nativeByPid, read: (target: GuardTarget) => {
     const root = target.root;
     const native = nativeByPid?.get(root.pid);
     const owned = ownershipByPid?.get(root.pid);
     const key = processOwnerKey(root.owner);
-    const sameOwnerRoots = ownership.status === 'ok' ? ownership.roots.filter(item => processOwnerKey(item.owner) === key && item.live) : [];
-    const sharedHost = isSharedGuardRoot(ownership, root);
-    const members = ownership.status === 'ok' ? ownership.rows.filter(row => row.owner && processOwnerKey(row.owner) === key
-      && (target.kind === 'session' && sameOwnerRoots.length <= 1 || row.chain.some(item => item.pid === root.pid))) : [];
+    const sameOwnerLiveRootCount = liveRootCountByOwnerKey?.get(key) ?? 0;
+    const sharedHost = ownership.status === 'ok' && (liveRootsByPid?.get(root.pid) ?? EMPTY_LIVE_ROOTS)
+      .some(item => equalProcessStart(item.start, root.start) && item.ownerKey !== key);
+    const ownerRows = rowsByOwnerKey?.get(key);
+    const members = ownerRows
+      ? (target.kind === 'session' && sameOwnerLiveRootCount <= 1
+        ? ownerRows
+        : ownerRows.filter(row => row.chain.some(item => item.pid === root.pid)))
+      : [];
     let reason: GuardExclusionReason | undefined;
     if (!root.live || !native || !equalProcessStart(root.start, native.start)) reason = 'identity_changed';
     else if (!sharedHost && owned?.level === 'not_happier') reason = 'not_happier';
@@ -118,22 +166,25 @@ export function planIdleSessions(input: GuardFacts & Readonly<{ policy: MachineG
   }> {
   if (!input.policy.enabled) return { items: [] };
   const custody = createTargetCustodyReader(input.ownership, input.sessionPssByPid);
+  const { itemsByOwner } = indexInventoryByOwner(input.inventory);
+  const policySignature = JSON.stringify(input.policy);
   const items: IdleSessionDecision[] = [];
   for (const target of input.targets) {
     if (target.kind !== 'session' || !target.eligibility.eligible || target.root.owner.kind !== 'session'
       || target.root.owner.sessionId !== target.tracked.happySessionId) continue;
     const facts = custody.read(target);
-    const activity = readSessionActivityEligibility(target.tracked, input.inventory);
+    const ownerItems = itemsByOwner.get(target.tracked) ?? EMPTY_INVENTORY_ITEMS;
+    const activity = readSessionLiveWorkEligibility(ownerItems);
     if (facts.reason || !activity.eligible) continue;
     const settledAt = Math.max(target.eligibility.settledAt, activity.settledAt);
     const anchor = Math.max(settledAt, input.keepRunningAnchors.get(target.tracked.happySessionId!) ?? 0);
     if (!Number.isFinite(anchor) || anchor < 0 || anchor > input.now) continue;
     const stopAt = anchor + input.policy.afterMs;
     const warnAt = stopAt - input.policy.warnBeforeMs;
-    const signature = `${guardTargetRef(target)}:${anchor}:${JSON.stringify(input.policy)}`;
+    const signature = `${guardTargetRef(target)}:${anchor}:${policySignature}`;
     if (input.blocked?.get(target.tracked.happySessionId!)?.signature === signature) continue;
     items.push({ candidate: { kind: 'session', root: target.root, target, settledAt,
-      attribution: input.inventory.items.find(item => item.ownerRef === target.tracked)?.attribution ?? { kind: 'unknown' },
+      attribution: ownerItems[0]?.attribution ?? { kind: 'unknown' },
       ...(facts.footprintBytes === null ? {} : { footprintBytes: facts.footprintBytes }) }, anchor, warnAt, stopAt, signature });
   }
   items.sort((a, b) => a.stopAt - b.stopAt || a.candidate.root.pid - b.candidate.root.pid);
@@ -163,6 +214,8 @@ export function planGuard(input: GuardFacts & Readonly<{ policy: MachineGuardPol
   const excluded: Array<GuardLadderPreview['excluded'][number]> = [];
   const ownership = input.ownership;
   const custody = createTargetCustodyReader(ownership, input.sessionPssByPid);
+  const { itemsByOwner, hasUnknownState } = indexInventoryByOwner(input.inventory);
+  const inventoryUnknown = input.inventory.coverage !== 'complete' || hasUnknownState;
   let workingBytes = 0;
   let workingSessions = 0;
   let leftAloneSessions = 0;
@@ -176,9 +229,8 @@ export function planGuard(input: GuardFacts & Readonly<{ policy: MachineGuardPol
       action.label === (target.kind === 'browser' ? 'reopen' : 'start_again')))) reason = 'unsupported_target';
     let settledAt: number | undefined;
     const ownerRef = target.kind === 'session' ? target.tracked : target.ownerRef;
-    const ownerItems = input.inventory.items.filter(item => item.ownerRef === ownerRef);
-    if (!reason && target.kind !== 'session'
-      && (input.inventory.coverage !== 'complete' || input.inventory.items.some(item => item.state === 'unknown'))) reason = 'activity_unknown';
+    const ownerItems = itemsByOwner.get(ownerRef) ?? EMPTY_INVENTORY_ITEMS;
+    if (!reason && target.kind !== 'session' && inventoryUnknown) reason = 'activity_unknown';
     if (!reason && target.kind === 'browser') {
       if (root.owner.kind !== 'browser_sidecar') reason = 'unsupported_target';
       else if (target.idle === null || target.settledAt === undefined) reason = 'activity_unknown';
@@ -202,7 +254,7 @@ export function planGuard(input: GuardFacts & Readonly<{ policy: MachineGuardPol
       if (root.owner.kind !== 'session' || root.owner.sessionId !== target.tracked.happySessionId) reason = 'unsupported_target';
       else if (!target.eligibility.eligible) reason = target.eligibility.reasons[0]?.kind ?? 'activity_unknown';
       else {
-        const activity = readSessionActivityEligibility(target.tracked, input.inventory);
+        const activity = readSessionLiveWorkEligibility(ownerItems);
         if (!activity.eligible) reason = activity.reasons[0]?.kind ?? 'activity_unknown';
         else settledAt = Math.max(target.eligibility.settledAt, activity.settledAt);
       }
