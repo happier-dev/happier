@@ -235,6 +235,9 @@ export const UI_FEATURE_REGISTRY = {
     machines: {
         settingsToggle: undefined,
     },
+    'machines.accessClassRead': {
+        settingsToggle: undefined,
+    },
     'machines.pools': {
         settingsToggle: undefined,
     },

@@ -36,12 +36,14 @@ describe('Account feature opt-outs', () => {
     });
 });
 
-it('keeps compact Usage representation support out of Account preferences and rendered feature controls', () => {
-    expect(getUiFeatureDefinition('usage.compactBatch').settingsToggle).toBeUndefined();
-    expect(resolveUiFeatureToggleEnabled({ featureToggles: { 'usage.compactBatch': false } }, 'usage.compactBatch')).toBe(true);
-    expect(listUiFeatureToggleDefinitions().some(definition => definition.featureId === 'usage.compactBatch')).toBe(false);
-    expect(buildUiFeatureToggleDefaults({ experimentalOnly: false })).not.toHaveProperty('usage.compactBatch');
-});
+it.each(['usage.compactBatch', 'machines.accessClassRead'] as const)(
+    'keeps %s wire support out of Account preferences and rendered feature controls', featureId => {
+        expect(getUiFeatureDefinition(featureId).settingsToggle).toBeUndefined();
+        expect(resolveUiFeatureToggleEnabled({ featureToggles: { [featureId]: false } }, featureId)).toBe(true);
+        expect(listUiFeatureToggleDefinitions().some(definition => definition.featureId === featureId)).toBe(false);
+        expect(Object.hasOwn(buildUiFeatureToggleDefaults({ experimentalOnly: false }), featureId)).toBe(false);
+    },
+);
 
 describe('Workflows preference compatibility', () => {
     it('preserves the released preference as a fallback, with one canonical control and write', () => {
