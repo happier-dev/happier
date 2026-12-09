@@ -2996,3 +2996,33 @@ describe('admitted requester Action projection', () => {
     }
   });
 });
+
+it('admits a rotated Account paired with only its current root and refuses a stale root', async () => {
+  const { deriveAccountXWingDraft11PublicKey } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+  const fingerprintOf = async (root: Uint8Array) => computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(root));
+  const contentRoot = new Uint8Array(32).fill(81);
+  const settingsContent = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'current', kind: 'account_settings',
+    material: { type: 'contentRoot', contentRoot }, payload: {}, randomBytes: nacl.randomBytes }) };
+  // The Home keeps advertising the stable predecessor fingerprint after rotation.
+  const currentness = { mode: 'e2ee', version: 1, settingsVersion: 1, accountScopedWriteV2At: 1, accountScopedResealComplete: true,
+    signingKeyFingerprint: 'bob-signing', updatedAt: 1, rotatedContentKeyFingerprint: await fingerprintOf(contentRoot),
+    contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(82)).publicKey) };
+  vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+    if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
+    if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: settingsContent, version: 1 } };
+    if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: currentness };
+    throw new Error('Unexpected rotated requester read');
+  });
+  const admit = (token: string, root: Uint8Array) => requesterAccountOwner.admitRequesterAccountActionContext({
+    authorization: { ...authorization, binding: { ...authorization.binding, accountEncryptionMode: 'e2ee' } },
+    // Terminal pairing after rotation provisions only the current root (`rotatedContent`), never predecessor material.
+    credentials: { token, encryption: { type: 'rotatedContent', contentRoot: root, recoveryLocator: new Uint8Array(32).fill(83) } },
+    serverId: 'home-profile', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://requester-home.test',
+    isCurrent: async () => true,
+  });
+  const admitted = await admit('bob-rotated-current', contentRoot);
+  try {
+    expect(admitted, 'current rotated custody').not.toBeNull();
+  } finally { await admitted?.dispose(); }
+  expect(await admit('bob-rotated-stale', new Uint8Array(32).fill(84)), 'stale rotated custody').toBeNull();
+});

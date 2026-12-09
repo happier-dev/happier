@@ -9877,7 +9877,13 @@ The terminal-v3 provisioning union has one semantic owner and admits these mater
   explicit recovery-history operation. Ordinary CLI Settings use current Account custody for
   both the outer Settings envelope and nested Saved Secrets. Warm reuse requires the exact
   custody and Account revision; refreshed bearers for the same custody can continue to share it.
-  Older Settings remain subject to the selected recovery/re-seal operation.
+  Older Settings remain subject to the selected recovery/re-seal operation. Requester Action
+  admission on such a daemon proves custody by matching the current root to
+  `rotatedContentKeyFingerprint` through the canonical Account storage owner
+  (`resolveCliAccountContentStorageForIdentity`). The stable predecessor `contentKeyFingerprint`
+  plays no part, and the requester's Project rows open with the admitted root. Codecs that still
+  seal under the predecessor rule, such as profile migration and registry items, refuse with
+  `requires predecessor material` until they adopt the Home-admitted write rule.
 
 The approver's persisted credential shape is the material authority: a keyed credential — data-key or
 legacy recovery secret — yields `dataKey`, and a token-only credential yields `tokenOnly`. A requester

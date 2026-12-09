@@ -46,6 +46,7 @@ import { isReviewedMachineSetupCodecV1, openExternalActionRequesterAccountContex
   type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createCliAccountScopedCryptoMaterialSnapshot, resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import type { PrepareExternalActionRequesterAccountContext } from '../externalActions/executeExternalAction';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
@@ -323,6 +324,19 @@ export async function projectRequesterSessionCaptureAccountContext(input: Reques
   });
 }
 
+/** Current-root custody for a rotated Account, proven by the canonical storage owner; null when it is not held. */
+async function admitRotatedAccountContent(
+  currentness: Parameters<typeof resolveCliAccountContentStorageForIdentity>[0]['currentness'],
+  credentials: StoredCredentials, predecessor: 'read' | 'exclude', signal?: AbortSignal,
+) {
+  try {
+    return await resolveCliAccountContentStorageForIdentity({ currentness, credentials, predecessor, ...(signal ? { signal } : {}) });
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'account_storage_currentness_unavailable') return null;
+    throw error;
+  }
+}
+
 /** Both admitted owners use these same Account ports; Session provenance stays in its caller guard. */
 async function projectAdmittedAccountCustody(
   input: RequesterAccountActionAuthorizationInput,
@@ -346,10 +360,14 @@ async function projectAdmittedAccountCustody(
     if (parsed.data.binding.accountEncryptionMode !== undefined
       && parsed.data.binding.accountEncryptionMode !== currentness.mode) return refused('requester_projection_mode');
     const materialSnapshot = currentness.mode === 'plain' ? null : createCliAccountScopedCryptoMaterialSnapshot(bootstrap.credentials);
-    if (currentness.mode === 'e2ee' && !materialSnapshot) return refused('requester_projection_material');
+    // After rotation the rows open with the current root the canonical owner admits;
+    // custody holding only predecessor material (an API-token grant) keeps that material.
+    const rotatedContent = currentness.mode === 'e2ee' && currentness.rotatedContentKeyFingerprint
+      ? await admitRotatedAccountContent(currentness, bootstrap.credentials, 'read', input.signal) : null;
+    const material = rotatedContent?.material ?? materialSnapshot?.material ?? null;
+    if (currentness.mode === 'e2ee' && !material) return refused('requester_projection_material');
     if (!await isPreparationCurrent()) return refused('requester_projection_custody');
     if (input.signal?.aborted) return refused('requester_projection_cancelled');
-    const material = materialSnapshot?.material ?? null;
     phase = 'requester_projection_cipher';
     const cipher = createProjectAccountRowCipherV1({ mode: currentness.mode,
       material,
@@ -821,7 +839,11 @@ async function admitRequesterAccountActionContextForAccount(
     if (currentness.mode === 'plain' ? input.credentials.encryption !== null : input.credentials.encryption === null) return refused('mode_material', currentness.mode);
     if (!await isCurrent()) return refused('custody', currentness.mode);
     phase = 'requester_content_key';
-    if (currentness.mode === 'e2ee' && currentness.contentKeyFingerprint && input.credentials.encryption) {
+    if (currentness.mode === 'e2ee' && currentness.rotatedContentKeyFingerprint && input.credentials.encryption) {
+      // The Home keeps the stable predecessor fingerprint after rotation; a daemon
+      // paired since then proves custody with the current root alone.
+      if (!await admitRotatedAccountContent(currentness, input.credentials, 'exclude', input.signal)) return refused();
+    } else if (currentness.mode === 'e2ee' && currentness.contentKeyFingerprint && input.credentials.encryption) {
       const material = resolveCliAccountScopedPredecessorMaterial(input.credentials);
       if (!material) return refused();
       const key = resolveAccountContentSecretKey(material);
