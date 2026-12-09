@@ -91,6 +91,10 @@ export function markSdfAt(x, y) {
 
 /** The trace spans `-markTraceExtent..markTraceExtent` in the mark's units on each axis. */
 export const markTraceExtent = extent;
+export const markTraceSize = size;
+export function markSdfField() {
+    return (field ??= createSignedField());
+}
 
 /** The signed distance between trace samples, bilinear, so an outline drawn from it is smooth rather than stepped. */
 function smoothSdfAt(x, y) {

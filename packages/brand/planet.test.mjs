@@ -491,3 +491,52 @@ test('a gained Home scene equals the scene re-derived at that gain (the ripple r
   assert.equal(planet.gainPlanetScene(base, 1), base);
   for (const gain of [1.07, 1.22]) assert.deepEqual(planet.gainPlanetScene(base, gain), planet.createPlanetScene({ ...options, gain }), `gain ${gain}`);
 });
+
+test('shadePlanetDot zero-allocation into target and minLight early-out match default shading bit-for-bit', () => {
+  const { shadePlanetDot, PLANET_PALETTES, gradient } = planet.PLANET_SAMPLER;
+  const scratch = { rgb: [0, 0, 0], lit: false, light: 0 };
+  const coords = [
+    [0, 0], [0.25, -0.3], [-0.6, 0.4], [0.85, -0.45], [-0.95, 0.1],
+    [1.0, 0], [1.05, -0.2], [-1.15, 0.5], [1.4, -0.8],
+  ];
+  for (const theme of ['dark', 'light']) {
+    const palette = PLANET_PALETTES[theme];
+    for (const opts of [
+      { reveal: 1, breath: 0, gamma: 1, full: 0, fleckDot: false, dusk: 0 },
+      { reveal: 0.4, breath: 0.7, gamma: 0.55, full: 0.5, fleckDot: true, dusk: 0.3 },
+    ]) {
+      const sample = {
+        palette, light: [0.3, -0.3, 0.9], spin: 1.65, glow: 1.15, reach: 7,
+        bandStrength: 0.35, detail: 1.4, ...opts,
+      };
+      for (const [px, py] of coords) {
+        for (let dx = 0; dx < 4; dx++) {
+          for (let dy = 0; dy < 4; dy++) {
+            const expected = shadePlanetDot(px, py, dx, dy, sample);
+            const reused = shadePlanetDot(px, py, dx, dy, sample, scratch);
+            assert.equal(reused, scratch);
+            assert.deepEqual(reused, expected);
+            const skipLit = shadePlanetDot(px, py, dx, dy, sample, scratch, -2);
+            assert.equal(skipLit, scratch);
+            assert.equal(skipLit.light, expected.light);
+            assert.deepEqual(skipLit.rgb, expected.rgb);
+            // At minLight === expected.light, light <= minLight must reject; just below must accept bit-identically.
+            assert.equal(shadePlanetDot(px, py, dx, dy, sample, scratch, expected.light), null);
+            if (expected.light > 1e-6) {
+              const accepted = shadePlanetDot(px, py, dx, dy, sample, scratch, expected.light - 1e-6);
+              assert.equal(accepted, scratch);
+              assert.equal(accepted.light, expected.light);
+              assert.deepEqual(accepted.rgb, expected.rgb);
+            }
+          }
+        }
+      }
+    }
+    const gOut = [0, 0, 0];
+    for (const stops of [palette.body, palette.halo]) {
+      for (const pos of [-0.1, 0, 0.12, 0.33, 0.5, 0.77, 1, 1.2]) {
+        assert.deepEqual(gradient(stops, pos, gOut), gradient(stops, pos));
+      }
+    }
+  }
+});

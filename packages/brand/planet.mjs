@@ -96,18 +96,46 @@ const mix = (a, b, t) => a + (b - a) * t;
 const mixRgb = (a, b, t) => [mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)];
 
 function gradient(stops, position, into) {
-  const t = clamp(position);
-  for (let index = 1; index < stops.length; index += 1) {
-    const [end, to] = stops[index];
+  const t = position < 0 ? 0 : position > 1 ? 1 : position;
+  const len = stops.length;
+  let index = 1;
+  if (len > 4) {
+    let lo = 1;
+    let hi = len - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (t <= stops[mid][0]) hi = mid;
+      else lo = mid + 1;
+    }
+    index = lo;
+  } else {
+    while (index < len - 1 && t > stops[index][0]) index += 1;
+  }
+  if (index < len) {
+    const endStop = stops[index];
+    const end = endStop[0];
     if (t <= end) {
-      const [start, from] = stops[index - 1];
+      const startStop = stops[index - 1];
+      const start = startStop[0];
+      const from = startStop[1];
+      const to = endStop[1];
       const progress = (t - start) / (end - start);
-      if (!into) return mixRgb(from, to, progress);
-      for (let channel = 0; channel < 3; channel++) into[channel] = mix(from[channel], to[channel], progress);
+      const r = from[0] + (to[0] - from[0]) * progress;
+      const g = from[1] + (to[1] - from[1]) * progress;
+      const b = from[2] + (to[2] - from[2]) * progress;
+      if (!into) return [r, g, b];
+      into[0] = r;
+      into[1] = g;
+      into[2] = b;
       return into;
     }
   }
-  return stops[stops.length - 1][1];
+  const last = stops[len - 1][1];
+  if (!into) return last;
+  into[0] = last[0];
+  into[1] = last[1];
+  into[2] = last[2];
+  return into;
 }
 
 function hash(x, y) {
@@ -144,40 +172,131 @@ function samplePlanetDot(px, py, dx, dy, sample) {
   return shaded.lit ? shaded.rgb : null;
 }
 
-/** The sampler's colour for a cell, lit or not (a mark slot keeps its colour while a level lights it). */
-export function shadePlanetDot(px, py, dx, dy, { palette, light, reveal, breath, spin, glow, reach, gamma = 1, fleck: fleckShare = 0.06 /* lab: */, detail: detailK = 1 /* lab: */, full = 0 /* lab: */, fleckDot = false /* lab: */, bandStrength = 0.07, dusk = 0 }) {
+const TWO_PI = Math.PI * 2;
+
+/**
+ * The sampler's colour for a cell, lit or not (a mark slot keeps its colour while a level lights it).
+ * Optional `into` (`{ rgb: [0, 0, 0], lit: false, light: 0 }`) avoids per-call allocations.
+ * Optional `minLight`: `-1` (default) computes `lit` and never rejects; `< -1` skips `lit` without
+ * rejecting; `>= 0` skips `lit` and returns `null` when `light <= minLight` before computing colour.
+ */
+export function shadePlanetDot(px, py, dx, dy, sample, into, minLight = -1) {
   const distanceSquared = px * px + py * py;
-  const threshold = BAYER[(dy & 3) * 4 + (dx & 3)];
+  const palette = sample.palette;
+  const light = sample.light;
+  const l0 = light[0], l1 = light[1];
+  const reveal = sample.reveal;
   if (distanceSquared >= 1) {
     const r = Math.sqrt(distanceSquared);
     const altitude = r - 1;
-    const facing = clamp(((px * light[0] + py * light[1]) / r) * 0.8 + 0.35);
-    const density = glow * facing * Math.exp(-altitude * reach) * 0.9 * clamp(reveal * 1.4);
-    const colour = gradient(palette.halo, clamp((py + 1) / 2 - px * 0.2));
+    const facingRaw = ((px * l0 + py * l1) / r) * 0.8 + 0.35;
+    const facing = facingRaw < 0 ? 0 : facingRaw > 1 ? 1 : facingRaw;
+    const rev14Raw = reveal * 1.4;
+    const rev14 = rev14Raw < 0 ? 0 : rev14Raw > 1 ? 1 : rev14Raw;
+    const reach = sample.reach;
+    if (minLight >= 0 && reach >= 0 && sample.glow * facing * 0.9 * rev14 + 1e-12 <= minLight) return null;
+    const density = sample.glow * facing * Math.exp(-altitude * reach) * 0.9 * rev14;
+    const lightVal = density < 0 ? 0 : density > 1 ? 1 : density;
+    if (minLight >= 0 && lightVal <= minLight) return null;
+    const rgb = into ? into.rgb : [0, 0, 0];
+    gradient(palette.halo, (py + 1) / 2 - px * 0.2, rgb);
+    const bg = palette.background;
+    const haloT = 0.45 + 0.55 * Math.exp(-altitude * 5);
+    rgb[0] = bg[0] + (rgb[0] - bg[0]) * haloT;
+    rgb[1] = bg[1] + (rgb[1] - bg[1]) * haloT;
+    rgb[2] = bg[2] + (rgb[2] - bg[2]) * haloT;
+    const lit = minLight === -1 ? density > BAYER[(dy & 3) * 4 + (dx & 3)] + 0.02 : false;
     // `light`: how much light the cell holds (the glyph planet's ramp input); the halo's is its density.
-    return { rgb: mixRgb(palette.background, colour, 0.45 + 0.55 * Math.exp(-altitude * 5)), lit: density > threshold + 0.02, light: clamp(density) };
+    if (into) {
+      into.lit = lit;
+      into.light = lightVal;
+      return into;
+    }
+    return { rgb, lit, light: lightVal };
   }
   const pz = Math.sqrt(1 - distanceSquared);
-  const lambert = px * light[0] + py * light[1] + pz * light[2];
-  const day0 = smooth((lambert + 0.42) / 1.05);
-  const day = full ? mix(day0, 0.6 + 0.4 * day0, full) : day0; // lab: fullness lifts the night side to a soft terminator shade
-  const rimFacing = clamp(((px * light[0] + py * light[1]) / Math.max(0.2, Math.sqrt(distanceSquared))) * 1.2 + 0.1);
-  const rim = (1 - pz) ** 2.6 * rimFacing * (0.6 + 0.4 * reveal);
+  const xyDot = px * l0 + py * l1;
+  const lambert = xyDot + pz * light[2];
+  const dayT = (lambert + 0.42) / 1.05;
+  const dt = dayT < 0 ? 0 : dayT > 1 ? 1 : dayT;
+  const day0 = dt * dt * dt * (dt * (dt * 6 - 15) + 10);
+  const full = sample.full;
+  const day = full ? day0 + (0.6 + 0.4 * day0 - day0) * full : day0; // lab: fullness lifts the night side to a soft terminator shade
+  const rimDenom = distanceSquared > 0.04 ? Math.sqrt(distanceSquared) : 0.2;
+  const rimFacingRaw = (xyDot / rimDenom) * 1.2 + 0.1;
+  const rimFacing = rimFacingRaw < 0 ? 0 : rimFacingRaw > 1 ? 1 : rimFacingRaw;
+  const detailK = sample.detail === undefined ? 1 : sample.detail;
+  const bandStrength = sample.bandStrength === undefined ? 0.07 : sample.bandStrength;
+  const canBound = minLight >= 0 && detailK >= 0 && bandStrength >= 0;
+  const maxDayLight = canBound ? day * 0.68 * (1 + (0.5 * bandStrength + 0.06) * detailK) : 0;
+  let rim = 0;
+  if (rimFacing > 0) {
+    const omz = 1 - pz;
+    const rimReveal = 0.6 + 0.4 * reveal;
+    if (canBound && maxDayLight + omz * omz * rimFacing * rimReveal * 1.4 + 1e-12 <= minLight) return null;
+    rim = omz ** 2.6 * rimFacing * rimReveal;
+  }
+  if (canBound && maxDayLight + rim * 1.4 + 1e-12 <= minLight) return null;
   const qy = py * COS_TILT - px * SIN_TILT;
   const qx = px * COS_TILT + py * SIN_TILT;
-  const longitude = Math.atan2(qx, pz) + spin;
-  const latitude = Math.asin(clamp(qy, -1, 1));
+  const longitude = Math.atan2(qx, pz) + sample.spin;
+  const latitude = Math.asin(qy < -1 ? -1 : qy > 1 ? 1 : qy);
   const bands = Math.sin(latitude * 7 + Math.sin(longitude * 2 + latitude * 3) * 0.9) * 0.5 + 0.5;
-  const grain = hash(Math.floor((longitude / (Math.PI * 2)) * 180 + 1000), Math.floor(latitude * 40 + 100));
+  const grain = hash(Math.floor((longitude / TWO_PI) * 180 + 1000), Math.floor(latitude * 40 + 100));
   const detail = 1 + ((bands - 0.5) * bandStrength + (grain - 0.5) * 0.12) * detailK;
-  let colour = gradient(palette.body, clamp(0.44 + py * 0.6 - px * 0.12 + dusk * 0.3));
-  colour = mixRgb(colour, palette.rose, clamp(-px * 0.35) * (1 - Math.abs(py)));
-  colour = mixRgb(palette.background, colour, clamp(day * detail * (1 + 0.08 * breath)) ** gamma);
-  colour = mixRgb(colour, palette.rim, clamp(rim * 1.1));
-  // lab: beyond the product's sizes a surface cell spans several dots, so flecks would cluster; there each fleck is ONE
-  // lattice dot, scattered, at the share the product shows at 160 px (a fleck cell drops about half of its dots)
-  const fleck = fleckDot ? (hash(dx * 7 + 3, dy * 13 + 5) < fleckShare * 0.5 ? 1 : 0) : (grain < fleckShare ? 0.5 : 0);
-  return { rgb: colour, lit: !(clamp(day * 1.25 + rim * 2 + full * 0.3) - fleck < threshold), light: clamp(day * 0.68 * detail + rim * 1.4) };
+  const lightRaw = day * 0.68 * detail + rim * 1.4;
+  const lightVal = lightRaw < 0 ? 0 : lightRaw > 1 ? 1 : lightRaw;
+  if (minLight >= 0 && lightVal <= minLight) return null;
+  const rgb = into ? into.rgb : [0, 0, 0];
+  const dusk = sample.dusk;
+  gradient(palette.body, dusk ? 0.44 + py * 0.6 - px * 0.12 + dusk * 0.3 : 0.44 + py * 0.6 - px * 0.12, rgb);
+  let cr = rgb[0], cg = rgb[1], cb = rgb[2];
+  if (px < 0) {
+    const rRaw = -px * 0.35;
+    const roseT = (rRaw > 1 ? 1 : rRaw) * (1 - (py < 0 ? -py : py));
+    if (roseT > 0) {
+      const rose = palette.rose;
+      cr += (rose[0] - cr) * roseT;
+      cg += (rose[1] - cg) * roseT;
+      cb += (rose[2] - cb) * roseT;
+    }
+  }
+  const breath = sample.breath;
+  const shadeRaw = breath ? day * detail * (1 + 0.08 * breath) : day * detail;
+  const shadeClamped = shadeRaw < 0 ? 0 : shadeRaw > 1 ? 1 : shadeRaw;
+  const gamma = sample.gamma;
+  const shadeT = gamma === undefined || gamma === 1 ? shadeClamped : shadeClamped ** gamma;
+  const bg = palette.background;
+  cr = bg[0] + (cr - bg[0]) * shadeT;
+  cg = bg[1] + (cg - bg[1]) * shadeT;
+  cb = bg[2] + (cb - bg[2]) * shadeT;
+  if (rim > 0) {
+    const rimRaw = rim * 1.1;
+    const rimT = rimRaw > 1 ? 1 : rimRaw;
+    const rimRgb = palette.rim;
+    cr += (rimRgb[0] - cr) * rimT;
+    cg += (rimRgb[1] - cg) * rimT;
+    cb += (rimRgb[2] - cb) * rimT;
+  }
+  rgb[0] = cr; rgb[1] = cg; rgb[2] = cb;
+  let lit = false;
+  if (minLight === -1) {
+    const fleckShare = sample.fleck === undefined ? 0.06 : sample.fleck;
+    // lab: beyond the product's sizes a surface cell spans several dots, so flecks would cluster; there each fleck is ONE
+    // lattice dot, scattered, at the share the product shows at 160 px (a fleck cell drops about half of its dots)
+    const fleck = sample.fleckDot
+      ? (hash(dx * 7 + 3, dy * 13 + 5) < fleckShare * 0.5 ? 1 : 0)
+      : (grain < fleckShare ? 0.5 : 0);
+    const litRaw = day * 1.25 + rim * 2 + (full ? full * 0.3 : 0);
+    const litClamped = litRaw < 0 ? 0 : litRaw > 1 ? 1 : litRaw;
+    lit = !(litClamped - fleck < BAYER[(dy & 3) * 4 + (dx & 3)]);
+  }
+  if (into) {
+    into.lit = lit;
+    into.light = lightVal;
+    return into;
+  }
+  return { rgb, lit, light: lightVal };
 }
 
 export function createPlanetFrame(options = {}) {
@@ -420,6 +539,7 @@ function createLiveMarkDots({ size, theme, pose, amplitude, light, bleed }) {
   const radius = (size / 2) * (0.94 + amplitude * 0.6 * 0.06);
   // The atmosphere stays inside the circle the canvas can hold, so it never shows the lattice's corners.
   const edge = (size * (0.5 + bleed)) / radius - 0.05;
+  const shadeScratch = { rgb: [0, 0, 0], lit: false, light: 0 };
   return Array.from({ length: rows * rows }, (_, id) => {
     const column = id % rows;
     const row = Math.floor(id / rows);
@@ -429,7 +549,7 @@ function createLiveMarkDots({ size, theme, pose, amplitude, light, bleed }) {
     const py = (y - size / 2) / radius;
     const distance = Math.hypot(px, py);
     if (distance > edge) return { id, x, y, radius: pitch * LIVE_MARK_DOT, rgb: palette.background.map(Math.round), opacity: 0 };
-    const shaded = shadePlanetDot(px, py, column, row, sample);
+    const shaded = shadePlanetDot(px, py, column, row, sample, shadeScratch);
     let rgb = shaded.rgb;
     let opacity = shaded.lit ? 1 : 0;
     let dot = LIVE_MARK_DOT;
@@ -801,10 +921,11 @@ function brandAt(P, fx, fy) { toArt(P, fx, fy, AP); const sh = shadePlanetDot(AP
 function brandDots(P) {
   const { pD, dpr, R, th, sample } = P; const out = []; const p = pD / dpr; const rB = p * P.ST.dotR, rH = p * P.ST.dotR * (0.28 / 0.33);
   const i0 = Math.floor((P.x0 - P.CX) / pD) - 1, i1 = Math.ceil((P.x0 + P.W - P.CX) / pD) + 1, j0 = Math.floor((P.y0 - P.CY) / pD) - 1, j1 = Math.ceil((P.y0 + P.H - P.CY) / pD) + 1; const lim = P.haloEnd * P.haloEnd;
+  const shadeScratch = { rgb: [0, 0, 0], lit: false, light: 0 };
   for (let j = j0; j < j1; j++) for (let i = i0; i < i1; i++) {
     const fx = (i + 0.5) * p / R, fy = (j + 0.5) * p / R; const d2 = fx * fx + fy * fy; if (d2 > lim) continue;
     toArt(P, fx, fy, AP); const px = AP[0], py = AP[1]; const g0 = sample.glow; if (P.haloAt && d2 >= 1) sample.glow = g0 * P.haloAt(fx, fy) / P.haloMax;
-    const sh = shadePlanetDot(px, py, i + 4096, j + 4096, sample); sample.glow = g0; const d = Math.sqrt(d2); let fade = 1;
+    const sh = shadePlanetDot(px, py, i + 4096, j + 4096, sample, shadeScratch); sample.glow = g0; const d = Math.sqrt(d2); let fade = 1;
     if (!sh.lit) { // the tail: past the brand's glow the haze keeps thinning on the same ordered lattice, all round the planet
       if (!P.tail || d2 < 1) continue; const L = P.tail * (P.haloAt ? P.haloAt(fx, fy) : 1); if (L <= 0) continue; const k = (d - 1) / L;
       const facing = clamp(((px * sample.light[0] + py * sample.light[1]) / d) * 0.5 + 0.6);
@@ -814,6 +935,7 @@ function brandDots(P) {
     let rgb = sh.rgb, op = 1; const halo = d >= 1;
     if (halo) { rgb = gradient(sample.palette.halo, clamp((py + 1) / 2 - px * 0.2)); op = haloOpacity(th, d) * fade; } // as createPlanetDots: a halo dot carries its colour and fades by opacity
     rgb = inkDot(rgb, th); if (P.gain !== 1) rgb = gainRgb(rgb, P.gain);
+    if (rgb === shadeScratch.rgb) rgb = [rgb[0], rgb[1], rgb[2]];
     out.push({ x: P.cx + (i + 0.5) * p, y: P.cy + (j + 0.5) * p, r: halo ? rH : rB, rgb, op, halo, i, j, px, py });
   }
   return out;
