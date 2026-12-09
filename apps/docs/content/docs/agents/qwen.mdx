@@ -64,6 +64,15 @@ through a private system-settings file for the Qwen process. This file takes the
 machine's usual Qwen system-settings file for that launch. Qwen's native home
 continues to hold its history and sign-in state.
 
+## Native token usage
+
+In 0.3 development builds, Happier can import the token records that Qwen
+uses for `/stats`. Open **Usage → Sources** and consent to capturing Qwen
+usage on that Machine. The import includes input, output, cached input, and
+reasoning token counts that Qwen records. For Qwen subscriptions, these
+records describe tokens already used. When Qwen reports a quota reset time,
+Happier displays it with the usage-limit error.
+
 ## Notes
 
 - Resume availability is session-specific in Happier and depends on valid resume metadata plus the current backend/settings.

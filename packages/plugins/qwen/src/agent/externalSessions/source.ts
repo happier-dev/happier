@@ -36,6 +36,12 @@ export async function validateQwenHistoryRoot(source: QwenSource): Promise<void>
   await checkDirectory(join(source.runtimeDir, 'projects'));
 }
 
+export async function resolveQwenUsageDirectory(source: QwenSource): Promise<string> {
+  const directory = join(source.runtimeDir, 'usage');
+  await checkDirectory(directory);
+  return directory;
+}
+
 export async function resolveQwenFileDirect(source: QwenSource, sessionId: string, relativePath: string, signal: AbortSignal): Promise<QwenFile | null> {
   signal.throwIfAborted();
   if (!validSessionId(sessionId)) throw new QwenSourceError('invalid_request', 'Qwen session ID is invalid.');

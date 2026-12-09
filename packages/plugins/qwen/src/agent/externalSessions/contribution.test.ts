@@ -32,6 +32,38 @@ async function fixture() {
 }
 
 describe('Qwen v0.29.7 native reader', () => {
+  it('captures native /stats token records once from the Qwen usage ledger', async () => {
+    const f = await fixture();
+    try {
+      const usage = join(f.root, 'usage');
+      await mkdir(usage);
+      const ledger = join(usage, 'token-usage-2026-12.jsonl');
+      const observation = {
+        schemaVersion: 1, id: 'legacy-record-key', executionId: 'native-response', timestamp: '2026-12-09T12:05:00Z',
+        localDate: '2026-12-09', localMonth: '2026-12', sessionId, model: 'qwen3.8-max', authType: 'qwen-subscription',
+        source: 'main', inputTokens: 120, outputTokens: 26, cachedTokens: 24, thoughtsTokens: 5, totalTokens: 146,
+        apiDurationMs: 560,
+      };
+      await writeFile(ledger, `${JSON.stringify(observation)}\n`);
+      await writeFile(join(usage, 'unrelated.jsonl'), `${JSON.stringify({ ...observation, executionId: 'other' })}\n`);
+      expect(await f.reader.resolveSource(f.request)).toMatchObject({ ok: true, value: { accountingSource: {
+        watchFileChanges: { files: [ledger] },
+      } } });
+      const first = await f.reader.readAccounting?.(f.request);
+      expect(first).toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [{
+        nativeSessionId: sessionId, inferenceId: 'native-response', observedAt: Date.parse(observation.timestamp),
+        accounting: { inputIncludesCache: true, outputIncludesReasoning: true },
+        observation: { modelId: 'qwen3.8-max', scope: 'turn_delta',
+          tokens: { input: 120, output: 26, cacheRead: 24, reasoning: 5, total: 146 } },
+      }] } });
+      if (!first?.ok || first.value.outcome !== 'advanced') throw new Error('Expected the native usage cursor');
+      expect(await f.reader.readAccounting?.({ ...f.request, cursor: first.value.nextCursor })).toEqual({ ok: true, value: { outcome: 'unchanged' } });
+      await appendFile(ledger, `${JSON.stringify({ ...observation, id: 'new-record', executionId: 'new-response' })}\n`);
+      const next = await f.reader.readAccounting?.({ ...f.request, cursor: first.value.nextCursor, changedFiles: [ledger] });
+      expect(next).toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [{ inferenceId: 'new-response' }] } });
+    } finally { await f.kit.dispose(); }
+  });
+
   it('browses, imports and follows two captured turns without exposing permission context', async () => {
     // Captured from Qwen Code 0.29.7 against a loopback model, then resumed
     // using --continue. Only the temporary workspace path was normalized.
@@ -192,7 +224,8 @@ describe('Qwen v0.25.3 native reader', () => {
     const f = await fixture();
     try {
       expect(await f.reader.resolveSource(f.request)).toMatchObject({ ok: true, value: { accountingSource: { rootPath: f.root,
-        rootField: 'runtimeDir', changeObservation: 'watch_file_changes', watchFileChanges: { files: [f.path] } } } });
+        rootField: 'runtimeDir', changeObservation: 'watch_file_changes', watchFileChanges: { files: [],
+          topologyDirectories: [f.root, join(f.root, 'usage')] } } } });
       expect(await f.reader.resolveSource({ ...f.request, includeAccountingSource: false })).toEqual({ ok: true, value: { source: f.request.source } });
       await writeFile(f.path, jsonl(records.map(r => ({ ...r, version: '99.0.0' }))));
       expect(await f.reader.listCandidates({ ...f.request, searchTarget: 'content', searchTerm: 'sapphire' }))
@@ -262,6 +295,8 @@ describe('Qwen v0.25.3 native reader', () => {
       await rm(join(f.root, 'projects'), { recursive: true });
       await symlink(outside, join(f.root, 'projects'), 'dir');
       expect(await f.reader.resolveSource(f.request)).toMatchObject({ ok: false, code: 'source_invalid' });
+      await symlink(outside, join(f.root, 'usage'), 'dir');
+      expect(await f.reader.readAccounting?.(f.request)).toMatchObject({ ok: false, code: 'source_invalid' });
       const controller = new AbortController(); controller.abort();
       expect(await f.reader.listCandidates({ ...f.request, signal: controller.signal })).toMatchObject({ ok: false, code: 'cancelled' });
     } finally { await f.kit.dispose(); }

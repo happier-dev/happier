@@ -2,10 +2,9 @@ import { createHash } from 'node:crypto';
 import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocation,
   AgentExternalSessionsPageTranscriptRequest, AgentExternalSessionsResult, AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 import { createAgentExternalSessionsProducerOverflowFailure, fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
-import { discoverAgentAccountingJsonlSource } from '@happier-dev/plugin-sdk/sessions/file-stores';
-import { join } from 'node:path';
+import { discoverQwenNativeAccountingSource, QWEN_USAGE_SOURCE, readQwenNativeAccounting } from '../usage/nativeAccounting.js';
 import { decode, encode, listQwenCandidates } from './candidates.js';
-import { listQwenFiles, QwenSourceError, resolveQwenFileDirect, resolveQwenSource, validSessionId, validateQwenHistoryRoot, type QwenFile, type QwenSource } from './source.js';
+import { listQwenFiles, QwenSourceError, resolveQwenFileDirect, resolveQwenSource, resolveQwenUsageDirectory, validSessionId, validateQwenHistoryRoot, type QwenFile, type QwenSource } from './source.js';
 import { digestItems, readQwenTranscript, readQwenTranscriptIncremental, type QwenTranscript } from './transcript.js';
 
 type Cursor = {
@@ -150,12 +149,18 @@ export function createQwenExternalSessionsContribution(params: Readonly<{ env?: 
       const source = resolve(request.source);
       if (request.includeAccountingSource === false) return { source: source.source };
       await validateQwenHistoryRoot(source);
-      const inventory = await discoverAgentAccountingJsonlSource([join(source.runtimeDir, 'projects')], request.signal);
+      const directory = await resolveQwenUsageDirectory(source);
+      const inventory = await discoverQwenNativeAccountingSource(directory, request.signal);
       return { source: source.source, accountingSource: { rootPath: source.runtimeDir, rootField: 'runtimeDir',
-        resourceKey: `qwen:transcripts:${createHash('sha256').update(source.runtimeDir).digest('base64url')}`,
+        accountingSources: [QWEN_USAGE_SOURCE], discoveredFileCount: inventory.files.length,
+        resourceKey: `qwen:accounting:${createHash('sha256').update(directory).digest('base64url')}`,
         changeObservation: 'watch_file_changes' as const,
         watchFileChanges: { files: [...inventory.files], topologyDirectories: [source.runtimeDir, ...inventory.topologyDirectories] } } };
     }),
+    async readAccounting(request) {
+      const directory = await run(request, () => resolveQwenUsageDirectory(resolve(request.source)));
+      return directory.ok ? readQwenNativeAccounting(request, directory.value) : directory;
+    },
     listCandidates: request => run(request, async () => { limitCheck(request); return listQwenCandidates(resolve(request.source), request); }),
     resolveLinkIdentity: request => run(request, async () => {
       const source = resolve(request.source); await readSession(source, request.remoteSessionId, request.signal);

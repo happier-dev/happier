@@ -943,7 +943,7 @@ export default {
           flip: false,
           eyebrow: 'CONSENTED OUTSIDE-HAPPIER CAPTURE',
           title: 'Include terminal and IDE agent runs, only after you say yes',
-          text: 'Still run Claude Code, Codex, Pi, or OpenCode in a raw terminal or IDE? Happier discovers sources lazily using metadata only and waits for your explicit per-machine consent with a plain privacy disclosure before reading a single log file. Captured accounting survives vendor log rotation, and Stop keeps history while Delete removes only that source.',
+          text: 'Still run Claude Code, Codex, Pi, OpenCode, or Qwen Code in a raw terminal or IDE? Happier discovers sources lazily using metadata only and waits for your explicit per-machine consent with a plain privacy disclosure before reading a single log file. Captured accounting survives vendor log rotation, and Stop keeps history while Delete removes only that source.',
           points: [
             'Point Happier at custom Claude Code or Codex config folders when you move them off the default path',
             'See the Session count and date range for the latest import in Sources',
@@ -1193,7 +1193,7 @@ export default {
         ],
         [
           'Does Happier scan my terminal or VS Code agent logs automatically?',
-          'No. Discovery checks metadata only and shows inline found-source cards. Happier reads outside-Happier logs for Claude Code, Codex, Pi, or OpenCode only after your explicit per-machine consent, and you can stop or delete that source\'s history anytime.',
+          'No. Discovery checks metadata only and shows inline found-source cards. Happier reads outside-Happier logs for Claude Code, Codex, Pi, OpenCode, or Qwen Code only after your explicit per-machine consent, and you can stop or delete that source\'s history anytime.',
         ],
         [
           'How does Happier price brand-new models or custom internal endpoints?',
