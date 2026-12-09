@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, rmdir, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -367,6 +367,32 @@ describe('browser profile store disk purge', () => {
       expect(store.getProfile('profile_ephemeral')).toBeNull();
       // User profiles survive logout.
       expect(store.getProfile('profile_user')?.lifecycleState).not.toBe('unusable');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('purges a Session profile after Chrome leaves a late file in Default', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-browser-profile-late-file-'));
+    try {
+      const partitionOwner = createBrowserStoragePartitionOwner({ storageRootDirectory: root });
+      const audit = vi.fn();
+      const removeDirectory = vi.fn((directory: string) => rm(directory, { recursive: true, force: true }));
+      // Reproduce the final rmdir of a recursive removal encountering a late file.
+      removeDirectory.mockImplementationOnce(directory => rmdir(join(directory, 'Default')));
+      const store = createBrowserProfileStore({ storageRootDirectory: root, partitionOwner, removeDirectory, emitAudit: audit });
+      const profileId = 'profile_chrome';
+      const defaultDirectory = join(store.resolveProfileDirectory(profileId), 'Default');
+      await mkdir(defaultDirectory, { recursive: true });
+      const beforePurge = vi.fn(() => writeFile(join(defaultDirectory, 'Preferences'), 'late flush'));
+      store.register({ profileId, storageMode: 'session', owner: { kind: 'session', id: 'session_chrome' }, beforePurge });
+
+      expect(await store.purgeForExplicitRequest({ profileIds: [profileId] }))
+        .toEqual({ purgedProfileIds: [profileId], failedProfileIds: [] });
+      expect(await pathExists(store.resolveProfileDirectory(profileId))).toBe(false);
+      expect(store.getProfile(profileId)).toBeNull();
+      expect(beforePurge).toHaveBeenCalledOnce();
+      expect(audit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'browser_profile_purged', profileId }));
     } finally {
       await rm(root, { recursive: true, force: true });
     }

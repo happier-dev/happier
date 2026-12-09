@@ -210,7 +210,14 @@ export function createBrowserProfileStore(options: BrowserProfileStoreOptions): 
     }
 
     try {
-      await removeDirectory(resolveProfileDirectory(profile.profileId));
+      const directory = resolveProfileDirectory(profile.profileId);
+      try {
+        await removeDirectory(directory);
+      } catch (error) {
+        if (typeof error !== 'object' || error === null || !('code' in error) || error.code !== 'ENOTEMPTY') throw error;
+        // Chromium can leave a late file after the first removal has enumerated the directory.
+        await removeDirectory(directory);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Browser profile directory purge failed.';
       markUnusable(profile, 'disk_purge_failed', message, reason);

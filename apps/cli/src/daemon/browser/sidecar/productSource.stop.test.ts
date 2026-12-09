@@ -72,6 +72,9 @@ describe('product Browser Session stop', () => {
             if (mode === 'last-view') {
                 expect(await runtime.adapter.dispatchCommand({ ...view, kind: 'closeView', commandId: 'close-last' }))
                     .toMatchObject({ status: 'dispatched' });
+            } else if (mode === 'private') {
+                expect(await profiles.purgeForSessionDeleted({ sessionId: view.browserSessionId }))
+                    .toEqual({ purgedProfileIds: [profile.profileId], failedProfileIds: [] });
             } else if (mode === 'purge-failure') {
                 expect(await profiles.purgeForExplicitRequest({ profileIds: [profile.profileId] }))
                     .toMatchObject({ failedProfileIds: [profile.profileId] });
@@ -88,7 +91,6 @@ describe('product Browser Session stop', () => {
                 expect(stored.cookies.some(cookie => cookie.name === 'recent_stop' && cookie.value === 'present')).toBe(true);
                 expect(lockLeft).toBe(false);
             } else if (mode === 'private') {
-                await profiles.purgeForSessionDeleted({ sessionId: view.browserSessionId });
                 await expect(access(profileDirectory)).rejects.toMatchObject({ code: 'ENOENT' });
             } else if (mode === 'purge-failure') {
                 expect(profiles.getProfile(profile.profileId)?.lifecycleState).toBe('unusable');
