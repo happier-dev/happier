@@ -3,13 +3,13 @@ import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import type { PolarClient } from "./polarClient";
 import type { RevenueCatClient } from "./revenueCatClient";
 import { reconcileBillingForRef } from "./reconcileBilling";
-import { readBillingQueueFactsInTx } from "./billingQueueFacts";
+import { readBillingQueueFactsInTx, readBillingQueueIssueAccountIdsInTx } from "./billingQueueFacts";
 
 describe("Billing queue facts", () => {
     let harness: LightSqliteHarness;
@@ -78,5 +78,88 @@ describe("Billing queue facts", () => {
             lastVerifiedAt: now.toISOString(), statuses: null, livePlanSubscriptionCount: null,
             pastDue: null, cancelling: true, cancelAt: expires,
         } });
+    });
+
+    it("pages readBillingQueueIssueAccountIdsInTx with bounded reads and chunks readBillingQueueFactsInTx above 1,000 IDs", async () => {
+        const now = new Date("2026-12-08T12:00:00Z");
+        const prefix = `bq-scale-${randomUUID().slice(0, 8)}`;
+        const accountIds: string[] = [];
+        const accountsData = Array.from({ length: 1050 }, (_, i) => {
+            const id = `${prefix}-${String(i).padStart(4, "0")}`;
+            accountIds.push(id);
+            return { id, publicKey: `pk-${id}`, plan: "pro", planSource: "polar" };
+        });
+        for (let i = 0; i < accountsData.length; i += 200) {
+            await db.account.createMany({ data: accountsData.slice(i, i + 200) });
+        }
+        await db.simpleCache.createMany({
+            data: accountIds.slice(0, 10).map((id) => ({
+                key: `billing.provider-plan-candidates.v1:${id}`,
+                value: JSON.stringify({
+                    v: 1,
+                    verified: true,
+                    candidates: [{ planId: "pro", source: "polar", endsAtMs: null, renews: true, voiceBillingBlocked: false }],
+                    queue: {
+                        polar: {
+                            lastVerifiedAt: now.toISOString(),
+                            statuses: ["active"],
+                            livePlanSubscriptionCount: 1,
+                            pastDue: false,
+                            cancelling: false,
+                            cancelAt: null,
+                        },
+                        revenueCat: null,
+                    },
+                }),
+            })),
+        });
+
+        const observeRaw = (tx: Tx) => {
+            let queryCount = 0;
+            let rawRows = 0;
+            const proxy = new Proxy(tx, {
+                get(target, prop, receiver) {
+                    const value: unknown = Reflect.get(target, prop, receiver);
+                    if (prop === "$queryRaw") {
+                        return async (...args: unknown[]) => {
+                            queryCount += 1;
+                            const res: unknown = await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+                            if (Array.isArray(res)) rawRows += res.length;
+                            return res;
+                        };
+                    }
+                    return typeof value === "function" ? value.bind(target) : value;
+                },
+            });
+            return { tx: proxy, get queryCount() { return queryCount; }, get rawRows() { return rawRows; } };
+        };
+
+        const issuesRead = await inReadSnapshot(async (tx) => {
+            const obs = observeRaw(tx);
+            const ids = await readBillingQueueIssueAccountIdsInTx(obs.tx, { afterAccountId: `${prefix}-`, take: 20 });
+            return { ids, queryCount: obs.queryCount, rawRows: obs.rawRows };
+        });
+        expect(issuesRead.ids).toEqual(accountIds.slice(10, 30));
+        expect(issuesRead.queryCount).toBe(1);
+        expect(issuesRead.rawRows).toBeLessThanOrEqual(80);
+
+        const nextPage = await inReadSnapshot((tx) => readBillingQueueIssueAccountIdsInTx(tx, {
+            afterAccountId: issuesRead.ids.at(-1),
+            take: 20,
+        }));
+        expect(nextPage).toEqual(accountIds.slice(30, 50));
+        expect(await inReadSnapshot((tx) => readBillingQueueIssueAccountIdsInTx(tx, { take: 0 }))).toEqual([]);
+
+        const factsRead = await inReadSnapshot(async (tx) => {
+            const obs = observeRaw(tx);
+            const rows = await readBillingQueueFactsInTx(obs.tx, { accountIds });
+            return { rows, queryCount: obs.queryCount };
+        });
+        expect(factsRead.rows).toHaveLength(1050);
+        expect(factsRead.queryCount).toBe(2);
+        expect(factsRead.rows[0]?.accountId).toBe(accountIds[0]);
+        expect(factsRead.rows[0]?.provider.state).toBe("verified");
+        expect(factsRead.rows[10]?.provider.state).toBe("recovery_needed");
+        expect(factsRead.rows[1049]?.accountId).toBe(accountIds[1049]);
     });
 });

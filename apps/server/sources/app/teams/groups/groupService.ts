@@ -27,6 +27,8 @@ import {
 import { resolveGrantableTeamGroupsForActorInTx } from "./grantableGroups";
 
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { storageSql, storedDateTimestamp } from "@/storage/storageSql";
 import { acquireTeamMutationAccountAdmissionInTx } from "../memberships/sessionAccessEffects";
 import type { SessionHistoryAccess } from "@/storage/enums.generated";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
@@ -255,24 +257,91 @@ async function projectGroupInTx(
     });
 }
 
+async function readTeamGroupMemberCountsInTx(
+    tx: Tx,
+    groupIds: readonly string[],
+): Promise<Map<string, number>> {
+    const countByGroup = new Map<string, number>();
+    const uniqueGroupIds = [...new Set(groupIds)];
+    if (uniqueGroupIds.length === 0) return countByGroup;
+    for (const chunk of portableQueryChunks({ values: uniqueGroupIds, bindingsPerValue: 1, fixedBindings: 50 })) {
+        const counts = await tx.teamGroupMembership.groupBy({
+            by: ["teamGroupId"],
+            where: {
+                teamGroupId: { in: [...chunk] },
+                ...EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE,
+            },
+            _count: { _all: true },
+        });
+        for (const count of counts) {
+            countByGroup.set(count.teamGroupId, count._count._all);
+        }
+    }
+    return countByGroup;
+}
+
+async function readInitialTeamGroupPagesInTx(
+    tx: Tx,
+    input: Readonly<{
+        teamIds: readonly string[];
+        archived: "active" | "archived";
+        maxTake: number;
+    }>,
+): Promise<Map<string, TeamGroupRow[]>> {
+    const byTeam = new Map<string, TeamGroupRow[]>();
+    const uniqueTeamIds = [...new Set(input.teamIds)];
+    if (uniqueTeamIds.length === 0) return byTeam;
+    const { sql, identifier: id } = storageSql();
+    const archivedPredicate = input.archived === "archived"
+        ? sql.sql`g.${id("archivedAt")} IS NOT NULL`
+        : sql.sql`g.${id("archivedAt")} IS NULL`;
+    for (const chunk of portableQueryChunks({ values: uniqueTeamIds, bindingsPerValue: 1, fixedBindings: 50 })) {
+        const rows = await tx.$queryRaw<Array<{
+            id: string;
+            teamId: string;
+            name: string;
+            description: string | null;
+            archivedAt: Date | bigint | number | string | null;
+        }>>(sql.sql`
+            SELECT ranked.${id("id")}, ranked.${id("teamId")}, ranked.${id("name")},
+                ranked.${id("description")}, ranked.${id("archivedAt")}
+            FROM (
+                SELECT g.${id("id")}, g.${id("teamId")}, g.${id("name")},
+                    g.${id("description")}, g.${id("archivedAt")},
+                    ROW_NUMBER() OVER (PARTITION BY g.${id("teamId")} ORDER BY g.${id("id")} ASC) AS ${id("rn")}
+                FROM ${id("TeamGroup")} g
+                WHERE g.${id("teamId")} IN (${sql.join(chunk)})
+                  AND ${archivedPredicate}
+            ) ranked
+            WHERE ranked.${id("rn")} <= ${input.maxTake}
+            ORDER BY ranked.${id("teamId")} ASC, ranked.${id("id")} ASC
+        `);
+        for (const row of rows) {
+            const projected: TeamGroupRow = {
+                id: row.id,
+                teamId: row.teamId,
+                name: row.name,
+                description: row.description,
+                archivedAt: row.archivedAt === null ? null : new Date(storedDateTimestamp(row.archivedAt)),
+            };
+            const list = byTeam.get(row.teamId);
+            if (list) list.push(projected);
+            else byTeam.set(row.teamId, [projected]);
+        }
+    }
+    return byTeam;
+}
+
 async function projectGroupPageInTx(
     tx: Tx,
     input: Readonly<{ context: TeamActorContext; rows: readonly TeamGroupRow[] }>,
 ): Promise<TeamGroupV1[]> {
     const groupIds = input.rows.map((row) => row.id);
     if (groupIds.length === 0) return [];
-    const [counts, bindingsByGroup] = await Promise.all([
-        tx.teamGroupMembership.groupBy({
-            by: ["teamGroupId"],
-            where: {
-                teamGroupId: { in: groupIds },
-                ...EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE,
-            },
-            _count: { _all: true },
-        }),
+    const [countByGroup, bindingsByGroup] = await Promise.all([
+        readTeamGroupMemberCountsInTx(tx, groupIds),
         readTeamGroupBindingsForPageInTx(tx, { teamGroupIds: groupIds }),
     ]);
-    const countByGroup = new Map(counts.map((count) => [count.teamGroupId, count._count._all]));
     return input.rows.map((row) => projectTeamGroupV1({
         row,
         recipientAccountId: input.context.actorAccountId,
@@ -414,37 +483,40 @@ export async function listTeamGroupsBatchForActorInTx(
     }
     if (ready.length === 0) return results;
 
+    const initialEntries = ready.filter((entry) => entry.after === null);
+    const initialByTeam = initialEntries.length > 1
+        ? await readInitialTeamGroupPagesInTx(tx, {
+            teamIds: initialEntries.map((entry) => entry.teamId),
+            archived: input.archived,
+            maxTake: Math.max(...initialEntries.map((entry) => entry.limit)) + 1,
+        })
+        : null;
+
     const fetched = await Promise.all(ready.map(async (entry) => {
-        const rows = await tx.teamGroup.findMany({
-            where: {
-                teamId: entry.teamId,
-                archivedAt: input.archived === "archived" ? { not: null } : null,
-                ...(entry.after ? { id: { gt: entry.after.id } } : {}),
-            },
-            orderBy: { id: "asc" },
-            take: entry.limit + 1,
-            select: TEAM_GROUP_ROW_SELECT,
-        });
+        const rows = entry.after === null && initialByTeam !== null
+            ? (initialByTeam.get(entry.teamId) ?? []).slice(0, entry.limit + 1)
+            : await tx.teamGroup.findMany({
+                where: {
+                    teamId: entry.teamId,
+                    archivedAt: input.archived === "archived" ? { not: null } : null,
+                    ...(entry.after ? { id: { gt: entry.after.id } } : {}),
+                },
+                orderBy: { id: "asc" },
+                take: entry.limit + 1,
+                select: TEAM_GROUP_ROW_SELECT,
+            });
         const page = rows.slice(0, entry.limit);
         const last = rows.length > entry.limit ? page[page.length - 1] : undefined;
         return { entry, page, nextCursor: last ? encodeTeamGroupsCursorV1({ queryKey: entry.queryKey, id: last.id }) : null };
     }));
 
     const allGroupIds = [...new Set(fetched.flatMap((entry) => entry.page.map((row) => row.id)))];
-    const [counts, bindingsByGroup] = allGroupIds.length > 0
+    const [countByGroup, bindingsByGroup] = allGroupIds.length > 0
         ? await Promise.all([
-            tx.teamGroupMembership.groupBy({
-                by: ["teamGroupId"],
-                where: {
-                    teamGroupId: { in: allGroupIds },
-                    ...EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE,
-                },
-                _count: { _all: true },
-            }),
+            readTeamGroupMemberCountsInTx(tx, allGroupIds),
             readTeamGroupBindingsForPageInTx(tx, { teamGroupIds: allGroupIds }),
         ])
-        : [[], new Map<string, readonly never[]>()];
-    const countByGroup = new Map(counts.map((count) => [count.teamGroupId, count._count._all]));
+        : [new Map<string, number>(), new Map<string, readonly never[]>()];
 
     for (const { entry, page, nextCursor } of fetched) {
         results[entry.index] = {

@@ -2,7 +2,7 @@ import { plainPrivateLabel, storedPlainPrivateLabel } from "@/testkit/privateLab
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observePrismaReads } from "@/testkit/observePrismaReads";
 import { setTeamMemberRoleForActorInTx } from "../memberships/memberAdministration";
@@ -15,6 +15,7 @@ import {
     getTeamGroupForActorInTx,
     listTeamGroupMembersForActorInTx,
     listTeamMemberGroupsForActorInTx,
+    listTeamGroupsBatchForActorInTx,
     listTeamGroupsForActorInTx,
     removeTeamGroupMemberForActorInTx,
     resolveGrantableTeamGroupForActorInTx,
@@ -877,5 +878,155 @@ describe("Team Groups (SQLite integration)", () => {
             teamId: team.id,
             groupId: group.id,
         }))).resolves.toBeNull();
+    });
+
+    it("batches initial TeamGroup reads across teams and chunks >1,000 groups without SQLite P2029", async () => {
+        const actor = await account();
+        const outsider = await account();
+        const forbiddenTeam = await db.team.create({ data: { name: "Forbidden batch team" }, select: { id: true } });
+        await inTx((tx) => admitTeamMemberInTx(tx, {
+            teamId: forbiddenTeam.id, accountId: outsider.id, role: "owner", historyAccess: "all_existing",
+        }));
+
+        const teamIds: string[] = [];
+        for (let t = 0; t < 20; t += 1) {
+            const team = await db.team.create({ data: { name: `Batch Perf Team ${t}` }, select: { id: true } });
+            teamIds.push(team.id);
+            await inTx((tx) => admitTeamMemberInTx(tx, {
+                teamId: team.id, accountId: actor.id, role: "owner", historyAccess: "all_existing",
+            }));
+            await db.teamGroup.createMany({
+                data: Array.from({ length: 3 }, (_, g) => ({
+                    id: `bgrp-${String(t).padStart(2, "0")}-${String(g).padStart(2, "0")}-${crypto.randomUUID().slice(0, 6)}`,
+                    teamId: team.id,
+                    name: JSON.stringify(plainPrivateLabel(`Team ${t} Group ${g}`)),
+                    archivedAt: null,
+                })),
+            });
+        }
+        const archivedAt = new Date("2026-12-08T00:00:00Z");
+        await db.teamGroup.create({
+            data: {
+                id: `bgrp-00-arch-${crypto.randomUUID().slice(0, 6)}`,
+                teamId: teamIds[0]!,
+                name: JSON.stringify(plainPrivateLabel("Archived Batch Group")),
+                archivedAt,
+            },
+        });
+
+        const countTeamGroupQueries = (tx: Tx) => {
+            let groupReadOps = 0;
+            const observed = new Proxy(tx, {
+                get(target, prop, receiver) {
+                    const value: unknown = Reflect.get(target, prop, receiver);
+                    if (prop === "$queryRaw") {
+                        return async (...args: unknown[]) => {
+                            groupReadOps += 1;
+                            return await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+                        };
+                    }
+                    if (prop === "teamGroup" && value && typeof value === "object") {
+                        return new Proxy(value, {
+                            get(delegate, op, delegateReceiver) {
+                                const method: unknown = Reflect.get(delegate, op, delegateReceiver);
+                                if (op !== "findMany" || typeof method !== "function") return typeof method === "function" ? method.bind(delegate) : method;
+                                return async (...args: unknown[]) => {
+                                    groupReadOps += 1;
+                                    return await Reflect.apply(method, delegate, args);
+                                };
+                            },
+                        });
+                    }
+                    return typeof value === "function" ? value.bind(target) : value;
+                },
+            });
+            return { tx: observed, get groupReadOps() { return groupReadOps; } };
+        };
+
+        const batch = await inReadSnapshot(async (tx) => {
+            const obs = countTeamGroupQueries(tx);
+            const results = await listTeamGroupsBatchForActorInTx(obs.tx, {
+                actorAccountId: actor.id,
+                archived: "active",
+                items: [
+                    ...teamIds.map((teamId, idx) => ({ teamId, limit: idx === 0 ? 2 : 50 })),
+                    { teamId: forbiddenTeam.id, limit: 50 },
+                ],
+            });
+            return { results, groupReadOps: obs.groupReadOps };
+        });
+
+        expect(batch.groupReadOps).toBe(1);
+        expect(batch.results).toHaveLength(21);
+        expect(batch.results[20]).toEqual({ teamId: forbiddenTeam.id, ok: false, error: "team_not_found" });
+        const single0 = await inReadSnapshot((tx) => listTeamGroupsForActorInTx(tx, {
+            teamId: teamIds[0]!, actorAccountId: actor.id, archived: "active", limit: 2,
+        }));
+        expect(single0.ok).toBe(true);
+        const batch0 = batch.results[0]!;
+        if (single0.ok && batch0.ok) {
+            expect(batch0.items).toEqual(single0.value.items);
+            expect(batch0.nextCursor).toBe(single0.value.nextCursor);
+            const mixed = await inReadSnapshot((tx) => listTeamGroupsBatchForActorInTx(tx, {
+                actorAccountId: actor.id,
+                archived: "active",
+                items: [
+                    { teamId: teamIds[0]!, limit: 2 },
+                    { teamId: teamIds[0]!, limit: 2, cursor: batch0.nextCursor },
+                    { teamId: teamIds[1]!, limit: 1 },
+                ],
+            }));
+            expect(mixed[0]).toMatchObject({ ok: true, items: batch0.items, nextCursor: batch0.nextCursor });
+            expect(mixed[1]).toMatchObject({ ok: true, nextCursor: null });
+            if (mixed[1]?.ok) expect(mixed[1].items).toHaveLength(1);
+            if (mixed[2]?.ok) expect(mixed[2].items).toHaveLength(1);
+        }
+
+        const archivedBatch = await inReadSnapshot((tx) => listTeamGroupsBatchForActorInTx(tx, {
+            actorAccountId: actor.id,
+            archived: "archived",
+            items: [{ teamId: teamIds[0]!, limit: 10 }, { teamId: teamIds[1]!, limit: 10 }],
+        }));
+        expect(archivedBatch[0]?.ok && archivedBatch[0].items.length).toBe(1);
+        expect(archivedBatch[0]?.ok && archivedBatch[0].items[0]?.archivedAt).toBe(archivedAt.getTime());
+        expect(archivedBatch[1]?.ok && archivedBatch[1].items.length).toBe(0);
+
+        // Scale P2029 regression: 11 teams x up to 100 groups = 1,050 groups in one batch.
+        const scaleTeams: string[] = [];
+        let firstGroupId = "";
+        let lastGroupId = "";
+        for (let t = 0; t < 11; t += 1) {
+            const team = await db.team.create({ data: { name: `Scale Batch Team ${t}` }, select: { id: true } });
+            scaleTeams.push(team.id);
+            await inTx((tx) => admitTeamMemberInTx(tx, {
+                teamId: team.id, accountId: actor.id, role: "owner", historyAccess: "all_existing",
+            }));
+            const count = t < 10 ? 100 : 50;
+            const rows = Array.from({ length: count }, (_, g) => ({
+                id: `sgrp-${String(t).padStart(2, "0")}-${String(g).padStart(3, "0")}-${crypto.randomUUID().slice(0, 6)}`,
+                teamId: team.id,
+                name: JSON.stringify(plainPrivateLabel(`SG-${t}-${g}`)),
+                archivedAt: null,
+            }));
+            if (t === 0) firstGroupId = rows[0]!.id;
+            if (t === 10) lastGroupId = rows[rows.length - 1]!.id;
+            await db.teamGroup.createMany({ data: rows });
+        }
+        await inTx((tx) => addTeamGroupMemberForActorInTx(tx, {
+            teamId: scaleTeams[0]!, actorAccountId: actor.id, groupId: firstGroupId, accountId: actor.id, historyAccess: "from_membership",
+        }));
+        await inTx((tx) => addTeamGroupMemberForActorInTx(tx, {
+            teamId: scaleTeams[10]!, actorAccountId: actor.id, groupId: lastGroupId, accountId: actor.id, historyAccess: "from_membership",
+        }));
+
+        const scaleResults = await inReadSnapshot((tx) => listTeamGroupsBatchForActorInTx(tx, {
+            actorAccountId: actor.id,
+            archived: "active",
+            items: scaleTeams.map((teamId) => ({ teamId, limit: 100 })),
+        }));
+        const totalGroups = scaleResults.reduce((sum, r) => sum + (r.ok ? r.items.length : 0), 0);
+        expect(totalGroups).toBe(1050);
+        expect(scaleResults[0]?.ok && scaleResults[0].items.find((g) => g.id === firstGroupId)?.memberCount).toBe(1);
+        expect(scaleResults[10]?.ok && scaleResults[10].items.find((g) => g.id === lastGroupId)?.memberCount).toBe(1);
     });
 });

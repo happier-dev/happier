@@ -1,6 +1,7 @@
 import { projectBackupVaultLapse } from "@/app/backupVault/lifecycle";
 import { backupVaultLapseKeyPrefix } from "@/app/backupVault/lapseWindow";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { storageSql } from "@/storage/storageSql";
 
 import { projectProviderQueueFacts, providerPlanCandidatesKeyPrefix, type QueueProviderHealth } from "./providerPlanCandidates";
@@ -49,6 +50,7 @@ function projectBillingEvidence(row: BillingEvidence): BillingQueueFacts {
 async function readBillingEvidenceInTx(tx: Tx, input: Readonly<{
     accountIds?: readonly string[];
     afterAccountId?: string;
+    take?: number;
 }>): Promise<BillingEvidence[]> {
     const { sql, identifier: id, mysql } = storageSql();
     const accountId = sql.sql`account.${id("id")}`;
@@ -74,6 +76,7 @@ async function readBillingEvidenceInTx(tx: Tx, input: Readonly<{
         WHERE ${source}
             ${input.afterAccountId === undefined ? sql.sql`` : sql.sql`AND ${accountId} > ${input.afterAccountId}`}
         ORDER BY ${accountId} ASC
+        ${input.take === undefined ? sql.sql`` : sql.sql`LIMIT ${input.take}`}
     `);
 }
 
@@ -81,8 +84,17 @@ async function readBillingEvidenceInTx(tx: Tx, input: Readonly<{
 export async function readBillingQueueFactsInTx(tx: Tx, input: Readonly<{
     accountIds: readonly string[];
 }>): Promise<BillingQueueFacts[]> {
-    if (input.accountIds.length === 0) return [];
-    return (await readBillingEvidenceInTx(tx, input)).map(projectBillingEvidence);
+    const uniqueAccountIds = [...new Set(input.accountIds)];
+    if (uniqueAccountIds.length === 0) return [];
+    const chunks = portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings: 50 });
+    const rows: BillingEvidence[] = [];
+    for (const chunk of chunks) {
+        rows.push(...await readBillingEvidenceInTx(tx, { accountIds: chunk }));
+    }
+    if (chunks.length > 1) {
+        rows.sort((left, right) => (left.accountId < right.accountId ? -1 : left.accountId > right.accountId ? 1 : 0));
+    }
+    return rows.map(projectBillingEvidence);
 }
 
 /** Identify the first billing issues from payer and lifecycle evidence, in Queue cursor order. */
@@ -90,12 +102,22 @@ export async function readBillingQueueIssueAccountIdsInTx(tx: Tx, input: Readonl
     afterAccountId?: string;
     take: number;
 }>): Promise<string[]> {
-    const rows = await readBillingEvidenceInTx(tx, input);
+    if (input.take <= 0) return [];
+    // Bound each keyset page so requesting one Queue page never materializes the
+    // entire payer and cache population in memory.
+    const batchSize = Math.min(Math.max(input.take * 4, 64), 500);
     const ids: string[] = [];
-    for (const row of rows) {
-        if (projectBillingEvidence(row).issueReasons.length === 0) continue;
-        ids.push(row.accountId);
-        if (ids.length === input.take) break;
+    let afterAccountId = input.afterAccountId;
+    while (ids.length < input.take) {
+        const rows = await readBillingEvidenceInTx(tx, { afterAccountId, take: batchSize });
+        if (rows.length === 0) break;
+        for (const row of rows) {
+            if (projectBillingEvidence(row).issueReasons.length === 0) continue;
+            ids.push(row.accountId);
+            if (ids.length === input.take) return ids;
+        }
+        if (rows.length < batchSize) break;
+        afterAccountId = rows[rows.length - 1]!.accountId;
     }
     return ids;
 }

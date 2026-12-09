@@ -864,19 +864,26 @@ export async function readHomeGovernanceEligibilityInTx(tx: Tx, input: Readonly<
         teamCreationPolicy: policy.teamCreationPolicy,
         teamsEnabled: input.teamsEnabled,
     }).createTeam;
-    // Only the viewer's own answer: whether the administration read would serve it.
-    const administration = (await admitHomeGovernanceAdministrationReadInTx(tx, input.viewerAccountId)).authorization;
+    const viewerActive = isActiveHomeAccountStatus(viewer.status);
+    // Active viewers also receive the administrator names list, which already reads every
+    // active owner and admin; reuse that set for ownerless-Home setup detection and reuse
+    // the already-loaded viewer through the canonical authority resolver.
+    const activeAdministrators = viewerActive ? await readActiveHomeAdministratorsInTx(tx) : null;
+    const hasActiveOwner = activeAdministrators
+        ? activeAdministrators.some((row) => row.homeRole === "owner")
+        : await countActiveHomeOwnersInTx(tx) > 0;
+    const homeAdministration = !hasActiveOwner || resolveHomeGovernanceAuthority(viewer).viewAdministration;
     return {
-        homeAdministration: administration.status === "authorized" || administration.code === "home_governance_setup_required",
+        homeAdministration,
         teamsEnabled: input.teamsEnabled,
         createTeam,
         // Managed creation must name its first owner (`createTeamInTx` refuses it
         // otherwise). Only a viewer who may create learns this, and such a viewer
         // already administers the policy it reflects.
         createTeamForChosenAccount: createTeam && policy.teamCreationPolicy === "managed_only",
-        ...(isActiveHomeAccountStatus(viewer.status) ? {
+        ...(viewerActive ? {
             teamCreationPolicy: policy.teamCreationPolicy,
-            administratorNames: await readActiveHomeAdministratorNamesInTx(tx),
+            administratorNames: projectActiveHomeAdministratorNames(activeAdministrators!),
             showTeams: input.teamsEnabled && await resolveTeamsDestinationShownInTx(tx, { viewer, policy }),
         } : {}),
     };
@@ -894,13 +901,15 @@ async function resolveTeamsDestinationShownInTx(tx: Tx, input: Readonly<{
     viewer: HomeGovernanceAccountFacts;
     policy: HomeGovernancePolicyRecord;
 }>): Promise<boolean> {
+    if (input.policy.teamCreationPolicy !== "disabled"
+        && (input.policy.teamsVisibleToMembers || resolveHomeGovernanceAuthority(input.viewer).viewAdministration)) {
+        return true;
+    }
     const membership = await tx.teamMembership.findFirst({
         where: { accountId: input.viewer.accountId, status: "active" },
         select: { id: true },
     });
-    if (membership) return true;
-    if (input.policy.teamCreationPolicy === "disabled") return false;
-    return input.policy.teamsVisibleToMembers || resolveHomeGovernanceAuthority(input.viewer).viewAdministration;
+    return membership !== null;
 }
 
 /**
@@ -909,12 +918,17 @@ async function resolveTeamsDestinationShownInTx(tx: Tx, input: Readonly<{
  * canonical display label crosses; an administrator without one is omitted
  * rather than identified another way.
  */
-async function readActiveHomeAdministratorNamesInTx(tx: Tx): Promise<string[]> {
-    const rows = await tx.account.findMany({
+async function readActiveHomeAdministratorsInTx(tx: Tx) {
+    return await tx.account.findMany({
         where: { homeRole: { in: ["owner", "admin"] }, status: "active" },
         select: { homeRole: true, name: true, username: true },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     });
+}
+
+function projectActiveHomeAdministratorNames(
+    rows: readonly Readonly<{ homeRole: HomeRoleV1; name: string | null; username: string | null }>[],
+): string[] {
     return [...rows.filter((row) => row.homeRole === "owner"), ...rows.filter((row) => row.homeRole !== "owner")]
         .flatMap((row) => {
             const label = resolveAccountDisplayLabelV1(row);
@@ -1322,8 +1336,12 @@ export async function setHomeRoleInTx(tx: Tx, input: Readonly<{
         where: { id: target.accountId },
         select: HOME_ACCOUNT_ROW_SELECT,
     });
+    const postMutationActor = input.actorAccountId === target.accountId
+        ? { ...admission.actor, homeRole: input.homeRole }
+        : admission.actor;
     const account = await projectHomeAccountRowForViewerInTx(tx, {
         actorAccountId: input.actorAccountId,
+        actor: postMutationActor,
         env: input.env,
         emailDeliveryReady: input.emailDeliveryReady,
         row,

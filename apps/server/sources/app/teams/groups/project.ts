@@ -12,6 +12,7 @@ import {
 } from "@/app/account/profile/accountDisplayProfile";
 import { TeamExternalGroupBindingMode } from "@/storage/enums.generated";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { sessionHistoryAccessOf } from "../memberships/sessionHistory";
 import { projectTeamGroupLabelForRecipient } from "./privateLabels";
 
@@ -98,30 +99,33 @@ export async function readTeamGroupBindingsInTx(
     }));
 }
 
-/** Read binding labels for a whole Group page in one query. */
+/** Read binding labels for a whole Group page in chunked portable queries. */
 export async function readTeamGroupBindingsForPageInTx(
     tx: Tx,
     input: Readonly<{ teamGroupIds: readonly string[] }>,
 ): Promise<ReadonlyMap<string, readonly TeamExternalBindingLabel[]>> {
-    if (input.teamGroupIds.length === 0) return new Map();
-    const bindings = await tx.teamExternalGroupBinding.findMany({
-        where: { teamGroupId: { in: [...input.teamGroupIds] } },
-        orderBy: [{ teamGroupId: "asc" }, { id: "asc" }],
-        select: { teamGroupId: true, ...EXTERNAL_BINDING_SELECT },
-    });
+    const uniqueGroupIds = [...new Set(input.teamGroupIds)];
+    if (uniqueGroupIds.length === 0) return new Map();
     const byGroup = new Map<string, TeamExternalBindingLabel[]>();
-    for (const binding of bindings) {
-        const projected = {
-            id: binding.id,
-            bindingMode: binding.bindingMode,
-            label: binding.directorySource?.displayName
-                ?? binding.identityConnection?.providerInstance.displayName
-                ?? "",
-            owner: projectExternalBindingOwner(binding),
-        };
-        const current = byGroup.get(binding.teamGroupId);
-        if (current) current.push(projected);
-        else byGroup.set(binding.teamGroupId, [projected]);
+    for (const chunk of portableQueryChunks({ values: uniqueGroupIds, bindingsPerValue: 1, fixedBindings: 50 })) {
+        const bindings = await tx.teamExternalGroupBinding.findMany({
+            where: { teamGroupId: { in: [...chunk] } },
+            orderBy: [{ teamGroupId: "asc" }, { id: "asc" }],
+            select: { teamGroupId: true, ...EXTERNAL_BINDING_SELECT },
+        });
+        for (const binding of bindings) {
+            const projected = {
+                id: binding.id,
+                bindingMode: binding.bindingMode,
+                label: binding.directorySource?.displayName
+                    ?? binding.identityConnection?.providerInstance.displayName
+                    ?? "",
+                owner: projectExternalBindingOwner(binding),
+            };
+            const current = byGroup.get(binding.teamGroupId);
+            if (current) current.push(projected);
+            else byGroup.set(binding.teamGroupId, [projected]);
+        }
     }
     return byGroup;
 }

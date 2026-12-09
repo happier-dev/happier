@@ -2,9 +2,12 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { AccountStatusV1, HomeRoleV1 } from "@happier-dev/protocol";
 
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
+import { admitTeamMemberInTx } from "@/app/teams/memberships/membershipService";
+import { HOME_GOVERNANCE_POLICY_ID } from "./governancePolicy";
+import { readHomeGovernanceEligibilityInTx } from "./homeGovernanceService";
 import {
     assertHomeOwnershipSurvivesTransitionInTx,
     authorizeHomeGovernanceMutationInTx,
@@ -231,5 +234,98 @@ describe("Home governance mutation authorization", () => {
             actorAccountId: owner,
             request: { operation: "set_account_status", targetAccountId: "missing-target", nextStatus: "suspended" },
         }))).resolves.toMatchObject({ status: "rejected", code: "home_account_not_found" });
+    });
+
+    it("reads Home governance eligibility without duplicate viewer, owner-count, or membership queries", async () => {
+        const owner = await createAccount("owner");
+        await db.account.update({ where: { id: owner }, data: { name: "Home Owner" } });
+        const member = await createAccount("member");
+        const suspended = await createAccount("member", "suspended");
+
+        const countOps = (tx: Tx) => {
+            const ops: string[] = [];
+            const tracked = new Set(["findUnique", "findFirst", "findMany", "count"]);
+            const proxy = new Proxy(tx, {
+                get(target, prop, receiver) {
+                    const value: unknown = Reflect.get(target, prop, receiver);
+                    if (typeof value === "function") return value.bind(target);
+                    if (!value || typeof value !== "object") return value;
+                    return new Proxy(value, {
+                        get(delegate, op, delegateReceiver) {
+                            const method: unknown = Reflect.get(delegate, op, delegateReceiver);
+                            if (typeof method !== "function" || typeof op !== "string" || !tracked.has(op)) {
+                                return typeof method === "function" ? method.bind(delegate) : method;
+                            }
+                            return async (...args: unknown[]) => {
+                                ops.push(`${String(prop)}.${op}`);
+                                return await Reflect.apply(method, delegate, args);
+                            };
+                        },
+                    });
+                },
+            });
+            return { tx: proxy, ops };
+        };
+
+        const memberRead = await inReadSnapshot(async (tx) => {
+            const obs = countOps(tx);
+            const result = await readHomeGovernanceEligibilityInTx(obs.tx, { viewerAccountId: member, teamsEnabled: true });
+            return { result, ops: obs.ops };
+        });
+        expect(memberRead.result).toMatchObject({
+            homeAdministration: false,
+            teamsEnabled: true,
+            showTeams: true,
+            administratorNames: ["Home Owner"],
+        });
+        expect(memberRead.ops).toHaveLength(3);
+
+        const ownerRead = await inReadSnapshot(async (tx) => {
+            const obs = countOps(tx);
+            const result = await readHomeGovernanceEligibilityInTx(obs.tx, { viewerAccountId: owner, teamsEnabled: true });
+            return { result, ops: obs.ops };
+        });
+        expect(ownerRead.result).toMatchObject({
+            homeAdministration: true,
+            teamsEnabled: true,
+            showTeams: true,
+        });
+        expect(ownerRead.ops).toHaveLength(3);
+
+        const suspendedRead = await inReadSnapshot(async (tx) => {
+            const obs = countOps(tx);
+            const result = await readHomeGovernanceEligibilityInTx(obs.tx, { viewerAccountId: suspended, teamsEnabled: true });
+            return { result, ops: obs.ops };
+        });
+        expect(suspendedRead.result).toEqual({
+            homeAdministration: false,
+            teamsEnabled: true,
+            createTeam: false,
+            createTeamForChosenAccount: false,
+        });
+        expect(suspendedRead.ops).toHaveLength(3);
+
+        await db.homeGovernancePolicy.upsert({
+            where: { id: HOME_GOVERNANCE_POLICY_ID },
+            create: { id: HOME_GOVERNANCE_POLICY_ID, teamCreationPolicy: "managed_only", teamsVisibleToMembers: false },
+            update: { teamCreationPolicy: "managed_only", teamsVisibleToMembers: false },
+        });
+        expect((await inReadSnapshot((tx) => readHomeGovernanceEligibilityInTx(tx, {
+            viewerAccountId: member, teamsEnabled: true,
+        })))?.showTeams).toBe(false);
+        expect((await inReadSnapshot((tx) => readHomeGovernanceEligibilityInTx(tx, {
+            viewerAccountId: owner, teamsEnabled: true,
+        })))?.showTeams).toBe(true);
+
+        const team = await db.team.create({ data: { name: "Elig Team" }, select: { id: true } });
+        await inTx((tx) => admitTeamMemberInTx(tx, {
+            teamId: team.id, accountId: member, role: "member", historyAccess: "all_existing",
+        }));
+        expect((await inReadSnapshot((tx) => readHomeGovernanceEligibilityInTx(tx, {
+            viewerAccountId: member, teamsEnabled: true,
+        })))?.showTeams).toBe(true);
+
+        // Clean up singleton policy row for sibling tests in this file.
+        await db.homeGovernancePolicy.deleteMany({ where: { id: HOME_GOVERNANCE_POLICY_ID } });
     });
 });
