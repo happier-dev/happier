@@ -24,7 +24,7 @@
  * The rule both encode: a documented navigation path is a claim about a string
  * that exists somewhere else, and claims need checking.
  */
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -64,14 +64,50 @@ export function maskFencedBlocks(source) {
 export function listMdxFiles(root) {
   const out = [];
   const walk = (dir) => {
-    for (const entry of readdirSync(dir).sort()) {
-      const full = join(dir, entry);
-      if (statSync(full).isDirectory()) walk(full);
-      else if (entry.endsWith('.mdx')) out.push(full);
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+    );
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith('.mdx')) out.push(full);
     }
   };
   walk(root);
   return out;
+}
+
+function loadMdxCorpus(contentRoot) {
+  const files = listMdxFiles(contentRoot);
+  const docs = files.map((file) => {
+    const raw = readFileSync(file, 'utf8');
+    let maskedLinesCache = null;
+    let maskedTextCache = null;
+    return {
+      file,
+      where: relative(contentRoot, file).replace(/\\/g, '/'),
+      route: routeForFile(contentRoot, file),
+      raw,
+      get maskedLines() {
+        maskedLinesCache ??= maskFencedBlocks(raw);
+        return maskedLinesCache;
+      },
+      get maskedText() {
+        maskedTextCache ??= this.maskedLines.join('\n');
+        return maskedTextCache;
+      },
+    };
+  });
+  const byFile = new Map(docs.map((doc) => [doc.file, doc]));
+  let allRawCache = null;
+  return {
+    docs,
+    byFile,
+    get allRaw() {
+      allRawCache ??= docs.map((d) => d.raw).join('\n');
+      return allRawCache;
+    },
+  };
 }
 
 /** The route fumadocs serves a content file at, given `baseUrl: ''`. */
@@ -98,10 +134,9 @@ export function slugifyHeading(text) {
     .replace(/ /g, '-');
 }
 
-function headingAnchors(source) {
-  const body = maskFencedBlocks(source).join('\n');
+function headingAnchorsFromMasked(maskedText) {
   const anchors = new Set();
-  for (const match of body.matchAll(HEADING)) anchors.add(slugifyHeading(match[2]));
+  for (const match of maskedText.matchAll(HEADING)) anchors.add(slugifyHeading(match[2]));
   return anchors;
 }
 
@@ -114,18 +149,16 @@ function headingAnchors(source) {
  * anywhere. `/docs/…` is rejected too: it only works via a permanent redirect,
  * so every such link costs a 308 and hides the real route from the reader.
  */
-export function checkInternalLinks({ contentRoot = DEFAULT_CONTENT_ROOT } = {}) {
-  const files = listMdxFiles(contentRoot);
+export function checkInternalLinks({ contentRoot = DEFAULT_CONTENT_ROOT, corpus } = {}) {
+  const { docs } = corpus ?? loadMdxCorpus(contentRoot);
   const routes = new Map();
-  for (const file of files) {
-    const source = readFileSync(file, 'utf8');
-    routes.set(routeForFile(contentRoot, file), headingAnchors(source));
+  for (const doc of docs) {
+    routes.set(doc.route, headingAnchorsFromMasked(doc.maskedText));
   }
 
   const problems = [];
-  for (const file of files) {
-    const where = relative(contentRoot, file).replace(/\\/g, '/');
-    const lines = maskFencedBlocks(readFileSync(file, 'utf8'));
+  for (const doc of docs) {
+    const { where, maskedLines: lines } = doc;
     for (let i = 0; i < lines.length; i += 1) {
       const targets = [
         ...[...lines[i].matchAll(MARKDOWN_LINK)].map((m) => m[2]),
@@ -289,9 +322,8 @@ export function checkUiLabels(options = {}) {
   }
 
   const problems = [];
-  for (const file of listMdxFiles(contentRoot)) {
-    const where = relative(contentRoot, file).replace(/\\/g, '/');
-    const lines = maskFencedBlocks(readFileSync(file, 'utf8'));
+  const { docs } = options.corpus ?? loadMdxCorpus(contentRoot);
+  for (const { where, maskedLines: lines } of docs) {
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
       // Another product's settings menu is not a claim about Happier's UI.
@@ -358,6 +390,7 @@ const FEATURE_ENV_SCHEMA = resolve(
 export function checkFeatureEnvCoverage({
   contentRoot = DEFAULT_CONTENT_ROOT,
   featureEnvSchemaPath = FEATURE_ENV_SCHEMA,
+  corpus,
 } = {}) {
   let schema;
   try {
@@ -366,9 +399,7 @@ export function checkFeatureEnvCoverage({
     return [];
   }
   const declared = [...new Set([...schema.matchAll(/'(HAPPIER_[A-Z0-9_]+)'/g)].map((m) => m[1]))];
-  const published = listMdxFiles(contentRoot)
-    .map((file) => readFileSync(file, 'utf8'))
-    .join('\n');
+  const published = (corpus ?? loadMdxCorpus(contentRoot)).allRaw;
   return declared
     .filter((name) => !published.includes(name))
     .sort()
@@ -406,6 +437,7 @@ export function checkCliCommandCoverage({
   contentRoot = DEFAULT_CONTENT_ROOT,
   registryPath = CLI_COMMAND_REGISTRY,
   allow = UNDOCUMENTED_CLI_COMMANDS,
+  corpus,
 } = {}) {
   let registry;
   try {
@@ -414,9 +446,7 @@ export function checkCliCommandCoverage({
     return [];
   }
   const commands = [...new Set([...registry.matchAll(/^ {2}([a-z][a-zA-Z-]*):\s*handle/gm)].map((m) => m[1]))];
-  const published = listMdxFiles(contentRoot)
-    .map((file) => readFileSync(file, 'utf8'))
-    .join('\n');
+  const published = (corpus ?? loadMdxCorpus(contentRoot)).allRaw;
   return commands
     .filter((command) => !allow.has(command))
     .filter((command) => !published.includes(`happier ${command}`))
@@ -455,11 +485,18 @@ export function checkNavCoverage({ contentRoot = DEFAULT_CONTENT_ROOT } = {}) {
       if (pages.length) problems.push({ at: `${where}/meta.json`, label: where, reason: 'directory has pages but no meta.json' });
     }
     if (listed) {
-      for (const orphan of pages.filter((p) => !listed.includes(p))) {
-        problems.push({ at: `${where}/${orphan}.mdx`, label: orphan, reason: 'page is not listed in meta.json, so nothing links to it' });
+      const listedSet = new Set(listed);
+      const pageSet = new Set(pages);
+      const dirSet = new Set(dirs);
+      for (const orphan of pages) {
+        if (!listedSet.has(orphan)) {
+          problems.push({ at: `${where}/${orphan}.mdx`, label: orphan, reason: 'page is not listed in meta.json, so nothing links to it' });
+        }
       }
-      for (const phantom of listed.filter((p) => !pages.includes(p) && !dirs.includes(p))) {
-        problems.push({ at: `${where}/meta.json`, label: phantom, reason: 'meta.json lists a page that does not exist' });
+      for (const phantom of listed) {
+        if (!pageSet.has(phantom) && !dirSet.has(phantom)) {
+          problems.push({ at: `${where}/meta.json`, label: phantom, reason: 'meta.json lists a page that does not exist' });
+        }
       }
     }
     for (const sub of dirs) walk(join(dir, sub));
@@ -543,11 +580,10 @@ export function checkAgentPageCoverage({
  * in the repository, not a route on this site, and the prose around those says
  * so.
  */
-export function checkRouteCodeSpans({ contentRoot = DEFAULT_CONTENT_ROOT } = {}) {
+export function checkRouteCodeSpans({ contentRoot = DEFAULT_CONTENT_ROOT, corpus } = {}) {
   const problems = [];
-  for (const file of listMdxFiles(contentRoot)) {
-    const where = relative(contentRoot, file).replace(/\\/g, '/');
-    const lines = maskFencedBlocks(readFileSync(file, 'utf8'));
+  const { docs } = corpus ?? loadMdxCorpus(contentRoot);
+  for (const { where, maskedLines: lines } of docs) {
     for (let i = 0; i < lines.length; i += 1) {
       for (const match of lines[i].matchAll(/`(\/docs\/[^`\s]*)`/g)) {
         if (/\.[a-z]{2,4}$/.test(match[1])) continue;
@@ -576,11 +612,12 @@ export function checkRouteCodeSpans({ contentRoot = DEFAULT_CONTENT_ROOT } = {})
  * A directory entry is satisfied by a link to the sub-hub or to anything under
  * it, since either gets the reader in.
  */
-export function checkHubCoverage({ contentRoot = DEFAULT_CONTENT_ROOT } = {}) {
+export function checkHubCoverage({ contentRoot = DEFAULT_CONTENT_ROOT, corpus } = {}) {
   const problems = [];
   const walk = (dir) => {
     const entries = readdirSync(dir, { withFileTypes: true });
     const dirs = entries.filter((e) => e.isDirectory()).map((e) => e.name);
+    const dirSet = new Set(dirs);
     const indexPath = join(dir, 'index.mdx');
     const where = relative(contentRoot, dir).replace(/\\/g, '/') || '.';
     let listed = null;
@@ -590,17 +627,18 @@ export function checkHubCoverage({ contentRoot = DEFAULT_CONTENT_ROOT } = {}) {
       listed = null;
     }
     if (listed && entries.some((e) => e.isFile() && e.name === 'index.mdx')) {
-      const source = maskFencedBlocks(readFileSync(indexPath, 'utf8')).join('\n');
+      const source = corpus?.byFile.get(indexPath)?.maskedText ?? maskFencedBlocks(readFileSync(indexPath, 'utf8')).join('\n');
       const linked = new Set([
         ...[...source.matchAll(MARKDOWN_LINK)].map((m) => m[2]),
         ...[...source.matchAll(JSX_HREF)].map((m) => m[1]),
       ].map((href) => href.split('#')[0].replace(/\/+$/, '')));
+      const linkedList = [...linked];
       const prefix = where === '.' ? '' : `/${where}`;
       for (const page of listed) {
         if (page === 'index') continue;
         const route = `${prefix}/${page}`;
-        const reached = dirs.includes(page)
-          ? [...linked].some((href) => href === route || href.startsWith(`${route}/`))
+        const reached = dirSet.has(page)
+          ? linkedList.some((href) => href === route || href.startsWith(`${route}/`))
           : linked.has(route);
         if (!reached) {
           problems.push({
@@ -619,16 +657,18 @@ export function checkHubCoverage({ contentRoot = DEFAULT_CONTENT_ROOT } = {}) {
 
 export async function runContentChecks(options = {}) {
   const { checkGeneratedPages } = await import('./generateReference.mjs');
+  const contentRoot = options.contentRoot ?? DEFAULT_CONTENT_ROOT;
+  const shared = { ...options, contentRoot, corpus: options.corpus ?? loadMdxCorpus(contentRoot) };
   return {
-    links: checkInternalLinks(options),
+    links: checkInternalLinks(shared),
     labels: [
-      ...checkUiLabels(options),
-      ...checkFeatureEnvCoverage(options),
-      ...checkCliCommandCoverage(options),
-      ...checkNavCoverage(options),
-      ...checkRouteCodeSpans(options),
-      ...checkHubCoverage(options),
-      ...checkAgentPageCoverage(options),
+      ...checkUiLabels(shared),
+      ...checkFeatureEnvCoverage(shared),
+      ...checkCliCommandCoverage(shared),
+      ...checkNavCoverage(shared),
+      ...checkRouteCodeSpans(shared),
+      ...checkHubCoverage(shared),
+      ...checkAgentPageCoverage(shared),
     ],
     generated: await checkGeneratedPages(options),
   };

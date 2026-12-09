@@ -266,6 +266,12 @@ function mountIdentityFlow(sec) {
     void el.offsetWidth; // restart the CSS animation
     el.setAttribute(attr, '');
   };
+  const restartMany = (els, attr) => {
+    if (!els.length) return;
+    els.forEach((el) => el.removeAttribute(attr));
+    void els[0].offsetWidth; // single forced reflow for the whole batch
+    els.forEach((el) => el.setAttribute(attr, ''));
+  };
 
   const render = (animate) => {
     const p = IDP_PROVIDERS[pi];
@@ -283,20 +289,24 @@ function mountIdentityFlow(sec) {
       r.removeAttribute('data-hit');
     });
     clearTimeout(hitTimer);
-    const light = () =>
-      rows.forEach(
-        (r) =>
-          s.hits.includes(r.dataset.row) &&
-          (calm ? r.setAttribute('data-hit', '') : restart(r, 'data-hit')),
-      );
+    const light = () => {
+      const hitRows = rows.filter((r) => s.hits.includes(r.dataset.row));
+      if (calm) hitRows.forEach((r) => r.setAttribute('data-hit', ''));
+      else restartMany(hitRows, 'data-hit');
+    };
     if (!animate || calm) {
       light();
       return;
     }
-    restart(q('[data-idf-card]'), 'data-pop');
-    if (s.flow) restart(wire, 'data-run');
+    const card = q('[data-idf-card]');
+    card.removeAttribute('data-pop');
+    if (s.flow) wire.removeAttribute('data-run');
+    void card.offsetWidth;
+    card.setAttribute('data-pop', '');
+    if (s.flow) wire.setAttribute('data-run', '');
     hitTimer = setTimeout(
       () => {
+        if (document.hidden) return;
         light();
         restart(lock, 'data-held');
       },
@@ -354,23 +364,31 @@ function mountIdentityFlow(sec) {
   });
 
   const step = () => {
-    if (!auto || !visible) return;
+    if (!auto || !visible || document.hidden) return;
     ei = (ei + 1) % IDP_EVENTS.length;
     select(evBtns, ei);
     render(true);
   };
+  const syncAuto = (withRender) => {
+    clearInterval(tick);
+    tick = 0;
+    if (visible && auto && !document.hidden) {
+      if (withRender) render(true);
+      tick = setInterval(() => (auto && !document.hidden ? step() : clearInterval(tick)), 4200);
+    } else {
+      clearTimeout(hitTimer);
+      hitTimer = 0;
+    }
+  };
   const io = new IntersectionObserver(
     ([e]) => {
       visible = e.isIntersecting;
-      clearInterval(tick);
-      if (visible && auto) {
-        render(true);
-        tick = setInterval(() => (auto ? step() : clearInterval(tick)), 4200);
-      }
+      syncAuto(true);
     },
     { threshold: 0.35 },
   );
   io.observe(root);
+  document.addEventListener('visibilitychange', () => syncAuto(false));
   render(false);
 }
 

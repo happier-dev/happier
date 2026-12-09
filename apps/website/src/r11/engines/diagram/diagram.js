@@ -87,11 +87,16 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
   const figSize = (a) => (narrow ? (a.sizeN || Math.round(a.size * 0.78)) : Math.round(a.size * scale));
   const pos = (a) => { const p = narrow ? (a.atN || a.at) : a.at; return narrow ? [p[0] / nw.w * box.w, p[1] / nw.h * (bh - band[1]) - top] : [p[0] / W * box.w, p[1] / H * (box.h - band[0])]; };
   function measure() {
-    for (const a of Object.values(actors)) {
+    const actorList = Object.values(actors);
+    const nudges = [];
+    for (const a of actorList) {
       a.tw = a.tag.offsetWidth; a.th = a.tag.offsetHeight;
       // Keep a name and its chip inside the board: an actor near an edge slides its tag inward.
       const [x] = pos(a); const lo = x - a.tw / 2, hi = x + a.tw / 2; const nudge = lo < 2 ? 2 - lo : hi > box.w - 2 ? box.w - 2 - hi : 0;
-      a.tag.style.translate = nudge ? `${nudge.toFixed(1)}px 0` : '';
+      nudges.push([a, nudge ? `${nudge.toFixed(1)}px 0` : '']);
+    }
+    for (const [a, next] of nudges) {
+      if (a._nudge !== next) { a._nudge = next; a.tag.style.translate = next; }
     }
   }
   function inside(a, [x, y]) {
@@ -122,7 +127,9 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
   function size() {
     narrow = narrowQ.matches; const r = map.getBoundingClientRect(); box = { w: r.width, h: r.height }; dpr = Math.min(2, devicePixelRatio || 1);
     if (cropping()) { ({ bh, top } = cropAt(model, box.w, variant)); canvas.style.height = `${bh - top}px`; } else { bh = box.h; top = 0; canvas.style.height = ''; }
-    canvas.width = Math.round(box.w * dpr); canvas.height = Math.round((bh - top) * dpr); measure(); geometry(); placeLabels(); draw();
+    const cw = Math.round(box.w * dpr), ch = Math.round((bh - top) * dpr);
+    if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+    measure(); geometry(); placeLabels(); draw();
   }
 
   /* ── Figures (painted by the shared cast owner; a Bot repaints when its mood changes) ──────────────────────────── */
@@ -142,9 +149,16 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
     }
     return out;
   }
-  let shown = {};
+  let shown = {}, lastStateKey = '';
   function applyState(i, t) {
-    const st = stateAt(i, t); const step = steps[i]; let changed = false;
+    const step = steps[i];
+    const stepStates = step.states || [];
+    let activeMask = 0;
+    for (let k = 0; k < stepStates.length; k++) if (stepStates[k].at <= t) activeMask |= (1 << k);
+    const stateKey = `${i}|${activeMask}|${narrow ? 1 : 0}|${lit ? lit.join(',') : ''}`;
+    if (stateKey === lastStateKey) return;
+    lastStateKey = stateKey;
+    const st = stateAt(i, t); let changed = false;
     const focus = lit || (isMini ? null : step.focus);
     for (const a of Object.values(actors)) {
       const s = st[a.id]; const vis = (a.from || 0) <= i; const on = !focus || focus.includes(a.id);
@@ -173,11 +187,14 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
     placeLabels();
   }
   function placeLabels() {
+    const placements = [];
     for (const p of packets) {
       if (!p.lab || !p.link?.pts) continue; const l = p.link; const shift = (narrow && p.shiftN !== undefined ? p.shiftN : p.shift) || 0; const s = (l.s0 + l.s1) / 2 + shift * (l.s1 - l.s0);
       const [x, y, dx, dy] = at(l, s); const d = Math.hypot(dx, dy) || 1; const side = (narrow && p.sideN !== undefined ? p.sideN : p.side) || 1; const off = narrow ? 12 : 15;
-      const hw = p.lab.offsetWidth / 2 + 4; p.lab.style.left = clamp(x - dy / d * off * side, hw, box.w - hw) + 'px'; p.lab.style.top = (y + dx / d * off * side) + 'px';
+      const hw = p.lab.offsetWidth / 2 + 4;
+      placements.push([p.lab, clamp(x - dy / d * off * side, hw, box.w - hw) + 'px', (y + dx / d * off * side) + 'px']);
     }
+    for (const [lab, left, top] of placements) { lab.style.left = left; lab.style.top = top; }
   }
 
   /* ── Drawing ─────────────────────────────────────────────────────────────────────────────────────────────────── */
@@ -244,7 +261,7 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
     root.dataset.step = s.id;
   }
   function setMode(m, { user = true } = {}) {
-    if (!model.modes || m === mode) return; mode = m; steps = stepsFor(model, mode); root.dataset.mode = m;
+    if (!model.modes || m === mode) return; mode = m; steps = stepsFor(model, mode); root.dataset.mode = m; lastStateKey = '';
     modeBtns.forEach((b) => b.setAttribute('aria-checked', String(b.dataset.dgMode === m)));
     const first = model.steps.findIndex((s) => model.modes.some((md) => s[md.id] && typeof s[md.id] === 'object'));
     cur.started = true;
@@ -268,9 +285,16 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
     applyState(cur.i, cur.t); draw();
     if (running()) raf = requestAnimationFrame(loop);
   }
-  function kick() { root.classList.toggle('is-running', running()); if (!raf && running()) { last = performance.now(); raf = requestAnimationFrame(loop); } }
+  function kick() {
+    const live = running();
+    root.classList.toggle('is-running', live);
+    if (!live) { if (raf) { cancelAnimationFrame(raf); raf = 0; } return; }
+    if (!raf) { last = performance.now(); raf = requestAnimationFrame(loop); }
+  }
   function syncCtl() {
-    root.classList.toggle('is-running', running());
+    const live = running();
+    root.classList.toggle('is-running', live);
+    if (!live && raf) { cancelAnimationFrame(raf); raf = 0; }
     if (!ctl) return; const playing = cur.mode === 'auto';
     ctl.dataset.state = playing ? 'playing' : cur.done ? 'done' : 'paused';
     ctl.setAttribute('aria-label', playing ? 'Pause the walkthrough' : cur.done ? 'Play the walkthrough again' : 'Play the walkthrough');
@@ -304,7 +328,7 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
   const paintAll = () => { const st = stateAt(cur.i, cur.t); Object.values(actors).forEach((a) => paint(a, st[a.id].mood)); };
   new ResizeObserver(() => {
     const was = narrow; if (cropping() && narrowQ.matches && map.getBoundingClientRect().width === box.w) return; // only the reserved height settled
-    size(); if (was !== narrow) { Object.values(actors).forEach((a) => { a.painted = ''; }); shown = {}; buildStep(cur.i); applyState(cur.i, cur.t); paintAll(); draw(); } }).observe(map);
+    size(); if (was !== narrow) { Object.values(actors).forEach((a) => { a.painted = ''; }); shown = {}; lastStateKey = ''; buildStep(cur.i); applyState(cur.i, cur.t); paintAll(); draw(); } }).observe(map);
   onTheme(() => { readColours(); Object.values(actors).forEach((a) => { a.painted = ''; }); paintAll(); draw(); });
 
   document.fonts?.ready.then(size); // names grow when the web font arrives
@@ -316,6 +340,6 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
     go, setMode,
     get mode() { return mode; },
     /** mini: bring these actors forward (null for all). */
-    light(ids) { lit = ids && ids.length ? ids : null; shown = {}; applyState(cur.i, cur.t); draw(); },
+    light(ids) { lit = ids && ids.length ? ids : null; shown = {}; lastStateKey = ''; applyState(cur.i, cur.t); draw(); },
   };
 }

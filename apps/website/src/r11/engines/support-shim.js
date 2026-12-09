@@ -154,19 +154,59 @@ export function paintPasses(root = document) {
 
 export function armTilt(root = document) {
     if (reduced() || !window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) return;
-    $$('.tilt', root).forEach((t) => {
-        t.addEventListener('pointermove', (e) => {
-            const b = t.getBoundingClientRect();
-            const x = (e.clientX - b.left) / b.width;
-            const y = (e.clientY - b.top) / b.height;
+    const targets = $$('.tilt', root);
+    if (!targets.length) return;
+    const states = [];
+    const invalidate = () => {
+        for (const s of states) s.rectDirty = true;
+    };
+    window.addEventListener('scroll', invalidate, { passive: true });
+    window.addEventListener('resize', invalidate, { passive: true });
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) return;
+        for (const s of states) {
+            if (s.raf) {
+                cancelAnimationFrame(s.raf);
+                s.raf = 0;
+            }
+        }
+    });
+    targets.forEach((t) => {
+        const s = { rect: null, rectDirty: true, raf: 0, x: 0, y: 0 };
+        states.push(s);
+        const apply = () => {
+            s.raf = 0;
+            if (document.hidden) return;
+            if (!s.rect || s.rectDirty) {
+                s.rect = t.getBoundingClientRect();
+                s.rectDirty = false;
+            }
+            const b = s.rect;
+            if (!b.width || !b.height) return;
+            const x = (s.x - b.left) / b.width;
+            const y = (s.y - b.top) / b.height;
             t.classList.add('is-live');
             t.style.setProperty('--ry', `${(x - 0.5) * 10}deg`);
             t.style.setProperty('--rx', `${(0.5 - y) * 8}deg`);
             t.style.setProperty('--mx', `${x * 100}%`);
             t.style.setProperty('--my', `${y * 100}%`);
             t.style.setProperty('--sheen', '1');
-        });
+        };
+        t.addEventListener(
+            'pointermove',
+            (e) => {
+                s.x = e.clientX;
+                s.y = e.clientY;
+                if (!s.raf) s.raf = requestAnimationFrame(apply);
+            },
+            { passive: true },
+        );
         t.addEventListener('pointerleave', () => {
+            if (s.raf) {
+                cancelAnimationFrame(s.raf);
+                s.raf = 0;
+            }
+            s.rectDirty = true;
             t.classList.remove('is-live');
             t.style.setProperty('--ry', '0deg');
             t.style.setProperty('--rx', '0deg');
@@ -200,11 +240,11 @@ export function paintOrbits(canvas) {
         const R = k * size;
         const pitch = Math.max(3.6, size / 92);
         const n = Math.round((Math.PI * 2 * R) / pitch);
+        c.fillStyle = dark ? col : shade(col);
         for (let i = 0; i < n; i++) {
             const a = (i / n) * Math.PI * 2 + 1.1;
             const lit = 0.3 + 0.7 * clamp(0.5 + 0.5 * Math.sin(a));
             c.globalAlpha = al * lit;
-            c.fillStyle = dark ? col : shade(col);
             c.beginPath();
             c.arc(cx + Math.cos(a) * R, cx + Math.sin(a) * R, pitch * 0.28, 0, 7);
             c.fill();

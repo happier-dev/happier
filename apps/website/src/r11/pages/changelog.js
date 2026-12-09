@@ -45,7 +45,34 @@ const showAlpha = selectPromotedRelease(DATA.latest)?.channel === 'alpha';
 const REL = DATA.releases.filter((r) => r.channel === 'stable' || (showAlpha && r.channel === 'alpha'));
 // The story is one day: the first release is first light, the latest is full day.
 const T0 = ts(REL.at(-1).date), T1 = ts(REL[0].date);
-REL.forEach((r) => { r.t = ts(r.date); r.p = 0.1 + 0.72 * ((r.t - T0) / (T1 - T0)); });
+REL.forEach((r) => {
+  r.t = ts(r.date);
+  r.p = 0.1 + 0.72 * ((r.t - T0) / (T1 - T0));
+  r._plainSummary = plain(r.summary || '');
+  for (const s of r.sections) {
+    for (const b of s.items) b._plain = plain(b.md);
+  }
+});
+// Pre-parse build timestamps once and pre-bucket into release bands (O(B * log R) instead of O(R * B) Date.parse calls).
+const bandBuckets = new Map();
+{
+  const parsedBuilds = DATA.builds.map((b) => ({ b, t: Date.parse(b.at) }));
+  const firstCut = REL[0].t + DAY;
+  for (let i = -1; i < REL.length; i++) bandBuckets.set(i, []);
+  for (const { b, t } of parsedBuilds) {
+    if (t >= firstCut) { bandBuckets.get(-1).push(b); continue; }
+    let lo = 0, hi = REL.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      const cut = mid + 1 < REL.length ? REL[mid + 1].t + DAY : -Infinity;
+      if (t < cut) lo = mid + 1;
+      else hi = mid;
+    }
+    const loBound = lo + 1 < REL.length ? REL[lo + 1].t + DAY : -Infinity;
+    const hiBound = REL[lo].t + DAY;
+    if (t >= loBound && t < hiBound) bandBuckets.get(lo).push(b);
+  }
+}
 
 const state = { q: '', open: new Set() };
 
@@ -130,16 +157,21 @@ function hi(html, re) {
 }
 function matchesQuery(r, re) {
   const hit = (s) => { re.lastIndex = 0; return re.test(s); };
-  return hit(r.title) || hit(r.version) || hit(plain(r.summary || '')) || r.sections.some((s) => hit(s.title) || s.items.some((b) => hit(plain(b.md))));
+  return hit(r.title) || hit(r.version) || hit(r._plainSummary) || r.sections.some((s) => hit(s.title) || s.items.some((b) => hit(b._plain)));
 }
 
 // ── Release text ─────────────────────────────────────────────────────────────
 function itemsHTML(sec, items, re) {
   let out = '', area = null;
+  let areaCounts = null;
+  if (sec.grouped) {
+    areaCounts = new Map();
+    for (const x of sec.items) areaCounts.set(x.area, (areaCounts.get(x.area) || 0) + 1);
+  }
   items.forEach((b, i) => {
     if (sec.grouped && b.area !== area) {
       area = b.area;
-      out += `<li class="area">${esc(area)} <span>${sec.items.filter((x) => x.area === area).length}</span></li>`;
+      out += `<li class="area">${esc(area)} <span>${areaCounts.get(area) || 0}</span></li>`;
     }
     out += `<li class="${b.t === 'p' ? 'p' : b.sub ? 'sub' : ''}" style="--d:${i}">${hi(md(b.md), re)}</li>`;
   });
@@ -147,7 +179,7 @@ function itemsHTML(sec, items, re) {
 }
 const KIND_NOUN = { fixed: 'fixes' };
 function sectionHTML(r, sec, si, re) {
-  const items = re ? sec.items.filter((b) => { re.lastIndex = 0; return re.test(plain(b.md)); }) : sec.items;
+  const items = re ? sec.items.filter((b) => { re.lastIndex = 0; return re.test(b._plain); }) : sec.items;
   if (re) { re.lastIndex = 0; if (!items.length && !re.test(sec.title)) return ''; }
   const li = sec.items.filter((b) => b.t === 'li').length;
   const key = `${r.id}:${si}`;
@@ -255,7 +287,7 @@ function bandRange(i) {
   const lo = i + 1 < REL.length ? REL[i + 1].t + DAY : -Infinity;
   return i < 0 ? [REL[0].t + DAY, Infinity] : [lo, hi2];
 }
-function bandBuilds(i) { const [lo, hi2] = bandRange(i); return DATA.builds.filter((b) => { const t = Date.parse(b.at); return t >= lo && t < hi2; }); }
+function bandBuilds(i) { return bandBuckets.get(i) || []; }
 function bandHTML(i) {
   const list = bandBuilds(i);
   if (!list.length) return '';
@@ -304,14 +336,22 @@ function renderRail() {
 }
 function render() {
   const re = queryRe();
-  let html = leadHTML(REL[0], re);
+  let matchedRels = 0;
+  const matchLead = !re || matchesQuery(REL[0], re);
+  if (re && matchLead) matchedRels += 1;
+  let html = matchLead ? leadHTML(REL[0], re) : foldedHTML(REL[0], 0);
   if (!re) html += nextHTML() + bandHTML(-1) + '<h2 class="earlier">Earlier releases</h2>' + bandHTML(0);
-  REL.slice(1).forEach((r, k) => { html += entryHTML(r, k + 1, re); if (!re) html += bandHTML(k + 1); });
+  REL.slice(1).forEach((r, k) => {
+    const matched = !re || matchesQuery(r, re);
+    if (re && matched) matchedRels += 1;
+    html += matched ? entryHTML(r, k + 1, re) : foldedHTML(r, k + 1);
+    if (!re) html += bandHTML(k + 1);
+  });
   $('[data-timeline]').innerHTML = html;
   const status = $('[data-status]');
   if (re) {
-    const n = $$('mark', $('[data-timeline]')).length, rels = REL.filter((r) => matchesQuery(r, re)).length;
-    status.textContent = n ? `${n} match${n > 1 ? 'es' : ''} in ${rels} release${rels > 1 ? 's' : ''}` : `Nothing matches “${state.q.trim()}”. Try a feature, an Agent or a command.`;
+    const n = $$('mark', $('[data-timeline]')).length;
+    status.textContent = n ? `${n} match${n > 1 ? 'es' : ''} in ${matchedRels} release${matchedRels > 1 ? 's' : ''}` : `Nothing matches “${state.q.trim()}”. Try a feature, an Agent or a command.`;
   } else status.textContent = '';
   armReveals($('[data-timeline]'));
   armCovers();
@@ -408,19 +448,35 @@ document.addEventListener('keydown', (e) => {
 
 // ── Scroll-linked rail and planet ─────────────────────────────────────────────
 let tops = [], active = -1, ticking = false, shownP = -1, targetP = 1, raf = 0;
+let railRect = null, railRectDirty = true, lastPlanetKey = '';
 const railPlanet = $('[data-planet]');
 // The field gathers around the rail's planet, in its colours, and stays out of its disc.
-function syncFieldPlanet() {
-  if (!railPlanet.offsetParent) { field.setPlanet(null); return; }
-  const r = railPlanet.getBoundingClientRect();
+function syncFieldPlanet(forceRect = false) {
+  if (!railPlanet.offsetParent) {
+    if (lastPlanetKey !== 'none') { lastPlanetKey = 'none'; field.setPlanet(null); }
+    return;
+  }
+  if (forceRect || railRectDirty || !railRect) {
+    railRect = railPlanet.getBoundingClientRect();
+    railRectDirty = false;
+  }
+  const r = railRect;
+  const key = `${r.left.toFixed(1)},${r.top.toFixed(1)},${r.width.toFixed(1)},${targetP.toFixed(4)}`;
+  if (key === lastPlanetKey) return;
+  lastPlanetKey = key;
   field.setPlanet({ x: r.left + r.width / 2, y: r.top + r.height / 2, r: r.width * 0.36, light: planetLightForProgress(targetP) });
 }
 function paintRail(p) { if (railPlanet.offsetParent) railPlanet.innerHTML = railPlanetHTML(24, p); }
 function towards(p) {
   targetP = p;
-  if (reduced() || shownP < 0) { shownP = p; paintRail(p); return; }
+  if (reduced() || shownP < 0 || document.hidden) {
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    shownP = p; paintRail(p);
+    return;
+  }
   if (raf) return;
   const step = () => {
+    if (document.hidden) { raf = 0; shownP = targetP; paintRail(shownP); return; }
     const d = targetP - shownP;
     shownP = Math.abs(d) < 0.004 ? targetP : shownP + d * 0.14;
     paintRail(shownP);
@@ -428,6 +484,14 @@ function towards(p) {
   };
   raf = requestAnimationFrame(step);
 }
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && raf) {
+    cancelAnimationFrame(raf);
+    raf = 0;
+    shownP = targetP;
+    paintRail(shownP);
+  }
+});
 function measureEntries() { tops = $$('.entry').map((el) => el.getBoundingClientRect().top + scrollY); }
 function onScroll(force) {
   if (ticking && !force) return;
@@ -461,8 +525,13 @@ function setActive(i, first) {
   }
 }
 addEventListener('scroll', () => onScroll(), { passive: true });
-let rz;
-addEventListener('resize', () => { measureEntries(); onScroll(true); clearTimeout(rz); rz = setTimeout(() => { fitCovers(); paintRail(shownP); syncFieldPlanet(); }, 120); });
+let rz, rzRaf = 0;
+addEventListener('resize', () => {
+  railRectDirty = true;
+  if (!rzRaf) rzRaf = requestAnimationFrame(() => { rzRaf = 0; measureEntries(); onScroll(true); });
+  clearTimeout(rz);
+  rz = setTimeout(() => { fitCovers(); paintRail(shownP); syncFieldPlanet(true); }, 120);
+}, { passive: true });
 onTheme((t) => { sky.set({ theme: t });
   field.set({ theme: t }); $$('[data-cover]').forEach((fig) => fig.__dots?.set({ theme: t }));
   paintRail(shownP); renderRail(); setActive(active, true);

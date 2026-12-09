@@ -58,8 +58,16 @@ SCENES['why-three'] = { planets: [{ x: 0.12, top: 0.42, r: 0.3, light: [0.65, -0
 const dprOf = () => Math.min(2, devicePixelRatio || 1);
 function whileVisible(el, start, stop, margin = '0px') {
   if (!el) return;
-  if (!('IntersectionObserver' in window)) { start(); return; }
-  new IntersectionObserver(([e]) => (e.isIntersecting ? start() : stop()), { rootMargin: margin }).observe(el);
+  let inView = false, active = false;
+  const sync = () => {
+    const want = inView && !document.hidden;
+    if (want === active) return;
+    active = want;
+    if (want) start(); else stop();
+  };
+  document.addEventListener('visibilitychange', sync);
+  if (!('IntersectionObserver' in window)) { inView = true; sync(); return; }
+  new IntersectionObserver(([e]) => { inView = e.isIntersecting; sync(); }, { rootMargin: margin }).observe(el);
 }
 
 /* ── Signs: each reason's own dot icon lit like the planet ────────────────────────────────────────────────── */
@@ -159,19 +167,31 @@ const TERM = [
   const finished = TERM.map(line).join('');
   body.innerHTML = finished;
   if (!reduced()) {
-    let played = false;
+    let played = false, termRaf = 0, finishedTyping = false;
     const play = () => {
       if (played) return; played = true;
-      let i = 3, j = 0, last = 0; const done = TERM.slice(0, 3).map(line);
+      let i = 3, j = 0, last = 0, drawn = false; const done = TERM.slice(0, 3).map(line);
       const tick = (now) => {
-        if (i >= TERM.length) { body.innerHTML = finished; return; }
+        termRaf = 0;
+        if (document.hidden) return;
+        if (i >= TERM.length) { finishedTyping = true; body.innerHTML = finished; return; }
         const [c, s] = TERM[i], typed = c === 'a';
-        if (now - last > (typed ? 22 : 12)) { j += typed ? 1 : 3; last = now; }
-        if (j >= s.length) { done.push(line(TERM[i])); i++; j = 0; last = now + 260; }
-        body.innerHTML = done.join('') + (i < TERM.length ? `<span class="${TERM[i][0]}">${esc(TERM[i][1].slice(0, j))}</span><span class="cursor"></span>` : '');
-        requestAnimationFrame(tick);
+        let changed = !drawn;
+        if (now - last > (typed ? 22 : 12)) { j += typed ? 1 : 3; last = now; changed = true; }
+        if (j >= s.length) { done.push(line(TERM[i])); i++; j = 0; last = now + 260; changed = true; }
+        if (changed) {
+          drawn = true;
+          body.innerHTML = done.join('') + (i < TERM.length ? `<span class="${TERM[i][0]}">${esc(TERM[i][1].slice(0, j))}</span><span class="cursor"></span>` : '');
+        }
+        if (i < TERM.length) termRaf = requestAnimationFrame(tick);
+        else finishedTyping = true;
       };
-      body.innerHTML = ''; requestAnimationFrame(tick);
+      document.addEventListener('visibilitychange', () => {
+        if (finishedTyping) return;
+        if (document.hidden) { cancelAnimationFrame(termRaf); termRaf = 0; }
+        else if (!termRaf) termRaf = requestAnimationFrame(tick);
+      });
+      body.innerHTML = ''; termRaf = requestAnimationFrame(tick);
     };
     const io = new IntersectionObserver(([e]) => { if (e.isIntersecting) { io.disconnect(); play(); } }, { threshold: 0.5 });
     io.observe(body);
@@ -184,15 +204,23 @@ const TERM = [
 {
   const wall = $('#wall'), track = $('#wallTrack');
   const mq = matchMedia('(min-width: 761px)');
+  let wallOnscreen = true, over = Math.max(0, track.scrollWidth - innerWidth), lastDrift = '';
   const drift = () => {
     if (!mq.matches) return;
-    const r = wall.getBoundingClientRect(); const over = Math.max(0, track.scrollWidth - innerWidth);
+    const r = wall.getBoundingClientRect();
     const t = Math.min(1, Math.max(0, (innerHeight - r.top) / (innerHeight + r.height)));
-    track.style.setProperty('--drift', `${(-over * (reduced() ? 0.5 : t)).toFixed(1)}px`);
+    const next = `${(-over * (reduced() ? 0.5 : t)).toFixed(1)}px`;
+    if (next !== lastDrift) { lastDrift = next; track.style.setProperty('--drift', next); }
   };
   let tick = false;
-  addEventListener('scroll', () => { if (tick) return; tick = true; requestAnimationFrame(() => { tick = false; drift(); }); }, { passive: true });
-  addEventListener('resize', drift); drift();
+  const queueDrift = () => { if (!wallOnscreen || tick) return; tick = true; requestAnimationFrame(() => { tick = false; if (wallOnscreen) drift(); }); };
+  if ('IntersectionObserver' in window) {
+    new IntersectionObserver(([e]) => { wallOnscreen = e.isIntersecting; if (wallOnscreen) queueDrift(); }, { rootMargin: '200px 0px' }).observe(wall);
+  }
+  addEventListener('scroll', queueDrift, { passive: true });
+  let wallRz = 0;
+  addEventListener('resize', () => { if (wallRz) return; wallRz = requestAnimationFrame(() => { wallRz = 0; over = Math.max(0, track.scrollWidth - innerWidth); if (wallOnscreen) drift(); }); }, { passive: true });
+  drift();
 }
 
 /* ── #sandboxes and #sync-pools reuse the shared compute map and worker pool (same figures as Machines/Teams/Agents) ── */
@@ -306,15 +334,18 @@ const rel = (el, r) => { const b = el.getBoundingClientRect(); return { l: b.lef
   const kick = () => { if (live && !document.hidden && !raf) raf = requestAnimationFrame(frame); };
   const paintStill = () => { layout = null; if (reduced() || !live) { const was = live; live = false; frame(performance.now()); live = was; } };
   whileVisible(root, () => { if (live) return; live = true; kick(); }, () => { live = false; cancelAnimationFrame(raf); raf = 0; }, '80px');
-  document.addEventListener('visibilitychange', () => { if (document.hidden) { cancelAnimationFrame(raf); raf = 0; } else kick(); });
-  addEventListener('resize', paintStill); document.fonts?.ready.then(paintStill); world.onRepaint(paintStill);
+  let sameRz = 0;
+  addEventListener('resize', () => { if (!sameRz) sameRz = requestAnimationFrame(() => { sameRz = 0; paintStill(); }); }, { passive: true });
+  document.fonts?.ready.then(paintStill); world.onRepaint(paintStill);
 }
 
 /* ── One setup (#once) ─────────────────────────────────────────────────────────────────────────────────────── */
 {
   const root = $('#net'), c = $('#netLines'), planet = $('#netPlanet'), says = $('#netSays'), ms = $$('.net__machines li', root);
   const paintPlanet = () => {
-    const size = 72, k = dprOf(); planet.width = size * k; planet.height = size * k; planet.style.width = planet.style.height = size + 'px';
+    const size = 72, k = dprOf(), px = size * k;
+    if (planet.width !== px || planet.height !== px) { planet.width = px; planet.height = px; }
+    planet.style.width = planet.style.height = size + 'px';
     const x = planet.getContext('2d'); x.setTransform(k, 0, 0, k, 0, 0); x.clearRect(0, 0, size, size);
     for (const d of createPlanetDots({ size, theme: theme(), light: planetLightForProgress(0.72) })) if (d.opacity > 0) { x.fillStyle = `rgba(${d.rgb[0]},${d.rgb[1]},${d.rgb[2]},${d.opacity})`; x.beginPath(); x.arc(d.x, d.y, d.radius * 1.1, 0, 7); x.fill(); }
   };
@@ -354,10 +385,11 @@ const rel = (el, r) => { const b = el.getBoundingClientRect(); return { l: b.lef
   const kick = () => { if (live && !reduced() && !document.hidden && !raf) raf = requestAnimationFrame(draw); };
   const onLayout = () => { layout = null; if (!live) draw(performance.now()); };
   paintPlanet(); world.onRepaint(() => { layout = null; paintPlanet(); if (reduced() || !live) { const was = live; live = false; t0 = 0; draw(performance.now()); live = was; } });
-  addEventListener('resize', onLayout); document.fonts?.ready.then(onLayout);
+  let netRz = 0;
+  addEventListener('resize', () => { if (!netRz) netRz = requestAnimationFrame(() => { netRz = 0; onLayout(); }); }, { passive: true });
+  document.fonts?.ready.then(onLayout);
   if (reduced()) { says.textContent = 'A session on MacBook Pro can start a subagent on Mac Studio'; requestAnimationFrame(() => draw(0)); }
   whileVisible(root, () => { if (live || reduced()) return; live = true; t0 = performance.now(); kick(); }, () => { live = false; cancelAnimationFrame(raf); raf = 0; });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) { cancelAnimationFrame(raf); raf = 0; } else kick(); });
 }
 
 /* ── #secrets-plugins uses a static real-screenshot plate + 3-beat caption strip ───────────────────────────── */
@@ -422,17 +454,24 @@ const LOGO_HEAD = 'M0,15 C0,6.716 6.716,0 15,0 L28.359,0 C30.703,0 32.109,1.406 
     + fig('<canvas data-seat></canvas>', 'Happier: no access', 'room__us');
   $('#peopleBots').innerHTML = ['pup', 'ghost'].map(face).join('');
 }
+let logoHeadPath = null;
 function paintRoom() {
   const small = document.documentElement.clientWidth <= 760, t = theme();
   $$('canvas[data-moon]').forEach((c) => {
-    const size = small ? 36 : (+c.dataset.size || 72), k = dprOf(); c.width = size * k; c.height = size * k; c.style.width = c.style.height = size + 'px';
+    const size = small ? 36 : (+c.dataset.size || 72), k = dprOf(), px = size * k;
+    if (c.width !== px || c.height !== px) { c.width = px; c.height = px; }
+    c.style.width = c.style.height = size + 'px';
     const x = c.getContext('2d'); x.setTransform(k, 0, 0, k, 0, 0); x.clearRect(0, 0, size, size);
     for (const d of createPlanetDots({ size, theme: t, light: planetLightForProgress(+c.dataset.moon) })) if (d.opacity > 0) { x.fillStyle = `rgba(${d.rgb[0]},${d.rgb[1]},${d.rgb[2]},${d.opacity})`; x.beginPath(); x.arc(d.x, d.y, d.radius * 1.3, 0, 7); x.fill(); }
   });
   $$('canvas[data-seat]').forEach((c) => {
-    const size = small ? 60 : 84, h = Math.round(size * 0.74), k = dprOf(); c.width = size * k; c.height = h * k; c.style.width = size + 'px'; c.style.height = h + 'px';
+    const size = small ? 60 : 84, h = Math.round(size * 0.74), k = dprOf(), pw = size * k, ph = h * k;
+    if (c.width !== pw || c.height !== ph) { c.width = pw; c.height = ph; }
+    c.style.width = size + 'px'; c.style.height = h + 'px';
     const x = c.getContext('2d'), u = (size - 4) / 90; x.setTransform(k * u, 0, 0, k * u, k * 2, k * 2);
-    x.strokeStyle = isDark() ? 'rgba(242,239,233,.62)' : 'rgba(25,23,20,.56)'; x.lineWidth = Math.max(1.3, size / 40) / u; x.lineCap = 'round'; x.setLineDash([0, (size >= 60 ? 6.5 : 4.5) / u]); x.stroke(new Path2D(LOGO_HEAD));
+    x.strokeStyle = isDark() ? 'rgba(242,239,233,.62)' : 'rgba(25,23,20,.56)'; x.lineWidth = Math.max(1.3, size / 40) / u; x.lineCap = 'round'; x.setLineDash([0, (size >= 60 ? 6.5 : 4.5) / u]);
+    if (!logoHeadPath && typeof Path2D !== 'undefined') logoHeadPath = new Path2D(LOGO_HEAD);
+    if (logoHeadPath) x.stroke(logoHeadPath);
   });
   $$('.cast__who canvas[data-mark]').forEach((c) => { c.dataset.size = small ? 24 : 48; });
 }

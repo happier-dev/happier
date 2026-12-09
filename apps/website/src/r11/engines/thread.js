@@ -104,13 +104,28 @@ function paintHorizon() {
   const box = hz.querySelector('.hz__arc').getBoundingClientRect(); const W = Math.round(box.width), H2 = Math.round(box.height); if (!W) return; hzW = W;
   const k = Math.min(2, devicePixelRatio || 1), t = theme(); const dark = t !== 'light'; const pitch = 3;
   for (const [c, lit] of [[hzC, false], [hzLitC, true]]) {
-    c.width = W * k; c.height = H2 * k; c.style.width = W + 'px'; c.style.height = H2 + 'px'; const x = c.getContext('2d'); x.setTransform(k, 0, 0, k, 0, 0); x.clearRect(0, 0, W, H2);
+    const pw = W * k, ph = H2 * k;
+    if (c.width !== pw || c.height !== ph) { c.width = pw; c.height = ph; }
+    c.style.width = W + 'px'; c.style.height = H2 + 'px'; const x = c.getContext('2d'); x.setTransform(k, 0, 0, k, 0, 0); x.clearRect(0, 0, W, H2);
     const R = (W * W) / 112, cx = W / 2, cy = 3 + R; // a shallow limb, highest in the middle, about 14 px lower at the ends
-    for (let j = 0; j * pitch < H2 + pitch; j++) for (let i = 0; i * pitch < W; i++) {
-      const px = (i + 0.5) * pitch, py = (j + 0.5) * pitch, d = Math.hypot(px - cx, py - cy) - R; if (d < -8 || d > 2) continue;
-      const v = 1 - Math.abs(d) / 8, th = (BAYER[(j & 3) * 4 + (i & 3)] + 0.5) / 16; if (d < 0 && v < th * 0.9) continue;
-      x.fillStyle = lit ? rampColour(px / W, t) : (dark ? 'rgba(242,239,233,.28)' : 'rgba(25,23,20,.26)');
-      x.beginPath(); x.arc(px, py, pitch * (lit ? 0.34 : 0.26), 0, 6.3); x.fill();
+    const dotR = pitch * (lit ? 0.34 : 0.26);
+    if (!lit) {
+      x.fillStyle = dark ? 'rgba(242,239,233,.28)' : 'rgba(25,23,20,.26)';
+      x.beginPath();
+      let hasDim = false;
+      for (let j = 0; j * pitch < H2 + pitch; j++) for (let i = 0; i * pitch < W; i++) {
+        const px = (i + 0.5) * pitch, py = (j + 0.5) * pitch, d = Math.hypot(px - cx, py - cy) - R; if (d < -8 || d > 2) continue;
+        const v = 1 - Math.abs(d) / 8, th = (BAYER[(j & 3) * 4 + (i & 3)] + 0.5) / 16; if (d < 0 && v < th * 0.9) continue;
+        x.moveTo(px + dotR, py); x.arc(px, py, dotR, 0, 6.3); hasDim = true;
+      }
+      if (hasDim) x.fill();
+    } else {
+      for (let j = 0; j * pitch < H2 + pitch; j++) for (let i = 0; i * pitch < W; i++) {
+        const px = (i + 0.5) * pitch, py = (j + 0.5) * pitch, d = Math.hypot(px - cx, py - cy) - R; if (d < -8 || d > 2) continue;
+        const v = 1 - Math.abs(d) / 8, th = (BAYER[(j & 3) * 4 + (i & 3)] + 0.5) / 16; if (d < 0 && v < th * 0.9) continue;
+        x.fillStyle = rampColour(px / W, t);
+        x.beginPath(); x.arc(px, py, dotR, 0, 6.3); x.fill();
+      }
     }
   }
   hzInner.style.width = W + 'px';
@@ -134,22 +149,25 @@ function setHorizon(y) {
 }
 hz.addEventListener('click', (e) => { const b = e.target.closest('[data-st]'); if (!b) return; const first = STOPS.find((s) => s.st === b.dataset.st); $(`#stop-${first.id}`).scrollIntoView({ behavior: reduced() ? 'auto' : 'smooth', block: 'start' }); });
 
-let raf = 0, active = false;
+let raf = 0, active = false, lastY = -1, lastRm = null;
 function applyScroll() {
   raf = 0; if (!clip) return; const rm = reduced();
   // The tip draws where the eye reads: a little below the middle on wide screens, just above it on phones.
   const y = clamp(scrollY + innerHeight * (innerWidth <= 680 ? 0.45 : 0.62) - trailTop, 0, H);
-  if (rm) { clip.style.transform = 'none'; inner.style.transform = 'none'; marker.style.display = 'none'; }
-  else {
-    clip.style.transform = `translate3d(0, ${(y - H).toFixed(1)}px, 0)`; inner.style.transform = `translate3d(0, ${(H - y).toFixed(1)}px, 0)`;
-    const p = sampleAt(y); marker.style.transform = `translate3d(${(p.x - 16).toFixed(1)}px, ${(y - 16).toFixed(1)}px, 0)`; marker.style.opacity = y <= 0 || y > endY ? 0 : 1;
+  if (y !== lastY || rm !== lastRm) {
+    lastY = y; lastRm = rm;
+    if (rm) { clip.style.transform = 'none'; inner.style.transform = 'none'; marker.style.display = 'none'; }
+    else {
+      clip.style.transform = `translate3d(0, ${(y - H).toFixed(1)}px, 0)`; inner.style.transform = `translate3d(0, ${(H - y).toFixed(1)}px, 0)`;
+      const p = sampleAt(y); marker.style.transform = `translate3d(${(p.x - 16).toFixed(1)}px, ${(y - 16).toFixed(1)}px, 0)`; marker.style.opacity = y <= 0 || y > endY ? 0 : 1;
+    }
+    setHorizon(y);
   }
-  setHorizon(y);
   const on = scrollY + innerHeight * 0.7 > trailTop && scrollY + innerHeight * 0.4 < trailTop + H;
   if (on !== active) { active = on; hz.toggleAttribute('data-show', on); setTrailActive(on); }
 }
 addEventListener('scroll', () => { if (!raf) raf = requestAnimationFrame(applyScroll); }, { passive: true });
-function rebuild() { buildThread(); measure(); applyScroll(); }
+function rebuild() { lastY = -1; lastRm = null; buildThread(); measure(); applyScroll(); }
 let timer = 0, lastW = innerWidth, lastH = 0;
 new ResizeObserver(() => { const h = trail.offsetHeight; if (Math.abs(h - lastH) < 2 && innerWidth === lastW) return; lastH = h; lastW = innerWidth; clearTimeout(timer); timer = setTimeout(rebuild, 140); }).observe(trail);
 onTheme(() => rebuild());
@@ -157,4 +175,13 @@ document.fonts?.ready.then(rebuild);
 lastH = trail.offsetHeight; rebuild();
 // Content above the trail can change height after the build (late layout, an opened ledger row, the depth control); the
 // trail keeps its own size, so re-read only where it starts, or the tip drifts below the reading line by the shift.
-new ResizeObserver(() => { if (!clip) return; const top = trail.getBoundingClientRect().top + scrollY; if (Math.abs(top - trailTop) < 1) return; trailTop = top; measure(); applyScroll(); }).observe(document.body);
+let bodyRaf = 0;
+new ResizeObserver(() => {
+  if (!clip || bodyRaf) return;
+  bodyRaf = requestAnimationFrame(() => {
+    bodyRaf = 0;
+    const top = trail.getBoundingClientRect().top + scrollY;
+    if (Math.abs(top - trailTop) < 1) return;
+    trailTop = top; lastY = -1; measure(); applyScroll();
+  });
+}).observe(document.body);

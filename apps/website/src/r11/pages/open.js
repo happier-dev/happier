@@ -58,11 +58,29 @@ function parseFinances(raw) {
 
 const COLUMNS = 12;
 const monthDate = (m) => new Date(`${m}-01T00:00:00Z`);
-const monthName = (m, month) => monthDate(m).toLocaleDateString('en-US', { month, timeZone: 'UTC' });
-const dayLong = (d) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-US', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+const monthFmt = {
+  short: new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' }),
+  long: new Intl.DateTimeFormat('en-US', { month: 'long', timeZone: 'UTC' }),
+};
+const dayLongFmt = new Intl.DateTimeFormat('en-US', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+const moneyFmts = new Map();
+const currencyNames = new Map();
+const monthName = (m, month) => (monthFmt[month] ?? new Intl.DateTimeFormat('en-US', { month, timeZone: 'UTC' })).format(monthDate(m));
+const dayLong = (d) => dayLongFmt.format(new Date(`${d}T00:00:00Z`));
 const nextMonth = (m) => { const d = monthDate(m); d.setUTCMonth(d.getUTCMonth() + 1); return d.toISOString().slice(0, 7); };
-const money = (v, cur) => new Intl.NumberFormat('en-US', { style: 'currency', currency: cur, maximumFractionDigits: 0 }).format(v);
-const currencyName = (cur) => new Intl.NumberFormat('en-US', { style: 'currency', currency: cur, currencyDisplay: 'name' }).formatToParts(2).find((p) => p.type === 'currency')?.value ?? cur;
+const money = (v, cur) => {
+  let fmt = moneyFmts.get(cur);
+  if (!fmt) { fmt = new Intl.NumberFormat('en-US', { style: 'currency', currency: cur, maximumFractionDigits: 0 }); moneyFmts.set(cur, fmt); }
+  return fmt.format(v);
+};
+const currencyName = (cur) => {
+  let name = currencyNames.get(cur);
+  if (!name) {
+    name = new Intl.NumberFormat('en-US', { style: 'currency', currency: cur, currencyDisplay: 'name' }).formatToParts(2).find((p) => p.type === 'currency')?.value ?? cur;
+    currencyNames.set(cur, name);
+  }
+  return name;
+};
 const pos = (v) => Math.max(0, v);
 const GOAL_NAME = { servers: 'Servers', ai: 'AI tools', everything: 'Everything' };
 const LEAD = 'Costs are what it takes to build and run Happier; income is what people chose to pay.';
@@ -135,10 +153,22 @@ function paintChart() {
     const m = chart.shown[i];
     if (!m) {
       const p = W < 40 ? 3.5 : 4.5; const nx = Math.floor(W / p);
-      for (let j = 0; j * p < H; j++) for (let k = 0; k < nx; k++) {
-        if ((k + j) & 1) continue; const f = j * p / H; const a = 0.34 * (1 - f) * (1 - f);
-        c.fillStyle = dark ? `rgba(242,239,233,${a})` : `rgba(25,23,20,${a})`;
-        c.beginPath(); c.arc((k + 0.5) * (W / nx), H - j * p - 5, 0.95, 0, 7); c.fill();
+      const stepX = W / nx;
+      for (let j = 0; j * p < H; j++) {
+        const f = j * p / H; const a = 0.34 * (1 - f) * (1 - f);
+        const cy = H - j * p - 5;
+        let hasDot = false;
+        c.beginPath();
+        for (let k = (j & 1); k < nx; k += 2) {
+          const cx = (k + 0.5) * stepX;
+          c.moveTo(cx + 0.95, cy);
+          c.arc(cx, cy, 0.95, 0, 7);
+          hasDot = true;
+        }
+        if (hasDot) {
+          c.fillStyle = dark ? `rgba(242,239,233,${a})` : `rgba(25,23,20,${a})`;
+          c.fill();
+        }
       }
       return;
     }
@@ -157,7 +187,7 @@ function armLit() {
   if (reduced() || q.get('lit') === 'off') return;
   const words = [];
   litEls.forEach((p) => { p.innerHTML = p.textContent.split(/( +)/).map((w) => (w.trim() ? `<span class="w">${w}</span>` : w)).join(''); words.push(...$$('.w', p)); });
-  const host = $('.manifesto'); let raf = 0; const N = words.length; const prev = new Float32Array(N).fill(-1);
+  const host = $('.manifesto'); if (!host) return; let raf = 0, onscreen = true; const N = words.length; const prev = new Float32Array(N).fill(-1);
   const update = () => {
     raf = 0; const r = host.getBoundingClientRect(); const vh = innerHeight;
     const p = (vh * 0.82 - r.top) / (r.height + vh * 0.2); const front = p * (N + 10);
@@ -166,7 +196,18 @@ function armLit() {
       const s = words[i].style; s.setProperty('--w', a.toFixed(3)); s.setProperty('--g', (4 * a * (1 - a)).toFixed(3));
     }
   };
-  addEventListener('scroll', () => { if (!raf) raf = requestAnimationFrame(update); }, { passive: true }); addEventListener('resize', update); update();
+  const queueUpdate = () => { if (!onscreen || raf) return; raf = requestAnimationFrame(update); };
+  if ('IntersectionObserver' in window) {
+    new IntersectionObserver(([e]) => {
+      const was = onscreen;
+      onscreen = e.isIntersecting;
+      if (onscreen) queueUpdate();
+      else if (was) { if (raf) { cancelAnimationFrame(raf); raf = 0; } update(); }
+    }, { rootMargin: '200px 0px' }).observe(host);
+  }
+  addEventListener('scroll', queueUpdate, { passive: true });
+  addEventListener('resize', queueUpdate, { passive: true });
+  update();
 }
 armLit();
 

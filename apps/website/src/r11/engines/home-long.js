@@ -240,9 +240,10 @@ $('#map').innerHTML = `<div class="map__groups">${GROUPS.map((g) => `<section cl
 // ── The pill: which chapter, every chapter, how long you have ───────────────────────────────────────────────────────
 const pill = $('#pill'), pillBtn = $('#pillBtn'), sheet = $('#pillSheet');
 $('#pillList').innerHTML = CHAPTERS.map((ch) => `<a href="#${ch.id}" data-id="${ch.id}" style="--hue:var(--hue-${ch.hue})"><i class="patch"></i>${esc(ch.name)}</a>`).join('');
+const pillLinks = $$('#pillList a');
 const chapterById = new Map(CHAPTERS.map((c, i) => [c.id, { c, i }]));
 let current = CHAPTERS[0].id;
-function updatePill() { const { c } = chapterById.get(current); $('#pillLabel').textContent = c.name; pill.style.setProperty('--hue', `var(--hue-${c.hue})`); $$('#pillList a').forEach((a) => a.toggleAttribute('data-on', a.dataset.id === current)); }
+function updatePill() { const { c } = chapterById.get(current); $('#pillLabel').textContent = c.name; pill.style.setProperty('--hue', `var(--hue-${c.hue})`); pillLinks.forEach((a) => a.toggleAttribute('data-on', a.dataset.id === current)); }
 const spy = new IntersectionObserver((es) => { for (const e of es) if (e.isIntersecting) { current = e.target.id; updatePill(); } }, { rootMargin: '-35% 0px -60% 0px' });
 $$('.ch').forEach((s) => spy.observe(s));
 const closeSheet = () => { sheet.hidden = true; pillBtn.setAttribute('aria-expanded', 'false'); };
@@ -269,16 +270,37 @@ function readText() {
   textBands.sort((a, b) => a[0] - b[0]); guardPills();
 }
 const queueRead = () => { clearTimeout(textRead); textRead = setTimeout(readText, 240); };
-const hitsText = (el) => {
-  const r = el.getBoundingClientRect(); if (!r.width) return false; const top = r.top + scrollY - 8, bottom = r.bottom + scrollY + 8;
+const guarded = [pill, $('#horizon')].filter(Boolean); let guardRaf = 0;
+const guardedRects = new WeakMap();
+const invalidateGuardRects = () => { for (const el of guarded) guardedRects.delete(el); };
+const readGuardRect = (el) => {
+  let r = guardedRects.get(el);
+  if (!r) { r = el.getBoundingClientRect(); if (r.width) guardedRects.set(el, r); }
+  return r;
+};
+const hitsTextRect = (r) => {
+  if (!r.width) return false;
+  const top = r.top + scrollY - 8, bottom = r.bottom + scrollY + 8;
   let lo = 0, hi = textBands.length; while (lo < hi) { const m = (lo + hi) >> 1; if (textBands[m][0] < bottom) lo = m + 1; else hi = m; } // first band starting below the pill
   for (let k = lo - 1; k >= 0 && textBands[k][0] > top - tallest; k--) { const b = textBands[k]; if (b[1] > top && b[2] < r.right + 8 && b[3] > r.left - 8) return true; }
   return false;
 };
-const guarded = [pill, $('#horizon')].filter(Boolean); let guardRaf = 0;
-function guardPills() { guardRaf = 0; for (const el of guarded) { if (!el.hasAttribute('data-show') || (el === pill && !sheet.hidden)) { el.removeAttribute('data-over-text'); continue; } el.toggleAttribute('data-over-text', hitsText(el)); } }
-addEventListener('scroll', () => { if (!guardRaf) guardRaf = requestAnimationFrame(guardPills); }, { passive: true });
-new ResizeObserver(queueRead).observe($('#chapters')); document.fonts?.ready.then(queueRead);
+const anyGuardedActive = () => guarded.some((el) => el.hasAttribute('data-show') && !(el === pill && !sheet.hidden));
+function guardPills() {
+  guardRaf = 0;
+  const checks = [];
+  for (const el of guarded) {
+    if (!el.hasAttribute('data-show') || (el === pill && !sheet.hidden)) { checks.push([el, false]); continue; }
+    checks.push([el, hitsTextRect(readGuardRect(el))]);
+  }
+  for (const [el, over] of checks) {
+    if (over) el.setAttribute('data-over-text', '');
+    else el.removeAttribute('data-over-text');
+  }
+}
+addEventListener('scroll', () => { if (!guardRaf && anyGuardedActive()) guardRaf = requestAnimationFrame(guardPills); }, { passive: true });
+addEventListener('resize', invalidateGuardRects, { passive: true });
+new ResizeObserver(() => { invalidateGuardRects(); queueRead(); }).observe($('#chapters')); document.fonts?.ready.then(() => { invalidateGuardRects(); queueRead(); });
 
 // ── Which entry's proof is showing. Nothing moves but the picture. ──────────────────────────────────────────────────
 const picked = new Map();
@@ -380,18 +402,27 @@ function paintArtHost(host) {
   const palette = host.dataset.palette || host.closest('[data-palette-for]')?.dataset.paletteFor || 'daybreak';
   paintPlate(host, { palette, disc, pitch: wide ? 5 : 4, calm: true, done: (c) => bake(host, c) });
 }
+let bakeScratchA = null, bakeScratchB = null;
 function bake(host, art) {
   const sr = host.getBoundingClientRect(), k = art.width / sr.width;
   $$('.win[data-bake]', host).forEach((w) => {
     if (!w.getClientRects().length) return;
     let b = $(':scope > .win__bake', w); if (!b) { b = document.createElement('canvas'); b.className = 'win__bake'; b.setAttribute('aria-hidden', 'true'); const v = document.createElement('div'); v.className = 'win__veil'; w.prepend(b, v); }
     const r = w.getBoundingClientRect(); if (!r.width) return; const ins = 36, sx = (r.left - sr.left - ins) * k, sy = (r.top - sr.top - ins) * k, sw = (r.width + ins * 2) * k, sh = (r.height + ins * 2) * k;
-    let from = art, fx = sx, fy = sy, fw = sw, fh = sh, w2 = Math.round(sw), h2 = Math.round(sh);
-    while (w2 > 48) { const t = document.createElement('canvas'); w2 = Math.max(32, w2 >> 1); h2 = Math.max(20, h2 >> 1); t.width = w2; t.height = h2; t.getContext('2d').drawImage(from, fx, fy, fw, fh, 0, 0, w2, h2); from = t; fx = 0; fy = 0; fw = w2; fh = h2; }
-    b.width = w2; b.height = h2; b.getContext('2d').drawImage(from, 0, 0);
+    let from = art, fx = sx, fy = sy, fw = sw, fh = sh, w2 = Math.round(sw), h2 = Math.round(sh), flip = false;
+    while (w2 > 48) {
+      let t = flip ? (bakeScratchB ||= document.createElement('canvas')) : (bakeScratchA ||= document.createElement('canvas'));
+      flip = !flip;
+      w2 = Math.max(32, w2 >> 1); h2 = Math.max(20, h2 >> 1);
+      if (t.width !== w2 || t.height !== h2) { t.width = w2; t.height = h2; }
+      t.getContext('2d').drawImage(from, fx, fy, fw, fh, 0, 0, w2, h2);
+      from = t; fx = 0; fy = 0; fw = w2; fh = h2;
+    }
+    if (b.width !== w2 || b.height !== h2) { b.width = w2; b.height = h2; }
+    b.getContext('2d').drawImage(from, 0, 0);
   });
 }
-const artHosts = () => $$('.pl, .cd__stage, .frame2');
+function artHosts() { return $$('.pl, .cd__stage, .frame2'); }
 $$('.frame2').forEach((f) => { const ch = f.closest('.ch'); const c = CHAPTERS.find((x) => x.id === ch?.id); if (c) { f.dataset.palette = c.palette; f.dataset.disc = '0.82,0.3,0.8'; } });
 const artIO = new IntersectionObserver((es) => { if (!getCast()) return; for (const e of es) if (e.isIntersecting) paintArtHost(e.target); }, { rootMargin: '140% 0px' });
 const armArt = () => artHosts().forEach((h) => { artIO.unobserve(h); artIO.observe(h); });

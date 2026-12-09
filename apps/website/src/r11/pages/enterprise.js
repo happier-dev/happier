@@ -21,8 +21,10 @@ world.onRepaint(repaintArts);
 
 /* ── Wires: a packet runs along each wire once, staggered, when something is sent. Nothing loops. ── */
 function send(wires, { step = 140 } = {}) {
-  if (reduced()) return;
-  wires.forEach((w, i) => { w.classList.remove('send'); void w.offsetWidth; w.style.setProperty('--d', `${i * step}ms`); w.classList.add('send'); });
+  if (reduced() || !wires.length) return;
+  wires.forEach((w, i) => { w.classList.remove('send'); w.style.setProperty('--d', `${i * step}ms`); });
+  void wires[0].offsetWidth;
+  wires.forEach((w) => w.classList.add('send'));
 }
 function sendOnArrival(host, wires) {
   if (!('IntersectionObserver' in window)) return;
@@ -73,4 +75,4 @@ faq.innerHTML = FAQ.map(([a, b], i) => `<details class="qa"${i === 0 ? ' open' :
 
 mountPlanetStage($('[data-stage]'));
 world.ready();
-let rt = 0; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { repaintArts(); world.setQuiet(); }, 150); });
+let rt = 0, lastW = innerWidth; addEventListener('resize', () => { if (innerWidth === lastW) return; lastW = innerWidth; clearTimeout(rt); rt = setTimeout(() => { repaintArts(); world.setQuiet(); }, 150); }, { passive: true });
