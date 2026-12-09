@@ -1501,9 +1501,12 @@ standalone Bun executable resolves only with package metadata.
 Optional foreign-platform native imports stay virtual until selected at runtime;
 guarded libvips resolution hints remain external so unselected platform libraries
 are not embedded in the server executable.
-The server compiler embeds `pglite.data` and `pglite.wasm` from the server workspace's
-resolved PGlite package. Both the server and its migration executable use that compiler.
-PGlite reads these files beside its bundled JavaScript inside Bun's virtual filesystem.
+The server compiler embeds `pglite.data`, `pglite.wasm` and `initdb.wasm` from the
+server workspace's PGlite 0.6 package. Both server executables use that compiler.
+It also embeds separately named PG17 data and WASM assets and `pg_dump.wasm` for the
+0.2 database upgrade. Only the format conversion loads the old engine. The configured
+database path keeps its identity. The adjacent lock guards the directory switch and the
+PG17 backup remains next to the database for operator recovery.
 
 The thin CLI continues to load its physical source graph and uses its existing
 runtime dependency vendoring and target acquisition owners; its executable is the

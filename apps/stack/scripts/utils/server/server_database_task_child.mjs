@@ -35,14 +35,24 @@ async function createClient({ access, provider, databaseUrl }) {
 async function openDatabase(request, spec, cleanups) {
   let databaseUrl = spec.databaseUrl;
   if (spec.provider === 'pglite') {
-    if (spec.pgliteLockPurpose) {
-      const { acquirePgliteDirLock } = await import('../pglite_lock.mjs');
-      const releaseLock = await acquirePgliteDirLock(spec.pgliteDbDir, { purpose: spec.pgliteLockPurpose });
-      cleanups.unshift(() => releaseLock());
-    }
-    const { PGlite } = await importFromServer('@electric-sql/pglite');
+    const { acquirePgliteDirLock, recoverPgliteFormatPublication } = await import('@happier-dev/cli-common/firstPartyRuntime/server');
+    const releaseLock = await acquirePgliteDirLock(spec.pgliteDbDir, {
+      purpose: spec.pgliteLockPurpose ?? 'stack:database task',
+    });
+    cleanups.unshift(() => releaseLock());
     const { FramedPgliteSocketServer } = await import(pathToFileURL(join(serverDir, 'sources', 'storage', 'pgliteFramedSocketServer.mjs')).href);
-    const pglite = new PGlite(spec.pgliteDbDir);
+    let pglite;
+    if (request.access.kind === 'owner') {
+      const { openPgliteDatabase } = await import(pathToFileURL(join(serverDir, 'sources', 'storage', 'openPgliteDatabase.ts')).href);
+      pglite = await openPgliteDatabase(releaseLock.databaseDir);
+    } else {
+      // The released Prisma 6 source has its own PGlite engine and cannot read PG19.
+      if (await recoverPgliteFormatPublication(releaseLock.databaseDir) === '19') {
+        throw new Error('[pglite] This server cannot open the published PG19 database. Use the upgraded server.');
+      }
+      const { PGlite } = await importFromServer('@electric-sql/pglite');
+      pglite = new PGlite(releaseLock.databaseDir);
+    }
     cleanups.unshift(() => pglite.close());
     await pglite.waitReady;
     const socketServer = new FramedPgliteSocketServer({ db: pglite, host: '127.0.0.1', port: 0 });

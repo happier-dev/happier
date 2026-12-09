@@ -2,8 +2,9 @@ import { deployServerMigrations } from "../sources/migrations/deployServerMigrat
 import { mkdir } from 'node:fs/promises';
 import { applyLightDefaultEnv } from '../sources/flavors/light/env';
 import { requireLightDataDir } from './migrate.light.deployPlan';
-import { PGlite } from '@electric-sql/pglite';
+import type { PGlite } from '@electric-sql/pglite';
 import { FramedPgliteSocketServer } from '../sources/storage/pgliteFramedSocketServer.mjs';
+import { openPgliteDatabase } from '../sources/storage/openPgliteDatabase';
 import { acquirePgliteDirLock } from '../sources/storage/locks/pgliteLock';
 import { applyPostgresMigrations } from './prismaMigrations';
 import { resolveServerWorkspaceRoot } from './prismaCli';
@@ -21,16 +22,12 @@ async function main() {
     if (!dbDir) {
         throw new Error('Missing HAPPY_SERVER_LIGHT_DB_DIR (set it or ensure applyLightDefaultEnv sets it)');
     }
-    await mkdir(dbDir, { recursive: true });
-
-    let releaseLock: (() => Promise<void>) | undefined;
+    let releaseLock: Awaited<ReturnType<typeof acquirePgliteDirLock>> | undefined;
     let pglite: PGlite | undefined;
     let server: FramedPgliteSocketServer | undefined;
     try {
         releaseLock = await acquirePgliteDirLock(dbDir, { purpose: 'script:migrate.light.deploy' });
-        pglite = new PGlite(dbDir);
-        // Ensure pglite is ready before starting the socket server.
-        await pglite.waitReady;
+        pglite = await openPgliteDatabase(releaseLock.databaseDir);
         server = new FramedPgliteSocketServer({ db: pglite, host: '127.0.0.1', port: 0 });
         await server.start();
 

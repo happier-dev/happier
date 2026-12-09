@@ -41,6 +41,19 @@ export async function writeFakeServerDatabaseOwner({ serverDir, createClientSour
     `export async function createDbMaintenanceClient(provider, databaseUrl) {\n${createClientSource}\n}\n`,
     'utf-8',
   );
+  await writeFile(
+    join(serverDir, 'sources', 'storage', 'openPgliteDatabase.ts'),
+    [
+      "import { PGlite } from '@electric-sql/pglite';",
+      'export async function openPgliteDatabase(directory) {',
+      '  const pg = new PGlite(directory);',
+      '  await pg.waitReady;',
+      '  return pg;',
+      '}',
+      '',
+    ].join('\n'),
+    'utf-8',
+  );
 }
 
 const SCRIPT_OUTPUT_MARKER = '@@server-database-script-output@@';

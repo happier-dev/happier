@@ -2,7 +2,6 @@ import type { Prisma as PrismaNamespace, PrismaClient as PrismaClientInstance } 
 import type { SqlDriverAdapter, SqlDriverAdapterFactory } from "@prisma/driver-adapter-utils";
 import type { PGlite } from "@electric-sql/pglite";
 import { FramedPgliteSocketServer } from "./pgliteFramedSocketServer.mjs";
-import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { acquirePgliteDirLock } from "./locks/pgliteLock";
 import { resolveLightSqliteBusyTimeoutMsFromEnv } from "@/flavors/light/sqliteConnectionConfig";
@@ -404,17 +403,13 @@ export async function initDbPglite(): Promise<void> {
 
     const initPromise = (async () => {
         const dbDir = resolveLightPgliteDirFromEnv(process.env);
-        await mkdir(dbDir, { recursive: true });
-
         const releaseLock = await acquirePgliteDirLock(dbDir, { purpose: "server:initDbPglite" });
 
         let pglite: PGlite | null = null;
         let server: FramedPgliteSocketServer | null = null;
         try {
-            const { PGlite: PGliteCtor } = await import("@electric-sql/pglite");
-            pglite = new PGliteCtor(dbDir);
-            // `PGlite` initializes asynchronously. Ensure it's ready before starting the socket server.
-            await pglite.waitReady;
+            const { openPgliteDatabase } = await import("./openPgliteDatabase");
+            pglite = await openPgliteDatabase(releaseLock.databaseDir);
             server = new FramedPgliteSocketServer({
                 db: pglite,
                 host: "127.0.0.1",

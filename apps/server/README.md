@@ -211,14 +211,15 @@ METRICS_PORT=9090
 
 ### TLS note (light flavor only)
 
-The light flavor runs an embedded Postgres-compatible server (`pglite-socket`) bound to `127.0.0.1` and **does not support TLS**. Happy Server automatically connects to it with `sslmode=disable`.
+When the light flavor uses PGlite, Happier serves the embedded database on `127.0.0.1` and connects to it with `sslmode=disable`.
 
 This does **not** affect the full flavor. If your production Postgres requires TLS, keep using a normal `postgresql://...` `DATABASE_URL` (the server will not force-disable TLS for real Postgres URLs).
 
-Light DB version pairing note:
+### PGlite data upgrade in 0.3 development builds
 
-- This repo is tested with `@electric-sql/pglite@0.3.15` + `@electric-sql/pglite-socket@0.0.20` (see `pnpm-lock.yaml`).
-- If you change these versions, run `pnpm --dir apps/server run migrate:light:deploy` and `pnpm --dir apps/server run start:light` from the repository root as a smoke check.
+The first PGlite 0.6 start upgrades the old PostgreSQL 17 database to PostgreSQL 19 at the configured path. Startup resumes or retries an interrupted upgrade. Keep the `<database directory>.pg17-backup` next to the database directory the configured path resolves to if you may need to restore the previous runtime and its data.
+
+To smoke-test changes to the PGlite dependencies, run `pnpm --dir apps/server run migrate:light:deploy` followed by `pnpm --dir apps/server run start:light` against a disposable configured database directory.
 
 ## Production scaling (multi-core / multi-replica)
 

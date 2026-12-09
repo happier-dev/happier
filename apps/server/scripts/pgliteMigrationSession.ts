@@ -1,7 +1,6 @@
-import { mkdir } from 'node:fs/promises';
-
-import { PGlite } from '@electric-sql/pglite';
+import type { PGlite } from '@electric-sql/pglite';
 import { FramedPgliteSocketServer } from '../sources/storage/pgliteFramedSocketServer.mjs';
+import { openPgliteDatabase } from '../sources/storage/openPgliteDatabase';
 
 import { applyLightDefaultEnv } from '../sources/flavors/light/env';
 import { acquirePgliteDirLock } from '../sources/storage/locks/pgliteLock';
@@ -18,14 +17,11 @@ export async function openPgliteMigrationSession(
     applyLightDefaultEnv(env);
     const dbDir = String(env.HAPPIER_SERVER_LIGHT_DB_DIR ?? env.HAPPY_SERVER_LIGHT_DB_DIR ?? '').trim();
     if (!dbDir) throw new Error('PGlite database directory is required');
-    await mkdir(dbDir, { recursive: true });
-
     const releaseLock = await acquirePgliteDirLock(dbDir, { purpose });
     let pglite: PGlite | null = null;
     let server: FramedPgliteSocketServer | null = null;
     try {
-        pglite = new PGlite(dbDir);
-        await pglite.waitReady;
+        pglite = await openPgliteDatabase(releaseLock.databaseDir);
         server = new FramedPgliteSocketServer({ db: pglite, host: '127.0.0.1', port: 0 });
         await server.start();
 

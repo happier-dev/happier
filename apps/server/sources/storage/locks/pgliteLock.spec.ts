@@ -1,9 +1,29 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { acquirePgliteDirLock, getPgliteDirLockPath, PGLITE_LOCK_FILENAME } from "./pgliteLock";
+
+const lockPublicationBoundary = vi.hoisted(() => ({
+    afterPublish: undefined as ((path: string) => Promise<void>) | undefined,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+    const fs = await importOriginal<typeof import("node:fs/promises")>();
+    return {
+        ...fs,
+        async open(...args: Parameters<typeof fs.open>) {
+            const handle = await fs.open(...args);
+            if (args[1] === "wx") await lockPublicationBoundary.afterPublish?.(String(args[0]));
+            return handle;
+        },
+        async link(...args: Parameters<typeof fs.link>) {
+            await fs.link(...args);
+            await lockPublicationBoundary.afterPublish?.(String(args[1]));
+        },
+    };
+});
 
 async function makeTempDir(): Promise<string> {
     const dir = await mkdtemp(join(tmpdir(), "happier-pglite-lock-"));
@@ -11,6 +31,30 @@ async function makeTempDir(): Promise<string> {
 }
 
 describe("storage/pgliteLock", () => {
+    it("gives concurrent callers a single database owner", async () => {
+        const dbDir = await makeTempDir();
+        createdPaths.push(dbDir);
+        const published = Promise.withResolvers<void>();
+        const continueFirst = Promise.withResolvers<void>();
+        lockPublicationBoundary.afterPublish = async (path) => {
+            if (path !== getPgliteDirLockPath(dbDir)) return;
+            lockPublicationBoundary.afterPublish = undefined;
+            published.resolve();
+            await continueFirst.promise;
+        };
+        const first = acquirePgliteDirLock(dbDir, { purpose: "first" });
+        try {
+            await published.promise;
+            const second = acquirePgliteDirLock(dbDir, { purpose: "contender" });
+            await expect(second.then(async (release) => {
+                await release();
+            })).rejects.toThrow(/already in use/i);
+        } finally {
+            lockPublicationBoundary.afterPublish = undefined;
+            continueFirst.resolve();
+            await (await first)();
+        }
+    });
     const createdPaths: string[] = [];
 
     afterEach(async () => {

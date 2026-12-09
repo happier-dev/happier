@@ -89,8 +89,8 @@
   },
   "dependencies": {
     "@date-fns/tz": "^1.2.0",
-    "@electric-sql/pglite": "^0.3.15",
-    "@electric-sql/pglite-socket": "^0.0.20",
+    "@electric-sql/pglite": "0.6.2",
+    "@electric-sql/pglite-tools": "0.2.20",
     "@fastify/bearer-auth": "^10.1.4",
     "@fastify/compress": "9.3.1",
     "@fastify/cors": "^11.4.3",
@@ -163,6 +163,7 @@
     "pino-pretty": "^13.2.0",
     "parse5": "^7.2.1",
     "pg": "8.23.1",
+    "pglite-pg17": "npm:@electric-sql/pglite@0.3.15",
     "prisma": "7.10.1",
     "prisma-migrate-cli": "npm:prisma@6.19.2",
     "prisma-json-types-generator": "6.0.1",

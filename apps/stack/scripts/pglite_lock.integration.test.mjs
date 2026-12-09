@@ -80,7 +80,7 @@ test('acquirePgliteDirLock creates and releases lock', async (t) => {
   assert.equal(json.pid, process.pid);
   assert.equal(json.purpose, 'test');
   assert.equal(json.psEnvLine, undefined);
-  assert.ok(typeof json.pidStartTime === 'string' && json.pidStartTime.length > 0);
+  assert.equal(typeof json.processStartedAtMs, 'number');
 
   await release();
   await assert.rejects(() => readFile(lockPath, 'utf-8'), /no such file|ENOENT/i);

@@ -8,6 +8,16 @@ export {
 export type { PrismaSqliteDatabaseUrlOptions } from './selfHostServerEnv.js';
 export { readPrismaMigrationLedger, readSqlitePrismaMigrationLedger } from './prismaMigrationLedger.js';
 export type { PrismaMigrationLedgerRow } from './prismaMigrationLedger.js';
+export {
+    PGLITE_LOCK_FILENAME,
+    acquirePgliteDirLock,
+    getPgliteDirLockPath,
+    waitForPgliteDirLockRelease,
+} from './pgliteDirectoryLock.js';
+export {
+    publishPgliteFormatUpgrade,
+    recoverPgliteFormatPublication,
+} from './pgliteFormatPublication.js';
 
 export {
     PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY,

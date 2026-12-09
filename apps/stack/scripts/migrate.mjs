@@ -14,6 +14,7 @@ import { pickNextFreeTcpPort } from './utils/net/ports.mjs';
 import { getEnvValue } from './utils/env/values.mjs';
 import { runServerDatabaseTask } from './utils/server/server_database_task.mjs';
 import { resolveEffectiveDbProvider } from './utils/server/effective_db_provider.mjs';
+import { acquirePgliteDirLock, recoverPgliteFormatPublication } from '@happier-dev/cli-common/firstPartyRuntime/server';
 
 function usage() {
   return [
@@ -128,11 +129,19 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
     dbProvider: toProvider.provider,
   });
 
-  // Snapshot the embedded DB dir so migration is consistent even if the source server is running.
+  // The format publisher and source server both need exclusive ownership of this path.
   const snapshotDir = join(to.baseDir, 'migrations');
   await mkdir(snapshotDir, { recursive: true });
   const snapshotDbDir = join(snapshotDir, `pglite.${basename(fromDbDir)}.${Date.now()}`);
-  await cp(fromDbDir, snapshotDbDir, { recursive: true, force: true });
+  const releaseSourceLock = await acquirePgliteDirLock(fromDbDir, { purpose: 'stack:light-to-server snapshot' });
+  try {
+    if (!await recoverPgliteFormatPublication(releaseSourceLock.databaseDir)) {
+      throw new Error(`[migrate] No PGlite database found at ${fromDbDir}`);
+    }
+    await cp(releaseSourceLock.databaseDir, snapshotDbDir, { recursive: true, force: true });
+  } finally {
+    await releaseSourceLock();
+  }
 
   // Ensure schema is applied on the snapshot DB (idempotent).
   await applyHappyServerMigrations({

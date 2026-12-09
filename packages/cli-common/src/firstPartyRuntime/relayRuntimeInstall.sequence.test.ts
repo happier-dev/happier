@@ -676,6 +676,62 @@ describe('installOrUpdateRelayRuntimeLocal sequencing', () => {
     }
   });
 
+  it('preserves the candidate runtime when a PGlite format switch reached PG19 before startup failed', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'happier-cli-common-relay-runtime-pglite-boundary-'));
+    const serviceDefinitionPath = '/tmp/happier-relay-runtime.service';
+    try {
+      const payloadRoot = join(homeDir, 'payload');
+      await mkdir(payloadRoot, { recursive: true });
+      const serverBinaryPath = join(payloadRoot, 'happier-server');
+      await writeFile(serverBinaryPath, '#!/bin/sh\necho new-runtime\n', 'utf8');
+
+      const defaults = resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'preview', homeDir });
+      const installServerBinaryPath = join(defaults.installRoot, 'bin', 'happier-server');
+      const configEnvPath = join(defaults.configDir, 'server.env');
+      const databaseDir = join(defaults.dataDir, 'pglite');
+      await mkdir(dirname(installServerBinaryPath), { recursive: true });
+      await mkdir(dirname(configEnvPath), { recursive: true });
+      await mkdir(databaseDir, { recursive: true });
+      await writeFile(installServerBinaryPath, '#!/bin/sh\necho old-runtime\n', 'utf8');
+      await writeFile(configEnvPath, 'PORT=4010\nHAPPIER_DB_PROVIDER=pglite\n', 'utf8');
+      await writeFile(join(databaseDir, 'PG_VERSION'), '17\n', 'utf8');
+      await writeFile(serviceDefinitionPath, '[Service]\n', 'utf8');
+
+      const serviceModule = await import('../service/index.js');
+      vi.mocked(serviceModule.applyServicePlan).mockImplementation(async (plan) => {
+        const action = (plan as { __action?: string }).__action;
+        serviceActions.push(String(action ?? 'unknown'));
+        if (action === 'install') throw new Error('candidate install failed');
+      });
+
+      await expect(installOrUpdateRelayRuntimeLocal({
+        serverBinaryPath,
+        channel: 'preview',
+        mode: 'user',
+        platform: 'linux',
+        arch: 'arm64',
+        homeDir,
+        runServiceCommands: true,
+        skipHealthCheck: true,
+        runMigrationCommand: async () => {
+          const backup = `${databaseDir}.pg17-backup`;
+          await mkdir(backup);
+          await writeFile(join(backup, 'PG_VERSION'), '17\n', 'utf8');
+          await writeFile(join(databaseDir, 'PG_VERSION'), '19\n', 'utf8');
+        },
+      })).rejects.toMatchObject({
+        code: 'RELAY_RUNTIME_INSTALL_ROLLBACK_INCOMPLETE',
+        rollbackFailures: expect.arrayContaining([expect.objectContaining({ phase: 'irreversible_boundary' })]),
+      });
+      await expect(readFile(installServerBinaryPath, 'utf8')).resolves.toContain('new-runtime');
+      await expect(readFile(join(`${databaseDir}.pg17-backup`, 'PG_VERSION'), 'utf8')).resolves.toBe('17\n');
+      expect(serviceActions).toEqual(['stop', 'install', 'stop']);
+    } finally {
+      await rm(serviceDefinitionPath, { force: true }).catch(() => undefined);
+      await rm(homeDir, { recursive: true, force: true });
+    }
+  });
+
   it('does not recreate a service definition when the first install fails without any prior runtime to restore', async () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'happier-cli-common-relay-runtime-no-restore-'));
     const serviceDefinitionPath = '/tmp/happier-relay-runtime.service';

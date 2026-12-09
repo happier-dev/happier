@@ -61,6 +61,10 @@ import {
 } from './personalHome/updateRecovery.js';
 import { readEffectivePersonalHomeSignupPolicy } from './personalHomeSignupPolicy.js';
 import { withFirstPartyPayloadMutationLock } from './withFirstPartyPayloadMutationLock.js';
+import { expandHomeDirPath } from '../path/expandHomeDirPath.js';
+import { resolveManagedServerLightPathEnvValue } from './personalHome/pathResolvers.js';
+import { acquirePgliteDirLock } from './pgliteDirectoryLock.js';
+import { readPgliteFormat, recoverPgliteFormatPublication } from './pgliteFormatPublication.js';
 import {
     PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY,
     PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY_ENV,
@@ -1501,6 +1505,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
     let candidateServiceActivationAttempted = false;
     let candidateIrreversibleMigrations: ReadonlyArray<(typeof RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS)[number]> = [];
     let candidateEnv: Record<string, string> | null = null;
+    let candidatePglite: { directory: string; initiallyPg19: boolean } | null = null;
     let personalHomeRestorePoint: PersonalHomeRestorePoint | null = null;
     let personalHomeRestoreRollbackPaths: readonly string[] | undefined;
     let preserveRecoveryArtifacts = false;
@@ -1870,6 +1875,23 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
         };
         candidateEnv = migrationEnv;
         const provider = String(env.HAPPIER_DB_PROVIDER ?? env.HAPPY_DB_PROVIDER ?? 'sqlite').trim().toLowerCase();
+        if (provider === 'pglite') {
+            const directory = expandHomeDirPath(
+                resolveManagedServerLightPathEnvValue(
+                    migrationEnv, 'HAPPIER_SERVER_LIGHT_DB_DIR', 'HAPPY_SERVER_LIGHT_DB_DIR',
+                ).trim(),
+                migrationEnv,
+                platform,
+            ) || renderedDbDir;
+            candidatePglite = { directory, initiallyPg19: false };
+            const release = await acquirePgliteDirLock(directory, { purpose: 'relay install:pre-migration' });
+            try {
+                candidatePglite.initiallyPg19 = await readPgliteFormat(release.databaseDir) === '19';
+                await recoverPgliteFormatPublication(release.databaseDir);
+            } finally {
+                await release();
+            }
+        }
         const candidateMigrationsDir = provider === 'mysql'
             ? join(defaults.installRoot, 'bin', 'prisma', 'mysql', 'migrations')
             : provider === 'sqlite'
@@ -2041,6 +2063,20 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
 
         if (rollbackCanProceed && candidateEnv) {
             try {
+                if (candidatePglite) {
+                    const { directory, initiallyPg19 } = candidatePglite;
+                    const release = await acquirePgliteDirLock(directory, { purpose: 'relay install:rollback check' });
+                    try {
+                        const format = await recoverPgliteFormatPublication(release.databaseDir);
+                        if (format === '19' && !initiallyPg19) {
+                            throw new Error(
+                                `[relay-runtime] PG19 is active at ${directory}. Retry this runtime or use the existing restore authority with the retained PG17 backup. The previous binary was not restored.`,
+                            );
+                        }
+                    } finally {
+                        await release();
+                    }
+                }
                 for (const migration of candidateIrreversibleMigrations) {
                     await assertIrreversibleMigrationRollbackAllowed({
                         migration,

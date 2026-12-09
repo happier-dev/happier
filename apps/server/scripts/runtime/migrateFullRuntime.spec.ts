@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { isFullRuntimeMigrationApplied, runFullRuntimeMigration } from './migrateFullRuntime';
 import { PLUGIN_COLLECTION_USAGE_EXPAND_MIGRATION, PLUGIN_COLLECTION_USAGE_BACKFILLED_MIGRATION } from '../../sources/app/plugins/data/collections/usageTotalsBackfill';
+import { loadDefaultPrismaClientModule } from '../../sources/storage/prismaClientConstruction';
 
 const tempRoots: string[] = [];
 
@@ -39,9 +40,9 @@ describe('runFullRuntimeMigration', () => {
             await writeFile(join(artifact.root, 'prisma', 'migrations', name, 'migration.sql'), 'SELECT 1;\n');
         }
         const require = createRequire(import.meta.url);
-        const prismaPath = require.resolve('@prisma/client');
-        const original = require(prismaPath) as typeof import('@prisma/client');
-        const cached = require.cache[prismaPath]!;
+        const original = loadDefaultPrismaClientModule();
+        const cached = Object.values(require.cache).find(module => module?.exports === original);
+        if (!cached) throw new Error('The active Prisma client module is missing from the require cache');
         const events: string[] = [];
         let completed = false;
         // External DB-client boundary; the real deploy, stage and backfill orchestration stays intact.

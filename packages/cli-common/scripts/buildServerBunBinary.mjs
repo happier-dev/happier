@@ -2,7 +2,9 @@
 
 import { DEFAULT_BUN_COMPILE_OPTIONS, resolveBunCompilerCommand } from '../src/componentArtifacts/commands.ts';
 
+import { copyFile, mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -45,18 +47,30 @@ resolveBunCompilerCommand({ bunCommand: process.execPath });
 const workspacePackages = await readWorkspacePackages(repoRoot);
 const requireFromProject = createRequire(pathToFileURL(join(repoRoot, 'apps/server/package.json')));
 const pgliteDir = dirname(requireFromProject.resolve('@electric-sql/pglite'));
+const pglitePg17Dir = dirname(requireFromProject.resolve('pglite-pg17'));
+const pgliteDumpDir = dirname(requireFromProject.resolve('@electric-sql/pglite-tools/pg_dump'));
+const legacyAssetsDirectory = await mkdtemp(join(tmpdir(), 'happier-pglite-pg17-'));
+const legacyAssets = ['pglite.data', 'pglite.wasm'].map((name) => ({
+  source: join(pglitePg17Dir, name),
+  staged: join(legacyAssetsDirectory, `pg17-${name}`),
+}));
 
-const result = await Bun.build({
+const buildOptions = {
   entrypoints: [entrypoint],
   define: { __HAPPIER_GUEST_CLI_SOURCE__: JSON.stringify('public-release'),
     __HAPPIER_GUEST_CLI_CHANNEL__: JSON.stringify('publicdev'), ...defines,
-    __HAPPIER_DEV_GUEST_CLI_EXPORT_AVAILABLE__: 'false' },
+    __HAPPIER_DEV_GUEST_CLI_EXPORT_AVAILABLE__: 'false',
+    __HAPPIER_EMBED_LEGACY_PGLITE_ASSETS__: 'true' },
   conditions: [SOURCE_CONDITION],
   external,
   compile: {
     ...DEFAULT_BUN_COMPILE_OPTIONS,
     // PGlite opens these assets by filename beside its bundled JavaScript.
-    assets: ['pglite.data', 'pglite.wasm'].map((name) => join(pgliteDir, name)),
+    assets: [
+      ...['pglite.data', 'pglite.wasm', 'initdb.wasm'].map((name) => join(pgliteDir, name)),
+      join(pgliteDumpDir, 'pg_dump.wasm'),
+      ...legacyAssets.map(({ staged }) => staged),
+    ],
     // The server loads its generated Prisma clients from the payload beside the executable, and
     // their runtime requires the exports-only `@prisma/client-runtime-utils`; standalone Bun
     // resolves package entry points only with package.json autoload (as the CLI binary does).
@@ -107,9 +121,15 @@ const result = await Bun.build({
       });
     },
   }],
-});
+};
 
-if (!result.success) {
-  for (const log of result.logs) console.error(log);
-  process.exit(1);
+try {
+  for (const { source, staged } of legacyAssets) await copyFile(source, staged);
+  const result = await Bun.build(buildOptions);
+  if (!result.success) {
+    for (const log of result.logs) console.error(log);
+    process.exitCode = 1;
+  }
+} finally {
+  await rm(legacyAssetsDirectory, { recursive: true, force: true });
 }
