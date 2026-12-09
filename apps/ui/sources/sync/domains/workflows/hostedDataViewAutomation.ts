@@ -15,10 +15,13 @@ import { AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automa
 import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
+import { resolveCurrentContributedAction } from '@/components/appShell/currentUiContext/contributedActionInvocation';
+import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { randomUUID } from '@/platform/randomUUID';
 import { createAutomationDefinition, getAutomationDefinition, reconcileAutomationDefinition } from '@/sync/api/automations/apiAutomations';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
+import { resolveUiAccountActionFallbackMachineId } from '@/sync/ops/actions/accountActionDeps';
 import { t } from '@/text';
 import { normalizeNonEmptyString } from '@/utils/strings/normalizeNonEmptyString';
 
@@ -40,13 +43,26 @@ function requestViewConsent(title: string, signal: AbortSignal) {
     return requestHostedTermsAcceptance(signal, t('workflows.triggers.hosted.consent', { title }));
 }
 
+function viewAuthoringContext({ scope }: ServerAccountScopeLifetime) {
+    const authoringAction = resolveCurrentContributedAction(
+        () => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true }),
+        { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.hostedConsent },
+    );
+    const machineId = authoringAction ? null : resolveUiAccountActionFallbackMachineId(scope);
+    return {
+        surface: 'ui', authority: 'present_user', expectedAccountId: scope.accountId,
+        ...(machineId ? { externalActionTarget: { kind: 'machine', machineId } } : {}),
+    } as const;
+}
+
 async function publishConsentedView(
     viewRef: AnalyticsViewHostedConsentInputV1['viewRef'],
     operation: ViewOperation,
+    context: ReturnType<typeof viewAuthoringContext>,
 ): Promise<AutomationCloudDataViewTarget> {
     const { id, revision } = await callWorkflowAction({
         actionId: ACTION_INVOKE_ACTION_ID_V1, ...operation, confirmed: true, parseResult: AnalyticsViewHostedConsentResultV1Schema.parse,
-        context: { surface: 'ui', authority: 'present_user', expectedAccountId: operation.accountLifetime.scope.accountId },
+        context,
         input: {
             action: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.hostedConsent },
             input: {
@@ -81,7 +97,8 @@ export async function saveHostedDataViewAutomation(
             const title = normalizeNonEmptyString(artifact.header.title);
             if (!title) throw new WorkflowActionError({ message: 'source_unavailable', rawCode: 'source_unavailable' });
             if (!await requestViewConsent(title, signal)) return false;
-            const target = await publishConsentedView({ artifactId: artifact.artifactId, revision: artifact.revision }, { accountLifetime, signal });
+            const target = await publishConsentedView({ artifactId: artifact.artifactId, revision: artifact.revision },
+                { accountLifetime, signal }, viewAuthoringContext(accountLifetime));
             // A retry after the Automation write failed uses the already admitted publication.
             draft.publishedView = { title, target };
         }
@@ -113,9 +130,10 @@ export async function renewHostedDataViewAutomation(
         const view = openAnalyticsViewArtifact(await readViewArtifact(target.artifactId, operation));
         if (!await requestViewConsent(view.title, signal)) return false;
         const { artifactId, revision, title, source, presentation, parameters } = view;
+        const context = viewAuthoringContext(accountLifetime);
         const saved = await callWorkflowAction({
             actionId: ACTION_INVOKE_ACTION_ID_V1, ...operation, confirmed: true, parseResult: AnalyticsViewUpdateResultV1Schema.parse,
-            context: { surface: 'ui', authority: 'present_user', expectedAccountId: accountLifetime.scope.accountId },
+            context,
             input: {
                 action: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.update },
                 input: {
@@ -124,7 +142,7 @@ export async function renewHostedDataViewAutomation(
                 } satisfies AnalyticsViewUpdateInputV1,
             },
         });
-        draft.publishedView = await publishConsentedView({ artifactId: saved.artifactId, revision: saved.revision }, operation);
+        draft.publishedView = await publishConsentedView({ artifactId: saved.artifactId, revision: saved.revision }, operation, context);
     }
 
     const transport = await captureActionAccountTransport(accountLifetime.scope, signal);
