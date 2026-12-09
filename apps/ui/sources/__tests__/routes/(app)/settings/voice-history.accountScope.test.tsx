@@ -10,14 +10,15 @@ import {
   createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createVoiceHistoryListRowFixture } from '@/voice/history/voiceConversationHistory.testkit';
 
 const legendListMock = createCapturingLegendListMock({ renderItems: true });
 const homeHttp = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homeHttp);
-installDisconnectedServerSocketBoundary();
+// The Session-list owner reads a Home as reachable only while its applied socket is connected.
+installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
 
 vi.mock('@/components/ui/lists/virtualized', () => ({ VirtualizedList: legendListMock.module.LegendList }));
 vi.mock('@expo/vector-icons', () => createExpoVectorIconsMock());
@@ -97,6 +98,10 @@ describe('Voice History route account scope', () => {
     homeHttp.answer(homeId, messagesA, { body: await voicePage('account-a-row', 'Account A transcript', 20, true) });
     const route = await import('../../../../app/(app)/settings/voice/history');
     const screen = await renderScreen(React.createElement(route.default));
+    // Arrival lists conversations only; the aggregate transcript is read when explicitly requested.
+    const { getDefaultVoiceHistoryConsumer } = await import('@/voice/history/defaultVoiceHistoryConsumer');
+    const consumer = getDefaultVoiceHistoryConsumer();
+    await act(async () => { await consumer.search('', true); });
     await waitForHomeGovernance(async () => {
       await flushHookEffects();
       expect(screen.getTextContent()).toContain('Account A transcript');
@@ -132,6 +137,9 @@ describe('Voice History route account scope', () => {
     const sessionB = await installHistorySession('account-b');
     homeHttp.answer(homeId, `/v1/sessions/${sessionB}/messages`, { body: await voicePage('account-b-row', 'Account B transcript', 20) });
     await act(async () => { await restoreAccount('account-b'); });
+    // The switch retires Account A's rows before anything is requested for Account B.
+    expect(screen.getTextContent()).not.toContain('Account A transcript');
+    await act(async () => { await consumer.search('', true); });
     await waitForHomeGovernance(async () => {
       await flushHookEffects();
       expect(screen.getTextContent()).toContain('Account B transcript');
