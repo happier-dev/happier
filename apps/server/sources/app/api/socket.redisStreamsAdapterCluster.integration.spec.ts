@@ -234,12 +234,18 @@ describe("socket.io redis streams adapter cluster integration", () => {
 
     it("bounds idle empty XREAD returns per replica per minute", async () => {
         let emptyReturns = 0;
+        const observedCommands = new WeakSet<object>();
         const sendCommand = Redis.prototype.sendCommand;
         // Observe the real external Redis boundary; every command and adapter
         // read-loop decision still executes unchanged.
         const observed = vi.spyOn(Redis.prototype, "sendCommand").mockImplementation(function (this: Redis, command, stream) {
             const result = sendCommand.call(this, command, stream);
-            if (command.name === "xread" && this.options.connectionName?.startsWith("happier-socket-cluster:adapter-")) {
+            if (command.name === "xread"
+                && this.options.connectionName?.startsWith("happier-socket-cluster:adapter-")
+                && !observedCommands.has(command)) {
+                // ioredis can submit the same queued command again when the connection becomes ready.
+                // Both submissions share one result.
+                observedCommands.add(command);
                 void Promise.resolve(result).then(response => {
                     if (response === null) emptyReturns += 1;
                 }, () => {});
