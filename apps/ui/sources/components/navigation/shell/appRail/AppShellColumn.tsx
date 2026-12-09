@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { PopoverScope } from '@/components/ui/popover';
-import { CollectionShellColumnScope } from '@/components/ui/lists/collection/CollectionList';
+import { CollectionShellColumnScope, CollectionSkeletonRows } from '@/components/ui/lists/collection/CollectionList';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 
 import type { BuiltinAppShellColumnId } from '@/components/appShell/destinations/compactAppDestinationCatalog';
@@ -66,7 +66,8 @@ export const AppShellColumn = React.memo(function AppShellColumn(props: Readonly
             <PopoverScope boundaryRef={popoverBoundaryRef}>
                 {/* Every list standing here is the column on the shell's plane: no ground of its own (A4), one row edge. */}
                 <CollectionShellColumnScope>
-                    <React.Suspense fallback={null}>
+                    {/* A demand-loaded column holds its place with loading rows until its module arrives, never a blank column. */}
+                    <React.Suspense fallback={COLUMN_LOADING}>
                         {Column ? <Column /> : null}
                         {column.kind === 'plugin' ? <LazyPluginAppPageColumn destinationId={column.destinationId} peeked={props.peeked === true} /> : null}
                     </React.Suspense>
@@ -75,6 +76,8 @@ export const AppShellColumn = React.memo(function AppShellColumn(props: Readonly
         </View>
     );
 });
+
+const COLUMN_LOADING = <CollectionSkeletonRows count={6} testID="app-shell-column-loading" />;
 
 /** Sessions: the column's own entries (Browse external sessions, plugin session views) and the list. */
 const SessionsColumn = React.memo(function SessionsColumn() {
