@@ -196,6 +196,26 @@
       "types": "./dist/voice/index.d.ts",
       "default": "./dist/voice/index.js"
     },
+    "./voice/action-specs": {
+      "browser": {
+        "happier-source": "./src/voice/voiceActionSpecs.browser.ts",
+        "types": "./dist/voice/voiceActionSpecs.browser.d.ts",
+        "default": "./dist/voice/voiceActionSpecs.browser.js"
+      },
+      "react-native": {
+        "happier-source": "./src/voice/voiceActionSpecs.browser.ts",
+        "types": "./dist/voice/voiceActionSpecs.browser.d.ts",
+        "default": "./dist/voice/voiceActionSpecs.browser.js"
+      },
+      "node": {
+        "happier-source": "./src/voice/voiceActionSpecs.node.ts",
+        "types": "./dist/voice/voiceActionSpecs.node.d.ts",
+        "default": "./dist/voice/voiceActionSpecs.node.js"
+      },
+      "happier-source": "./src/voice/voiceActionSpecs.browser.ts",
+      "types": "./dist/voice/voiceActionSpecs.browser.d.ts",
+      "default": "./dist/voice/voiceActionSpecs.browser.js"
+    },
     "./runtime/connected-services-adapter": {
       "happier-source": "./src/runtime/adjunctAdapters/connectedServices.ts",
       "types": "./dist/runtime/adjunctAdapters/connectedServices.d.ts",

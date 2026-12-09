@@ -1,5 +1,5 @@
 import { describeActionForVoiceTool } from '@happier-dev/protocol/actions/actionVoiceToolSummary';
-import { isVoicePromptHotPathSpec, listVoiceToolActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { isVoicePromptHotPathSpec, listVoiceToolActionSpecs } from '@happier-dev/agents/voice/action-specs';
 import type { ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { getActionVoiceWorkflowNotes } from '@happier-dev/protocol/actions/actionInputVoiceGuidance';
 import type { VoiceGuidanceAvailability } from '@happier-dev/protocol/actions/actionInputVoiceGuidance';
