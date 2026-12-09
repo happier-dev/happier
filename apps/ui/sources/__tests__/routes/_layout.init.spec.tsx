@@ -539,6 +539,9 @@ describe('app/_layout init resilience', () => {
 
     it('shows a person-handled original question once in the shell Inbox and removes it on owner settlement', async () => {
         bootCredentialsState.authenticated = true;
+        // WorkspaceProvider owns web destinations; this fixture injects Inbox through the native Expo stack.
+        mockedPlatformOS = 'android';
+        shellChromeState.isTablet = false;
         await prepareRootFixture();
         const { installDisconnectedServerSocketBoundary, configureConnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
         installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
