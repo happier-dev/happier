@@ -1745,6 +1745,7 @@ Declaration: `dist/index.d.ts`
 - value `buildCollectionWhoseField` from `dist/index.d.ts`
 - value `buildHappierWorkMap` from `dist/index.d.ts`
 - value `capabilityCollectionAnatomy` from `dist/index.d.ts`
+- value `captureSeverityWord` from `dist/index.d.ts`
 - value `clampCompanionPoint` from `dist/index.d.ts`
 - value `cloneStyleEntryPreservingOwnProps` from `dist/index.d.ts`
 - value `collectionConditionChoiceValues` from `dist/index.d.ts`
@@ -3813,6 +3814,7 @@ Declaration: `dist/components/index.d.ts`
 - value `buildCollectionWhoseField` from `dist/components/index.d.ts`
 - value `buildHappierWorkMap` from `dist/components/index.d.ts`
 - value `capabilityCollectionAnatomy` from `dist/components/index.d.ts`
+- value `captureSeverityWord` from `dist/components/index.d.ts`
 - value `clampCompanionPoint` from `dist/components/index.d.ts`
 - value `cloneStyleEntryPreservingOwnProps` from `dist/components/index.d.ts`
 - value `collectionConditionChoiceValues` from `dist/components/index.d.ts`

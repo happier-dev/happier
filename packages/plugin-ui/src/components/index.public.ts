@@ -63,7 +63,7 @@ export {
 } from './capture/CaptureQueries.js';
 export { CaptureEndpoints, CaptureLogs, CaptureTraces, type CaptureEndpointAction } from './capture/CaptureViews.js';
 export { CapturedLogLines, type CapturedLogBody, type CapturedLogBodyReader } from './capture/CapturedLogLines.js';
-export { displayDatabaseStatementShape, formatCaptureShare, mergeCaptureHistory, requestLabelOf } from './capture/capturePresentation.js';
+export { captureSeverityWord, displayDatabaseStatementShape, formatCaptureShare, mergeCaptureHistory, requestLabelOf } from './capture/capturePresentation.js';
 export { CollectionRowNeedsYouHighlight, useCollectionRowNeedsYouHighlight,
   type CollectionRowNeedsYouHighlightProps } from './CollectionRowNeedsYouHighlight.js';
 export * from './CollectionSavedViewsStrip.js';

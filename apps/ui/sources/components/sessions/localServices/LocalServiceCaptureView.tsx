@@ -18,6 +18,8 @@ import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollec
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SectionLeadingColumnProvider } from '@/components/ui/lists/sectionLeadingColumn';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
+import { useTelemetryCaptureLogFilters } from '@/components/projects/deployments/useTelemetryCaptureLogFilters';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -153,12 +155,14 @@ export function LocalServiceCaptureView(
     status?.kind === 'ready' ? status.status.enabled !== false : null;
   // The trace the person opened beside Traces; the first one is shown until they pick (`CaptureTraces` detail).
   const [openTraceId, setOpenTraceId] = React.useState<string | null>(null);
+  const logFilters = useTelemetryCaptureLogFilters(reads);
   const { state, more, refresh } = useTelemetryCaptureList(
     lifetime,
     reads,
     active && enabled !== null,
     view,
     WINDOW_MS[windowId],
+    view === 'logs' ? logFilters.selection : undefined,
   );
   const retry = React.useCallback(() => {
     setAttempt(value => value + 1);
@@ -502,6 +506,8 @@ export function LocalServiceCaptureView(
           />
         ) : null}
         {windowShown ? windowBar : null}
+        {view === 'logs' && bodyKind === 'list' ? <SelectionListFilterChips placement="inline"
+          filters={logFilters.filtersFor(data?.list === 'logs' ? data.items : [])} /> : null}
       </View>
       <CoreCollectionScope>{body}</CoreCollectionScope>
       </SectionLeadingColumnProvider>

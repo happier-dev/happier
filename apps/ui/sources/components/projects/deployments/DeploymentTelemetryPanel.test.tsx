@@ -256,6 +256,36 @@ const answers = (call: Call, admittedSource: DatabaseCaptureSourceV1 = source) =
 };
 
 describe('Environment Telemetry tabs', () => {
+  it('filters Environment Logs by service and severity at the selected collector', async () => {
+    const logs = [
+      { id: 'api-error', worktree: 'environment:production', kind: 'log', source: 'otlp', at: Date.now(), serviceName: 'api', severityNumber: 17, bodyPrefix: 'api failed', bodyPrefixTruncated: false },
+      { id: 'api-info', worktree: 'environment:production', kind: 'log', source: 'otlp', at: Date.now(), serviceName: 'api', severityNumber: 9, bodyPrefix: 'api ready', bodyPrefixTruncated: false },
+      { id: 'web-error', worktree: 'environment:production', kind: 'log', source: 'otlp', at: Date.now(), serviceName: 'web', severityNumber: 17, bodyPrefix: 'web failed', bodyPrefixTruncated: false },
+    ];
+    const { invoke, calls } = collector(call => {
+      if (!call.actionId.endsWith('/capture/logs/list')) return answers(call);
+      const input = call.input as { serviceName?: string; severityNumber?: number };
+      return { ok: true, source, items: logs.filter(log => (!input.serviceName || log.serviceName === input.serviceName)
+        && (input.severityNumber === undefined || log.severityNumber === input.severityNumber)) };
+    });
+    const screen = await renderScreen(panel(invoke, setUpDetail(), { initialTelemetryTab: 'logs' }));
+    try {
+      await settle();
+      await screen.pressByTestIdAsync('telemetry.capture.logs.service');
+      await screen.pressByTestIdAsync('telemetry.capture.logs.service:api');
+      await settle();
+      await screen.pressByTestIdAsync('telemetry.capture.logs.severity');
+      await screen.pressByTestIdAsync('telemetry.capture.logs.severity:17');
+      await settle();
+      expect(screen.getTextContent()).toContain('api failed');
+      expect(screen.getTextContent()).not.toContain('api ready');
+      expect(screen.getTextContent()).not.toContain('web failed');
+      expect(calls.filter(call => call.actionId.endsWith('/capture/logs/list')).at(-1)).toMatchObject({
+        collectorMachineId: 'collector', input: { source, serviceName: 'api', severityNumber: 17 },
+      });
+    } finally { await screen.unmount(); }
+  });
+
   it('reuses the Worktree capture executor when retrying a read', async () => {
     const frontDoor = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
     const createExecutor = frontDoor.createFrontDoorUiActionExecutor;

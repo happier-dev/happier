@@ -126,7 +126,7 @@ export function TelemetryAppLlmCalls(
   const router = useRouter();
   const { createResourceClient } = React.useContext(TelemetryCaptureTransportContext);
   const costsReference = React.useMemo(() => reads.costsReference(selection, windowMs), [reads, selection, windowMs]);
-  const callsReference = React.useMemo(() => reads.listReference('traces', windowMs, selection), [reads, selection, windowMs]);
+  const callsReference = React.useMemo(() => reads.listReference('traces', windowMs, { appLlmCalls: selection }), [reads, selection, windowMs]);
   const demand = { accountLifetime: lifetime, targetMachineId: reads.targetMachineId, active, follow: true, createClient: createResourceClient };
   const costs = useMachineServiceResource({ ...demand, reference: costsReference, projection: COSTS_PROJECTION });
   const calls = useMachineServiceResource({ ...demand, reference: callsReference, projection: CALLS_PROJECTION });

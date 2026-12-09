@@ -37,6 +37,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -46,6 +47,7 @@ import { AddCheckSetup } from './AddCheckSetup';
 import { DeploymentTelemetryToolbar } from './DeploymentTelemetryToolbar';
 import { useDeploymentTelemetryBrief } from './useDeploymentTelemetryBrief';
 import { TelemetryAppLlmCalls } from './TelemetryAppLlmCalls';
+import { useTelemetryCaptureLogFilters } from './useTelemetryCaptureLogFilters';
 import { ProductAnalyticsTab } from './productAnalytics/ProductAnalyticsTab';
 import { readProductEventsEndpoint, type ProductEventsEndpoint } from './productAnalytics/ProductEventsSnippet';
 import { TelemetryExceptionSummary } from './TelemetryExceptionSummary';
@@ -79,6 +81,7 @@ import {
   type TelemetryCaptureList,
   type TelemetryCaptureReads,
   type TelemetryAppLlmCallSelection,
+  type TelemetryCaptureListFilters,
 } from './telemetryCaptureReads';
 
 const ALL_LLM_CALLS: TelemetryAppLlmCallSelection = {};
@@ -327,9 +330,10 @@ export function useTelemetryCaptureList(
   active: boolean,
   list: TelemetryCaptureList,
   windowMs: number,
+  filters?: TelemetryCaptureListFilters,
 ) {
   const { createResourceClient } = React.useContext(TelemetryCaptureTransportContext);
-  const reference = React.useMemo(() => reads?.listReference(list, windowMs) ?? null, [reads, list, windowMs]);
+  const reference = React.useMemo(() => reads?.listReference(list, windowMs, filters) ?? null, [reads, list, windowMs, filters]);
   const resource = useMachineServiceResource({
     accountLifetime: lifetime,
     reference,
@@ -378,7 +382,7 @@ export function useTelemetryCaptureList(
       ? reads.endpoints(since, until, data.nextCursor, controller.signal).then(page => ({
         list: 'endpoints', items: [...data.items, ...page.items], nextCursor: page.nextCursor,
       }))
-      : reads.summaries(data.list, since, until, data.nextCursor, controller.signal).then(page => ({
+      : reads.summaries(data.list, since, until, data.nextCursor, controller.signal, filters).then(page => ({
         list: data.list, items: [...data.items, ...page.items], nextCursor: page.nextCursor,
       }));
     next.then(
@@ -395,7 +399,7 @@ export function useTelemetryCaptureList(
         }
       },
     );
-  }, [active, reads, snapshot, data, reading, reference, current]);
+  }, [active, reads, snapshot, data, reading, reference, current, filters]);
   const resourceFailure = captureResourceFailure(resource?.error);
   return {
     state: {
@@ -505,8 +509,9 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
   const [openTraceId, setOpenTraceId] = React.useState<string | null>(null);
   const [openQueryId, setOpenQueryId] = React.useState<string | null>(null);
   const captureTab = isCaptureTab(tab) ? tab : null;
+  const logFilters = useTelemetryCaptureLogFilters(reads);
   const { state, more, discardOlder, refresh } = useTelemetryCaptureList(lifetime, reads, active && !trace && captureTab !== null,
-    captureTab ?? 'endpoints', WINDOW_MS[windowId]);
+    captureTab ?? 'endpoints', WINDOW_MS[windowId], captureTab === 'logs' ? logFilters.selection : undefined);
   const retry = React.useCallback(() => {
     void refreshStatus?.();
     void refresh?.();
@@ -727,6 +732,8 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
           </View>
         )}
       />
+      {captureTab === 'logs' ? <SelectionListFilterChips placement="inline"
+        filters={logFilters.filtersFor(data?.list === 'logs' ? data.items : [])} /> : null}
       </View>
       {/* The capture views are the shared public owners; a core page binds them through its Collection scope. */}
       <CoreCollectionScope>{body}</CoreCollectionScope>

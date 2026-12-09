@@ -168,6 +168,41 @@ describe('LocalServiceCaptureView', () => {
       alert.mockRestore();
     }
   });
+  it('filters Logs through the capture Action and keeps those filters on older pages', async () => {
+    const logs = [
+      { id: 'api-error', worktree: 'checkout-main', kind: 'log', source: 'otlp', at: 300, serviceName: 'api', severityNumber: 17, bodyPrefix: 'api failed', bodyPrefixTruncated: false },
+      { id: 'api-info', worktree: 'checkout-main', kind: 'log', source: 'otlp', at: 200, serviceName: 'api', severityNumber: 9, bodyPrefix: 'api ready', bodyPrefixTruncated: false },
+      { id: 'web-error', worktree: 'checkout-main', kind: 'log', source: 'otlp', at: 100, serviceName: 'web', severityNumber: 17, bodyPrefix: 'web failed', bodyPrefixTruncated: false },
+    ];
+    const { invoke, calls } = machine(call => {
+      if (call.actionId.endsWith('/capture/status')) return { ok: true, source, coverage, enabled: true };
+      const input = call.input as { serviceName?: string; severityNumber?: number; page?: { before?: unknown } };
+      const items = input.page?.before ? [{ ...logs[0], id: 'older-error', at: 50, bodyPrefix: 'older failure' }]
+        : logs.filter(log => (!input.serviceName || log.serviceName === input.serviceName)
+          && (input.severityNumber === undefined || log.severityNumber === input.severityNumber));
+      return { ok: true, source, items, ...(input.page?.before ? {} : { nextCursor: { at: 100, id: 'web-error' } }) };
+    });
+    const screen = await renderScreen(view(invoke, 'logs'));
+    try {
+      await settle();
+      await screen.pressByTestIdAsync('telemetry.capture.logs.service');
+      await screen.pressByTestIdAsync('telemetry.capture.logs.service:api');
+      await settle();
+      await screen.pressByTestIdAsync('telemetry.capture.logs.severity');
+      await screen.pressByTestIdAsync('telemetry.capture.logs.severity:17');
+      await settle();
+      expect(screen.getTextContent()).toContain('api failed');
+      expect(screen.getTextContent()).not.toContain('api ready');
+      expect(screen.getTextContent()).not.toContain('web failed');
+      await screen.pressByTestIdAsync('telemetry.capture.logs.older');
+      await settle();
+      expect(screen.getTextContent()).toContain('older failure');
+      expect(calls.filter(call => call.actionId.endsWith('/capture/logs/list')).at(-1)?.input).toMatchObject({
+        source, serviceName: 'api', severityNumber: 17, page: { before: { at: 100, id: 'web-error' } },
+      });
+    } finally { await screen.unmount(); }
+  });
+
   it('shows loss and recovery pushed after the status read, without another status request', async () => {
     const finite = machine(call => call.actionId.endsWith('/capture/status')
       ? { ok: true, source, coverage, enabled: true }
