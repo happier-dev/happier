@@ -214,6 +214,31 @@ describe('createServerFeaturesSnapshotStore', () => {
     );
   });
 
+  it('reads public Workflow capability on a cold Restricted daemon without sending its bearer', async () => {
+    const claims = {
+      sub: 'account', sid: 'installed-sign-in',
+      provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+      restrictedMachine: { v: 1, homeId: 'srv_test', machineId: 'machine', installationId: 'installation' },
+    };
+    const token = `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
+    const fetchBoundary = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/authenticated') || new Headers(init?.headers).has('Authorization')) {
+        return new Response(null, { status: 403 });
+      }
+      return Response.json({ features: { workflows: { enabled: true } }, capabilities: {} });
+    });
+    vi.stubGlobal('fetch', fetchBoundary);
+    const onAuthenticatedReady = vi.fn();
+    const store = createServerUrlServerFeaturesSnapshotStore({
+      serverUrl: 'https://restricted-daemon-features.test', token, onAuthenticatedReady,
+    });
+
+    await expect(store.refresh()).resolves.toMatchObject({
+      status: 'ready', provenance: 'public', features: { features: { workflows: { enabled: true } } },
+    });
+    expect(onAuthenticatedReady).not.toHaveBeenCalled();
+  });
+
   it('reports public fallback provenance to the daemon callback instead of promoting it to exact', async () => {
     const onAuthenticatedReady = vi.fn(async () => undefined);
     const store = createServerFeaturesSnapshotStore({

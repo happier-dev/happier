@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readSessionHostHomeFeatures } from './sessionHostHomeFeatures';
 
 import {
@@ -136,11 +137,14 @@ export function createServerUrlServerFeaturesSnapshotStore(params: {
   onError?: (error: unknown) => void;
   signal?: AbortSignal;
 }): ServerFeaturesSnapshotStore {
+  // Restricted daemons obtain public capabilities from their already-bound Home.
+  const token = params.token && readRestrictedMachineCredentialScope(params.token) === undefined
+    ? params.token : undefined;
   return createServerFeaturesSnapshotStore({
     fetchSnapshot: () =>
       refreshServerFeaturesSnapshot({
         serverUrl: typeof params.serverUrl === 'function' ? params.serverUrl() : params.serverUrl,
-        ...(params.token ? { token: params.token } : {}),
+        ...(token ? { token } : {}),
         ...(typeof params.timeoutMs === 'number' ? { timeoutMs: params.timeoutMs } : {}),
         signal: params.signal,
       }),
