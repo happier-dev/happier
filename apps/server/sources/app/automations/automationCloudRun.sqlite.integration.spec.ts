@@ -895,9 +895,12 @@ describe('Cloud Automation occurrence', () => {
         } })).toEqual({ state: 'succeeded', dataViewResultCiphertext: null });
     });
 
-    it('never retries a Social provider effect after the running lease expires', async () => {
+    it('releases the reserved Social quota without retrying a provider effect after worker death', async () => {
+        const env = { HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
+        harness.resetEnv(env);
         const now = new Date();
-        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain',
+            plan: 'pro', planSource: 'manual' } });
         const siteId = randomUUID();
         const scheduledPostId = randomUUID();
         await createHostedGrowthStore(account.id).createPlacement(siteId, { kind: 'cloud' });
@@ -914,9 +917,16 @@ describe('Cloud Automation occurrence', () => {
         if (claim?.jobKind !== 'social_publish') throw new Error('Expected Social claim');
         expect(claim.scheduledPostId).toBe(scheduledPostId);
         expect(await startCloudAutomationRun({ runId: claim!.runId, workerId, attempt: claim!.attempt })).toBe(true);
+        expect(await reserveCloudGrowthOccurrenceUsage({ runId: claim.runId, accountId: account.id,
+            workerId, attempt: claim.attempt }, env)).toMatchObject({ ok: true });
+        const usage = () => db.hostedUsageBucket.findFirstOrThrow({ where: {
+            ownerId: account.id, metric: 'growth_social_jobs',
+        } });
+        expect(await usage()).toMatchObject({ reserved: 1, settled: 0 });
         await db.automationRun.update({ where: { id: claim!.runId },
             data: { leaseExpiresAt: new Date(Date.now() - 1) } });
         expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
+        expect(await usage()).toMatchObject({ reserved: 0, settled: 0 });
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: claim!.runId },
             select: { state: true, errorCode: true } }))
             .toEqual({ state: 'outcome_uncertain', errorCode: 'cloud_effect_outcome_unknown' });
