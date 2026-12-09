@@ -10344,6 +10344,7 @@ const enSession = {
       provider_endpoint_unavailable: 'The provider endpoint is unavailable. Check the Gateway and its machine connection, then retry the session.',
       plugin_mcp_preparation_unavailable: 'Plugin MCP preparation is unavailable. Check the target machine, then retry the session.',
       mcp_tool_catalog_unavailable: "An MCP tool catalog could not be read before Agent startup. Check the selected MCP servers, then retry the session.",
+      mcp_catalog_unavailable: "Your MCP servers changed while this session was starting. Retry starting the session.",
       project_environment_binding_unavailable: 'Required Project environment bindings are unavailable. Review the Project variables and selected profile, then retry the session.',
       agent_cli_not_runnable: "This Agent cannot run as this member. Install its Happier-managed runtime.",
       agent_runtime_daemon_service_generation_not_current: 'The runner agent generation is no longer current. Retry the session on the target machine.',

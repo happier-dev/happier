@@ -9782,6 +9782,7 @@ localTailscale: {
         provider_endpoint_unavailable: "プロバイダーのエンドポイントを利用できません。Gateway とそのマシンへの接続を確認してから、セッションを再試行してください。",
         plugin_mcp_preparation_unavailable: "プラグインの MCP 準備を利用できません。対象のマシンを確認してから、セッションを再試行してください。",
         mcp_tool_catalog_unavailable: "エージェントの起動前に MCP ツールカタログを読み取れませんでした。選択した MCP サーバーを確認してから、セッションの起動を再試行してください。",
+        mcp_catalog_unavailable: "セッションの開始中に MCP サーバーが変更されました。もう一度セッションを開始してください。",
         project_environment_binding_unavailable: "プロジェクトに必要な環境変数のバインディングを利用できません。プロジェクトの変数と選択したプロファイルを確認してから、セッションを再試行してください。",
         agent_cli_not_runnable: "このメンバーではこのエージェントを実行できません。Happier が管理するランタイムをインストールしてください。",
         agent_runtime_daemon_service_generation_not_current: "ランナーのエージェント世代が最新ではありません。対象のマシンでセッションを再試行してください。",

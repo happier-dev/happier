@@ -9160,6 +9160,7 @@ export const zhHans: TranslationStructure = {
         provider_endpoint_unavailable: "提供商端点不可用。请检查 Gateway 及其与机器的连接，然后重试会话。",
         plugin_mcp_preparation_unavailable: "插件 MCP 准备不可用。请检查目标机器，然后重试会话。",
         mcp_tool_catalog_unavailable: "代理启动前无法读取 MCP 工具目录。请检查所选的 MCP 服务器，然后重新启动会话。",
+        mcp_catalog_unavailable: "会话启动期间 MCP 服务器发生了变化。请重新启动会话。",
         project_environment_binding_unavailable: "项目所需的环境绑定不可用。请检查项目变量和所选配置，然后重试会话。",
         agent_cli_not_runnable: "此智能体无法以此成员身份运行。请安装由 Happier 管理的运行时。",
         agent_runtime_daemon_service_generation_not_current: "运行器的智能体代次已不是最新。请在目标机器上重试会话。",
