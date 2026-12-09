@@ -1,6 +1,8 @@
-import { readManagedGithubWebhookHomeUrlV1 } from '@happier-dev/protocol/automations/event-setup-result';
+import type { AutomationTriggerDefinition } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { readManagedGithubRepositoryEventV1, readManagedGithubWebhookHomeUrlV1 } from '@happier-dev/protocol/automations/event-setup-result';
 
 import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
+import { AutomationValidationError } from '@/app/automations/automationValidation';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { projectHomeIngressReachability } from '@/app/home/reachability/homeReachability';
 import { resolveInferredPublicServerAccess } from '@/app/integrations/publicUrl/publicServerUrlInference';
@@ -18,13 +20,21 @@ async function readWebhookAddress(request: object) {
 type ManagedRepositoryWebhookMutation = Readonly<{
     triggerId: string;
     managedGithubRepositoryId?: string;
+    trigger?: AutomationTriggerDefinition;
 }>;
 
 export async function admitManagedRepositoryWebhookSaves(
     request: object, mutations: readonly ManagedRepositoryWebhookMutation[],
 ): Promise<string | null> {
-    return mutations.some(item => item.managedGithubRepositoryId !== undefined)
-        ? await readWebhookAddress(request) : null;
+    const managed = mutations.filter(item => item.managedGithubRepositoryId !== undefined);
+    if (managed.length === 0) return null;
+    const publicBaseUrl = await readWebhookAddress(request);
+    if (publicBaseUrl === null && managed.some(({ trigger }) => trigger?.kind === 'pluginEvent'
+        && trigger.observationTransport.kind === 'checkpointedPull'
+        && readManagedGithubRepositoryEventV1(trigger.eventRef) === 'push')) {
+        throw new AutomationValidationError('github_webhook_home_unreachable');
+    }
+    return publicBaseUrl;
 }
 
 /** Runs after the Automation transaction has committed. Only the saved trigger can own the route. */

@@ -538,7 +538,7 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         }
     });
 
-    it("saves the GitHub Push observer when GitHub cannot reach the Home", async () => {
+    it("keeps independent GitHub Events observers available and refuses managed deploy-on-push on a private Home", async () => {
         harness.resetEnv({
             HANDY_MASTER_SECRET: "github-account-endpoint-master-secret",
             HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID,
@@ -552,7 +552,7 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         const app = createAuthenticatedTestApp();
         registerAutomationV3Routes(app);
         try {
-            const response = await app.inject({
+            const post = (managed: boolean) => app.inject({
                 method: "POST",
                 url: "/v3/automations",
                 headers: { "x-test-user-id": accountId },
@@ -563,7 +563,7 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                         templateVersion: 1, directory: "/workspace/app", prompt: "Deploy",
                     }),
                     triggers: [{
-                        triggerId, managedGithubRepositoryId: repositoryId,
+                        triggerId, ...(managed ? { managedGithubRepositoryId: repositoryId } : {}),
                         trigger: {
                             kind: "pluginEvent", enabled: true, sourceInstanceId: ROUTING_SOURCE_INSTANCE_ID,
                             sourceContractVersion: 1, displayLabel: repository.full_name, filter: null,
@@ -578,10 +578,15 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                     }],
                 },
             });
-            expect(response.json()).toMatchObject({ managedGithubRepositoryHooks: [{
-                triggerId, result: { kind: "polling", code: "github_webhook_home_unreachable" },
-            }] });
-            expect(response.statusCode).toBe(200);
+            const refused = await post(true);
+            expect(refused.statusCode).toBe(400);
+            expect(refused.json()).toEqual({ error: "github_webhook_home_unreachable" });
+            expect(await db.automation.findUnique({ where: { id: automationId } })).toBeNull();
+            expect(await db.automationTrigger.findUnique({ where: { id: triggerId } })).toBeNull();
+            expect(await db.pluginWebhookEndpoint.count({ where: { accountId } })).toBe(0);
+
+            const ordinaryObserver = await post(false);
+            expect(ordinaryObserver.statusCode).toBe(200);
             expect(await db.automationTrigger.findUnique({ where: { id: triggerId } })).toMatchObject({
                 automationId, observationTransport: "checkpointedPull", watcherMachineId: MACHINE_ID,
                 webhookEndpointId: null,

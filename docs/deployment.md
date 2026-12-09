@@ -1264,12 +1264,13 @@ deploys the exact new commit. Own-server previews fetch the approved head
 from the base GitHub repository's pull request ref and verify its commit
 before exporting the source.
 
-In 0.3 development, Deploy on push keeps the selected GitHub Events watcher
-when GitHub cannot reach the Home. The save notice explains why direct delivery
-is unavailable and that Happier keeps checking the repository feed. Deleting
-the Environment disables Deploy on push rules linked by its setup. Environment
-managers can create these rules from the Environment's Triggers section. People
-with deploy access can still deploy manually or use Deploy from CI.
+In 0.3 development, the Home checks for a public HTTPS ingress before saving a
+managed GitHub Deploy on push trigger. When ingress is unavailable, the save
+returns `github_webhook_home_unreachable` and the person can deploy manually or
+ask an Agent to deploy. Deleting the Environment disables Deploy on push rules
+linked by its setup. Environment managers can create these rules from the
+Environment's Triggers section. People with deploy access can also use Deploy
+from CI.
 
 Agents can read options using `deployments.environments.update` with
 `mode: "preview"`, `previewWatcher: "options"` and the proposed enabled
