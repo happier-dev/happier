@@ -642,8 +642,15 @@ OpenRouter's hosted connection refreshes its catalog through `/api/v1/models/use
 using the bound inference key. The returned model list reflects the user's routing
 preferences and supplies the catalog's reported context windows. A Responses
 binding can use a manually entered `@preset/<slug>` ID for a saved OpenRouter
-routing policy. The same binding preserves `openrouter/auto`
-and the vendor's `:nitro` and `:floor` model suffixes. [Presets](https://openrouter.ai/docs/guides/features/presets#using-presets), [routing shortcuts](https://learn.openrouter.ai/courses/control-routing/provider-selection)
+routing policy. The same binding preserves automatic-routing IDs such as
+`openrouter/auto` and `openrouter/auto-code` and the vendor's `:nitro`, `:floor`
+and `:exacto` model suffixes. [Presets](https://openrouter.ai/docs/guides/features/presets#using-presets), [model variants](https://openrouter.ai/docs/guides/routing/model-variants/overview)
+
+OpenRouter's Chat Completions, Responses and Messages endpoints declare optional
+`x-openrouter-cache` and `x-openrouter-cache-ttl` connection headers. OpenRouter
+owns caching, cache lifetime and precedence with saved presets. Enabling it lets
+OpenRouter retain matching responses for the configured lifetime. Happier leaves
+both values unset by default. [Response caching](https://openrouter.ai/docs/guides/features/response-caching)
 
 OpenRouter's ordinary key also supplies day/week/month/lifetime spend and its optional
 key allowance through `/api/v1/key`, labelled **this key**. Its separately bound

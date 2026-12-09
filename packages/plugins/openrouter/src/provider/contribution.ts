@@ -1,5 +1,10 @@
 import type { ProviderContribution as ProviderContributionV1 } from '@happier-dev/plugin-sdk/providers';
 
+const responseCacheHeaderHints = {
+  'x-openrouter-cache': 'Set to true to enable OpenRouter response caching, or false to disable it.',
+  'x-openrouter-cache-ttl': 'Optional OpenRouter response cache lifetime in seconds.',
+};
+
 export const OPENROUTER_PROVIDER_CONTRIBUTION = {
   v: 1,
   id: 'openrouter',
@@ -11,6 +16,7 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
       id: 'openrouter-openai-chat',
       protocol: 'openai-chat',
       baseUrl: 'https://openrouter.ai/api/v1',
+      publicHeaderHints: responseCacheHeaderHints,
       capabilities: {
         streaming: 'supported',
         toolRoundTrips: 'supported',
@@ -22,6 +28,7 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
       id: 'openrouter-openai-responses',
       protocol: 'openai-responses',
       baseUrl: 'https://openrouter.ai/api/v1',
+      publicHeaderHints: responseCacheHeaderHints,
       capabilities: {
         streaming: 'supported',
         toolRoundTrips: 'supported',
@@ -33,6 +40,7 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
       id: 'openrouter-anthropic',
       protocol: 'anthropic',
       baseUrl: 'https://openrouter.ai/api',
+      publicHeaderHints: responseCacheHeaderHints,
       capabilities: {
         streaming: 'supported',
         toolRoundTrips: 'supported',

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { resolveEffectiveProviderEndpointV1 } from '@happier-dev/protocol';
 
 import { PLUGIN_MANIFEST } from '../manifest.js';
 
@@ -34,4 +35,20 @@ describe('OPENROUTER_PROVIDER_CONTRIBUTION', () => {
       },
     });
   });
+
+  it.each(PLUGIN_MANIFEST.contributes.providers[0].endpointTemplates)(
+    'lets $id opt in to gateway response caching with a chosen lifetime',
+    (template) => {
+      const publicHeaders = { 'x-openrouter-cache': 'true', 'x-openrouter-cache-ttl': '600' };
+      expect(template).toMatchObject({ publicHeaderHints: {
+        'x-openrouter-cache': expect.any(String),
+        'x-openrouter-cache-ttl': expect.any(String),
+      } });
+      expect(resolveEffectiveProviderEndpointV1({ connection: {}, template }).publicHeaders).toEqual({});
+      expect(resolveEffectiveProviderEndpointV1({
+        template,
+        connection: { endpointOverrides: [{ endpointTemplateId: template.id, publicHeaders }] },
+      }).publicHeaders).toEqual(publicHeaders);
+    },
+  );
 });
