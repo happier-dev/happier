@@ -458,6 +458,17 @@ covers setup and limitations. Real keyed and signed-in Agent turns, renewal,
 Codex model discovery, usage and Team withdrawal remain tenant-backed release
 checks. The development path also requires validation on its carrying runtime.
 
+### Kilo Gateway (0.3 development)
+
+**Kilo Gateway** is a Provider connection in the bundled Kilo plugin. It uses
+the public OpenAI-compatible catalog at `https://ai-gateway.kilo.ai/api/v1/models`,
+including Kilo's automatic routing model IDs. Chat Completions uses the same
+origin. The optional Kilo key enables paid models, and eligible free models
+can run anonymously. A connection can pass `x-kilocode-mode` for automatic
+routing and `x-kilocode-organizationid` for requests billed to an organization
+the token can use. See the [Gateway API](https://kilo.ai/docs/gateway/api-reference)
+and [routing tiers](https://kilo.ai/docs/gateway/models-and-providers).
+
 ### Cloudflare AI Gateway (0.3 development)
 
 The development integration uses the ordinary descriptor-backed connection,

@@ -7,6 +7,7 @@ import { PLUGIN_MANIFEST as vercelManifest, activate as activateVercel } from '.
 import vercelCatalog from '../../../../../packages/plugins/vercel-ai-gateway/src/provider/catalog/fixtures/catalog.json';
 import { PLUGIN_MANIFEST as ollamaManifest, activate as activateOllama } from '../../../../../packages/plugins/ollama/src/manifest';
 import { PLUGIN_MANIFEST as lmstudioManifest, activate as activateLmstudio } from '../../../../../packages/plugins/lmstudio/src/manifest';
+import { PLUGIN_MANIFEST as kiloManifest } from '../../../../../packages/plugins/kilo/src/manifest';
 import { CLAUDE_PLUGIN, PLUGIN_MANIFEST as claudeManifest } from '../../../../../packages/plugins/claude/src/manifest';
 import { parseProviderCatalogResponse } from './parsers';
 import { createProviderLocalCatalogFallbackRunner } from './localCommand';
@@ -78,6 +79,33 @@ const CATALOG_BODY = JSON.stringify({
 });
 
 describe('externally contributed Provider catalog format', () => {
+  it('offers Kilo Gateway routing tiers through its public models probe', async () => {
+    const provider = ProviderContributionV1Schema.parse(kiloManifest.contributes.providers?.find(row => row.id === 'kilo-gateway'));
+    if (provider.catalog.source !== 'probe') throw new Error('Expected the Kilo Gateway catalog probe');
+    const probe = provider.catalog.probes[0]!;
+    const endpoint = provider.endpointTemplates.find(candidate => candidate.id === probe.endpointTemplateId);
+    if (!endpoint?.baseUrl) throw new Error('Expected a hosted Kilo Gateway');
+    const client = createProviderProbeHttpClient({
+      resolveAddresses: async () => ['93.184.216.34'],
+      transport: async request => {
+        expect(request.url).toBe('https://ai-gateway.kilo.ai/api/v1/models');
+        expect(request.headers.authorization).toBeUndefined();
+        return { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify({ data: [
+          { id: 'kilo-auto/frontier', name: 'Kilo Auto Frontier' },
+          { id: 'kilo-auto/efficient', name: 'Kilo Auto Efficient' },
+          { id: 'kilo-auto/free', name: 'Kilo Auto Free' },
+          { id: 'kilo-auto/small', name: 'Kilo Auto Small' },
+          { id: 'anthropic/claude-sonnet-4.6', name: 'Claude Sonnet 4.6', context_length: 1_000_000 },
+        ] })) };
+      },
+    });
+    const { catalog } = await client.getCatalog({ endpointUrl: endpoint.baseUrl, path: probe.path, parser: probe.parser,
+      publicHeaders: {}, authorizeDestination: async () => {} });
+    expect(catalog.models.map(model => model.id)).toEqual([
+      'kilo-auto/frontier', 'kilo-auto/efficient', 'kilo-auto/free', 'kilo-auto/small', 'anthropic/claude-sonnet-4.6',
+    ]);
+  });
+
   it('normalizes Claude catalog labels and preserves advertised reasoning through its declared parser (01E)', async () => {
     const plugin = await createPluginTestkit({ manifest: claudeManifest, module: { activate: CLAUDE_PLUGIN.activate } });
     try {
