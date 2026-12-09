@@ -926,6 +926,32 @@ function isExactPersistedRef(input: Readonly<{
         && input.row.contractDigest === input.materialized.ref.contractDigest;
 }
 
+async function assertLiveRowsMatchExactPersistedRefInTx(input: Readonly<{
+    tx: Tx;
+    liveRowWhere: Readonly<{
+        accountId: string;
+        pluginId: string;
+        collectionId: string;
+        deletedAt: null;
+    }>;
+    materialized: ResolvedCandidateContract;
+}>): Promise<void> {
+    const mismatched = await input.tx.pluginCollectionRow.findFirst({
+        where: {
+            ...input.liveRowWhere,
+            OR: [
+                { contractId: { not: input.materialized.id } },
+                { schemaVersion: { not: input.materialized.ref.schemaVersion } },
+                { contractDigest: { not: input.materialized.ref.contractDigest } },
+            ],
+        },
+        select: { id: true },
+    });
+    if (mismatched) {
+        promotionNotReady();
+    }
+}
+
 function buildCandidatePromotionRows(input: Readonly<{
     accountId: string;
     source: ResolvedCandidateContract;
@@ -1200,30 +1226,12 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
         const liveRowCount = await input.tx.pluginCollectionRow.count({ where: liveRowWhere });
 
         if (!sourceRef || refsMatch(sourceRef, targetRef)) {
-            let lastRowId: string | null = null;
-            for (;;) {
-                const rows: CandidatePreparationPromotableLiveRow[] = await input.tx.pluginCollectionRow.findMany({
-                    where: {
-                        ...liveRowWhere,
-                        ...(lastRowId ? { id: { gt: lastRowId } } : {}),
-                    },
-                    orderBy: { id: "asc" },
-                    take: maximumBatchRows,
-                    select: {
-                        id: true,
-                        rowId: true,
-                        revision: true,
-                        contractId: true,
-                        schemaVersion: true,
-                        contractDigest: true,
-                        contentEnvelope: true,
-                    },
+            if (liveRowCount > 0) {
+                await assertLiveRowsMatchExactPersistedRefInTx({
+                    tx: input.tx,
+                    liveRowWhere,
+                    materialized: target,
                 });
-                if (rows.length === 0) break;
-                if (rows.some((row) => !isExactPersistedRef({ row, materialized: target }))) {
-                    promotionNotReady();
-                }
-                lastRowId = rows[rows.length - 1]!.id;
             }
             continue;
         }
@@ -1242,31 +1250,11 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
             source: source.contract,
             target: target.contract,
         })) {
-            let lastRowId: string | null = null;
-            for (;;) {
-                const rows: CandidatePreparationPromotableLiveRow[] = await input.tx.pluginCollectionRow.findMany({
-                    where: {
-                        ...liveRowWhere,
-                        ...(lastRowId ? { id: { gt: lastRowId } } : {}),
-                    },
-                    orderBy: { id: "asc" },
-                    take: maximumBatchRows,
-                    select: {
-                        id: true,
-                        rowId: true,
-                        revision: true,
-                        contractId: true,
-                        schemaVersion: true,
-                        contractDigest: true,
-                        contentEnvelope: true,
-                    },
-                });
-                if (rows.length === 0) break;
-                if (rows.some((row) => !isExactPersistedRef({ row, materialized: source }))) {
-                    promotionNotReady();
-                }
-                lastRowId = rows[rows.length - 1]!.id;
-            }
+            await assertLiveRowsMatchExactPersistedRefInTx({
+                tx: input.tx,
+                liveRowWhere,
+                materialized: source,
+            });
             await adoptCompatibleSchemaContractIdentityInTx({
                 tx: input.tx,
                 accountId: input.accountId,

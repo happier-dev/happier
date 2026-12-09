@@ -1,9 +1,12 @@
 import { MachinePresenceTransitionsV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { markAccountChanged, markAccountsChanged } from '@/app/changes/markAccountChanged';
+import { enqueueAccountChangePublication, markAccountChanged, markAccountsChanged } from '@/app/changes/markAccountChanged';
+import { eventRouter } from '@/app/events/connectionEventRouter';
+import { buildAccountChangeWakeUpdate } from '@/app/events/eventPayloadBuilders';
 import { readAccessibleMachineOpeningsInTx } from '@/app/machines/machineAccess';
 import { getDbProviderFromEnv, resolveDbSqlDialect } from '@/config/databaseProvider';
-import type { Tx } from '@/storage/inTx';
+import { afterTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 import { invalidateManagedWakeControllerInTx } from '@/app/machines/managed/managedWakeAvailability';
 import { automationSubjectKeyV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -125,16 +128,127 @@ export async function retainMachinePresenceTransitionInTx(tx: Tx, input: Readonl
     const transition = input.active ? 'online' : 'offline';
     const byAccount = serverId === null ? new Map<string, MachinePresenceAutomationOccurrenceV1['definitions']>() : await readPresenceCandidatesInTx(tx,
         { serverId, machineId: input.machineId, transition, recipientAccountIds: input.recipientAccountIds });
+    const uniqueRecipientAccountIds = [...new Set(input.recipientAccountIds)].sort();
+    const hintedEntries: Array<{
+        accountId: string;
+        hint: {
+            machinePresence: {
+                v: 1;
+                serverId: string | null;
+                machineId: string;
+                transition: 'online' | 'offline';
+                revision: number;
+                occurredAt: number;
+                definitions: MachinePresenceAutomationOccurrenceV1['definitions'];
+            };
+        };
+    }> = [];
     const hintlessAccountIds: string[] = [];
-    for (const accountId of input.recipientAccountIds) {
+    for (const accountId of uniqueRecipientAccountIds) {
         const definitions = byAccount.get(accountId) ?? [];
         if (definitions.length === 0) {
             hintlessAccountIds.push(accountId);
             continue;
         }
-        await markAccountChanged(tx, { accountId, kind: 'machine', entityId: input.machineId,
-            hint: { machinePresence: { v: 1, serverId, machineId: input.machineId,
-                transition, revision, occurredAt: input.occurredAt, definitions } } });
+        hintedEntries.push({
+            accountId,
+            hint: {
+                machinePresence: {
+                    v: 1,
+                    serverId,
+                    machineId: input.machineId,
+                    transition,
+                    revision,
+                    occurredAt: input.occurredAt,
+                    definitions,
+                },
+            },
+        });
+    }
+    if (hintedEntries.length === 1) {
+        const only = hintedEntries[0]!;
+        await markAccountChanged(tx, {
+            accountId: only.accountId,
+            kind: 'machine',
+            entityId: input.machineId,
+            hint: only.hint,
+        });
+    } else if (hintedEntries.length > 1) {
+        const hintedAccountIds = hintedEntries.map((entry) => entry.accountId);
+        enqueueAccountChangePublication(tx, hintedAccountIds, async (transaction) => {
+            const changedAt = new Date();
+            const machineRow = await transaction.machine.findUnique({
+                where: { id: input.machineId },
+                select: { id: true },
+            });
+            const linkedMachineId = machineRow?.id ?? null;
+
+            for (const chunk of portableQueryChunks({ values: hintedAccountIds, bindingsPerValue: 1, fixedBindings: 100 })) {
+                const updated = await transaction.account.updateMany({
+                    where: { id: { in: [...chunk] } },
+                    data: { seq: { increment: 1 } },
+                });
+                if (updated.count !== chunk.length) {
+                    throw new Error("retainMachinePresenceTransitionInTx: every Account recipient must exist");
+                }
+            }
+
+            const cursorByAccountId = new Map<string, number>();
+            for (const chunk of portableQueryChunks({ values: hintedAccountIds, bindingsPerValue: 1, fixedBindings: 100 })) {
+                const rows = await transaction.account.findMany({
+                    where: { id: { in: [...chunk] } },
+                    select: { id: true, seq: true },
+                });
+                for (const row of rows) cursorByAccountId.set(row.id, row.seq);
+            }
+
+            for (const chunk of portableQueryChunks({ values: hintedAccountIds, bindingsPerValue: 1, fixedBindings: 100 })) {
+                await transaction.accountChange.deleteMany({
+                    where: { kind: 'machine', entityId: input.machineId, accountId: { in: [...chunk] } },
+                });
+            }
+
+            const createRows = hintedEntries.map(({ accountId, hint }) => {
+                const cursor = cursorByAccountId.get(accountId);
+                if (cursor === undefined) {
+                    throw new Error("retainMachinePresenceTransitionInTx: failed to read every Account cursor");
+                }
+                return {
+                    accountId,
+                    kind: 'machine' as const,
+                    entityId: input.machineId,
+                    machineId: linkedMachineId,
+                    cursor,
+                    changedAt,
+                    hint,
+                };
+            });
+
+            for (const chunk of portableQueryChunks({ values: createRows, bindingsPerValue: 7, fixedBindings: 10 })) {
+                await transaction.accountChange.createMany({ data: [...chunk] });
+            }
+
+            afterTx(transaction, () => {
+                for (const row of createRows) {
+                    eventRouter.emitUpdate({
+                        userId: row.accountId,
+                        accountChangeFromCursor: row.cursor,
+                        accountChangeRows: [{
+                            cursor: row.cursor,
+                            kind: 'machine',
+                            entityId: input.machineId,
+                            changedAt,
+                            hint: row.hint,
+                        }],
+                        payload: buildAccountChangeWakeUpdate(row.cursor, randomKeyNaked(12), {
+                            changeKinds: ['machine'],
+                            entityIds: [input.machineId],
+                        }),
+                        recipientFilter: { type: 'account-stored-content-v3' },
+                    });
+                }
+            });
+        });
     }
     if (hintlessAccountIds.length > 0) {
         await markAccountsChanged(tx, { accountIds: hintlessAccountIds, kind: 'machine', entityId: input.machineId });

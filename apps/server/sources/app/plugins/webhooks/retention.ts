@@ -1,9 +1,13 @@
+import { buildPluginDomainAccountChangeEntityId } from "@happier-dev/protocol/changes/pluginDomain";
 import { ExecutionTargetV1Schema } from "@happier-dev/protocol/machines/managed/managedIntentV1";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/claimableMaterializations";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
+import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getActivePrismaRuntime } from "@/storage/prisma";
+import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { isWorkerLeaseActive } from "@/app/workers/workerLeaseContract";
 
 import { markPluginWebhookAccountChangedInTxV1 } from "./accountChange";
@@ -278,54 +282,278 @@ export async function purgeExpiredPluginWebhookDeliveriesV1(params: Readonly<{
 
     let payloadsPurged = 0;
     let metadataDeleted = 0;
-    for (const [accountId, { payloadIds, metadataIds }] of [...byAccount.entries()].sort(([left], [right]) => left.localeCompare(right))) {
-        const accountResult = await inTx(async (tx) => {
-            const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "content");
-            if (fence.status !== "ready") return { payloadsPurged: 0, metadataDeleted: 0 };
+    const sortedAccounts = [...byAccount.entries()].sort(([left], [right]) => left.localeCompare(right));
+    const ACCOUNT_RETENTION_TX_CHUNK_SIZE = 250;
+
+    for (let offset = 0; offset < sortedAccounts.length; offset += ACCOUNT_RETENTION_TX_CHUNK_SIZE) {
+        const accountChunk = sortedAccounts.slice(offset, offset + ACCOUNT_RETENTION_TX_CHUNK_SIZE);
+        const chunkResult = await inTx(async (tx) => {
+            const readyAccountIds = await resolveReadyRetentionAccountIdsInTx(
+                tx,
+                accountChunk.map(([accountId]) => accountId),
+            );
+            if (readyAccountIds.size === 0) return { payloadsPurged: 0, metadataDeleted: 0 };
+
+            const readyPayloadIds: string[] = [];
+            const readyMetadataIds: string[] = [];
+            for (const [accountId, { payloadIds, metadataIds }] of accountChunk) {
+                if (!readyAccountIds.has(accountId)) continue;
+                readyPayloadIds.push(...payloadIds);
+                readyMetadataIds.push(...metadataIds);
+            }
 
             // Recheck the ordered candidates in the same writer that applies
             // them. Only plugins with rows still eligible in this attempt
             // receive a change. The two sets stay separate so payload purge
             // cannot make another row eligible for deletion in this batch.
-            const payloadWhere = { ...expiredPayload, accountId, id: { in: payloadIds } };
-            const metadataWhere = { ...expiredMetadata, accountId, id: { in: metadataIds } };
-            const payloadRows = payloadIds.length === 0 ? [] : await tx.pluginWebhookDelivery.findMany({
-                where: payloadWhere,
-                select: { targetPluginId: true },
-                distinct: ["targetPluginId"],
-            });
-            const metadataRows = metadataIds.length === 0 ? [] : await tx.pluginWebhookDelivery.findMany({
-                where: metadataWhere,
-                select: { targetPluginId: true },
-                distinct: ["targetPluginId"],
-            });
-            const payloadsPurged = payloadRows.length === 0 ? 0 : (await tx.pluginWebhookDelivery.updateMany({
-                where: payloadWhere,
-                data: {
-                    payload: getActivePrismaRuntime().DbNull,
-                    payloadBytes: 0n,
-                    payloadPurgeAt: null,
-                    revision: { increment: 1 },
-                },
-            })).count;
-            const metadataDeleted = metadataRows.length === 0 ? 0 : (await tx.pluginWebhookDelivery.deleteMany({
-                where: metadataWhere,
-            })).count;
+            const changedPluginsByAccount = new Map<string, Set<string>>();
+            const recordChangedPlugin = (accountId: string, pluginId: string) => {
+                let plugins = changedPluginsByAccount.get(accountId);
+                if (!plugins) {
+                    plugins = new Set();
+                    changedPluginsByAccount.set(accountId, plugins);
+                }
+                plugins.add(pluginId);
+            };
 
-            const changedPlugins = new Set([...payloadRows, ...metadataRows].map(row => row.targetPluginId));
-            for (const pluginId of [...changedPlugins].sort((left, right) => left.localeCompare(right))) {
-                await markPluginWebhookAccountChangedInTxV1(tx, { accountId, pluginId });
+            let chunkPayloadsPurged = 0;
+            for (const ids of portableQueryChunks({ values: readyPayloadIds, bindingsPerValue: 1, fixedBindings: 10 })) {
+                const payloadWhere = { ...expiredPayload, id: { in: [...ids] } };
+                const eligible = await tx.pluginWebhookDelivery.findMany({
+                    where: payloadWhere,
+                    select: { accountId: true, targetPluginId: true },
+                    distinct: ["accountId", "targetPluginId"],
+                });
+                if (eligible.length === 0) continue;
+                for (const row of eligible) recordChangedPlugin(row.accountId, row.targetPluginId);
+                chunkPayloadsPurged += (await tx.pluginWebhookDelivery.updateMany({
+                    where: payloadWhere,
+                    data: {
+                        payload: getActivePrismaRuntime().DbNull,
+                        payloadBytes: 0n,
+                        payloadPurgeAt: null,
+                        revision: { increment: 1 },
+                    },
+                })).count;
             }
-            return { payloadsPurged, metadataDeleted };
+
+            let chunkMetadataDeleted = 0;
+            for (const ids of portableQueryChunks({ values: readyMetadataIds, bindingsPerValue: 1, fixedBindings: 10 })) {
+                const metadataWhere = { ...expiredMetadata, id: { in: [...ids] } };
+                const eligible = await tx.pluginWebhookDelivery.findMany({
+                    where: metadataWhere,
+                    select: { accountId: true, targetPluginId: true },
+                    distinct: ["accountId", "targetPluginId"],
+                });
+                if (eligible.length === 0) continue;
+                for (const row of eligible) recordChangedPlugin(row.accountId, row.targetPluginId);
+                chunkMetadataDeleted += (await tx.pluginWebhookDelivery.deleteMany({
+                    where: metadataWhere,
+                })).count;
+            }
+
+            await publishWebhookRetentionAccountChangesInTx(tx, changedPluginsByAccount);
+            return { payloadsPurged: chunkPayloadsPurged, metadataDeleted: chunkMetadataDeleted };
         });
-        payloadsPurged += accountResult.payloadsPurged;
-        metadataDeleted += accountResult.metadataDeleted;
+        payloadsPurged += chunkResult.payloadsPurged;
+        metadataDeleted += chunkResult.metadataDeleted;
     }
+
     const tombstoneIds = candidates.expiredTombstones.map((tombstone) => tombstone.id);
     const tombstonesDeleted = tombstoneIds.length === 0
         ? 0
-        : (await inTx(async (tx) => (await tx.pluginWebhookEndpoint.deleteMany({
-            where: expiredDetachedSharedTombstoneWhereV1(now, tombstoneIds),
-        })).count));
+        : await inTx(async (tx) => {
+            let deleted = 0;
+            for (const ids of portableQueryChunks({ values: tombstoneIds, bindingsPerValue: 1, fixedBindings: 25 })) {
+                deleted += (await tx.pluginWebhookEndpoint.deleteMany({
+                    where: expiredDetachedSharedTombstoneWhereV1(now, ids),
+                })).count;
+            }
+            return deleted;
+        });
     return { payloadsPurged, metadataDeleted, tombstonesDeleted };
+}
+
+async function resolveReadyRetentionAccountIdsInTx(
+    tx: Tx,
+    accountIds: readonly string[],
+): Promise<ReadonlySet<string>> {
+    if (accountIds.length === 0) return new Set();
+    if (accountIds.length === 1) {
+        const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountIds[0]!, "content");
+        return fence.status === "ready" ? new Set([accountIds[0]!]) : new Set();
+    }
+
+    const [{ deriveAccountEncryptionCurrentnessFromRow }, { acquireAccountSessionOwnerMetadataFencesInTx }] = await Promise.all([
+        import("@/app/encryption/accountContentKeyAdmission"),
+        import("@/app/encryption/accountSessionOwnerMetadataFence"),
+    ]);
+    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
+    if (dialect === "sqlite") {
+        for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 10 })) {
+            await tx.$executeRawUnsafe(
+                `UPDATE "Account" SET "settingsVersion" = "settingsVersion" WHERE "id" IN (${ids.map(() => "?").join(", ")})`,
+                ...ids,
+            );
+        }
+    } else {
+        await acquireAccountSessionOwnerMetadataFencesInTx(tx, accountIds, "content");
+    }
+
+    const ready = new Set<string>();
+    for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 10 })) {
+        const rows = await tx.account.findMany({
+            where: { id: { in: [...ids] } },
+            select: {
+                id: true,
+                publicKey: true,
+                seq: true,
+                encryptionMode: true,
+                contentPublicKey: true,
+                contentPublicKeySig: true,
+                accountScopedWriteV2At: true,
+            },
+        });
+        for (const row of rows) {
+            if (deriveAccountEncryptionCurrentnessFromRow(row).status === "ready") {
+                ready.add(row.id);
+            }
+        }
+    }
+    return ready;
+}
+
+async function publishWebhookRetentionAccountChangesInTx(
+    tx: Tx,
+    changedPluginsByAccount: ReadonlyMap<string, ReadonlySet<string>>,
+): Promise<void> {
+    if (changedPluginsByAccount.size === 0) return;
+
+    const entries: Array<{ accountId: string; pluginIds: string[] }> = [];
+    let totalChanges = 0;
+    for (const accountId of [...changedPluginsByAccount.keys()].sort((left, right) => left.localeCompare(right))) {
+        const pluginIds = [...changedPluginsByAccount.get(accountId)!].sort((left, right) => left.localeCompare(right));
+        if (pluginIds.length === 0) continue;
+        entries.push({ accountId, pluginIds });
+        totalChanges += pluginIds.length;
+    }
+    if (totalChanges === 0) return;
+
+    const supportsBatchAccountChange = typeof (tx as { accountChange?: { deleteMany?: unknown; createMany?: unknown } }).accountChange?.deleteMany === "function"
+        && typeof (tx as { accountChange?: { createMany?: unknown } }).accountChange?.createMany === "function"
+        && typeof (tx as { account?: { updateMany?: unknown; findMany?: unknown } }).account?.updateMany === "function";
+
+    if (totalChanges === 1 || !supportsBatchAccountChange) {
+        for (const { accountId, pluginIds } of entries) {
+            for (const pluginId of pluginIds) {
+                await markPluginWebhookAccountChangedInTxV1(tx, { accountId, pluginId });
+            }
+        }
+        return;
+    }
+
+    const [
+        { enqueueAccountChangePublication },
+        { eventRouter },
+        { buildAccountChangeWakeUpdate },
+    ] = await Promise.all([
+        import("@/app/changes/markAccountChanged"),
+        import("@/app/events/connectionEventRouter"),
+        import("@/app/events/eventPayloadBuilders"),
+    ]);
+    const changedAccountIds = entries.map((entry) => entry.accountId);
+    enqueueAccountChangePublication(tx, changedAccountIds, async (transaction) => {
+        const changedAt = new Date();
+        const accountsByCount = new Map<number, string[]>();
+        for (const { accountId, pluginIds } of entries) {
+            const count = pluginIds.length;
+            let group = accountsByCount.get(count);
+            if (!group) {
+                group = [];
+                accountsByCount.set(count, group);
+            }
+            group.push(accountId);
+        }
+
+        for (const [count, ids] of accountsByCount) {
+            for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 10 })) {
+                const updated = await transaction.account.updateMany({
+                    where: { id: { in: [...chunk] } },
+                    data: { seq: { increment: count } },
+                });
+                if (updated.count !== chunk.length) {
+                    throw new Error("purgeExpiredPluginWebhookDeliveriesV1: every changed Account must exist");
+                }
+            }
+        }
+
+        const seqByAccountId = new Map<string, number>();
+        for (const chunk of portableQueryChunks({ values: changedAccountIds, bindingsPerValue: 1, fixedBindings: 10 })) {
+            const rows = await transaction.account.findMany({
+                where: { id: { in: [...chunk] } },
+                select: { id: true, seq: true },
+            });
+            for (const row of rows) seqByAccountId.set(row.id, row.seq);
+        }
+
+        const identities: Array<{ accountId: string; kind: string; entityId: string }> = [];
+        const createRows: Array<{
+            accountId: string;
+            kind: string;
+            entityId: string;
+            cursor: number;
+            changedAt: Date;
+            hint: { pluginDomain: "webhook"; pluginId: string };
+        }> = [];
+        const wakes: Array<{
+            accountId: string;
+            fromCursor: number;
+            cursor: number;
+            entityIds: string[];
+            rows: Array<{ cursor: number; kind: "pluginDomain"; entityId: string; changedAt: Date; hint: { pluginDomain: "webhook"; pluginId: string } }>;
+        }> = [];
+
+        for (const { accountId, pluginIds } of entries) {
+            const finalSeq = seqByAccountId.get(accountId);
+            if (finalSeq === undefined) {
+                throw new Error("purgeExpiredPluginWebhookDeliveriesV1: failed to read Account cursor");
+            }
+            let cursor = finalSeq - pluginIds.length;
+            const fromCursor = cursor + 1;
+            const entityIds: string[] = [];
+            const accountRows: Array<{ cursor: number; kind: "pluginDomain"; entityId: string; changedAt: Date; hint: { pluginDomain: "webhook"; pluginId: string } }> = [];
+            for (const pluginId of pluginIds) {
+                cursor += 1;
+                const hint = { pluginDomain: "webhook" as const, pluginId };
+                const entityId = buildPluginDomainAccountChangeEntityId(hint);
+                identities.push({ accountId, kind: "pluginDomain", entityId });
+                createRows.push({ accountId, kind: "pluginDomain", entityId, cursor, changedAt, hint });
+                entityIds.push(entityId);
+                accountRows.push({ cursor, kind: "pluginDomain", entityId, changedAt, hint });
+            }
+            wakes.push({ accountId, fromCursor, cursor, entityIds, rows: accountRows });
+        }
+
+        for (const chunk of portableQueryChunks({ values: identities, bindingsPerValue: 3, fixedBindings: 10 })) {
+            await transaction.accountChange.deleteMany({ where: { OR: [...chunk] } });
+        }
+        for (const chunk of portableQueryChunks({ values: createRows, bindingsPerValue: 6, fixedBindings: 10 })) {
+            await transaction.accountChange.createMany({ data: [...chunk] });
+        }
+
+        afterTx(transaction, () => {
+            for (const wake of wakes) {
+                eventRouter.emitUpdate({
+                    userId: wake.accountId,
+                    accountChangeFromCursor: wake.fromCursor,
+                    accountChangeRows: wake.rows,
+                    payload: buildAccountChangeWakeUpdate(wake.cursor, randomKeyNaked(12), {
+                        changeKinds: ["pluginDomain"],
+                        entityIds: wake.entityIds,
+                    }),
+                    recipientFilter: { type: "account-stored-content-v3" },
+                });
+            }
+        });
+    });
 }
