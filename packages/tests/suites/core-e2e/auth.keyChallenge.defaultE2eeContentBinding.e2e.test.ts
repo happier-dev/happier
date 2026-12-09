@@ -1,17 +1,25 @@
-import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   AccountEncryptionCurrentnessResponseSchema,
   AccountSettingsV2GetResponseSchema,
   computeAccountEncryptionMigrateKeyFingerprintV1,
   deriveAccountMachineKeyFromRecoverySecret,
+  formatRecoveryKey,
 } from '@happier-dev/protocol';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 
 import { createTestAuth } from '../../src/testkit/auth';
 import { fetchJson } from '../../src/testkit/http';
+import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
+import { createServerLightDatabaseClient } from '../../src/testkit/process/serverLightDatabase';
 import { createRunDirs } from '../../src/testkit/runDir';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -19,7 +27,7 @@ const run = createRunDirs({ runLabel: 'core' });
 describe('core e2e: key-challenge test auth content-key binding', () => {
   let server: StartedServer | null = null;
 
-  afterAll(async () => {
+  afterEach(async () => {
     await server?.stop().catch(() => {});
     server = null;
   }, 60_000);
@@ -76,4 +84,74 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
       version: 0,
     });
   }, 240_000);
+
+  it('re-pairs a retained unbound Machine with the recovery key and restores its Session-start reach', async () => {
+    const testDir = run.testDir('auth-recovery-key-re-pair');
+    const extraEnv = {
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'required_e2ee',
+      HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
+    };
+    server = await startServerLight({ testDir, dbProvider: 'sqlite', extraEnv });
+    const { baseUrl, databaseUrl, port } = server;
+    if (!databaseUrl) throw new Error('Expected the test Home SQLite URL');
+    const account = await createTestAuth(baseUrl);
+    const recoveryKey = formatRecoveryKey(account.accountSigningSeed);
+    const cliHome = join(testDir, 'cli');
+    const profileId = 'repair-test';
+    const env = { ...process.env, CI: '1', HAPPIER_HOME_DIR: cliHome, HAPPIER_ACTIVE_SERVER_ID: profileId,
+      HAPPIER_SERVER_URL: baseUrl, HAPPIER_LOCAL_SERVER_URL: baseUrl, HAPPIER_PUBLIC_SERVER_URL: baseUrl,
+      HAPPIER_WEBAPP_URL: baseUrl, HAPPIER_TOKEN: undefined };
+    const cli = await resolveCliTestLaunchSpec({ testDir, env }, {
+      snapshotDir: join(testDir, 'cli-source'), preferSourceEntrypoint: true,
+    });
+    const login = async (args: string[]) => new Promise<unknown>((resolve, reject) => {
+      const child = execFile(cli.command, [...cli.args, 'auth', 'login', '--secrets-json-stdin', '--json', ...args], {
+        cwd: cli.cwd ?? testDir, env: { ...env, ...cli.env }, timeout: 60_000,
+      }, (error, stdout) => {
+        try { resolve(JSON.parse(stdout)); } catch {
+          const operation = args.includes('--keep-machine-id') ? 'Same-ID re-pair' : 'Initial recovery-key login';
+          reject(new Error(`${operation} printed no JSON envelope (exit ${error?.code ?? 0})`));
+        }
+      });
+      child.stdin?.end(JSON.stringify({ v: 1, secrets: { recoveryKey } }));
+    });
+    const readCredential = async (): Promise<{ token: string }> =>
+      JSON.parse(await readFile(join(cliHome, 'servers', profileId, 'access.key'), 'utf8'));
+    try {
+      const enrolled = await login([]);
+      expect(enrolled).toMatchObject({ ok: true, data: { accountId: expect.any(String), machineId: expect.any(String) } });
+      const { accountId, machineId } = (enrolled as { data: { accountId: string; machineId: string } }).data;
+      const incumbent = await readCredential();
+      const features = await fetchJson<{ capabilities: { serverIdentity: { serverIdentityId: string } } }>(`${baseUrl}/v1/features`);
+      const homeId = features.data.capabilities.serverIdentity.serverIdentityId;
+      const start = (token: string) => {
+        const actionId = 'session.spawn_new';
+        const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+          binding: { serverIdentityId: homeId, accountId, authentication: { kind: 'terminal', tokenEpoch: 0 },
+            actionId, requestId: randomUUID(), target: { kind: 'machine', machineId } },
+          input: { executionTarget: { serverId: homeId, machineId }, directory: { kind: 'path', path: testDir } },
+          material: { type: 'dataKey', machineKey: account.accountMachineKey }, randomBytes });
+        return fetchJson<unknown>(`${baseUrl}${bindExternalActionExecutionAuthorizationHttpPathV1(actionId)}`, {
+          method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ v: 1, machineId, envelope }),
+        });
+      };
+      const db = await createServerLightDatabaseClient('sqlite', databaseUrl);
+      try {
+        expect(await db.$transaction(tx => tx.$executeRawUnsafe(
+          'UPDATE "Machine" SET "signInId" = NULL, "installationKeyIsPredecessor" = true WHERE id = ?', machineId,
+        ))).toBe(1);
+      } finally { await db.$disconnect(); }
+      await server.stop();
+      server = await startServerLight({ testDir, port, dbProvider: 'sqlite', dataDirMode: 'reuse-existing', extraEnv });
+
+      const refused = await start(incumbent.token);
+      expect(refused.data).toMatchObject({ code: 'machine_reach_denied', details: { rule: { kind: 'machines', machineIds: [] } } });
+      expect(refused.status).toBe(403);
+      expect(await login(['--force', '--keep-machine-id'])).toMatchObject({ ok: true, data: { machineId } });
+      const repaired = await readCredential();
+      expect((await start(repaired.token)).status).toBe(200);
+      expect((await start(incumbent.token)).status).toBe(403);
+    } finally { await cli.cleanup?.(); }
+  }, 300_000);
 });

@@ -965,12 +965,16 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
     if (subcommand === 'login') args = await applyServerSelectionFromArgs(args);
     const rest = subcommand === 'login' ? args.slice(1) : args;
     assertCommandArguments(rest, {
-      usage: 'Usage: happier auth recovery-key <validate|login> --key <recovery-key> [--json]',
+      usage: 'Usage: happier auth recovery-key login --key <recovery-key> [--force --keep-machine-id] [--json]',
       startIndex: 0,
-      booleanFlags: ['--json'],
+      booleanFlags: ['--json', '--force', '--keep-machine-id'],
       valueFlags: ['--key'],
       maxPositionals: 0,
     });
+    const keepMachineId = rest.includes('--keep-machine-id');
+    if (rest.includes('--force') !== keepMachineId) {
+      throw new NativeEmailCommandError('invalid_arguments', 'Use --force and --keep-machine-id together for recovery-key re-pairing.');
+    }
     const key = await readSecretFlagOrPrompt(rest, '--key', 'Recovery key: ', wantsJson(args));
     diagnosticLeases.push(registerSensitiveDiagnosticValues([key]));
     // Typed secret-safe recovery: reuse the canonical parser, never log or
@@ -1013,6 +1017,8 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           normalizedEmail: '',
           invitationToken: null,
         };
+        phase = 'machine_registration';
+        const rePair = keepMachineId ? await (await import('@/ui/auth')).resolveMachineSignInRePairTarget() : undefined;
         phase = 'challenge_redemption';
         let token: string;
         try {
@@ -1048,7 +1054,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
         const registration = await registerMachineWithAuthenticatedHomeRuntime({
           credentials,
-          forceNew: true,
+          ...(rePair ? { rePair } : { forceNew: true }),
           runtimeOrigin: serverApiUrl,
         });
         signal?.throwIfAborted();

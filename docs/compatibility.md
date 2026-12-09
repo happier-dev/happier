@@ -17303,6 +17303,13 @@ row, the Home leaves it attached so Remove can still retire the legacy token.
 The CLI requires the Home's positive re-pair acknowledgement before publishing
 its new credential. Routine registration preserves the incumbent binding.
 
+Recovery-key login can also re-pair a confirmed local installation using
+`happier auth login --force --keep-machine-id --secrets-json-stdin --json`.
+It redeems the Account key for a fresh terminal sign-in and uses the same
+installation proof and Home acknowledgement before writing the new CLI
+credential. A retained terminal bearer without a verified Machine still
+receives the empty Machine reach rule.
+
 A 0.3 Home adds the `sid` claim to newly issued Account, terminal and Account
 Directory sign-ins. The claim identifies the Account's server-side sign-in
 record. Requests still compare the Account's token epoch. Signing out a device

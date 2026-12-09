@@ -203,7 +203,7 @@ import { hasCurrentSessionScopedMachineAccessInTx } from '@/app/api/socket/sessi
 import { auth } from "@/app/auth/auth";
 import { verifyExternalActionMachineRpcExecution, verifyCurrentExternalActionPrincipal, verifyWorkspaceSyncHandoffSourceAuthorization, readCurrentWorkspaceSyncProjectSourceAuthorization, verifyExternalActionDomainExecutionRequest, isOriginalAccountExecutionAction, isOriginalTerminalExecutionAction } from "@/app/auth/externalActionExecutionAuthorization";
 import { qualifyTeamAuthenticationInTx } from "@/app/auth/entry/qualifyTeamAuthentication";
-import { db } from "@/storage/db";
+import { db, initDbSqlite, shutdownDbClient } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
 import { registerAccountApiTokenManagementRoutes } from '@/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
@@ -1877,6 +1877,7 @@ describe("external Action execution authorization", () => {
 
     it('applies the strictest reach rule to Machine-driving automation without a credential-bound Machine', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
+        await db.machine.update({ where: { id: fixture.machine.id }, data: { signInId: null, installationKeyIsPredecessor: true } });
         const bearer = await auth.createToken(fixture.account.id, undefined, {
             signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation',
         });
@@ -1902,7 +1903,7 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
-    it('applies the app-authored rule of the credential-bound Machine to terminal Session starts', async () => {
+    it('retains credential-bound terminal Session-start reach across a Server and SQLite reopen', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const terminal = await auth.createToken(fixture.account.id, undefined, {
             signIn: 'new', kind: 'terminal', authority: 'account_automation',
@@ -1918,7 +1919,7 @@ describe("external Action execution authorization", () => {
             installationPublicKey: fixture.machine.installationPublicKey, metadata: fixture.machine.metadata,
             dataEncryptionKey: fixture.machine.dataEncryptionKey,
         } });
-        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, undefined, true);
+        let { app } = await createApp(fixture.team.id, false, undefined, undefined, false, undefined, true);
         try {
             const route = `/v1/machines/${fixture.machine.id}/drive-reach`;
             const setReach = (token: string, rule: unknown) => app.inject({
@@ -1934,6 +1935,14 @@ describe("external Action execution authorization", () => {
             });
             const own = { kind: 'own_machine' };
             expect((await setReach(device, own)).statusCode).toBe(200);
+            expect((await start(terminal, fixture.machine.id)).statusCode).toBe(200);
+            await app.close();
+            await shutdownDbClient();
+            await initDbSqlite();
+            await db.$connect();
+            ({ app } = await createApp(fixture.team.id, false, undefined, undefined, false, undefined, true));
+            const reboundOwnStart = await start(terminal, fixture.machine.id);
+            expect(reboundOwnStart.statusCode, reboundOwnStart.body).toBe(200);
             const rejectedUpdate = await setReach(terminal, { kind: 'any' });
             expect(rejectedUpdate.statusCode).toBe(403);
             expect(rejectedUpdate.json()).toMatchObject({ error: 'present_user_required' });

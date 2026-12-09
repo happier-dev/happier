@@ -65,7 +65,7 @@ ${chalk.bold('Usage:')}
   happier auth email change-request --email <new-email> [--yes] [--json]
   happier auth email change-complete --verification-token <token> [--json]
   happier auth recovery-key validate --key <recovery-key> [--json]
-  happier auth recovery-key login --key <recovery-key> [--json]
+  happier auth recovery-key login --key <recovery-key> [--force --keep-machine-id] [--json]
   happier auth vault-recovery export   Show this Machine's Backup Vault restic recovery phrase
   happier auth vault-recovery import   Enter a Backup Vault recovery phrase on this Machine
   happier auth service status     Show the selected sign-in service, verified against its current identity and role
@@ -79,7 +79,7 @@ ${chalk.bold('Usage:')}
 ${chalk.bold('Options:')}
   --no-open  Do not attempt to open a browser (prints URL instead)
   --force    Clear credentials, machine ID, and stop daemon before re-auth
-  --keep-machine-id  With --force, pair again from the same Account using browser or mobile and keep this Machine ID
+  --keep-machine-id  With --force, re-pair from the same Account using browser, mobile, or a recovery key and keep this Machine ID
   --method   Force authentication method (web|mobile). Useful for headless/non-TTY.
   --recover-account-material  Recheck the selected Home mode and recover missing E2EE material (normally used by setup)
   --print-configure-links  Print advanced URL compatibility links for tooling (rare)
