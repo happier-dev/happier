@@ -80,7 +80,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     let writes: Row[][];
     let failInsert: boolean;
     let failClear: boolean;
-    let queryStillRunning: boolean;
+    let terminalInsertIds: Set<string>;
     let ttlSql: string[];
     let onInsert: (() => Promise<void>) | undefined;
 
@@ -93,7 +93,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         writes = [];
         failInsert = false;
         failClear = false;
-        queryStillRunning = false;
+        terminalInsertIds = new Set();
         ttlSql = [];
         onInsert = undefined;
         // Stub only ClickHouse's HTTP boundary. Its SQL, parameters and multipart rows are produced by the real store.
@@ -126,10 +126,12 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 for (const [key, row] of rows) if (prefix && row.partition.startsWith(prefix)) rows.delete(key);
                 return new Response();
             }
-            if (sql.includes('FROM system.processes')) {
+            if (sql.includes('FROM system.query_log')) {
                 const queryIds = JSON.parse(input.searchParams.get('param_queryIds') ?? '[]') as string[];
-                return new Response(queryStillRunning ? JSON.stringify({ query_id: queryIds[0] }) : '');
+                return new Response(queryIds.filter(id => terminalInsertIds.has(id))
+                    .map(id => JSON.stringify({ query_id: id })).join('\n'));
             }
+            if (sql.includes('FROM system.processes')) return new Response('');
             expect(sql).toContain('partition = {partition:String}');
             expect(partition).toMatch(/^hosted:/u);
             const selected = [...rows.entries()].filter(([, row]) => row.partition === partition);
@@ -195,12 +197,19 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         onInsert = async () => { inserted(); await held; };
         const arriving = ingest(retiring);
         await started;
-        const erasure = deleteAccountForErasure({ accountId: retiring.ownerId });
-        // The admitted insert is still in flight when erasure begins.
-        await new Promise<void>(resolve => setImmediate(resolve));
-        release();
+        try {
+            // The request is still in transit and absent from ClickHouse's running queries.
+            await db.simpleCache.updateMany({
+                where: { key: { startsWith: `hosted-analytics.inflight.v1:${retiring.ownerId}:` } },
+                data: { createdAt: new Date(0) },
+            });
+            expect(await deleteAccountForErasure({ accountId: retiring.ownerId }))
+                .toMatchObject({ status: 'disabled_pending_completion' });
+        } finally {
+            release();
+            await arriving;
+        }
         expect((await arriving).statusCode).toBe(200);
-        expect(await erasure).toMatchObject({ status: 'disabled_pending_completion' });
         await finishPendingAccountErasures();
         expect(await db.account.findUnique({ where: { id: retiring.ownerId } })).toBeNull();
         expect([...rows.values()].filter(row => row.partition === `hosted:${retiring.ownerId}:${retiring.environmentId}`)).toHaveLength(0);
@@ -216,16 +225,52 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             .toMatchObject({ status: 'disabled_pending_completion' });
         expect(await db.account.findUnique({ where: { id: retiring.ownerId } })).not.toBeNull();
         failInsert = false;
-        await db.simpleCache.updateMany({
+        const writes = await db.simpleCache.findMany({
             where: { key: { startsWith: `hosted-analytics.inflight.v1:${retiring.ownerId}:` } },
-            data: { createdAt: new Date(0) },
         });
-        queryStillRunning = true;
+        expect(writes).toHaveLength(1);
+        await db.simpleCache.update({ where: { key: writes[0]!.key }, data: { createdAt: new Date(0) } });
         await finishPendingAccountErasures();
         expect(await db.account.findUnique({ where: { id: retiring.ownerId } })).not.toBeNull();
-        queryStillRunning = false;
+        terminalInsertIds.add(writes[0]!.value);
         await finishPendingAccountErasures();
         expect(await db.account.findUnique({ where: { id: retiring.ownerId } })).toBeNull();
+    });
+
+    it('keeps Environment erasure pending when an aged admitted insert is still in transit', async () => {
+        await start();
+        registerDeploymentRoutes(app);
+        const f = await fixture(false);
+        const environment = await db.deploymentEnvironment.update({
+            where: { id: f.environmentId }, data: { controllerMachineId: null },
+        });
+        const payload = {
+            serverId, environmentId: f.environmentId, expectedRevision: environment.revision,
+            requestKey: randomUUID(), teardownDeploymentIds: [],
+        };
+        const remove = () => app.inject({ method: 'POST', url: `/v1/deployments/environments/${f.environmentId}/delete`,
+            headers: { authorization: `Bearer ${f.token}` }, payload });
+        let started!: () => void;
+        let release!: () => void;
+        const dispatched = new Promise<void>(resolve => { started = resolve; });
+        const inTransit = new Promise<void>(resolve => { release = resolve; });
+        onInsert = async () => { started(); await inTransit; };
+        const inserting = ingest(f);
+        await dispatched;
+        try {
+            await db.simpleCache.updateMany({
+                where: { key: { startsWith: `hosted-analytics.inflight.v1:${f.ownerId}:` } },
+                data: { createdAt: new Date(0) },
+            });
+            expect((await remove()).statusCode).toBe(409);
+            expect((await ingest(f)).statusCode).toBe(401);
+        } finally {
+            release();
+            await inserting;
+        }
+        expect((await inserting).statusCode).toBe(200);
+        expect((await remove()).statusCode).toBe(200);
+        expect(rows.size).toBe(0);
     });
 
     it('does not clear ClickHouse when Environment deletion rolls back', async () => {

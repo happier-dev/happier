@@ -29,7 +29,7 @@ import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protoc
 import { publishSavedSecretUsageChangesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { prepareDeploymentAppMachineRevocationInTx } from './deploymentAppRevocation';
 import { resolveProjectSourceAudienceInTx, sourceOwner } from '@/app/projects/sources/projectSourceService';
-import { hasInFlightHostedAnalyticsForEnvironmentInTx, recordHostedAnalyticsEnvironmentErasureInTx } from './hostedAnalyticsService';
+import { recordHostedAnalyticsEnvironmentErasureInTx } from './hostedAnalyticsService';
 
 type DispositionInput = Pick<DeploymentEnvironmentDeleteInputV1,
     'serverId' | 'environmentId' | 'expectedRevision' | 'requestKey' | 'detachKeepRunning'>;
@@ -396,7 +396,6 @@ export async function removeAdmittedDeploymentEnvironmentInTx(tx: Tx, input: Rea
         environmentId: environment.id, source: sourceOwner(input.source),
         sourceCreatorAccountId: input.source.createdByAccountId,
     };
-    if (await hasInFlightHostedAnalyticsForEnvironmentInTx(tx, analyticsScope)) return deploymentFailure('deployment_conflict');
     const knownAccountIds = input.knownAccountIds ?? await resolveProjectSourceAudienceInTx(tx, [input.source]);
     const revokeAppMachines = input.revokeAppMachines ?? await prepareDeploymentAppMachineRevocationInTx(tx, {
         environmentId: environment.id,

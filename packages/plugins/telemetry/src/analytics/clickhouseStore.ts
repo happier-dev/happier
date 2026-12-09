@@ -116,7 +116,7 @@ export function createClickHouseAnalyticsStore(options: {
 }): AnalyticsStore & { existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>>;
     clearAccount(accountId: string): Promise<void>;
     ingest(partition: string, events: readonly AnalyticsEventV1[], queryId?: string): Promise<{ accepted: number }>;
-    hasRunningQueries(queryIds: readonly string[]): Promise<boolean> } {
+    hasTerminalInserts(queryIds: readonly string[]): Promise<boolean> } {
     const transport = options.fetch ?? globalThis.fetch;
 
     function connection() {
@@ -299,12 +299,16 @@ export function createClickHouseAnalyticsStore(options: {
             return new Set(rows.map(row => row.id));
         },
         ingest,
-        async hasRunningQueries(queryIds) {
-            if (!queryIds.length) return false;
+        async hasTerminalInserts(queryIds) {
+            const distinct = new Set(queryIds);
+            if (!distinct.size) return true;
             const rows = await query<{ query_id: string }>(
-                'SELECT query_id FROM system.processes WHERE query_id IN {queryIds:Array(String)} LIMIT 1',
-                { queryIds: JSON.stringify(queryIds) });
-            return rows.length > 0;
+                `SELECT DISTINCT query_id FROM system.query_log
+                WHERE query_id IN {queryIds:Array(String)} AND is_initial_query = 1
+                AND type IN ('QueryFinish', 'ExceptionBeforeStart', 'ExceptionWhileProcessing')`,
+                { queryIds: JSON.stringify([...distinct]) });
+            for (const row of rows) distinct.delete(row.query_id);
+            return distinct.size === 0;
         },
         queryTrend: trend,
         async queryWebVitals(input) {

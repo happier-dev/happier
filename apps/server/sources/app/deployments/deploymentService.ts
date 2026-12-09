@@ -37,7 +37,6 @@ import { admitDeploymentAcceptedControllerInTx, createDeploymentAcceptedExecutio
 import { readDeploymentTeardownSubjectsInTx } from './deploymentTeardownSubjects';
 import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
 import { admitDeploymentTeardownEnvironmentRemovalInTx, removeAdmittedDeploymentEnvironmentInTx } from './deploymentDispositionService';
-import { hasInFlightHostedAnalyticsForEnvironmentInTx } from './hostedAnalyticsService';
 import { projectDeploymentReceiptActivityV1 } from '@happier-dev/deployments/contracts/v1';
 import { deploymentTeardownMembershipAdmissionSchema, haveDeploymentMembershipRoutesInTx } from './deploymentMembershipService';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -709,12 +708,6 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         if (removal.targetLinkRevision !== link.revision || removal.machines.some(member => !teardownSubjects.some(current =>
             current.machineId === member.machineId && current.installationId === member.installationId))) return deploymentFailure('deployment_conflict');
     }
-    // Refuse a pending external write before mutating this receipt. The Environment row lock
-    // prevents another ingest from creating a marker before removal clears ClickHouse.
-    if (removeEnvironment && await hasInFlightHostedAnalyticsForEnvironmentInTx(tx, {
-        environmentId: loaded.row.id, source: sourceOwner(loaded.source),
-        sourceCreatorAccountId: loaded.source.createdByAccountId,
-    })) return deploymentFailure('deployment_conflict');
     const joining = link.machines.filter(member => member.state === 'joining');
     const activatesJoining = input.expectedTargetLinkRevision !== undefined
         && (input.state === 'succeeded' || input.state === 'running_unverified') && joining.length > 0;
