@@ -5,7 +5,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { designId, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, replaceDesignCssValue,
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
 import { DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema, type DesignTokenModeV1 } from './designSystemV1.js';
-import { DesignParametersV1Schema } from './designParameterSchema.js';
+import { DesignParametersV1Schema, type DesignParameterV1 } from './designParameterSchema.js';
 export { DesignParameterV1Schema, DesignParametersV1Schema, isDesignParameterRangeValue, type DesignParameterV1 } from './designParameterSchema.js';
 import { inlineDesignCascade } from './designCode.js';
 import { designGradeId, designGradeReference, isDesignGradeId, remapDesignGradeReference } from './designReferences.js';
