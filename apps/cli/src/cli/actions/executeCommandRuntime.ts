@@ -44,6 +44,8 @@ import {
 import {
   actionCliCommandInputArgv,
   composeActionCliInput,
+  requiresTopLevelStringField,
+  withOptionalTopLevelField,
   type ActionCliParseSuccess,
 } from './parseCommandInput';
 import {
@@ -256,7 +258,15 @@ export async function runParsedActionCliCommand(params: Readonly<{
   const workspaceBinding = needsContextualWorkspaceResolution
     ? await import('@/agent/tools/happierTools/actionToolContext')
     : null;
-  const preTransportCanonicalSchema = prepareSavedInput && parsed.canonicalBase === null
+  const isSessionMcp = params.agentBridgeSessionId !== undefined || deps.hasSessionMcpContextFn();
+  const serverIdSuppliedInInput = (parsed.canonicalBase !== null && Object.prototype.hasOwnProperty.call(parsed.canonicalBase, 'serverId'))
+    || Object.prototype.hasOwnProperty.call(parsed.callerOverlay, 'serverId');
+  const needsTransportServerIdBinding = !isSessionMcp
+    && command.acceptsServerId
+    && !serverIdSuppliedInInput
+    && requiresTopLevelStringField(command.spec.inputSchema, 'serverId')
+    && (!command.spec.cli?.inputSchema || requiresTopLevelStringField(command.callerSchema, 'serverId'));
+  const basePreTransportCanonicalSchema = prepareSavedInput && parsed.canonicalBase === null
     ? command.callerSchema
     : workspaceBinding
       ? workspaceBinding.projectSessionBoundActionToolInputSchema({
@@ -266,11 +276,20 @@ export async function runParsedActionCliCommand(params: Readonly<{
           context: { defaultSessionWorkspace: PLACEHOLDER_CONTEXTUAL_WORKSPACE },
         }) as z.ZodMiniType
       : command.spec.inputSchema;
+  const preTransportCanonicalSchema = needsTransportServerIdBinding
+    ? withOptionalTopLevelField(basePreTransportCanonicalSchema, 'serverId')
+    : basePreTransportCanonicalSchema;
+  const preTransportCallerSchema = needsTransportServerIdBinding
+    ? withOptionalTopLevelField(command.callerSchema, 'serverId')
+    : command.callerSchema;
+  const preTransportWholeInputSchema = needsTransportServerIdBinding
+    ? withOptionalTopLevelField(command.wholeInputSchema, 'serverId')
+    : command.wholeInputSchema;
   const composed = composeActionCliInput({
     parsed: effectiveParsed,
     canonicalSchema: preTransportCanonicalSchema,
-    wholeInputSchema: command.wholeInputSchema,
-    callerSchema: command.callerSchema,
+    wholeInputSchema: preTransportWholeInputSchema,
+    callerSchema: preTransportCallerSchema,
     bindInput: command.spec.cli?.bindInput,
     secretInput: command.spec,
     context: {
@@ -304,7 +323,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
   let followUpExecute: FollowUpExecuteFn | null = null;
   let followUpUseSharedTransport = false;
   let resolvedOperationServerId: string | undefined;
-  if (params.agentBridgeSessionId !== undefined || deps.hasSessionMcpContextFn()) {
+  if (isSessionMcp) {
     if (hasFlagBeforeTerminator(actionCliCommandInputArgv(command, params.argv), new Set(commandTransportValueFlags(command)))) {
       await reportFailure({ json, kind, failure: { errorCode: 'invalid_arguments',
         errorMessage: 'Session MCP selects the Home and execution context. Supply resource targets in the Action input.' },
@@ -402,6 +421,30 @@ export async function runParsedActionCliCommand(params: Readonly<{
       help: null,
     });
     return;
+  }
+
+  if (needsTransportServerIdBinding) {
+    const resolvedServerId = serverIdentityId ?? fixedServer?.serverId ?? configuration.activeServerId;
+    const boundServerInput = { ...input, serverId: resolvedServerId };
+    if (prepareInput) {
+      input = Object.freeze(boundServerInput);
+    } else {
+      const validated = basePreTransportCanonicalSchema.safeParse(boundServerInput);
+      if (!validated.success) {
+        await reportFailure({
+          json,
+          kind,
+          failure: { errorCode: 'invalid_arguments', errorMessage: 'Invalid Action input after resolving Home serverId.' },
+          extraFields: null,
+          humanSuffix: null,
+          unexpected: false,
+          help: null,
+        });
+        return;
+      }
+      input = Object.freeze(validated.data as Record<string, unknown>);
+    }
+    context = { command, json, input, callerInput };
   }
 
   const observation = command.binding.observation ? new AbortController() : null;

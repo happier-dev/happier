@@ -247,4 +247,88 @@ describe('handleAutomationCommand', () => {
     )).rejects.toThrow(/idempotency-key/i);
     expect(readCredentialsFn).not.toHaveBeenCalled();
   });
+
+  it('pauses and resumes an automation through canonical workflow.trigger.update Action admission', async () => {
+    const pausedSet = {
+      automationId: 'automation-1',
+      revision: 4,
+      enabled: false,
+      health: 'available' as const,
+      triggers: [],
+    };
+    const resumedSet = { ...pausedSet, revision: 5, enabled: true };
+    const execute = vi.fn(async (actionId: string, input: unknown) => {
+      if (actionId === 'workflow.trigger.list') {
+        expect(input).toEqual({ automationId: 'automation-1' });
+        return { ok: true as const, result: { sets: [{ ...pausedSet, revision: 3, enabled: true }] } };
+      }
+      if (actionId === 'workflow.trigger.update') {
+        const record = input as { patch: { enabled: boolean } };
+        return { ok: true as const, result: { set: record.patch.enabled ? resumedSet : pausedSet } };
+      }
+      throw new Error(`Unexpected action ${actionId}`);
+    });
+    const deps = {
+      readCredentialsFn: async () => ({ token: 'token-1' } as never),
+      listAutomationDefinitionsFn: vi.fn(),
+      createExecutorFn: () => ({ execute }),
+    };
+
+    // Omitting --expected-revision reads the current revision through workflow.trigger.list first.
+    const pauseJson = captureStdout();
+    try {
+      await handleAutomationCommand(['pause', 'automation-1', '--json'], deps);
+      expect(JSON.parse(pauseJson.text())).toMatchObject({
+        ok: true,
+        kind: 'automation_pause',
+        data: { set: pausedSet },
+      });
+    } finally {
+      pauseJson.restore();
+    }
+    expect(execute).toHaveBeenNthCalledWith(
+      1,
+      'workflow.trigger.list',
+      { automationId: 'automation-1' },
+      expect.objectContaining({ surface: 'cli', authority: 'present_user', serverId: 'manual-home' }),
+    );
+    expect(execute).toHaveBeenNthCalledWith(
+      2,
+      'workflow.trigger.update',
+      { automationId: 'automation-1', expectedRevision: 3, patch: { enabled: false } },
+      expect.objectContaining({ surface: 'cli', authority: 'present_user', serverId: 'manual-home' }),
+    );
+
+    // Passing --expected-revision directly skips the list read and sends strict CAS update.
+    execute.mockClear();
+    const resumeHuman = captureConsoleText();
+    try {
+      await handleAutomationCommand(['resume', 'automation-1', '--expected-revision', '4', '--trigger-id', 'trigger-9'], deps);
+      expect(resumeHuman.text()).toContain('Resumed automation automation-1');
+    } finally {
+      resumeHuman.restore();
+    }
+    expect(execute).toHaveBeenCalledExactlyOnceWith(
+      'workflow.trigger.update',
+      { automationId: 'automation-1', triggerId: 'trigger-9', expectedRevision: 4, patch: { enabled: true } },
+      expect.objectContaining({ surface: 'cli', authority: 'present_user', serverId: 'manual-home' }),
+    );
+  });
+
+  it('rejects malformed pause/resume arguments before reading credentials', async () => {
+    const readCredentialsFn = vi.fn();
+    for (const args of [
+      ['pause'],
+      ['resume', 'automation-1', '--expected-revision', '-1'],
+      ['pause', 'automation-1', '--expected-revision', 'abc'],
+      ['pause', 'automation-1', '--unknown'],
+    ]) {
+      await expect(handleAutomationCommand(args, {
+        readCredentialsFn,
+        listAutomationDefinitionsFn: vi.fn(),
+        createExecutorFn: vi.fn(),
+      })).rejects.toThrow();
+    }
+    expect(readCredentialsFn).not.toHaveBeenCalled();
+  });
 });

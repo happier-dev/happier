@@ -34,7 +34,9 @@ import {
   describeActionCliCommandFlags,
   composeActionCliInput,
   parseActionCliInput,
+  requiresTopLevelStringField,
   stripCliOwnedFlags,
+  withOptionalTopLevelField,
 } from '@/cli/actions/parseCommandInput';
 import { resolveAdmittedActionCliCommand, type CommandContext } from '@/cli/commandRegistry';
 import { assertCommandArguments, argvBeforeOptionTerminator, readFlagValue, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
@@ -122,6 +124,7 @@ type InvokeCompiledFields =
 export function resolveInvokeActionInput(
   args: readonly string[],
   compiled: InvokeCompiledFields,
+  options: Readonly<{ deferTransportServerId?: boolean }> = {},
 ): unknown {
   const target = { fields: compiled.fields, positionals: [] as const };
   const flags = describeActionCliCommandFlags(target);
@@ -149,11 +152,20 @@ export function resolveInvokeActionInput(
   const parsed = parseActionCliInput(target, tokens);
   if (!parsed.ok) invalidInvokeArguments(parsed.message, supportsWait);
   if (compiled.kind === 'local') {
+    const serverIdSuppliedInInput = (parsed.canonicalBase !== null && Object.prototype.hasOwnProperty.call(parsed.canonicalBase, 'serverId'))
+      || Object.prototype.hasOwnProperty.call(parsed.callerOverlay, 'serverId');
+    const deferServerId = options.deferTransportServerId === true
+      && !serverIdSuppliedInInput
+      && requiresTopLevelStringField(compiled.spec.inputSchema, 'serverId')
+      && (!compiled.spec.cli?.inputSchema || requiresTopLevelStringField(compiled.callerSchema, 'serverId'));
+    const baseCanonical = needsSavedSecretsInputPreparation(compiled.actionId) && parsed.canonicalBase === null
+      ? compiled.callerSchema
+      : compiled.spec.inputSchema;
     const composed = composeActionCliInput({
       parsed,
-      canonicalSchema: needsSavedSecretsInputPreparation(compiled.actionId) && parsed.canonicalBase === null ? compiled.callerSchema : compiled.spec.inputSchema,
-      wholeInputSchema: compiled.wholeInputSchema,
-      callerSchema: compiled.callerSchema,
+      canonicalSchema: deferServerId ? withOptionalTopLevelField(baseCanonical, 'serverId') : baseCanonical,
+      wholeInputSchema: deferServerId ? withOptionalTopLevelField(compiled.wholeInputSchema, 'serverId') : compiled.wholeInputSchema,
+      callerSchema: deferServerId ? withOptionalTopLevelField(compiled.callerSchema, 'serverId') : compiled.callerSchema,
       bindInput: compiled.bindInput,
       secretInput: compiled.spec,
       context: {
@@ -376,7 +388,9 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     await renderInvokeDefinitionHelp(actionSpecToActionDefinitionV1(localInvocation.spec, { surface: 'cli' }), localInvocation.invokeFields);
     return;
   }
-  const localInput = localInvocation ? resolveInvokeActionInput(args, localInvocation.invokeFields) : undefined;
+  let localInput = localInvocation
+    ? resolveInvokeActionInput(args, localInvocation.invokeFields, { deferTransportServerId: !sessionMcp })
+    : undefined;
 
   const localPath = (flag: string) => {
     const options = argvBeforeOptionTerminator(args);
@@ -417,6 +431,29 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   });
   if ((isUpload || isDownload) && !fixedServer) invalidInvokeArguments(`${ACTION_CLI_SERVER_ID_FLAG} is required for filesystem transfer.`, supportsWait);
   if (!sessionMcp && !credentials) throw Object.assign(new Error('Not authenticated. Run "happier auth login" first.'), { code: 'not_authenticated' });
+  if (
+    !sessionMcp
+    && localInvocation
+    && localInput
+    && typeof localInput === 'object'
+    && !Array.isArray(localInput)
+    && !Object.prototype.hasOwnProperty.call(localInput, 'serverId')
+    && requiresTopLevelStringField(localInvocation.spec.inputSchema, 'serverId')
+  ) {
+    const resolvedServerId = serverIdentityId
+      ?? fixedServer?.serverId
+      ?? (await import('@/configuration')).configuration.activeServerId;
+    const bound = { ...(localInput as Readonly<Record<string, unknown>>), serverId: resolvedServerId };
+    const deferSecretCheck = needsSavedSecretsInputPreparation(localInvocation.actionId)
+      || readMissingActionSecretInputPaths(localInvocation.spec, bound).length > 0;
+    if (deferSecretCheck) {
+      localInput = Object.freeze(bound);
+    } else {
+      const validated = localInvocation.spec.inputSchema.safeParse(bound);
+      if (!validated.success) invalidInvokeArguments('Invalid Action input after resolving Home serverId.', supportsWait);
+      localInput = Object.freeze(validated.data as Record<string, unknown>);
+    }
+  }
   const machineId = readFlagValue(args, ACTION_CLI_MACHINE_ID_FLAG) ?? undefined;
   const isSecretRequest = localInvocation?.actionId === SECRET_REQUEST_ACTION_ID_V1;
   const executionTarget = readActionCliExecutionTarget(args, machineId);

@@ -99,6 +99,85 @@ function readPartialObjectShapes(schema: z.ZodMiniType): readonly Record<string,
 }
 
 /**
+ * Protocol wire-version fields (`v: z.literal(1)`) carry no caller choice.
+ * Defaulting only that exact single positive-integer literal on omitted CLI
+ * input keeps wire versioning out of user argv without ever auto-supplying
+ * boolean consent or destructive scope literals.
+ */
+function readWireVersionLiteralDefault(schema: z.ZodMiniType): number | undefined {
+  const shapes = readPartialObjectShapes(schema);
+  if (!shapes || shapes.length === 0) return undefined;
+  let literalVersion: number | undefined;
+  for (const shape of shapes) {
+    if (!Object.prototype.hasOwnProperty.call(shape, 'v')) return undefined;
+    const fieldSchema = shape.v;
+    const def = (fieldSchema as { _zod?: { def?: { type?: unknown; values?: unknown } } })._zod?.def;
+    if (def?.type !== 'literal' || !Array.isArray(def.values) || def.values.length !== 1) return undefined;
+    const value = def.values[0];
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) return undefined;
+    if (literalVersion !== undefined && literalVersion !== value) return undefined;
+    literalVersion = value;
+  }
+  return literalVersion;
+}
+
+/** Whether every arm of a schema requires a top-level string field (e.g. `serverId`). */
+export function requiresTopLevelStringField(schema: z.ZodMiniType, field: string): boolean {
+  if (schema instanceof z.core.$ZodObject) {
+    const fieldSchema = schema._zod.def.shape[field];
+    return fieldSchema !== undefined
+      && !z.safeParse(fieldSchema, undefined).success
+      && z.safeParse(fieldSchema, 'srv_probe').success;
+  }
+  if (schema instanceof z.core.$ZodIntersection) {
+    return requiresTopLevelStringField(schema._zod.def.left as z.ZodMiniType, field)
+      || requiresTopLevelStringField(schema._zod.def.right as z.ZodMiniType, field);
+  }
+  if (schema instanceof z.core.$ZodPipe) {
+    return requiresTopLevelStringField(
+      (schema._zod.def.in instanceof z.core.$ZodTransform ? schema._zod.def.out : schema._zod.def.in) as z.ZodMiniType,
+      field,
+    );
+  }
+  if (schema instanceof z.core.$ZodUnion) {
+    return schema._zod.def.options.length > 0
+      && schema._zod.def.options.every((option) => requiresTopLevelStringField(option as z.ZodMiniType, field));
+  }
+  return false;
+}
+
+/**
+ * Relaxes one host-bound top-level field (such as `serverId` resolved from the
+ * CLI's `--server-id` / active Home target) during pre-authentication argument
+ * validation, preserving every other field, refinement and strictness check.
+ */
+export function withOptionalTopLevelField(schema: z.ZodMiniType, field: string): z.ZodMiniType {
+  if (schema instanceof z.core.$ZodObject) {
+    const shape = schema._zod.def.shape;
+    if (!Object.prototype.hasOwnProperty.call(shape, field)) return schema;
+    return z.core.clone(schema, {
+      ...schema._zod.def,
+      shape: { ...shape, [field]: z.optional(shape[field]!) },
+    });
+  }
+  if (schema instanceof z.core.$ZodUnion) {
+    const options = schema._zod.def.options.map((option) => withOptionalTopLevelField(option as z.ZodMiniType, field));
+    return z.core.clone(schema, { ...schema._zod.def, options });
+  }
+  if (schema instanceof z.core.$ZodIntersection) {
+    const left = withOptionalTopLevelField(schema._zod.def.left as z.ZodMiniType, field);
+    const right = withOptionalTopLevelField(schema._zod.def.right as z.ZodMiniType, field);
+    return z.core.clone(schema, { ...schema._zod.def, left, right });
+  }
+  if (schema instanceof z.core.$ZodPipe) {
+    const input = withOptionalTopLevelField(schema._zod.def.in as z.ZodMiniType, field);
+    const output = withOptionalTopLevelField(schema._zod.def.out as z.ZodMiniType, field);
+    return z.core.clone(schema, { ...schema._zod.def, in: input, out: output });
+  }
+  return schema;
+}
+
+/**
  * Validates one composition source as a partial: each supplied field against
  * its own declared schema, and nothing against the fields it did not supply.
  *
@@ -197,7 +276,13 @@ export function composeActionCliInput(params: Readonly<{
   let baseRecord: Readonly<Record<string, unknown>> = Object.freeze({});
   if (params.parsed.canonicalBase !== null) {
     if (baseShapes === null) {
-      const whole = parseInputBeforeSecretPreparation(baseSchema, params.parsed.canonicalBase, params.secretInput);
+      const baseWireVersion = Object.prototype.hasOwnProperty.call(params.parsed.canonicalBase, 'v')
+        ? undefined
+        : readWireVersionLiteralDefault(baseSchema);
+      const baseCandidate = baseWireVersion === undefined
+        ? params.parsed.canonicalBase
+        : { v: baseWireVersion, ...params.parsed.canonicalBase };
+      const whole = parseInputBeforeSecretPreparation(baseSchema, baseCandidate, params.secretInput);
       if (!whole.success) return schemaFailure(whole.error);
       if (!whole.data || typeof whole.data !== 'object' || Array.isArray(whole.data)) {
         return failure('Canonical Action input must be an object.');
@@ -220,7 +305,13 @@ export function composeActionCliInput(params: Readonly<{
   let callerValue: unknown = undefined;
   if (hasCallerOverlay) {
     if (callerShape === null) {
-      const whole = parseInputBeforeSecretPreparation(params.callerSchema, params.parsed.callerOverlay, params.secretInput);
+      const callerWireVersion = Object.prototype.hasOwnProperty.call(params.parsed.callerOverlay, 'v')
+        ? undefined
+        : readWireVersionLiteralDefault(params.callerSchema);
+      const callerCandidate = callerWireVersion === undefined
+        ? params.parsed.callerOverlay
+        : { v: callerWireVersion, ...params.parsed.callerOverlay };
+      const whole = parseInputBeforeSecretPreparation(params.callerSchema, callerCandidate, params.secretInput);
       if (!whole.success) return schemaFailure(whole.error);
       callerValue = whole.data;
     } else {
@@ -279,11 +370,17 @@ export function composeActionCliInput(params: Readonly<{
     );
   }
 
-  const merged = {
+  const rawMerged: Readonly<Record<string, unknown>> = {
     ...binderDefaults,
     ...baseRecord,
     ...contributed,
   };
+  const canonicalWireVersion = Object.prototype.hasOwnProperty.call(rawMerged, 'v')
+    ? undefined
+    : readWireVersionLiteralDefault(params.canonicalSchema);
+  const merged = canonicalWireVersion === undefined
+    ? rawMerged
+    : { v: canonicalWireVersion, ...rawMerged };
   if (baseShapes && baseShapes.length > 1) {
     // A partial arm cannot lend fields to a different completed internal arm.
     // Re-admit the completed public union before the broader internal schema.
