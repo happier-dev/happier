@@ -3,8 +3,8 @@ title: Public API surface
 description: Every symbol the Plugin SDK exports and the entrypoint it comes from — generated from the SDK's own api-surface projection.
 ---
 
-The SDK exports **4,969 symbols** across **62 entrypoints**:
-1,718 values and 3,251 types. This page is the index — it answers
+The SDK exports **4,970 symbols** across **62 entrypoints**:
+1,719 values and 3,251 types. This page is the index — it answers
 "does this exist, and where do I import it from", which is the question a type
 definition file cannot answer until you already know the answer.
 
@@ -61,7 +61,7 @@ catch.
 | `@happier-dev/plugin-sdk/machine-provisioners` | author | any | 67 | 53 |
 | `@happier-dev/plugin-sdk/machine-provisioners/lima` | author | daemon | 14 | 5 |
 | `@happier-dev/plugin-sdk/machine-provisioners/ssh` | author | daemon | 9 | 1 |
-| `@happier-dev/plugin-sdk/managed-services` | author | daemon | 5 | 39 |
+| `@happier-dev/plugin-sdk/managed-services` | author | daemon | 6 | 39 |
 | `@happier-dev/plugin-sdk/managed-services/native` | author | daemon | 3 | 4 |
 | `@happier-dev/plugin-sdk/manifest` | author | any | 10 | 55 |
 | `@happier-dev/plugin-sdk/mcp` | author | daemon | 1 | 47 |
@@ -381,11 +381,11 @@ Daemon only. Source: `src/machine-provisioners/ssh/index.ts`.
 
 </Accordion>
 
-<Accordion title="@happier-dev/plugin-sdk/managed-services — 44 exports">
+<Accordion title="@happier-dev/plugin-sdk/managed-services — 45 exports">
 
 Daemon only. Source: `src/managed-services/index.ts`.
 
-**Values** — `ManagedDependencyDescriptorSchema`, `ManagedServiceLocalIdSchema`, `projectUnavailableManagedDependency`, `readManagedDependencyExecutable`, `readManagedServiceEndpointUrl`
+**Values** — `ManagedDependencyDescriptorSchema`, `ManagedServiceLocalIdSchema`, `projectUnavailableManagedDependency`, `readManagedDependencyExecutable`, `readManagedServiceEndpointUrl`, `toManagedServiceResponse`
 
 **Types** — `ManagedDependenciesService`, `ManagedDependencyContribution`, `ManagedDependencyDescriptor`, `ManagedDependencyReady`, `ManagedDependencyStatus`, `ManagedExecutableRef`, `ManagedServiceAttachClientAccess`, `ManagedServiceClientAccess`, `ManagedServiceCredentialBinding`, `ManagedServiceEndpointHostPolicy`, `ManagedServiceEndpointUrlFacts`, `ManagedServiceEndpointUrlRejection`, `ManagedServiceEndpointUrlResult`, `ManagedServiceErrorCode`, `ManagedServiceHandle`, `ManagedServiceHealthCheck`, `ManagedServiceHttpHealthAlternative`, `ManagedServiceHttpHealthJsonPropertyRequirement`, `ManagedServiceHttpHealthResponse`, `ManagedServiceLocalId`, `ManagedServiceMaterializationInjection`, `ManagedServiceNativeInstanceV1`, `ManagedServiceNativeLifecycleV1`, `ManagedServiceNativeLogCursorV1`, `ManagedServiceNativeLogPageV1`, `ManagedServiceNativeLogReadV1`, `ManagedServiceNativeLogResultV1`, `ManagedServiceNativeLogWatchV1`, `ManagedServiceNativeObservationV1`, `ManagedServiceRequest`, `ManagedServiceResponse`, `ManagedServices`, `ManagedServiceSnapshot`, `ManagedServiceSpec`, `ManagedServiceUnavailableReasonV1`, `ManagedWorkloadControlResultV1`, `ManagedWorkloadHandleV1`, `ManagedWorkloadObservationV1`, `ManagedWorkloadResultV1`
 

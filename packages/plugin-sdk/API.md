@@ -2749,6 +2749,7 @@
 | `./managed-services` | `projectUnavailableManagedDependency` | value | any |
 | `./managed-services` | `readManagedDependencyExecutable` | value | any |
 | `./managed-services` | `readManagedServiceEndpointUrl` | value | daemon |
+| `./managed-services` | `toManagedServiceResponse` | value | daemon |
 | `./managed-services/native` | `ManagedDependencyCommand` | type | daemon |
 | `./managed-services/native` | `ManagedDependencyLaunchDeclaration` | type | daemon |
 | `./managed-services/native` | `ManagedDependencyReleaseAsset` | type | daemon |

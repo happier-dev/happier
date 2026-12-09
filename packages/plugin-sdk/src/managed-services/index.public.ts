@@ -34,3 +34,5 @@ export type { ManagedServiceNativeLogCursorV1, ManagedServiceNativeLogPageV1, Ma
 export type { ManagedServices } from './contract.js';
 export type { ManagedWorkloadObservationV1, ManagedWorkloadControlResultV1, ManagedWorkloadHandleV1, ManagedWorkloadResultV1 } from './contract.js';
 export { readManagedServiceEndpointUrl } from './contract.js';
+
+export { toManagedServiceResponse } from './nativeResponse.js';

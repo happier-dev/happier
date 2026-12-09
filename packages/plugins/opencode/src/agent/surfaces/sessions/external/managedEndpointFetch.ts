@@ -1,9 +1,10 @@
+import { toManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
 import type {
   AgentExternalSessionsManagedEndpointRead,
 } from '@happier-dev/plugin-sdk/sessions/external';
 
 import { normalizeString } from '../../../runtime/server/openCodeParsing.js';
-import { toNativeResponse, type OpenCodeNativeFetch } from '../../../runtime/server/transport.js';
+import type { OpenCodeNativeFetch } from '../../../runtime/server/transport.js';
 
 /**
  * The synthetic origin a managed-endpoint request is expressed against. The
@@ -84,6 +85,6 @@ export function createManagedEndpointFetch(
       }),
       init.signal,
     );
-    return toNativeResponse(response);
+    return toManagedServiceResponse(response);
   };
 }
