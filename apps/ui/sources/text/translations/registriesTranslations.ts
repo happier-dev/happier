@@ -20,6 +20,28 @@ const kindNoun = (kind: Kind['kind'], plural: boolean): string => {
       return plural ? 'apps' : 'app';
     case 'browserExtension':
       return plural ? 'browser extensions' : 'browser extension';
+    case 'designTemplate':
+      return plural ? 'design templates' : 'design template';
+    case 'workflow':
+      return plural ? 'workflows' : 'workflow';
+    case 'botTemplate':
+      return plural ? 'bot templates' : 'bot template';
+    case 'prompt':
+      return plural ? 'prompts' : 'prompt';
+    case 'promptBundle':
+      return plural ? 'prompt bundles' : 'prompt bundle';
+    case 'role':
+      return plural ? 'roles' : 'role';
+    case 'launchProfile':
+      return plural ? 'launch profiles' : 'launch profile';
+    case 'board':
+      return plural ? 'boards' : 'board';
+    case 'widget':
+      return plural ? 'widgets' : 'widget';
+    case 'approvalProfile':
+      return plural ? 'approval profiles' : 'approval profile';
+    case 'projectSetup':
+      return plural ? 'project setups' : 'project setup';
     case 'theme':
       return plural ? 'themes' : 'theme';
     case 'pet':
@@ -525,7 +547,20 @@ const caNouns = pairNouns({
   plugin: ['connector', 'connectors'],
   app: ['aplicació', 'aplicacions'],
   starter: ['plantilla inicial', 'plantilles inicials'],
-});
+  designSystem: ["sistema de disseny", "sistemes de disseny"],
+  designTemplate: ["plantilla de disseny", "plantilles de disseny"],
+  workflow: ["flux de treball", "fluxos de treball"],
+  asset: ["paquet de recursos", "paquets de recursos"],
+  botTemplate: ["plantilla de bot", "plantilles de bot"],
+  prompt: ["prompt", "prompts"],
+  promptBundle: ["paquet de prompts", "paquets de prompts"],
+  role: ["rol", "rols"],
+  launchProfile: ["perfil d’inici", "perfils d’inici"],
+  board: ["tauler", "taulers"],
+  widget: ["giny", "ginys"],
+  approvalProfile: ["perfil d’aprovació", "perfils d’aprovació"],
+  projectSetup: ["configuració de projecte", "configuracions de projecte"],
+} satisfies Record<NounKind, readonly [string, string]>);
 
 const ca: RegistriesTranslation = {
   status: { updatedEarlier: "Actualitzat anteriorment" },
@@ -765,7 +800,20 @@ const deNouns = pairNouns({
   plugin: ['Plugin', 'Plugins'],
   app: ['App', 'Apps'],
   starter: ['Starter-Vorlage', 'Starter-Vorlagen'],
-});
+  designSystem: ["Designsystem", "Designsysteme"],
+  designTemplate: ["Designvorlage", "Designvorlagen"],
+  workflow: ["Workflow", "Workflows"],
+  asset: ["Ressourcenpaket", "Ressourcenpakete"],
+  botTemplate: ["Bot-Vorlage", "Bot-Vorlagen"],
+  prompt: ["Prompt", "Prompts"],
+  promptBundle: ["Prompt-Paket", "Prompt-Pakete"],
+  role: ["Rolle", "Rollen"],
+  launchProfile: ["Startprofil", "Startprofile"],
+  board: ["Board", "Boards"],
+  widget: ["Widget", "Widgets"],
+  approvalProfile: ["Freigabeprofil", "Freigabeprofile"],
+  projectSetup: ["Projekteinrichtung", "Projekteinrichtungen"],
+} satisfies Record<NounKind, readonly [string, string]>);
 
 const de: RegistriesTranslation = {
   status: { updatedEarlier: "Zuvor aktualisiert" },
@@ -1014,7 +1062,20 @@ const esNouns = pairNouns({
   plugin: ['plugin', 'plugins'],
   app: ['aplicación', 'aplicaciones'],
   starter: ['plantilla inicial', 'plantillas iniciales'],
-});
+  designSystem: ["sistema de diseño", "sistemas de diseño"],
+  designTemplate: ["plantilla de diseño", "plantillas de diseño"],
+  workflow: ["flujo de trabajo", "flujos de trabajo"],
+  asset: ["paquete de recursos", "paquetes de recursos"],
+  botTemplate: ["plantilla de bot", "plantillas de bot"],
+  prompt: ["prompt", "prompts"],
+  promptBundle: ["paquete de prompts", "paquetes de prompts"],
+  role: ["rol", "roles"],
+  launchProfile: ["perfil de inicio", "perfiles de inicio"],
+  board: ["tablero", "tableros"],
+  widget: ["widget", "widgets"],
+  approvalProfile: ["perfil de aprobación", "perfiles de aprobación"],
+  projectSetup: ["configuración de proyecto", "configuraciones de proyecto"],
+} satisfies Record<NounKind, readonly [string, string]>);
 
 const es: RegistriesTranslation = {
   status: { updatedEarlier: "Actualizado anteriormente" },
@@ -1256,7 +1317,20 @@ const frNouns = pairNouns(
     plugin: ['plugin', 'plugins'],
     app: ['application', 'applications'],
     starter: ['modèle de départ', 'modèles de départ'],
-  },
+    designSystem: ["système de design", "systèmes de design"],
+    designTemplate: ["modèle de design", "modèles de design"],
+    workflow: ["workflow", "workflows"],
+    asset: ["lot de ressources", "lots de ressources"],
+    botTemplate: ["modèle de bot", "modèles de bot"],
+    prompt: ["prompt", "prompts"],
+    promptBundle: ["lot de prompts", "lots de prompts"],
+    role: ["rôle", "rôles"],
+    launchProfile: ["profil de lancement", "profils de lancement"],
+    board: ["tableau", "tableaux"],
+    widget: ["widget", "widgets"],
+    approvalProfile: ["profil d’approbation", "profils d’approbation"],
+    projectSetup: ["configuration de projet", "configurations de projet"],
+  } satisfies Record<NounKind, readonly [string, string]>,
   (count) => count < 2,
 );
 
@@ -1501,7 +1575,20 @@ const itNouns = pairNouns({
   plugin: ['plugin', 'plugin'],
   app: ['app', 'app'],
   starter: ['modello iniziale', 'modelli iniziali'],
-});
+  designSystem: ["sistema di design", "sistemi di design"],
+  designTemplate: ["modello di design", "modelli di design"],
+  workflow: ["flusso di lavoro", "flussi di lavoro"],
+  asset: ["pacchetto di risorse", "pacchetti di risorse"],
+  botTemplate: ["modello di bot", "modelli di bot"],
+  prompt: ["prompt", "prompt"],
+  promptBundle: ["pacchetto di prompt", "pacchetti di prompt"],
+  role: ["ruolo", "ruoli"],
+  launchProfile: ["profilo di avvio", "profili di avvio"],
+  board: ["bacheca", "bacheche"],
+  widget: ["widget", "widget"],
+  approvalProfile: ["profilo di approvazione", "profili di approvazione"],
+  projectSetup: ["configurazione di progetto", "configurazioni di progetto"],
+} satisfies Record<NounKind, readonly [string, string]>);
 
 const it: RegistriesTranslation = {
   status: { updatedEarlier: "Aggiornato in precedenza" },
@@ -1740,7 +1827,20 @@ const jaNouns = bareNouns({
   plugin: 'プラグイン',
   app: 'アプリ',
   starter: 'スターター',
-});
+  designSystem: "デザインシステム",
+  designTemplate: "デザインテンプレート",
+  workflow: "ワークフロー",
+  asset: "素材パック",
+  botTemplate: "ボットテンプレート",
+  prompt: "プロンプト",
+  promptBundle: "プロンプト集",
+  role: "ロール",
+  launchProfile: "起動プロファイル",
+  board: "ボード",
+  widget: "ウィジェット",
+  approvalProfile: "承認プロファイル",
+  projectSetup: "プロジェクト設定",
+} satisfies Record<NounKind, string>);
 
 const ja: RegistriesTranslation = {
   status: { updatedEarlier: "以前の更新内容" },
@@ -2020,7 +2120,20 @@ const plNouns = slavicNouns(
       plural: "szablony startowe",
       object: "szablony startowe",
     },
-  },
+    designSystem: { one: "system projektowy", few: "systemy projektowe", many: "systemów projektowych", plural: "systemy projektowe", object: "systemy projektowe" },
+    designTemplate: { one: "szablon projektu", few: "szablony projektu", many: "szablonów projektu", plural: "szablony projektu", object: "szablony projektu" },
+    workflow: { one: "przepływ pracy", few: "przepływy pracy", many: "przepływów pracy", plural: "przepływy pracy", object: "przepływy pracy" },
+    asset: { one: "pakiet zasobów", few: "pakiety zasobów", many: "pakietów zasobów", plural: "pakiety zasobów", object: "pakiety zasobów" },
+    botTemplate: { one: "szablon bota", few: "szablony bota", many: "szablonów bota", plural: "szablony bota", object: "szablony bota" },
+    prompt: { one: "prompt", few: "prompty", many: "promptów", plural: "prompty", object: "prompty" },
+    promptBundle: { one: "pakiet promptów", few: "pakiety promptów", many: "pakietów promptów", plural: "pakiety promptów", object: "pakiety promptów" },
+    role: { one: "rola", few: "role", many: "ról", plural: "role", object: "role" },
+    launchProfile: { one: "profil uruchamiania", few: "profile uruchamiania", many: "profili uruchamiania", plural: "profile uruchamiania", object: "profile uruchamiania" },
+    board: { one: "tablica", few: "tablice", many: "tablic", plural: "tablice", object: "tablice" },
+    widget: { one: "widżet", few: "widżety", many: "widżetów", plural: "widżety", object: "widżety" },
+    approvalProfile: { one: "profil zatwierdzania", few: "profile zatwierdzania", many: "profili zatwierdzania", plural: "profile zatwierdzania", object: "profile zatwierdzania" },
+    projectSetup: { one: "konfiguracja projektu", few: "konfiguracje projektu", many: "konfiguracji projektu", plural: "konfiguracje projektu", object: "konfiguracje projektu" },
+  } satisfies Record<NounKind, SlavicForms>,
   polishForm,
 );
 
@@ -2268,7 +2381,20 @@ const ptNouns = pairNouns({
   plugin: ['plugin', 'plugins'],
   app: ['aplicativo', 'aplicativos'],
   starter: ['modelo inicial', 'modelos iniciais'],
-});
+  designSystem: ["sistema de design", "sistemas de design"],
+  designTemplate: ["modelo de design", "modelos de design"],
+  workflow: ["fluxo de trabalho", "fluxos de trabalho"],
+  asset: ["pacote de recursos", "pacotes de recursos"],
+  botTemplate: ["modelo de bot", "modelos de bot"],
+  prompt: ["prompt", "prompts"],
+  promptBundle: ["pacote de prompts", "pacotes de prompts"],
+  role: ["função", "funções"],
+  launchProfile: ["perfil de início", "perfis de início"],
+  board: ["quadro", "quadros"],
+  widget: ["widget", "widgets"],
+  approvalProfile: ["perfil de aprovação", "perfis de aprovação"],
+  projectSetup: ["configuração de projeto", "configurações de projeto"],
+} satisfies Record<NounKind, readonly [string, string]>);
 
 const pt: RegistriesTranslation = {
   status: { updatedEarlier: "Atualizado anteriormente" },
@@ -2552,7 +2678,20 @@ const ruNouns = slavicNouns(
       plural: "стартовые шаблоны",
       object: "стартовых шаблонов",
     },
-  },
+    designSystem: { one: "дизайн-система", few: "дизайн-системы", many: "дизайн-систем", plural: "дизайн-системы", object: "дизайн-систем" },
+    designTemplate: { one: "шаблон дизайна", few: "шаблона дизайна", many: "шаблонов дизайна", plural: "шаблоны дизайна", object: "шаблонов дизайна" },
+    workflow: { one: "рабочий процесс", few: "рабочих процесса", many: "рабочих процессов", plural: "рабочие процессы", object: "рабочих процессов" },
+    asset: { one: "пакет ресурсов", few: "пакета ресурсов", many: "пакетов ресурсов", plural: "пакеты ресурсов", object: "пакетов ресурсов" },
+    botTemplate: { one: "шаблон бота", few: "шаблона бота", many: "шаблонов бота", plural: "шаблоны бота", object: "шаблонов бота" },
+    prompt: { one: "промпт", few: "промпта", many: "промптов", plural: "промпты", object: "промптов" },
+    promptBundle: { one: "пакет промптов", few: "пакета промптов", many: "пакетов промптов", plural: "пакеты промптов", object: "пакетов промптов" },
+    role: { one: "роль", few: "роли", many: "ролей", plural: "роли", object: "ролей" },
+    launchProfile: { one: "профиль запуска", few: "профиля запуска", many: "профилей запуска", plural: "профили запуска", object: "профилей запуска" },
+    board: { one: "доска", few: "доски", many: "досок", plural: "доски", object: "досок" },
+    widget: { one: "виджет", few: "виджета", many: "виджетов", plural: "виджеты", object: "виджетов" },
+    approvalProfile: { one: "профиль подтверждения", few: "профиля подтверждения", many: "профилей подтверждения", plural: "профили подтверждения", object: "профилей подтверждения" },
+    projectSetup: { one: "настройка проекта", few: "настройки проекта", many: "настроек проекта", plural: "настройки проекта", object: "настроек проекта" },
+  } satisfies Record<NounKind, SlavicForms>,
   russianForm,
 );
 
@@ -2816,7 +2955,20 @@ const zhHansNouns = bareNouns({
   plugin: '插件',
   app: '应用',
   starter: '起始模板',
-});
+  designSystem: "设计系统",
+  designTemplate: "设计模板",
+  workflow: "工作流",
+  asset: "资源包",
+  botTemplate: "机器人模板",
+  prompt: "提示词",
+  promptBundle: "提示词包",
+  role: "角色",
+  launchProfile: "启动配置",
+  board: "看板",
+  widget: "组件",
+  approvalProfile: "审批配置",
+  projectSetup: "项目设置",
+} satisfies Record<NounKind, string>);
 
 const zhHans: RegistriesTranslation = {
   status: { updatedEarlier: "此前已更新" },
@@ -3045,7 +3197,20 @@ const zhHantNouns = bareNouns({
   plugin: '外掛程式',
   app: '應用程式',
   starter: '起始範本',
-});
+  designSystem: "設計系統",
+  designTemplate: "設計範本",
+  workflow: "工作流程",
+  asset: "資源包",
+  botTemplate: "機器人範本",
+  prompt: "提示詞",
+  promptBundle: "提示詞套件",
+  role: "角色",
+  launchProfile: "啟動設定檔",
+  board: "看板",
+  widget: "小工具",
+  approvalProfile: "核准設定檔",
+  projectSetup: "專案設定",
+} satisfies Record<NounKind, string>);
 
 const zhHant: RegistriesTranslation = {
   status: { updatedEarlier: "先前已更新" },
