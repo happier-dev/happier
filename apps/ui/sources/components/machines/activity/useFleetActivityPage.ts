@@ -65,15 +65,15 @@ function readFleetActivityPage(
 export type FleetActivityFilter = Readonly<{ machineId: string | null } & Pick<DeploymentActivityQueryV1,
   'actorAccountId' | 'kind' | 'requestedAtFromMs' | 'requestedAtToMs'>>;
 const NO_FILTER: FleetActivityFilter = Object.freeze({ machineId: null });
+type PendingPage = Readonly<{ cursor: DeploymentActivityPageV1['nextCursor'] }>;
+type ActivityRead = { pending: PendingPage | null; controller: AbortController | null };
 
 export function useFleetActivityPage(
   lifetime: ServerAccountScopeLifetime | null,
   presented: boolean,
   filter: FleetActivityFilter = NO_FILTER,
 ) {
-  const [state, setState] = React.useState<FleetActivityState>(INITIAL);
   const [generation, setGeneration] = React.useState(0);
-  const pageAbort = React.useRef<AbortController | null>(null);
   const hostViewed = useHostActivelyViewed();
   const active = presented && hostViewed;
   const filterMachineId = filter.machineId;
@@ -82,85 +82,66 @@ export function useFleetActivityPage(
     ...(filterMachineId ? { machineId: filterMachineId } : {}),
     actorAccountId, kind, requestedAtFromMs, requestedAtToMs,
   }), [filterMachineId, actorAccountId, kind, requestedAtFromMs, requestedAtToMs]);
-  // Another filter is another history: its first read starts over rather than showing the previous rows under it.
-  const [readFilter, setReadFilter] = React.useState(filterQuery);
-  if (readFilter !== filterQuery) {
-    setReadFilter(filterQuery);
-    setState(INITIAL);
-  }
+  const query = React.useMemo(() => ({ lifetime, filterQuery }), [lifetime, filterQuery]);
+  const [snapshot, setSnapshot] = React.useState({ query, state: INITIAL });
+  // Rows belong to the exact Account and filter that admitted them, including while hidden.
+  const state = snapshot.query === query ? snapshot.state : INITIAL;
+  const update = React.useCallback((next: (previous: FleetActivityState) => FleetActivityState) => {
+    setSnapshot(previous => ({ query, state: next(previous.query === query ? previous.state : INITIAL) }));
+  }, [query]);
+  // A new query or explicit Retry starts at the head. Visibility only pauses its pending request.
+  const read = React.useMemo<ActivityRead>(() => ({ pending: { cursor: null }, controller: null }), [query, generation]);
+  const readPending = React.useCallback(() => {
+    if (!active || !query.lifetime || !read.pending || read.controller) return;
+    const { cursor } = read.pending;
+    const controller = new AbortController();
+    read.controller = controller;
+    readFleetActivityPage(
+      query.lifetime,
+      { limit: ACTIVITY_PAGE_SIZE, ...query.filterQuery, ...(cursor ? { cursor } : {}) },
+      controller.signal,
+    )
+      .then((page) => {
+        if (controller.signal.aborted) return;
+        read.pending = null;
+        read.controller = null;
+        update(previous => ({
+          status: 'ready',
+          items: cursor ? [...previous.items, ...page.items] : page.items,
+          nextCursor: page.nextCursor,
+          coverage: cursor && previous.coverage === 'partial' ? 'partial' : page.coverage,
+          unavailableSources: cursor ? [...previous.unavailableSources, ...page.unavailableSources] : page.unavailableSources,
+          failureCode: null,
+          loadingMore: false,
+        }));
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        read.pending = null;
+        read.controller = null;
+        update(previous => ({
+          ...previous,
+          status: cursor || previous.items.length > 0 ? 'ready' : 'failed',
+          failureCode: codeOf(error),
+          loadingMore: false,
+        }));
+      });
+  }, [active, query, read, update]);
 
   React.useEffect(() => {
-    if (!active || !lifetime) return;
-    const controller = new AbortController();
-    readFleetActivityPage(
-      lifetime,
-      { limit: ACTIVITY_PAGE_SIZE, ...filterQuery },
-      controller.signal,
-    )
-      .then((page) => {
-        if (controller.signal.aborted) return;
-        setState({
-          status: 'ready',
-          items: page.items,
-          nextCursor: page.nextCursor,
-          coverage: page.coverage,
-          unavailableSources: page.unavailableSources,
-          failureCode: null,
-          loadingMore: false,
-        });
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        // A failed read keeps what was shown; only a first read has nothing to keep.
-        setState((previous) => ({
-          ...previous,
-          status: previous.items.length > 0 ? 'ready' : 'failed',
-          failureCode: codeOf(error),
-          loadingMore: false,
-        }));
-      });
+    readPending();
     return () => {
-      controller.abort();
-      pageAbort.current?.abort();
-      pageAbort.current = null;
+      read.controller?.abort();
+      read.controller = null;
     };
-  }, [active, filterQuery, generation, lifetime]);
+  }, [read, readPending]);
 
   const loadMore = React.useCallback(() => {
-    if (!active || !lifetime || !state.nextCursor || state.loadingMore) return;
-    const controller = new AbortController();
-    pageAbort.current = controller;
-    const cursor = state.nextCursor;
-    setState((previous) => ({ ...previous, loadingMore: true }));
-    readFleetActivityPage(
-      lifetime,
-      { limit: ACTIVITY_PAGE_SIZE, cursor, ...filterQuery },
-      controller.signal,
-    )
-      .then((page) => {
-        if (controller.signal.aborted) return;
-        setState((previous) => ({
-          ...previous,
-          items: [...previous.items, ...page.items],
-          nextCursor: page.nextCursor,
-          coverage: previous.coverage === 'partial' ? 'partial' : page.coverage,
-          unavailableSources: [
-            ...previous.unavailableSources,
-            ...page.unavailableSources,
-          ],
-          failureCode: null,
-          loadingMore: false,
-        }));
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        setState((previous) => ({
-          ...previous,
-          failureCode: codeOf(error),
-          loadingMore: false,
-        }));
-      });
-  }, [active, filterQuery, lifetime, state.loadingMore, state.nextCursor]);
+    if (!active || !query.lifetime || !state.nextCursor || read.pending) return;
+    read.pending = { cursor: state.nextCursor };
+    update(previous => ({ ...previous, loadingMore: true }));
+    readPending();
+  }, [active, query, read, readPending, state.nextCursor, update]);
 
   const retry = React.useCallback(
     () => setGeneration((value) => value + 1),

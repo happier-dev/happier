@@ -3,6 +3,7 @@ import type { ActionActorV1 } from '@happier-dev/protocol/actions/actionRequestA
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -189,6 +190,56 @@ describe('deployment actor display through the existing scoped owners', () => {
         expect(hook.getCurrent().map(actor => actor.displayName)).toEqual(['Publish nightly preview', 'Publish nightly preview']);
     });
 
+    it('opens a settled Automation fallback while an unrelated Run title is pending', async () => {
+        const scope = await createHome();
+        const settled = createWorkflowRunSummaryFixture({ id: 'settled-run', ownerAccountId: scope.accountId,
+            origin: { kind: 'automation', automationId: 'settled-automation' } });
+        storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(settled)], scope);
+        const cold = createWorkflowRunSummaryFixture({ id: 'cold-run', ownerAccountId: scope.accountId,
+            origin: { kind: 'automation', automationId: 'cold-automation' } });
+        const stored = await createWorkflowRunListStorageFixture({ runs: [cold], definition: createWorkflowDefinitionFixture({
+            blocks: [{ kind: 'wait', id: 'approve', document: { text: 'Approve deploy', references: [], attachments: [] } }],
+        }), metadata: { title: 'Cold accepted Run title' } });
+        const releaseColdRun = createDeferred<void>();
+        const runRoute = '/v3/automations/runs/workflow-storage';
+        homes.answer(scope.serverId, `POST ${runRoute}`, { select: async () => {
+            await releaseColdRun.promise;
+            return { body: stored };
+        } });
+        const definition = AutomationDefinitionDetailSchema.parse({
+            id: 'settled-automation', name: 'Automation', description: null, enabled: true,
+            targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null,
+            createdAt: 1, updatedAt: 1, assignments: [], triggers: [],
+            executionRecipe: { v: 1, templateVersion: 1, triggerEvidence: null,
+                template: { t: 'plain', v: { v: 1, prompt: '', actionInput: { kind: 'literal', value: {} },
+                    display: { name: 'Settled Automation fallback', description: null } } },
+                target: { kind: 'contributedAction', action: { pluginId: 'com.example.deploy', localId: 'publish' } },
+            },
+        });
+        const definitionRoute = '/v3/automations/query';
+        homes.answer(scope.serverId, `POST ${definitionRoute}`, { body: { automations: [definition], nextCursor: null } });
+        const actors: readonly ActionActorV1[] = [
+            { actorKind: 'workflow', runId: settled.id, automationId: 'settled-automation' },
+            { actorKind: 'workflow', runId: cold.id, automationId: 'cold-automation' },
+        ];
+        const hook = await renderHook(() => useActors(scope, actors));
+        const definitionRequests = () => homes.requestsFor(definitionRoute).map(request => request.input);
+        const exactBatch = [expect.objectContaining({ automationIds: ['settled-automation'] })];
+        try {
+            await vi.waitFor(() => expect(homes.requestsFor(runRoute)).toHaveLength(1));
+            await vi.waitFor(() => expect(hook.getCurrent().map(actor => actor.displayName)).toEqual([
+                'Settled Automation fallback', null,
+            ]));
+            expect(definitionRequests()).toEqual(exactBatch);
+            releaseColdRun.resolve();
+            await vi.waitFor(() => expect(hook.getCurrent()[1]?.displayName).toBe('Cold accepted Run title'));
+            expect(definitionRequests()).toEqual(exactBatch);
+        } finally {
+            releaseColdRun.resolve();
+            await hook.unmount();
+        }
+    });
+
     it('opens only newly demanded or changed Automation displays across settled draw windows', async () => {
         const scope = await createHome();
         const definitionRoute = '/v3/automations/query';
@@ -212,8 +263,10 @@ describe('deployment actor display through the existing scoped owners', () => {
         const actors = Array.from({ length: 10 }, (_, index): ActionActorV1 => ({
             actorKind: 'workflow', runId: `run-${index}`, automationId: ids[index === 9 ? 3 : index % 3],
         }));
+        // All Run inputs are admitted and untitled here. The exact batch tests above cover cold inputs.
         storage.getState().upsertWorkflowRuns(actors.flatMap(actor => actor.actorKind === 'workflow'
-            ? [workflowRunRowFromAutomationRun(createAutomationRunFixture({ id: actor.runId, automationId: actor.automationId! }))] : []), scope);
+            ? [workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id: actor.runId, ownerAccountId: scope.accountId,
+                origin: { kind: 'automation', automationId: actor.automationId! } }))] : []), scope);
         const hook = await renderHook(({ start }: { start: number }) => useActors(scope, actors.slice(start, start + 4)),
             { initialProps: { start: 0 } });
         const vectors = () => homes.requestsFor(definitionRoute).map(request => request.input);

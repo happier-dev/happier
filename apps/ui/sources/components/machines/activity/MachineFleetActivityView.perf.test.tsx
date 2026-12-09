@@ -9,6 +9,7 @@ import {
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { reactNativeWebAppState } from '@/dev/testkit/mocks/reactNative';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
@@ -122,9 +123,10 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
       await account.createArtifactDocument({
         artifactId: `activity-receipt-artifact-${index}`,
         header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Release history', steps: receipt.content.steps },
-        body: JSON.stringify({ ...receipt.content, actor: index === 1 || index === 2
-          ? { actorKind: 'person', accountId: `activity-person-${index}` }
-          : { actorKind: 'agent', sessionId: `activity-actor-${index}` } }),
+        body: JSON.stringify({ ...receipt.content, actor: index === 1 || index === 2 || index === 4
+          ? { actorKind: 'person', accountId: `activity-person-${index === 4 ? 2 : index}` }
+          : { actorKind: 'agent', sessionId: `activity-actor-${index}`,
+              ...(index === 5 ? { onBehalfOf: { serverId, accountId: 'activity-person-3' } } : {}) } }),
       });
     }
   } finally {
@@ -208,7 +210,8 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
   const addSetMember = Set.prototype.add;
   let closedWhoVisits = 0;
   const membership = vi.spyOn(Set.prototype, 'add').mockImplementation(function (this: Set<unknown>, value: unknown) {
-    if (typeof value === 'string' && /^activity-person-(?![12]$)\d+$/.test(value)) closedWhoVisits++;
+    // The drawn actor rows legitimately read these three accounts.
+    if (typeof value === 'string' && /^activity-person-(?![123]$)\d+$/.test(value)) closedWhoVisits++;
     return Reflect.apply(addSetMember, this, [value]);
   });
   const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active><MachineFleetActivityView /></PluginSurfaceFocusEligibilityProvider>, {
@@ -235,10 +238,32 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
       && typeof node.props.testID === 'string' && node.props.testID.startsWith('machines.activity.receipt.release-'));
     expect.soft(pageReads).toBe(10);
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('Activity person 1'));
-    expect.soft(profileVectors.flat(), 'closed Who reads only the drawn person actor').toEqual(['activity-person-1', 'activity-person-2']);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('History target 4'));
+    expect.soft(profileVectors.flat(), 'closed Who reads drawn people and the on-behalf person').toEqual([
+      'activity-person-1', 'activity-person-2', 'activity-person-3',
+    ]);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Activity person 3'));
+    const rowRenders = () => formats.mock.calls.flatMap(([value]) =>
+      typeof value === 'number' && timestamps.has(value) ? [value] : []);
+    formats.mockClear();
     await act(async () => storage.setState({ users: { 'activity-person-1': person('activity-person-1', 'Renamed activity person') } }));
     expect.soft(screen.getTextContent()).toContain('Renamed activity person');
     expect.soft(screen.getTextContent()).toContain('Activity person 2');
+    expect.soft(rowRenders(), 'renaming one person prepares only their receipt body').toEqual([timestampAt(1)]);
+    formats.mockClear();
+    await act(async () => storage.setState(state => ({ users: { ...state.users,
+      'activity-person-2': person('activity-person-2', 'Shared actor renamed'),
+    } })));
+    expect.soft(rowRenders(), 'a shared actor prepares both of their receipt bodies').toEqual([timestampAt(2), timestampAt(4)]);
+    expect.soft(screen.getTextContent().split('Shared actor renamed')).toHaveLength(3);
+    formats.mockClear();
+    await act(async () => storage.setState(state => ({ users: { ...state.users, 'activity-person-2': null } })));
+    expect.soft(rowRenders(), 'withdrawal prepares only the two affected receipt bodies').toEqual([timestampAt(2), timestampAt(4)]);
+    expect.soft(screen.getTextContent()).not.toContain('Shared actor renamed');
+    expect.soft(screen.getTextContent()).toContain('Activity person 3');
+    await act(async () => storage.setState(state => ({ users: { ...state.users,
+      'activity-person-2': person('activity-person-2'),
+    } })));
 
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('History target 0'));
     expect.soft(Math.max(...namesVectors.map(ids => ids.length)), 'largest names vector after 300 receipts').toBeLessThan(35);
@@ -267,6 +292,10 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
     scrollTo.mockClear();
     expect(screen.findHostByTestId(reading)).not.toBeNull();
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('History target 3'));
+    await act(async () => reactNativeWebAppState.emit('background'));
+    await act(async () => reactNativeWebAppState.emit('active'));
+    expect.soft(pageReads, 'returning with Older available issues no head read').toBe(10);
+    expect(screen.findHostByTestId(older)).not.toBeNull();
     const vectorsBeforeOlder = namesVectors.length;
     formats.mockClear();
     await act(async () => screen.pressByTestId(older));
@@ -287,6 +316,11 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
     expect(actorDemand().some(({ sessionId }) => sessionId === 'activity-actor-210')).toBe(true);
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('Claude'));
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('History target 210'));
+    await act(async () => reactNativeWebAppState.emit('background'));
+    await act(async () => reactNativeWebAppState.emit('active'));
+    expect.soft(pageReads, 'returning to settled history issues no head read').toBe(11);
+    expect.soft(screen.findHostByTestId(reveal), 'returning keeps the settled interior row').not.toBeNull();
+    expect.soft(scrollTo).not.toHaveBeenCalled();
     expect.soft(namesVectors.at(-1)?.length, 'drawn title vector after scrolling').toBeLessThan(40);
     await act(async () => screen.pressByTestId(reveal));
     const environment = environments[210]!;

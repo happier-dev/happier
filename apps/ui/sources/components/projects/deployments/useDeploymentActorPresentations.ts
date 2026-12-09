@@ -99,9 +99,10 @@ export function useDeploymentActorPresentations(input: Readonly<{
 
 
 type AutomationDisplay = { observation: string; name: string | null; status: 'pending' | 'admitted' | 'failed' };
+type RunDisplayRead = { settled: boolean; promise: Promise<void> };
 type ActorDisplaySelection = {
     abort: AbortController;
-    runReads: Map<string, Promise<void>>;
+    runReads: Map<string, RunDisplayRead>;
     definitions: Map<string, AutomationDisplay>;
     selected: ReadonlySet<string>;
 };
@@ -148,10 +149,13 @@ function useAutomationActorDisplayNames(
         const state = getStorage().getState();
         const missing = runIds.filter(id => !runReads.has(id) && !state.workflowRunsById[workflowRunStoreKey(id, lifetime.scope)]?.summary);
         if (missing.length > 0) {
-            const read = refreshWorkflowRunsByIds(missing, { accountLifetime: lifetime, fence: lifetime, signal: abort.signal }).catch(() => {});
+            const promise = refreshWorkflowRunsByIds(missing, { accountLifetime: lifetime, fence: lifetime, signal: abort.signal }).catch(() => {});
+            const read: RunDisplayRead = { settled: false, promise };
+            void promise.then(() => { read.settled = true; });
             for (const id of missing) runReads.set(id, read);
         }
         let current = true;
+        const checkedDefinitions = new Set<string>();
         const publish = () => {
             const names = new Map<string, string>();
             for (const [id, entry] of definitions) {
@@ -162,18 +166,24 @@ function useAutomationActorDisplayNames(
             setPublished(previous => previous?.lifetime === lifetime && previous.names.size === names.size
                 && [...names].every(([id, name]) => previous.names.get(id) === name) ? previous : { lifetime, names });
         };
-        void Promise.all(new Set(runReads.values())).then(async () => {
+        const reconcile = async () => {
             if (!current || abort.signal.aborted) return;
             // A newly admitted Run title wins before any private Automation fallback is read.
             const runs = getStorage().getState().workflowRunsById;
-            const selected = new Set(automationReferences.flatMap(([runId, id]) => {
-                const metadata = runs[workflowRunStoreKey(runId, lifetime.scope)]?.metadata;
-                return metadata?.kind === 'available' && metadata.value.title ? [] : [id];
-            }));
+            const selected = new Set<string>();
+            const readyDefinitions = new Set<string>();
+            for (const [runId, id] of automationReferences) {
+                const run = runs[workflowRunStoreKey(runId, lifetime.scope)];
+                if (run?.metadata?.kind === 'available' && run.metadata.value.title) continue;
+                selected.add(id);
+                if (run?.summary || runReads.get(runId)?.settled !== false) readyDefinitions.add(id);
+            }
             held.selected = selected;
             const pending = new Map<string, AutomationDisplay>();
             for (const [index, id] of ids.entries()) {
-                if (!selected.has(id)) continue;
+                if (!readyDefinitions.has(id) || checkedDefinitions.has(id)) continue;
+                // A failed definition is eligible again on the next demand revision.
+                checkedDefinitions.add(id);
                 const observation = JSON.stringify([signals[index * 2], signals[index * 2 + 1]]);
                 const previous = definitions.get(id);
                 if (previous?.observation === observation && previous.status !== 'failed') continue;
@@ -197,7 +207,11 @@ function useAutomationActorDisplayNames(
                 if (resolved) entry.name = resolved.get(id) ?? null;
             }
             publish();
-        });
+        };
+        void reconcile();
+        for (const read of new Set(runReads.values())) {
+            if (!read.settled) void read.promise.then(reconcile);
+        }
         return () => { current = false; };
     }, [lifetime, runIds, automationReferences, ids, signals]);
     return lifetime && published?.lifetime === lifetime ? published.names : EMPTY_AUTOMATION_NAMES;
