@@ -406,13 +406,21 @@ function useChoiceTilesKeyboard<T extends string, I extends string>(props: Happi
   const rtl = localization ? localization.direction === 'rtl' : I18nManager.isRTL;
   const single = props.selectionMode !== 'multiple';
   // An action tile is a button of its own, never one of the choices the arrows move between.
-  const choices = props.options.map((option) => (option.action === undefined ? option : { ...option, disabled: true }));
-  const selectedEnabledIndex = single
-    ? choices.findIndex((option) => option.disabled !== true && option.id === props.value)
-    : -1;
-  const focusableIndex = selectedEnabledIndex >= 0
-    ? selectedEnabledIndex
-    : choices.findIndex((option) => option.disabled !== true);
+  const { options, selectionMode, value } = props;
+  const choices = useMemo(() => options.map((option) =>
+    option.action === undefined ? option : { ...option, disabled: true }), [options]);
+  const focusableIndex = useMemo(() => {
+    if (!single) return -1;
+    const selected = choices.findIndex((option) => option.disabled !== true && option.id === value);
+    return selected >= 0 ? selected : choices.findIndex((option) => option.disabled !== true);
+  }, [choices, single, value]);
+  const pinnedIndex = useMemo(() => {
+    if (!pageWindowed) return -1;
+    if (single && Platform.OS === 'web') return focusableIndex;
+    return selectionMode === 'multiple'
+      ? options.findIndex((option) => value.includes(option.id))
+      : options.findIndex((option) => option.id === value);
+  }, [focusableIndex, options, pageWindowed, selectionMode, single, value]);
 
   const tileKeyboardProps = (index: number): Record<string, unknown> | null => {
     if (Platform.OS !== 'web') return null;
@@ -467,7 +475,7 @@ function useChoiceTilesKeyboard<T extends string, I extends string>(props: Happi
       },
     };
   };
-  return { tileKeyboardProps, focusedKey };
+  return { tileKeyboardProps, focusedKey, pinnedIndex };
 }
 
 /** A single-choice group is one radio group; a multiple-choice group is a set of checkboxes. */
@@ -495,7 +503,7 @@ function useTileStyles(colors: HappierSelectionTilesColors) {
 
 function VisualSelectionTiles<T extends string, I extends string>(props: HappierChoiceSelectionTilesProps<T, I>) {
   const styles = useTileStyles(props.colors);
-  const { tileKeyboardProps, focusedKey } = useChoiceTilesKeyboard(props);
+  const { tileKeyboardProps, focusedKey, pinnedIndex } = useChoiceTilesKeyboard(props);
   const selectionAccessibilityRole = props.selectionMode === 'multiple' ? 'checkbox' : 'radio';
   const fill = props.tileSizing === 'fill';
   const [gridWidth, setGridWidth] = useState(0);
@@ -608,13 +616,12 @@ function VisualSelectionTiles<T extends string, I extends string>(props: Happier
   const onGridLayout = (event: { nativeEvent: { layout: { width: number } } }) => setGridWidth(event.nativeEvent.layout.width);
   const pageTracker = useOptionalPluginUiScrollActivityTracker();
   if (props.scroll === 'page' && pageTracker !== null) {
-    const selectedIndex = props.options.findIndex((option) => isSelected(props, option.id));
     // Before a tile is measured, a line stands at its preview, ring and two caption lines.
     const estimate = (measuredPreview ? previewWidth / aspectRatio : VISUAL_PREVIEW_HEIGHT_PX)
       + 2 * (VISUAL_RING_GAP_PX + VISUAL_RING_WIDTH_PX) + VISUAL_CAPTION_ESTIMATE_PX;
     return (
       <PageWindowedTiles tracker={pageTracker} focusedKey={focusedKey} options={props.options} columns={columns} columnWidth={columnWidth}
-        gap={VISUAL_GRID_GAP_PX} estimate={estimate} pinnedIndex={selectedIndex} renderTile={renderTile} style={styles.visualGrid}
+        gap={VISUAL_GRID_GAP_PX} estimate={estimate} pinnedIndex={pinnedIndex} renderTile={renderTile} style={styles.visualGrid}
         onGridLayout={onGridLayout} semantics={choiceGroupSemantics(props)} />
     );
   }
@@ -1106,7 +1113,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
       : null;
   const fallbackViewportWidth = webViewportWidth ?? windowWidth;
   const selectionAccessibilityRole = props.selectionMode === 'multiple' ? 'checkbox' : 'radio';
-  const { tileKeyboardProps, focusedKey } = useChoiceTilesKeyboard(props);
+  const { tileKeyboardProps, focusedKey, pinnedIndex } = useChoiceTilesKeyboard(props);
   const sheet = props.surface === 'sheet';
   const gap = sheet ? 0 : props.tileGap === 'tight' ? CARD_GAP_TIGHT_PX : CARD_GAP_PX;
   const density = props.density ?? 'regular';
@@ -1174,7 +1181,8 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
   // When some tiles describe themselves, a tile without a description keeps that line empty, so every tile reads
   // the same shape and choosing one never changes the group's layout.
   const trailingBelow = isHappierPageRowNarrow(width || fallbackViewportWidth);
-  const anySubtitle = props.options.some((option) => typeof option.subtitle === 'string' && option.subtitle.trim().length > 0);
+  const anySubtitle = useMemo(() => props.options.some((option) =>
+    typeof option.subtitle === 'string' && option.subtitle.trim().length > 0), [props.options]);
 
   const renderTile = (option: HappierSelectionTileOption<T, I>, index: number, onHeight?: (key: string, height: number) => void): ReactElement => {
         const action = option.action;
@@ -1389,7 +1397,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
   if (props.scroll === 'page' && pageTracker !== null) {
     return (
       <PageWindowedTiles tracker={pageTracker} focusedKey={focusedKey} options={props.options} columns={fittedColumns} columnWidth={tileWidth ?? 0}
-        gap={gap} estimate={CARD_LINE_ESTIMATE_PX[density]} pinnedIndex={props.options.findIndex((option) => isSelected(props, option.id))}
+        gap={gap} estimate={CARD_LINE_ESTIMATE_PX[density]} pinnedIndex={pinnedIndex}
         renderTile={renderTile} style={gridStyle} onGridLayout={onGridLayout} semantics={choiceGroupSemantics(props)} />
     );
   }

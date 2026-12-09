@@ -319,6 +319,71 @@ describe('SelectionTiles', () => {
     } finally { reads.mockRestore(); copying.mockRestore(); mount.unmount(); }
   });
 
+  it.each(['card', 'visual'] as const)('retains the first eligible %s tab stop before focus and away from its line', async (variant) => {
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {}, invalidateLayout() {},
+      getLayoutRevision: () => 0, getWindow: () => ({ top: 3200, bottom: 3600 }),
+      subscribe: () => () => {}, measureSpan: async () => ({ top: 0 }),
+    };
+    const options = Array.from({ length: 200 }, (_, index) => ({
+      id: `r${index}`, title: `Choice ${index}`, disabled: index === 0 || index === 2,
+    }));
+    for (const [value, tabStop] of [[null, 'r1'], ['r2', 'r1'], ['r4', 'r4']] as const) {
+      const mount = mountThroughReactNativeWeb(<PluginUiScrollActivityProvider tracker={tracker}>
+        <HappierSelectionTiles variant={variant} scroll="page" maximumColumns={1} accessibilityLabel="Options"
+          testIdPrefix="entry" options={options} value={value} onChange={() => {}} colors={TILE_COLORS}
+          renderText={({ text }) => <span>{text}</span>} renderGlyph={() => null} />
+      </PluginUiScrollActivityProvider>);
+      try {
+        await act(async () => {});
+        expect(mount.container.querySelector('[role="radio"][tabindex="0"]')?.getAttribute('data-testid')).toBe(`entry:${tabStop}`);
+      } finally { mount.unmount(); }
+    }
+  });
+
+  it.each(['card', 'visual'] as const)('does no untouched %s option work on focus or blur', async (variant) => {
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {}, invalidateLayout() {},
+      getLayoutRevision: () => 0, getWindow: () => ({ top: 0, bottom: 400 }),
+      subscribe: () => () => {}, measureSpan: async () => ({ top: 0 }),
+    };
+    let untouched = 0;
+    const options = Array.from({ length: 200 }, (_, index) => {
+      const option = { id: `r${index}`, title: `Choice ${index}`, action: undefined, disabled: false, subtitle: undefined };
+      return index > 20 && index < 195 ? new Proxy(option, {
+        get: (target, key, receiver) => {
+          if (key === 'id' || key === 'action' || key === 'disabled' || key === 'subtitle') untouched += 1;
+          return Reflect.get(target, key, receiver);
+        },
+      }) : option;
+    });
+    const onChoose = vi.fn();
+    const mount = mountThroughReactNativeWeb(<>
+      <button>Outside the choices</button>
+      <PluginUiScrollActivityProvider tracker={tracker}>
+        <HappierSelectionTiles variant={variant} scroll="page" maximumColumns={1} accessibilityLabel="Options"
+          options={options} testIdPrefix="cost" value="r199" onChange={onChoose} colors={TILE_COLORS}
+          renderText={({ text }) => <span>{text}</span>} renderGlyph={() => null} />
+      </PluginUiScrollActivityProvider>
+    </>);
+    try {
+      await act(async () => {});
+      const selected = mount.container.querySelector<HTMLElement>('[data-testid="cost:r199"]')!;
+      const outside = mount.container.querySelector<HTMLButtonElement>('button')!;
+      expect(mount.container.querySelector('[data-testid="cost:r100"]')).toBeNull();
+      untouched = 0;
+      await act(async () => { selected.focus(); });
+      expect(document.activeElement).toBe(selected);
+      expect.soft(untouched, 'offscreen option reads on focus').toBe(0);
+      untouched = 0;
+      await act(async () => { outside.focus(); });
+      expect(document.activeElement).toBe(outside);
+      expect.soft(untouched, 'offscreen option reads on departure').toBe(0);
+      await pressKey(selected, ' ');
+      expect(onChoose).toHaveBeenLastCalledWith('r199');
+    } finally { mount.unmount(); }
+  });
+
   it.each(['card', 'visual'] as const)('moves keyboard focus to a newly drawn distant %s choice', async (variant) => {
     const pageWindow = { top: 0, bottom: 400 };
     const tracker: PluginUiScrollActivityTracker = {

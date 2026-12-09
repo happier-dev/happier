@@ -1,7 +1,7 @@
 import type { ActiveSelectionMachineGroup } from '../hooks/useActiveSelectionMachineGroups';
 import { describeMachineRuntimePresence, projectMachineManagedPresence, type MachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import { resolveMachineFleetPresence, partitionMachineFleetPresence, type MachineFleetPresence } from '@/sync/domains/machines/reachability/machineReachability';
-import { describeMachineLockedReason, formatMachineDisplayNameParts, getMachineDisplayName, isMachineDisplayHydrating, resolveMachineDisplayNameParts } from '@/utils/sessions/machineDisplayNames';
+import { describeMachineLockedReason, formatMachineDisplayNameParts, isMachineDisplayHydrating, resolveMachineDisplayNameParts } from '@/utils/sessions/machineDisplayNames';
 import { formatOSPlatform } from '@/utils/sessions/sessionUtils';
 import { buildMachineOwnershipGroups, describeMachineSharedOwnership, describeMachineSharedGroupTitle } from '@/sync/domains/machines/machineOwnershipGroups';
 import { t } from '@/text';
@@ -268,9 +268,10 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
             const rows = ownershipGroup.machines
                 .map((machine): MachineCollectionRow => {
                 const host = machine.metadata?.host?.trim() || null;
-                const name = getMachineDisplayName(machine, group.machines) ?? machine.id;
+                const titleParts = names.get(machine.id)!;
+                const title = formatMachineDisplayNameParts(titleParts);
                 const managedMachine = managedByMachineId.get(machine.id);
-                const managedPresence = projectMachineManagedPresence(machine, managedMachine, name);
+                const managedPresence = projectMachineManagedPresence(machine, managedMachine, title);
                 const fleetPresence = resolveMachineFleetPresence(group.accountScope, machine, nowMs);
                 const presence = describeMachineRuntimePresence(machine, nowMs, managedPresence, group.accountScope, fleetPresence.reachability);
                 // A daemon publication must not become part of this presentation row's equality.
@@ -287,7 +288,6 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
                     ...('presence' in machine && machine.presence === null ? { presence: null } : {}),
                 };
                 linkMachineActivity(machine, presenceMachine);
-                const titleParts = names.get(machine.id) ?? { name, hint: null };
                 return {
                     ...(managedMachine && !managedMachineEnrolledDetailId(managedMachine, true)
                         ? { kind: 'managed' as const, managedId: managedMachine.id }
@@ -297,9 +297,9 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
                     fleetPresence,
                     ...(presence.showStatus ? { presenceWord: presence.label } : {}),
                     ...(isMachineDisplayHydrating(machine) ? { hydrating: true as const } : {}),
-                    title: formatMachineDisplayNameParts(titleParts),
+                    title,
                     titleParts,
-                    host: !managedMachine && host && host !== name ? host : null,
+                    host: !managedMachine && host && host !== titleParts.name ? host : null,
                     platformLabel: formatOSPlatform(machine.metadata?.platform),
                     platform: machine.metadata?.platform ?? null,
                     online: presence.online,

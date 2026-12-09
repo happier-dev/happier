@@ -43,11 +43,11 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { buildSessionListDateGroups } from '@/sync/domains/session/listing/sessionListDateGroups';
 import {
   useActiveServerAccountScopeLifetime,
-  useMachineListForServerSelection,
+  useMachineListForServer,
 } from '@/sync/domains/state/storage';
-import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { getPreferredLanguage, t } from '@/text';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
 import { getSettledMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
@@ -80,29 +80,6 @@ function whenLabel(choice: FleetActivityWhen): string {
   }
 }
 
-type MachineChoice = Readonly<{ id: string; label: string }>;
-
-const selectMachines = (() => {
-  let previous: readonly MachineChoice[] = [];
-  return (machines: readonly Machine[]): readonly MachineChoice[] => {
-    const next = machines.map((machine) => ({
-      id: machine.id,
-      label: getSettledMachineDisplayName(machine, machines) ?? machine.id,
-    }));
-    if (
-      next.length === previous.length &&
-      next.every(
-        (choice, index) =>
-          choice.id === previous[index]!.id &&
-          choice.label === previous[index]!.label,
-      )
-    )
-      return previous;
-    previous = next;
-    return next;
-  };
-})();
-
 const formatClock = (ms: number) =>
   formatWithCachedDateTimeFormatter(ms, getPreferredLanguage(), {
     hour: 'numeric',
@@ -122,7 +99,15 @@ export function MachineFleetActivityView() {
   const layoutPresented = useLayoutPresentationActive();
   const focused = useOptionalScreenIsFocused() !== false;
   const presented = layoutPresented && focused;
-  const machines = useMachineListForServerSelection(serverId, selectMachines);
+  const language = usePreferredLanguage();
+  const machines = useMachineListForServer(serverId, Boolean(serverId), presented, 'name');
+  const machineChoices = React.useMemo(() => [
+    { id: ALL_MACHINES, label: t(`${s}.filterAll`) },
+    ...(machines?.map((machine) => ({
+      id: machine.id,
+      label: getSettledMachineDisplayName(machine, machines) ?? machine.id,
+    })) ?? []),
+  ], [machines, language]);
   const [machineId, setMachineId] = React.useState<string | null>(null);
   const [actorAccountId, setActorAccountId] = React.useState<string | null>(null);
   const [kind, setKind] = React.useState<'receipt' | 'operation' | null>(null);
@@ -274,13 +259,7 @@ export function MachineFleetActivityView() {
         showLabel: true,
         active: machineId !== null,
         selectedId: machineId ?? ALL_MACHINES,
-        options: [
-          { id: ALL_MACHINES, label: t(`${s}.filterAll`) },
-          ...machines.map((machine) => ({
-            id: machine.id,
-            label: machine.label,
-          })),
-        ],
+        options: machineChoices,
         onChange: (id: string) => setMachineId(id === ALL_MACHINES ? null : id),
       },
       {
@@ -297,7 +276,7 @@ export function MachineFleetActivityView() {
         },
       },
     ],
-    [actorAccountId, kind, machineId, machines, people, when.choice],
+    [actorAccountId, kind, machineId, machineChoices, people, when.choice, language],
   );
 
   return (

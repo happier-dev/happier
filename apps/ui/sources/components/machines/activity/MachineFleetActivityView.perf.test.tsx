@@ -5,9 +5,10 @@ import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import {
@@ -23,8 +24,21 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+// The test renderer has no DOM anchor geometry. Keep the actual list and its selection handling.
+vi.mock('@/components/ui/popover/Popover', async importOriginal =>
+  (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
+vi.mock('@legendapp/list/react-native', async importOriginal => {
+  const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+  return {
+    ...(await importOriginal<typeof import('@legendapp/list/react-native')>()),
+    LegendList: createCapturingLegendListMock({ renderItems: true }).module.LegendList,
+  };
+});
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
-vi.mock('@/utils/navigation/useOptionalScreenIsFocused', () => ({ useOptionalScreenIsFocused: () => true }));
+vi.mock('@/utils/navigation/useOptionalScreenIsFocused', async importOriginal => ({
+  ...await importOriginal<typeof import('@/utils/navigation/useOptionalScreenIsFocused')>(),
+  useOptionalScreenIsFocused: () => true,
+}));
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -41,6 +55,82 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await standardCleanup();
+});
+
+it('holds 400 Machine filter labels on a non-name receipt and offers current disambiguated choices', async () => {
+  const serverId = await homes.addHome({
+    name: 'Activity name projection',
+    serverUrl: 'https://fleet-activity-names.test',
+    serverIdentityId: 'srv_fleet_activity_names',
+    accountId: 'account-owner',
+    currentAccount: true,
+    accountEncryptionMode: 'plain',
+  });
+  const scope = { serverId, accountId: 'account-owner' };
+  const machines = Array.from({ length: 400 }, (_, index) => createMachineFixture({
+    id: `fleet-${index}`,
+    activeAt: Date.now(),
+    metadataVersion: 1,
+    metadata: createMachineMetadataFixture({
+      displayName: index < 2 ? 'Build Box' : `Activity Fleet Member ${index}`,
+      host: index === 0 ? 'alpha.local' : index === 1 ? 'beta.local' : `fleet-${index}.local`,
+    }),
+  }));
+  publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
+  storage.getState().activateProfileScope(scope);
+  await publishMachineInventoryForTest(scope, machines);
+  homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [], nextCursor: null } });
+  machineRpc.mockResolvedValue({ items: [], nextCursor: null });
+  const screen = await renderScreen(
+    <PluginSurfaceFocusEligibilityProvider active={true}>
+      <MachineFleetActivityView />
+    </PluginSurfaceFocusEligibilityProvider>,
+  );
+  try {
+    const filter = 'machines.activity.filter.machine';
+    expect(screen.findByTestId(filter)).toBeTruthy();
+    const updateMetadata = async (machine: (typeof machines)[number], metadata: ReturnType<typeof createMachineMetadataFixture>) => {
+      await act(async () => storage.getState().applyMachines(
+        [{ ...machine, metadataVersion: 2, metadata }], false,
+        { sourceServerId: serverId, sourceAccountId: scope.accountId },
+      ));
+    };
+    const trim = String.prototype.trim;
+    const map = Array.prototype.map;
+    let unchangedNames = 0;
+    let choiceBuilds = 0;
+    const visits = vi.spyOn(String.prototype, 'trim').mockImplementation(function (this: string) {
+      if (this.startsWith('Activity Fleet Member ') && this !== 'Activity Fleet Member 399') unchangedNames++;
+      return trim.call(this);
+    });
+    const builds = vi.spyOn(Array.prototype, 'map').mockImplementation(function (this: unknown[], callback, thisArg) {
+      const result = map.call(this, callback, thisArg);
+      if (result.length >= 400 && result.some((choice) => choice !== null && typeof choice === 'object'
+        && 'id' in choice && choice.id === 'fleet-0' && 'label' in choice && typeof choice.label === 'string')) {
+        choiceBuilds++;
+      }
+      return result;
+    });
+    try {
+      const other = machines[399]!;
+      await updateMetadata(other, { ...other.metadata!, homeDir: '/new-home-dir' });
+    } finally {
+      visits.mockRestore();
+      builds.mockRestore();
+    }
+    expect(resolveServerScopedMachine(storage.getState(), serverId, 'fleet-399')?.metadata?.homeDir).toBe('/new-home-dir');
+    expect.soft(unchangedNames, 'unchanged name sources on metadata receipt').toBe(0);
+    expect.soft(choiceBuilds, 'Machine choice rebuilds with filter closed').toBe(0);
+
+    const peer = machines[1]!;
+    await updateMetadata(peer, { ...peer.metadata!, displayName: 'Renamed Builder' });
+    await act(async () => screen.pressByTestId(filter));
+    await vi.waitFor(() => expect(screen.findByTestId(`${filter}:fleet-0`)).toBeTruthy());
+    await act(async () => screen.pressByTestId(`${filter}:fleet-0`));
+    expect(screen.findHostByTestId(filter)?.props.accessibilityLabel).toMatch(/: Build Box$/);
+  } finally {
+    await screen.unmount();
+  }
 });
 
 it('does not issue a duplicate GET /v1/deployments/environments when fleet activity has no deployment receipts', async () => {

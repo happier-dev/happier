@@ -34,7 +34,7 @@ import { executeWorkspaceUiAction } from '@/components/appShell/workspace/worksp
 import type { MachinePageTabId } from './machinePageTabQuery';
 import { useMachineListForServer, useMachineListForServerSelection } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { useActiveServerAccountScope } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useServerScopedMachineLabel } from '@/sync/store/hooks';
 
 import { showMachineTerminalSheet } from '@/components/machines/terminal/MachineTerminalSheet';
 import { useMachineShellAvailability } from '@/hooks/machine/useMachineShellAvailability';
@@ -618,16 +618,11 @@ export function useMachineReplacementActions(target: MachinePageTarget, accountS
     const [replacingMachineId, setReplacingMachineId] = React.useState<string | null>(null);
     const [isClearingReplacement, setIsClearingReplacement] = React.useState(false);
     const replacedById = machine?.replacedByMachineId;
-    // A boolean and a name from the Home's list: unchanged by other machines' daemon publications.
+    // Eligibility uses launch inputs. The caption reads only its resolved target in this Home.
     const hasCandidates = useMachineListForServerSelection(target.serverId, React.useCallback(
         (machines: readonly Machine[]) => Boolean(machineId) && machines.some((candidate) => isReplacementCandidate(candidate, machineId)),
         [machineId]));
-    const replacedByMachineLabel = useMachineListForServerSelection(target.serverId, React.useCallback((machines: readonly Machine[]) => {
-        if (!replacedById) return null;
-        const replacement = machines.find((candidate) => candidate.id === replacedById);
-        return replacement ? getMachineDisplayName(replacement, machines) : replacedById;
-    // `language`: the fallback name is localized.
-    }, [replacedById, language]));
+    const replacedByMachineLabel = useServerScopedMachineLabel(target.serverId, replacedById) ?? replacedById ?? null;
 
     const replace = React.useCallback((replacementMachineId: string) => {
         if (!machineId || replacingMachineId) return;

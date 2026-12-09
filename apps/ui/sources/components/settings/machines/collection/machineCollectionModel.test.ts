@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { ManagedMachinePublicFullV1Schema, ManagedOpaquePresetMachineV1Schema, type ManagedMachinePublicFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
+import { getMachineDisplayName, resolveMachineDisplayNameParts } from '@/utils/sessions/machineDisplayNames';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { t } from '@/text';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -55,6 +55,43 @@ function group(serverId: string, machines: Machine[], overrides: Partial<ActiveS
 }
 
 afterEach(() => clearMachineRequestReachabilityForTest());
+
+it('resolves a cold 400-Machine group in one name pass and reuses the parts for host and native status', () => {
+    let nameVisits = 0;
+    const roster = Array.from({ length: 395 }, (_, index) => {
+        const row = machine(`cold-${index}`);
+        return { ...row, metadata: { ...row.metadata!, get displayName() {
+            nameVisits++;
+            return `Cold Machine ${index}`;
+        } } };
+    });
+    const creation = managed('created', { enrolledMachineId: 'native-start' });
+    const oneNamePass = resolveMachineDisplayNameParts(roster);
+    expect(oneNamePass.size).toBe(roster.length);
+    const visitsPerPass = nameVisits;
+    expect(visitsPerPass).toBeGreaterThan(0);
+    nameVisits = 0;
+    const collection = buildMachineCollection({ groups: [group('a', [...roster,
+        machine('studio-a', { host: 'studio' }),
+        machine('studio-b', { host: 'studio' }),
+        machine('distinct-host', { displayName: 'Corner Desk', host: 'workstation.local' }),
+        machine('named-peer', { displayName: 'Build box', host: 'builder.local' }),
+        machine('native-start', { host: 'provider-host.local',
+            managedInputRuntime: { nativeReady: false, wakeState: null, state: 'starting' } }),
+    ])], groupedByHome: false, managedByServerId: { a: [creation] } });
+    const rows = collection.sections.flatMap(section => section.rows);
+    const studio = rows.find(row => row.machineId === 'studio-a');
+    const native = rows.find(row => row.machineId === 'native-start');
+    expect(rows).toHaveLength(400);
+    expect.soft(nameVisits, 'cold unchanged name-source visits match one resolver pass').toBe(visitsPerPass);
+    expect.soft(studio?.titleParts).toMatchObject({ name: 'studio', hint: expect.any(String) });
+    expect.soft(studio?.host).toBeNull();
+    expect.soft(rows.find(row => row.machineId === 'distinct-host')).toMatchObject({
+        title: 'Corner Desk', host: 'workstation.local',
+    });
+    expect.soft(native?.titleParts).toMatchObject({ name: 'Build box', hint: expect.any(String) });
+    expect.soft(native?.presence).toBe(t('managedWake.starting', { machine: native!.title }));
+});
 
 it('keeps an explicit Home when the cloud entry opens outside the Machines collection', () => {
     expect(buildMachineAddHref({ path: 'create', serverId: 'notice/home' }))
