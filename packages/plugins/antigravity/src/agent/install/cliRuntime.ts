@@ -1,6 +1,8 @@
 export const ANTIGRAVITY_AGENT_ID = 'antigravity';
 export const ANTIGRAVITY_BACKEND_ID = ANTIGRAVITY_AGENT_ID;
 export const ANTIGRAVITY_BINARY_NAME = 'agy';
+/** Enables Google's native Application Default Credentials selection. */
+export const ANTIGRAVITY_ADC_AUTH_ENV = 'AGY_ADC_AUTH';
 
 /** Native `agy acp` application-data directory beneath its `--gemini-dir`. */
 export const ANTIGRAVITY_APP_DATA_DIR = 'antigravity-cli';

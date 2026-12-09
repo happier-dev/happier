@@ -11,6 +11,7 @@ import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/
 import { activate } from '../../activate.js';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
 import { antigravityConnectedAccountLaunch } from '../connectedServices/continuity.js';
+import { ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS } from './preflight.js';
 import { resolvePermissionMode } from '../../../../../../apps/cli/src/agent/acp/runtime/publicSession/permissionMode';
 
 let host: PluginTestkit;
@@ -63,7 +64,7 @@ async function openAll(values: Record<string, string>, inherited: Record<string,
 function selectMethod(options: AgentAcpRuntimeOptions, agentVersion: string | null) {
   const auth = options.definition?.auth;
   if (!auth || !('selectMethod' in auth)) throw new Error('Missing launch selector');
-  return auth.selectMethod({ advertisedMethodIds: ['oauth-personal', 'gemini-api-key'], initializeMetadata: null, agentVersion });
+  return auth.selectMethod({ advertisedMethodIds: ['oauth-personal', 'gemini-api-key', 'agent-platform'], initializeMetadata: null, agentVersion });
 }
 
 it('runs machine sign-in on native agy with the keyring selection intact for create, resume and Runs', async () => {
@@ -124,6 +125,49 @@ it('authenticates Gemini API-key accounts explicitly inside a private profile an
   }
   await expect(openAll({ GEMINI_API_KEY: 'fake-selected-key' }, { GEMINI_HOME: '/user/custom-gemini' }))
     .rejects.toMatchObject({ code: 'antigravity_connected_home_unavailable' });
+});
+
+it('uses the host-materialized Gemini service account for Sessions, Runs and ACP preflight', async () => {
+  const portable = {
+    GEMINI_HOME: '/accounts/cloud/gemini-home',
+    GOOGLE_APPLICATION_CREDENTIALS: '/accounts/cloud/credential.json',
+    GOOGLE_CLOUD_PROJECT: 'connected-project',
+    GOOGLE_CLOUD_LOCATION: 'global',
+    GOOGLE_GENAI_USE_VERTEXAI: '1',
+  };
+  const opened = await openAll(portable);
+  for (const { launchEnvironment, options } of opened) {
+    expect(launchEnvironment?.values.GOOGLE_APPLICATION_CREDENTIALS).toBe(portable.GOOGLE_APPLICATION_CREDENTIALS);
+    expect(options.transport).toMatchObject({
+      args: ['acp', '--gemini-dir', portable.GEMINI_HOME, '--app-data-dir', 'antigravity-cli'],
+    });
+    expect(selectMethod(options, '1.5.27')).toEqual({ methodId: 'agent-platform' });
+  }
+  const method = ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS.catalogs.selectAuthentication({
+    initializeResult: { agentInfo: { version: '1.5.27' } },
+    probe: {
+      accountSettings: null,
+      environment: {},
+      nonblankEnvironment: Object.fromEntries(Object.keys(portable).map(key => [key, true])),
+      matchesEnvironment: (key, value) => (portable as Readonly<Record<string, string>>)[key] === value,
+    },
+  });
+  expect(method).toEqual({ methodId: 'agent-platform' });
+});
+
+it.each(['true', 'false'])('applies the same explicit ADC opt-in to a Machine launch and preflight (%s)', async (flag) => {
+  const expected = flag === 'true' ? { methodId: 'agent-platform' } : null;
+  for (const { options } of await openAll({ AGY_ADC_AUTH: flag })) {
+    expect(selectMethod(options, '1.5.27')).toEqual(expected);
+  }
+  const auth = ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS.catalogs.selectAuthentication({
+    initializeResult: { agentInfo: { version: '1.5.27' } },
+    probe: {
+      accountSettings: null, environment: { AGY_ADC_AUTH: true }, nonblankEnvironment: { AGY_ADC_AUTH: true },
+      matchesEnvironment: (key, value) => key === 'AGY_ADC_AUTH' && flag === value,
+    },
+  });
+  expect(auth).toEqual(expected);
 });
 
 it('classifies the native invalid API-key refusal and selects models from the native model option', async () => {

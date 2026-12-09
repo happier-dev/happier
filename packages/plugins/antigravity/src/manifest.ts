@@ -12,12 +12,15 @@ import { antigravityExternalSessionsContribution } from './agent/cliPrint/extern
 import { antigravityExternalSessionObservationContribution } from './agent/cliPrint/observation.js';
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { antigravityConnectedAccountLaunch } from './agent/connectedServices/continuity.js';
-import { ANTIGRAVITY_BACKEND_ID, ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV } from './agent/install/cliRuntime.js';
+import { ANTIGRAVITY_ADC_AUTH_ENV, ANTIGRAVITY_BACKEND_ID, ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV } from './agent/install/cliRuntime.js';
 import { ANTIGRAVITY_CLI_SYSTEM_TOOL_ID } from './agent/systemTool.js';
 import {
   GEMINI_API_KEY_ENV,
   GEMINI_CONNECTED_ACCOUNT_SERVICE,
+  GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1,
 } from '@happier-dev/plugin-sdk/connected-accounts';
+
+const geminiAdc = GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1;
 
 export const ANTIGRAVITY_PLUGIN = definePlugin({
   id: 'happier.agent.antigravity',
@@ -45,7 +48,9 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
       reason: 'Launch the user-installed Antigravity CLI through host-mediated execution.',
       scope: { executables: [{ kind: 'systemTool', id: ANTIGRAVITY_CLI_SYSTEM_TOOL_ID }],
         // HOME/USERPROFILE: quota runs top-level agy, which reads its profile only from the home directory.
-        envKeys: ['GEMINI_HOME', GEMINI_API_KEY_ENV, ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV, 'HOME', 'USERPROFILE'] },
+        envKeys: ['GEMINI_HOME', GEMINI_API_KEY_ENV, ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV, 'HOME', 'USERPROFILE',
+          ANTIGRAVITY_ADC_AUTH_ENV, geminiAdc.fileEnvironmentKey, geminiAdc.vertexEnvironmentKey,
+          geminiAdc.projectEnvironmentKey, geminiAdc.locationEnvironmentKey] },
     }],
     optional: [],
   },
@@ -160,7 +165,7 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
           purpose: 'gemini-api-key',
           service: GEMINI_CONNECTED_ACCOUNT_SERVICE,
           required: false,
-          materializationKinds: ['environment'],
+          materializationKinds: ['environment', 'files'],
           credentialKinds: ['token'],
         }],
         capabilities: projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {

@@ -794,6 +794,8 @@ function readPreflightProbeInput(params: Readonly<{
     const nonblankEnvironment = Object.freeze(Object.fromEntries(
         Object.entries(params.environment).map(([key, value]) => [key, value.trim().length > 0]),
     ));
+    const matchesEnvironment = (key: string, expected: string) =>
+        Object.hasOwn(params.environment, key) && params.environment[key] === expected;
     const source = params.accountSettings;
     const settings: Record<string, JsonValue> = {};
     if (source) {
@@ -805,6 +807,7 @@ function readPreflightProbeInput(params: Readonly<{
                     ...(typeof params.runtimeKindOverride === 'string' ? { runtimeKindOverride: params.runtimeKindOverride } : {}),
                     accountSettings: null,
                     nonblankEnvironment,
+                    matchesEnvironment,
                     ...(params.pluginSettings === undefined ? {} : { pluginSettings: params.pluginSettings }),
                     environment: Object.freeze(Object.fromEntries(
                         Object.keys(params.environment).map((key) => [key, true]),
@@ -819,6 +822,7 @@ function readPreflightProbeInput(params: Readonly<{
         ...(typeof params.runtimeKindOverride === 'string' ? { runtimeKindOverride: params.runtimeKindOverride } : {}),
         accountSettings: source ? Object.freeze(settings) : null,
         nonblankEnvironment,
+        matchesEnvironment,
         ...(params.pluginSettings === undefined ? {} : { pluginSettings: params.pluginSettings }),
         environment: Object.freeze(Object.fromEntries(
             Object.keys(params.environment).map((key) => [key, true]),

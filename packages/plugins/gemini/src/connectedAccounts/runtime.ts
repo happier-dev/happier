@@ -2,11 +2,13 @@ import type {
   ConnectedAccountHealthResult as PluginConnectedAccountHealthResult,
   ConnectedAccountRuntime as PluginConnectedAccountRuntime,
 } from '@happier-dev/plugin-sdk/connected-accounts';
+import { GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { GEMINI_API_KEY_ENV } from './service.js';
 
 const API_KEY_CREDENTIAL_KEY = 'apiKey';
 const SERVICE_ACCOUNT_CREDENTIAL_KEY = 'serviceAccountJson';
-const SERVICE_ACCOUNT_FILE_ID = 'google-service-account.json';
+const { fileId: SERVICE_ACCOUNT_FILE_ID, vertexEnvironmentKey, projectEnvironmentKey, locationEnvironmentKey } =
+  GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1;
 /** Secret keys the service-account mode declares (`secretCredentialKeys` in the manifest). */
 export const SERVICE_ACCOUNT_PRIVATE_KEY_CREDENTIAL_KEY = 'serviceAccountPrivateKey';
 export const SERVICE_ACCOUNT_ESCAPED_PRIVATE_KEY_CREDENTIAL_KEY = 'serviceAccountPrivateKeyEscaped';
@@ -242,9 +244,9 @@ const geminiConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime = {
       }
       if (request.kind === 'environment') {
         const available: Readonly<Record<string, string>> = {
-          GOOGLE_GENAI_USE_VERTEXAI: '1',
-          GOOGLE_CLOUD_PROJECT: serviceAccount.project_id,
-          GOOGLE_CLOUD_LOCATION: 'global',
+          [vertexEnvironmentKey]: '1',
+          [projectEnvironmentKey]: serviceAccount.project_id,
+          [locationEnvironmentKey]: 'global',
         };
         const env: Record<string, string> = {};
         for (const key of request.keys) {

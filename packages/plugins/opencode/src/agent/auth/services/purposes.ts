@@ -6,6 +6,7 @@ import {
   OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE,
   OPENAI_CONNECTED_ACCOUNT_SERVICE,
   GEMINI_CONNECTED_ACCOUNT_SERVICE,
+  GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1,
   GROK_CONNECTED_ACCOUNT_SERVICE,
   KIMI_CONNECTED_ACCOUNT_SERVICE,
   KIMI_CODE_API_KEY_ENV,
@@ -14,6 +15,8 @@ import {
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountRequestAuthUseV1 } from '@happier-dev/protocol/connect/connected-account-request-auth';
+
+const geminiAdc = GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1;
 
 export const OPEN_CODE_REQUEST_AUTH_CONSUMER = Object.freeze({
   pluginId: 'happier.agent.opencode',
@@ -95,7 +98,7 @@ export const OPEN_CODE_CONNECTED_ACCOUNT_DESCRIPTORS = Object.freeze([
       materializationKinds: ['environment', 'files'], credentialKinds: ['token'] },
     provider: 'google', additionalProviders: ['google-vertex'],
     environmentKeys: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY',
-      'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION', 'GOOGLE_APPLICATION_CREDENTIALS'],
+      geminiAdc.vertexEnvironmentKey, geminiAdc.projectEnvironmentKey, geminiAdc.locationEnvironmentKey, geminiAdc.fileEnvironmentKey],
     nativeEnvironmentAuth: { key: 'GEMINI_API_KEY' },
     requestAuthOrigin: null, requestAuthHeaderNames: [],
   },

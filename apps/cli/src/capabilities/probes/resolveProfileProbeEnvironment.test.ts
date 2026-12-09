@@ -168,7 +168,8 @@ describe('resolveProfileProbeEnvironment', () => {
             preflightSessionControls: probe === 'static' ? OPENCODE_PREFLIGHT_SESSION_CONTROLS : probe === 'acp' ? {
               catalogs: { kind: 'acp', command: { toolId: 'profile-env', args: [] },
                 selectAuthentication: ({ probe: input }) => ({
-                  methodId: input.nonblankEnvironment?.PROFILE_KEY ? 'profile-auth' : 'missing-auth',
+                  methodId: input.matchesEnvironment?.('PROFILE_MODE', 'profile-mode')
+                    && !input.matchesEnvironment?.('PROFILE_MODE', 'wrong-mode') ? 'profile-auth' : 'missing-auth',
                   metadata: { profileKeyPresent: input.nonblankEnvironment?.PROFILE_KEY === true },
                 }),
               },

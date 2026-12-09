@@ -4,12 +4,15 @@ import {
   KIMI_CODE_API_BASE_ENV,
   GROK_CONNECTED_ACCOUNT_SERVICE,
   GEMINI_CONNECTED_ACCOUNT_SERVICE,
+  GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1,
   GITHUB_CONNECTED_ACCOUNT_SERVICE,
   CLAUDE_CONNECTED_ACCOUNT_SERVICE,
   ANTHROPIC_CONNECTED_ACCOUNT_SERVICE,
   OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE,
   OPENAI_CONNECTED_ACCOUNT_SERVICE,
 } from '@happier-dev/plugin-sdk/connected-accounts';
+
+const geminiAdc = GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1;
 
 export const PI_ANTHROPIC_REQUEST_AUTH_PURPOSE_ID = 'anthropic-model-request' as const;
 export const PI_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID = 'openai-codex-model-request' as const;
@@ -69,8 +72,8 @@ export const PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES = Object.freeze([
   Object.freeze({
     purpose: 'gemini', service: GEMINI_CONNECTED_ACCOUNT_SERVICE,
     native: { providerId: 'google', modelScope: 'google/*', apiKeyEnvironmentKey: 'GEMINI_API_KEY',
-      environmentKeys: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION'],
-      serviceAccount: { providerId: 'google-vertex', fileId: 'google-service-account.json', environmentKey: 'GOOGLE_APPLICATION_CREDENTIALS' } },
+      environmentKeys: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', geminiAdc.vertexEnvironmentKey, geminiAdc.projectEnvironmentKey, geminiAdc.locationEnvironmentKey],
+      serviceAccount: { providerId: 'google-vertex', fileId: geminiAdc.fileId, environmentKey: geminiAdc.fileEnvironmentKey } },
     materializationKinds: Object.freeze(['environment', 'files'] as const), credentialKinds: Object.freeze(['token'] as const),
   }),
   Object.freeze({

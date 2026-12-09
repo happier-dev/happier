@@ -1783,6 +1783,7 @@
 | `./connected-accounts` | `DeviceGrantStepInput` | type | any |
 | `./connected-accounts` | `GEMINI_API_KEY_ENV` | value | any |
 | `./connected-accounts` | `GEMINI_CONNECTED_ACCOUNT_SERVICE` | value | any |
+| `./connected-accounts` | `GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1` | value | any |
 | `./connected-accounts` | `GITHUB_CONNECTED_ACCOUNT_SERVICE` | value | any |
 | `./connected-accounts` | `GITLAB_CONNECTED_ACCOUNT_SERVICE` | value | any |
 | `./connected-accounts` | `GROK_CONNECTED_ACCOUNT_SERVICE` | value | any |

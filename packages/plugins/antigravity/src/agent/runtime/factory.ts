@@ -3,7 +3,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
-import { GEMINI_API_KEY_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
+import { GEMINI_API_KEY_ENV, GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { ANTIGRAVITY_CLI_SYSTEM_TOOL_ID } from '../systemTool.js';
 import { projectAntigravityAutoReview } from './autoReview.js';
 import { createAntigravityBackgroundContinuation } from './backgroundContinuation.js';
@@ -19,7 +19,7 @@ import { resolveAntigravityProfileDir } from './subagents/brainRecords.js';
 import { createAntigravitySubagentWork } from './subagents/subagentWork.js';
 import { resolveAntigravityAcpToolName } from '../normalize/toolNames.js';
 import {
-  ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV,
+  ANTIGRAVITY_ADC_AUTH_ENV, ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV,
 } from '../install/cliRuntime.js';
 import { antigravityCliUpdateRequired, isAntigravityCliAtLeast, readAntigravityCliVersion } from '../install/cliReleases.js';
 import { createAntigravityNativeTerminalSurface } from '../terminal/nativeSurface.js';
@@ -30,12 +30,14 @@ const GEMINI_HOME_ENV = 'GEMINI_HOME';
 const ANTIGRAVITY_VERIFICATION_NOTICE = 'Google needs to verify this Antigravity account before it can be used. '
   + 'Verify it with Google (sign in with this account in the Antigravity app or `agy`), then resend your message.';
 const GEMINI_API_KEY_METHOD = 'gemini-api-key';
+const AGENT_PLATFORM_METHOD = 'agent-platform';
+const geminiAdc = GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1;
 
 /** The one Antigravity launch decision for Sessions, resume and Execution Runs. */
 export type AntigravityLaunch = Readonly<{
-  /** Selected Connected Account (Google OAuth or Gemini API key). */
+  /** Selected Connected Account (Google OAuth or a Gemini credential). */
   connected: boolean;
-  apiKey: boolean;
+  authenticationMethodId: string | null;
   /** Native `--gemini-dir` root; null keeps agy's default `~/.gemini`. */
   geminiDir: string | null;
   launchEnvironment: AgentLaunchEnvironment;
@@ -46,11 +48,30 @@ function nonBlank(value: string | undefined): string | null {
   return value?.trim() ? value : null;
 }
 
+export function resolveAntigravityAuthentication(input: Readonly<{
+  has(key: string): boolean;
+  matches(key: string, value: string): boolean;
+}>): Readonly<{ connected: boolean; methodId: string | null }> {
+  const apiKey = input.has(GEMINI_API_KEY_ENV);
+  const selectedOauth = input.matches(ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV, '1');
+  const serviceAccount = input.matches(geminiAdc.vertexEnvironmentKey, '1');
+  if (serviceAccount && ![geminiAdc.fileEnvironmentKey, geminiAdc.projectEnvironmentKey, geminiAdc.locationEnvironmentKey].every(input.has)) {
+    throw new PluginError({
+      code: 'antigravity_service_account_unavailable',
+      message: 'Reconnect the selected Gemini service account to prepare its Google Cloud credentials.',
+    });
+  }
+  if (serviceAccount) return { connected: true, methodId: AGENT_PLATFORM_METHOD };
+  if (apiKey) return { connected: true, methodId: GEMINI_API_KEY_METHOD };
+  if (selectedOauth) return { connected: true, methodId: null };
+  return { connected: false, methodId: input.matches(ANTIGRAVITY_ADC_AUTH_ENV, 'true') ? AGENT_PLATFORM_METHOD : null };
+}
+
 /** The one native authentication decision for an opened agy process (Sessions, Execution Runs and preflight). */
 export function selectAntigravityAuthentication(input: Readonly<{
   agentVersion: string | null | undefined;
   connected: boolean;
-  apiKey: boolean;
+  methodId: string | null;
 }>): Readonly<{ methodId: string }> | null {
   const { agentVersion } = input;
   if (input.connected && !isAntigravityCliAtLeast(agentVersion, 'connectedAccounts')) {
@@ -61,30 +82,31 @@ export function selectAntigravityAuthentication(input: Readonly<{
     throw antigravityCliUpdateRequired(agentVersion, 'sessions', 'for Happier sessions');
   }
   // OAuth reads the profile token file; machine sign-in keeps agy's own selection.
-  return input.apiKey ? { methodId: GEMINI_API_KEY_METHOD } : null;
+  return input.methodId ? { methodId: input.methodId } : null;
 }
 
 export function resolveAntigravityLaunch(input: Readonly<{
   launchEnvironment?: AgentLaunchEnvironment;
-  /** Inherited GEMINI_HOME read through the host; native agy ignores the variable itself. */
-  inheritedGeminiHome?: string;
+  inheritedEnvironment?: Readonly<Record<string, string>>;
   /** Reports a conversation store whose recorded turn error could not be read. */
   onTurnErrorRecordUnreadable?: (reason: string) => void;
 }>): AntigravityLaunch {
   const values = input.launchEnvironment?.values ?? {};
   const unset = input.launchEnvironment?.unset ?? [];
-  const apiKey = nonBlank(values[GEMINI_API_KEY_ENV]) !== null;
-  const connected = apiKey || values[ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV] === '1';
-  // A Connected Account always runs in its host-materialized home. Gemini API-key
-  // authentication persists its method into the profile, so it must never touch
-  // the machine profile or another account's profile.
+  const { connected, methodId } = resolveAntigravityAuthentication({
+    has: key => nonBlank(values[key]) !== null,
+    matches: (key, value) => (values[key] ?? (
+      key === ANTIGRAVITY_ADC_AUTH_ENV && !unset.includes(key) ? input.inheritedEnvironment?.[key] : undefined
+    )) === value,
+  });
+  // agy may persist the method. Keep selected authentication in its own profile.
   const materializedHome = Object.hasOwn(values, GEMINI_HOME_ENV) ? nonBlank(values[GEMINI_HOME_ENV]) : null;
   if (connected && !materializedHome) {
     throw new PluginError({ code: 'antigravity_connected_home_unavailable',
       message: 'The selected Antigravity account has no private profile on this machine. Select the account again to prepare it.' });
   }
   const geminiDir = materializedHome
-    ?? (unset.includes(GEMINI_HOME_ENV) ? null : nonBlank(input.inheritedGeminiHome));
+    ?? (unset.includes(GEMINI_HOME_ENV) ? null : nonBlank(input.inheritedEnvironment?.[GEMINI_HOME_ENV]));
   const launchEnvironment: AgentLaunchEnvironment = connected
     ? { values: { ...values, [ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV]: '1' }, unset: unset.filter(key => key !== ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV) }
     // Machine sign-in keeps agy's own keyring selection.
@@ -93,7 +115,7 @@ export function resolveAntigravityLaunch(input: Readonly<{
         unset: [...new Set([...unset, ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV])],
       };
   return {
-    connected, apiKey, geminiDir, launchEnvironment,
+    connected, authenticationMethodId: methodId, geminiDir, launchEnvironment,
     options: {
       transport: {
         kind: 'stdio',
@@ -106,7 +128,7 @@ export function resolveAntigravityLaunch(input: Readonly<{
         delivery: { steerByPrompt: true },
         managedHookFiles: createAntigravityManagedHookFiles(geminiDir),
         auth: {
-          selectMethod: ({ agentVersion }) => selectAntigravityAuthentication({ agentVersion, connected, apiKey }),
+          selectMethod: ({ agentVersion }) => selectAntigravityAuthentication({ agentVersion, connected, methodId }),
         },
         modelConfigOptionId: ANTIGRAVITY_MODEL_CONFIG_ID,
         models: antigravityModelControls,
@@ -130,8 +152,8 @@ export function resolveAntigravityLaunch(input: Readonly<{
   };
 }
 
-function readInheritedGeminiHome(context: Readonly<{ services?: { exec?: { readEnvironment?(keys: readonly string[]): Readonly<Record<string, string>> } } }>): string | undefined {
-  return context.services?.exec?.readEnvironment?.([GEMINI_HOME_ENV])[GEMINI_HOME_ENV];
+function readInheritedAntigravityEnvironment(context: Readonly<{ services?: { exec?: { readEnvironment?(keys: readonly string[]): Readonly<Record<string, string>> } } }>) {
+  return context.services?.exec?.readEnvironment?.([GEMINI_HOME_ENV, ANTIGRAVITY_ADC_AUTH_ENV]);
 }
 
 export const createAntigravityAgentRuntime: AgentRuntimeFactory = () => ({
@@ -139,7 +161,7 @@ export const createAntigravityAgentRuntime: AgentRuntimeFactory = () => ({
   sessions: {
     async open(request, context) {
       const launch = resolveAntigravityLaunch({
-        launchEnvironment: request.launchEnvironment, inheritedGeminiHome: readInheritedGeminiHome(context),
+        launchEnvironment: request.launchEnvironment, inheritedEnvironment: readInheritedAntigravityEnvironment(context),
         onTurnErrorRecordUnreadable: reason => context.services.logger.warn('[antigravity] Turn error record unreadable', { reason }),
       });
       if (request.kind === 'resume') {
@@ -148,7 +170,7 @@ export const createAntigravityAgentRuntime: AgentRuntimeFactory = () => ({
       const definition = launch.options.definition;
       // A connected Google account whose verification failure carried no link is told where to verify;
       // Happier never asks Google for the link.
-      const sessionUpdates = launch.connected && !launch.apiKey && definition?.sessionUpdates ? {
+      const sessionUpdates = launch.connected && launch.authenticationMethodId === null && definition?.sessionUpdates ? {
         ...definition.sessionUpdates,
         projectOutputDiagnostic(text: string, turn?: Readonly<{ providerSessionId: string | null; turnText?: string }>) {
           const diagnostic = definition.sessionUpdates?.projectOutputDiagnostic?.(text, turn) ?? null;
@@ -175,7 +197,7 @@ export const createAntigravityAgentRuntime: AgentRuntimeFactory = () => ({
     executionRunContextV1: {
       async open(request, context) {
         const launch = resolveAntigravityLaunch({
-          launchEnvironment: request.launchEnvironment, inheritedGeminiHome: readInheritedGeminiHome(context),
+          launchEnvironment: request.launchEnvironment, inheritedEnvironment: readInheritedAntigravityEnvironment(context),
           onTurnErrorRecordUnreadable: reason => context.services.logger.warn('[antigravity] Turn error record unreadable', { reason }),
         });
         return await context.protocols.acp.openExecutionRunV1({ ...request, launchEnvironment: launch.launchEnvironment }, launch.options);

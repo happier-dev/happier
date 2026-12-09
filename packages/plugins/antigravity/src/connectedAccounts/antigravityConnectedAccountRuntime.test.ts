@@ -52,14 +52,17 @@ function response(status: number, body: unknown, finalUrl = 'https://oauth2.goog
 }
 
 describe('Antigravity qualified Connected Account', () => {
-  it('declares the shared Gemini API-key account for native ACP authentication', () => {
+  it('declares both forms of the shared Gemini account for native ACP authentication', () => {
     const agent = PLUGIN_MANIFEST.contributes.agents.find(({ id }) => id === ANTIGRAVITY_AGENT_ID);
-    expect(agent?.connectedAccounts).toContainEqual({
+    expect(agent?.connectedAccounts).toEqual(expect.arrayContaining([expect.objectContaining({
       purpose: 'gemini-api-key', service: GEMINI_CONNECTED_ACCOUNT_SERVICE,
-      required: false, materializationKinds: ['environment'], credentialKinds: ['token'],
-    });
+      required: false, materializationKinds: ['environment', 'files'], credentialKinds: ['token'],
+    })]));
     expect(antigravityConnectedAccountLaunch.environmentUses)
       .toContainEqual({ purpose: 'gemini-api-key', environmentKey: GEMINI_API_KEY_ENV });
+    expect(antigravityConnectedAccountLaunch.fileEnvironmentUses).toContainEqual({
+      purpose: 'gemini-api-key', fileId: 'google-service-account.json', environmentKey: 'GOOGLE_APPLICATION_CREDENTIALS',
+    });
   });
   it.each([
     { kind: 'httpHeaders', origin: 'https://daily-cloudcode-pa.googleapis.com', headerNames: ['authorization'] },

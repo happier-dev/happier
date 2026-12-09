@@ -8,9 +8,12 @@ import {
   KIMI_CODE_API_BASE_ENV,
   GROK_CONNECTED_ACCOUNT_SERVICE,
   GEMINI_CONNECTED_ACCOUNT_SERVICE,
+  GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1,
   GITHUB_CONNECTED_ACCOUNT_SERVICE,
   CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1,
 } from '@happier-dev/plugin-sdk/connected-accounts';
+
+const geminiAdc = GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1;
 
 type OhMyPiNativeAccountRoute = Readonly<{
   nativeProvider: string;
@@ -56,9 +59,9 @@ export const OH_MY_PI_CONNECTED_ACCOUNT_PURPOSES: readonly OhMyPiConnectedAccoun
   purpose: 'gemini',
   service: GEMINI_CONNECTED_ACCOUNT_SERVICE,
   nativeRoutes: [{ nativeProvider: 'google', materializationKey: 'GEMINI_API_KEY', launchEnvironmentKey: 'GEMINI_API_KEY' }],
-  additionalEnvironmentKeys: ['GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION'],
+  additionalEnvironmentKeys: [geminiAdc.vertexEnvironmentKey, geminiAdc.projectEnvironmentKey, geminiAdc.locationEnvironmentKey],
   clearEnvironmentKeys: ['GOOGLE_API_KEY'],
-  fileCredential: { fileId: 'google-service-account.json', environmentKey: 'GOOGLE_APPLICATION_CREDENTIALS' },
+  fileCredential: { fileId: geminiAdc.fileId, environmentKey: geminiAdc.fileEnvironmentKey },
   credentialKinds: ['token'],
 }, {
   purpose: 'kimi-code',

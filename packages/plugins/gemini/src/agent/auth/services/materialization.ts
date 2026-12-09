@@ -2,6 +2,7 @@ import { join } from 'node:path';
 
 import {
   defineAuthMaterialization as defineConnectedServiceAuthMaterialization,
+  GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1,
   parseCredentialRecord as readConnectedServiceCredentialRecord,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 
@@ -10,14 +11,15 @@ import { importGeminiChatSessionForResume } from '../../connectedServices/chatSe
 const geminiAuthMaterialization = defineConnectedServiceAuthMaterialization([
   { serviceId: 'gemini', inputKey: 'gemini' },
 ] as const);
+const geminiAdc = GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1;
 
 export const GEMINI_SUPPORTED_CONNECTED_SERVICE_IDS = geminiAuthMaterialization.serviceIds;
 export const GEMINI_MATERIALIZED_HOME_CREDENTIAL_ENTRIES = Object.freeze([
   'GEMINI_API_KEY',
   'GOOGLE_API_KEY',
-  'GOOGLE_GENAI_USE_VERTEXAI',
-  'GOOGLE_CLOUD_PROJECT',
-  'GOOGLE_CLOUD_LOCATION',
+  geminiAdc.vertexEnvironmentKey,
+  geminiAdc.projectEnvironmentKey,
+  geminiAdc.locationEnvironmentKey,
 ] as const);
 
 type GeminiConnectedServiceId = typeof GEMINI_SUPPORTED_CONNECTED_SERVICE_IDS[number];
@@ -68,18 +70,18 @@ function readGoogleGenAiVertexMetadataEnv(raw: unknown): Record<string, string> 
   const project = readString(vertex.project)
     ?? readString(vertex.projectId)
     ?? readString(vertex.googleCloudProject)
-    ?? readString(vertex.GOOGLE_CLOUD_PROJECT);
+    ?? readString(vertex[geminiAdc.projectEnvironmentKey]);
   const location = readString(vertex.location)
     ?? readString(vertex.googleCloudLocation)
-    ?? readString(vertex.GOOGLE_CLOUD_LOCATION);
+    ?? readString(vertex[geminiAdc.locationEnvironmentKey]);
   const apiKey = readString(vertex.apiKey)
     ?? readString(vertex.googleApiKey)
     ?? readString(vertex.GOOGLE_API_KEY);
 
   return {
-    GOOGLE_GENAI_USE_VERTEXAI: '1',
-    ...(project ? { GOOGLE_CLOUD_PROJECT: project } : {}),
-    ...(location ? { GOOGLE_CLOUD_LOCATION: location } : {}),
+    [geminiAdc.vertexEnvironmentKey]: '1',
+    ...(project ? { [geminiAdc.projectEnvironmentKey]: project } : {}),
+    ...(location ? { [geminiAdc.locationEnvironmentKey]: location } : {}),
     ...(apiKey ? { GOOGLE_API_KEY: apiKey } : {}),
   };
 }
@@ -136,7 +138,7 @@ export async function materializeGeminiAuthEnvironment(
       }
       : {}),
     GEMINI_FORCE_ENCRYPTED_FILE_STORAGE: 'false',
-    GOOGLE_APPLICATION_CREDENTIALS: '',
+    [geminiAdc.fileEnvironmentKey]: '',
     ...tokenEnv,
   };
   if (process.platform === 'win32' && homeDir) {

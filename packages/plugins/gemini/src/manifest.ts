@@ -1,7 +1,7 @@
 import { createAcpSessionLoadResumeReachabilityProbe } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
+import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HookHandler } from '@happier-dev/plugin-sdk/hooks';
 
 import { GEMINI_ACP_RUNTIME_DEFINITION } from './agent/acp/definition.js';
@@ -193,15 +193,15 @@ export const GEMINI_PLUGIN = definePlugin({
         },
         fileEnvironmentUses: [{
           purpose: 'model_upstream',
-          fileId: 'google-service-account.json',
-          environmentKey: 'GOOGLE_APPLICATION_CREDENTIALS',
+          fileId: GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1.fileId,
+          environmentKey: GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1.fileEnvironmentKey,
         }],
         environmentUses: [
           { purpose: 'model_upstream', environmentKey: 'GEMINI_API_KEY' },
           { purpose: 'model_upstream', environmentKey: 'GOOGLE_API_KEY' },
-          { purpose: 'model_upstream', environmentKey: 'GOOGLE_GENAI_USE_VERTEXAI' },
-          { purpose: 'model_upstream', environmentKey: 'GOOGLE_CLOUD_PROJECT' },
-          { purpose: 'model_upstream', environmentKey: 'GOOGLE_CLOUD_LOCATION' },
+          { purpose: 'model_upstream', environmentKey: GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1.vertexEnvironmentKey },
+          { purpose: 'model_upstream', environmentKey: GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1.projectEnvironmentKey },
+          { purpose: 'model_upstream', environmentKey: GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1.locationEnvironmentKey },
         ],
         stateSharingDescriptor: geminiConnectedServiceStateSharingDescriptor,
         continuity: {

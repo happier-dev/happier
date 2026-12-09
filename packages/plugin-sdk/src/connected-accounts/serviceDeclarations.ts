@@ -18,6 +18,13 @@ export const OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE = Object.freeze({ pluginId: 
 
 export const GEMINI_CONNECTED_ACCOUNT_SERVICE = { pluginId: 'happier.agent.gemini', localId: 'gemini-account' } as const;
 export const GEMINI_API_KEY_ENV = 'GEMINI_API_KEY';
+export const GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1 = Object.freeze({
+  fileId: 'google-service-account.json',
+  fileEnvironmentKey: 'GOOGLE_APPLICATION_CREDENTIALS',
+  vertexEnvironmentKey: 'GOOGLE_GENAI_USE_VERTEXAI',
+  projectEnvironmentKey: 'GOOGLE_CLOUD_PROJECT',
+  locationEnvironmentKey: 'GOOGLE_CLOUD_LOCATION',
+} as const);
 
 export const GROK_CONNECTED_ACCOUNT_SERVICE = Object.freeze({ pluginId: 'happier.agent.grok', localId: 'xai' } as const);
 export const XAI_SELECTED_API_KEY_ENV = 'HAPPIER_CONNECTED_XAI_API_KEY';

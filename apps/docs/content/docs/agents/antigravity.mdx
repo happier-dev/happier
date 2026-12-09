@@ -4,8 +4,8 @@ description: Configure Google's Antigravity in Happier, including the agy CLI, t
 ---
 
 Start an **Antigravity** session in Happier using the `agy` CLI on the selected
-machine. Every session runs `agy acp`: with the machine's own sign-in, or with a
-Connected Account or Gemini API key that Happier keeps in a private profile.
+machine. Every session runs `agy acp` with the machine's own sign-in or a
+Connected Account that Happier keeps in a private profile.
 
 ## Availability
 
@@ -71,6 +71,18 @@ when you start the session. Happier writes that account's token into a private
 the session never falls back to the machine's own sign-in. A Gemini API key also
 runs in its own private profile, because `agy` remembers the API-key sign-in method
 in the profile it uses.
+
+For Google Cloud, select a [Gemini service account](/accounts/connected-services#google-antigravity-in-03-development)
+when you start Antigravity. Happier prepares its credential file on the selected
+machine and tells `agy` to authenticate with Google Agent Platform. This method
+was verified in `agy` 1.5.27.
+
+To use the machine's Application Default Credentials, configure ADC on that
+machine and set `AGY_ADC_AUTH=true` in the Happier Profile. Configure the Google
+Cloud project and location in the `agy` settings or set `GOOGLE_CLOUD_PROJECT`
+and `GOOGLE_CLOUD_LOCATION` in the Profile. For a Workforce Identity Federation
+login, start `agy acp --login` on the machine and follow Google's enterprise
+sign-in instructions. [Google enterprise authentication](https://antigravity.google/docs/enterprise/#adc-headless)
 
 ### Quota and account status
 

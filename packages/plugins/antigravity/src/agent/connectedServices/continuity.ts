@@ -1,21 +1,32 @@
 import type { AgentConnectedAccountLaunchContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { GEMINI_API_KEY_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
+import { GEMINI_API_KEY_ENV, GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 
-import { ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV, ANTIGRAVITY_NATIVE_TOKEN_FILE } from '../install/cliRuntime.js';
+import { ANTIGRAVITY_ADC_AUTH_ENV, ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV, ANTIGRAVITY_NATIVE_TOKEN_FILE } from '../install/cliRuntime.js';
+
+const geminiAdc = GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1;
+const googleCloudEnvironmentKeys = [
+  geminiAdc.vertexEnvironmentKey, geminiAdc.projectEnvironmentKey, geminiAdc.locationEnvironmentKey,
+];
 
 export const antigravityConnectedAccountLaunch: AgentConnectedAccountLaunchContributionV1 = {
   environmentUses: [
     { purpose: 'model_upstream', environmentKey: ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV },
     { purpose: 'gemini-api-key', environmentKey: GEMINI_API_KEY_ENV },
+    ...googleCloudEnvironmentKeys.map(environmentKey => ({ purpose: 'gemini-api-key', environmentKey })),
   ],
+  fileEnvironmentUses: [{
+    purpose: 'gemini-api-key', fileId: geminiAdc.fileId, environmentKey: geminiAdc.fileEnvironmentKey,
+  }],
+  environmentUnsetUses: ['model_upstream', 'gemini-api-key'].flatMap(purpose => [
+    GEMINI_API_KEY_ENV, ANTIGRAVITY_ADC_AUTH_ENV, geminiAdc.fileEnvironmentKey, ...googleCloudEnvironmentKeys,
+  ].map(environmentKey => ({ purpose, environmentKey }))),
   stateSharingDescriptor: {
     nativeHome: {
       environmentKey: 'GEMINI_HOME',
       defaultRelativePath: '.gemini',
       materializedDirectoryName: 'gemini-home',
       groupHome: 'selectedAccount',
-      // Gemini API-key authentication records its method in the profile, so a
-      // key-only launch still gets a private home.
+      // agy can persist the selected authentication method in this profile.
       purposes: ['gemini-api-key'],
     },
     providerSupportStatus: 'supported',

@@ -627,6 +627,8 @@ export type AgentPreflightSessionControlsProbeInputV1 = Readonly<{
   environment: Readonly<Record<string, boolean>>;
   /** Exact nonblank values in the same host-selected environment; values remain private. */
   nonblankEnvironment?: Readonly<Record<string, boolean>>;
+  /** Compare a native configuration flag without exposing the selected environment values. */
+  matchesEnvironment?: (key: string, expected: string) => boolean;
   /** Persisted non-secret settings for the owning Agent, kept account/daemon qualified. */
   pluginSettings?: AgentCliSessionCommandPluginSettingsV1;
   /** Desired native configuration for this temporary Session; values retain their native scalar type. */

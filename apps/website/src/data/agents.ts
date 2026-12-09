@@ -399,7 +399,7 @@ export const UPCOMING_AGENTS: ReadonlyArray<UpcomingAgent> = [
         // The trailing clause here used to read "and we would rather say that
         // than let a search result imply otherwise" — our editorial reasoning,
         // addressed to the reader. The fact stands on its own.
-        note: 'Happier 0.2 already has experimental Antigravity support under the agy command. The separate antigravity integration being developed for v0.3 is not in the current build; see the current Happier docs for agy setup.',
+        note: 'Happier 0.2 already has experimental Antigravity support under the agy command. The separate v0.3 integration adds support for Google Cloud Application Default Credentials and Gemini service accounts. See the Happier docs for setup by version.',
     },
     {
         availability: 'upcoming',
@@ -921,6 +921,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             'Everything about your AWS identity stays where it already was. Happier starts the process on your own computer, carries the conversation to your other devices encrypted, and gets out of the way. There is no gateway between the CLI and AWS, and nothing about your account is copied anywhere.',
             'The computer running it does not have to be the one in front of you. A development box, an EC2 instance or a machine in a cupboard is fine — install the Happier CLI there, start the session, and read it from a phone.',
             'Use device-code sign-in from Kiro settings when the machine running Kiro has no browser.',
+            'In 0.3 development, open External Sessions to browse and import saved Kiro CLI conversations from the Machine that ran them.',
         ],
         faq: [
             {

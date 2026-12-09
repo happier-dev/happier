@@ -297,6 +297,10 @@ The unreleased integration adds **Google Antigravity** as its own Connected
 Account. Sign in with Google through the existing paste-code flow, label each
 account, and choose an account or pool for Antigravity. Gemini credentials are
 separate; connecting the same Google identity to both requires separate sign-ins.
+Antigravity can also use a Gemini API key or Gemini service account selected
+when you start the Session. With a service account, Happier materializes the
+Google Cloud credentials in the selected machine's private account profile and
+uses the native Google Agent Platform sign-in in `agy` 1.5.27.
 
 Selected-account launches run the same `agy acp` as machine sign-in, in a private
 profile that holds only that account's token, while inheriting the machine profile's

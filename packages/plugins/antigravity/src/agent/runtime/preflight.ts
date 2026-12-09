@@ -1,10 +1,8 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { AgentPreflightSessionControlsContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { GEMINI_API_KEY_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
-
 import { ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV } from '../install/cliRuntime.js';
 import { ANTIGRAVITY_CLI_SYSTEM_TOOL_ID } from '../systemTool.js';
-import { resolveAntigravityLaunch, selectAntigravityAuthentication } from './factory.js';
+import { resolveAntigravityAuthentication, resolveAntigravityLaunch, selectAntigravityAuthentication } from './factory.js';
 import { ANTIGRAVITY_MODEL_CONFIG_ID } from './modelControls.js';
 
 function isJsonRecord(value: JsonValue | undefined): value is Readonly<{ [key: string]: JsonValue }> {
@@ -29,11 +27,13 @@ export const ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
     modelConfigOptionId: ANTIGRAVITY_MODEL_CONFIG_ID,
     modelScopedOptionsDiscovery: 'select_each_model' as const,
     selectAuthentication: ({ initializeResult, probe }) => {
-      const apiKey = probe.nonblankEnvironment?.[GEMINI_API_KEY_ENV] === true;
       return selectAntigravityAuthentication({
         agentVersion: readAgentVersion(initializeResult),
-        connected: apiKey || probe.nonblankEnvironment?.[ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV] === true,
-        apiKey,
+        ...resolveAntigravityAuthentication({
+          has: key => probe.nonblankEnvironment?.[key] === true,
+          matches: probe.matchesEnvironment ?? (key => key === ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV
+            && probe.nonblankEnvironment?.[key] === true),
+        }),
       });
     },
   }),

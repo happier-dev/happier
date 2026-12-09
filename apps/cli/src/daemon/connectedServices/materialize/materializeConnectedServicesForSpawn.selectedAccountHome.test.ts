@@ -8,6 +8,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import type { ConnectedAccountRuntimeConfiguration } from '@happier-dev/plugin-sdk/connected-accounts';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
+import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createConnectedAccountPurposeBindingOwner } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
@@ -154,7 +155,7 @@ it('prepares selected Antigravity account homes and preserves copied config and 
       expect(await readFile(join(first!.targetMaterializedRoot!, file), 'utf8')).toBe(`global ${file}`);
     }
     expect(existsSync(join(first!.targetMaterializedRoot!, 'config', 'projects', 'default-cli-project.json'))).toBe(false);
-    expect(await readChild(first)).toEqual({ fileTokens: '1', google: 'user-google', cache: 'user-cache' });
+    expect(await readChild(first)).toEqual({ fileTokens: '1', cache: 'user-cache' });
     expect(await readFile(join(first!.targetMaterializedRoot!, 'antigravity-cli', 'settings.json'), 'utf8')).toBe('{"trustedWorkspaces":[]}');
     const accountAHome = join(resolveConnectedServiceHomeDir({ activeServerDir: join(root, 'server'),
       serviceId: buildQualifiedPluginContributionKey(service), profileId: selectedAccountId, agentId }), nativeHome.materializedDirectoryName!);
@@ -211,6 +212,47 @@ it('prepares selected Antigravity account homes and preserves copied config and 
     await native!.cleanupOnExit!();
   } finally {
     for (const lease of leases) lease.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('delivers the exact selected Gemini ADC file to a private Antigravity launch', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-antigravity-adc-'));
+  const agentId = 'antigravity';
+  const sessionId = 'selected-adc-session';
+  const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({ agentId, contributions: runtime.registry.contributes })!;
+  const scope = declaration.authorizedPurposes?.find(({ purpose }) => purpose.purpose === 'gemini-api-key');
+  if (!scope) throw new Error('Antigravity Gemini account purpose unavailable');
+  const contents = '{"project_id":"selected-project"}';
+  const account = createForegroundPurposeOwnerFixture({
+    consumer: scope.purpose.consumer, service: scope.serviceRefs[0]!, purpose: scope.purpose.purpose,
+    materializeAccount: async ({ request }) => request.kind === 'files'
+      ? { kind: 'files', files: { 'google-service-account.json': new TextEncoder().encode(contents) } }
+      : { kind: 'environment', env: { GOOGLE_GENAI_USE_VERTEXAI: '1', GOOGLE_CLOUD_PROJECT: 'selected-project', GOOGLE_CLOUD_LOCATION: 'global' } },
+  });
+  const bindings = [account.binding];
+  const lease = account.owner.activateSessionPurposeBindings({ sessionId, purposes: declaration.purposes, bindings });
+  let materialized: Awaited<ReturnType<typeof materializeConnectedServicesForSpawn>> = null;
+  try {
+    materialized = await materializeConnectedServicesForSpawn({
+      agentId, materializationKey: sessionId, purposeBindingSessionId: sessionId,
+      activeServerDir: join(root, 'server'), baseDir: join(root, 'materialized'), recordsByServiceId: new Map(),
+      connectedAccountsOwner: account.owner,
+      connectedAccountMaterializationAuthority: { kind: 'qualified', purposeBindings: bindings, requestAuthPurposeBindings: [] },
+      qualifiedPurposeBindingSnapshot: { ...declaration, bindings },
+      processEnv: { GEMINI_HOME: join(root, 'machine') },
+    });
+    expect(materialized?.env).toMatchObject({ GOOGLE_CLOUD_PROJECT: 'selected-project', GOOGLE_CLOUD_LOCATION: 'global' });
+    const file = materialized?.env.GOOGLE_APPLICATION_CREDENTIALS;
+    if (!file) throw new Error('Antigravity process did not receive the selected ADC file');
+    await expect(readFile(file, 'utf8')).resolves.toBe(contents);
+    expect(materialized?.env.GEMINI_HOME).toBe(materialized?.targetMaterializedRoot);
+    expect(materialized?.env.GEMINI_HOME).not.toBe(join(root, 'machine'));
+    expect(materialized?.unsetEnvKeys).toEqual(expect.arrayContaining(['AGY_ADC_AUTH', 'GEMINI_API_KEY']));
+    expect(materialized?.unsetEnvKeys).not.toContain('GOOGLE_APPLICATION_CREDENTIALS');
+  } finally {
+    lease.dispose();
+    await materialized?.cleanupOnExit?.();
     await rm(root, { recursive: true, force: true });
   }
 });

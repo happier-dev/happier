@@ -1,13 +1,16 @@
 import { stat } from 'node:fs/promises';
+import { GEMINI_API_KEY_ENV, GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 
 export const GEMINI_ACP_AUTH_METHOD_ENV = 'HAPPIER_GEMINI_ACP_AUTH_METHOD';
 export const GEMINI_ACP_AUTH_META_ENV = 'HAPPIER_GEMINI_ACP_AUTH_META';
-export const GEMINI_API_KEY_ENV = 'GEMINI_API_KEY';
+export { GEMINI_API_KEY_ENV };
 export const GOOGLE_API_KEY_ENV = 'GOOGLE_API_KEY';
-export const GOOGLE_GENAI_USE_VERTEXAI_ENV = 'GOOGLE_GENAI_USE_VERTEXAI';
-export const GOOGLE_CLOUD_PROJECT_ENV = 'GOOGLE_CLOUD_PROJECT';
-export const GOOGLE_CLOUD_LOCATION_ENV = 'GOOGLE_CLOUD_LOCATION';
+export const {
+  vertexEnvironmentKey: GOOGLE_GENAI_USE_VERTEXAI_ENV,
+  projectEnvironmentKey: GOOGLE_CLOUD_PROJECT_ENV,
+  locationEnvironmentKey: GOOGLE_CLOUD_LOCATION_ENV,
+} = GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1;
 
 function isTruthyEnv(value: string | undefined): boolean {
   const normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
