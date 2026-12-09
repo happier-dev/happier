@@ -18,7 +18,7 @@ export type Copy = Readonly<{
     checkFirstCiFailure: ExampleCopy; checkFirstSentryRegression: ExampleCopy;
     checkFirstDeploymentHealth: ExampleCopy; checkFirstDependencyAdvisory: ExampleCopy;
     checkFirstFlakyTestEvidence: ExampleCopy;
-    notifyWhenSessionBlocked: ExampleCopy; triageSessionQuestions: ExampleCopy;
+    notifyWhenSessionBlocked: ExampleCopy; triageSessionQuestions: ExampleCopy; summarizeArrivedFile: ExampleCopy;
     repairUntilItPasses: ExampleCopy; triageAnIssue: ExampleCopy; morningDigest: ExampleCopy; deployOnPush: ExampleCopy;
     notifyWhenAgentWaits: ExampleCopy; dailySummaryInSession: ExampleCopy; memoryUpkeepInSession: ExampleCopy;
     installDepsInWorktree: ExampleCopy; testAfterEveryTurn: ExampleCopy; noSessions: string;
