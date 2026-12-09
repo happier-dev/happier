@@ -4,6 +4,7 @@ import { AutonomousExchangeStateV1Schema, applyAutonomousExchangeControlV1,
 import { isAutonomousExchangeRootReceiptForAccount } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
 import { pendingDeliveryStatusToPersistence } from './pendingDeliveryPersistence';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 
 import { applyPendingSessionStateChange } from '@/app/session/pending/applyPendingSessionStateChange';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
@@ -11,6 +12,19 @@ import { resolveSessionAccountChangePublications } from '@/app/session/changeTra
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { db } from '@/storage/db';
 import { inTx, transactionResult, TransactionReplayRequiredError } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+
+let resolvedStoredAutonomousExchangeStateSchema: typeof AutonomousExchangeStateV1Schema | null = null;
+function getStoredAutonomousExchangeStateSchema(): typeof AutonomousExchangeStateV1Schema {
+    if (resolvedStoredAutonomousExchangeStateSchema === null) {
+        const stored = createStoredReadSchema(AutonomousExchangeStateV1Schema);
+        void stored._zod;
+        resolvedStoredAutonomousExchangeStateSchema = getResolvedLazyDefinitionValue(
+            stored,
+        ) as typeof AutonomousExchangeStateV1Schema;
+    }
+    return resolvedStoredAutonomousExchangeStateSchema;
+}
 
 type ExchangeResult =
     | Readonly<{ ok: true; state: AutonomousExchangeStateV1; observedRevision: string }>
@@ -40,7 +54,7 @@ export async function readAutonomousExchangeControl(params: Readonly<{
     });
     if (!row) return { ok: false, error: 'not-found' };
     if (row.session.accountId !== params.actorUserId || row.session.archivedAt !== null) return { ok: false, error: 'forbidden' };
-    const state = createStoredReadSchema(AutonomousExchangeStateV1Schema).safeParse(row.autonomousExchangeState);
+    const state = getStoredAutonomousExchangeStateSchema().safeParse(row.autonomousExchangeState);
     if (!isAutonomousExchangeRootReceiptForAccount(row.inputAdmissionReceipt, params.actorUserId, params.sessionId)
         || !state.success || row.autonomousExchangeRootSessionId !== null
             && (row.autonomousExchangeRootSessionId !== params.sessionId || row.autonomousExchangeRootLocalId !== params.originInputLocalId))
@@ -73,7 +87,7 @@ export async function controlAutonomousExchange(params: Readonly<{
                 status: 'queued', OR: params.request.control === 'stop'
                     ? [{ deliveryState: null }, { deliveryState: 'blocked', deliveryBlockedReason: 'autonomous_check_in' }]
                     : [{ deliveryState: 'blocked', deliveryBlockedReason: 'autonomous_check_in' }] },
-            select: { sessionId: true, localId: true, targetExecutionRunId: true,
+            select: { id: true, sessionId: true, localId: true, targetExecutionRunId: true,
                 deliveryState: true },
         });
         const captured = await readUnstarted();
@@ -87,7 +101,7 @@ export async function controlAutonomousExchange(params: Readonly<{
         if (!row) return { result: { ok: false, error: 'not-found' } as const, publications: [] };
         if (row.session.accountId !== params.actorUserId || row.session.archivedAt !== null)
             return { result: { ok: false, error: 'forbidden' } as const, publications: [] };
-        const state = createStoredReadSchema(AutonomousExchangeStateV1Schema).safeParse(row.autonomousExchangeState);
+        const state = getStoredAutonomousExchangeStateSchema().safeParse(row.autonomousExchangeState);
         if (!isAutonomousExchangeRootReceiptForAccount(row.inputAdmissionReceipt, params.actorUserId, params.sessionId)
             || !state.success || row.autonomousExchangeRootSessionId !== null
                 && (row.autonomousExchangeRootSessionId !== params.sessionId || row.autonomousExchangeRootLocalId !== params.originInputLocalId)
@@ -112,13 +126,19 @@ export async function controlAutonomousExchange(params: Readonly<{
         const target = params.request.control === 'stop'
             ? pendingDeliveryStatusToPersistence({ status: 'discarded', reason: 'autonomous_exchange_stopped' })
             : pendingDeliveryStatusToPersistence({ status: 'queued' });
-        for (const pending of unstarted) {
-            await tx.sessionPendingMessage.update({
-                where: { sessionId_localId: { sessionId: pending.sessionId, localId: pending.localId } },
-                data: { ...target, ...(params.request.control === 'stop'
+        if (unstarted.length > 0) {
+            const updateData = {
+                ...target,
+                ...(params.request.control === 'stop'
                     ? { discardedAt: new Date() }
-                    : { providerAction: null }) },
-            });
+                    : { providerAction: null }),
+            };
+            for (const ids of portableQueryChunks({ values: unstarted.map(pending => pending.id), bindingsPerValue: 1, fixedBindings: 8 })) {
+                await tx.sessionPendingMessage.updateMany({
+                    where: { id: { in: [...ids] } },
+                    data: updateData,
+                });
+            }
         }
         const bySession = new Map<string, { total: number; blocked: number }>();
         const byRun = new Map<string, { sessionId: string; runId: string }>();

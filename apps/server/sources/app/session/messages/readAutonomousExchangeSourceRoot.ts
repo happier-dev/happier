@@ -1,9 +1,36 @@
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { SessionInputAdmissionReceiptV1Schema, type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { Tx } from '@/storage/inTx';
 import type { AutonomousExchangeRootV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
+
+let resolvedStoredReceiptSchema: typeof SessionInputAdmissionReceiptV1Schema | null = null;
+function getStoredReceiptSchema(): typeof SessionInputAdmissionReceiptV1Schema {
+    if (resolvedStoredReceiptSchema === null) {
+        const stored = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema);
+        void stored._zod;
+        resolvedStoredReceiptSchema = getResolvedLazyDefinitionValue(
+            stored,
+        ) as typeof SessionInputAdmissionReceiptV1Schema;
+    }
+    return resolvedStoredReceiptSchema;
+}
+
+let resolvedStoredAddressingSchema: typeof DiscussionMessageAddressingV1Schema | null = null;
+function getStoredAddressingSchema(): typeof DiscussionMessageAddressingV1Schema {
+    if (resolvedStoredAddressingSchema === null) {
+        const stored = createStoredReadSchema(DiscussionMessageAddressingV1Schema);
+        void stored._zod;
+        resolvedStoredAddressingSchema = getResolvedLazyDefinitionValue(
+            stored,
+        ) as typeof DiscussionMessageAddressingV1Schema;
+    }
+    return resolvedStoredAddressingSchema;
+}
+
+const LATEST_PERSON_SCAN_PAGE_SIZE = 32;
 
 export const AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT = {
     localId: true,
@@ -28,7 +55,7 @@ type SourceInput = Readonly<{
 export type AutonomousExchangeRoot = AutonomousExchangeRootV1;
 
 export function readAutonomousExchangeRootReceiptForAccount(value: unknown, accountId: string, sessionId: string): SessionInputAdmissionReceiptV1 | null {
-    const receipt = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(value);
+    const receipt = getStoredReceiptSchema().safeParse(value);
     return receipt.success && (receipt.data.issuer === 'authenticatedAccount'
         ? receipt.data.actorAccountId === accountId
         : receipt.data.admittedTarget?.accountId === accountId && receipt.data.admittedTarget.sessionId === sessionId)
@@ -67,22 +94,27 @@ export async function readReceiverAutonomousExchangeRootInTx(tx: Tx, input: Read
     if (input.selection === 'latest_person') {
         // Run wakes belong to the receiving person's exchange, not the root
         // inherited by a later agent input. Follow notices are not person input.
+        const receiptSchema = getStoredReceiptSchema();
         let beforeSeq: number | undefined;
         while (true) {
-            const candidate = await tx.sessionMessage.findFirst({
+            const candidates = await tx.sessionMessage.findMany({
                 where: { sessionId: input.sessionId, targetExecutionRunId: null, sidechainId: null, authorAccountId: input.accountId,
                     messageRole: 'user', localId: { not: null }, autonomousExchangeCause: null,
                     ...(beforeSeq === undefined ? {} : { seq: { lt: beforeSeq } }) },
                 orderBy: { seq: 'desc' },
+                take: LATEST_PERSON_SCAN_PAGE_SIZE,
                 select: { seq: true, localId: true, inputAdmissionReceipt: true },
             });
-            if (!candidate) return null;
-            const receipt = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(candidate.inputAdmissionReceipt);
-            if (candidate.localId && receipt.success && receipt.data.issuer === 'authenticatedAccount'
-                && receipt.data.actorAccountId === input.accountId && isDirectAutonomousExchangeRootReceipt(receipt.data)) {
-                return { sessionId: input.sessionId, localId: candidate.localId };
+            if (candidates.length === 0) return null;
+            for (const candidate of candidates) {
+                const receipt = receiptSchema.safeParse(candidate.inputAdmissionReceipt);
+                if (candidate.localId && receipt.success && receipt.data.issuer === 'authenticatedAccount'
+                    && receipt.data.actorAccountId === input.accountId && isDirectAutonomousExchangeRootReceipt(receipt.data)) {
+                    return { sessionId: input.sessionId, localId: candidate.localId };
+                }
             }
-            beforeSeq = candidate.seq;
+            if (candidates.length < LATEST_PERSON_SCAN_PAGE_SIZE) return null;
+            beforeSeq = candidates[candidates.length - 1]!.seq;
         }
     }
     const current = await tx.sessionMessage.findFirst({
@@ -146,7 +178,7 @@ export async function readAutonomousExchangeSourceRoot(input: Readonly<{
             && sourceInput.localId === deriveDiscussionFollowInputLocalIdV1(addressing)) {
             const question = await input.tx.discussionMessage.findUnique({ where: { id: addressing.messageId },
                 select: { discussionId: true, seq: true, producerV1: true, addressingV1: true } });
-            const addressed = createStoredReadSchema(DiscussionMessageAddressingV1Schema).safeParse(question?.addressingV1);
+            const addressed = getStoredAddressingSchema().safeParse(question?.addressingV1);
             if (question && question.discussionId === addressing.discussionId && question.seq === addressing.throughSeq
                 && question.producerV1 === null && addressed.success && addressed.data.throughSeq === addressing.throughSeq
                 && addressed.data.participantSessionIds.includes(input.sourceSessionId)

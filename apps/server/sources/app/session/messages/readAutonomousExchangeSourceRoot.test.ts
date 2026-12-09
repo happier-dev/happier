@@ -82,14 +82,17 @@ describe('autonomous exchange source root', () => {
     it.each([true, false])('selects only the receiver person root for Run wake, not a later inherited agent root (person: %s)', async hasPerson => {
         // Database boundary: the latest user-role row is an agent continuation,
         // followed by the older protected person input (or no person input).
-        const findFirst = vi.fn().mockResolvedValueOnce({ seq: 2, localId: 'agent-input',
-            inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
-            autonomousExchangeRootSessionId: 'another-session', autonomousExchangeRootLocalId: 'foreign-root' })
-            .mockResolvedValueOnce(hasPerson ? { seq: 1, localId: 'person-input',
+        const findMany = vi.fn().mockResolvedValueOnce([
+            { seq: 2, localId: 'agent-input',
+                inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
+                autonomousExchangeRootSessionId: 'another-session', autonomousExchangeRootLocalId: 'foreign-root' },
+            ...(hasPerson ? [{ seq: 1, localId: 'person-input',
                 inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'receiver-account', sessionRelationship: 'owner' },
-                autonomousExchangeRootSessionId: null, autonomousExchangeRootLocalId: null } : null);
-        const tx = { sessionMessage: { findFirst } } as unknown as Tx;
+                autonomousExchangeRootSessionId: null, autonomousExchangeRootLocalId: null }] : []),
+        ]);
+        const tx = { sessionMessage: { findMany } } as unknown as Tx;
         expect(await readReceiverAutonomousExchangeRootInTx(tx, { accountId: 'receiver-account', sessionId: 'receiver-session',
             selection: 'latest_person' })).toEqual(hasPerson ? { sessionId: 'receiver-session', localId: 'person-input' } : null);
+        expect(findMany).toHaveBeenCalledTimes(1);
     });
 });

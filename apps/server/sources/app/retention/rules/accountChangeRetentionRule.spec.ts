@@ -53,13 +53,15 @@ describe('accountChangeRetentionRule', () => {
     });
 
     it('advances changesFloor only to the highest cursor that was actually deleted', async () => {
-        findMany.mockResolvedValueOnce([
-            { accountId: 'owner-a', kind: 'session', entityId: 'a-1', cursor: 1 },
-            { accountId: 'owner-a', kind: 'session', entityId: 'a-2', cursor: 2 },
-        ]);
-        deleteMany
-            .mockResolvedValueOnce({ count: 1 })
-            .mockResolvedValueOnce({ count: 0 });
+        findMany
+            .mockResolvedValueOnce([
+                { accountId: 'owner-a', kind: 'session', entityId: 'a-1', cursor: 1 },
+                { accountId: 'owner-a', kind: 'session', entityId: 'a-2', cursor: 2 },
+            ])
+            .mockResolvedValueOnce([
+                { kind: 'session', entityId: 'a-1', cursor: 1 },
+            ]);
+        deleteMany.mockResolvedValueOnce({ count: 1 });
         updateMany.mockResolvedValueOnce({ count: 1 });
 
         const { runAccountChangeRetentionRule } = retentionRule;
@@ -71,22 +73,14 @@ describe('accountChangeRetentionRule', () => {
         });
 
         expect(result.deleted).toBe(1);
-        expect(deleteMany).toHaveBeenNthCalledWith(1, {
+        expect(deleteMany).toHaveBeenCalledTimes(1);
+        expect(deleteMany).toHaveBeenCalledWith({
             where: {
                 accountId: 'owner-a',
-                kind: 'session',
-                entityId: 'a-1',
-                cursor: 1,
                 changedAt: { lt: new Date('2025-01-01T00:00:00.000Z') },
-            },
-        });
-        expect(deleteMany).toHaveBeenNthCalledWith(2, {
-            where: {
-                accountId: 'owner-a',
-                kind: 'session',
-                entityId: 'a-2',
-                cursor: 2,
-                changedAt: { lt: new Date('2025-01-01T00:00:00.000Z') },
+                OR: [
+                    { kind: 'session', entityId: 'a-1', cursor: 1 },
+                ],
             },
         });
         expect(updateMany).toHaveBeenCalledWith({

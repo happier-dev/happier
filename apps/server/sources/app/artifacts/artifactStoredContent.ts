@@ -16,6 +16,9 @@ import type { EffectiveAccountEncryptionMode } from "@/app/encryption/accountEnc
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { decryptString, encryptString } from "@/modules/encrypt";
 
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
+
 const ArtifactDbSealedContentV1Schema = createStoredReadSchema(z.strictObject({
     t: z.literal("sealed_v1"),
     c: z.string().check(z.minLength(1)),
@@ -97,7 +100,7 @@ export function artifactStoredContentMatchesAccountMode(params: Readonly<{
     kind?: string | null;
 }>): boolean {
     const plain = isPlainArtifactDataKeyBytes(params.dataEncryptionKey);
-    if (!artifactDataKeyMatchesAccountMode(params)) return false;
+    if ((params.mode === "plain") !== plain) return false;
     if (plain) {
         return plain
             && isPlainStoredContent(params.header)
@@ -139,13 +142,13 @@ export function storePlainArtifactDbBytes(params: Readonly<{
         return copyBytes(params.content);
     }
 
-    const plaintext = new TextDecoder().decode(params.content);
+    const plaintext = UTF8_DECODER.decode(params.content);
     const ciphertext = encryptString(artifactStoragePath(params), plaintext);
     const wrapper = JSON.stringify({
         t: "sealed_v1",
         c: privacyKit.encodeBase64(copyBytes(ciphertext)),
     });
-    return new TextEncoder().encode(wrapper);
+    return UTF8_ENCODER.encode(wrapper);
 }
 
 export function openArtifactStoredContentBytes(params: Readonly<{
@@ -157,7 +160,7 @@ export function openArtifactStoredContentBytes(params: Readonly<{
     content: Uint8Array;
 }>): Uint8Array<ArrayBuffer> | null {
     const plain = isPlainArtifactDataKeyBytes(params.dataEncryptionKey);
-    if (!artifactDataKeyMatchesAccountMode(params)) return null;
+    if ((params.mode === "plain") !== plain) return null;
     if (!plain) {
         if (isPlainStoredContent(params.content)) return null;
         return copyBytes(params.content);
@@ -168,7 +171,7 @@ export function openArtifactStoredContentBytes(params: Readonly<{
 
     try {
         const wrapper = ArtifactDbSealedContentV1Schema.safeParse(
-            JSON.parse(new TextDecoder().decode(params.content)),
+            JSON.parse(UTF8_DECODER.decode(params.content)),
         );
         if (!wrapper.success) return null;
 
@@ -177,7 +180,7 @@ export function openArtifactStoredContentBytes(params: Readonly<{
             artifactStoragePath(params),
             copyBytes(ciphertext),
         );
-        const opened = new TextEncoder().encode(plaintext);
+        const opened = UTF8_ENCODER.encode(plaintext);
         return isPlainStoredContent(opened) ? opened : null;
     } catch {
         return null;

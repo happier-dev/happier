@@ -1,6 +1,7 @@
 import type { ReorderSessionOrganizationRequest, ReorderSessionOrganizationResponse } from '@happier-dev/protocol/sessions/organization/mutations';
 
 import { inTx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { hashSessionOrganizationKey } from "./hashKeys";
 import { acquireSessionOrganizationMutationAdmissionInTx, markSessionOrganizationChanged } from "./changes";
 import { mapSessionOrganizationOrderEntry } from "./organizationSnapshot";
@@ -57,8 +58,29 @@ export async function reorderSessionPinsInTx(tx: SessionOrganizationTx, params: 
     }
 
     const reorderedEntries: ReorderSessionOrganizationRequest["entries"] = [];
+    const uniqueSessionIds = [...new Set(params.request.entries.map((entry) => entry.itemKey))];
+    const pinnedSortKeys = new Map<string, string | null>();
+    for (const ids of portableQueryChunks({ values: uniqueSessionIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        const existingPins = await tx.sessionPin.findMany({
+            where: {
+                accountId: params.accountId,
+                sessionId: { in: [...ids] },
+                OR: [{ listPinned: true }, { railPinned: true }],
+            },
+            select: { sessionId: true, sortKey: true },
+        });
+        for (const pin of existingPins) {
+            pinnedSortKeys.set(pin.sessionId, pin.sortKey);
+        }
+    }
+
     for (const entry of params.request.entries) {
         // Ordering cannot mint membership, including after a last-unpin commits.
+        if (!pinnedSortKeys.has(entry.itemKey)) continue;
+        if (pinnedSortKeys.get(entry.itemKey) === entry.sortKey) {
+            reorderedEntries.push(entry);
+            continue;
+        }
         const updated = await tx.sessionPin.updateMany({
             where: {
                 accountId: params.accountId,
@@ -69,7 +91,10 @@ export async function reorderSessionPinsInTx(tx: SessionOrganizationTx, params: 
                 sortKey: entry.sortKey,
             },
         });
-        if (updated.count > 0) reorderedEntries.push(entry);
+        if (updated.count > 0) {
+            pinnedSortKeys.set(entry.itemKey, entry.sortKey);
+            reorderedEntries.push(entry);
+        }
     }
 
     if (reorderedEntries.length > 0) {

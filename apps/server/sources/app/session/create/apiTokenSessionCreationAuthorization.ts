@@ -1,4 +1,3 @@
-import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import { ApiTokenOperationError } from "@/app/auth/auth";
@@ -25,6 +24,15 @@ import { hasCurrentSessionActionRpcSourceBindingInTx } from '@/app/api/socket/se
 import { readDiscussionSecondOpinionModelChildV1 } from '@happier-dev/protocol/discussions/secondOpinionActions';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { beforeAccountChangePublication } from '@/app/changes/markAccountChanged';
+
+const MACHINE_BIRTH_AUTH_SELECT = {
+    id: true,
+    accountId: true,
+    installationId: true,
+    installationPublicKey: true,
+    revokedAt: true,
+    replacedByMachineId: true,
+} as const;
 
 /** A typed, request-local native birth proof; the original signed binding is never rewritten. */
 export type SessionCreationExecutionAuthorization = ExternalActionExecutionAuthorizationBindingV1 | Readonly<{
@@ -75,7 +83,10 @@ async function isDeploymentPrepareBirthInTx(tx: Tx, accountId: string,
         || sourceExecution.params !== undefined && typeof sourceExecution.params !== 'string') return false;
     // Root admission already chose this installation. Birth verifies its current
     // key and custody, without introducing another permission decision.
-    const machine = await tx.machine.findUnique({ where: { id: binding.machineId } }).then(decodeMachineStoredContent);
+    const machine = await tx.machine.findUnique({
+        where: { id: binding.machineId },
+        select: { accountId: true, installationId: true, installationPublicKey: true },
+    });
     return !!machine?.installationPublicKey && machine.installationId === binding.installationId
         && machine.accountId === binding.custodianAccountId
         && verifyExternalActionMachineRpcRequestV1({ reviewedChild: execution.reviewedChild,
@@ -115,12 +126,26 @@ async function isCurrentDiscussionModelBirthInTx(tx: Tx, accountId: string,
         if (!derived?.spawn || !sameStrictJsonValue(derived.spawn.discussionParticipant, ref.data)
             || discussion.creationLocalId !== derived.root.retry.creationLocalId) return false;
     }
-    const [source, target, admission, sourceAdmission] = await Promise.all([
-        tx.machine.findUnique({ where: { id: binding.machineId } }).then(decodeMachineStoredContent),
-        tx.machine.findUnique({ where: { id: machineAdmission.machineId } }).then(decodeMachineStoredContent),
+    const sameMachine = binding.machineId === machineAdmission.machineId;
+    const [machines, admission, separateSourceAdmission] = await Promise.all([
+        sameMachine
+            ? tx.machine.findUnique({
+                where: { id: binding.machineId },
+                select: MACHINE_BIRTH_AUTH_SELECT,
+            }).then(row => (row ? [row] : []))
+            : tx.machine.findMany({
+                where: { id: { in: [binding.machineId, machineAdmission.machineId] } },
+                select: MACHINE_BIRTH_AUTH_SELECT,
+            }),
         resolveMachineAdmissionInTx(tx, { actorAccountId: accountId, machineId: machineAdmission.machineId, requiredRole: 'use' }),
-        resolveMachineAdmissionInTx(tx, { actorAccountId: accountId, machineId: binding.machineId, requiredRole: 'use' }),
+        sameMachine
+            ? Promise.resolve(null)
+            : resolveMachineAdmissionInTx(tx, { actorAccountId: accountId, machineId: binding.machineId, requiredRole: 'use' }),
     ]);
+    const sourceAdmission = separateSourceAdmission ?? admission;
+    const machineById = new Map(machines.map(machine => [machine.id, machine]));
+    const source = machineById.get(binding.machineId) ?? null;
+    const target = machineById.get(machineAdmission.machineId) ?? null;
     if (!source?.installationPublicKey || !target?.installationPublicKey
         || classifyMachineAvailabilityState(source) !== 'available' || classifyMachineAvailabilityState(target) !== 'available'
         || source.installationId !== binding.installationId || target.installationId !== machineAdmission.installationId

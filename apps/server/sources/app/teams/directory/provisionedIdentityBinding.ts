@@ -1,4 +1,5 @@
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { acquireTeamMutationAccountAdmissionInTx } from "../memberships/sessionAccessEffects";
 
 import { applyReadyDirectorySourceFactsForAccountInTx } from "./directoryProjectionRepository";
@@ -80,6 +81,7 @@ export async function readDirectoryProvisionedIdentityCandidatesInTx(
         },
         orderBy: [{ directorySourceId: "asc" }, { externalUserId: "asc" }],
     });
+    if (candidates.length === 0) return [];
     const ready: Array<Readonly<{
         id: string;
         directorySourceId: string;
@@ -187,27 +189,36 @@ export async function bindDirectoryProvisionedIdentitiesInTx(
     await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.accountId], affectedAccountIds: [input.accountId], membershipChange: { kind: "teamMembership", teamId: input.teamId } });
     const candidates = await readDirectoryProvisionedIdentityCandidatesInTx(tx, input);
 
-    const ambiguousSourceIds = new Set(
-        candidates
-            .map((candidate) => candidate.directorySourceId)
-            .filter((sourceId, index, all) => all.indexOf(sourceId) !== index),
-    );
+    const seenSourceIds = new Set<string>();
+    const ambiguousSourceIds = new Set<string>();
+    for (const candidate of candidates) {
+        if (seenSourceIds.has(candidate.directorySourceId)) {
+            ambiguousSourceIds.add(candidate.directorySourceId);
+        } else {
+            seenSourceIds.add(candidate.directorySourceId);
+        }
+    }
 
+    const unboundIdentityIds: string[] = [];
     const boundIdentityIds: string[] = [];
     const sourceIds: string[] = [];
     for (const candidate of candidates) {
         if (ambiguousSourceIds.has(candidate.directorySourceId)) continue;
         if (candidate.boundAccountId !== null && candidate.boundAccountId !== input.accountId) continue;
         if (candidate.boundAccountId === null) {
-            await tx.teamProvisionedIdentity.update({
-                where: { id: candidate.id },
-                data: { boundAccountId: input.accountId },
-            });
+            unboundIdentityIds.push(candidate.id);
         }
         boundIdentityIds.push(candidate.id);
         sourceIds.push(candidate.directorySourceId);
     }
     if (boundIdentityIds.length === 0) return UNBOUND;
+
+    for (const ids of portableQueryChunks({ values: unboundIdentityIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        await tx.teamProvisionedIdentity.updateMany({
+            where: { id: { in: [...ids] }, boundAccountId: null },
+            data: { boundAccountId: input.accountId },
+        });
+    }
 
     let nativeFactsApplied = false;
     for (const sourceId of sourceIds) {

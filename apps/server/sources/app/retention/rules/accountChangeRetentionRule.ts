@@ -4,6 +4,7 @@ import {
 } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 type AccountChangeRetentionCandidate = Readonly<{
     accountId: string;
@@ -63,22 +64,55 @@ async function deleteAgedAccountChangesAndAdvanceFloor(params: {
             throw error;
         }
 
+        const uniqueCandidates: AccountChangeRetentionCandidate[] = [];
+        const seen = new Set<string>();
+        for (const candidate of params.candidates) {
+            if (candidate.accountId !== params.accountId) continue;
+            const key = `${candidate.kind.length}:${candidate.kind}:${candidate.entityId.length}:${candidate.entityId}:${candidate.cursor}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            uniqueCandidates.push(candidate);
+        }
+
         let deleted = 0;
         let maxDeletedCursor = 0;
-        for (const candidate of params.candidates) {
-            const result = await tx.accountChange.deleteMany({
+        // Exclusive Account fence is already held above, so matching surviving rows
+        // and deleting them in chunked set operations is atomic with floor advancement.
+        for (const chunk of portableQueryChunks({ values: uniqueCandidates, bindingsPerValue: 3, fixedBindings: 4 })) {
+            const matched = await tx.accountChange.findMany({
                 where: {
-                    accountId: candidate.accountId,
-                    kind: candidate.kind,
-                    entityId: candidate.entityId,
-                    cursor: candidate.cursor,
+                    accountId: params.accountId,
                     changedAt: { lt: params.cutoff },
+                    OR: chunk.map((candidate) => ({
+                        kind: candidate.kind,
+                        entityId: candidate.entityId,
+                        cursor: candidate.cursor,
+                    })),
+                },
+                select: {
+                    kind: true,
+                    entityId: true,
+                    cursor: true,
                 },
             });
-            if (result.count !== 1) continue;
+            if (matched.length === 0) continue;
 
-            deleted += 1;
-            maxDeletedCursor = Math.max(maxDeletedCursor, candidate.cursor);
+            await tx.accountChange.deleteMany({
+                where: {
+                    accountId: params.accountId,
+                    changedAt: { lt: params.cutoff },
+                    OR: matched.map((row) => ({
+                        kind: row.kind,
+                        entityId: row.entityId,
+                        cursor: row.cursor,
+                    })),
+                },
+            });
+
+            deleted += matched.length;
+            for (const row of matched) {
+                if (row.cursor > maxDeletedCursor) maxDeletedCursor = row.cursor;
+            }
         }
 
         if (maxDeletedCursor > 0) {

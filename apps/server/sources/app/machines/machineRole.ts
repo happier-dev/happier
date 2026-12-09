@@ -80,15 +80,17 @@ export function readMachineCustodianRole(row: Pick<MachinePermissionFacts, 'acco
     return row.accountId === actorAccountId && row.account.status === 'active' ? 'manage' : null;
 }
 
-function directRole(row: MachinePermissionFacts, actorAccountId: string, sources?: readonly Contribution[]): MachineAccessRoleV1 | null {
-    if (row.accountId === actorAccountId) return readMachineCustodianRole(row, actorAccountId);
-    if (row.kind !== 'persistent') return null;
-    let role: MachineAccessRoleV1 | null = null;
-    for (const source of sources ?? contributions(row)) if (source.accountIds.includes(actorAccountId)) {
-        if (source.level === 'admin') return 'manage';
-        role = 'use';
+function buildDirectGrantRoles(sources: readonly Contribution[]): Map<string, MachineAccessRoleV1> {
+    const directByAccount = new Map<string, MachineAccessRoleV1>();
+    for (const source of sources) {
+        const role: MachineAccessRoleV1 = source.level === 'admin' ? 'manage' : 'use';
+        for (const accountId of source.accountIds) {
+            if (role === 'manage' || !directByAccount.has(accountId)) {
+                directByAccount.set(accountId, role);
+            }
+        }
     }
-    return role;
+    return directByAccount;
 }
 
 /** Acquire the controller closure in sets. Repeated/cyclic references are read once. */
@@ -116,10 +118,21 @@ export async function readMachineRoleGraphInTx(tx: Tx, machines: readonly Machin
 /** Least fixed point: only actual owner/guest grants seed Manage, including in cycles. */
 export function projectMachineRoles(graph: ReadonlyMap<string, MachinePermissionFacts>, accountIds: readonly string[],
     overrides?: ReadonlyMap<string, readonly Contribution[]>): Map<string, Map<string, MachineAccessRoleV1 | null>> {
-    const roles = new Map([...graph].map(([id, row]) => {
-        const sources = overrides?.get(id) ?? contributions(row);
-        return [id, new Map(accountIds.map(accountId => [accountId, directRole(row, accountId, sources)]))];
-    }));
+    const roles = new Map<string, Map<string, MachineAccessRoleV1 | null>>();
+    for (const [id, row] of graph) {
+        const directByAccount = row.kind === 'persistent'
+            ? buildDirectGrantRoles(overrides?.get(id) ?? contributions(row))
+            : null;
+        const machineRoles = new Map<string, MachineAccessRoleV1 | null>();
+        for (const accountId of accountIds) {
+            if (row.accountId === accountId) {
+                machineRoles.set(accountId, readMachineCustodianRole(row, accountId));
+            } else {
+                machineRoles.set(accountId, directByAccount?.get(accountId) ?? null);
+            }
+        }
+        roles.set(id, machineRoles);
+    }
     return inheritMachineRoles(graph, roles, accountIds);
 }
 
@@ -172,8 +185,13 @@ export async function readManagedGuestEdgesInTx(tx: Tx, machineIds: readonly str
             const guests = await tx.managedMachine.findMany({ where: { controllerMachineId: { in: [...ids] }, enrolledMachineId: { not: null } },
                 select: { controllerMachineId: true, enrolledMachineId: true } });
             for (const guest of guests) {
-                if (!guest.enrolledMachineId) continue;
-                guestsByController.set(guest.controllerMachineId, [...(guestsByController.get(guest.controllerMachineId) ?? []), guest.enrolledMachineId]);
+                if (!guest.enrolledMachineId || !guest.controllerMachineId) continue;
+                let list = guestsByController.get(guest.controllerMachineId);
+                if (!list) {
+                    list = [];
+                    guestsByController.set(guest.controllerMachineId, list);
+                }
+                list.push(guest.enrolledMachineId);
                 if (!visited.has(guest.enrolledMachineId)) { visited.add(guest.enrolledMachineId); next.push(guest.enrolledMachineId); }
             }
         }

@@ -6,6 +6,7 @@ import { PendingRequestedActionV1StoredSchema } from '@happier-dev/protocol/sess
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ManagedWakeTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { type PendingActivationAuthorizationV1, type PendingActivationFailureCodeV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
@@ -23,6 +24,30 @@ import { PendingActivationFailureCodeV1Schema, PendingActivationFailureDetailsV1
 import type { PendingMessageRowRaw } from './mapPendingMessageRow';
 
 const StoredActivationFailureSchema = z.extend(PendingActivationFailureDetailsV1Schema, { failureCode: PendingActivationFailureCodeV1Schema });
+
+let resolvedStoredManagedWakeTargetSchema: typeof ManagedWakeTargetV1Schema | null = null;
+function getStoredManagedWakeTargetSchema(): typeof ManagedWakeTargetV1Schema {
+    if (resolvedStoredManagedWakeTargetSchema === null) {
+        const stored = createStoredReadSchema(ManagedWakeTargetV1Schema);
+        void stored._zod;
+        resolvedStoredManagedWakeTargetSchema = getResolvedLazyDefinitionValue(
+            stored,
+        ) as typeof ManagedWakeTargetV1Schema;
+    }
+    return resolvedStoredManagedWakeTargetSchema;
+}
+
+let resolvedStoredInputAdmissionReceiptSchema: typeof SessionInputAdmissionReceiptV1Schema | null = null;
+function getStoredInputAdmissionReceiptSchema(): typeof SessionInputAdmissionReceiptV1Schema {
+    if (resolvedStoredInputAdmissionReceiptSchema === null) {
+        const stored = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema);
+        void stored._zod;
+        resolvedStoredInputAdmissionReceiptSchema = getResolvedLazyDefinitionValue(
+            stored,
+        ) as typeof SessionInputAdmissionReceiptV1Schema;
+    }
+    return resolvedStoredInputAdmissionReceiptSchema;
+}
 // The shared writer also serves MySQL's existing VARCHAR(191) column. Store
 // closed diagnostic values without repeating object keys; never truncate facts.
 const StoredActivationFailureTupleSchema = z.tuple([
@@ -110,28 +135,49 @@ export async function readPendingActivationHoldReasonsInTx(tx: Tx, input: Readon
     sessionId: string; actorAccountId: string; rows: readonly PendingMessageRowRaw[];
 }>): Promise<ReadonlyMap<string, PendingActivationHoldReasonV1>> {
     const holds = new Map<string, PendingActivationHoldReasonV1>();
+    if (input.rows.length === 0) return holds;
     const session = await tx.session.findUnique({ where: { id: input.sessionId }, select: withSessionContentSelect(AUTHORIZATION_SELECT) }).then(decodeSessionStoredContent);
     if (!session || session.accountId !== input.actorAccountId) return holds;
-    const candidates = input.rows.flatMap(row => {
+    const activation = mapPendingActivationAuthorization(session);
+    const waitingRequestId = activation?.status === 'waiting' && activation.managedWakeTargetV1
+        ? activation.requestId : null;
+    const targetGroups = new Map<string, {
+        target: SessionInputMachineTargetV1;
+        localIds: string[];
+        resumeRequested: boolean;
+    }>();
+    for (const row of input.rows) {
         const action = PendingRequestedActionV1StoredSchema.safeParse(row.requestedAction ?? { v: 1, kind: 'enqueue' });
         if (row.status !== 'queued' || row.targetExecutionRunId != null || row.deliveryState != null
             || row.providerAction != null || !action.success
-            || !(action.data.kind === 'enqueue' || shouldArmPendingActivationAuthorization({ requestedAction: action.data }))) return [];
+            || !(action.data.kind === 'enqueue' || shouldArmPendingActivationAuthorization({ requestedAction: action.data }))) continue;
         const receipt = readPendingSessionInputAdmission({ sessionId: input.sessionId, accountId: session.accountId,
             pending: { messageRole: typeof row.messageRole === 'string' ? row.messageRole : null,
                 authorAccountId: row.authorAccountId, inputAdmissionReceipt: row.inputAdmissionReceipt } });
-        return receipt?.admittedTarget ? [{ localId: row.localId, target: receipt.admittedTarget }] : [];
-    });
-    const activation = mapPendingActivationAuthorization(session);
-    const targets = new Map(candidates.map(candidate => [JSON.stringify(candidate.target), candidate.target]));
-    for (const target of targets.values()) {
-        if (!await isCurrentSessionInputMachineTargetInTx(tx, target)) continue;
-        const resumeRequested = Boolean(activation?.status === 'waiting' && activation.managedWakeTargetV1
-            && candidates.some(candidate => candidate.localId === activation.requestId
-            && isDeepStrictEqual(candidate.target, target)));
+        if (!receipt?.admittedTarget) continue;
+        const target = receipt.admittedTarget;
+        const targetKey = JSON.stringify(target);
+        let group = targetGroups.get(targetKey);
+        if (!group) {
+            group = { target, localIds: [], resumeRequested: false };
+            targetGroups.set(targetKey, group);
+        }
+        group.localIds.push(row.localId);
+        if (waitingRequestId !== null && row.localId === waitingRequestId) {
+            group.resumeRequested = true;
+        }
+    }
+    if (targetGroups.size === 0) return holds;
+    const groups = [...targetGroups.values()];
+    const currentFlags = await areCurrentSessionInputMachineTargetsInTx(tx, groups.map(group => group.target));
+    for (let index = 0; index < groups.length; index += 1) {
+        if (!currentFlags[index]) continue;
+        const group = groups[index]!;
         const reason = await readManagedPendingActivationHoldReasonInTx(tx, { actorAccountId: session.accountId,
-            machineId: target.machineId, homeId: target.homeId, resumeRequested });
-        if (reason) for (const candidate of candidates) if (isDeepStrictEqual(candidate.target, target)) holds.set(candidate.localId, reason);
+            machineId: group.target.machineId, homeId: group.target.homeId, resumeRequested: group.resumeRequested });
+        if (reason) {
+            for (const localId of group.localIds) holds.set(localId, reason);
+        }
     }
     return holds;
 }
@@ -179,7 +225,7 @@ export function mapPendingActivationAuthorization(row: object): PendingActivatio
         typeof requestId !== 'string'
         || !(requestedAt instanceof Date)
     ) return undefined;
-    const target = createStoredReadSchema(ManagedWakeTargetV1Schema).safeParse(value.pendingActivationManagedTarget);
+    const target = getStoredManagedWakeTargetSchema().safeParse(value.pendingActivationManagedTarget);
     const managedWakeTargetV1 = target.success && target.data.origin.kind === 'session-input'
         && target.data.origin.pendingRequestId === requestId && target.data.origin.requestedAt === requestedAt.getTime()
         ? target.data : undefined;
@@ -218,7 +264,7 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
         select: ACTIVATION_ELIGIBILITY_SELECT,
     });
     const requestedAction = PendingRequestedActionV1StoredSchema.safeParse(eligible?.requestedAction);
-    const inputAdmissionReceipt = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(
+    const inputAdmissionReceipt = getStoredInputAdmissionReceiptSchema().safeParse(
         eligible?.inputAdmissionReceipt,
     );
     if (
@@ -272,7 +318,7 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
         lastActiveAt: session.lastActiveAt,
         priorRequestedAt: session.pendingActivationRequestedAt,
     });
-    const retained = createStoredReadSchema(ManagedWakeTargetV1Schema).safeParse(session.pendingActivationManagedTarget);
+    const retained = getStoredManagedWakeTargetSchema().safeParse(session.pendingActivationManagedTarget);
     const priorTarget = retained.success && retained.data.origin.kind === 'session-input'
         && retained.data.origin.session.sessionId === params.sessionId && retained.data.origin.pendingRequestId === params.requestId
         && session.pendingActivationRequestId === params.requestId ? retained.data : undefined;

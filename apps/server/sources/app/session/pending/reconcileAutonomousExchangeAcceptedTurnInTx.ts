@@ -1,7 +1,25 @@
 import { AutonomousExchangeStateV1Schema, applyAutonomousExchangeAcceptedTurnV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import { isAutonomousExchangeRootReceiptForAccount } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+
+let resolvedStoredAutonomousExchangeStateSchema: typeof AutonomousExchangeStateV1Schema | null = null;
+function getStoredAutonomousExchangeStateSchema(): typeof AutonomousExchangeStateV1Schema {
+    if (resolvedStoredAutonomousExchangeStateSchema === null) {
+        const stored = createStoredReadSchema(AutonomousExchangeStateV1Schema);
+        void stored._zod;
+        resolvedStoredAutonomousExchangeStateSchema = getResolvedLazyDefinitionValue(
+            stored,
+        ) as typeof AutonomousExchangeStateV1Schema;
+    }
+    return resolvedStoredAutonomousExchangeStateSchema;
+}
+
+function rootPairKey(sessionId: string, localId: string): string {
+    return `${sessionId.length}:${sessionId}:${localId}`;
+}
 
 /** Join host-accepted input to the canonical started Turn, whichever persisted first. */
 export async function reconcileAutonomousExchangeAcceptedTurnInTx(
@@ -39,29 +57,87 @@ export async function reconcileAutonomousExchangeAcceptedTurnInTx(
             autonomousExchangeRootSessionId: true, autonomousExchangeRootLocalId: true },
         orderBy: { seq: 'asc' },
     });
+    if (inputs.length === 0) return;
+
+    const session = await tx.session.findUnique({ where: { id: params.sessionId }, select: { accountId: true } });
+    if (!session) return;
+
+    const uniqueRootPairs = new Map<string, Readonly<{ rootSessionId: string; rootLocalId: string }>>();
+    for (const input of inputs) {
+        if (!input.autonomousExchangeRootSessionId || !input.autonomousExchangeRootLocalId || !input.acceptedTurnKind) continue;
+        const key = rootPairKey(input.autonomousExchangeRootSessionId, input.autonomousExchangeRootLocalId);
+        if (!uniqueRootPairs.has(key)) {
+            uniqueRootPairs.set(key, {
+                rootSessionId: input.autonomousExchangeRootSessionId,
+                rootLocalId: input.autonomousExchangeRootLocalId,
+            });
+        }
+    }
+    if (uniqueRootPairs.size === 0) return;
+
+    const countedRoots = new Set<string>();
+    for (const pairs of portableQueryChunks({ values: [...uniqueRootPairs.values()], bindingsPerValue: 2, fixedBindings: 6 })) {
+        const duplicates = await tx.sessionMessage.findMany({
+            where: {
+                sessionId: params.sessionId,
+                acceptedTurnId: params.turnId,
+                targetExecutionRunId: null,
+                acceptedTurnCounted: true,
+                OR: pairs.map(pair => ({
+                    autonomousExchangeRootSessionId: pair.rootSessionId,
+                    autonomousExchangeRootLocalId: pair.rootLocalId,
+                })),
+            },
+            select: { autonomousExchangeRootSessionId: true, autonomousExchangeRootLocalId: true },
+        });
+        for (const dup of duplicates) {
+            if (dup.autonomousExchangeRootSessionId && dup.autonomousExchangeRootLocalId) {
+                countedRoots.add(rootPairKey(dup.autonomousExchangeRootSessionId, dup.autonomousExchangeRootLocalId));
+            }
+        }
+    }
+
+    const uncountedRootPairs = [...uniqueRootPairs.entries()]
+        .filter(([key]) => !countedRoots.has(key))
+        .map(([, pair]) => pair);
+    if (uncountedRootPairs.length === 0) return;
+
+    const rootsByKey = new Map<string, Readonly<{
+        id: string;
+        rowRevision: bigint;
+        inputAdmissionReceipt: unknown;
+        autonomousExchangeState: unknown;
+        session: Readonly<{ accountId: string }>;
+    }>>();
+    for (const pairs of portableQueryChunks({ values: uncountedRootPairs, bindingsPerValue: 2, fixedBindings: 3 })) {
+        const roots = await tx.sessionMessage.findMany({
+            where: {
+                OR: pairs.map(pair => ({ sessionId: pair.rootSessionId, localId: pair.rootLocalId })),
+            },
+            select: { id: true, sessionId: true, localId: true, rowRevision: true, inputAdmissionReceipt: true,
+                autonomousExchangeState: true, session: { select: { accountId: true } } },
+        });
+        for (const root of roots) {
+            if (root.localId !== null) {
+                rootsByKey.set(rootPairKey(root.sessionId, root.localId), root);
+            }
+        }
+    }
+
+    const storedStateSchema = getStoredAutonomousExchangeStateSchema();
+    const countedInputIds: string[] = [];
     for (const input of inputs) {
         const rootSessionId = input.autonomousExchangeRootSessionId;
         const rootLocalId = input.autonomousExchangeRootLocalId;
         if (!rootSessionId || !rootLocalId || !input.acceptedTurnKind) continue;
-        const duplicate = await tx.sessionMessage.findFirst({
-            where: { sessionId: params.sessionId, acceptedTurnId: params.turnId,
-                targetExecutionRunId: null,
-                acceptedTurnCounted: true, autonomousExchangeRootSessionId: rootSessionId,
-                autonomousExchangeRootLocalId: rootLocalId },
-            select: { id: true },
-        });
-        if (duplicate) continue;
-        const root = await tx.sessionMessage.findUnique({
-            where: { sessionId_localId: { sessionId: rootSessionId, localId: rootLocalId } },
-            select: { id: true, rowRevision: true, inputAdmissionReceipt: true,
-                autonomousExchangeState: true, session: { select: { accountId: true } } },
-        });
-        const session = await tx.session.findUnique({ where: { id: params.sessionId }, select: { accountId: true } });
+        const key = rootPairKey(rootSessionId, rootLocalId);
+        if (countedRoots.has(key)) continue;
+        const root = rootsByKey.get(key);
         // Only the receiving Account's root can count its native starts. A
         // foreign cause carries neither its actor nor its private preference.
-        if (!root || !session || root.session.accountId !== session.accountId
+        if (!root || root.session.accountId !== session.accountId
             || !isAutonomousExchangeRootReceiptForAccount(root.inputAdmissionReceipt, session.accountId, rootSessionId)) continue;
-        const parsedState = createStoredReadSchema(AutonomousExchangeStateV1Schema).safeParse(root.autonomousExchangeState);
+        const parsedState = storedStateSchema.safeParse(root.autonomousExchangeState);
         if (!parsedState.success) continue;
         const next = applyAutonomousExchangeAcceptedTurnV1(parsedState.data, {
             cause: 'agent_session', deliveryKind: input.acceptedTurnKind === 'followUp' ? 'followUp' : 'newTurn',
@@ -72,6 +148,14 @@ export async function reconcileAutonomousExchangeAcceptedTurnInTx(
             data: { autonomousExchangeState: next, rowRevision: { increment: BigInt(1) } },
         });
         if (updated.count !== 1) throw new TransactionReplayRequiredError('autonomous-exchange-root-changed');
-        await tx.sessionMessage.update({ where: { id: input.id }, data: { acceptedTurnCounted: true } });
+        countedRoots.add(key);
+        countedInputIds.push(input.id);
+    }
+
+    for (const ids of portableQueryChunks({ values: countedInputIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        await tx.sessionMessage.updateMany({
+            where: { id: { in: [...ids] } },
+            data: { acceptedTurnCounted: true },
+        });
     }
 }

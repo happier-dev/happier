@@ -10,6 +10,9 @@ import {
 } from '@happier-dev/protocol/sessions/messages/sessionToolOutputBindingV1';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+
 export type SessionMessageToolOutputWrite = Readonly<{
     sessionId: string;
     localId: string;
@@ -53,7 +56,7 @@ function encodeSessionMessageToolOutput(
     }
     const body = SessionToolOutputBodyV1Schema.safeParse(parsed.data.v);
     if (!body.success) return null;
-    return new TextEncoder().encode(JSON.stringify(body.data));
+    return UTF8_ENCODER.encode(JSON.stringify(body.data));
 }
 
 export function decodeSessionMessageToolOutput(
@@ -62,5 +65,5 @@ export function decodeSessionMessageToolOutput(
 ): StrictSessionStoredMessageContentEnvelope {
     return mode === 'encrypted'
         ? { t: 'encrypted', c: encodeBase64(bytes) }
-        : { t: 'plain', v: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as unknown };
+        : { t: 'plain', v: JSON.parse(UTF8_FATAL_DECODER.decode(bytes)) as unknown };
 }
