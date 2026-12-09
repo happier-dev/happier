@@ -306,13 +306,12 @@ describe('two-Account Team provisioner managed entry point', () => {
     onTestFinished(() => presence.close());
     const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 });
     const accountToken = (accountId: string) => createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user' });
-    const brokerToken = await accountToken(shared.custodian.id);
     const credentials = { token: await accountToken(owner.id), encryption: contentKey
       ? { type: 'dataKey', machineKey: contentKey.secretKey, publicKey: contentKey.publicKey } : null } as const;
     const requesterToken = await accountToken(shared.recipient.id);
-    await presence.connect({ baseUrl: serverUrl, token: brokerToken, accountId: shared.custodian.id,
+    await presence.connect({ baseUrl: serverUrl, accountId: shared.custodian.id,
       machineId: broker.id, installationId: brokerInstallationId, keys: brokerKeys });
-    if (ownedE2ee) await presence.connect({ baseUrl: serverUrl, token: credentials.token, accountId: owner.id,
+    if (ownedE2ee) await presence.connect({ baseUrl: serverUrl, accountId: owner.id,
       machineId: shared.machine.id, installationId, keys: signing });
     const openingRuntime = createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [HETZNER.id],
       scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider() } } });
@@ -557,8 +556,6 @@ describe('two-Account Team provisioner managed entry point', () => {
     app.addHook('preHandler', async request => { if (request.url.endsWith('/direct-material')) materialRequests.push(request.body); });
     const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 });
     const credentials = { token: await createAccountTokenForTests(shared.recipient.id, { kind: 'account', authority: 'present_user' }), encryption: null } as const;
-    const controllerToken = sharedController ? await createAccountTokenForTests(controllerOwner.id,
-      { kind: 'account', authority: 'present_user' }) : credentials.token;
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'two-account-managed-runtime-'));
     onTestFinished(() => rm(happyHomeDir, { recursive: true, force: true }));
     vi.stubEnv('HAPPIER_HOME_DIR', happyHomeDir);
@@ -693,9 +690,9 @@ describe('two-Account Team provisioner managed entry point', () => {
         await db.machine.update({ where: { id: brokerMachine.id }, data: { installationId: custodianInstallationId,
           installationPublicKey: custodianKeys.publicKey, operationProtocolCapabilitiesRevision: 1,
           operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1, 3] }, irohMachineEndpoint: { protocolVersions: [1], ...target.endpoint } } } });
-        await presence.connect({ baseUrl: serverUrl, token: controllerToken, accountId: controllerOwner.id,
+        await presence.connect({ baseUrl: serverUrl, accountId: controllerOwner.id,
           machineId: shared.machine.id, installationId, keys: signing });
-        const holderSocket = await presence.connect({ baseUrl: serverUrl, token: custodianCredentials.token, accountId: shared.custodian.id,
+        const holderSocket = await presence.connect({ baseUrl: serverUrl, accountId: shared.custodian.id,
           machineId: brokerMachine.id, installationId: custodianInstallationId, keys: custodianKeys });
         const routeSigning = resolvePeerMediationGrantSigningConfig(process.env);
         if (!routeSigning.ok) throw new Error('Home route signing unavailable');

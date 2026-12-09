@@ -67,7 +67,7 @@ async function createActionRelayFixture(options: Readonly<{
     const method = `${machine.id}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`;
     const methodRoom = buildRpcMethodRoom({ userId: account.id, method });
     const delivered: string[] = [];
-    const connectMachineSocket = () => sockets.connect({ baseUrl, token, accountId: account.id,
+    const connectMachineSocket = () => sockets.connect({ baseUrl, accountId: account.id,
         machineId: machine.id, installationId, keys });
     return {
         account, machine, app, token, io, baseUrl, methodRoom, delivered, connectMachineSocket,

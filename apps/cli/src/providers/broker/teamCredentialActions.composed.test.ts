@@ -321,9 +321,9 @@ describe('two-Account finite broker Action through the real generic registry and
     await db.machine.update({ where: { id: shared.broker.id }, data: { installationId: custodianInstallationId,
       installationPublicKey: custodianKeys.publicKey, operationProtocolCapabilitiesRevision: 1,
       operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1, 3] }, irohMachineEndpoint: { protocolVersions: [1], ...target.endpoint } } } });
-    await presence.connect({ baseUrl: serverUrl, token: recipientCredentials.token, accountId: shared.recipient.id,
+    await presence.connect({ baseUrl: serverUrl, accountId: shared.recipient.id,
       machineId: shared.machine.id, installationId, keys });
-    await presence.connect({ baseUrl: serverUrl, token: custodianCredentials.token, accountId: shared.custodian.id,
+    await presence.connect({ baseUrl: serverUrl, accountId: shared.custodian.id,
       machineId: shared.broker.id, installationId: custodianInstallationId, keys: custodianKeys });
     const signing = resolvePeerMediationGrantSigningConfig(process.env);
     if (!signing.ok) throw new Error('Real Home route signing capability unavailable');
