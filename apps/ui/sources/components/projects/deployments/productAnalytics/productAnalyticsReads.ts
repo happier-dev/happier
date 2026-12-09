@@ -23,6 +23,7 @@ import type {
 } from './productAnalyticsModel';
 import type { ProductBreakdownSegment } from './ProductBreakdownCard';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { HappyError } from '@/utils/errors/errors';
 
 const PAGEVIEW = '$pageview';
@@ -506,4 +507,33 @@ export async function saveProductFunnel(
 /** `telemetry.funnel.set` with `delete`: the owner refuses the Environment's last funnel. */
 export async function deleteProductFunnel(reads: TelemetryCaptureReads, expectedRevision: number, funnelId: string) {
   await reads.analytics('funnelSet', { expectedRevision, funnelId, delete: true });
+}
+
+/** The schema's own page bound (`maximumResultRows - 1`) for one `telemetry.events.export` page. */
+const EXPORT_PAGE_LIMIT = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows - 1;
+
+export async function exportProductEvents(
+  reads: TelemetryCaptureReads,
+  input: Readonly<{ since: number; until: number; format?: 'json' | 'ndjson'; offset?: number }>,
+  signal?: AbortSignal,
+): Promise<TelemetryAnalyticsResult<'export'>> {
+  return reads.analytics(
+    'export',
+    {
+      since: input.since,
+      until: input.until,
+      limit: EXPORT_PAGE_LIMIT,
+      ...(input.offset === undefined ? {} : { offset: input.offset }),
+      format: input.format ?? 'ndjson',
+    },
+    signal,
+  );
+}
+
+export async function deleteProductActor(
+  reads: TelemetryCaptureReads,
+  actorId: string,
+  signal?: AbortSignal,
+): Promise<TelemetryAnalyticsResult<'deleteActor'>> {
+  return reads.analytics('deleteActor', { actorId }, signal);
 }

@@ -161,6 +161,21 @@ type ProductCopy = Readonly<{
   offline: Readonly<{ noEventsSince: (p: Readonly<{ time: string }>) => string }>;
   unavailable: string;
   reading: string;
+  actions: Readonly<{
+    more: string;
+    exportEvents: string;
+    exportTitle: string;
+    exportComplete: (p: Count) => string;
+    exportCompletePartial: (p: Count) => string;
+    exportFailed: string;
+    deleteActor: string;
+    deleteActorTitle: string;
+    deleteActorPrompt: string;
+    deleteActorPlaceholder: string;
+    deleteActorConfirm: string;
+    deleteActorComplete: (p: Readonly<{ count: number; actorId: string }>) => string;
+    deleteActorFailed: string;
+  }>;
   sheet: Readonly<{ events: string; eventsDescription: string; snippet: string }>;
 }>;
 
@@ -199,6 +214,7 @@ export type Copy = Readonly<{
     lastSeen: (p: Readonly<{ time: string }>) => string;
   }>;
   /** Telemetry → LLM calls (J4): typed totals and coverage, then each retained call. */
+  logs: Readonly<{ severity: string; allSeverities: string }>;
   llm: Readonly<{
     calls: string;
     tokens: (p: Readonly<{ count: string }>) => string;
@@ -376,6 +392,7 @@ const en: Copy = {
     openCount: ({ count }) => count === 1 ? '1 open exception issue' : `${count} open exception issues`,
     lastSeen: ({ time }) => `Last seen ${time}`,
   },
+  logs: { severity: 'Severity', allSeverities: 'All severities' },
   llm: {
     calls: 'Model calls',
     tokens: ({ count }) => `${count} tokens`,
@@ -603,6 +620,22 @@ const en: Copy = {
     offline: { noEventsSince: ({ time }) => `No events since ${time}` },
     unavailable: 'Product analytics aren’t available right now',
     reading: 'Reading product analytics',
+    actions: {
+      more: 'More analytics actions',
+      exportEvents: 'Export events',
+      exportTitle: 'Export events',
+      exportComplete: ({ count }) => (count === 1 ? 'Exported 1 event.' : `Exported ${count} events.`),
+      exportCompletePartial: ({ count }) => `Exported the first ${count} events for this window.`,
+      exportFailed: 'Couldn’t export events',
+      deleteActor: 'Delete actor…',
+      deleteActorTitle: 'Delete actor events',
+      deleteActorPrompt: 'Enter the actorId whose product events should be permanently deleted from this Environment.',
+      deleteActorPlaceholder: 'actorId',
+      deleteActorConfirm: 'Delete',
+      deleteActorComplete: ({ count, actorId }) =>
+        count === 1 ? `Deleted 1 event for ${actorId}.` : `Deleted ${count} events for ${actorId}.`,
+      deleteActorFailed: 'Couldn’t delete actor events',
+    },
     sheet: {
       events: 'Product events',
       eventsDescription: 'Pageviews and the events your app sends, kept apart from traces and lined up with every deploy.',

@@ -30,8 +30,11 @@ import {
   type DatabaseCaptureSummaryV1,
   type DatabaseCaptureSourceV1,
   type DatabaseCaptureTracesListInputV1,
+  type DatabaseCaptureLogsListInputV1,
   TELEMETRY_COSTS_READ_ACTION_ID_V1,
   TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1,
+  TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1,
+  TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1,
   TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1,
   TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
   TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1,
@@ -46,7 +49,8 @@ import {
 import { DatabaseFindingDismissResultV1ProtocolSchema, DatabaseFindingReadResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { projectCapturedLogBody, regressionCompareResultSchema } from '@happier-dev/plugins-telemetry/capture-views';
-import { DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { HostedAnalyticsQueryResultV1Schema, type HostedAnalyticsQueryOperationV1 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { decodeDeploymentReceiptHistoryPageV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, parseActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -54,7 +58,7 @@ import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionI
 import type { PluginUiTelemetryCaptureReadReferenceV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 import type { MachineResourceClientFactory } from '@/components/machines/resources/useMachineServiceResource';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import type { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { HappyError } from '@/utils/errors/errors';
 import { readSafeFailureDetails, type ActionFailureContext } from '@/utils/errors/alertActionFailure';
@@ -89,6 +93,8 @@ const TELEMETRY_ANALYTICS_ACTION_IDS = {
   breakdown: TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1,
   retention: TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1,
   live: TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
+  export: TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1,
+  deleteActor: TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1,
   funnelRead: TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
   funnelSet: TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
 } as const satisfies Record<keyof typeof TELEMETRY_ANALYTICS_SCHEMAS_V1, string>;
@@ -137,7 +143,7 @@ export function createTelemetryCaptureTransport(execute: ReturnType<typeof creat
 export type HostedAnalyticsQuery = (
   request: Readonly<{
     scope: ServerAccountScope;
-    operation: string;
+    operation: HostedAnalyticsQueryOperationV1;
     input: unknown;
     signal?: AbortSignal;
   }>,
@@ -204,6 +210,11 @@ export type TelemetryCaptureConfigureOutcome =
 
 export type TelemetryCaptureList = Exclude<keyof typeof DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1, 'costs' | 'metrics'>;
 export type TelemetryAppLlmCallSelection = NonNullable<DatabaseCaptureTracesListInputV1['appLlmCalls']>;
+export type TelemetryCaptureLogSelection = Pick<DatabaseCaptureLogsListInputV1, 'serviceName' | 'severityNumber'>;
+export type TelemetryCaptureListFilters = TelemetryCaptureLogSelection & Readonly<{
+  appLlmCalls?: TelemetryAppLlmCallSelection;
+  endpoint?: DatabaseCaptureEndpointCursorV1;
+}>;
 export type TelemetryMetricsSelection = Readonly<{ serviceName?: string; serviceVersion?: string }>;
 export type TelemetryCapturePage<Item, Cursor> = Readonly<{
   items: readonly Item[];
@@ -353,12 +364,12 @@ export function createTelemetryCaptureReads(
       if (!result.success) throw unreadableCapture();
       return result.data;
     },
-    listReference(list: TelemetryCaptureList, windowMs: number, appLlmCalls?: TelemetryAppLlmCallSelection): PluginUiTelemetryCaptureReadReferenceV1 {
+    listReference(list: TelemetryCaptureList, windowMs: number, filters?: TelemetryCaptureListFilters): PluginUiTelemetryCaptureReadReferenceV1 {
       return {
         hostRead: 'telemetry.capture',
         input: {
           action: parseQualifiedPluginActionId(DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1[list])!,
-          input: { source: source(environment), page: { limit: PAGE_LIMIT }, ...(appLlmCalls ? { appLlmCalls } : {}) },
+          input: { source: source(environment), page: { limit: PAGE_LIMIT }, ...filters },
         },
         windowMs,
       };
@@ -451,6 +462,7 @@ export function createTelemetryCaptureReads(
       until: number,
       before: DatabaseCaptureCursorV1 | null,
       signal?: AbortSignal,
+      filters?: TelemetryCaptureListFilters,
     ): Promise<
       TelemetryCapturePage<DatabaseCaptureSummaryV1, DatabaseCaptureCursorV1>
     > {
@@ -458,6 +470,7 @@ export function createTelemetryCaptureReads(
         source: source(environment),
         page: { limit: PAGE_LIMIT, ...(before ? { before } : {}) },
         ...window(since, until),
+        ...filters,
       };
       const raw = await call(
         DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1[list],
@@ -560,7 +573,7 @@ export type TelemetryCaptureReads = ReturnType<
   typeof createTelemetryCaptureReads
 >;
 
-const HOSTED_ANALYTICS_OPERATIONS: Readonly<Partial<Record<TelemetryAnalyticsRead, string>>> = {
+const HOSTED_ANALYTICS_OPERATIONS: Readonly<Partial<Record<TelemetryAnalyticsRead, HostedAnalyticsQueryOperationV1>>> = {
   names: 'names',
   properties: 'properties',
   trend: 'trend',
@@ -579,28 +592,14 @@ const HOSTED_ANALYTICS_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
 async function defaultQueryHostedAnalytics(
   request: Parameters<HostedAnalyticsQuery>[0],
 ): Promise<unknown> {
-  return runWithServerRequestAuthorityForServerAccountScope(
-    {
-      scope: request.scope,
-      activeRequest: async () => {
-        throw new Error('Hosted analytics queries require an explicit Home target');
-      },
-    },
-    async (authority) => {
-      const response = await authority.request('/v1/hosted/analytics/query', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ operation: request.operation, input: request.input }),
-        ...(request.signal ? { signal: request.signal } : {}),
-      });
-      const payload = await response.json().catch(() => null) as { ok?: boolean; result?: unknown; code?: string } | null;
-      if (!response.ok || !payload?.ok) {
-        const code = typeof payload?.code === 'string' ? payload.code : 'telemetry_unavailable';
-        throw new HappyError(code, response.status >= 500, { code });
-      }
-      return payload.result;
-    },
+  const execute = scopedHomeActionExecutor(request.scope);
+  const result = await execute(
+    DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1,
+    { operation: request.operation, input: request.input },
+    { surface: 'ui', authority: 'present_user', ...(request.signal ? { signal: request.signal } : {}) },
   );
+  if (!result.ok) throw createActionExecuteFailureError(result);
+  return HostedAnalyticsQueryResultV1Schema.parse(result.result).result;
 }
 
 /**

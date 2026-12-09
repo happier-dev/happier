@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   CollectionConditionTokens,
   CollectionFilterMenu,
@@ -9,17 +9,22 @@ import {
   type CollectionFilter,
 } from '@happier-dev/plugin-ui/components';
 
+import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { Icon } from '@/components/ui/icons/Icon';
 import { SelectionListFilterChip } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
+import { Modal } from '@/modal';
 import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 
 import { TelemetryCard } from '../TelemetryCard';
+import { telemetryCaptureFailure } from '../telemetryCaptureReads';
 import {
   PRODUCT_BREAKDOWN_CARDS,
   ProductBreakdownCard,
@@ -101,6 +106,10 @@ export type ProductAnalyticsViewProps = Readonly<{
   onDeleteFunnel?: ((funnelId: string) => Promise<void>) | null;
   /** Measures another of the Environment's named funnels. */
   onSelectFunnel?: (funnelId: string) => void;
+  /** `telemetry.events.export` for the active window; null where export is unavailable. */
+  onExportEvents?: ((format: 'ndjson' | 'json') => Promise<Readonly<{ count: number; hasMore: boolean }>>) | null;
+  /** `telemetry.events.delete-actor` for one actorId; null where destructive actions are disallowed. */
+  onDeleteActor?: ((actorId: string) => Promise<Readonly<{ deleted: number }>>) | null;
   /** `telemetry.events.retention`, read beside the page so it never holds the rest of the page. */
   retention: ProductRetentionState;
   onRetentionRetry?: () => void;
@@ -116,6 +125,7 @@ export type ProductAnalyticsViewProps = Readonly<{
  */
 export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
   const testID = props.testID ?? 'project-deployments.telemetry.product';
+  const { theme } = useUnistyles();
   const locale = getPreferredLanguage();
   const [width, setWidth] = React.useState<number | null>(null);
   const phone = width !== null && width < PRODUCT_PHONE_BELOW_PX;
@@ -128,7 +138,123 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
   });
   const [diffOpen, setDiffOpen] = React.useState(false);
   const impactRead = React.useRef<symbol | null>(null);
-  const { readImpact, onFiltersChange, filters, onOpenRelease } = props;
+  const moreAnchorRef = React.useRef<View | null>(null);
+  const [moreOpen, setMoreOpen] = React.useState(false);
+  const [actionBusy, setActionBusy] = React.useState(false);
+  const actionBusyRef = React.useRef(false);
+  const { readImpact, onFiltersChange, filters, onOpenRelease, onExportEvents, onDeleteActor } = props;
+
+  const hasMoreActions = Boolean(onExportEvents || onDeleteActor);
+  const onSelectMoreAction = React.useCallback(
+    async (id: string) => {
+      setMoreOpen(false);
+      if (actionBusyRef.current) return;
+      if (id === 'export' && onExportEvents) {
+        actionBusyRef.current = true;
+        setActionBusy(true);
+        try {
+          const result = await onExportEvents('ndjson');
+          Modal.alert(
+            t('deploymentTelemetry.product.actions.exportTitle'),
+            result.hasMore
+              ? t('deploymentTelemetry.product.actions.exportCompletePartial', { count: result.count })
+              : t('deploymentTelemetry.product.actions.exportComplete', { count: result.count }),
+          );
+        } catch (error) {
+          Modal.alert(
+            t('deploymentTelemetry.product.actions.exportFailed'),
+            telemetryCaptureFailure(error).code,
+          );
+        } finally {
+          actionBusyRef.current = false;
+          setActionBusy(false);
+        }
+        return;
+      }
+      if (id === 'delete-actor' && onDeleteActor) {
+        const entered = await Modal.prompt(
+          t('deploymentTelemetry.product.actions.deleteActorTitle'),
+          t('deploymentTelemetry.product.actions.deleteActorPrompt'),
+          {
+            placeholder: t('deploymentTelemetry.product.actions.deleteActorPlaceholder'),
+            confirmText: t('deploymentTelemetry.product.actions.deleteActorConfirm'),
+            cancelText: t('common.cancel'),
+          },
+        );
+        const actorId = entered?.trim() ?? '';
+        if (!actorId) return;
+        actionBusyRef.current = true;
+        setActionBusy(true);
+        try {
+          const result = await onDeleteActor(actorId);
+          Modal.alert(
+            t('deploymentTelemetry.product.actions.deleteActorTitle'),
+            t('deploymentTelemetry.product.actions.deleteActorComplete', { count: result.deleted, actorId }),
+          );
+        } catch (error) {
+          Modal.alert(
+            t('deploymentTelemetry.product.actions.deleteActorFailed'),
+            telemetryCaptureFailure(error).code,
+          );
+        } finally {
+          actionBusyRef.current = false;
+          setActionBusy(false);
+        }
+      }
+    },
+    [onExportEvents, onDeleteActor],
+  );
+  const moreMenu = hasMoreActions ? (
+    <View ref={moreAnchorRef} collapsable={false}>
+      <IconButton
+        testID={`${testID}.more`}
+        iconName="dots-three"
+        variant="plain"
+        accessibilityLabel={t('deploymentTelemetry.product.actions.more')}
+        disabled={actionBusy}
+        onPress={() => setMoreOpen((open) => !open)}
+      />
+      {moreOpen ? (
+        <DropdownMenu
+          open
+          onOpenChange={setMoreOpen}
+          items={[
+            ...(onExportEvents
+              ? [
+                  {
+                    id: 'export',
+                    testID: `${testID}.more.export`,
+                    title: t('deploymentTelemetry.product.actions.exportEvents'),
+                    icon: <Icon name="download" size={16} color={theme.colors.text.secondary} />,
+                  } satisfies DropdownMenuItem,
+                ]
+              : []),
+            ...(onDeleteActor
+              ? [
+                  {
+                    id: 'delete-actor',
+                    testID: `${testID}.more.deleteActor`,
+                    title: t('deploymentTelemetry.product.actions.deleteActor'),
+                    destructive: true,
+                    icon: <Icon name="trash" size={16} color={theme.colors.state.danger.foreground} />,
+                  } satisfies DropdownMenuItem,
+                ]
+              : []),
+          ]}
+          onSelect={(id) => { void onSelectMoreAction(id); }}
+          trigger={null}
+          popoverAnchorRef={moreAnchorRef}
+          placement="bottom"
+          popoverAnchorAlign="end"
+          variant="slim"
+          matchTriggerWidth={false}
+          maxWidthCap={240}
+          showCategoryTitles={false}
+          popoverPortalWebTarget="body"
+        />
+      ) : null}
+    </View>
+  ) : null;
 
   const closeImpact = React.useCallback(() => {
     impactRead.current = null;
@@ -374,40 +500,50 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
       onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}
     >
       <View style={[styles.topLine, phone ? styles.topLinePhone : null]}>
-        {phone && (ready.live || props.onLiveOpenChange) ? (
-          <ProductLiveNowButton
-            live={ready.live}
-            lastEventAt={ready.lastEventAt}
-            onOpenChange={props.onLiveOpenChange}
-            failure={props.liveFailure}
-            onRetry={props.onLiveRetry}
-            now={props.now}
-            scopeName={props.environmentName}
-            locale={locale}
-            phone
-            testID={`${testID}.live`}
-          />
+        {phone && (ready.live || props.onLiveOpenChange || moreMenu) ? (
+          <View style={styles.topActions}>
+            {ready.live || props.onLiveOpenChange ? (
+              <ProductLiveNowButton
+                live={ready.live}
+                lastEventAt={ready.lastEventAt}
+                onOpenChange={props.onLiveOpenChange}
+                failure={props.liveFailure}
+                onRetry={props.onLiveRetry}
+                now={props.now}
+                scopeName={props.environmentName}
+                locale={locale}
+                phone
+                testID={`${testID}.live`}
+              />
+            ) : null}
+            {moreMenu}
+          </View>
         ) : null}
         {filterLine}
-        {!phone && (ready.live || props.onLiveOpenChange) ? (
-          <ProductLiveNowButton
-            live={ready.live}
-            lastEventAt={ready.lastEventAt}
-            onOpenChange={props.onLiveOpenChange}
-            failure={props.liveFailure}
-            onRetry={props.onLiveRetry}
-            now={props.now}
-            scopeName={props.environmentName}
-            locale={locale}
-            phone={false}
-            testID={`${testID}.live`}
-          />
-        ) : !phone && ready.lastEventAt !== null ? (
-          <Text variant="meta" style={styles.quiet}>
-            {t('deploymentTelemetry.product.live.lastEvent', {
-              age: formatRelativeTimeShort(ready.lastEventAt, props.now),
-            })}
-          </Text>
+        {!phone && (ready.live || props.onLiveOpenChange || ready.lastEventAt !== null || moreMenu) ? (
+          <View style={styles.topActions}>
+            {ready.live || props.onLiveOpenChange ? (
+              <ProductLiveNowButton
+                live={ready.live}
+                lastEventAt={ready.lastEventAt}
+                onOpenChange={props.onLiveOpenChange}
+                failure={props.liveFailure}
+                onRetry={props.onLiveRetry}
+                now={props.now}
+                scopeName={props.environmentName}
+                locale={locale}
+                phone={false}
+                testID={`${testID}.live`}
+              />
+            ) : ready.lastEventAt !== null ? (
+              <Text variant="meta" style={styles.quiet}>
+                {t('deploymentTelemetry.product.live.lastEvent', {
+                  age: formatRelativeTimeShort(ready.lastEventAt, props.now),
+                })}
+              </Text>
+            ) : null}
+            {moreMenu}
+          </View>
         ) : null}
       </View>
       {ready.offlineSince !== null ? (
@@ -601,6 +737,12 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.space.s16,
   },
   topLinePhone: { flexDirection: 'column', alignItems: 'flex-start' },
+  topActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s8,
+    flexShrink: 0,
+  },
   // The filter line keeps one height whatever is on, so nothing below moves (BRIEF §12).
   filterLine: {
     flexDirection: 'row',

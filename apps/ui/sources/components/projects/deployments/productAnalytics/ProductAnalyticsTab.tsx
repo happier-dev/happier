@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { createCoalescedScheduler, type CoalescedScheduler } from '@happier-dev/plugin-sdk/async';
 
 import { useMachineServiceResource, type MachineResourceClientFactory } from '@/components/machines/resources/useMachineServiceResource';
@@ -18,7 +19,9 @@ import type {
   ProductRetentionState,
 } from './productAnalyticsModel';
 import {
+  deleteProductActor,
   deleteProductFunnel,
+  exportProductEvents,
   readProductAnalytics,
   readProductBreakdown,
   readProductFunnel,
@@ -28,6 +31,47 @@ import {
   readProductRetention,
   saveProductFunnel,
 } from './productAnalyticsReads';
+
+async function deliverProductExportFile(fileName: string, content: string, mimeType: string): Promise<void> {
+  if (Platform.OS === 'web') {
+    if (
+      typeof document === 'undefined'
+      || typeof Blob === 'undefined'
+      || typeof URL === 'undefined'
+      || typeof URL.createObjectURL !== 'function'
+    ) {
+      return;
+    }
+    const objectUrl = URL.createObjectURL(new Blob([content], { type: mimeType }));
+    try {
+      const anchor = document.createElement('a');
+      anchor.href = objectUrl;
+      anchor.download = fileName;
+      anchor.rel = 'noopener noreferrer';
+      anchor.style.display = 'none';
+      document.body?.appendChild(anchor);
+      anchor.click();
+      setTimeout(() => anchor.remove(), 0);
+    } catch (error) {
+      URL.revokeObjectURL(objectUrl);
+      throw error;
+    }
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1_000);
+    return;
+  }
+  const { createNativeCacheFileSink, shareNativeCacheFile } = await import('@/sync/runtime/files/nativeCacheFileSink');
+  const sink = await createNativeCacheFileSink({ directoryName: 'happier-downloads', fileName });
+  if (!sink.ok) return;
+  let retainCacheFile = false;
+  try {
+    await sink.writeBytes(new TextEncoder().encode(content));
+    await sink.close();
+    const shared = await shareNativeCacheFile({ fileUri: sink.fileUri, name: fileName, mimeType });
+    retainCacheFile = shared.retainCacheFile;
+  } finally {
+    if (!retainCacheFile) await sink.cleanup();
+  }
+}
 
 const NO_FILTERS: readonly ProductFilter[] = Object.freeze([]);
 const NO_MARKERS: readonly ProductDeployMarker[] = Object.freeze([]);
@@ -217,6 +261,33 @@ export function ProductAnalyticsTab(
     (id: string) => { if (id !== activeFunnelId) setFunnelId(id); },
     [activeFunnelId],
   );
+  const onExportEvents = React.useCallback(
+    async (format: 'ndjson' | 'json') => {
+      const until = read?.selection.now ?? Date.now();
+      const since = until - windowMs;
+      const exported = await exportProductEvents(reads, { since, until, format });
+      const content = exported.format === 'ndjson' ? exported.ndjson : JSON.stringify(exported.events, null, 2);
+      const count = exported.format === 'ndjson'
+        ? (exported.ndjson.trim() ? exported.ndjson.trim().split('\n').length : 0)
+        : exported.events.length;
+      const slug = props.environmentName.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'environment';
+      const fileName = `product-events-${slug}.${exported.format === 'ndjson' ? 'jsonl' : 'json'}`;
+      const mimeType = exported.format === 'ndjson' ? 'application/x-ndjson;charset=utf-8' : 'application/json;charset=utf-8';
+      await deliverProductExportFile(fileName, content, mimeType);
+      return { count, hasMore: exported.hasMore };
+    },
+    [reads, read, windowMs, props.environmentName],
+  );
+  const onDeleteActor = React.useCallback(
+    async (actorId: string) => {
+      const result = await deleteProductActor(reads, actorId);
+      setAttempt((value) => value + 1);
+      setFunnelAttempt((value) => value + 1);
+      setRetentionAttempt((value) => value + 1);
+      return result;
+    },
+    [reads],
+  );
   const kpis = React.useMemo(() => read && funnel ? [...read.data.kpis, funnel.kpi] : null, [read, funnel]);
   const liveNow = live?.value ?? null;
   // One page object per real change: a Live now tick replaces only `live`, so the view's other inputs keep identity.
@@ -244,6 +315,8 @@ export function ProductAnalyticsTab(
       onSaveFunnel={props.canEditFunnel ? onSaveFunnel : null}
       onDeleteFunnel={props.canEditFunnel ? onDeleteFunnel : null}
       onSelectFunnel={onSelectFunnel}
+      onExportEvents={liveReference ? onExportEvents : null}
+      onDeleteActor={props.canEditFunnel && liveReference ? onDeleteActor : null}
       retention={retentionState}
       onRetentionRetry={onRetentionRetry}
       endpoint={props.endpoint}

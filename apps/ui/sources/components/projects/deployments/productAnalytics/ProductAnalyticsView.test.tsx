@@ -170,6 +170,16 @@ function productReads(options: Readonly<{
     if (actionId === database.TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1) {
       return { status: 'inconclusive', reasons: ['previous_deployment_required'] };
     }
+    if (actionId === database.TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1) {
+      const parsed = schemas.export.input.parse(input);
+      return parsed.format === 'json'
+        ? { format: 'json', events: [{ id: 'evt_1', at: PRODUCT_ANALYTICS_NOW - 1_000, name: '$pageview' }], hasMore: false, nextOffset: null }
+        : { format: 'ndjson', ndjson: '{"id":"evt_1","name":"$pageview"}\n{"id":"evt_2","name":"signup"}', hasMore: false, nextOffset: null };
+    }
+    if (actionId === database.TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1) {
+      schemas.deleteActor.input.parse(input);
+      return { deleted: 7 };
+    }
     throw new Error(`Unexpected Action: ${actionId}`);
   }, { scope: { serverId: 'server', accountId: 'account' }, collectorMachineId: 'collector',
     environmentId: 'env', serverIdentityId: 'server' }, async (input) => {
@@ -183,12 +193,16 @@ function productReads(options: Readonly<{
   return { reads, calls, funnels: () => funnels };
 }
 
-function productTab(reads: ReturnType<typeof productReads>['reads'], refreshKey: number | null = null) {
+function productTab(
+  reads: ReturnType<typeof productReads>['reads'],
+  refreshKey: number | null = null,
+  canEditFunnel = true,
+) {
   return (
     <AppPresentationPlatformProvider><ModalProvider><CoreCollectionScope>
       <ProductAnalyticsTab reads={reads} active environmentName="production" collectorName="collector"
         window={{ label: '24 h', ms: 86_400_000 }} refreshKey={refreshKey} collectorReadiness={null}
-        endpoint={ENDPOINT} canEditFunnel />
+        endpoint={ENDPOINT} canEditFunnel={canEditFunnel} />
     </CoreCollectionScope></ModalProvider></AppPresentationPlatformProvider>
   );
 }
@@ -639,6 +653,93 @@ describe('ProductAnalyticsView', () => {
       view({ data: null, failure: { code: 'analytics_store_unavailable' } }),
     );
     expect(screen.findAll(node => node.props.testID === `${TEST_ID}.unavailable` && node.props.diagnosticCode === 'analytics_store_unavailable')).not.toHaveLength(0);
+  });
+
+  it('exports events for the active window through TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1', async () => {
+    const { reads, calls } = productReads();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
+    modal.spies.alert.mockClear();
+    try {
+      const screen = await renderScreen(productTab(reads));
+      const root = 'project-deployments.telemetry.product';
+      await vi.waitFor(() => expect(screen.findByTestId(`${root}.more`)).not.toBeNull());
+      calls.length = 0;
+
+      await act(async () => {
+        screen.pressByTestId(`${root}.more`);
+      });
+      expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull();
+
+      await act(async () => {
+        screen.pressByTestId(`${root}.more.export`);
+      });
+      await vi.waitFor(() => {
+        expect(calls.filter((call) => call.actionId === database.TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1)).toHaveLength(1);
+      });
+      expect(calls.find((call) => call.actionId === database.TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1)?.input).toEqual(
+        expect.objectContaining({
+          serverId: 'server',
+          environmentId: 'env',
+          since: PRODUCT_ANALYTICS_NOW - 86_400_000,
+          until: PRODUCT_ANALYTICS_NOW,
+          format: 'ndjson',
+        }),
+      );
+      expect(modal.spies.alert).toHaveBeenCalledTimes(1);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('prompts for actorId and deletes actor events through TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1 only when manage is allowed', async () => {
+    const { reads, calls } = productReads();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
+    modal.spies.prompt.mockClear();
+    modal.spies.alert.mockClear();
+    try {
+      const screen = await renderScreen(productTab(reads, null, true));
+      const root = 'project-deployments.telemetry.product';
+      await vi.waitFor(() => expect(screen.findByTestId(`${root}.more`)).not.toBeNull());
+      calls.length = 0;
+
+      // Cancelling the prompt does not invoke the destructive action.
+      modal.spies.prompt.mockResolvedValueOnce(null);
+      await act(async () => {
+        screen.pressByTestId(`${root}.more`);
+      });
+      await act(async () => {
+        screen.pressByTestId(`${root}.more.deleteActor`);
+      });
+      expect(calls.filter((call) => call.actionId === database.TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1)).toHaveLength(0);
+
+      // Submitting an actorId invokes TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1 with the active environment address.
+      modal.spies.prompt.mockResolvedValueOnce('  actor_42  ');
+      await act(async () => {
+        screen.pressByTestId(`${root}.more`);
+      });
+      await act(async () => {
+        screen.pressByTestId(`${root}.more.deleteActor`);
+      });
+      await vi.waitFor(() => {
+        expect(calls.filter((call) => call.actionId === database.TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1)).toHaveLength(1);
+      });
+      expect(calls.find((call) => call.actionId === database.TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1)?.input).toEqual({
+        serverId: 'server',
+        environmentId: 'env',
+        actorId: 'actor_42',
+      });
+      expect(modal.spies.alert).toHaveBeenCalledTimes(1);
+
+      // Without manage capability (`canEditFunnel={false}`), Delete actor is omitted while Export stays available.
+      await screen.update(productTab(reads, null, false));
+      await act(async () => {
+        screen.pressByTestId(`${root}.more`);
+      });
+      expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull();
+      expect(screen.findByTestId(`${root}.more.deleteActor`)).toBeNull();
+    } finally {
+      now.mockRestore();
+    }
   });
 });
 
