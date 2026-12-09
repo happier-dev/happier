@@ -16,6 +16,8 @@ import * as z from 'zod/mini';
 import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, SessionInputPermissionModesDisjointError } from "./messages/sessionInputAdmission";
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
+import type { VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
+import { readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { assertSessionCapabilityInTx, assertSessionOwnerInTx, buildSessionDeliveryAccessSelect, isSessionCollaborationEnabled, readSessionAccessProjectionContextInTx, readSessionDeliveryAccessInTx, readSessionMachineDriveRefusalInTx, resolveSessionAccessForOperation, type SessionCapabilityAssertion, type EffectiveSessionAccess, type SessionCapability, type SessionDeliveryAccess, type SessionDeliveryAccessRow } from "@/app/session/access/sessionAccess";
 import { TEAM_PRINCIPAL_ROLES_V1 } from "@happier-dev/protocol/teams";
 import type { TeamRole } from "@/storage/enums.generated";
@@ -1575,7 +1577,7 @@ export type CreateSessionMessageResult =
         message: SessionMessageWriteRow;
         recipientCursors: [];
       }
-    | { ok: false; error: "invalid-params" | "forbidden" | "session-not-found" | "internal"; code?: SessionTranscriptWriteRejectionCode | SessionInputPermissionModesDisjointError["code"] }
+    | { ok: false; error: "invalid-params" | "forbidden" | "session-not-found" | "internal"; code?: SessionTranscriptWriteRejectionCode | SessionInputPermissionModesDisjointError["code"]; databaseErrorCause?: unknown }
     | { ok: false; error: "forbidden"; code: "session_access_forbidden" | "team_seat_required" }
     | { ok: false; error: "forbidden"; code: "session_publisher_authority_lost" }
     | { ok: false; error: "forbidden"; code: "machine_reach_denied"; details: MachineReachDenialDetailsV1 }
@@ -1606,6 +1608,7 @@ type CreateSessionMessageParamsBase = Readonly<{
     trustedToolOutputPart?: StrictSessionStoredMessageContentEnvelope;
     driveReach?: Readonly<{
         callerMachineId: string | null;
+        verifiedDriveReach?: VerifiedMachineDriveReach;
         resolveCurrentSessionMachine?: (actor: { accountId: string; sessionId: string }) => Promise<string | null>;
     }>;
 }>;
@@ -2050,6 +2053,7 @@ async function createSessionMessageAttempt(
                     accountId: actorUserId,
                     sessionId,
                     callerMachineId: params.driveReach.callerMachineId,
+                    ...(params.driveReach.verifiedDriveReach ? { verifiedDriveReach: params.driveReach.verifiedDriveReach } : {}),
                     resolveCurrentSessionMachine: params.driveReach.resolveCurrentSessionMachine,
                 });
                 if (denied) return { ok: false, error: "forbidden", code: denied.code, details: denied.details };
@@ -2361,6 +2365,9 @@ async function createSessionMessageAttempt(
                     if (error instanceof SessionMessageRowRevisionRaceError && retryOnRowRevisionRace) {
                         return await createSessionMessageAttempt(params, false);
                     }
+                    if (readDatabaseErrorCode(error) !== null) {
+                        return { ok: false, error: "internal", databaseErrorCause: error };
+                    }
                     return { ok: false, error: "internal" };
                 }
             }
@@ -2628,6 +2635,9 @@ async function createSessionMessageAttempt(
                     durationMs: Date.now() - totalStartedAt,
                     result: "error",
                 });
+                if (readDatabaseErrorCode(error) !== null) {
+                    return { ok: false, error: "internal", databaseErrorCause: error };
+                }
                 return { ok: false, error: "internal" };
             }
         }
@@ -2636,6 +2646,9 @@ async function createSessionMessageAttempt(
             durationMs: Date.now() - totalStartedAt,
             result: "error",
         });
+        if (readDatabaseErrorCode(e) !== null) {
+            return { ok: false, error: "internal", databaseErrorCause: e };
+        }
         return { ok: false, error: "internal" };
     }
 }

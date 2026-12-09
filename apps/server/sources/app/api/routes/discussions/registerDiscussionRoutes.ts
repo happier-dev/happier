@@ -5,6 +5,7 @@ import { DISCUSSION_MESSAGE_REACTIONS_PATH, MessageReactionMutationResponseV1Sch
 import { createServerFeatureGatedRouteApp, createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
+import { admitImmutableResponse } from '@/app/api/utils/enableSchemaValidation';
 import {
     PresentUserRequiredResponseSchema,
     requirePresentUser,
@@ -156,6 +157,8 @@ export function registerDiscussionRoutes(app: Fastify) {
         return reply.send(result.value);
     });
 
+    let emptyAttentionComplete: z.infer<typeof DiscussionAttentionResponseV1Schema> | undefined;
+    let emptyAttentionIncomplete: z.infer<typeof DiscussionAttentionResponseV1Schema> | undefined;
     discussionsApp.get(DISCUSSION_HTTP_PATHS_V1.attention, {
         preHandler: app.authenticate, config: { allowApiToken: true, rateLimit }, errorHandler: discussionRouteErrorHandler,
         schema: { querystring: DiscussionAttentionQueryV1Schema,
@@ -163,7 +166,18 @@ export function registerDiscussionRoutes(app: Fastify) {
     }, async (request, reply) => {
         const result = await readDiscussionAttention({ actorAccountId: request.userId,
             authentication: readSessionAccessAuthenticationFromRequest(request), ...request.query });
-        return result.ok ? reply.send(result.value) : reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
+        if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
+        if (result.value.discussions.length === 0 && result.value.nextCursor === null) {
+            const preSerialized = result.value.incomplete
+                ? (emptyAttentionIncomplete ??= admitImmutableResponse(DiscussionAttentionResponseV1Schema, {
+                    discussions: [], nextCursor: null, incomplete: true,
+                }))
+                : (emptyAttentionComplete ??= admitImmutableResponse(DiscussionAttentionResponseV1Schema, {
+                    discussions: [], nextCursor: null, incomplete: false,
+                }));
+            return reply.send(preSerialized);
+        }
+        return reply.send(result.value);
     });
 
     discussionsApp.post(DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, {

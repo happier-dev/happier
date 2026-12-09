@@ -22,6 +22,7 @@ import {
     isExternalActionSessionRoutePurposeAllowed,
     PRESENT_USER_REQUIRED_ERROR,
 } from "./apiTokenRouteAdmission";
+import { recordRequestMachineDriveReach } from "@/app/machines/machineDriveReach";
 import { readBearerCredential, verifyRequestPrincipal, type RequestPrincipalVerification } from "./verifyRequestPrincipal";
 import { isApiTokenRequestOriginAllowed } from "./isApiTokenRequestOriginAllowed";
 import { readRequestHomeEnv, readRequestHomeLoginEligibilityEnv } from "@/app/home/settings/requestHomeEnv";
@@ -399,6 +400,12 @@ export function enableAuthentication(app: Fastify) {
         request.authTokenEpoch = principal.tokenEpoch;
         request.authSignInId = principal.signIn?.id;
         request.authMachineId = principal.terminalCredential?.machineId ?? principal.signIn?.machineId;
+        recordRequestMachineDriveReach(
+            request,
+            !principal.terminalCredential && principal.signIn?.machineId && principal.signIn.machineDriveReach
+                ? { machineId: principal.signIn.machineId, rule: principal.signIn.machineDriveReach }
+                : undefined,
+        );
         request.authLegacySignIn = principal.legacySignIn;
         request.authTerminalPairingClaimConsumed = principal.terminalPairingClaimConsumed;
         request.authTerminalCredential = principal.terminalCredential;

@@ -11,6 +11,7 @@ import { fetchResourceSpaceMemberships } from '@/app/session/organization/organi
 import { enforceCurrentAccountStoredContentCompatibilityForHttpRequest } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import { createServerFeatureGatedRouteApp, isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
+import { recordAssembledResponse } from '@/app/api/utils/enableSchemaValidation';
 import { requirePresentUser } from '@/app/api/utils/requirePresentUser';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1, SessionOrganizationBatchRequestV1Schema, SessionOrganizationBatchResponseV1Schema } from '@happier-dev/protocol/sessions/organization/batch';
 import {
@@ -99,12 +100,12 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
             });
         }
 
-        const includesCurrentOnlyDisplayState = [
-            ...snapshot.folders,
-            ...snapshot.tags,
-            ...snapshot.labels,
-            ...(snapshot.sessionAppearances ?? []),
-        ].some((entry) => entry.displayState?.status === "unavailable");
+        const hasUnavailableDisplayState = (entry: Readonly<{ displayState?: Readonly<{ status: string }> }>) =>
+            entry.displayState?.status === "unavailable";
+        const includesCurrentOnlyDisplayState = snapshot.folders.some(hasUnavailableDisplayState)
+            || snapshot.tags.some(hasUnavailableDisplayState)
+            || snapshot.labels.some(hasUnavailableDisplayState)
+            || (snapshot.sessionAppearances?.some(hasUnavailableDisplayState) ?? false);
         if (
             includesCurrentOnlyDisplayState
             && !await enforceCurrentAccountStoredContentCompatibilityForHttpRequest(
@@ -115,7 +116,23 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
             return;
         }
 
-        return reply.send({ snapshot });
+        const responsePayload = { snapshot };
+        const isEmptySnapshot = snapshot.schemaVersion === 1
+            && Number.isSafeInteger(snapshot.version)
+            && snapshot.version >= 0
+            && snapshot.pins.length === 0
+            && snapshot.folders.length === 0
+            && snapshot.folderAssignments.length === 0
+            && snapshot.tags.length === 0
+            && snapshot.tagAssignments.length === 0
+            && snapshot.orderEntries.length === 0
+            && snapshot.labels.length === 0
+            && (snapshot.entityFolderAssignments === undefined || snapshot.entityFolderAssignments.length === 0)
+            && (snapshot.attentionStandings === undefined || snapshot.attentionStandings.length === 0)
+            && (snapshot.sessionAppearances === undefined || snapshot.sessionAppearances.length === 0);
+        return reply.send(isEmptySnapshot
+            ? recordAssembledResponse(SessionOrganizationSnapshotResponseSchema, responsePayload)
+            : responsePayload);
     });
 
     app.put("/v2/session-organization/appearances/:sessionId", {

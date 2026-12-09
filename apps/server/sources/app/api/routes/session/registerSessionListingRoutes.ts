@@ -17,6 +17,7 @@ import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { orderAsDeclared, recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
 import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
@@ -1418,7 +1419,10 @@ export function registerSessionListingRoutes(app: Fastify) {
             });
             if (!payload) return;
             timing.apply(reply);
-            return reply.send(payload);
+            return reply.send(recordAssembledResponse(
+                V2SessionListResponseSchema,
+                orderAsDeclared(V2SessionListResponseSchema, payload),
+            ));
         } catch (error) {
             if (isSessionMetadataPrivacyUpgradeRequiredError(error)) {
                 return reply.code(409).send(createSessionMetadataPrivacyUpgradeRequiredResponse());
@@ -1455,7 +1459,10 @@ export function registerSessionListingRoutes(app: Fastify) {
             });
             if (!payload) return;
             timing.apply(reply);
-            return reply.send(payload);
+            return reply.send(recordAssembledResponse(
+                V2SessionListResponseSchema,
+                orderAsDeclared(V2SessionListResponseSchema, payload),
+            ));
         } catch (error) {
             if (error instanceof SessionListInvalidCursorError) {
                 return reply.code(400).send({ error: "Invalid cursor format" });
@@ -1495,7 +1502,10 @@ export function registerSessionListingRoutes(app: Fastify) {
             });
             if (!payload) return;
             timing.apply(reply);
-            return reply.send(payload);
+            return reply.send(recordAssembledResponse(
+                V2SessionListResponseSchema,
+                orderAsDeclared(V2SessionListResponseSchema, payload),
+            ));
         } catch (error) {
             if (error instanceof SessionListInvalidCursorError) {
                 return reply.code(400).send({ error: "Invalid cursor format" });

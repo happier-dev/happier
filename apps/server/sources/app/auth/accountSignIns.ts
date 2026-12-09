@@ -4,6 +4,7 @@ import { db, getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/db";
 import { afterTx, inReadSnapshot, type Tx } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
 import { markAccountPushRegistrationsChanged } from "@/app/activity/markAccountPushRegistrationsChanged";
+import { resolveJoinedMachineDriveReach } from "@/app/machines/machineDriveReach";
 
 type AccountSignInKind = AccountSignIn["kind"];
 type SignInTimestamp = Date | string | number | bigint;
@@ -119,12 +120,19 @@ type SignedAccountSignInRawRow = Readonly<{
     label: string | null;
     lastSeenAt: SignInTimestamp | null;
     machineId: string | null;
+    machineRevokedAt: unknown;
+    machineReplacedByMachineId: string | null;
+    machineDriveReach: unknown;
+    accountMachineDriveReach: unknown;
     tokenEpoch: number | bigint;
     status: string;
 }>;
 
 const PG_READ_SIGNED_ACCOUNT_SIGN_IN_SQL =
-    'SELECT s.id, s.label, s."lastSeenAt", m.id AS "machineId", a."tokenEpoch", CAST(a.status AS TEXT) AS status '
+    'SELECT s.id, s.label, s."lastSeenAt", m.id AS "machineId", '
+    + 'm."revokedAt" AS "machineRevokedAt", m."replacedByMachineId" AS "machineReplacedByMachineId", '
+    + 'm."driveReach" AS "machineDriveReach", a."machineDriveReach" AS "accountMachineDriveReach", '
+    + 'a."tokenEpoch", CAST(a.status AS TEXT) AS status '
     + 'FROM "AccountSignIn" s '
     + 'INNER JOIN "Account" a ON a.id = s."accountId" '
     + 'LEFT JOIN "Machine" m ON m."signInId" = s.id AND m."accountId" = s."accountId" '
@@ -142,7 +150,12 @@ export async function readSignedAccountSignIn(
     } else {
         const { sql, raw, mysql, identifier } = accountSignInSql();
         [row] = await reader.$queryRaw<SignedAccountSignInRawRow[]>(sql`
-            SELECT s.id, s.label, s.${identifier("lastSeenAt")}, m.id AS ${identifier("machineId")}, a.${identifier("tokenEpoch")},
+            SELECT s.id, s.label, s.${identifier("lastSeenAt")}, m.id AS ${identifier("machineId")},
+                m.${identifier("revokedAt")} AS ${identifier("machineRevokedAt")},
+                m.${identifier("replacedByMachineId")} AS ${identifier("machineReplacedByMachineId")},
+                m.${identifier("driveReach")} AS ${identifier("machineDriveReach")},
+                a.${identifier("machineDriveReach")} AS ${identifier("accountMachineDriveReach")},
+                a.${identifier("tokenEpoch")},
                 CAST(a.status AS ${raw(mysql ? "CHAR" : "TEXT")}) AS status
             FROM ${identifier("AccountSignIn")} s
             INNER JOIN ${identifier("Account")} a ON a.id = s.${identifier("accountId")}
@@ -151,11 +164,13 @@ export async function readSignedAccountSignIn(
         `);
     }
     if (!row) return null;
+    const machineDriveReach = resolveJoinedMachineDriveReach(row);
     return {
         signIn: {
             id: row.id,
             label: row.label,
             machineId: row.machineId,
+            ...(machineDriveReach !== undefined ? { machineDriveReach } : {}),
             lastSeenAt: row.lastSeenAt === null
                 ? null
                 : row.lastSeenAt instanceof Date

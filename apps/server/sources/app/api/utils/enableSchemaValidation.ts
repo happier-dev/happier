@@ -59,17 +59,35 @@ const lazyUnwrappingValidatorCompiler: typeof validatorCompiler = route => {
     const declared = route.schema !== null && typeof route.schema === 'object'
         ? declaredSchemas.get(route.schema) : undefined;
     if (!declared || typeof declared !== 'object') {
+        if (route.schema instanceof core.$ZodType) {
+            const concrete = route.schema;
+            let errorFallback: ReturnType<typeof validatorCompiler> | undefined;
+            return function validateConcreteZodSchema(data: unknown) {
+                const result = core.safeParse(concrete, data);
+                if (!result.error) return { value: result.data };
+                return (errorFallback ??= validatorCompiler(route))(data);
+            };
+        }
         return validatorCompiler(route);
     }
-    let validate: ReturnType<typeof validatorCompiler> | undefined;
-    return data => {
-        validate ??= (() => {
+    let concreteSchema: core.$ZodType | null | undefined;
+    let fallbackValidate: ReturnType<typeof validatorCompiler> | undefined;
+    return function validateLazyZodSchema(data: unknown) {
+        if (concreteSchema === undefined) {
             const concrete = resolveConcreteZodSchema(declared);
-            return validatorCompiler(concrete instanceof core.$ZodType
-                ? { ...route, schema: concrete }
-                : route);
-        })();
-        return validate(data);
+            if (concrete instanceof core.$ZodType) {
+                concreteSchema = concrete;
+            } else {
+                concreteSchema = null;
+                fallbackValidate = validatorCompiler(route);
+            }
+        }
+        if (concreteSchema === null) {
+            return fallbackValidate!(data);
+        }
+        const result = core.safeParse(concreteSchema, data);
+        if (!result.error) return { value: result.data };
+        return (fallbackValidate ??= validatorCompiler({ ...route, schema: concreteSchema }))(data);
     };
 };
 
@@ -154,6 +172,7 @@ type NestedMemberOrder = {
     /** Lazily cached concrete child order/inner schema to avoid per-row WeakMap lookups. */
     cachedObjectOrder?: DeclaredOrder | null;
     cachedArrayInner?: InnerSchema;
+    cachedArrayElementOrder?: DeclaredOrder | null;
 };
 type DeclaredOrder = Readonly<{
     keys: readonly string[];
@@ -241,6 +260,8 @@ function orderObject(schema: object, source: Record<string, unknown>): Record<st
 function orderObjectWithOrder(order: DeclaredOrder, source: Record<string, unknown>): Record<string, unknown> {
     // Members already in declared order (and unchanged below) keep the producer's object.
     let changed = false;
+    let singleChangedKey: string | undefined;
+    let singleChangedValue: unknown;
     let values: Map<string, unknown> | undefined;
     const proto = Object.getPrototypeOf(source);
     const isPlain = proto === Object.prototype || proto === null;
@@ -261,7 +282,18 @@ function orderObjectWithOrder(order: DeclaredOrder, source: Record<string, unkno
                         elementInner = innerObjectOrArraySchema(entry.schema);
                         entry.cachedArrayInner = elementInner;
                     }
-                    value = elementInner === null ? current : orderArrayWithInner(elementInner, current);
+                    if (elementInner === null) {
+                        value = current;
+                    } else if (elementInner.kind === 'object') {
+                        let elementOrder = entry.cachedArrayElementOrder;
+                        if (elementOrder === undefined) {
+                            elementOrder = declaredOrder(elementInner.schema);
+                            entry.cachedArrayElementOrder = elementOrder;
+                        }
+                        value = elementOrder === null ? current : orderObjectArrayWithOrder(elementOrder, current);
+                    } else {
+                        value = orderArrayWithInner(elementInner, current);
+                    }
                 } else {
                     value = current;
                 }
@@ -275,7 +307,19 @@ function orderObjectWithOrder(order: DeclaredOrder, source: Record<string, unkno
                 }
                 value = childOrder === null ? current : orderObjectWithOrder(childOrder, current as Record<string, unknown>);
             }
-            if (value !== current) { (values ??= new Map()).set(key, value); changed = true; }
+            if (value !== current) {
+                if (values !== undefined) {
+                    values.set(key, value);
+                } else if (singleChangedKey === undefined) {
+                    singleChangedKey = key;
+                    singleChangedValue = value;
+                } else {
+                    values = new Map<string, unknown>();
+                    values.set(singleChangedKey, singleChangedValue);
+                    values.set(key, value);
+                }
+                changed = true;
+            }
         }
     }
     const keys = order.keys;
@@ -327,30 +371,44 @@ function orderObjectWithOrder(order: DeclaredOrder, source: Record<string, unkno
     }
     sourceKeys ??= Object.keys(source);
     const ordered: Record<string, unknown> = {};
+    let copied = 0;
     for (let index = 0; index < keyCount; index++) {
         const key = keys[index]!;
-        if (Object.hasOwn(source, key)) ordered[key] = values !== undefined && values.has(key) ? values.get(key) : source[key];
+        const raw = source[key];
+        if ((isPlain && raw !== undefined) || Object.hasOwn(source, key)) {
+            ordered[key] = values !== undefined
+                ? (values.has(key) ? values.get(key) : raw)
+                : (key === singleChangedKey ? singleChangedValue : raw);
+            copied++;
+        }
     }
-    for (let index = 0; index < sourceKeys.length; index++) {
-        const key = sourceKeys[index]!;
-        if (!Object.hasOwn(ordered, key)) ordered[key] = source[key];
+    if (copied < sourceKeys.length) {
+        for (let index = 0; index < sourceKeys.length; index++) {
+            const key = sourceKeys[index]!;
+            if (keyIndices[key] === undefined) ordered[key] = source[key];
+        }
     }
     return ordered;
 }
 
-function orderArrayWithInner(inner: NonNullable<InnerSchema>, source: readonly unknown[]): readonly unknown[] {
+function orderObjectArrayWithOrder(order: DeclaredOrder, source: readonly unknown[]): readonly unknown[] {
     let ordered: unknown[] | undefined;
+    for (let index = 0; index < source.length; index++) {
+        const item = source[index];
+        if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
+        const value = orderObjectWithOrder(order, item as Record<string, unknown>);
+        if (value !== item) (ordered ??= source.slice())[index] = value;
+    }
+    return ordered ?? source;
+}
+
+function orderArrayWithInner(inner: NonNullable<InnerSchema>, source: readonly unknown[]): readonly unknown[] {
     if (inner.kind === 'object') {
         const order = declaredOrder(inner.schema);
         if (!order) return source;
-        for (let index = 0; index < source.length; index++) {
-            const item = source[index];
-            if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
-            const value = orderObjectWithOrder(order, item as Record<string, unknown>);
-            if (value !== item) (ordered ??= source.slice())[index] = value;
-        }
-        return ordered ?? source;
+        return orderObjectArrayWithOrder(order, source);
     }
+    let ordered: unknown[] | undefined;
     const elementInner = innerObjectOrArraySchema(inner.schema);
     if (!elementInner) return source;
     for (let index = 0; index < source.length; index++) {
@@ -400,20 +458,21 @@ const admittedResponseSerializerCompiler: typeof serializerCompiler = route => {
         ? declaredSchemas.get(route.schema) ?? route.schema : route.schema;
     let compiledSchema: core.$ZodType | null | undefined;
     let fallbackSerializer: ReturnType<typeof serializerCompiler> | undefined;
-    return data => {
+    return function serializeAdmittedResponse(data: unknown) {
         if (data !== null && typeof data === 'object') {
             const admitted = admittedResponses.get(data);
-            if (admitted === declared) {
-                return JSON.stringify(data);
-            }
-            if (
-                admitted !== undefined
-                && typeof admitted === 'object'
-                && admitted !== null
-                && preSerializedResponseSymbol in admitted
-                && (admitted as PreSerializedResponse).schema === declared
-            ) {
-                return (admitted as PreSerializedResponse).json;
+            if (admitted !== undefined) {
+                if (admitted === declared) {
+                    return JSON.stringify(data);
+                }
+                if (
+                    typeof admitted === 'object'
+                    && admitted !== null
+                    && preSerializedResponseSymbol in admitted
+                    && (admitted as PreSerializedResponse).schema === declared
+                ) {
+                    return (admitted as PreSerializedResponse).json;
+                }
             }
         }
         if (compiledSchema === undefined) {

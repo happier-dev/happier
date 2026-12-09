@@ -1,4 +1,4 @@
-import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx } from '@/app/machines/machineDriveReach';
+import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, type VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
 import { readStoredCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
 import { isDeepStrictEqual } from "node:util";
 import { requiresPaidTeamSeat } from "@/app/teams/memberships/teamGrowth";
@@ -1289,9 +1289,10 @@ export async function listCurrentSessionAudienceAccountsInTx(input: {
 export async function readSessionMachineDriveRefusalInTx(
     reader: Tx,
     input: Readonly<{ accountId: string; sessionId: string; callerMachineId: string | null;
+        verifiedDriveReach?: VerifiedMachineDriveReach;
         resolveCurrentSessionMachine?: (actor: { accountId: string; sessionId: string }) => Promise<string | null> }>,
 ) {
-    const rule = await readEffectiveMachineDriveReachInTx(reader, input.callerMachineId);
+    const rule = await readEffectiveMachineDriveReachInTx(reader, input.callerMachineId, input.verifiedDriveReach);
     if (rule.kind === 'any') return null;
     const session = await reader.session.findUnique({
         where: { id: input.sessionId },

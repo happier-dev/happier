@@ -8,6 +8,40 @@ import type { Tx } from '@/storage/inTx';
 const unrestricted: MachineReachV1 = { kind: 'any' };
 const denied: MachineReachV1 = { kind: 'machines', machineIds: [] };
 
+export type VerifiedMachineDriveReach = Readonly<{
+    machineId: string;
+    rule: MachineReachV1;
+}>;
+
+const requestVerifiedMachineDriveReach = new WeakMap<object, VerifiedMachineDriveReach>();
+
+/** Scoped strictly to one HTTP request object — never cached across requests or sockets. */
+export function recordRequestMachineDriveReach(
+    request: object,
+    verified: VerifiedMachineDriveReach | undefined,
+): void {
+    if (verified) {
+        requestVerifiedMachineDriveReach.set(request, verified);
+    } else {
+        requestVerifiedMachineDriveReach.delete(request);
+    }
+}
+
+export function readRequestMachineDriveReach(request: object): VerifiedMachineDriveReach | undefined {
+    return requestVerifiedMachineDriveReach.get(request);
+}
+
+function parseRawMachineDriveReachJson(value: unknown): unknown {
+    if (value == null) return null;
+    if (typeof value !== 'string') return value;
+    try {
+        return JSON.parse(value);
+    } catch {
+        // Malformed stored JSON fails closed inside resolveStoredMachineDriveReach.
+        return value;
+    }
+}
+
 export function resolveStoredMachineDriveReach(override: unknown, accountDefault: unknown): MachineReachV1 {
     const stored = override ?? accountDefault;
     if (stored == null) return unrestricted;
@@ -15,12 +49,34 @@ export function resolveStoredMachineDriveReach(override: unknown, accountDefault
     return parsed.success ? parsed.data : denied;
 }
 
+/**
+ * Resolve the effective Machine drive-reach rule from raw joined Machine/Account columns
+ * already read by `readSignedAccountSignIn`. Mirrors `readEffectiveMachineDriveReachInTx`:
+ * revoked or replaced Machines fail closed (`denied`), and malformed JSON fails closed.
+ */
+export function resolveJoinedMachineDriveReach(row: Readonly<{
+    machineId: string | null;
+    machineRevokedAt: unknown;
+    machineReplacedByMachineId: unknown;
+    machineDriveReach: unknown;
+    accountMachineDriveReach: unknown;
+}>): MachineReachV1 | undefined {
+    if (row.machineId === null) return undefined;
+    if (row.machineRevokedAt != null || row.machineReplacedByMachineId != null) return denied;
+    return resolveStoredMachineDriveReach(
+        parseRawMachineDriveReachJson(row.machineDriveReach),
+        parseRawMachineDriveReachJson(row.accountMachineDriveReach),
+    );
+}
+
 /** A caller without a verified Machine cannot inherit a custodial Account's authority. */
 export async function readEffectiveMachineDriveReachInTx(
     reader: Tx,
     callerMachineId: string | null,
+    verified?: VerifiedMachineDriveReach,
 ): Promise<MachineReachV1> {
     if (callerMachineId === null) return denied;
+    if (verified !== undefined && verified.machineId === callerMachineId) return verified.rule;
     const row = await reader.machine.findFirst({
         where: { id: callerMachineId, revokedAt: null, replacedByMachineId: null },
         select: { driveReach: true, account: { select: { machineDriveReach: true } } },

@@ -40,7 +40,7 @@ import {
     type PostgresSessionAccessRawRow,
 } from "@/app/session/access/sessionAccess";
 import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
-import { readMachineDriveCallerId } from '@/app/machines/machineDriveReach';
+import { readMachineDriveCallerId, readRequestMachineDriveReach } from '@/app/machines/machineDriveReach';
 import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { db } from "@/storage/db";
@@ -670,11 +670,18 @@ export function registerSessionMessageRoutes(app: Fastify) {
         // observation is reserved for the existing publisher/runtime owners; a
         // caller-controlled flag must never suppress immutable human authorship.
         const driveCallerMachineId = request.externalActionExecutionAuthorized ? undefined : readMachineDriveCallerId(request);
+        const verifiedDriveReach = driveCallerMachineId !== undefined ? readRequestMachineDriveReach(request) : undefined;
         const inputAdmission = {
             inputAdmission: "authenticatedAccount" as const,
             authentication: readSessionAccessAuthenticationFromRequest(request),
             ...(driveCallerMachineId !== undefined
-                ? { driveReach: { callerMachineId: driveCallerMachineId, resolveCurrentSessionMachine: app.resolveCurrentSessionMachine } }
+                ? {
+                    driveReach: {
+                        callerMachineId: driveCallerMachineId,
+                        ...(verifiedDriveReach ? { verifiedDriveReach } : {}),
+                        resolveCurrentSessionMachine: app.resolveCurrentSessionMachine,
+                    },
+                }
                 : {}),
         };
         const result =
@@ -718,6 +725,9 @@ export function registerSessionMessageRoutes(app: Fastify) {
                     : { error: "Forbidden" });
             }
             if (result.error === "session-not-found") return reply.code(404).send({ error: "Session not found" });
+            if ("databaseErrorCause" in result && result.databaseErrorCause !== undefined) {
+                throw result.databaseErrorCause;
+            }
             return reply.code(500).send({ error: "Failed to create message" });
         }
 
