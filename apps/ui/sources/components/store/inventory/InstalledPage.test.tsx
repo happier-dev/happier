@@ -360,3 +360,60 @@ it('moves the App family by its native pages and keeps each Environment home rea
     expect(page.findByTestId('store.installed.section.app.previous')).not.toBeNull();
     expect(page.findByTestId('store.installed.section.app.next')).toBeNull();
 });
+
+it.each(['all', 'search', 'grouped-search'] as const)('keeps every saved Check page reachable after All (%s)', async mode => {
+    const { AutomationDefinitionDetailSchema, HomeMonitorStoredAutomationDefinitionV1Schema } = await import('@happier-dev/protocol/automations/automationApiV3');
+    const { HOME_MONITOR_EVENT_REFS_V1 } = await import('@happier-dev/protocol/deployments/healthCheckV1');
+    const check = (id: string, name: string) => AutomationDefinitionDetailSchema.parse({
+        id, name, description: null, enabled: true, targetType: null, existingSessionId: null,
+        observationOnly: { kind: 'observationOnly', templateVersion: 1 }, templateVersion: 1,
+        lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [],
+        triggers: [{ id: '33333333-3333-4333-8333-333333333333', revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
+            kind: 'pluginEvent', eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor,
+            sourceSelectorId: '22222222-2222-4222-8222-222222222222', sourceContractVersion: 1,
+            observation: { kind: 'checkpointedPull', watcher: null }, sourceStatus: null, sourceCatalogStatus: null,
+            triggerDefinitionEnvelope: JSON.stringify(HomeMonitorStoredAutomationDefinitionV1Schema.parse({ v: 1,
+                definition: { kind: 'http', target: { endpoint: `https://${id}.example/ready`, expectStatus: 200 },
+                    intervalSeconds: 300, timeoutMs: 1000, consecutiveFailuresBeforeAlerting: 1 } })),
+        }],
+    });
+    const first = check('first', 'First Check');
+    const second = check('second', 'Second Check');
+    const last = check('last', 'Final Check');
+    const unrelated = { ...second, id: 'unrelated', name: 'Nightly report', triggers: [] };
+    const pages = {
+        first: { automations: [first], nextCursor: 'second' },
+        second: { automations: [unrelated, second], nextCursor: 'last' },
+        last: { automations: [last], nextCursor: null },
+    };
+    await account.restore({ serverIdentityId: `srv_installed_check_pages_${mode}`, machines: [], httpAnswers: {
+        'POST /v3/automations/query': { select: input => ({ body: pages[(input as { cursor?: keyof typeof pages }).cursor ?? 'first'] }) },
+    } });
+    const scope = storage.getState().settingsScope!;
+    await act(async () => { storage.setState({ isDataReady: true }); });
+    const page = await renderScreen(<PluginSurfaceFocusEligibilityProvider active><InstalledPage /></PluginSurfaceFocusEligibilityProvider>);
+    let section = 'configuredCheck';
+    const row = (definition: typeof first) => `store.installed.section.${section}.row.${serverAccountScopedResourceKey(scope,
+        'configured-check', definition.id, definition.triggers[0]!.id)}`;
+    const queries = () => account.home.requests.filter(request => request.path === '/v3/automations/query');
+    await vi.waitFor(() => expect(page.findHostByTestId(row(first))).not.toBeNull());
+    expect(queries()).toHaveLength(1);
+    await page.pressByTestIdAsync('store.installed.section.configuredCheck.all');
+    await vi.waitFor(() => expect(page.findHostByTestId(row(second))).not.toBeNull());
+    expect(queries()).toHaveLength(2);
+    if (mode === 'grouped-search') {
+        await page.pressByTestIdAsync('store.installed.group.machine');
+        section = 'unassigned';
+    }
+    if (mode !== 'all') {
+        await act(async () => page.changeTextByTestId('store.installed.search', 'Final Check'));
+        expect(page.findHostByTestId(row(first))).toBeNull();
+        expect(page.findHostByTestId(row(second))).toBeNull();
+        expect(queries()).toHaveLength(2);
+    }
+    expect(page.findByTestId('store.installed.section.configuredCheck.more')).not.toBeNull();
+    await page.pressByTestIdAsync('store.installed.section.configuredCheck.more');
+    await vi.waitFor(() => expect(page.findHostByTestId(row(last))).not.toBeNull());
+    expect(queries().map(request => (request.input as { cursor?: string }).cursor)).toEqual([undefined, 'second', 'last']);
+    expect(page.findByTestId('store.installed.section.configuredCheck.more')).toBeNull();
+});

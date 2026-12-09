@@ -55,7 +55,6 @@ import type {
   ManagedInventoryGroupBy,
   ManagedInventorySectionsState,
 } from './ManagedInventorySections';
-import { ManagedInventoryCoverage } from './ManagedInventoryCoverage';
 import type { ManagedInventoryRow } from './useManagedInventory';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 
@@ -304,6 +303,14 @@ function InstalledBody(
           .join(' ');
   const empty =
     allLoaded && !partial && added === 0 && state.attention.length === 0;
+  const inventoryDirectory = <ManagedInventoryDirectory
+    state={state}
+    input={props.input}
+    groupBy={props.groupBy}
+    columns={phone ? 1 : 2}
+    preview={MANAGED_INVENTORY_PREVIEW_ROWS}
+    testIDPrefix="store.installed"
+  />;
 
   const group = (
     <SegmentedTabBar<ManagedInventoryGroupBy>
@@ -372,16 +379,7 @@ function InstalledBody(
             subtitle={t('storeInstalled.emptyBody')}
             primaryAction={{ label: t('storeInstalled.browse'), onPress: browse }}
           />}
-          {included > 0 ? (
-            <ManagedInventoryDirectory
-              state={state}
-              input={props.input}
-              groupBy={props.groupBy}
-              columns={phone ? 1 : 2}
-              preview={MANAGED_INVENTORY_PREVIEW_ROWS}
-              testIDPrefix="store.installed"
-            />
-          ) : null}
+          {included > 0 ? inventoryDirectory : null}
         </>
       ) : filtering && total === 0 && state.attention.length === 0 ? (
         <>{props.hasContributedKinds ? null : <EmptyState
@@ -394,7 +392,7 @@ function InstalledBody(
               : t('storeInstalled.noMatchFilters')
           }
           primaryAction={{ label: t('storeInstalled.clear'), onPress: clear }}
-        />}<ManagedInventoryCoverage families={state.families} testIDPrefix="store.installed" sectionsPage /></>
+        />}{inventoryDirectory}</>
       ) : unfiltered === 0 && loading ? (
         <ItemGroup
           title={t('capabilities.store.kinds.mcpServer.title')}
@@ -403,14 +401,7 @@ function InstalledBody(
           <SkeletonRows rows={3} testID="store.installed.loading" />
         </ItemGroup>
       ) : (
-        <ManagedInventoryDirectory
-          state={state}
-          input={props.input}
-          groupBy={props.groupBy}
-          columns={phone ? 1 : 2}
-          preview={MANAGED_INVENTORY_PREVIEW_ROWS}
-          testIDPrefix="store.installed"
-        />
+        inventoryDirectory
       )}
     </>
   );

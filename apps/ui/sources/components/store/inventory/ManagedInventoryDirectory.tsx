@@ -60,6 +60,7 @@ import type {
   ManagedInventorySectionsState,
 } from './ManagedInventorySections';
 import { ManagedInventoryCoverage } from './ManagedInventoryCoverage';
+import { partialInventoryCoverageState } from './inventoryCoverage';
 import { showStoreSoftwareRemovalReview } from '../StoreSoftwareReview';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -167,7 +168,7 @@ export function ManagedInventoryDirectory(
         const rows = byKind.get(kind) ?? [];
         if (!family && rows.length === 0) return [];
         // Everything of this kind ships with Happier: it lives in the included group, not under an empty header.
-        if (rows.length === 0 && family && family.result.rows.length > 0) return [];
+        if (rows.length === 0 && included.some(row => row.kind === kind) && !inventoryPageContinuation(family.result)) return [];
         return [
           {
             key: kind,
@@ -275,6 +276,10 @@ export function ManagedInventoryDirectory(
           testID={`${props.testIDPrefix}.section.${section.key}`}
         />
       ))}
+      {groupBy !== 'kind' ? state.families.map(family => (
+        <InventoryPaging key={family.kind} title={inventoryKindTitle(family.kind)}
+          loadMore={inventoryPageContinuation(family.result)} testID={`${props.testIDPrefix}.section.${family.kind}`} />
+      )) : null}
       {included.length > 0 && !kindSections ? (
         <InventorySection
           section={{
@@ -441,6 +446,9 @@ function InventorySection(
   const paging = family && 'navigation' in family ? family.navigation : undefined;
   const canContinue = typeof continuation === 'function' && !(typeof coverage === 'object' && 'unavailable' in coverage) && !paging;
   const fewer = expanded && props.preview !== null && section.rows.length > props.preview;
+  const pageContinuation = inventoryPageContinuation(family);
+  const loadMore = pageContinuation && !hidden
+    && (expanded || props.preview === null || section.rows.length === 0);
   // A kind section that holds nothing yet (some Machines haven't answered) says so, and leads to that kind's page,
   // where an item is added; an "All" over no rows would open nothing.
   const { project } = useStoreProjectScope();
@@ -455,7 +463,7 @@ function InventorySection(
       destination
       onPress={() => props.go(buildPluginsHomeRoute('app', { view: 'kind', kind: browsableKind, project, machine }) as Href)}
     />
-  ) : hidden || (canContinue && !expanded) ? (
+  ) : hidden || (canContinue && !expanded && !loadMore) ? (
     // All shows the rest in place and follows the family's own next page on intent (never on open).
     <SectionActionButton
       testID={`${props.testID}.all`}
@@ -525,25 +533,41 @@ function InventorySection(
             rowGapPx: props.columns > 1 ? theme.space.s16 : 0,
           }} />
       </PageDirectoryRowsContext.Provider>
-      {rail ? (
-        // A long open page closes where it ends too: Fewer sits between Previous and Next.
-        <View style={styles.paging}>
-          {rail.hasPreviousPage ? (
-            <SectionActionButton testID={`${props.testID}.previous`} title={t('projects.deployments.pagePrevious')}
-              icon="caret-left" onPress={rail.previousPage} />
-          ) : null}
-          {fewer ? (
-            <SectionActionButton icon="caret-up" testID={`${props.testID}.paging.fewer`} title={t('storeInstalled.fewer')}
-              onPress={() => setExpanded(false)} />
-          ) : null}
-          {rail.hasNextPage ? (
-            <SectionActionButton testID={`${props.testID}.next`} title={t('projects.deployments.pageNext')}
-              destination onPress={rail.nextPage} />
-          ) : null}
-        </View>
-      ) : null}
+      <InventoryPaging navigation={rail} loadMore={loadMore ? pageContinuation : undefined}
+        fewer={fewer ? () => setExpanded(false) : undefined} testID={props.testID} />
     </ItemGroup>
   );
+}
+
+/** Coverage decides which continuation is another page; recovery stays with the coverage line. */
+function inventoryPageContinuation(family: NonNullable<Section['family']>['result'] | undefined): (() => unknown) | undefined {
+  const coverage = family?.coverage;
+  return family && !('navigation' in family) && typeof family.continuation === 'function'
+    && typeof coverage === 'object' && 'partial' in coverage && partialInventoryCoverageState(coverage.partial) === 'paged'
+    ? family.continuation as () => unknown : undefined;
+}
+
+/** Native page moves and additive continuations share the directory's end-of-list rail. */
+function InventoryPaging(props: Readonly<{
+  navigation?: Extract<NonNullable<Section['family']>['result'], { navigation: unknown }>['navigation'];
+  loadMore?: () => unknown;
+  fewer?: () => void;
+  testID: string;
+  title?: string;
+}>) {
+  const rail = props.navigation;
+  if (!props.loadMore && !rail?.hasPreviousPage && !rail?.hasNextPage) return null;
+  const controls = <View style={styles.paging}>
+    {rail?.hasPreviousPage ? <SectionActionButton testID={`${props.testID}.previous`} title={t('projects.deployments.pagePrevious')}
+      icon="caret-left" onPress={rail.previousPage} /> : null}
+    {props.fewer ? <SectionActionButton icon="caret-up" testID={`${props.testID}.paging.fewer`} title={t('storeInstalled.fewer')}
+      onPress={props.fewer} /> : null}
+    {rail?.hasNextPage ? <SectionActionButton testID={`${props.testID}.next`} title={t('projects.deployments.pageNext')}
+      destination onPress={rail.nextPage} /> : null}
+    {props.loadMore ? <SectionActionButton testID={`${props.testID}.more`} title={t('common.loadMore')}
+      destination onPress={() => props.loadMore?.()} /> : null}
+  </View>;
+  return props.title ? <ItemGroup title={props.title} surface="none">{controls}</ItemGroup> : controls;
 }
 
 /**
