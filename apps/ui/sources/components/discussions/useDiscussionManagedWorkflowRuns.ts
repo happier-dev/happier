@@ -17,8 +17,15 @@ export function useDiscussionManagedWorkflowRuns(params: Readonly<{
 }>) {
     const { accountLifetime, discussion } = params;
     const windowId = discussion ? workflowRunListWindowStoreKey(discussionWorkflowRunListFilterId(discussion.discussionId), accountLifetime.scope) : null;
+    const windowSubscriptionScope = React.useMemo(
+        () => windowId === null ? undefined : ({ workflowRunListWindows: [windowId] as const }),
+        [windowId],
+    );
     // A Run acknowledged by Start is already linked even before it posts its first reply.
-    const hasKnownRuns = useStorage(state => windowId !== null && (state.workflowRunListWindows[windowId]?.runIds.length ?? 0) > 0);
+    const hasKnownRuns = useStorage(
+        state => windowId !== null && (state.workflowRunListWindows[windowId]?.runIds.length ?? 0) > 0,
+        windowSubscriptionScope,
+    );
     const state = useContextManagedWorkflowRuns({ resource: discussion ? { kind: 'discussion', id: discussion.discussionId } : null,
         serverId: discussion?.serverId ?? accountLifetime.scope.serverId, accountLifetime,
         enabled: discussion !== null && params.enabled !== false && (params.demanded !== false || hasKnownRuns)

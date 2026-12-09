@@ -64,7 +64,9 @@ export async function applyAutomationEnabledTransitionTx(params: Readonly<{
     eventProjectionChanged?: boolean;
 }>): Promise<void> {
     const { tx, existing } = params;
-    if (!existing.enabled && params.enabled) {
+    if (!existing.enabled && params.enabled
+        && existing.triggers.some(trigger => trigger.kind === "pluginEvent" && trigger.enabled && trigger.deletedAt === null
+            && trigger.observationTransport === "durablePush")) {
         await tx.automationTrigger.updateMany({
             where: {
                 automationId: existing.id,
@@ -88,7 +90,8 @@ export async function applyAutomationEnabledTransitionTx(params: Readonly<{
         });
     }
 
-    if (existing.enabled && !params.enabled) {
+    if (existing.enabled && !params.enabled
+        && existing.triggers.some(trigger => trigger.kind === "schedule" && trigger.deletedAt === null)) {
         await tx.automationTrigger.updateMany({
             where: {
                 automationId: existing.id,

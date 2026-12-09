@@ -31,11 +31,17 @@ export function useDiscussionParticipantProfiles(input: Readonly<{
         () => accountLifetime?.isCurrent() === true && areServerAccountScopesEqual(accountLifetime.scope, scope),
         () => false);
     const viewerProfile = useShareViewerProfile(scope);
-    const accountIds = roster ? [...new Set([roster.ownerAccountId, ...roster.grants.flatMap(grant =>
-        grant.principal.kind === 'account' ? [grant.principal.accountId] : [])])].sort() : [...new Set(input.accountIds ?? [])].sort();
-    const accountIdsKey = JSON.stringify(accountIds);
+    const accountIds = React.useMemo(() => roster
+        ? [...new Set([roster.ownerAccountId, ...roster.grants.flatMap(grant =>
+            grant.principal.kind === 'account' ? [grant.principal.accountId] : [])])].sort()
+        : [...new Set(input.accountIds ?? [])].sort(), [roster, input.accountIds]);
+    const accountIdsKey = React.useMemo(() => JSON.stringify(accountIds), [accountIds]);
+    const profileSubscriptionScope = React.useMemo(
+        () => ({ profileScope: true as const, users: accountIds }),
+        [accountIds],
+    );
     const cachedProfiles = useStorage(useShallow(state => areServerAccountScopesEqual(state.profileScope, scope)
-        ? accountIds.map(id => state.users[id]) : []));
+        ? accountIds.map(id => state.users[id]) : []), profileSubscriptionScope);
     const admittedAccounts = React.useMemo(() => {
         const actors = new Map<string, SessionMessageAccountActorV1>();
         for (const [index, profile] of cachedProfiles.entries()) {

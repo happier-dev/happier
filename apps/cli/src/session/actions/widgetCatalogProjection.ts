@@ -16,6 +16,7 @@ import type { WidgetCatalogSourceEntryV1, WidgetInstanceV1, WidgetDefinitionArti
 import { WidgetPublicSnapshotPresentationV1Schema } from '@happier-dev/protocol/widgets/widgetPublicSnapshotV1';
 
 const display = z.looseObject({ title: z.optional(z.string().check(z.trim(), z.minLength(1))), developerFallback: z.optional(z.string().check(z.trim(), z.minLength(1))) });
+const ResourceIdentityArraySchema = defineProtocolArray(PluginContributionIdentityV1Schema);
 
 /** The daemon has admitted these rows; role/identity selection shares the Gallery selector. */
 export function readCliWidgetCatalogProjectionV1(projection: PluginProjectionV2) {
@@ -24,7 +25,34 @@ export function readCliWidgetCatalogProjectionV1(projection: PluginProjectionV2)
         const binding = PluginUiSurfaceBindingV1Schema.safeParse(entry.binding);
         return binding.success ? [{ ...entry, binding: binding.data }] : [];
     });
-    const installed = selectPluginUiWidgetEntriesV1(rows).flatMap(entry => {
+    const selectedWidgets = selectPluginUiWidgetEntriesV1(rows);
+    const connectedAccountDescriptors = selectedWidgets.length > 0
+        ? Object.values(projection.familiesById.connectedAccounts?.entriesById ?? {})
+        : [];
+    let resourcesByKey: Map<string, (typeof projection.resourcesById)[string][]> | null = null;
+    const readResourceDeclarations = (identities: readonly { pluginId: string; localId: string }[]) => {
+        if (identities.length === 0) return [];
+        if (resourcesByKey === null) {
+            resourcesByKey = new Map();
+            for (const resource of Object.values(projection.resourcesById)) {
+                const key = `${resource.pluginId}\0${resource.id}`;
+                const list = resourcesByKey.get(key);
+                if (list) list.push(resource);
+                else resourcesByKey.set(key, [resource]);
+            }
+        }
+        const matched: (typeof projection.resourcesById)[string][] = [];
+        const seenKeys = new Set<string>();
+        for (const candidate of identities) {
+            const key = `${candidate.pluginId}\0${candidate.localId}`;
+            if (seenKeys.has(key)) continue;
+            seenKeys.add(key);
+            const list = resourcesByKey.get(key);
+            if (list) matched.push(...list);
+        }
+        return matched;
+    };
+    const installed = selectedWidgets.flatMap(entry => {
         const title = display.safeParse(entry.display);
         const inputs = InputHintsSchema.safeParse(entry.inputs);
         const inputSchema = PluginJsonSchemaV2Schema.safeParse(entry.inputSchema);
@@ -32,7 +60,7 @@ export function readCliWidgetCatalogProjectionV1(projection: PluginProjectionV2)
         const defaultHome = PluginUiWidgetHomeV1Schema.safeParse(entry.home);
         const purposeBindings = Array.isArray(entry.connectedAccountPurposeBindings)
             ? entry.connectedAccountPurposeBindings.map(value => WidgetConnectedAccountPurposeBindingV1Schema.safeParse(value)) : [];
-        const resources = defineProtocolArray(PluginContributionIdentityV1Schema).safeParse(entry.resources ?? []);
+        const resources = ResourceIdentityArraySchema.safeParse(entry.resources ?? []);
         const sizeDeclaration = WidgetSizeDeclarationV1Schema.safeParse(entry.sizeDeclaration);
         const publicPresentation = WidgetPublicSnapshotPresentationV1Schema.safeParse(entry.publicPresentation);
         const documentSource = entry.renderer && typeof entry.renderer === 'object' && Reflect.get(entry.renderer, 'kind') === 'declarative'
@@ -60,9 +88,8 @@ export function readCliWidgetCatalogProjectionV1(projection: PluginProjectionV2)
             ...(inputSchema.success ? { inputSchema: inputSchema.data } : {}),
             ...(sessionInputPath.success ? { sessionInputPath: sessionInputPath.data } : {}),
             connectedAccountPurposeBindings: purposeBindings.flatMap(value => value.success ? [value.data] : []),
-            connectedAccountDescriptors: Object.values(projection.familiesById.connectedAccounts?.entriesById ?? {}),
-            ...(resources.success ? { resources: resources.data, resourceDeclarations: Object.values(projection.resourcesById).filter(resource =>
-                resources.data.some(candidate => candidate.pluginId === resource.pluginId && candidate.localId === resource.id)) } : {}),
+            connectedAccountDescriptors,
+            ...(resources.success ? { resources: resources.data, resourceDeclarations: readResourceDeclarations(resources.data) } : {}),
             homeDefault: defaultHome.success ? defaultHome.data.default : 'available' as const,
             target: entry.binding.targetKind,
             // Without mounted host facts a conditional row remains discoverable but unavailable.
@@ -97,13 +124,24 @@ export async function readCliWidgetInstanceTitlesV1(input: Readonly<{
     input.signal?.throwIfAborted();
     const names = new Map(summaries.map(summary => [summary.artifactId, summary.name]));
     const candidates = projections.flat();
+    const installedTitleBySurfaceKey = new Map<string, string>();
+    for (const candidate of candidates) {
+        const candidateDef = widgetCandidateDefinitionV1(candidate);
+        if (candidateDef.kind === 'installed') {
+            const surfaceKey = buildQualifiedPluginContributionKey(candidateDef.surface);
+            if (!installedTitleBySurfaceKey.has(surfaceKey)) {
+                installedTitleBySurfaceKey.set(surfaceKey, candidate.title);
+            }
+        }
+    }
     const titles = new Map<string, string>();
     for (const instance of input.instances) {
         const definition = instance.definition;
         const title = definition.kind === 'artifact' ? names.get(definition.artifactId)
             : definition.kind === 'inline' ? definition.definition.name
                 : definition.kind === 'builtin' ? (readUsageBreakdownsInstanceTitleV1(instance) ?? readBuiltinWidgetDescriptorV1(definition))?.title
-                    : candidates.find(candidate => isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), definition))?.title;
+                    : installedTitleBySurfaceKey.get(buildQualifiedPluginContributionKey(definition.surface))
+                        ?? candidates.find(candidate => isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), definition))?.title;
         if (title !== undefined) titles.set(instance.id, title);
     }
     return titles;

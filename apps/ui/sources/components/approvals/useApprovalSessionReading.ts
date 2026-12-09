@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { useSessionListRenderableWithServerScope } from '@/sync/domains/state/storage';
 import { useStorage } from '@/sync/domains/state/storageStore';
@@ -70,9 +71,15 @@ export function useApprovalSessionReading(serverId: string | null, value: string
         { ...(serverId ? { serverId } : {}), hydrateMessages: false });
     // Read the list owner's exact Home fact. Other Homes and non-session references
     // must not subscribe this reading to the complete Home observation map.
+    const homeObservationScope = React.useMemo(() => {
+        if (!candidate || !serverId) return undefined;
+        const keys = scopeServerId && scopeServerId !== serverId ? [serverId, scopeServerId] : [serverId];
+        return { concurrentSessionListCacheByServerId: keys };
+    }, [candidate, scopeServerId, serverId]);
     const homeObservation = useStorage(state => !candidate || !serverId ? null
         : state.concurrentSessionListCacheByServerId[serverId]?.listObservation
-            ?? (scopeServerId ? state.concurrentSessionListCacheByServerId[scopeServerId]?.listObservation : null) ?? null);
+            ?? (scopeServerId ? state.concurrentSessionListCacheByServerId[scopeServerId]?.listObservation : null) ?? null,
+        homeObservationScope);
     const status: ApprovalSessionReadingStatus = !value ? 'none'
         : !candidate || !serverId ? 'unavailable'
         : session ? 'ready'

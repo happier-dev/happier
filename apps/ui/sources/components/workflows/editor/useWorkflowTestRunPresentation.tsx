@@ -45,9 +45,13 @@ function selectWorkflowTestStepOccurrences(invocations: WorkflowRunInvocations |
     if (!projection) {
         const byBlock = new Map<string, StepOccurrence[]>();
         const facts = Object.values(invocations.factsById);
-        const structure = projectWorkflowInvocationStructure({ definition, invocations: facts,
-            progressByInvocationId: new Map(facts.flatMap((fact) => fact.opened?.index.contentRevision === fact.contentRevision
-                ? [[fact.id, fact.opened.progress] as const] : [])) });
+        const progressByInvocationId = new Map<string, NonNullable<WorkflowRunInvocationFact['opened']>['progress']>();
+        for (const fact of facts) {
+            if (fact.opened?.index.contentRevision === fact.contentRevision) {
+                progressByInvocationId.set(fact.id, fact.opened.progress);
+            }
+        }
+        const structure = projectWorkflowInvocationStructure({ definition, invocations: facts, progressByInvocationId });
         for (const fact of facts) {
             const entry = structure.get(fact.id);
             const id = entry?.blockId;
@@ -86,8 +90,13 @@ export function useWorkflowStepOccurrences(input: Readonly<{
     lifetime: ServerAccountScopeLifetime | null;
 }>): readonly StepOccurrence[] {
     const { runId, definition, blockId, lifetime } = input;
-    return useStorage(state => runId === null || definition === null || lifetime === null ? EMPTY_OCCURRENCES
-        : selectWorkflowTestStepOccurrences(state.workflowRunInvocationsByRunId[workflowRunStoreKey(runId, lifetime.scope)], definition, blockId));
+    const key = runId === null || lifetime === null ? null : workflowRunStoreKey(runId, lifetime.scope);
+    const subscriptionScope = React.useMemo(
+        () => key === null ? undefined : ({ workflowRunInvocationsByRunId: [key] as const }),
+        [key],
+    );
+    return useStorage(state => key === null || definition === null ? EMPTY_OCCURRENCES
+        : selectWorkflowTestStepOccurrences(state.workflowRunInvocationsByRunId[key], definition, blockId), subscriptionScope);
 }
 
 type StepProps = Readonly<{ runId: string; blockId: string; definition: WorkflowDefinitionV1; lifetime?: ServerAccountScopeLifetime | null }>;
@@ -109,7 +118,15 @@ function selectWorkflowTestStepRead(invocations: WorkflowRunInvocations | undefi
 }
 
 function WorkflowTestStepState(props: StepProps): React.ReactElement | null {
-    const fact = useStorage((state) => selectWorkflowTestStep(state.workflowRunInvocationsByRunId[workflowRunStoreKey(props.runId, props.lifetime?.scope)], props.definition, props.blockId));
+    const key = workflowRunStoreKey(props.runId, props.lifetime?.scope);
+    const subscriptionScope = React.useMemo(
+        () => ({ workflowRunInvocationsByRunId: [key] as const }),
+        [key],
+    );
+    const fact = useStorage(
+        (state) => selectWorkflowTestStep(state.workflowRunInvocationsByRunId[key], props.definition, props.blockId),
+        subscriptionScope,
+    );
     if (!fact) return null;
     return <WorkflowLifecycleStatus lifecycle={fact.lifecycle} blockKind={fact.opened?.progress.blockKind}
         testID={`workflow-editor-test-${props.blockId}-status`} />;
@@ -133,13 +150,17 @@ function useWorkflowStepOccurrenceRead(props: Readonly<{
     const visible = useDestinationVisibility();
     const { runId, definition, blockId } = props;
     const key = runId === null || lifetime === null ? null : workflowRunStoreKey(runId, lifetime.scope);
+    const subscriptionScope = React.useMemo(
+        () => key === null ? undefined : ({ workflowRunInvocationsByRunId: [key] as const }),
+        [key],
+    );
     const fact = useStorage((state) => {
         const invocations = key === null ? undefined : state.workflowRunInvocationsByRunId[key];
         if (props.invocationId !== undefined) return invocations?.factsById[props.invocationId] ?? null;
         return definition === null ? null : selectWorkflowTestStep(invocations, definition, blockId);
-    });
+    }, subscriptionScope);
     const read = useStorage((state) => key === null || definition === null || props.invocationId !== undefined ? null
-        : selectWorkflowTestStepRead(state.workflowRunInvocationsByRunId[key], definition, blockId));
+        : selectWorkflowTestStepRead(state.workflowRunInvocationsByRunId[key], definition, blockId), subscriptionScope);
     const requestedFact = props.invocationId === undefined ? read
         : fact && fact.opened?.index.contentRevision !== fact.contentRevision ? fact : null;
     const invocationId = requestedFact?.id;

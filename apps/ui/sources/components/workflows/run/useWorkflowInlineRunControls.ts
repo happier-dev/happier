@@ -143,8 +143,18 @@ export function useWorkflowInlineRunInvocations(params: Readonly<{
         previousIds.current = params.runIds;
     }
     const runIds = previousIds.current;
-    const facts = useStorage(useShallow(state => runIds.map(id =>
-        state.workflowRunInvocationsByRunId[workflowRunStoreKey(id, accountLifetime.scope)])));
+    const storeKeys = React.useMemo(
+        () => runIds.map(id => workflowRunStoreKey(id, accountLifetime.scope)),
+        [accountLifetime.scope, runIds],
+    );
+    const invocationSubscriptionScope = React.useMemo(
+        () => storeKeys.length === 0 ? undefined : ({ workflowRunInvocationsByRunId: storeKeys }),
+        [storeKeys],
+    );
+    const facts = useStorage(
+        useShallow(state => storeKeys.map(key => state.workflowRunInvocationsByRunId[key])),
+        invocationSubscriptionScope,
+    );
     const [errors, setErrors] = React.useState<Readonly<Record<string, WorkflowProblemPresentation>>>({});
     const requestRef = React.useRef<((ids: readonly string[]) => void) | null>(null);
     React.useEffect(() => {
@@ -201,13 +211,20 @@ export function useWorkflowInlineInvocationRetry(params: Readonly<{
     const { run, invocation, accountLifetime, canEdit } = params;
     const contentDemand = useTranscriptRowContentDemand();
     const actions = React.useMemo(() => createWorkflowRunDetailActions({ accountLifetime }), [accountLifetime]);
-    const opened = useStorage(state => state.workflowRunInvocationsByRunId[workflowRunStoreKey(run.id, accountLifetime.scope)]
-        ?.factsById[invocation.index.id]?.opened ?? invocation);
+    const storeKey = workflowRunStoreKey(run.id, accountLifetime.scope);
+    const invocationSubscriptionScope = React.useMemo(
+        () => ({ workflowRunInvocationsByRunId: [storeKey] as const }),
+        [storeKey],
+    );
+    const opened = useStorage(
+        state => state.workflowRunInvocationsByRunId[storeKey]?.factsById[invocation.index.id]?.opened ?? invocation,
+        invocationSubscriptionScope,
+    );
     const recoveryAvailability = useStorage(state => {
-        const observations = state.workflowRunInvocationsByRunId[workflowRunStoreKey(run.id, accountLifetime.scope)];
+        const observations = state.workflowRunInvocationsByRunId[storeKey];
         return observations?.factsById[invocation.index.id]?.opened
             ? selectWorkflowInvocationRecoveryAvailability(observations, invocation.index.id) : invocation.recoveryAvailability;
-    });
+    }, invocationSubscriptionScope);
     const recovery = projectWorkflowInvocationRecovery({ run, invocation: opened.index, progress: opened.progress,
         recoveryAvailability, machineHomeDirectory: null });
     const mounted = useMountedRef();

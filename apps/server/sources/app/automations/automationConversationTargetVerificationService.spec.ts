@@ -8,9 +8,6 @@ const mocks = vi.hoisted(() => ({
     listAutomations: vi.fn(),
 }));
 
-vi.mock("./automationCrudService", () => ({
-    loadAutomationTx: mocks.loadAutomation,
-}));
 vi.mock("./automationEventCurrentness", async (importOriginal) => {
     const original = await importOriginal<typeof import("./automationEventCurrentness")>();
     return {
@@ -23,7 +20,7 @@ vi.mock("@/app/serverIdentity/serverIdentity", () => ({
 }));
 vi.mock("@/storage/inTx", () => ({
     inReadSnapshot: vi.fn(async (operation: (tx: object) => Promise<unknown>) => await operation({
-        automation: { findMany: mocks.listAutomations },
+        automation: { findFirst: mocks.loadAutomation, findMany: mocks.listAutomations },
     })),
 }));
 
@@ -132,9 +129,17 @@ describe("Automation conversation target verification", () => {
             input: { automationId: "automation-1" },
         })).resolves.toEqual({ kind: "verified" });
 
-        expect(mocks.loadAutomation).toHaveBeenCalledWith(expect.anything(), {
-            accountId: "account-1",
-            automationId: "automation-1",
+        expect(mocks.loadAutomation).toHaveBeenCalledWith({
+            where: {
+                id: "automation-1",
+                accountId: "account-1",
+                deletedAt: null,
+            },
+            select: {
+                id: true,
+                scopeSessionId: true,
+                targetType: true,
+            },
         });
     });
 

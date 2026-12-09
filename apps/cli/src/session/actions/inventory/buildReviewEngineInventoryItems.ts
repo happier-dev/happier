@@ -177,13 +177,16 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
       reviewScopes: [...ReviewEngineScopeSchema.options],
       ...(item.description ? { description: item.description } : {}),
     }));
+  const allowedEngineIds = params.engineIds ? new Set(params.engineIds) : null;
   const roster = [...agentItems, ...configuredItems]
-    .filter(item => !params.engineIds || params.engineIds.includes(item.engineId) || params.engineIds.includes(item.value));
+    .filter(item => !allowedEngineIds || allowedEngineIds.has(item.engineId) || allowedEngineIds.has(item.value));
   const readiness = roster.length > 0 ? await params.readReadiness?.(roster.map(item => item.value)) : null;
   const visible = roster
     .map((item, index) => ({ item, state: readiness?.[index] }))
     .filter(({ item }) => includeDisabled || item.enabled);
   const items = limit ? visible.slice(0, limit) : visible;
+  let offeredModelReaderPromise: Promise<typeof import('@/agent/runtime/bridges/executionRun/structuredOutputAdmission')> | undefined;
+  const readStructuredOutputAdmission = () => offeredModelReaderPromise ??= import('@/agent/runtime/bridges/executionRun/structuredOutputAdmission');
   return await Promise.all(items.map(async ({ item, state }): Promise<ActionReviewEngineInventoryItem> => {
     const backendTarget = item.engineId === item.backendId ? { kind: 'backend' as const, backendId: item.backendId } : item.value;
     const selection = resolveExecutionRunAgentDefaultSelection({ backendTarget, accountSettings });
@@ -196,7 +199,7 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
         if (selection?.providerConnectionId) {
           model = await params.readProviderOfferedModel?.(selection);
         } else if (params.readNativeOfferedModel) {
-          const { readExecutionRunOfferedModel } = await import('@/agent/runtime/bridges/executionRun/structuredOutputAdmission');
+          const { readExecutionRunOfferedModel } = await readStructuredOutputAdmission();
           model = await readExecutionRunOfferedModel({
             backendTarget, modelSelection: selection, cwd: params.cwd, accountSettings,
             readNativeOfferedModel: params.readNativeOfferedModel, signal: params.signal,
@@ -230,8 +233,13 @@ export async function buildReviewEngineInventory(
     return params.includeDisabled ? [{ ...item, enabled: false, available: false, unavailableCode: REVIEW_ENGINE_SCOPE_UNSUPPORTED }] : [];
   };
   const items = roster.flatMap(forScope);
+  const rosterByEngineId = new Map<string, ActionReviewEngineInventoryItem>();
+  for (const row of roster) {
+    if (!rosterByEngineId.has(row.engineId)) rosterByEngineId.set(row.engineId, row);
+    if (!rosterByEngineId.has(row.value)) rosterByEngineId.set(row.value, row);
+  }
   const selectionItems = params.profileSelections.flatMap(selection => {
-    const item = roster.find(row => row.engineId === selection.engineId || row.value === selection.engineId);
+    const item = rosterByEngineId.get(selection.engineId);
     if (!item) return [];
     const { sessionTranscript, ...facts } = resolveReviewProfileFacts(item.backendId, params.profileCatalog, selection);
     const { costConsent: _defaultCostConsent, ...selectionItem } = item;

@@ -3,15 +3,21 @@ import { readDeploymentSavedCheckChangeTargetsV1 } from '@happier-dev/protocol/c
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
-import type { Tx } from '@/storage/inTx';
+import { afterTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 
+import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { admitDeploymentMachineInTx, type DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
 import { loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { isHomeMonitorTrigger } from '@/app/workers/homeMonitorStorage';
+import { publishHomeMonitorWake } from '@/app/workers/homeMonitorWake';
 import { AutomationValidationError } from './automationValidation';
-import { disableAutomationInTx } from './automationCrudService';
+import { ensureAutomationEventCatalogStateTx } from './automationEnabledTransition';
+import { automationListItemSelect } from './automationPersistenceSelect';
+import { projectAutomationPullRequestWatches } from './automationPullRequestWatch';
+import { markSharedWorkflowTriggerSummariesChangedInTx, publishAutomationMutationInTx } from './automationSharedWorkflowSummaries';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import { getWorkflowPublicationAudienceInTx, type WorkflowPublicationAudience } from '@/app/workflows/workflowPublicationAudience';
 
@@ -53,9 +59,15 @@ export async function clearErasedAccountDeploymentEnvironmentReferencesInTx(tx: 
 async function readDeploymentEnvironmentAutomationDisableSelectionInTx(tx: Tx, environmentId: string,
     options: Readonly<{ observationOnly?: boolean }> = {},
 ) {
-    const candidates = await tx.automation.findMany({ where: { deploymentEnvironmentId: environmentId, deletedAt: null, enabled: true },
-        select: { id: true, accountId: true, templateCiphertext: true }, orderBy: { id: 'asc' } });
-    const jobs = options.observationOnly ? candidates.filter(row => parseAutomationObservationOnlyDefinitionV1(row.templateCiphertext)) : candidates;
+    const observationOnly = options.observationOnly === true;
+    const candidates = await tx.automation.findMany({
+        where: { deploymentEnvironmentId: environmentId, deletedAt: null, enabled: true },
+        select: observationOnly ? { id: true, accountId: true, templateCiphertext: true } : { id: true, accountId: true },
+        orderBy: { id: 'asc' },
+    });
+    const jobs = observationOnly
+        ? candidates.filter(row => parseAutomationObservationOnlyDefinitionV1((row as { templateCiphertext: string }).templateCiphertext))
+        : candidates;
     return jobs.length ? { jobs, scope: { accountId: jobs[0]!.accountId,
         automationIds: jobs.map(job => job.id), sourceTriggerWhere: { automation: { deploymentEnvironmentId: environmentId } } } } : null;
 }
@@ -78,11 +90,104 @@ export async function disableDeploymentEnvironmentAutomationsInTx(tx: Tx, enviro
         ...selected.scope,
         ...(options.additionalAccountIds?.length ? { additionalAccountIds: options.additionalAccountIds } : {}),
     });
+    type AutomationRow = Awaited<ReturnType<typeof tx.automation.findMany<{ select: typeof automationListItemSelect }>>>[number];
+    type AutomationTriggerRow = AutomationRow['triggers'][number];
+    const rawById = new Map<string, AutomationRow>();
+    for (const ids of portableQueryChunks({ values: selected.jobs.map(job => job.id), bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.automation.findMany({
+            where: { id: { in: [...ids] }, deletedAt: null },
+            select: automationListItemSelect,
+        });
+        for (const row of rows) rawById.set(row.id, row);
+    }
+    const enabledJobs: Array<Readonly<{
+        id: string;
+        accountId: string;
+        raw: NonNullable<ReturnType<typeof rawById.get>>;
+    }>> = [];
     for (const job of selected.jobs) {
-        if (!await disableAutomationInTx(tx, { accountId: job.accountId, automationId: job.id })) {
+        const raw = rawById.get(job.id);
+        if (!raw || raw.accountId !== job.accountId) {
             throw new Error('Deployment disposition lost locked Automation authority');
         }
+        if (raw.enabled) enabledJobs.push({ id: job.id, accountId: job.accountId, raw });
     }
+    if (enabledJobs.length === 0) return;
+
+    const now = new Date();
+    const idsByAccount = new Map<string, string[]>();
+    for (const job of enabledJobs) {
+        const list = idsByAccount.get(job.accountId);
+        if (list) list.push(job.id);
+        else idsByAccount.set(job.accountId, [job.id]);
+    }
+    for (const [accountId, ids] of idsByAccount) {
+        for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 3 })) {
+            const changed = await tx.automation.updateMany({
+                where: { id: { in: [...chunk] }, accountId, enabled: true, deletedAt: null },
+                data: { enabled: false, updatedAt: now },
+            });
+            if (changed.count !== chunk.length) {
+                throw new Error('Deployment disposition lost locked Automation authority');
+            }
+        }
+    }
+
+    const scheduleAutomationIds = enabledJobs
+        .filter(job => job.raw.triggers.some(trigger => trigger.kind === 'schedule' && trigger.deletedAt === null))
+        .map(job => job.id);
+    for (const chunk of portableQueryChunks({ values: scheduleAutomationIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        await tx.automationTrigger.updateMany({
+            where: { automationId: { in: [...chunk] }, kind: 'schedule', deletedAt: null },
+            data: { nextRunAt: null },
+        });
+    }
+
+    const eventCatalogAccountIds = [...new Set(enabledJobs
+        .filter(job => job.raw.triggers.some(trigger => trigger.kind === 'pluginEvent'))
+        .map(job => job.accountId))].sort();
+    for (const accountId of eventCatalogAccountIds) {
+        await ensureAutomationEventCatalogStateTx({ tx, accountId, projectionChanged: true });
+    }
+
+    const sharedWorkflowAutomationIds = enabledJobs
+        .filter(job => job.raw.workflowDefinitionId !== null)
+        .map(job => job.id);
+    if (sharedWorkflowAutomationIds.length > 0) {
+        await markSharedWorkflowTriggerSummariesChangedInTx(tx, sharedWorkflowAutomationIds);
+    }
+
+    let wakeHomeMonitor = false;
+    for (const job of enabledJobs) {
+        const previous = projectAutomationPullRequestWatches<AutomationTriggerRow, AutomationRow>(job.raw);
+        const current = projectAutomationPullRequestWatches<AutomationTriggerRow, AutomationRow>({
+            ...job.raw,
+            enabled: false,
+            updatedAt: now,
+            triggers: job.raw.triggers.map(trigger => (
+                trigger.kind === 'schedule' && trigger.deletedAt === null
+                    ? { ...trigger, nextRunAt: null }
+                    : trigger
+            )),
+        });
+        const cursor = await markAccountChanged(tx, {
+            accountId: job.accountId,
+            kind: 'automation',
+            entityId: job.id,
+            ...(current.deploymentEnvironmentId === undefined
+                ? {}
+                : { hint: { deploymentSavedCheckEnvironmentId: current.deploymentEnvironmentId } }),
+        });
+        await publishAutomationMutationInTx(tx, {
+            previous: previous as Parameters<typeof publishAutomationMutationInTx>[1]['previous'],
+            current: current as Parameters<typeof publishAutomationMutationInTx>[1]['current'],
+            ownerCursor: cursor,
+        });
+        if (!wakeHomeMonitor && previous.triggers.some(isHomeMonitorTrigger)) {
+            wakeHomeMonitor = true;
+        }
+    }
+    if (wakeHomeMonitor) afterTx(tx, publishHomeMonitorWake);
 }
 
 /** The immutable Environment relationship is locked before the existing Automation publication locks. */

@@ -203,25 +203,34 @@ export function listWorkflowFlowNotTakenNodeIds(
 ): ReadonlySet<string> {
   const notTaken = new Set<string>();
   if (runStates === undefined || runStates.size === 0) return notTaken;
+  const ranCache = new Map<string, boolean>();
   const ran = (nodeId: string): boolean => {
-    if (runStates.get(nodeId)?.some((state) => state.lifecycle !== 'skipped') === true) return true;
-    return projection.nodesById.get(nodeId)?.childNodeIds.some(ran) === true;
+    const cached = ranCache.get(nodeId);
+    if (cached !== undefined) return cached;
+    const direct = runStates.get(nodeId)?.some((state) => state.lifecycle !== 'skipped') === true;
+    const result = direct || projection.nodesById.get(nodeId)?.childNodeIds.some(ran) === true;
+    ranCache.set(nodeId, result);
+    return result;
   };
   const markAll = (nodeId: string): void => {
+    if (notTaken.has(nodeId)) return;
     notTaken.add(nodeId);
     projection.nodesById.get(nodeId)?.childNodeIds.forEach(markAll);
   };
   for (const node of projection.nodes) {
     if (node.kind !== 'if') continue;
-    const branches = node.childNodeIds.filter((childNodeId) => {
+    const taken: string[] = [];
+    const untaken: string[] = [];
+    for (const childNodeId of node.childNodeIds) {
       const kind = projection.nodesById.get(childNodeId)?.kind;
-      return kind === 'thenBranch' || kind === 'otherwiseBranch';
-    });
-    const taken = branches.filter(ran);
+      if (kind !== 'thenBranch' && kind !== 'otherwiseBranch') continue;
+      if (ran(childNodeId)) taken.push(childNodeId);
+      else untaken.push(childNodeId);
+    }
     if (taken.length > 0) {
-      branches.filter((branch) => !taken.includes(branch)).forEach(markAll);
+      for (const branch of untaken) markAll(branch);
     } else if (runStates.get(node.nodeId)?.some((state) => state.lifecycle === 'skipped') === true) {
-      branches.forEach(markAll);
+      for (const branch of untaken) markAll(branch);
     }
   }
   if (options.runSucceeded === true) {

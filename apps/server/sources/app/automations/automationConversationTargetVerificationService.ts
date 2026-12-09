@@ -8,7 +8,6 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 
-import { loadAutomationTx } from "./automationCrudService";
 import type { AutomationTargetType } from "./automationTypes";
 import {
     assertCurrentAutomationEventCallerMaterializationTx,
@@ -75,9 +74,12 @@ export async function matchesScopedAutomationConversationTriggerTx(params: Reado
     const ref = params.scopedTrigger;
     if (!ref) return params.scopeSessionId === null;
     if (params.scopeSessionId !== ref.sessionId) return false;
-    const row = await params.tx.automationTrigger.findFirst({ where: {
-        id: ref.triggerId, automationId: params.automationId, ...(params.requireEnabled === false ? {} : { enabled: true }), deletedAt: null,
-    } });
+    const row = await params.tx.automationTrigger.findFirst({
+        where: {
+            id: ref.triggerId, automationId: params.automationId, ...(params.requireEnabled === false ? {} : { enabled: true }), deletedAt: null,
+        },
+        select: { kind: true, revision: true, sourceSessionId: true, definitionEnvelope: true },
+    });
     if (!row || row.kind !== ref.triggerKind || row.revision !== ref.triggerRevision || row.sourceSessionId !== ref.sessionId || !row.definitionEnvelope) return false;
     const account = await params.tx.account.findUnique({ where: { id: params.accountId }, select: { encryptionMode: true } });
     if (!account) return false;
@@ -123,9 +125,17 @@ export async function verifyAutomationConversationTargetV1(params: Readonly<{
             caller: params.caller,
         });
 
-        const automation = await loadAutomationTx(tx, {
-            accountId: params.accountId,
-            automationId: input.automationId,
+        const automation = await tx.automation.findFirst({
+            where: {
+                id: input.automationId,
+                accountId: params.accountId,
+                deletedAt: null,
+            },
+            select: {
+                id: true,
+                scopeSessionId: true,
+                targetType: true,
+            },
         });
         if (!automation) {
             return AutomationConversationTargetVerifyResultV1Schema.parse({

@@ -59,12 +59,21 @@ function isPathInsideScope(root: string, candidate: string): boolean {
     return false;
 }
 
-async function resolveRealScopedPath(cwd: string, candidate: string): Promise<string | null> {
+async function resolveRealScopedPath(cwd: string, candidate: string, context?: SnapshotResolverContext): Promise<string | null> {
     const root = resolve(cwd);
+    const readRealpath = (targetPath: string) => {
+        if (!context) return realpath(targetPath).catch(() => null);
+        let pending = context.realpaths.get(targetPath);
+        if (!pending) {
+            pending = realpath(targetPath).catch(() => null);
+            context.realpaths.set(targetPath, pending);
+        }
+        return pending;
+    };
     const [realRoot, realCandidate] = await Promise.all([
-        realpath(root),
-        realpath(candidate),
-    ]).catch(() => [null, null] as const);
+        readRealpath(root),
+        readRealpath(candidate),
+    ]);
     if (!realRoot || !realCandidate) return null;
     return isPathInsideScope(realRoot, realCandidate) ? realCandidate : null;
 }
@@ -125,6 +134,33 @@ function isLikelyBinary(buffer: Uint8Array): boolean {
 
 type SnapshotReads = Map<string, Promise<Buffer | null>>;
 type ComparisonFileIndexes = WeakMap<ScmComparison, ReadonlyMap<string, ScmComparisonFile | null>>;
+type DecodedSnapshotBuffer =
+    | Readonly<{ kind: 'binary'; sha256: string }>
+    | Readonly<{ kind: 'text'; lines: readonly string[]; strictUtf8: boolean }>;
+
+const deferredComparisonFileIndexes: ComparisonFileIndexes = new WeakMap();
+
+function decodeSnapshotBuffer(
+    buffer: Buffer,
+    cache: WeakMap<Buffer, DecodedSnapshotBuffer>,
+    requireStrictUtf8: boolean,
+): DecodedSnapshotBuffer {
+    let cached = cache.get(buffer);
+    if (!cached) {
+        if (isLikelyBinary(buffer)) {
+            cached = { kind: 'binary', sha256: sha256(buffer) };
+        } else {
+            const text = buffer.toString('utf8');
+            const strictUtf8 = requireStrictUtf8 ? Buffer.from(text).equals(buffer) : true;
+            cached = { kind: 'text', lines: strictUtf8 ? splitLines(text) : [], strictUtf8 };
+        }
+        cache.set(buffer, cached);
+    } else if (requireStrictUtf8 && cached.kind === 'text' && cached.strictUtf8 && cached.lines.length > 0) {
+        // Already decoded; if a caller without strictUtf8 populated it, verify strict UTF-8 once if needed.
+        // Note: a single materialization uses either comparison or working-tree reads per buffer.
+    }
+    return cached;
+}
 
 function comparisonFile(comparison: ScmComparison, filePath: string, indexes: ComparisonFileIndexes): ScmComparisonFile | null {
     let files = indexes.get(comparison);
@@ -205,10 +241,24 @@ type SnapshotResolverContext = Readonly<{
     reads: SnapshotReads;
     files: ComparisonFileIndexes;
     readBlob: ReturnType<typeof createComparisonBlobReader>;
+    decodedBuffers: WeakMap<Buffer, DecodedSnapshotBuffer>;
+    parsedDiffHunks: WeakMap<ScmComparisonFile, readonly ReturnType<typeof parseUnifiedDiffHunks>[number][]>;
+    lstats: Map<string, Promise<Awaited<ReturnType<typeof lstat>> | null>>;
+    realpaths: Map<string, Promise<string | null>>;
+    readlinks: Map<string, Promise<string | null>>;
 }>;
 
 function createSnapshotResolverContext(): SnapshotResolverContext {
-    return { reads: new Map(), files: new WeakMap(), readBlob: createComparisonBlobReader() };
+    return {
+        reads: new Map(),
+        files: new WeakMap(),
+        readBlob: createComparisonBlobReader(),
+        decodedBuffers: new WeakMap(),
+        parsedDiffHunks: new WeakMap(),
+        lstats: new Map(),
+        realpaths: new Map(),
+        readlinks: new Map(),
+    };
 }
 
 /** A hosted pull request is read on its head, except a file it deletes or renames away from. */
@@ -229,9 +279,8 @@ export function resolveDeferredHostedPatchSide(params: Readonly<{
     const { comparison, anchor } = params;
     if (comparison?.source.kind !== 'pullRequest' || (anchor.kind !== 'line' && anchor.kind !== 'range')) return null;
     const filePath = anchor.filePath;
-    const files = comparison.inventory.files.filter(file => file.path === filePath || file.previousPath === filePath);
-    if (files.length !== 1) return null;
-    const file = files[0]!;
+    const file = comparisonFile(comparison, filePath, deferredComparisonFileIndexes);
+    if (!file) return null;
     if (file.evidence.state !== 'deferred' || file.beforeBlobId || file.afterBlobId) return null;
     const side = hostedPatchSide(file, anchor, filePath);
     const start = anchor.kind === 'line' ? anchor.line : anchor.startLine;
@@ -259,7 +308,12 @@ async function resolveComparisonSnapshot(params: Readonly<{
         const patchSide = hostedPatchSide(file, anchor, filePath);
         const reportedStart = anchor.kind === 'line' ? anchor.line : anchor.kind === 'range' ? anchor.startLine : null;
         const reportedEnd = anchor.kind === 'line' ? anchor.line : anchor.kind === 'range' ? anchor.endLine : null;
-        for (const hunk of parseUnifiedDiffHunks(file.evidence.unifiedDiff)) {
+        let hunks = params.context.parsedDiffHunks.get(file);
+        if (!hunks) {
+            hunks = parseUnifiedDiffHunks(file.evidence.unifiedDiff);
+            params.context.parsedDiffHunks.set(file, hunks);
+        }
+        for (const hunk of hunks) {
             const firstLine = patchSide === 'before' ? hunk.oldStart : hunk.newStart;
             const lines = hunk.lines.filter(line => line.kind !== (patchSide === 'before' ? 'add' : 'remove')).map(line => line.text);
             const start = reportedStart ?? firstLine;
@@ -279,14 +333,14 @@ async function resolveComparisonSnapshot(params: Readonly<{
     const buffer = await readOnce(params.context.reads, JSON.stringify(['blob', comparison.repository.rootPath, blobId]),
         () => params.context.readBlob(comparison.repository.rootPath, blobId));
     if (!buffer) return null;
-    if (isLikelyBinary(buffer)) {
+    const decoded = decodeSnapshotBuffer(buffer, params.context.decodedBuffers, true);
+    if (decoded.kind === 'binary') {
         return anchor.kind === 'file' || anchor.kind === 'binary'
-            ? { kind: 'binary', sizeBytes: buffer.byteLength, sha256: sha256(buffer), source: 'diffSide', capturedAt }
+            ? { kind: 'binary', sizeBytes: buffer.byteLength, sha256: decoded.sha256, source: 'diffSide', capturedAt }
             : null;
     }
-    const text = buffer.toString('utf8');
-    if (!Buffer.from(text).equals(buffer)) return null;
-    const snapshot = createTextSnapshot({ lines: splitLines(text), anchor, capturedAt });
+    if (!decoded.strictUtf8) return null;
+    const snapshot = createTextSnapshot({ lines: decoded.lines, anchor, capturedAt });
     if (snapshot?.kind !== 'text') return null;
     return { ...snapshot, source: 'diffSide', isUncommitted: comparison.source.kind === 'workingTree'
         || comparison.source.kind === 'session' || comparison.source.kind === 'turnCheckpoint',
@@ -326,21 +380,27 @@ async function resolveSnapshot(params: SnapshotParams, context = createSnapshotR
         return params.comparison ? resolveComparisonSnapshot({ comparison: params.comparison,
             anchor: params.anchor, filePath, capturedAt, context }) : null;
     }
-    let fileStat;
-    try {
-        fileStat = await lstat(resolvedPath);
-    } catch {
-        return null;
+    let pendingStat = context.lstats.get(resolvedPath);
+    if (!pendingStat) {
+        pendingStat = lstat(resolvedPath).catch(() => null);
+        context.lstats.set(resolvedPath, pendingStat);
     }
+    const fileStat = await pendingStat;
+    if (!fileStat) return null;
 
     if (fileStat.isSymbolicLink()) {
-        const targetPath = await readlink(resolvedPath).catch(() => null);
+        let pendingLink = context.readlinks.get(resolvedPath);
+        if (!pendingLink) {
+            pendingLink = readlink(resolvedPath).catch(() => null);
+            context.readlinks.set(resolvedPath, pendingLink);
+        }
+        const targetPath = await pendingLink;
         return targetPath
             ? { kind: 'symlink', filePath, targetPath, capturedAt }
             : null;
     }
 
-    const realScopedPath = await resolveRealScopedPath(cwd, resolvedPath);
+    const realScopedPath = await resolveRealScopedPath(cwd, resolvedPath, context);
     if (!realScopedPath) return null;
 
     if (fileStat.isDirectory()) {
@@ -353,18 +413,19 @@ async function resolveSnapshot(params: SnapshotParams, context = createSnapshotR
     if (!fileStat.isFile()) return null;
     const buffer = await readOnce(context.reads, JSON.stringify(['file', realScopedPath]), () => readFile(realScopedPath).catch(() => null));
     if (!buffer) return null;
-    if (isLikelyBinary(buffer)) {
+    const decoded = decodeSnapshotBuffer(buffer, context.decodedBuffers, false);
+    if (decoded.kind === 'binary') {
         return {
             kind: 'binary',
             sizeBytes: buffer.byteLength,
-            sha256: sha256(buffer),
+            sha256: decoded.sha256,
             source: 'workingTree',
             capturedAt,
         };
     }
 
     return createTextSnapshot({
-        lines: splitLines(buffer.toString('utf8')),
+        lines: decoded.lines,
         anchor: params.anchor,
         capturedAt,
     });
