@@ -6,12 +6,13 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { FastifyRequest } from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { PluginManifestV2Schema } from "@happier-dev/protocol";
 import { ManagedMachinePresetRecipientCensusResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { MachineSetupSourcesApplyInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { createManagedMachinePresetAcquireOverrideV1, createManagedMachinePresetResizeOverrideV1, createManagedMachinePresetSetupOverrideV1,
-    openManagedMachinePresetRecipientProjectionV1, rewrapManagedMachinePresetRecipientsV1,
+    openManagedMachinePresetRecipientProjectionV1, openManagedMachinePresetRecipientProjectionWithDataKeyV1, rewrapManagedMachinePresetRecipientsV1,
     replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
@@ -504,6 +505,58 @@ describe("Machine preset relational owner", () => {
         expect((await db.managedMachinePreset.findUniqueOrThrow({ where: { id } })).launch).toMatchObject({
             recipients: [{ accountId: manager }],
         });
+    });
+
+    it('settles a fresh Account-sealed copy through the existing opaque acquisition report', async () => {
+        const accountId = 'preset-scoped-copy-owner';
+        const homeId = await getOrCreateServerIdentityId();
+        const accountKeys = tweetnacl.box.keyPair();
+        await db.account.create({ data: { id: accountId, encryptionMode: 'e2ee',
+            ...createSignedAccountContentBinding(accountKeys.publicKey) } });
+        const id = 'preset-scoped-copy';
+        const owner = { kind: 'account' as const, accountId };
+        const census = await readReadyPresetRecipientCensus(accountId, { homeId, owner });
+        const opened = { v: 1 as const, name: 'Private preset', launch };
+        const seal = { presetId: id, mode: 'e2ee' as const, content: opened, randomBytes: tweetnacl.randomBytes };
+        const original = sealManagedMachinePresetContentV1({ ...seal, recipientCensus: census.recipients });
+        const saved = await requestPreset(accountId, 'create', { homeId, id, owner, contentEncryptionMode: 'e2ee', ...original });
+        expect(saved.statusCode, saved.body).toBe(200);
+        const currentCensus = await readReadyPresetRecipientCensus(accountId, { homeId, owner, presetId: id });
+        const copyDataKey = tweetnacl.randomBytes(32);
+        const copy = sealManagedMachinePresetContentV1({ ...seal, copyDataKey, recipientCensus: currentCensus.recipients });
+        const requestId = 'preset-scoped-copy-request';
+        const managed = await admitManagedAcquire({ requesterAccountId: accountId, custodianAccountId: accountId,
+            requestEnvelopeDigest: 'preset-scoped-copy-digest', input: { requestId, continuationPresent: false,
+                input: { selection: { kind: 'preset', homeId, id, revision: 0 }, retention: { kind: 'until-delete' },
+                    wakeOnAcceptedMessage: false, presetContentOverride: { content: copy.content } } } });
+        if (!('presetContent' in managed) || 'launch' in managed.machine) throw new Error('Expected opaque acquisition');
+        expect(managed.presetContentOverride).toEqual({ content: copy.content });
+        const correlation = { homeId, requestId, managedId: managed.machine.id,
+            expectedIntentRevision: managed.machine.intentRevision };
+        await submitManagedAcquire(correlation);
+        const nativeResult = { kind: 'bound' as const, resource: {
+            contributionRef: launch.provider, schemaVersion: 1, value: { id: 'private-scoped-copy-native-resource' },
+        } };
+        const report = prepareManagedOpaquePresetReportV1({
+            machine: managed.machine, content: copy.content, recipients: copy.recipients,
+            opened, accountId, dataKey: copyDataKey, randomBytes: tweetnacl.randomBytes, nativeResult,
+        });
+        if (!report) throw new Error('Expected scoped acquisition report');
+        await reportManagedAcquire({ ...correlation, result: { kind: 'bound' }, presetContent: report.content,
+            presetRecipients: copy.recipients });
+        const snapshot = await db.managedMachine.findUniqueOrThrow({ where: { id: managed.machine.id } });
+        expect(snapshot.admittedInput).not.toHaveProperty('presetContentOverride');
+        expect(snapshot.resource).toBeNull();
+        expect(JSON.stringify(snapshot)).not.toContain('private-scoped-copy-native-resource');
+        const projection = { content: report.content, recipientEnvelope: copy.recipients[0]!.envelope };
+        await expect(openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: id, projection,
+            openDataKey: async () => copyDataKey.slice() })).resolves.toMatchObject({ nativeResult });
+        const read = await getManagedMachine({ actorAccountId: accountId, input: { homeId, managedId: managed.machine.id } });
+        expect(read).toMatchObject({ presetContent: projection });
+        expect(openManagedMachinePresetRecipientProjectionV1({ presetId: id, projection,
+            mode: 'e2ee', accountId, accountKey: accountKeys.secretKey })).toMatchObject({ nativeResult });
+        expect(openManagedMachinePresetRecipientProjectionV1({ presetId: id, mode: 'e2ee', accountId, accountKey: accountKeys.secretKey,
+            projection: { ...projection, recipientEnvelope: original.recipients[0]!.envelope } })).toBeNull();
     });
 
     it('admits encrypted preset content as an opaque structural row and replays the same envelope', async () => {

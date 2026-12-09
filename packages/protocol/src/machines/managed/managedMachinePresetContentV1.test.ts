@@ -137,6 +137,29 @@ function unavailableRecipientCensus(accountId: string) {
 }
 
 describe('managed machine preset content envelope', () => {
+  it.runIf(!pqcWriterActivationEnabled)('seals a scoped copy for the Account under the device-provided copy key', async () => {
+    const presetId = 'arm-scoped-preset';
+    const homeId = 'srv_12345678901234567890123456789012';
+    const accountKey = new Uint8Array(32).fill(17);
+    const copyDataKey = new Uint8Array(32).fill(23);
+    const account = recipientCensus('author', accountKey);
+    const input = { presetId, homeId, mode: 'e2ee' as const, content, randomBytes: randomBytesFactory(90) };
+    const source = await sealManagedMachinePresetContentV1({ ...input, recipientCensus: [account] });
+    const copy = await sealManagedMachinePresetContentV1({ ...input, copyDataKey,
+      recipientCensus: [{ ...account, envelopeStatus: 'prepared' }] });
+    const copyProjection = projectManagedMachinePresetForRecipientV1({ ...copy, recipientAccountId: 'author' });
+    await expect(openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId, projection: copyProjection,
+      openDataKey: async () => copyDataKey.slice() })).resolves.toEqual(content);
+    expect(copyDataKey).toEqual(new Uint8Array(32).fill(23));
+    const unwrap = (envelope: string) => openEncryptedDataKeyEnvelopeV1({
+      envelope: decodeBase64(envelope), recipientSecretKeyOrSeed: accountKey,
+    });
+    expect(unwrap(copy.recipients[0]!.envelope.encryptedDataKey)).toEqual(copyDataKey);
+    const sourceProjection = projectManagedMachinePresetForRecipientV1({ ...source, recipientAccountId: 'author' });
+    await expect(openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId, projection: sourceProjection,
+      openDataKey: async () => copyDataKey.slice() })).resolves.toBeNull();
+  });
+
   it.runIf(pqcWriterActivationEnabled)('seals and repairs a preset for the current admitted Account recipients', async () => {
     const presetId = 'fresh-preset';
     const homeId = 'srv_12345678901234567890123456789012';

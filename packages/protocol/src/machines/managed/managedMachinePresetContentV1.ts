@@ -175,6 +175,8 @@ export type ManagedMachinePresetContentSealParamsV1 =
       content: unknown;
       /** Server-owned verified owner/member/custodian census; never UI-selected keys. */
       recipientCensus: readonly SavedSecretResourceEnvelopeCensusRecipientV1[];
+      /** Fresh key from the scoped arm. Every recipient receives a new envelope. */
+      copyDataKey?: Uint8Array;
       homeId?: string | null;
       randomBytes: (length: number) => Uint8Array;
     }>;
@@ -242,15 +244,16 @@ function sealEncryptedPresetContent(
   return ManagedMachinePresetStoredContentV1Schema.parse({ t: 'encrypted', c: encodeBase64(combined) });
 }
 
-function sealEncryptedPresetContentWithFreshDataKey(
+function sealEncryptedPresetContentForRecipients(
   presetId: string,
   content: ManagedMachinePresetContentV1,
   recipientCensus: readonly SavedSecretResourceEnvelopeCensusRecipientV1[],
   randomBytes: (length: number) => Uint8Array,
   homeId: string | null | undefined,
-  allowPreparedRecipients = false,
+  options: Readonly<{ allowPreparedRecipients?: boolean; copyDataKey?: Uint8Array }> = {},
 ): ManagedMachinePresetContentSealV1 | Promise<ManagedMachinePresetContentSealV1> {
-  const dataKey = new Uint8Array(randomBytes(tweetnacl.secretbox.keyLength));
+  const { allowPreparedRecipients = false, copyDataKey } = options;
+  const dataKey = new Uint8Array(copyDataKey ?? randomBytes(tweetnacl.secretbox.keyLength));
   try {
     const sealedContent = sealEncryptedPresetContent(presetId, content, dataKey, randomBytes);
     const recipients = parseCompletePresetRecipientCensus(recipientCensus, allowPreparedRecipients);
@@ -563,8 +566,8 @@ export function replaceManagedMachinePresetAuthorContentV1(
     const finish = (incumbent: ManagedMachinePresetContentV1 | null) => {
       const content = incumbent ? replace(incumbent) : null;
       if (content === null) return null;
-      return sealEncryptedPresetContentWithFreshDataKey(
-        params.presetId, content, params.recipientCensus, params.randomBytes, params.homeId, true,
+      return sealEncryptedPresetContentForRecipients(
+        params.presetId, content, params.recipientCensus, params.randomBytes, params.homeId, { allowPreparedRecipients: true },
       );
     };
     if (params.openDataKey) {
@@ -672,8 +675,8 @@ export function createManagedMachinePresetSavedSecretSourceReferenceRewriteV1(
     const finish = (incumbent: ManagedMachinePresetContentV1 | null) => {
       const content = incumbent ? replace(incumbent) : null;
       if (content === null) return null;
-      return sealEncryptedPresetContentWithFreshDataKey(
-        params.presetId, content, params.recipientCensus, params.randomBytes, params.homeId, true,
+      return sealEncryptedPresetContentForRecipients(
+        params.presetId, content, params.recipientCensus, params.randomBytes, params.homeId, { allowPreparedRecipients: true },
       );
     };
     if (params.openDataKey) {
@@ -861,12 +864,13 @@ export function sealManagedMachinePresetContentV1(
     return { content: { t: 'plain', v: content }, recipients: [] };
   }
 
-  return sealEncryptedPresetContentWithFreshDataKey(
+  return sealEncryptedPresetContentForRecipients(
     presetId,
     content,
     params.recipientCensus,
     params.randomBytes,
     params.homeId,
+    params.copyDataKey === undefined ? undefined : { copyDataKey: params.copyDataKey, allowPreparedRecipients: true },
   );
 }
 
