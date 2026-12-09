@@ -3679,6 +3679,8 @@ model Automation {
     targetType       AutomationTargetType?
     templateCiphertext String
     templateVersion  Int                    @default(0)
+    /// Private Account-sealed credentials for the exact armed Workflow revision.
+    armedWorkflowGrant Json?
     lastRunAt        DateTime?
     createdAt        DateTime               @default(now())
     updatedAt        DateTime               @updatedAt

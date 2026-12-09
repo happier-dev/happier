@@ -155,6 +155,7 @@ type AutomationCurrentDefinitionContent = Readonly<{
 
 export type AutomationCurrentDefinitionInput = AutomationDefinitionInputCommon & AutomationCurrentDefinitionContent & Readonly<{
     automationId: string;
+    restrictedArmingGrant?: import('@happier-dev/protocol/automations/automationApiV3').AutomationArmingGrantV1;
     cloudGrowth?: import('@happier-dev/protocol/automations/automationApiV3').AutomationCloudGrowthTarget;
     cloudDataView?: import('@happier-dev/protocol/automations/automationApiV3').AutomationCloudDataViewTarget;
     triggers: ReadonlyArray<AutomationTriggerCreateRequest>;
@@ -172,6 +173,7 @@ type AutomationPatchCommon = AutomationDispatchInput & Readonly<{
     name?: string;
     description?: string | null;
     enabled?: boolean;
+    restrictedArmingGrant?: import('@happier-dev/protocol/automations/automationApiV3').AutomationArmingGrantV1;
     assignments?: ReadonlyArray<AutomationAssignmentInput>;
     workflowDefinitionId?: string | null;
     scopeSessionId?: string | null;

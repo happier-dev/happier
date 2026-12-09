@@ -93,6 +93,7 @@ import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDa
 import type { WorkflowLifecyclePoolSelections } from "./automationRunLifecycleAdmission";
 import { isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
 import { isVerifiedCloudGrowthJobKind } from '@/app/growth/verifiedCloudGrowthJobs';
+import { prepareArmedWorkflowGrantInTx } from './automationArmingGrant';
 import { prismaRuntime } from '@/storage/prisma';
 import { readGrowthPlacementForAdmissionInTx } from '@/app/growth/growthStore';
 import { admitHostedGrowthSocialScheduleInTx } from '@/app/plans/accountPlanEntitlement';
@@ -386,7 +387,7 @@ function advanceAutomationDefinitionRevision(existing: Pick<AutomationListItem, 
 async function advanceAutomationTriggerSetRevisionTx(tx: Tx, automation: AutomationListItem, now: Date) {
     const updated = await tx.automation.updateMany({
         where: { id: automation.id, accountId: automation.accountId, deletedAt: null, templateVersion: automation.templateVersion },
-        data: { ...advanceAutomationDefinitionRevision(automation), updatedAt: now },
+        data: { ...advanceAutomationDefinitionRevision(automation), armedWorkflowGrant: prismaRuntime.DbNull, updatedAt: now },
     });
     if (updated.count !== 1) throw new AutomationTemplateMutationConflictError();
 }
@@ -1190,6 +1191,20 @@ async function tryRejoinAutomationCreateTx(params: Readonly<{
     if (!existing) return null;
     if (!automationMatchesCurrentCreateInput(existing, params.input)) {
         throw new AutomationDefinitionCreateConflictError();
+    }
+    const requestedGrant = params.input.restrictedArmingGrant;
+    if (requestedGrant) {
+        const { armedWorkflowGrant } = await params.tx.automation.findUniqueOrThrow({
+            where: { id: existing.id }, select: { armedWorkflowGrant: true },
+        });
+        const expected = await prepareArmedWorkflowGrantInTx(params.tx, {
+            accountId: params.accountId, automationId: existing.id, enabled: existing.enabled,
+            scopeSessionId: existing.scopeSessionId, templateCiphertext: existing.templateCiphertext,
+            templateVersion: existing.templateVersion, grant: requestedGrant,
+        });
+        if (createCanonicalJsonSigningInput(armedWorkflowGrant) !== createCanonicalJsonSigningInput(expected)) {
+            throw new AutomationDefinitionCreateConflictError();
+        }
     }
     await admitAutomationDeploymentEnvironmentInTx(params.tx, { accountId: params.accountId, existing,
         deploymentEnvironment: params.input.observationOnly?.deploymentEnvironment
@@ -5318,6 +5333,13 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
     const automationId = isAutomationCurrentUpsertInput(params.input)
         ? params.input.automationId
         : randomUUID();
+    const armedWorkflowGrant = currentUpsert?.restrictedArmingGrant
+        ? await prepareArmedWorkflowGrantInTx(tx, {
+            accountId: params.accountId, automationId, enabled: params.input.enabled,
+            scopeSessionId: params.input.scopeSessionId ?? null, templateCiphertext: definition.templateCiphertext,
+            templateVersion: 1, grant: currentUpsert.restrictedArmingGrant,
+        })
+        : undefined;
     const created = await tx.automation.create({
         data: {
             id: automationId,
@@ -5343,6 +5365,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             ...(currentDefinition?.managedTarget ?? {
                 managedTargetIndexed: true, managedTargetHomeId: null, managedTargetManagedId: null,
             }),
+            ...(armedWorkflowGrant ? { armedWorkflowGrant } : {}),
             templateVersion: 1,
         },
         select: automationScalarSelect,
@@ -5807,6 +5830,22 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
             && effectiveTargetType !== existing.targetType;
         const templateSemanticsWritten = (currentDefinition?.changed
             ?? (inputSuppliesTemplate && effectiveTemplateCiphertext !== existing.templateCiphertext)) || targetTypeChanged;
+        const restrictedArmingGrant = params.input.restrictedArmingGrant;
+        const revisionUpdate = templateSemanticsWritten
+            ? { templateVersion: existing.templateVersion + 1 }
+            : (dispatchChanged || restrictedArmingGrant)
+                ? advanceAutomationDefinitionRevision(existing)
+                : undefined;
+        const armedWorkflowGrant = restrictedArmingGrant
+            ? await prepareArmedWorkflowGrantInTx(tx, {
+                accountId: params.accountId, automationId: existing.id, enabled: effectiveEnabled,
+                scopeSessionId: effectiveScopeSessionId, templateCiphertext: effectiveTemplateCiphertext,
+                templateVersion: existing.templateVersion + 1, grant: restrictedArmingGrant,
+            })
+            : (!effectiveEnabled && existing.enabled || revisionUpdate || effectiveScopeSessionId !== existing.scopeSessionId
+                || effectiveWorkflowDefinitionId !== existing.workflowDefinitionId)
+                ? prismaRuntime.DbNull
+                : undefined;
         const observationBoundaryNow = new Date();
         const automationUpdate = {
             ...dispatchUpdate,
@@ -5830,11 +5869,11 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
                     }),
                 }
                 : {}),
-            ...(templateSemanticsWritten ? { templateVersion: { increment: 1 } }
-                : dispatchChanged ? advanceAutomationDefinitionRevision(existing) : {}),
+            ...revisionUpdate,
+            ...(armedWorkflowGrant !== undefined ? { armedWorkflowGrant } : {}),
         };
 
-        if (templateSemanticsWritten || dispatchChanged) {
+        if (revisionUpdate) {
             const updated = await tx.automation.updateMany({
                 where: {
                     id: existing.id,
@@ -5974,11 +6013,6 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
                 automationId: existing.id,
             });
         } else {
-            const nextRevision = templateSemanticsWritten
-                ? { templateVersion: existing.templateVersion + 1 }
-                : dispatchChanged
-                    ? advanceAutomationDefinitionRevision(existing)
-                    : {};
             const nextManagedTarget = templateSemanticsWritten
                 ? (currentDefinition?.managedTarget ?? {
                     managedTargetIndexed: true,
@@ -5999,7 +6033,7 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
                     ? { targetType: effectiveTargetType, templateCiphertext: effectiveTemplateCiphertext }
                     : {}),
                 ...nextManagedTarget,
-                ...nextRevision,
+                ...revisionUpdate,
                 ...(Object.keys(automationUpdate).length > 0 ? { updatedAt: observationBoundaryNow } : {}),
                 assignments: assignmentChange?.assignments ?? existing.assignments,
             };
@@ -6294,6 +6328,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             }
         }
         const definitionChanged = dispatchChanged || currentDefinition?.changed === true
+            || params.input.restrictedArmingGrant !== undefined
             || cloudGrowth !== undefined || cloudDataView !== undefined
             || params.input.name !== existing.name || params.input.description !== existing.description
             || params.input.enabled !== existing.enabled
@@ -6306,6 +6341,13 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
         if (!definitionChanged && !assignmentChange.changed && changedTriggerIds.size === 0 && params.input.removedTriggers.length === 0) return existing;
 
         const now = new Date();
+        const armedWorkflowGrant = params.input.restrictedArmingGrant
+            ? await prepareArmedWorkflowGrantInTx(tx, {
+                accountId: params.accountId, automationId: existing.id, enabled: params.input.enabled,
+                scopeSessionId: effectiveAutomation.scopeSessionId, templateCiphertext: effectiveAutomation.templateCiphertext,
+                templateVersion: revisionUpdate.templateVersion, grant: params.input.restrictedArmingGrant,
+            })
+            : prismaRuntime.DbNull;
         const definitionUpdated = await tx.automation.updateMany({
             where: {
                 id: existing.id,
@@ -6320,6 +6362,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 updatedAt: now,
                 ...dispatchUpdate,
                 ...revisionUpdate,
+                armedWorkflowGrant,
                 ...cloudTargetUpdate,
                 ...(params.input.workflowDefinitionId !== undefined ? { workflowDefinitionId: params.input.workflowDefinitionId } : {}),
                 ...(params.input.scopeSessionId !== undefined ? { scopeSessionId: params.input.scopeSessionId } : {}),
@@ -7042,6 +7085,7 @@ export async function deleteAutomationTx(tx: Tx, params: {
             },
             data: {
                 enabled: false,
+                armedWorkflowGrant: prismaRuntime.DbNull,
                 deletedAt,
             },
         });

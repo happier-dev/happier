@@ -4388,6 +4388,20 @@ installation's custodian and the Session owner's Account supplies the selected
 resource. A Machine read must prove possession of the exact admitted installation
 key. A cross-Account read also requires the Session-scoped invocation authority.
 
+The Restricted Workflow alpha uses a separate arming grant on the existing Automation
+definition. An author seals the selected credentials to the Account's current signed
+X-Wing public key. The context binds the Home, Account, Automation, armed revision and
+a fresh arming ID. Home stores the ciphertext privately with the exact resource
+revisions. Disarming withdraws it. An advanced definition revision, new Account key or credential epoch
+or changed resource revision requires a new arm.
+
+For the first cold Run, the user's Full controller verifies the guest's installation
+keys over its pinned native provider connection and opens the grant with its existing
+Account custody. It re-seals only that selection to the installation and signs the
+exact Run, arm and delivered ciphertext. The Home-managed provider worker has no role
+in this alpha handoff. A resource from a different owner requires that owner's consent
+for the exact armed revision and resource.
+
 Terminal pairings that advertise support in the authenticated installation candidate can
 receive an Account ML-DSA-65 public key inside the sealed terminal provisioning response.
 The terminal keeps that pin only with the matching Account-signed installation binding.

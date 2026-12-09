@@ -1,3 +1,5 @@
+import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
+import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { HomeMonitorDefinitionV1Schema, HomeMonitorStoredDefinitionV1Schema, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HealthCheckDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_KINDS_V1 } from '../deployments/healthCheckV1.js';
@@ -242,8 +244,50 @@ export const AutomationCloudDataViewTargetSchema = lazyZodSchema(() => z.strictO
 }));
 export type AutomationCloudDataViewTarget = z.infer<typeof AutomationCloudDataViewTargetSchema>;
 
+const AutomationArmingResourceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('savedSecret'),
+    ownerAccountId: IDENTIFIER_SCHEMA,
+    resourceId: IDENTIFIER_SCHEMA,
+    resourceRevision: AutomationEventPositiveSafeIntegerV1Schema,
+  }),
+  z.strictObject({
+    kind: z.literal('connectedService'),
+    ownerAccountId: IDENTIFIER_SCHEMA,
+    ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
+    credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
+  }),
+]));
+
+export const AutomationArmingGrantV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  homeId: IDENTIFIER_SCHEMA,
+  automationId: asProtocolZod(AutomationIdV1Schema),
+  templateVersion: AutomationEventPositiveSafeIntegerV1Schema,
+  armingGrantId: z.uuid(),
+  recipientBindingDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/)),
+  resources: z.array(AutomationArmingResourceV1Schema),
+  sealedContent: IDENTIFIER_SCHEMA,
+}));
+export type AutomationArmingGrantV1 = z.infer<typeof AutomationArmingGrantV1Schema>;
+
+export const AccountArmedWorkflowGrantV1Schema = lazyZodSchema(() => z.extend(AutomationArmingGrantV1Schema, {
+  accountId: IDENTIFIER_SCHEMA,
+  tokenEpoch: z.number().check(z.int(), z.nonnegative()),
+}));
+export type AccountArmedWorkflowGrantV1 = z.infer<typeof AccountArmedWorkflowGrantV1Schema>;
+
+/** The requesting Account seals this arm before writing the Automation definition. */
+export function automationArmingGrantXWingContextV1(input: Pick<AccountArmedWorkflowGrantV1,
+  'homeId' | 'accountId' | 'automationId' | 'templateVersion' | 'armingGrantId'>): Uint8Array {
+  return new TextEncoder().encode('happier:machine-secret-grant:v1\0automation-arm\0' + JSON.stringify([
+    input.homeId, input.accountId, input.automationId, input.templateVersion, input.armingGrantId,
+  ]));
+}
+
 const AutomationDefinitionCreateRequestBaseSchema = lazyZodSchema(() => z.strictObject({
   ...automationDefinitionDispatchFields(),
+  restrictedArmingGrant: z.optional(AutomationArmingGrantV1Schema),
   automationId: asProtocolZod(AutomationIdV1Schema),
   name: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
   description: z.optional(z.nullable(z.string().check(z.maxLength(2_000)))),
@@ -303,6 +347,7 @@ export type AutomationDefinitionCreateRequest = z.infer<
 
 export const AutomationDefinitionPatchRequestSchema = lazyZodSchema(() => z.strictObject({
   ...automationDefinitionDispatchFields(),
+  restrictedArmingGrant: z.optional(AutomationArmingGrantV1Schema),
   expectedTemplateVersion: z.number().check(z.int(), z.nonnegative(), z.int()),
   name: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
   description: z.optional(z.nullable(z.string().check(z.maxLength(2_000)))),
@@ -384,6 +429,7 @@ export type AutomationTriggerReconcileNewItem = z.infer<
  */
 export const AutomationDefinitionReconcileRequestSchema = lazyZodSchema(() => z.strictObject({
   ...automationDefinitionDispatchFields(),
+  restrictedArmingGrant: z.optional(AutomationArmingGrantV1Schema),
   expectedTemplateVersion: z.number().check(z.int(), z.nonnegative(), z.int()),
   name: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
   description: z.nullable(z.string().check(z.maxLength(2_000))),
@@ -819,6 +865,32 @@ const AutomationV3WorkerMachineAttemptSchema = lazyZodSchema(() => z.strictObjec
 }));
 
 const AutomationV3WorkerLeaseDurationMsSchema = lazyZodSchema(() => z.number().check(z.int(), z.positive()));
+
+/** A re-sealed grant for one armed Workflow Run and its admitted installation. */
+export const MachineAutomationRunSecretGrantV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  homeId: IDENTIFIER_SCHEMA,
+  accountId: IDENTIFIER_SCHEMA,
+  automationId: IDENTIFIER_SCHEMA,
+  templateVersion: z.number().check(z.int(), z.nonnegative()),
+  armingGrantId: IDENTIFIER_SCHEMA,
+  runId: IDENTIFIER_SCHEMA,
+  automationRunId: IDENTIFIER_SCHEMA,
+  managedId: IDENTIFIER_SCHEMA,
+  machineId: IDENTIFIER_SCHEMA,
+  installationId: IDENTIFIER_SCHEMA,
+  sealedContent: IDENTIFIER_SCHEMA,
+}));
+export type MachineAutomationRunSecretGrantV1 = z.infer<typeof MachineAutomationRunSecretGrantV1Schema>;
+
+/** The trusted controller re-seals only to the verified guest for this Run. */
+export function automationRunGrantXWingContextV1(input: Omit<MachineAutomationRunSecretGrantV1, 'v' | 'sealedContent'>): Uint8Array {
+  return new TextEncoder().encode('happier:machine-secret-grant:v1\0automation-run\0' + JSON.stringify([
+    input.homeId, input.accountId, input.automationId, input.templateVersion, input.armingGrantId,
+    input.runId, input.automationRunId, input.managedId, input.machineId, input.installationId,
+  ]));
+}
+
 
 export const AutomationV3WorkerClaimRequestSchema = lazyZodSchema(() => z.strictObject({
   machineId: IDENTIFIER_SCHEMA,

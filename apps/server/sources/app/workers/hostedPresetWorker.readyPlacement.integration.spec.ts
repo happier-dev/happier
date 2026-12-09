@@ -2,11 +2,16 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { automationArmingGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { sealMachineSecretGrantBoxV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { readCurrentArmedWorkflowGrantForRunInTx } from '@/app/automations/automationArmingGrant';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { db } from '@/storage/db';
@@ -58,7 +63,10 @@ afterEach(async () => {
     }
 });
 
-async function createHostedPreset(accountId: string, presetId: string, effect: 'stop' | 'delete' = 'stop') {
+async function createHostedPreset(
+    accountId: string, presetId: string, effect: 'stop' | 'delete' = 'stop',
+    controller?: Readonly<{ machineId: string; installationId: string }>,
+) {
     const app = createAuthenticatedTestApp();
     machinesRoutes(app);
     await app.ready();
@@ -71,6 +79,7 @@ async function createHostedPreset(accountId: string, presetId: string, effect: '
                 homeId,
                 id: presetId,
                 owner: { kind: 'account', accountId },
+                ...(controller ? { controller } : {}),
                 contentEncryptionMode: 'plain',
                 retention: { kind: 'unused', afterMs: 60_000, effect },
                 wakeOnAcceptedMessage: true,
@@ -96,7 +105,7 @@ async function createHostedPreset(accountId: string, presetId: string, effect: '
     }
 }
 
-function buildWorkflowRecipe(presetId: string, templateVersion: number): string {
+function buildWorkflowRecipe(presetId: string, templateVersion: number, controllerMachineId?: string): string {
     const encoded = serializeAutomationStoredWorkflowDefinitionRecipeV2({
         v: 2,
         templateVersion,
@@ -117,13 +126,124 @@ function buildWorkflowRecipe(presetId: string, templateVersion: number): string 
                 },
             },
         },
-        presetTarget: { homeId, presetId },
+        presetTarget: { homeId, presetId, ...(controllerMachineId ? { controllerMachineId } : {}) },
     });
     if (encoded.kind !== 'available') throw new Error('Recipe serialization failed');
     return encoded.serialized;
 }
 
 describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Machine reuse, and shared reconciliation', () => {
+    it('arms an Account-sealed Workflow grant in the definition write and withdraws it on disarm', async () => {
+        writerSelection.enabled = true;
+        const plainAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        const controllerInstallationId = randomUUID();
+        const controller = await db.machine.create({ data: {
+            id: randomUUID(), accountId: plainAccount.id, active: true,
+            installationId: controllerInstallationId,
+            installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+            metadata: 'controller',
+        } });
+        await createHostedPreset(plainAccount.id, presetId, 'stop', {
+            machineId: controller.id, installationId: controllerInstallationId,
+        });
+        const account = await createRotatedE2eeAccount({ existingAccountId: plainAccount.id });
+        const automationId = randomUUID();
+        const accountBinding = await inTx(tx => readCurrentAccountPqBindingInTx(tx, account.accountId));
+        if (!accountBinding) throw new Error('Expected current Account signing binding');
+        const saved = await db.savedSecretResource.create({ data: {
+            ownerAccountId: account.accountId, displayName: 'Selected resource', kind: 'value',
+            encryptionMode: 'e2ee', storedContent: 'opaque-value',
+        } });
+        const sealArm = async (templateVersion: number) => {
+            const scope = { homeId, automationId, templateVersion, armingGrantId: randomUUID() };
+            const sealedContent = await sealMachineSecretGrantBoxV1({
+                plaintext: new TextEncoder().encode('arm-secret-sentinel'),
+                recipientXWingPublicKey: account.currentRecipient.publicKey,
+                context: automationArmingGrantXWingContextV1({ ...scope, accountId: account.accountId }),
+                randomBytes,
+            });
+            return { v: 1, ...scope, recipientBindingDigest: computeAccountPqBindingDigestV1(accountBinding.proof),
+                resources: [{ kind: 'savedSecret', ownerAccountId: account.accountId,
+                    resourceId: saved.id, resourceRevision: saved.revision }], sealedContent };
+        };
+
+        const app = createAuthenticatedTestApp();
+        registerAutomationV3Routes(app);
+        await app.ready();
+        try {
+            const headers = { 'x-test-user-id': account.accountId };
+            const input = {
+                automationId, name: 'Armed Cold Workflow', enabled: true, triggers: [],
+                executionRecipe: { ...JSON.parse(buildWorkflowRecipe(presetId, 1, controller.id)),
+                    workflow: { t: 'encrypted', c: 'retained-workflow-context' } },
+                restrictedArmingGrant: await sealArm(1),
+            };
+            const unsealed = await app.inject({ method: 'POST', url: '/v3/automations', headers, payload: {
+                ...input, restrictedArmingGrant: { ...input.restrictedArmingGrant, sealedContent: 'arm-secret-sentinel' },
+            } });
+            expect(unsealed.statusCode, unsealed.body).toBe(400);
+            expect(await db.automation.count({ where: { id: automationId } })).toBe(0);
+            const armed = await app.inject({ method: 'POST', url: '/v3/automations', headers, payload: input });
+            expect(armed.statusCode, armed.body).toBe(200);
+            expect(armed.body).not.toContain(input.restrictedArmingGrant.sealedContent);
+            const readArm = async () => (await db.automation.findUniqueOrThrow({ where: { id: automationId },
+                select: { armedWorkflowGrant: true } })).armedWorkflowGrant;
+            const first = await readArm();
+            expect(first).toMatchObject({ ...input.restrictedArmingGrant, armingGrantId: expect.any(String) });
+            expect(JSON.stringify(first)).not.toContain('arm-secret-sentinel');
+
+            const retry = await app.inject({ method: 'POST', url: '/v3/automations', headers, payload: input });
+            expect(retry.statusCode, retry.body).toBe(200);
+            expect(await readArm()).toEqual(first);
+            const now = new Date();
+            const run = await inTx(tx => admitAutomationRunTx({
+                tx, accountId: account.accountId, automationId,
+                cause: { kind: 'manual', invokedAt: now.getTime() }, triggerEvidenceEnvelope: null,
+                manualIdempotencyKey: randomUUID(), now, recipeFeaturePolicy: { workflowsEnabled: true },
+            }));
+            expect(run.kind).toBe('admitted');
+            if (run.kind !== 'admitted') throw new Error('Expected admitted cold Workflow Run');
+            const pin = { homeId, accountId: account.accountId, automationId, presetId, templateVersion: 1,
+                runId: run.run.id, automationRunId: run.run.id, controllerMachineId: controller.id, controllerInstallationId };
+            const readForRun = () => inTx(tx => readCurrentArmedWorkflowGrantForRunInTx(tx, pin));
+            expect(await readForRun()).toEqual({ status: 'available', grant: first });
+            expect(await inTx(tx => readCurrentArmedWorkflowGrantForRunInTx(tx, { ...pin, controllerInstallationId: 'other-installation' })))
+                .toEqual({ status: 'automation_rearm_required' });
+            expect(await inTx(tx => readCurrentArmedWorkflowGrantForRunInTx(tx, { ...pin, homeId: 'other-home' })))
+                .toEqual({ status: 'automation_rearm_required' });
+
+            await db.savedSecretResource.update({ where: { id: saved.id }, data: { revision: { increment: 1 } } });
+            expect(await readForRun()).toEqual({ status: 'automation_rearm_required' });
+            await db.savedSecretResource.update({ where: { id: saved.id }, data: { revision: saved.revision } });
+            await db.account.update({ where: { id: account.accountId }, data: { tokenEpoch: { increment: 1 } } });
+            expect(await readForRun()).toEqual({ status: 'automation_rearm_required' });
+
+            const url = `/v3/automations/${automationId}`;
+            const disarmed = await app.inject({ method: 'PATCH', url, headers,
+                payload: { expectedTemplateVersion: 1, enabled: false } });
+            expect(disarmed.statusCode, disarmed.body).toBe(200);
+            expect(await readArm()).toBeNull();
+
+            const nextGrant = await sealArm(2);
+            const stale = await app.inject({ method: 'PATCH', url, headers, payload: { expectedTemplateVersion: 1,
+                enabled: true, restrictedArmingGrant: { ...nextGrant, recipientBindingDigest: 'A'.repeat(43) } } });
+            expect(stale.statusCode, stale.body).toBe(400);
+            expect(stale.json()).toEqual({ error: 'automation_rearm_required' });
+            expect((await db.automation.findUniqueOrThrow({ where: { id: automationId }, select: { enabled: true } })).enabled).toBe(false);
+
+            const rearmed = await app.inject({ method: 'PATCH', url, headers,
+                payload: { expectedTemplateVersion: 1, enabled: true, restrictedArmingGrant: nextGrant } });
+            expect(rearmed.statusCode, rearmed.body).toBe(200);
+            expect(await readArm()).toMatchObject(nextGrant);
+            expect(await readForRun()).toEqual({ status: 'automation_rearm_required' });
+            expect(await readArm()).not.toEqual(first);
+        } finally {
+            account.currentRecipient.secretKey.fill(0);
+            await app.close();
+        }
+    });
+
     it('does not emit HostedReadyPlacementV1 or bind before first ready observation, then emits frozen revision once ready', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const presetId = randomUUID();
