@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { MachineServicesDetailResultV1Schema } from '@happier-dev/protocol';
 import { createSavedHealthChecksHost } from './savedHealthChecks';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 
@@ -198,7 +199,13 @@ describe('savedHealthChecks performance (W3-11)', () => {
             actions: {
                 async execute(actionId: string) {
                     if (actionId === 'machines.services.detail') {
-                        return { kind: 'ready', service: { serviceId: 'svc-1', generation: 'gen-1' } };
+                        return MachineServicesDetailResultV1Schema.parse({ kind: 'service', service: {
+                            serviceId: 'svc-1', name: 'Watched service', authority: 'machine', lifecyclePurpose: 'deployment',
+                            generation: 'gen-1', state: 'running', watchId: 'svc-1', watchRevision: '1',
+                            native: { phase: 'running', readiness: 'not_reported' },
+                            nativeInstance: { adapter: { pluginId: caller.pluginId, localId: 'systemd' }, nativeResourceId: 'example.service' },
+                            capabilities: { start: true, stop: true, restart: true, logs: true, accounting: false },
+                        } });
                     }
                     throw new Error(`Unexpected action ${actionId}`);
                 },
