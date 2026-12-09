@@ -1,4 +1,6 @@
 import { ApiTokensSettingsLayout } from '@/components/settings/apiTokens/collection/ApiTokensSettingsLayout';
-import { createSettingsLayoutRoute } from '@/components/settings/navigation/createSettingsLayoutRoute';
+import { SettingsLayoutRoute } from '@/components/settings/navigation/createSettingsLayoutRoute';
 
-export default createSettingsLayoutRoute(ApiTokensSettingsLayout, 'account/api-tokens');
+export default function ApiTokensSettingsLayoutRoute() {
+    return <SettingsLayoutRoute Body={ApiTokensSettingsLayout} navigator="account/api-tokens" />;
+}

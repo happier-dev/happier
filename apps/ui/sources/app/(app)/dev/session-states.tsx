@@ -21,15 +21,14 @@ import { useDemoMessages } from '@/hooks/session/useDemoMessages';
  * the quota card, and the Terminal tool card title. Every frame mounts the real owner with fixture data.
  * `?only=transcript|quota` renders one section.
  */
-const NOW = Date.now();
-
 function runtimeRow(
+  nowMs: number,
   id: string,
   offsetMs: number,
   text: string,
   issue: Record<string, unknown>,
 ): Message {
-  const normalized = normalizeRawMessage(id, id, NOW - offsetMs, {
+  const normalized = normalizeRawMessage(id, id, nowMs - offsetMs, {
     role: 'agent',
     content: {
       type: 'acp',
@@ -42,7 +41,7 @@ function runtimeRow(
         v: 1,
         scope: 'primary_session',
         status: 'failed',
-        occurredAt: NOW - offsetMs,
+        occurredAt: nowMs - offsetMs,
         ...issue,
       },
     },
@@ -51,23 +50,24 @@ function runtimeRow(
     kind: 'agent-text',
     id,
     localId: null,
-    createdAt: NOW - offsetMs,
+    createdAt: nowMs - offsetMs,
     text,
     meta: normalized?.meta,
   };
 }
 
-function userRow(id: string, offsetMs: number, text: string): Message {
+function userRow(nowMs: number, id: string, offsetMs: number, text: string): Message {
   return {
     kind: 'user-text',
     id,
     localId: null,
-    createdAt: NOW - offsetMs,
+    createdAt: nowMs - offsetMs,
     text,
   };
 }
 
 function terminalCall(
+  nowMs: number,
   id: string,
   offsetMs: number,
   command: string[],
@@ -76,7 +76,7 @@ function terminalCall(
   return {
     id,
     localId: null,
-    createdAt: NOW - offsetMs,
+    createdAt: nowMs - offsetMs,
     kind: 'tool-call',
     children: [],
     tool: {
@@ -84,151 +84,164 @@ function terminalCall(
       state: 'completed',
       input: { command },
       result: { stdout: output, exit_code: 0 },
-      createdAt: NOW - offsetMs,
-      startedAt: NOW - offsetMs,
-      completedAt: NOW - offsetMs + 400,
+      createdAt: nowMs - offsetMs,
+      startedAt: nowMs - offsetMs,
+      completedAt: nowMs - offsetMs + 400,
       description: 'execute',
     },
   };
 }
 
-const TRANSCRIPT: Message[] = [
-  userRow(
-    'ask-tests',
-    9 * 60_000,
-    'Run the checkout tests and tell me what fails.',
-  ),
-  terminalCall(
-    'terminal-pwd',
-    8 * 60_000,
-    ['/bin/bash', '-lc', 'pwd'],
-    '/Users/maya/code/checkout-web\n',
-  ),
-  terminalCall(
-    'terminal-quoted',
-    7 * 60_000,
-    ['/bin/zsh', '-lc', 'pnpm vitest run src/cart --reporter=dot'],
-    '  42 passed (3.1s)\n',
-  ),
-  runtimeRow(
-    'model-not-found',
-    6 * 60_000,
-    'codex turn failed: Codex app-server turn failed.',
-    {
-      code: 'provider_model_not_found',
-      source: 'agent_session_error',
-      agentId: 'codex',
-      failureCause: {
+function buildTranscript(nowMs: number): Message[] {
+  return [
+    userRow(
+      nowMs,
+      'ask-tests',
+      9 * 60_000,
+      'Run the checkout tests and tell me what fails.',
+    ),
+    terminalCall(
+      nowMs,
+      'terminal-pwd',
+      8 * 60_000,
+      ['/bin/bash', '-lc', 'pwd'],
+      '/Users/maya/code/checkout-web\n',
+    ),
+    terminalCall(
+      nowMs,
+      'terminal-quoted',
+      7 * 60_000,
+      ['/bin/zsh', '-lc', 'pnpm vitest run src/cart --reporter=dot'],
+      '  42 passed (3.1s)\n',
+    ),
+    runtimeRow(
+      nowMs,
+      'model-not-found',
+      6 * 60_000,
+      'codex turn failed: Codex app-server turn failed.',
+      {
         code: 'provider_model_not_found',
-        phase: 'turn',
-        failureReason: 'unclassified_provider_error',
-        providerErrorCode: 'model_not_found',
+        source: 'agent_session_error',
+        agentId: 'codex',
+        failureCause: {
+          code: 'provider_model_not_found',
+          phase: 'turn',
+          failureReason: 'unclassified_provider_error',
+          providerErrorCode: 'model_not_found',
+        },
       },
-    },
-  ),
-  runtimeRow(
-    'model-change-refused',
-    5.5 * 60_000,
-    'Custom ACP Agent turn failed: Native model transition requires restart: native_model_restart_required; service=qa-cp1-peer',
-    {
-      code: 'session_model_transition_apply_failed',
-      source: 'agent_session_error',
-      agentId: 'custom-acp',
-      sanitizedPreview: 'Native model transition requires restart: native_model_restart_required; service=qa-cp1-peer',
-      failureCause: {
-        phase: 'turn',
-        failureReason: 'unclassified_provider_error',
-        providerErrorCode: -32000,
-        providerErrorMessage: 'Native model transition requires restart: native_model_restart_required; service=qa-cp1-peer',
+    ),
+    runtimeRow(
+      nowMs,
+      'model-change-refused',
+      5.5 * 60_000,
+      'Custom ACP Agent turn failed: Native model transition requires restart: native_model_restart_required; service=qa-cp1-peer',
+      {
+        code: 'session_model_transition_apply_failed',
+        source: 'agent_session_error',
+        agentId: 'custom-acp',
+        sanitizedPreview: 'Native model transition requires restart: native_model_restart_required; service=qa-cp1-peer',
+        failureCause: {
+          phase: 'turn',
+          failureReason: 'unclassified_provider_error',
+          providerErrorCode: -32000,
+          providerErrorMessage: 'Native model transition requires restart: native_model_restart_required; service=qa-cp1-peer',
+        },
       },
-    },
-  ),
-  runtimeRow(
-    'team-denied',
-    5 * 60_000,
-    'Shared Team credential refused the request',
-    {
-      code: 'team_credential',
-      source: 'team_credential',
-      teamCredential: {
-        v: 1,
-        resourceId: 'design-team-openai',
-        reasonCode: 'resource_forbidden',
+    ),
+    runtimeRow(
+      nowMs,
+      'team-denied',
+      5 * 60_000,
+      'Shared Team credential refused the request',
+      {
+        code: 'team_credential',
+        source: 'team_credential',
+        teamCredential: {
+          v: 1,
+          resourceId: 'design-team-openai',
+          reasonCode: 'resource_forbidden',
+        },
       },
-    },
-  ),
-  runtimeRow(
-    'team-reconnect',
-    4 * 60_000,
-    'Shared Team credential refused the request',
-    {
-      code: 'team_credential',
-      source: 'team_credential',
-      teamCredential: {
-        v: 1,
-        resourceId: 'design-team-openai',
-        reasonCode: 'connected_service_credential_reconnect_required',
+    ),
+    runtimeRow(
+      nowMs,
+      'team-reconnect',
+      4 * 60_000,
+      'Shared Team credential refused the request',
+      {
+        code: 'team_credential',
+        source: 'team_credential',
+        teamCredential: {
+          v: 1,
+          resourceId: 'design-team-openai',
+          reasonCode: 'connected_service_credential_reconnect_required',
+        },
       },
-    },
-  ),
-  runtimeRow(
-    'team-model-reset',
-    3.5 * 60_000,
-    'codex turn failed: Runner daemon authority is unavailable.',
-    {
-      code: 'team_credential_binding_not_current',
-      source: 'dependency_failure',
-      agentId: 'codex',
-    },
-  ),
-  runtimeRow(
-    'usage-limit',
-    3 * 60_000,
-    'codex turn failed: Usage limit reached',
-    {
-      code: 'usage_limit',
-      source: 'usage_limit',
-      agentId: 'codex',
-      sanitizedPreview:
-        'Codex usage limit reached. Try another connected account or try again after your limit resets.',
-      usageLimit: {
-        v: 1,
-        resetAtMs: NOW + 3 * 3_600_000,
-        retryAfterMs: null,
-        quotaScope: 'account',
-        recoverability: 'wait',
+    ),
+    runtimeRow(
+      nowMs,
+      'team-model-reset',
+      3.5 * 60_000,
+      'codex turn failed: Runner daemon authority is unavailable.',
+      {
+        code: 'team_credential_binding_not_current',
+        source: 'dependency_failure',
+        agentId: 'codex',
       },
-    },
-  ),
-  runtimeRow(
-    'agent-sign-in',
-    2 * 60_000,
-    'codex turn failed: The Provider endpoint requires a credential.',
-    {
-      code: 'provider_endpoint_auth_required',
-      source: 'auth_error',
-      agentId: 'codex',
-    },
-  ),
-  failedActionCall(
-    'action-refused-before-ask',
-    90_000,
-    'workspace.tabs.open',
-    'workspace_destination_unavailable',
-  ),
-  approvalResultRow('approval-failed-run', 60_000, 'browser.workspace.open', {
-    status: 'approved',
-    execution: { executedAtMs: NOW - 60_000, ok: false, errorCode: 'runtime_action_disabled' },
-  }),
-];
+    ),
+    runtimeRow(
+      nowMs,
+      'usage-limit',
+      3 * 60_000,
+      'codex turn failed: Usage limit reached',
+      {
+        code: 'usage_limit',
+        source: 'usage_limit',
+        agentId: 'codex',
+        sanitizedPreview:
+          'Codex usage limit reached. Try another connected account or try again after your limit resets.',
+        usageLimit: {
+          v: 1,
+          resetAtMs: nowMs + 3 * 3_600_000,
+          retryAfterMs: null,
+          quotaScope: 'account',
+          recoverability: 'wait',
+        },
+      },
+    ),
+    runtimeRow(
+      nowMs,
+      'agent-sign-in',
+      2 * 60_000,
+      'codex turn failed: The Provider endpoint requires a credential.',
+      {
+        code: 'provider_endpoint_auth_required',
+        source: 'auth_error',
+        agentId: 'codex',
+      },
+    ),
+    failedActionCall(
+      nowMs,
+      'action-refused-before-ask',
+      90_000,
+      'workspace.tabs.open',
+      'workspace_destination_unavailable',
+    ),
+    approvalResultRow(nowMs, 'approval-failed-run', 60_000, 'browser.workspace.open', {
+      status: 'approved',
+      execution: { executedAtMs: nowMs - 60_000, ok: false, errorCode: 'runtime_action_disabled' },
+    }),
+  ];
+}
 
 /** An Agent's Happier Action call that failed before any Ask (the transcript tool row). */
-function failedActionCall(id: string, offsetMs: number, actionId: string, errorCode: string): Message {
+function failedActionCall(nowMs: number, id: string, offsetMs: number, actionId: string, errorCode: string): Message {
   const text = JSON.stringify({ ok: false, errorCode, error: errorCode });
   return {
     id,
     localId: null,
-    createdAt: NOW - offsetMs,
+    createdAt: nowMs - offsetMs,
     kind: 'tool-call',
     children: [],
     tool: {
@@ -237,57 +250,78 @@ function failedActionCall(id: string, offsetMs: number, actionId: string, errorC
       input: { actionId, input: {} },
       result: { content: [{ type: 'text', text }], structuredContent: null, text, isError: true,
         _mcp: { serverId: 'happier', toolId: 'action_execute' } },
-      createdAt: NOW - offsetMs,
-      startedAt: NOW - offsetMs,
-      completedAt: NOW - offsetMs + 300,
+      createdAt: nowMs - offsetMs,
+      startedAt: nowMs - offsetMs,
+      completedAt: nowMs - offsetMs + 300,
       description: null,
     },
   };
 }
 
 /** The decided approval's result, delivered to the requesting Session as host input (its quiet receipt). */
-function approvalResultRow(id: string, offsetMs: number, actionId: string, payload: Record<string, unknown>): Message {
+function approvalResultRow(nowMs: number, id: string, offsetMs: number, actionId: string, payload: Record<string, unknown>): Message {
   return {
     kind: 'user-text',
     id,
     localId: `approval-result:${id}`,
-    createdAt: NOW - offsetMs,
+    createdAt: nowMs - offsetMs,
     text: JSON.stringify({ actionId, ...payload }),
     meta: { happierProvenanceV1: { v: 1, kind: 'host', producer: 'sessionAction' } },
   } as Message;
 }
 
-const QUOTA_ISSUE = SessionRuntimeIssueV1Schema.parse({
-  v: 1,
-  scope: 'primary_session',
-  status: 'failed',
-  code: 'usage_limit',
-  source: 'usage_limit',
-  occurredAt: NOW - 60_000,
-  agentId: 'codex',
-  usageLimit: {
+function buildQuotaIssue(nowMs: number) {
+  return SessionRuntimeIssueV1Schema.parse({
     v: 1,
-    resetAtMs: NOW + 2 * 3_600_000 + 14 * 60_000,
-    retryAfterMs: null,
-    quotaScope: 'account',
-    recoverability: 'switch_account',
-    connectedService: {
-      serviceId: 'openai-codex',
-      profileId: 'work',
-      groupId: 'team',
-      groupExhausted: false,
+    scope: 'primary_session',
+    status: 'failed',
+    code: 'usage_limit',
+    source: 'usage_limit',
+    occurredAt: nowMs - 60_000,
+    agentId: 'codex',
+    usageLimit: {
+      v: 1,
+      resetAtMs: nowMs + 2 * 3_600_000 + 14 * 60_000,
+      retryAfterMs: null,
+      quotaScope: 'account',
+      recoverability: 'switch_account',
+      connectedService: {
+        serviceId: 'openai-codex',
+        profileId: 'work',
+        groupId: 'team',
+        groupExhausted: false,
+      },
     },
-  },
-});
+  });
+}
 
-function QuotaFrame(props: Readonly<{ mode: 'ask' | 'auto_wait' }>) {
+type SessionStatesFixture = Readonly<{
+  nowMs: number;
+  transcript: Message[];
+  quotaIssue: ReturnType<typeof buildQuotaIssue>;
+}>;
+
+let cachedSessionStatesFixture: SessionStatesFixture | null = null;
+
+function getSessionStatesFixture(): SessionStatesFixture {
+  if (cachedSessionStatesFixture) return cachedSessionStatesFixture;
+  const nowMs = Date.now();
+  cachedSessionStatesFixture = {
+    nowMs,
+    transcript: buildTranscript(nowMs),
+    quotaIssue: buildQuotaIssue(nowMs),
+  };
+  return cachedSessionStatesFixture;
+}
+
+function QuotaFrame(props: Readonly<{ mode: 'ask' | 'auto_wait'; nowMs: number; quotaIssue: SessionStatesFixture['quotaIssue'] }>) {
   const presentation = buildSessionUsageLimitRecoveryPresentation({
     featureEnabled: true,
-    lastRuntimeIssue: QUOTA_ISSUE,
+    lastRuntimeIssue: props.quotaIssue,
     recoveryState: null,
     machineReachable: true,
     checkNowSupported: true,
-    nowMs: NOW,
+    nowMs: props.nowMs,
     settings: { v: 1, mode: props.mode },
     translate: translateUsageLimitRecoveryPresentationKey,
   });
@@ -296,7 +330,7 @@ function QuotaFrame(props: Readonly<{ mode: 'ask' | 'auto_wait' }>) {
   const { banner } = presentation;
   return (
     <SessionUsageLimitRecoveryBanner
-      runtimeIssue={QUOTA_ISSUE}
+      runtimeIssue={props.quotaIssue}
       accountLabel="Work (maya@northwind.dev)"
       onUseAnotherAccount={() => {}}
       accountRecoveryIsPrimary={banner.mode === 'switch_account_now'}
@@ -324,14 +358,15 @@ function QuotaFrame(props: Readonly<{ mode: 'ask' | 'auto_wait' }>) {
 export default function SessionStatesDevScreen() {
   const params = useLocalSearchParams<{ only?: string }>();
   const only = typeof params.only === 'string' ? params.only : null;
-  const source = useDemoMessages(TRANSCRIPT);
+  const fixture = getSessionStatesFixture();
+  const source = useDemoMessages(fixture.transcript);
   const messagesById = source.useMessagesById();
   return (
     <ScrollView style={styles.page} contentContainerStyle={styles.content}>
       {only === null || only === 'transcript' ? (
         <SessionTranscriptSourceProvider source={source}>
           <View style={styles.section}>
-            {TRANSCRIPT.map((message) => (
+            {fixture.transcript.map((message) => (
               <MessageView
                 key={message.id}
                 message={message}
@@ -347,8 +382,8 @@ export default function SessionStatesDevScreen() {
       ) : null}
       {only === null || only === 'quota' ? (
         <View style={styles.section}>
-          <QuotaFrame mode="ask" />
-          <QuotaFrame mode="auto_wait" />
+          <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={fixture.quotaIssue} />
+          <QuotaFrame mode="auto_wait" nowMs={fixture.nowMs} quotaIssue={fixture.quotaIssue} />
         </View>
       ) : null}
     </ScrollView>

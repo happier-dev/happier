@@ -1,4 +1,6 @@
 import { ProfileSettingsLayout } from '@/components/settings/profiles/ProfileSettingsLayout';
-import { createSettingsLayoutRoute } from '@/components/settings/navigation/createSettingsLayoutRoute';
+import { SettingsLayoutRoute } from '@/components/settings/navigation/createSettingsLayoutRoute';
 
-export default createSettingsLayoutRoute(ProfileSettingsLayout, 'profiles');
+export default function ProfileSettingsLayoutRoute() {
+    return <SettingsLayoutRoute Body={ProfileSettingsLayout} navigator="profiles" />;
+}

@@ -1,4 +1,6 @@
 import { MachineSettingsLayout } from '@/components/settings/machines/MachineSettingsLayout';
-import { createSettingsLayoutRoute } from '@/components/settings/navigation/createSettingsLayoutRoute';
+import { SettingsLayoutRoute } from '@/components/settings/navigation/createSettingsLayoutRoute';
 
-export default createSettingsLayoutRoute(MachineSettingsLayout, 'machines');
+export default function MachineSettingsLayoutRoute() {
+    return <SettingsLayoutRoute Body={MachineSettingsLayout} navigator="machines" />;
+}

@@ -1,4 +1,6 @@
 import { RoleSettingsLayout } from '@/components/settings/roles/RoleSettingsLayout';
-import { createSettingsLayoutRoute } from '@/components/settings/navigation/createSettingsLayoutRoute';
+import { SettingsLayoutRoute } from '@/components/settings/navigation/createSettingsLayoutRoute';
 
-export default createSettingsLayoutRoute(RoleSettingsLayout, 'roles');
+export default function RoleSettingsLayoutRoute() {
+    return <SettingsLayoutRoute Body={RoleSettingsLayout} navigator="roles" />;
+}

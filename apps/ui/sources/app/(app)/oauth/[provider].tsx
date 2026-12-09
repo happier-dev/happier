@@ -3,7 +3,7 @@ import { Platform, View } from 'react-native';
 import { useRouter, useLocalSearchParams, type Href } from 'expo-router';
 import { useRouter as useDestinationRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import * as WebBrowser from 'expo-web-browser';
+import { maybeCompleteAuthSession } from 'expo-web-browser';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -2092,7 +2092,7 @@ function OAuthProviderReturnBody() {
 export default function OAuthProviderReturn() {
     const completedParentAuthSession = React.useMemo(() => {
         try {
-            return WebBrowser.maybeCompleteAuthSession().type === 'success';
+            return maybeCompleteAuthSession().type === 'success';
         } catch {
             return false;
         }

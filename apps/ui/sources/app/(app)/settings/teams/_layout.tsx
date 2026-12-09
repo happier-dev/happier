@@ -1,4 +1,6 @@
 import { TeamsSettingsLayout } from '@/components/settings/teams/collection/TeamsSettingsLayout';
-import { createSettingsLayoutRoute } from '@/components/settings/navigation/createSettingsLayoutRoute';
+import { SettingsLayoutRoute } from '@/components/settings/navigation/createSettingsLayoutRoute';
 
-export default createSettingsLayoutRoute(TeamsSettingsLayout, 'teams');
+export default function TeamsSettingsLayoutRoute() {
+    return <SettingsLayoutRoute Body={TeamsSettingsLayout} navigator="teams" />;
+}

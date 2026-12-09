@@ -1,4 +1,6 @@
 import { RemoteHostsSettingsLayout } from '@/components/settings/remoteHosts/RemoteHostsSettingsLayout';
-import { createSettingsLayoutRoute } from '@/components/settings/navigation/createSettingsLayoutRoute';
+import { SettingsLayoutRoute } from '@/components/settings/navigation/createSettingsLayoutRoute';
 
-export default createSettingsLayoutRoute(RemoteHostsSettingsLayout, 'remote-hosts');
+export default function RemoteHostsSettingsLayoutRoute() {
+    return <SettingsLayoutRoute Body={RemoteHostsSettingsLayout} navigator="remote-hosts" />;
+}

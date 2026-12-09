@@ -1,4 +1,6 @@
 import { EmbedSettingsLayout } from '@/components/settings/embeds/EmbedSettingsLayout';
-import { createSettingsLayoutRoute } from '@/components/settings/navigation/createSettingsLayoutRoute';
+import { SettingsLayoutRoute } from '@/components/settings/navigation/createSettingsLayoutRoute';
 
-export default createSettingsLayoutRoute(EmbedSettingsLayout, 'embeds');
+export default function EmbedSettingsLayoutRoute() {
+    return <SettingsLayoutRoute Body={EmbedSettingsLayout} navigator="embeds" />;
+}

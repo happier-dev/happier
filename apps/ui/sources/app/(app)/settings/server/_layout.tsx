@@ -1,4 +1,6 @@
 import { HomesSettingsLayout } from '@/components/settings/server/collection/HomesSettingsLayout';
-import { createSettingsLayoutRoute } from '@/components/settings/navigation/createSettingsLayoutRoute';
+import { SettingsLayoutRoute } from '@/components/settings/navigation/createSettingsLayoutRoute';
 
-export default createSettingsLayoutRoute(HomesSettingsLayout, 'server');
+export default function HomesSettingsLayoutRoute() {
+    return <SettingsLayoutRoute Body={HomesSettingsLayout} navigator="server" />;
+}
