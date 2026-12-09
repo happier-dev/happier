@@ -7,6 +7,7 @@ import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/c
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
 import { createRpcCallError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { MultiProviderPoolPinV1Schema } from '@happier-dev/protocol/connect/multiProviderPoolV1';
@@ -525,7 +526,8 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                 accountId: 'personal', displayName: 'Work account', email: 'personal@example.com' })] : [])] : [];
         const source = matchingNames ? 'Gateway · Work account · work@example.com' : 'Gateway · Work account';
         const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
-        const selected = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'gateway', modelId: 'same-model' };
+        const selected = { agentTargetKey: 'agent:happier.agent.codex/codex',
+            providerConnectionId: ProviderConnectionIdSchema.parse('gateway'), modelId: 'same-model' };
         const hook = await renderHook(() => useSessionConnectedServicesAuthSwitch({
             sessionId: 'retained-route', agentId: 'codex', machineId: null,
             connectedAccounts: CODEX_CONNECTED_ACCOUNTS, sessionMetadata: {}, applyBinding: setSessionConnectedServiceAuthBindingMock,

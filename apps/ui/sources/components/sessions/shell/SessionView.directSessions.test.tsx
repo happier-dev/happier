@@ -6298,6 +6298,7 @@ describe('SessionView (direct sessions)', () => {
         expect(findAgentInput(screen).props.armedRouteContinuation).toBeTruthy();
         await act(async () => {
           const current = storage.getState().sessions.s1;
+          if (!current.metadata) throw new Error('Expected fixture Session metadata');
           storage.getState().applySessions([{ ...current, metadata: { ...current.metadata,
             modelSelectionIntentV2: { v: 2, updatedAt: 19, ref: connectedRef },
           } }]);
@@ -6314,6 +6315,7 @@ describe('SessionView (direct sessions)', () => {
         await expect(unarmExecution?.result).resolves.toMatchObject({ ok: true });
         await act(async () => {
           const current = storage.getState().sessions.s1;
+          if (!current.metadata) throw new Error('Expected fixture Session metadata');
           storage.getState().applySessions([{ ...current, metadata: { ...current.metadata,
             modelSelectionIntentV2: { v: 2, updatedAt: 20, ref: {
               source: 'account_provider_connection', agentTargetKey,
