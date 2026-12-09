@@ -159,6 +159,7 @@ export function projectWorkflowRootSettlementLifecycle(
   currentLifecycle: WorkflowRunInvocationIndexV1['lifecycle'],
 ): WorkflowRunInvocationIndexV1['lifecycle'] {
   if (resultState === 'succeeded') return 'completed';
+  if (resultState === 'skipped') return 'skipped';
   if (resultState === 'cancelled') return 'cancelled';
   if (resultState === 'outcome_uncertain') return 'outcome_uncertain';
   if (resultState === 'failed') return 'failed';
@@ -3310,6 +3311,18 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         result = cancelledResult;
       }
       let terminalState = result.state === 'succeeded' ? 'succeeded' : result.state;
+      const skippedErrorCode = terminalState === 'skipped' ? (result.skippedReason ?? result.reason) : undefined;
+      if (terminalState === 'skipped' && (skippedErrorCode !== undefined || result.skippedSummary !== undefined)) {
+        const rootRow = await durableStore.readByLogicalInvocation(rootRecordId);
+        if (rootRow && rootRow.lifecycle !== 'skipped') {
+          await durableStore.commitFact({
+            key: rootRow.key,
+            lifecycle: 'skipped',
+            ...(skippedErrorCode !== undefined ? { reason: skippedErrorCode } : {}),
+            ...(result.skippedSummary !== undefined ? { reasonMessage: result.skippedSummary } : {}),
+          });
+        }
+      }
       const rootBeforeSettlement = durableStore.rootIndex;
       if (!rootBeforeSettlement) throw new Error('workflow_root_invocation_missing');
       let rootTerminal = projectWorkflowRootSettlementLifecycle(result.state, rootBeforeSettlement.lifecycle);
@@ -3384,8 +3397,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         accountCurrentness: encryption.witness,
         expectedRevision: durableStore.revision,
         state: terminalState, checkpointEnvelope,
-        ...((terminalState === 'failed' || terminalState === 'interrupted' || runCancelCleanup) && result.reason
-          ? { errorCode: result.reason } : {}),
+        ...((terminalState === 'failed' || terminalState === 'interrupted' || terminalState === 'skipped' || runCancelCleanup) && (skippedErrorCode ?? result.reason)
+          ? { errorCode: skippedErrorCode ?? result.reason } : {}),
         discussionRound: await durableStore.readDiscussionRoundProgress(),
         ...(resultEnvelope ? { resultEnvelope } : {}),
         ...(settleCustodyWhenClear ? { settleCustodyWhenClear: true } : {}),

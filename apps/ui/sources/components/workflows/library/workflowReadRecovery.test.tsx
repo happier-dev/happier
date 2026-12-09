@@ -274,7 +274,7 @@ describe('Workflow sibling read recovery', () => {
             const first = occurrences[0]!;
             const pin = { occurrencePath: first.invocationPath, output: 'First item output' };
             expect(readWorkflowPinnedOutputs(scope, sourceArtifactId)).toEqual([pin]);
-            expect(onTestStep).toHaveBeenLastCalledWith({ fromOccurrencePath: first.invocationPath, mockOutputs: [pin],
+            expect(onTestStep).toHaveBeenLastCalledWith({ fromOccurrencePath: first.invocationPath, mockOutputs: [],
                 seed: { seededFromRunId: runId, sourceAttemptId: first.index.id } });
             if (debug) expect(onSelectDebugOccurrence).toHaveBeenCalledWith({ fromOccurrencePath: first.invocationPath, sourceAttemptId: first.index.id });
             expect(opened).toEqual(['analyze-1', 'analyze-0']);

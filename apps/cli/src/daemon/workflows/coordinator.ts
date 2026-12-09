@@ -1,4 +1,4 @@
-import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, projectWorkflowLoopItemDisplayLabelV1, WORKFLOW_STEP_PREPARATION_FAILED, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, projectWorkflowLoopItemDisplayLabelV1, WORKFLOW_STEP_PREPARATION_FAILED, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { prepareWorkflowExecutionSeed, WorkflowExecutionSeedError } from './executionSeed';
 import { validateWorkflowDecisionModeResultV1 } from './decisionMode';
@@ -1123,17 +1123,25 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           }
         }
         await reserveOwnedNativeInputs(context);
-        const frontier = await context.deps.store.readFrontier();
-        await executeWorkflowBody(root, context, async () => {
+        const initialRoot = await trackedStore.read(rootOwnerKey);
+        const runContext = initialRoot?.lifecycle === 'cancel_requested'
+          ? (() => {
+            const initialCancel = new AbortController();
+            initialCancel.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+            return withAbortSignal(context, initialCancel.signal);
+          })()
+          : context;
+        const frontier = await runContext.deps.store.readFrontier();
+        await executeWorkflowBody(root, runContext, async () => {
           for (let index = frontier.nextBlockOrdinal; index < definition.blocks.length; index += 1) {
-            await executeSequenceBlock(definition.blocks, index, [], root, context);
-            await context.deps.store.commitFrontier({ nextBlockOrdinal: index + 1 });
+            await executeSequenceBlock(definition.blocks, index, [], root, runContext);
+            await runContext.deps.store.commitFrontier({ nextBlockOrdinal: index + 1 });
           }
-          assertWorkflowAbortSignal(context);
+          assertWorkflowAbortSignal(runContext);
         });
         // A reclaimed pause drains already-owned input, then hands off paused
         // even when that input was the last leaf in the definition.
-        assertWorkflowAbortSignal(context);
+        assertWorkflowAbortSignal(runContext);
         if (seed && !await seed.readSelected()) throw new WorkflowExecutionSeedError('workflow_seed_cut_invalid');
         const finalOutputRef = seed?.kind === 'test_step' ? undefined : definition.finalOutput;
         const finalOutput = finalOutputRef
@@ -1212,6 +1220,7 @@ type ExecutionContext = Readonly<{
   automationCause?: AutomationRunCause;
   hasApprovedOperation?: boolean;
   signal?: AbortSignal;
+  inCancelCleanup?: boolean;
   admissionGate: KeyedAdmissionGate;
   holds: WorkflowReviewHolds;
   deps: WorkflowCoordinatorDependencies & Readonly<{
@@ -1246,7 +1255,7 @@ async function reconcileAdmissionRefusal(context: ExecutionContext): Promise<voi
   assertWorkflowAbortSignal(context);
   const control = await context.deps.store.readControl(context.runId);
   if (control === 'pause_requested') throw new WorkflowControlBoundary('paused');
-  if (control === 'cancel_requested') throw new WorkflowControlBoundary('cancelled');
+  if (control === 'cancel_requested' && !context.inCancelCleanup) throw new WorkflowControlBoundary('cancelled');
 }
 
 /** The final outcome selects current failures, not every completed result. */
@@ -1548,8 +1557,10 @@ async function ensureAndCommitContainer(
   const key = existing?.key ?? initialKey;
   if (existing?.lifecycle === 'completed' && existing.containerResult !== undefined) return;
   if (existing) {
-    const failure = persistedFailure(existing, context.automationCause);
-    if (failure) throw failure;
+    if (existing.lifecycle !== 'cancel_requested') {
+      const failure = persistedFailure(existing, context.automationCause);
+      if (failure) throw failure;
+    }
     if (existing.lifecycle === 'superseded') {
       throw new WorkflowLeafFailure('interrupted', existing.reason ?? 'retry_not_current');
     }
@@ -1578,6 +1589,15 @@ async function ensureAndCommitContainer(
       ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}),
     });
   } catch (error) {
+    if (error instanceof WorkflowFinishNoWorkTermination) {
+      await context.deps.store.commitFact({
+        key,
+        lifecycle: 'skipped',
+        reason: error.skippedReason,
+        ...(error.summary !== undefined ? { reasonMessage: error.summary } : {}),
+      });
+      throw error;
+    }
     if (error instanceof WorkflowLeafFailure || error instanceof WorkflowInvocationSettlementFailure && error.terminal || (error instanceof WorkflowControlBoundary && error.state === 'cancelled'
       && classifyWorkflowAbort(context.signal) !== 'fail_stop')) {
       const failStopClosure = classifyWorkflowAbort(context.signal) === 'fail_stop';
@@ -1643,38 +1663,70 @@ function workflowHandlerFailure(error: unknown): WorkflowLeafFailure | undefined
   return undefined;
 }
 
+function isWorkflowCancellationBoundary(error: unknown): boolean {
+  return (error instanceof WorkflowLeafFailure && error.state === 'cancelled')
+    || (error instanceof WorkflowControlBoundary && error.state === 'cancelled');
+}
+
+function createCancelCleanupContext(context: ExecutionContext): ExecutionContext {
+  const abortKind = classifyWorkflowAbort(context.signal);
+  const signal = abortKind === 'cancelled' || abortKind === 'fail_stop' ? undefined : context.signal;
+  return {
+    ...context,
+    signal,
+    inCancelCleanup: true,
+  };
+}
+
 async function executeWorkflowHandlers(params: Readonly<{
   body: () => Promise<void>;
   context: ExecutionContext;
   onFailure?: () => Promise<void>;
-  always?: () => Promise<void>;
+  always?: (handlerContext: ExecutionContext) => Promise<void>;
   recover?: boolean;
 }>): Promise<boolean> {
   let failure: WorkflowLeafFailure | undefined;
+  let terminalControl: unknown;
+  let cancelCleanup = false;
   try {
     await params.body();
   } catch (error) {
     failure = workflowHandlerFailure(error);
-    if (!failure || (!params.onFailure && !params.always)) throw error;
+    if (failure) {
+      if (!params.onFailure && !params.always) throw error;
+    } else if (isWorkflowCancellationBoundary(error)) {
+      if (!params.always || classifyWorkflowAbort(params.context.signal) === 'interrupted') throw error;
+      terminalControl = error;
+      cancelCleanup = true;
+    } else if (error instanceof WorkflowFinishNoWorkTermination) {
+      if (!params.always) throw error;
+      terminalControl = error;
+    } else {
+      throw error;
+    }
   }
   let recovered = false;
-  const settleHandler = async (handler: () => Promise<void>) => {
-    assertWorkflowAbortSignal(params.context);
+  const settleHandler = async (handler: () => Promise<void>, handlerContext: ExecutionContext) => {
+    assertWorkflowAbortSignal(handlerContext);
     try {
       await handler();
       return true;
     } catch (error) {
       const handlerFailure = workflowHandlerFailure(error);
       if (!handlerFailure) throw error;
-      if (!failure) failure = handlerFailure;
+      if (!failure && terminalControl === undefined) failure = handlerFailure;
       return false;
     }
   };
   if (params.onFailure && failure) {
-    recovered = await settleHandler(params.onFailure) && params.recover === true;
+    recovered = await settleHandler(params.onFailure, params.context) && params.recover === true;
     if (recovered) failure = undefined;
   }
-  if (params.always) await settleHandler(params.always);
+  if (params.always) {
+    const alwaysContext = cancelCleanup ? createCancelCleanupContext(params.context) : params.context;
+    await settleHandler(() => params.always!(alwaysContext), alwaysContext);
+  }
+  if (terminalControl !== undefined) throw terminalControl;
   if (failure) throw failure;
   return recovered;
 }
@@ -1696,8 +1748,8 @@ async function executeWorkflowBody(frame: Frame, context: ExecutionContext, body
     body, context,
     ...(definition.onRunFailure?.length ? { onFailure: () =>
       executeWorkflowHandlerBlocks(frame.blocks, definition.blocks.length, failureEnd, frame, context, frame.structuralKey) } : {}),
-    ...(definition.alwaysAtEnd?.length ? { always: () =>
-      executeWorkflowHandlerBlocks(frame.blocks, failureEnd, frame.blocks.length, frame, context, frame.structuralKey) } : {}),
+    ...(definition.alwaysAtEnd?.length ? { always: (handlerContext) =>
+      executeWorkflowHandlerBlocks(frame.blocks, failureEnd, frame.blocks.length, frame, handlerContext, frame.structuralKey) } : {}),
   });
 }
 
@@ -1927,7 +1979,17 @@ async function executeBlock(
 ): Promise<void> {
   const current = await context.deps.store.readCurrent({ runId: context.runId, blockId: block.id, scope, memberOrdinal,
     ...(parentKey ? { parentKey } : {}) });
-  if (current?.lifecycle === 'skipped' || (current?.lifecycle === 'completed' && current.containerResult)) return;
+  if (current?.lifecycle === 'skipped') {
+    const skippedReason = WorkflowSkippedReasonV1Schema.safeParse(current.reason);
+    if (skippedReason.success) {
+      const persistedSummary = typeof current.reasonMessage === 'string' && current.reasonMessage.length > 0
+        ? current.reasonMessage
+        : undefined;
+      throw new WorkflowFinishNoWorkTermination(skippedReason.data, persistedSummary);
+    }
+    return;
+  }
+  if (current?.lifecycle === 'completed' && current.containerResult) return;
   const runtime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
   let deliveredAlertState: WorkflowAlertConditionStateV1 | undefined;
   const isSelectedTest = context.seed?.kind === 'test_step' && context.seed.classify({ blockId: block.id, scope }) === 'selected';
@@ -2115,8 +2177,8 @@ async function executeBlock(
         for (let index = 0; index < block.body.length; index++) {
           await executeSequenceBlock(block.body, index, scope, groupFrame, context, key);
         }
-      }, ...(block.always?.length ? { always: () =>
-        executeWorkflowHandlerBlocks(groupFrame.blocks, block.body.length, groupFrame.blocks.length, groupFrame, context, key) } : {}) });
+      }, ...(block.always?.length ? { always: (handlerContext) =>
+        executeWorkflowHandlerBlocks(groupFrame.blocks, block.body.length, groupFrame.blocks.length, groupFrame, handlerContext, key) } : {}) });
       if (groupFrame.collectedFailures) frame.collectedFailures = true;
     });
     return;

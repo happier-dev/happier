@@ -1354,6 +1354,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             runChoices={runChoices}
             onSelectRun={setPickedRunId}
             runDefinition={runDefinition}
+            runDetail={inspectedRun.detail ?? null}
             runLifetime={inspectedRun.lifetime}
             runHistory={inspectedRun.history}
             debugCut={props.debugRun?.runId === stepIoRunId ? props.debugRun ?? null : null}

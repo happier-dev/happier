@@ -3689,7 +3689,7 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
             ? previous.errorCode
             : params.state === "cancelled" && previous.workflowHasCleanup === true
                 ? previous.errorCode ?? params.errorCode
-            : params.state === "failed" || params.state === "interrupted"
+            : params.state === "failed" || params.state === "interrupted" || params.state === "skipped"
                 ? params.errorCode
                 : previous.state === "interrupted" ? null : undefined;
         const updated = await tx.automationRun.updateMany({
@@ -3754,7 +3754,7 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
                 accountId: params.accountId,
                 runId: params.runId,
                 previousState: previous.state,
-                state: params.state as "succeeded" | "failed" | "cancelled" | "outcome_uncertain",
+                state: params.state as "succeeded" | "failed" | "cancelled" | "outcome_uncertain" | "skipped",
                 now,
                 prepareWorkflowReplyHandoff: params.state === "succeeded",
                 eventPayload: { machineId: params.machineId },

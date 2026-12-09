@@ -235,6 +235,82 @@ export function useWorkflowRunStepOutput(input: Readonly<{
     }, [failure, fact, pending, progress, retry, runId]);
 }
 
+const EMPTY_PRODUCER_OUTPUTS: ReadonlyMap<string, JsonValue> = new Map();
+
+/**
+ * Lazily open upstream producer invocation bodies for Input Values mode through the exact same
+ * on-demand invocation body reader used by Output. When disabled (Schema mode or bodyless canvas),
+ * zero invocation bodies are read.
+ */
+export function useWorkflowInputProducerOutputs(input: Readonly<{
+    enabled: boolean;
+    runId: string | null;
+    definition: WorkflowDefinitionV1 | null;
+    history?: WorkflowRunInvocationHistoryRead | undefined;
+    lifetime?: ServerAccountScopeLifetime | null | undefined;
+    producerPaths: readonly WorkflowInvocationPathV1[];
+}>): ReadonlyMap<string, JsonValue> {
+    const activeLifetime = useActiveServerAccountScopeLifetime();
+    const lifetime = input.lifetime === undefined ? activeLifetime : input.lifetime;
+    const visible = useDestinationVisibility();
+    const { enabled, runId, definition, producerPaths } = input;
+    const readAttempt = input.history?.attempt ?? 0;
+    const onReadFailure = input.history?.reportFailure;
+    const key = enabled && runId !== null && lifetime !== null ? workflowRunStoreKey(runId, lifetime.scope) : null;
+    const subscriptionScope = React.useMemo(
+        () => key === null ? undefined : ({ workflowRunInvocationsByRunId: [key] as const }),
+        [key],
+    );
+    const pathKeys = React.useMemo(
+        () => producerPaths.map((path) => ({ path, key: JSON.stringify(path) })),
+        [producerPaths],
+    );
+    const invocations = useStorage(
+        (state) => key === null ? undefined : state.workflowRunInvocationsByRunId[key],
+        subscriptionScope,
+    );
+    const matched = React.useMemo(() => {
+        if (!enabled || definition === null || invocations === undefined || pathKeys.length === 0) {
+            return { outputs: EMPTY_PRODUCER_OUTPUTS, toOpen: [] as readonly Readonly<{ id: string; contentRevision: string }>[] };
+        }
+        const outputs = new Map<string, JsonValue>();
+        const toOpen: Array<Readonly<{ id: string; contentRevision: string }>> = [];
+        const seenOpen = new Set<string>();
+        for (const entry of pathKeys) {
+            const occurrences = selectWorkflowTestStepOccurrences(invocations, definition, entry.path.blockId);
+            const found = occurrences.find((occ) => JSON.stringify(occ.path) === entry.key) ?? occurrences[0];
+            if (!found) continue;
+            const fact = found.fact;
+            if (fact.opened && fact.opened.index.contentRevision === fact.contentRevision) {
+                if (fact.opened.progress.result !== undefined) {
+                    outputs.set(entry.key, fact.opened.progress.result);
+                }
+            } else if (!seenOpen.has(fact.id)) {
+                seenOpen.add(fact.id);
+                toOpen.push({ id: fact.id, contentRevision: fact.contentRevision });
+            }
+        }
+        return { outputs, toOpen };
+    }, [definition, enabled, invocations, pathKeys]);
+
+    const openSignature = matched.toOpen.map((item) => `${item.id}:${item.contentRevision}`).join('|');
+    const toOpenRef = React.useRef(matched.toOpen);
+    toOpenRef.current = matched.toOpen;
+
+    useHostActivelyViewedEffect((activelyViewed) => {
+        if (!enabled || runId === null || !lifetime || !visible || !activelyViewed || toOpenRef.current.length === 0) return;
+        const controller = new AbortController();
+        const retirement = lifetime.onRetire(() => controller.abort());
+        for (const item of toOpenRef.current) {
+            void readWorkflowRunInvocationProgress({ runId, invocationId: item.id, accountLifetime: lifetime, signal: controller.signal })
+                .catch(error => { if (!controller.signal.aborted && lifetime.isCurrent()) onReadFailure?.(error); });
+        }
+        return () => { controller.abort(); retirement.dispose(); };
+    }, [enabled, lifetime, onReadFailure, openSignature, readAttempt, runId, visible]);
+
+    return matched.outputs;
+}
+
 /** In-place results consume the same paged Action, fact store and Home wake as Run detail. */
 export function useWorkflowTestRunPresentation(input: Readonly<{
     runId: string | null; definition: WorkflowDefinitionV1 | null; editable: boolean;

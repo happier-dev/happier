@@ -1,0 +1,336 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { flushHookEffects, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
+import { reportPopoverContentLayout } from '@/dev/testkit/harness/popoverHarness';
+import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
+import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import type { WorkflowDebugOccurrence } from '@/sync/domains/workflows/workflowDebugRunSeed';
+
+const home = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(home);
+installDisconnectedServerSocketBoundary();
+beforeAll(loadSyncSingletonForTests);
+
+const { storage } = await import('@/sync/domains/state/storageStore');
+const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+const { useWorkflowRunInvocationHistory } = await import('../../run/useWorkflowRunInvocationHistory');
+const { useActiveServerAccountScopeLifetime } = await import('@/sync/domains/state/storage');
+const { WorkflowStepIoOverlay } = await import('./WorkflowStepIoOverlay');
+const { createWorkflowEditorReadable } = await import('../workflowEditorDraftStore');
+const { buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
+
+const route = '/v3/automations/runs/workflow-storage';
+let serverId: string;
+const sourceArtifactId = '00000000-0000-4000-8000-000000000011';
+const runId = '00000000-0000-4000-8000-000000000012';
+let previous = storage.getState();
+let applied = getAppliedActiveServerSnapshot();
+let available = isAppliedActiveServerRuntimeAvailable();
+
+beforeEach(async () => {
+  previous = storage.getState();
+  applied = getAppliedActiveServerSnapshot();
+  available = isAppliedActiveServerRuntimeAvailable();
+  await home.reset();
+  serverId = await home.addHome({ name: 'Input Values Home', serverUrl: 'https://workflow-input-values.test', accountId: 'input-values-account' });
+  publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+  storage.setState({
+    ...previous,
+    profileScope: { serverId, accountId: 'input-values-account' },
+    workflowRunsById: {},
+    workflowRunInvocationsByRunId: {},
+  });
+  home.answer(serverId, '/v3/automations', { body: { automations: [], nextCursor: null } });
+  home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+  publishHomeAccountChange({
+    scope: { serverId, accountId: 'input-values-account' },
+    encryption: createPlainAccountEncryptionCurrentnessFixture(),
+  });
+});
+
+afterEach(async () => {
+  await standardCleanup();
+  retireActiveServerAccountScopeLifetime();
+  await home.reset();
+  storage.setState(previous);
+  publishAppliedActiveServerSnapshot(applied, available);
+});
+
+describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
+  it('lazily hydrates unpinned upstream producer outputs, captured inputs, and loop items for the selected occurrence', async () => {
+    const scope = { serverId, accountId: 'input-values-account' };
+
+    const definition = createWorkflowDefinitionFixture({
+      inputs: [{ name: 'repo', valueType: 'string', required: true }],
+      blocks: [
+        {
+          kind: 'loop',
+          id: 'files',
+          repetition: {
+            kind: 'items',
+            items: { kind: 'literal', value: ['Alpha', 'Beta'] },
+            execution: 'sequential',
+            failurePolicy: 'collect_outcomes',
+          },
+          body: [
+            {
+              kind: 'step',
+              id: 'producer',
+              name: 'Producer',
+              document: { text: 'Produce', references: [], attachments: [] },
+              input: [],
+              result: { kind: 'text' },
+            },
+            {
+              kind: 'step',
+              id: 'consumer',
+              name: 'Consumer',
+              document: { text: 'Consume', references: [], attachments: [] },
+              input: [],
+              result: { kind: 'text' },
+            },
+          ],
+        },
+      ],
+    });
+
+    const draftStore = createWorkflowEditorReadable(
+      buildWorkflowEditorDraftFromDefinition({
+        draftId: sourceArtifactId,
+        name: 'Debug Input Values',
+        definition,
+      }),
+    );
+
+    const root = createWorkflowInvocationIndexFixture({ id: 'root', runId, sequence: '0' });
+    const loop = createWorkflowInvocationIndexFixture({ id: 'loop', runId, parentRecordId: root.id, sequence: '1' });
+
+    const items = [0, 1].map((item) => {
+      const frame = createWorkflowInvocationIndexFixture({
+        id: `item-${item}`,
+        runId,
+        parentRecordId: loop.id,
+        memberOrdinal: String(item),
+        sequence: String(2 + item * 3),
+      });
+      const producerIndex = createWorkflowInvocationIndexFixture({
+        id: `producer-${item}`,
+        runId,
+        parentRecordId: frame.id,
+        memberOrdinal: '0',
+        sequence: String(3 + item * 3),
+        lifecycle: 'completed',
+      });
+      const consumerIndex = createWorkflowInvocationIndexFixture({
+        id: `consumer-${item}`,
+        runId,
+        parentRecordId: frame.id,
+        memberOrdinal: '1',
+        sequence: String(4 + item * 3),
+        lifecycle: 'failed',
+      });
+      const producerPath = { blockId: 'producer', scope: [{ kind: 'iteration' as const, blockId: 'files', index: item }] };
+      const consumerPath = { blockId: 'consumer', scope: [{ kind: 'iteration' as const, blockId: 'files', index: item }] };
+      const producerProgress = WorkflowProgressEnvelopeV1Schema.parse({
+        kind: 'happier.workflow-progress.v1',
+        blockKind: 'step',
+        attempt: producerIndex.attempt,
+        logicalInvocationRecordId: producerIndex.id,
+        invocationPath: producerPath,
+        result: item === 0 ? 'Producer output 0' : 'Producer output 1',
+      });
+      const consumerProgress = WorkflowProgressEnvelopeV1Schema.parse({
+        kind: 'happier.workflow-progress.v1',
+        blockKind: 'step',
+        attempt: consumerIndex.attempt,
+        logicalInvocationRecordId: consumerIndex.id,
+        invocationPath: consumerPath,
+      });
+      const seal = (index: typeof producerIndex, progress: typeof producerProgress) =>
+        serializeWorkflowStoredContentEnvelopeV1(
+          sealWorkflowProgressStoredEnvelopeV1({
+            mode: 'plain',
+            binding: {
+              v: 1,
+              purpose: 'invocation_progress',
+              accountId: scope.accountId,
+              runId,
+              recordId: index.id,
+              sequence: index.sequence,
+              parentRecordId: index.parentRecordId,
+              memberOrdinal: index.memberOrdinal,
+              attempt: index.attempt,
+            },
+            progress,
+          }),
+        );
+      return {
+        frame,
+        producerIndex,
+        consumerIndex,
+        producerPath,
+        consumerPath,
+        producerEnvelope: seal(producerIndex, producerProgress),
+        consumerEnvelope: seal(consumerIndex, consumerProgress),
+      };
+    });
+
+    const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({
+      runId,
+      ownerAccountId: scope.accountId,
+      access: 'owner',
+      encryptionMode: 'plain',
+      dataEncryptionKey: null,
+      callerDataEncryptionKey: null,
+      visibleTeamId: null,
+      ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+      recipients: [],
+    });
+
+    const openedBodyIds: string[] = [];
+    home.answer(serverId, route, {
+      select: (raw) => {
+        const input = raw as { invocationId?: string; progressEnvelopes?: boolean };
+        if (!input.invocationId) {
+          return {
+            body: {
+              invocations: [root, loop, ...items.flatMap((entry) => [entry.frame, entry.producerIndex, entry.consumerIndex])],
+              parentRevision: 2,
+            },
+          };
+        }
+        const producerMatch = items.find((entry) => entry.producerIndex.id === input.invocationId);
+        if (producerMatch) {
+          openedBodyIds.push(producerMatch.producerIndex.id);
+          return {
+            body: {
+              invocations: [producerMatch.producerIndex],
+              parentRevision: 2,
+              keyCensus,
+              progressEnvelopesByInvocationId: { [producerMatch.producerIndex.id]: producerMatch.producerEnvelope },
+            },
+          };
+        }
+        const consumerMatch = items.find((entry) => entry.consumerIndex.id === input.invocationId);
+        if (consumerMatch) {
+          openedBodyIds.push(consumerMatch.consumerIndex.id);
+          return {
+            body: {
+              invocations: [consumerMatch.consumerIndex],
+              parentRevision: 2,
+              keyCensus,
+              progressEnvelopesByInvocationId: { [consumerMatch.consumerIndex.id]: consumerMatch.consumerEnvelope },
+            },
+          };
+        }
+        throw new Error(`Unexpected invocation read: ${input.invocationId}`);
+      },
+    });
+
+    const runDetail = {
+      definition,
+      authoredDefinition: definition,
+      acceptedContext: {
+        inputs: { repo: 'happier-repo' },
+        workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+      },
+    } as unknown as WorkflowRunGetResultV1;
+
+    function Overlay() {
+      const lifetime = useActiveServerAccountScopeLifetime();
+      const history = useWorkflowRunInvocationHistory(runId, lifetime);
+      const [cut, setCut] = React.useState<WorkflowDebugOccurrence>({
+        fromOccurrencePath: items[1]!.consumerPath,
+        sourceAttemptId: items[1]!.consumerIndex.id,
+      });
+      return (
+        <WorkflowStepIoOverlay
+          draftStore={draftStore}
+          blockId="consumer"
+          editable
+          compact
+          initialTab="settings"
+          anchorRef={React.useRef(null)}
+          onChange={() => {}}
+          onClose={() => {}}
+          renderStepTab={null}
+          settings={null}
+          runId={runId}
+          runChoices={[]}
+          onSelectRun={() => {}}
+          runDefinition={definition}
+          runDetail={runDetail}
+          runHistory={history}
+          runLifetime={lifetime}
+          debugCut={cut}
+          onSelectDebugOccurrence={setCut}
+          canSeedRun
+          pinScope={{ scope, workflowId: sourceArtifactId }}
+          testIDPrefix="editor"
+        />
+      );
+    }
+
+    const restorePopoverGlobals = withPopoverWebGlobals();
+    const screen = await renderScreen(<Overlay />, {
+      createNodeMock: (element) =>
+        element.type === 'View'
+          ? {
+              measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) =>
+                receive(24, 40, 160, 32),
+            }
+          : null,
+    });
+
+    try {
+      await screen.pressByTestIdAsync('editor-step-io-tabs:input');
+      await flushHookEffects({ cycles: 2, frames: 1 });
+      // Schema mode must not eagerly open producer bodies.
+      expect(openedBodyIds.filter((id) => id.startsWith('producer-'))).toEqual([]);
+
+      // Switch to Values mode: must hydrate unpinned producer-1, captured input, and loop item 1.
+      await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
+      await waitForHomeGovernance(() => {
+        const text = screen.getTextContent();
+        expect(text).toContain('Producer output 1');
+        expect(text).toContain('happier-repo');
+        expect(text).toContain('Beta');
+      });
+      expect(openedBodyIds).toContain('producer-1');
+      expect(openedBodyIds).not.toContain('producer-0');
+
+      // Switch occurrence to iteration 0 via Output occurrence selector, then return to Input Values.
+      await screen.pressByTestIdAsync('editor-step-io-tabs:output');
+      await flushHookEffects({ cycles: 2, frames: 1 });
+      await screen.pressByTestIdAsync('editor-step-io-select-occurrence');
+      await flushHookEffects({ frames: 1 });
+      await act(async () => {
+        reportPopoverContentLayout(screen, { width: 260, height: 240 });
+      });
+      await flushHookEffects({ cycles: 2, frames: 1 });
+      await screen.pressByTestIdAsync('editor-step-io-occurrence-consumer-0');
+      await screen.pressByTestIdAsync('editor-step-io-tabs:input');
+      await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
+
+      await waitForHomeGovernance(() => {
+        const text = screen.getTextContent();
+        expect(text).toContain('Producer output 0');
+        expect(text).toContain('Alpha');
+      });
+    } finally {
+      await screen.unmount();
+      restorePopoverGlobals();
+    }
+  });
+});

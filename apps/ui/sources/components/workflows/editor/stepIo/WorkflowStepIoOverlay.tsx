@@ -13,6 +13,7 @@ import {
   setWorkflowBlockName,
   updateWorkflowBlock,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
@@ -57,7 +58,10 @@ import {
   rememberWorkflowStepIoPaneWidth,
   useWorkflowStepIoPaneWidths,
 } from './workflowStepIoPaneWidths';
-import { resolveWorkflowStepOccurrencePath } from './workflowStepOccurrence';
+import {
+  filterWorkflowTestStepMockOutputs,
+  resolveWorkflowStepOccurrencePath,
+} from './workflowStepOccurrence';
 
 export type WorkflowStepIoCentreTab = 'step' | 'settings';
 type WorkflowStepIoTab = 'input' | WorkflowStepIoCentreTab | 'output';
@@ -120,6 +124,7 @@ export function WorkflowStepIoOverlay(
     runChoices: readonly Readonly<{ id: string; title: string; subtitle?: string }>[];
     onSelectRun: (id: string) => void;
     runDefinition: WorkflowDefinitionV1 | null;
+    runDetail?: WorkflowRunGetResultV1 | null;
     runHistory: WorkflowRunInvocationHistoryRead;
     runLifetime: ServerAccountScopeLifetime | null;
     debugCut: WorkflowDebugOccurrence | null;
@@ -224,6 +229,12 @@ export function WorkflowStepIoOverlay(
       draftStore={draftStore}
       blockId={blockId}
       pins={pins}
+      runId={props.runId}
+      runDefinition={props.runDefinition}
+      runDetail={props.runDetail ?? null}
+      runHistory={props.runHistory}
+      runLifetime={props.runLifetime}
+      occurrencePath={occurrence}
       {...(props.valueContext === undefined
         ? {}
         : { valueContext: props.valueContext })}
@@ -325,7 +336,11 @@ export function WorkflowStepIoOverlay(
           onPress={() =>
             props.onTestStep?.({
               fromOccurrencePath: occurrence,
-              mockOutputs: pins,
+              mockOutputs: filterWorkflowTestStepMockOutputs({
+                draft: draftStore.get(),
+                fromOccurrencePath: occurrence,
+                pins,
+              }),
               ...(seed === undefined ? {} : { seed }),
             })
           }
