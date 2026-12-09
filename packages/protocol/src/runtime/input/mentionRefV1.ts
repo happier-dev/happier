@@ -24,6 +24,9 @@ export const MENTION_KIND_V1 = {
   workflow: 'happier.workflow',
   widget: 'happier.widget',
   workflowInput: 'happier.workflowInput',
+  board: 'happier.board',
+  discussion: 'happier.discussion',
+  artifact: 'happier.artifact',
 } as const;
 
 export type BuiltInMentionKindV1 = (typeof MENTION_KIND_V1)[keyof typeof MENTION_KIND_V1];
@@ -37,6 +40,9 @@ export const MENTION_REF_SCHEME_V1 = {
   [MENTION_KIND_V1.workflow]: 'workflow',
   [MENTION_KIND_V1.widget]: 'widget',
   [MENTION_KIND_V1.workflowInput]: 'workflowInput',
+  [MENTION_KIND_V1.board]: 'board',
+  [MENTION_KIND_V1.discussion]: 'discussion',
+  [MENTION_KIND_V1.artifact]: 'artifact',
 } as const satisfies Readonly<Record<BuiltInMentionKindV1, string>>;
 
 const MAX_MENTION_LABEL_CHARS = 256;

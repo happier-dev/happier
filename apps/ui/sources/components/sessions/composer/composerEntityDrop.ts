@@ -13,7 +13,9 @@ import type { ComposerSessionSuggestionItem } from '@/sync/domains/input/suggest
 import type { FileSuggestionScope } from '@/sync/domains/input/suggestionFile';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { resolveWorkspaceRefByAddress, resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
-import { buildComposerFileReferenceSelection, buildComposerSessionReferenceSelection, buildComposerWorkflowReferenceSelection, buildComposerWidgetReferenceSelection, buildContributedComposerReferenceSelection } from '@/sync/domains/input/composerReferenceSelection';
+import { buildComposerEntityReferenceSelection, buildComposerFileReferenceSelection, buildComposerSessionReferenceSelection, buildComposerWorkflowReferenceSelection, buildComposerWidgetReferenceSelection, buildContributedComposerReferenceSelection } from '@/sync/domains/input/composerReferenceSelection';
+import { matchWorkspaceDestinationRoute } from '@/components/appShell/workspace/workspaceRoutes';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { widgetEntitySourceRef } from '@/components/ui/treeDragDrop/widgetLayoutEntityDrop';
 import { isAbsoluteLocalPath, normalizeLocalPathForComparison, resolvePathRelativeToRoot } from '@/utils/path/resolvePathRelativeToRoot';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
@@ -50,6 +52,21 @@ export function buildFileReferenceOperation(path: string, snapshot: ComposerSnap
     const basename = (folder ? path.slice(0, -1) : path).split('/').at(-1) ?? path;
     const selection = buildComposerFileReferenceSelection(path, basename + (folder ? '/' : ''));
     return planComposerReferenceInsertion({ snapshot, reference: { label: selection.label, ref: selection.ref, kind: selection.payload.kind, payload: selection.payload }, at });
+}
+
+/** A Board or Discussion page carried as a destination names its entity through the route owner. */
+function readMentionableDestination(href: string, scope: EntityDragScopeV1): Readonly<{ kind: 'board' | 'discussion'; id: string }> | null {
+    const route = matchWorkspaceDestinationRoute(href);
+    const kind = route?.routeKey === 'boards/[boardId]' ? 'board' as const
+        : route?.routeKey === 'discussions/[discussionId]' ? 'discussion' as const : null;
+    const id = kind === 'board' ? route?.params.boardId : route?.params.discussionId;
+    if (!kind || !id) return null;
+    let serverId: string | null;
+    try { serverId = new URL(href, 'https://happier.invalid').searchParams.get('serverId'); } catch { return null; }
+    // A Discussion address always names its Home; a reference must never cross to another one.
+    if (kind === 'discussion' ? !serverId || !areServerProfileIdentifiersEquivalent(serverId, scope.serverId)
+        : serverId !== null && !areServerProfileIdentifiersEquivalent(serverId, scope.serverId)) return null;
+    return { kind, id };
 }
 
 export function resolveComposerEntityDrop(item: EntityDragItemV1, context: ComposerEntityDropContext): EntityDropAdmissionV1 {
@@ -96,13 +113,20 @@ export function resolveComposerEntityDrop(item: EntityDragItemV1, context: Compo
         if (!hostCurrent) return refuse('referenceUnavailable');
     }
     if (!snapshot.capabilities.references) return refuse('referenceUnavailable');
+    let entity: Readonly<{ kind: 'board' | 'discussion' | 'artifact'; id: string }> | null = null;
     if (item.kind === 'destination') {
         const file = context.resolveDestinationFile?.(item.href);
-        return file ? resolveComposerEntityDrop(file, context) : refuse('referenceUnavailable');
-    }
+        if (file) return resolveComposerEntityDrop(file, context);
+        entity = readMentionableDestination(item.href, context.scope);
+        if (!entity) return refuse('referenceUnavailable');
+    } else if (item.kind === 'artifact') entity = { kind: 'artifact', id: item.artifactId };
 
     let operations: ComposerOperationV1[];
-    if (item.kind === 'session') {
+    if (entity) {
+        const selection = buildComposerEntityReferenceSelection(entity.kind, entity.id, context.itemLabel ?? entity.id);
+        operations = planComposerReferenceInsertion({ snapshot,
+            reference: { ...selection.payload, payload: selection.payload }, at: context.at ?? { kind: 'caret' } });
+    } else if (item.kind === 'session') {
         if (item.address.serverId !== context.scope.serverId) return refuse('scopeMismatch');
         const candidate = context.sessions.find(candidate => candidate.id === item.address.sessionId && candidate.serverId === item.address.serverId);
         if (!candidate) return refuse('referenceUnavailable');

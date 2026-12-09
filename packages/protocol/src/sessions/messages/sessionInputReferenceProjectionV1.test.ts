@@ -22,8 +22,20 @@ describe('session input inline reference projection', () => {
     const projected = projectSessionInputReferencesV1({ text: selected.token, references: { mentions: [selected] } });
     expect(projected.text).toBe('$"Issue 42"');
   });
-  it('does not reinterpret a mismatched workflow or widget ref into a read target', () => {
-    for (const kind of [MENTION_KIND_V1.workflow, MENTION_KIND_V1.widget]) {
+  it('names dropped Boards, Discussions and Artifacts and gives the Agent their read Action', () => {
+    const mentions = [
+      mention(MENTION_KIND_V1.board, 'board', 'board-1', 'Launch'),
+      mention(MENTION_KIND_V1.discussion, 'discussion', 'discussion-1', 'Pricing'),
+      mention(MENTION_KIND_V1.artifact, 'artifact', 'artifact-1', 'Spec'),
+    ];
+    const projected = projectSessionInputReferencesV1({ text: mentions.map(value => value.token).join(' '), references: { mentions } });
+    expect(projected.text).toBe('@Board "Launch" @Discussion "Pricing" @Artifact "Spec"');
+    expect(projected.block).toContain('board_id="board-1"; label="Launch"; read_action="boards.list"');
+    expect(projected.block).toContain('discussion_id="discussion-1"; label="Pricing"; read_action="discussion.get"');
+    expect(projected.block).toContain('artifact_id="artifact-1"; label="Spec"; read_action="artifact.get"');
+  });
+  it('does not reinterpret a mismatched entity ref into a read target', () => {
+    for (const kind of [MENTION_KIND_V1.workflow, MENTION_KIND_V1.widget, MENTION_KIND_V1.board, MENTION_KIND_V1.discussion, MENTION_KIND_V1.artifact]) {
       const selected = mention(kind, 'file', 'some-file', 'Stale selection');
       const projected = projectSessionInputReferencesV1({ text: selected.token, references: { mentions: [selected] } });
       expect(projected.text).toBe('Stale selection');

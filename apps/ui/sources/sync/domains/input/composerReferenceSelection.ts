@@ -33,6 +33,11 @@ export function buildComposerWidgetReferenceSelection(ref: WidgetInstanceRefV1, 
     return buildBuiltInReferenceSelection(MENTION_KIND_V1.widget, formatWidgetInstanceRefKeyV1(ref), label);
 }
 
+/** Boards, Discussions and Artifacts are carried by their Account-scoped id; the label is advisory. */
+export function buildComposerEntityReferenceSelection(kind: 'board' | 'discussion' | 'artifact', id: string, label: string) {
+    return buildBuiltInReferenceSelection(MENTION_KIND_V1[kind], id, label);
+}
+
 export function buildComposerSessionReferenceSelection(item: Pick<ComposerSessionSuggestionItem, 'id' | 'title'>) {
     return buildBuiltInReferenceSelection(MENTION_KIND_V1.session, item.id, item.title);
 }

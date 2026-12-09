@@ -164,9 +164,10 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
     }, [runtime, props.id, props.externalFilesActive, props.editable, props.presented]);
     const contributions = props.referenceHost?.projection.contributionIntrospection?.contributions;
     const acceptedKinds = React.useMemo<readonly EntityDragKindV1[]>(() => {
-        const kinds = new Set<EntityDragKindV1>(['workflow', 'work-board-widget', 'widget-area-instance']);
+        // A destination row carries Board and Discussion pages as well as Session files.
+        const kinds = new Set<EntityDragKindV1>(['workflow', 'work-board-widget', 'widget-area-instance', 'artifact', 'destination']);
         if (props.kinds.includes('session')) kinds.add('session');
-        if (props.kinds.includes('file')) { kinds.add('repository-file'); kinds.add('destination'); }
+        if (props.kinds.includes('file')) kinds.add('repository-file');
         if (props.kinds.includes('composerReference') && contributions) {
             for (const record of contributions) {
                 if (record.contribution.kind === 'localId' && record.contribution.family === 'dragSources') {

@@ -104,6 +104,9 @@ describe('built-in kind reference schemes', () => {
       'happier.workflow': 'workflow',
       'happier.widget': 'widget',
       'happier.workflowInput': 'workflowInput',
+      'happier.board': 'board',
+      'happier.discussion': 'discussion',
+      'happier.artifact': 'artifact',
     });
     expect(
       buildMentionRefForKindV1(MENTION_KIND_V1.skill, 'vendor:codex:review'),

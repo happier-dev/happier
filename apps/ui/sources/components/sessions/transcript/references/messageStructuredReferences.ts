@@ -166,6 +166,12 @@ export function projectMessageMentionReference(mention: MentionRefV1, tokenLabel
             return ref.scheme === 'workflow' ? { ...base, glyph: 'action' } : null;
         case MENTION_KIND_V1.widget:
             return ref.scheme === 'widget' ? { ...base, glyph: 'board' } : null;
+        case MENTION_KIND_V1.board:
+            return ref.scheme === 'board' ? { ...base, glyph: 'board' } : null;
+        case MENTION_KIND_V1.discussion:
+            return ref.scheme === 'discussion' ? { ...base, glyph: 'chat' } : null;
+        case MENTION_KIND_V1.artifact:
+            return ref.scheme === 'artifact' ? { ...base, glyph: 'file' } : null;
         default: {
             const contributed = readComposerReferenceMentionV1(mention);
             return contributed ? { ...base, glyph: 'mention' } : null;

@@ -502,6 +502,33 @@ describe('composer presentation targets', () => {
         expect(readRecentComposerReferenceInsertions({ ...scope, accountId: 'another-account' })).toEqual([]);
     });
 
+    it('mentions dropped Boards, Discussions and Artifacts as typed references, and only real ones on this Home', async () => {
+        const scope = { serverId: 'entity-home', accountId: 'entity-account' };
+        activeScopeState.value = scope;
+        const ref = { kind: 'newSession', instanceId: 'entity-input' } as const;
+        const document = createDocumentTarget(createSnapshot({ ref, text: '', selection: { start: 0, end: 0 } }));
+        cleanups.push(registerComposerPresentationTarget(ref, { ...document, readScope: () => scope }));
+        const executor = createActionExecutor({ composerIngress: executeComposerIngressAction } as unknown as ActionExecutorDeps);
+        const drop = (item: Parameters<typeof resolveComposerEntityDrop>[0], label: string) => resolveComposerEntityDrop(item, {
+            scope, ref, snapshot: document.readCurrent(), sessions: [], workspace: null, itemLabel: label,
+            preview: { verb: 'Mention', target: 'Composer' }, reason: code => code });
+        for (const [item, label, kind, mentionRef] of [
+            [{ kind: 'destination', scope, href: '/boards/board-7' }, 'Launch', MENTION_KIND_V1.board, 'board:board-7'],
+            [{ kind: 'destination', scope, href: '/discussions/talk-3?serverId=entity-home' }, 'Pricing', MENTION_KIND_V1.discussion, 'discussion:talk-3'],
+            [{ kind: 'artifact', scope, artifactId: 'doc-9' }, 'Spec', MENTION_KIND_V1.artifact, 'artifact:doc-9'],
+        ] as const) {
+            const admission = drop(item, label);
+            if (admission.status !== 'allowed') throw new Error(`Expected ${kind} to be mentionable`);
+            expect(await executor.execute('composer.transaction.apply', admission.effect.input,
+                { surface: 'ui', serverId: scope.serverId, runtimeAccountId: scope.accountId }))
+                .toMatchObject({ ok: true, result: { status: 'applied' } });
+            expect(document.readCurrent().references.at(-1)).toMatchObject({ kind, ref: mentionRef, label });
+        }
+        for (const href of ['/discussions/talk-3?serverId=other-home', '/discussions/new?serverId=entity-home', '/boards']) {
+            expect(drop({ kind: 'destination', scope, href }, 'Not an entity').status).toBe('refused');
+        }
+    });
+
     it('refuses Action text edits inside bound tokens without publishing a partial reference', async () => {
         const scope = { serverId: 'atomic-action-home', accountId: 'atomic-action-account' };
         activeScopeState.value = scope;

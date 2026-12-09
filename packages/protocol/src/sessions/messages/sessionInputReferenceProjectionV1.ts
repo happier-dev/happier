@@ -63,6 +63,20 @@ export function projectInlineReferenceLabelsV1(text: string): string {
   return result + text.slice(cursor);
 }
 
+/**
+ * Built-in entity references: one marker noun, one identity field and the default read Action an
+ * Agent uses when the dispatcher resolved nothing more current (widgets have no read tool).
+ */
+const ENTITY_MENTIONS_V1 = {
+  [MENTION_KIND_V1.workflow]: { marker: 'Workflow', field: 'workflow_id', readAction: 'workflow.definition.get' },
+  [MENTION_KIND_V1.widget]: { marker: 'Widget', field: 'widget_id', readAction: undefined },
+  [MENTION_KIND_V1.board]: { marker: 'Board', field: 'board_id', readAction: 'boards.list' },
+  [MENTION_KIND_V1.discussion]: { marker: 'Discussion', field: 'discussion_id', readAction: 'discussion.get' },
+  [MENTION_KIND_V1.artifact]: { marker: 'Artifact', field: 'artifact_id', readAction: 'artifact.get' },
+} as const satisfies Readonly<Record<string, Readonly<{ marker: string; field: string; readAction: string | undefined }>>>;
+type EntityMentionKindV1 = keyof typeof ENTITY_MENTIONS_V1;
+const isEntityMentionKindV1 = (kind: string): kind is EntityMentionKindV1 => Object.hasOwn(ENTITY_MENTIONS_V1, kind);
+
 function quoteLabel(value: string): string {
   return JSON.stringify(value.replace(/\r\n|[\r\n\u2028\u2029]/g, ' '));
 }
@@ -76,9 +90,9 @@ export function formatSessionInputMentionMarkerV1(mention: MentionRefV1, referen
     if (path) return formatComposerSuggestionToken('@', path);
   }
   if (mention.kind === MENTION_KIND_V1.session) return `@Session ${quoteLabel(label)}`;
-  if (mention.kind === MENTION_KIND_V1.workflow || mention.kind === MENTION_KIND_V1.widget) {
+  if (isEntityMentionKindV1(mention.kind)) {
     if (!readMentionRefOpaqueForKindV1(mention.kind, mention.ref)) return label;
-    return `@${mention.kind === MENTION_KIND_V1.workflow ? 'Workflow' : 'Widget'} ${quoteLabel(label)}`;
+    return `@${ENTITY_MENTIONS_V1[mention.kind].marker} ${quoteLabel(label)}`;
   }
   if (mention.kind === MENTION_KIND_V1.skill) {
     const current = references.skillMentions?.find(value => resolveSkillCatalogItemIdentityV1(value)?.id === parsed?.opaque);
@@ -150,15 +164,16 @@ export function projectSessionInputReferencesV1(params: Readonly<{
     } else if (mention.kind === MENTION_KIND_V1.file) {
       const path = readMentionRefOpaqueForKindV1(MENTION_KIND_V1.file, mention.ref);
       if (path) fileEntries.push(`- path=${data(path)}`);
-    } else if (mention.kind === MENTION_KIND_V1.workflow || mention.kind === MENTION_KIND_V1.widget) {
+    } else if (isEntityMentionKindV1(mention.kind)) {
       const identity = readMentionRefOpaqueForKindV1(mention.kind, mention.ref);
       if (!identity) {
         referenceEntries.push('- a reference is unavailable: its typed identity could not be read');
         continue;
       }
+      const entity = ENTITY_MENTIONS_V1[mention.kind];
       const resolved = references.resolvedMentions?.find(entry => entry.ref === mention.ref);
-      const readAction = resolved?.readAction ?? (mention.kind === MENTION_KIND_V1.workflow ? 'workflow.definition.get' : undefined);
-      referenceEntries.push(`- ${mention.kind === MENTION_KIND_V1.workflow ? 'workflow' : 'widget'}_id=${data(identity)}; label=${data(resolved?.label ?? mention.label ?? '')}; `
+      const readAction = resolved?.readAction ?? entity.readAction;
+      referenceEntries.push(`- ${entity.field}=${data(identity)}; label=${data(resolved?.label ?? mention.label ?? '')}; `
         + (resolved?.available === false ? 'unavailable' : readAction ? `read_action=${data(readAction)}` : 'no read tool exists'));
     }
   }
