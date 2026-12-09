@@ -125,6 +125,10 @@ const PoseCell = React.memo(function PoseCell(
         : petPoseLoopTrack(props.state),
     [props.still, props.status, props.state],
   );
+  const fit = React.useMemo(
+    () => ({ box: props.size, bounds: props.opaqueBounds }),
+    [props.size, props.opaqueBounds],
+  );
   const label = petPoseLabel(props.state);
   return (
     <View
@@ -141,7 +145,7 @@ const PoseCell = React.memo(function PoseCell(
             frame={frame}
             spritesheetSource={props.spritesheetSource}
             spriteVersionNumber={props.spriteVersionNumber}
-            fit={{ box: props.size, bounds: props.opaqueBounds }}
+            fit={fit}
             track={track}
           />
         ) : props.status === 'drawing' ? (

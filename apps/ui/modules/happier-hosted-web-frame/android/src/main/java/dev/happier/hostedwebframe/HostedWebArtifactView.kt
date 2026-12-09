@@ -184,6 +184,22 @@ internal class HostedWebArtifactView(
     clearCurrentFrameState()
   }
 
+  /**
+   * React Native may detach an Expo view before `OnViewDestroys` runs (for example when
+   * hiding a screen or recycling a native host). Clear the WebView, bridge listener,
+   * document-start script, and dedicated Chromium profile at that View boundary, then
+   * allow a later legitimate reattachment to reload the still-current opaque token.
+   */
+  override fun onDetachedFromWindow() {
+    super.onDetachedFromWindow()
+    clearCurrentFrameState()
+  }
+
+  override fun onAttachedToWindow() {
+    super.onAttachedToWindow()
+    loadIfReady()
+  }
+
   private fun configureWebView(nextWebView: WebView, origin: HostedWebOrigin) {
     val settings = nextWebView.settings
     settings.javaScriptEnabled = true
@@ -342,6 +358,7 @@ internal class HostedWebArtifactView(
           WebViewCompat.removeWebMessageListener(currentWebView, BRIDGE_INTERFACE_NAME)
         }
       }
+      runCatching { currentWebView.webViewClient = WebViewClient() }
       runCatching { removeView(currentWebView) }
       runCatching { currentWebView.destroy() }
     }

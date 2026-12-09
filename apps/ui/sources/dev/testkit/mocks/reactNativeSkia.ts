@@ -11,9 +11,13 @@ export function createReactNativeSkiaMock() {
         AlphaType: { Unpremul: 'unpremul' },
         ColorType: { RGBA_8888: 'rgba' },
         Skia: {
-            Data: { fromBytes: (bytes: Uint8Array) => ({ bytes }) },
+            Data: {
+                fromBytes: (bytes: Uint8Array) => ({ bytes, dispose: () => undefined }),
+                fromURI: async (uri: string) => ({ uri, dispose: () => undefined }),
+            },
             Image: {
                 MakeImage: () => ({ dispose: () => undefined }),
+                MakeImageFromEncoded: (data: unknown) => data == null ? null : ({ data, dispose: () => undefined }),
             },
             Path: { Make: () => ({ addRect: () => undefined, addRRect: () => undefined }) },
             XYWHRect: () => ({}), RRectXY: () => ({}),

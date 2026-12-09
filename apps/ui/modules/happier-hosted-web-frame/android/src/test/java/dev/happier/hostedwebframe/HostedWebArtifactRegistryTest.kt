@@ -100,6 +100,14 @@ class HostedWebArtifactRegistryTest {
   }
 
   @Test
+  fun `overrides Android window detach and attach hooks on HostedWebArtifactView`() {
+    val detach = HostedWebArtifactView::class.java.getDeclaredMethod("onDetachedFromWindow")
+    val attach = HostedWebArtifactView::class.java.getDeclaredMethod("onAttachedToWindow")
+    assertEquals(HostedWebArtifactView::class.java, detach.declaringClass)
+    assertEquals(HostedWebArtifactView::class.java, attach.declaringClass)
+  }
+
+  @Test
   fun `reserves the hosted apex and every non-active hosted subdomain`() {
     assertFalse(HostedWebArtifactView.isReservedHostedWebDomain(
       "hpa_active.plugins.happier.dev",

@@ -56,19 +56,21 @@ async function saveSource(source: AttachmentUploadSource): Promise<SavedSource> 
 }
 
 async function restoreFile(source: SavedFile): Promise<AttachmentsUploadFileSource> {
+    if (source.kind === 'native') {
+        const { resolveLocalUploadSourceSizeBytes } = await import('@/sync/runtime/files/localUploadSourceReader');
+        const sizeBytes = await resolveLocalUploadSourceSizeBytes(source);
+        if (sizeBytes === null) throw new Error('Attachment native source is unavailable');
+        return { kind: 'native', uri: source.uri, name: source.name, mimeType: source.mimeType, sizeBytes };
+    }
     let bytes: Uint8Array;
     if (source.kind === 'memory') bytes = decodeBase64(source.base64);
-    else if (source.kind === 'capture') {
+    else {
         const native = await import('@/desktop/capture/nativeCapture');
         bytes = await (source.content === 'prepared' ? native.readPreparedCapturePng(source.captureRef) : native.readCaptureSource(source.captureRef));
-    } else {
-        const { readAttachmentFileBytes } = await import('@/sync/domains/attachments/prepareAttachmentPayloads');
-        bytes = await readAttachmentFileBytes(source);
     }
     return { kind: 'memory', name: source.name, mimeType: source.mimeType, bytes,
         ...(source.kind === 'memory' && source.pastedTextNumber !== undefined ? { pastedTextNumber: source.pastedTextNumber } : {}),
-        ...(source.kind === 'memory' ? {} : { savedFile: source.kind === 'capture'
-            ? { kind: 'capture', captureRef: source.captureRef, content: source.content } : { kind: 'native', uri: source.uri } }),
+        ...(source.kind === 'memory' ? {} : { savedFile: { kind: 'capture', captureRef: source.captureRef, content: source.content } }),
         ...(source.mimeType?.startsWith('image/') ? { previewUri: `data:${source.mimeType};base64,${encodeBase64(bytes)}` } : {}) };
 }
 async function restoreSource(source: SavedSource): Promise<AttachmentUploadSource> {

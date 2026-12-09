@@ -1,12 +1,13 @@
 import * as React from 'react';
-import { PixelRatio, View, type StyleProp, type ViewProps, type ViewStyle } from 'react-native';
+import { Image as RNImage, PixelRatio, View, type StyleProp, type ViewProps, type ViewStyle } from 'react-native';
 import {
     Canvas,
     ColorMatrix,
     FilterMode,
     Image as SkiaImage,
     MipmapMode,
-    useImage,
+    Skia,
+    type SkImage,
 } from '@shopify/react-native-skia';
 import { cancelAnimation, useDerivedValue, useSharedValue } from 'react-native-reanimated';
 import type { ImageProps } from 'expo-image';
@@ -63,6 +64,131 @@ function resolveSkiaDataSource(source: ImageProps['source'] | undefined): Native
     return undefined;
 }
 
+type SharedPetSkiaImageEntry = {
+    refCount: number;
+    image: SkImage | null;
+    disposed: boolean;
+    subscribers: Set<(image: SkImage | null) => void>;
+};
+
+const sharedPetSkiaImagesByKey = new Map<string, SharedPetSkiaImageEntry>();
+const sharedPetSkiaImagesByBytes = new WeakMap<Uint8Array, SharedPetSkiaImageEntry>();
+
+function getSharedPetSkiaImageEntry(source: NonNullable<NativeSkiaDataSource>): SharedPetSkiaImageEntry | undefined {
+    if (source instanceof Uint8Array) return sharedPetSkiaImagesByBytes.get(source);
+    const key = typeof source === 'number' ? `n:${source}` : `s:${source}`;
+    return sharedPetSkiaImagesByKey.get(key);
+}
+
+function setSharedPetSkiaImageEntry(source: NonNullable<NativeSkiaDataSource>, entry: SharedPetSkiaImageEntry): void {
+    if (source instanceof Uint8Array) {
+        sharedPetSkiaImagesByBytes.set(source, entry);
+        return;
+    }
+    const key = typeof source === 'number' ? `n:${source}` : `s:${source}`;
+    sharedPetSkiaImagesByKey.set(key, entry);
+}
+
+function deleteSharedPetSkiaImageEntryIfCurrent(source: NonNullable<NativeSkiaDataSource>, entry: SharedPetSkiaImageEntry): void {
+    if (source instanceof Uint8Array) {
+        if (sharedPetSkiaImagesByBytes.get(source) === entry) sharedPetSkiaImagesByBytes.delete(source);
+        return;
+    }
+    const key = typeof source === 'number' ? `n:${source}` : `s:${source}`;
+    if (sharedPetSkiaImagesByKey.get(key) === entry) sharedPetSkiaImagesByKey.delete(key);
+}
+
+async function decodeSharedPetSkiaImage(source: NonNullable<NativeSkiaDataSource>): Promise<SkImage | null> {
+    if (source instanceof Uint8Array) {
+        const data = Skia.Data.fromBytes(source);
+        try {
+            return Skia.Image.MakeImageFromEncoded(data);
+        } finally {
+            data?.dispose?.();
+        }
+    }
+    const uri = typeof source === 'number'
+        ? (typeof RNImage?.resolveAssetSource === 'function' ? RNImage.resolveAssetSource(source)?.uri : undefined)
+        : source;
+    if (!uri) return null;
+    const data = await Skia.Data.fromURI(uri);
+    if (!data) return null;
+    try {
+        return Skia.Image.MakeImageFromEncoded(data);
+    } finally {
+        data?.dispose?.();
+    }
+}
+
+/**
+ * Shares one decoded Skia atlas texture across every mounted PetSprite using the same
+ * spritesheet source (for example all 9 cells in PetPoseGrid or rows in a session list),
+ * disposes temporary SkData immediately, and disposes the SkImage when the last consumer unmounts.
+ */
+function useSharedPetSkiaImage(source: NativeSkiaDataSource): SkImage | null {
+    const [image, setImage] = React.useState<SkImage | null>(() => {
+        if (source == null) return null;
+        const existing = getSharedPetSkiaImageEntry(source);
+        return existing && !existing.disposed ? existing.image : null;
+    });
+
+    React.useEffect(() => {
+        if (source == null) {
+            setImage(null);
+            return;
+        }
+        let entry = getSharedPetSkiaImageEntry(source);
+        if (!entry || entry.disposed) {
+            const nextEntry: SharedPetSkiaImageEntry = {
+                refCount: 0,
+                image: null,
+                disposed: false,
+                subscribers: new Set(),
+            };
+            entry = nextEntry;
+            setSharedPetSkiaImageEntry(source, nextEntry);
+            void decodeSharedPetSkiaImage(source).then(
+                (decoded) => {
+                    if (nextEntry.disposed) {
+                        decoded?.dispose?.();
+                        return;
+                    }
+                    if (!decoded) {
+                        deleteSharedPetSkiaImageEntryIfCurrent(source, nextEntry);
+                        return;
+                    }
+                    nextEntry.image = decoded;
+                    for (const notify of nextEntry.subscribers) {
+                        notify(decoded);
+                    }
+                },
+                () => {
+                    if (!nextEntry.disposed) {
+                        deleteSharedPetSkiaImageEntryIfCurrent(source, nextEntry);
+                    }
+                },
+            );
+        }
+        const activeEntry = entry;
+        activeEntry.refCount += 1;
+        activeEntry.subscribers.add(setImage);
+        setImage(activeEntry.image);
+        return () => {
+            activeEntry.subscribers.delete(setImage);
+            activeEntry.refCount -= 1;
+            if (activeEntry.refCount <= 0) {
+                activeEntry.disposed = true;
+                deleteSharedPetSkiaImageEntryIfCurrent(source, activeEntry);
+                const toDispose = activeEntry.image;
+                activeEntry.image = null;
+                toDispose?.dispose?.();
+            }
+        };
+    }, [source]);
+
+    return image;
+}
+
 export const PetSprite = React.memo(function PetSprite(props: PetSpriteProps): React.ReactElement {
     const { cellWidth, cellHeight } = props.frame;
     const box = props.fit?.box;
@@ -72,7 +198,7 @@ export const PetSprite = React.memo(function PetSprite(props: PetSpriteProps): R
         [cellWidth, cellHeight, props.spriteVersionNumber, props.scale, box, bounds],
     );
     const still = layout.offset(props.frame);
-    const image = useImage(resolveSkiaDataSource(props.spritesheetSource));
+    const image = useSharedPetSkiaImage(resolveSkiaDataSource(props.spritesheetSource));
     const { track } = props;
     const offsets = React.useMemo(() => (track ? track.cells.map(layout.offset) : NO_OFFSETS), [track, layout]);
     // −1: the still frame; otherwise the step the UI-thread track shows. Without a track the frame is a plain prop.
