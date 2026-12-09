@@ -400,8 +400,43 @@ describe('host reads in the canonical Resource store', () => {
     try {
       await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({
         digest: 'recovered-baseline', freshness: 'fresh', pending: 'idle', subscription: 'reconnecting',
+        error: { code: 'unavailable' },
       }));
       expect(fallbackRead).toHaveBeenCalledTimes(1);
+    } finally { release(); store.dispose(); }
+  });
+
+  it('keeps a typed watch refusal beside the finite baseline it overtook until recovery re-establishes the watch', async () => {
+    let baseline: ((value: ResourceContent) => void) | undefined;
+    let push: ((event: ResourceSubscriptionEvent | { kind: 'watch-refused'; code: string }) => void) | undefined;
+    let recover: (() => void) | undefined;
+    const readResource = vi.fn(async () => new Promise<ResourceContent>(resolve => { baseline = resolve; }));
+    const watchResource = vi.fn(async (_reference: unknown, listener: typeof push) => {
+      push = listener;
+      return { admittedDigest: 'baseline', dispose() {} };
+    });
+    const store = createPluginUiResourceStore({ client: {
+      readResource,
+      watchResource,
+      onWatchRecovery: listener => { recover = listener; return { dispose() { recover = undefined; } }; },
+    } });
+    const entry = store.getEntry('refused-before-baseline');
+    const release = entry.subscribe(() => {}, true);
+    try {
+      await vi.waitFor(() => expect(push).toBeDefined());
+      push!({ kind: 'watch-refused', code: 'target_unavailable' });
+      expect(entry.getSnapshot()).toMatchObject({ subscription: 'reconnecting', error: { code: 'target_unavailable' } });
+      baseline!(content('baseline'));
+      await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({
+        digest: 'baseline', freshness: 'fresh', pending: 'idle', subscription: 'reconnecting',
+        error: { code: 'target_unavailable' },
+      }));
+      recover!();
+      await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({
+        digest: 'baseline', freshness: 'fresh', pending: 'idle', subscription: 'live',
+      }));
+      expect(entry.getSnapshot().error, 'a re-established watch clears its own refusal').toBeUndefined();
+      expect(readResource).toHaveBeenCalledTimes(1);
     } finally { release(); store.dispose(); }
   });
 });

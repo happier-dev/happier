@@ -510,6 +510,16 @@ export function createPluginUiResourceStore(input: Readonly<{
     waiters.clear();
   }
 
+  /**
+   * A refused watch's typed failure explains why the subscription is
+   * reconnecting. Finite reads in that window neither repair nor erase it; a
+   * live watch retires it. Lost read authority is withdrawn, never retained.
+   */
+  function heldWatchRefusal(snapshot: PluginUiResourceSnapshot): Pick<PluginUiResourceSnapshot, 'error'> {
+    return snapshot.subscription === 'reconnecting' && snapshot.error && !hasLostResourceReadAuthority(snapshot.error)
+      ? { error: snapshot.error } : {};
+  }
+
   function snapshotForPending(entry: MutableEntry, pending: 'initial' | 'refresh'): PluginUiResourceSnapshot {
     const previous = entry.snapshot;
     const hasValue = previous.value !== undefined;
@@ -517,6 +527,7 @@ export function createPluginUiResourceStore(input: Readonly<{
       ...(hasValue ? { value: previous.value, digest: previous.digest } : {}),
       freshness: hasValue ? 'stale' : 'unknown',
       pending,
+      ...heldWatchRefusal(previous),
       subscription: previous.subscription,
     };
   }
@@ -673,6 +684,7 @@ export function createPluginUiResourceStore(input: Readonly<{
       ...(contentIdentity(value) === undefined ? { digest: value.digest } : {}),
       freshness: 'fresh',
       pending,
+      ...heldWatchRefusal(previous),
       subscription: previous.subscription,
     });
   }
@@ -961,7 +973,11 @@ export function createPluginUiResourceStore(input: Readonly<{
         }
         entry.watch = watch;
         entry.watchEstablishing = false;
-        publish(entry, { ...entry.snapshot, subscription: 'live' });
+        // Fresh bytes carry an error only as a retained watch refusal; a live
+        // watch retires it. Stale bytes keep theirs until a read admits.
+        const { error: heldError, ...established } = entry.snapshot;
+        publish(entry, { ...established, ...(heldError && entry.snapshot.freshness !== 'fresh' ? { error: heldError } : {}),
+          subscription: 'live' });
         // Establishment is a level-triggered resync boundary. Re-read current
         // bytes through the canonical authority. A contextual adapter carries
         // the admitted daemon digest, so an already-fresh matching snapshot
