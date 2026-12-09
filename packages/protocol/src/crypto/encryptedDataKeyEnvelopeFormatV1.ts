@@ -16,15 +16,12 @@ export const XWING_BOX_V1_OVERHEAD_BYTES = 1 + XWING_DRAFT11_CIPHERTEXT_BYTES + 
 export const ENCRYPTED_DATA_KEY_ENVELOPE_SUITES = {
   [ENCRYPTED_DATA_KEY_LEGACY_TAG]: {
     bytes: 1 + BOX_BUNDLE_MIN_BYTES + ENCRYPTED_DATA_KEY_V1_BYTES,
-    writable: false,
   },
   [ENCRYPTED_DATA_KEY_SELF_TAG]: {
     bytes: 1 + 24 + 16 + ENCRYPTED_DATA_KEY_V1_BYTES,
-    writable: true,
   },
   [ENCRYPTED_DATA_KEY_OTHER_TAG]: {
     bytes: XWING_BOX_V1_OVERHEAD_BYTES + ENCRYPTED_DATA_KEY_V1_BYTES,
-    writable: true,
   },
 } as const;
 

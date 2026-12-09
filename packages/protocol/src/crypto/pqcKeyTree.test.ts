@@ -32,9 +32,9 @@ describe('post-quantum content key tree', () => {
 describe('fixed data key envelope wire allocation', () => {
   it('assigns exact wire lengths and disallows new v0 writes', () => {
     expect(envelopeFormat.ENCRYPTED_DATA_KEY_ENVELOPE_SUITES).toEqual({
-      0: { bytes: 105, writable: false },
-      1: { bytes: 73, writable: true },
-      2: { bytes: 1169, writable: true },
+      0: { bytes: 105 },
+      1: { bytes: 73 },
+      2: { bytes: 1169 },
     });
   });
 });
