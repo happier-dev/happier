@@ -1,9 +1,7 @@
 import { BackendTargetKeySchema, buildBackendTargetKey } from '@happier-dev/protocol/backends/targets/backendTargetRef';
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { BackendTargetKeyV2Schema } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { parseBackendTargetKey } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { getAgentCatalogDefinition } from '@happier-dev/agents';
 import type { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import {
   normalizeActionExecuteResult,
@@ -120,16 +118,6 @@ function normalizeBackendTargetKeyFromInput(entry: string): string | null {
 
   if (entry === 'customAcp') {
     return null;
-  }
-
-  const settingsBackendId = getAgentCatalogDefinition(entry)?.settingsBackendId?.trim();
-  if (settingsBackendId) {
-    return buildBackendTargetKeyV2({
-      kind: 'backend',
-      backendId: settingsBackendId,
-      configuredBackendId: settingsBackendId,
-      sourceKind: 'configured',
-    });
   }
 
   return buildBackendTargetKey({ kind: 'builtInAgent', agentId: entry });
