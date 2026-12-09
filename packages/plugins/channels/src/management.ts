@@ -5025,6 +5025,7 @@ async function mutateConversationBinding(
     bindingId: updateInput.bindingId,
     revision: result.revision,
     authorityEpoch: transition.binding.authorityEpoch,
+    ...(operation === 'channels_binding_update' ? { binding: result.binding } : {}),
   };
 }
 

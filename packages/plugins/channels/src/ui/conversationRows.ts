@@ -524,7 +524,7 @@ export function useAccountLocalBindingRows(
   collection: ChannelStateCollection,
   signal: AbortSignal,
   sessionId?: string,
-): Readonly<AccountLocalBindingReadState & { refresh: () => void }> {
+): Readonly<AccountLocalBindingReadState & { refresh: () => void; publishBinding: (binding: ChannelsBinding) => void }> {
   const [refreshRevision, setRefreshRevision] = React.useState(0);
   const [state, setState] = React.useState<AccountLocalBindingReadState>(
     ACCOUNT_LOCAL_BINDING_INITIAL_STATE,
@@ -588,7 +588,15 @@ export function useAccountLocalBindingRows(
   const refresh = React.useCallback(() => {
     setRefreshRevision((current) => current + 1);
   }, []);
-  return React.useMemo(() => ({ ...state, refresh }), [refresh, state]);
+  const publishBinding = React.useCallback((binding: ChannelsBinding) => {
+    if (signal.aborted) return;
+    setState((previous) => {
+      const current = previous.bindings?.find((row) => row.bindingId === binding.bindingId);
+      if (current === undefined || current.revision >= binding.revision) return previous;
+      return { ...previous, bindings: previous.bindings?.map((row) => row === current ? binding : row) };
+    });
+  }, [signal]);
+  return React.useMemo(() => ({ ...state, refresh, publishBinding }), [publishBinding, refresh, state]);
 }
 
 /**

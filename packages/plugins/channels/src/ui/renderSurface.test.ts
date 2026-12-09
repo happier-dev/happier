@@ -1156,7 +1156,10 @@ function createOfflineChannelStateFixture() {
   const stateCollection = {
     rows,
     batches,
+    bindingReads: 0,
+    bindingQueries: 0,
     async get(rowId: string) {
+      if (rowId === 'binding-1') stateCollection.bindingReads += 1;
       const failedGet = stateCollection.failNextGetWith;
       if (failedGet !== undefined) {
         stateCollection.failNextGetWith = undefined;
@@ -1165,6 +1168,7 @@ function createOfflineChannelStateFixture() {
       return rows.get(rowId) ?? null;
     },
     async query(request: Readonly<{ index: string; prefix?: readonly string[]; limit: number }>) {
+      stateCollection.bindingQueries += 1;
       return collection.query(request);
     },
     /** Set to make exactly the next single-row read throw, then clear. */
@@ -5621,10 +5625,13 @@ describe('Channels mounted binding editor', () => {
       ...retained.value.payload, target, enabled: true, v: 1, id: 'binding-1', connectionId: 'connection-1',
       createdAt: retained.value['created-at'], updatedAt: retained.value['updated-at'],
     } });
+    if (detail.kind !== 'ready') throw new Error('Expected editable binding');
+    const readResource = vi.fn(bindingResourceReader());
     const executeAction = vi.fn(async ({ action }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
       if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead) return detail;
       if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate) {
-        return { kind: 'updated', bindingId: 'binding-1', revision: 2, authorityEpoch: 4 };
+        return { kind: 'updated', bindingId: 'binding-1', revision: 2, authorityEpoch: 4,
+          binding: { ...detail.binding, enabled: false, authorityEpoch: 4 } };
       }
       throw new Error(`Unexpected Action ${String(action)}`);
     });
@@ -5636,7 +5643,7 @@ describe('Channels mounted binding editor', () => {
       authorPlugin: { id: 'happier.channels', version: '0.0.0' }, surface: renderSurface,
       surfaceContext: createChannelsPageSurfaceContext(), subPath: 'binding-1/edit',
       adapter: createChannelsSemanticAdapter(mode === 'offline' ? account.dataClient : emptyDataClient),
-      handlers: mode === 'online' ? { executeAction, readResource: bindingResourceReader() } : { admitAction },
+      handlers: mode === 'online' ? { executeAction, readResource } : { admitAction },
     });
     try {
       // The offline page names this target in both its retained overview and
@@ -5646,6 +5653,7 @@ describe('Channels mounted binding editor', () => {
       await expect(fixture.queryByText('Workflow target changes need your selected machine')).resolves.toBeUndefined();
       await fixture.press(await fixture.getByRole('switch', { name: 'Enable this binding' }));
       if (mode === 'online') await fixture.press(await fixture.getByRole('button', { name: 'Review changes' }));
+      const readsBeforeSave = readResource.mock.calls.length;
       await fixture.press(await fixture.getByRole('button', { name: 'Save binding' }));
       if (mode === 'online') {
         await vi.waitFor(() => expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
@@ -5655,6 +5663,9 @@ describe('Channels mounted binding editor', () => {
         const update = executeAction.mock.calls.find(([request]) => request.action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate)?.[0].input;
         expect(update).not.toHaveProperty('target');
         expect(update).not.toHaveProperty('audienceSelection');
+        await expect(fixture.getByText('Binding updated')).resolves.toBeDefined();
+        expect(executeAction.mock.calls.filter(([request]) => request.action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead)).toHaveLength(1);
+        expect(readResource.mock.calls.length - readsBeforeSave).toBe(0);
       } else {
         await vi.waitFor(() => expect(account.collection.batches).toHaveLength(1));
         expect(admitAction).toHaveBeenCalledWith(expect.objectContaining({
@@ -9338,6 +9349,8 @@ describe('Channels offline Account-local binding policy', () => {
       expect(account.collection.batches).toHaveLength(0);
       await fixture.press(await fixture.getByRole('button', { name: 'Save binding' }));
       await vi.waitFor(() => expect(decisions).toHaveLength(2));
+      const readsBeforeSave = account.collection.bindingReads;
+      const queriesBeforeSave = account.collection.bindingQueries;
       await act(async () => { answer?.(true); });
 
       await vi.waitFor(() => {
@@ -9354,11 +9367,11 @@ describe('Channels offline Account-local binding policy', () => {
       });
       expect(document.querySelector('[data-testid="channels-binding-saved-pending-machine-reconciliation"]'))
         .not.toBeNull();
-      // The saved confirmation must survive the authoritative Account reread
-      // that follows it, not be cleared by that reread.
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="channels-account-local-binding-updated"]')).not.toBeNull();
       });
+      expect(account.collection.bindingReads - readsBeforeSave).toBe(1);
+      expect(account.collection.bindingQueries - queriesBeforeSave).toBe(0);
       expect(account.collection.rows.get('binding-1')?.revision).toBe(6);
     } finally {
       await fixture.dispose();

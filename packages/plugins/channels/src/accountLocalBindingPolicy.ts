@@ -230,6 +230,10 @@ export type ConversationBindingEnablementResult = Readonly<{
   authorityEpoch: number;
 }>;
 
+export type ConversationBindingPolicyMutationResult = ConversationBindingEnablementResult & Readonly<{
+  binding: ConversationBindingV1;
+}>;
+
 function policyError(code: string, message: string, retryable = false): PluginError {
   return new PluginError({ code, message, retryable });
 }
@@ -931,48 +935,46 @@ export function readConversationBindingEndpointName(endpoint: Readonly<{ label?:
   return (endpoint.label ?? endpoint.parentLabel)?.trim() || null;
 }
 
-function projectConversationBindingManagementRow(
-  row: ChannelStateRow,
-  currentRow?: ConversationBindingUpdateRow,
+export function projectConversationBindingManagementRow(
+  revision: number,
+  binding: ConversationBindingV1,
 ): ConversationBindingManagementRow {
-  const current: ConversationBindingUpdateRow = currentRow
-    ?? readConversationBindingManagementCurrentRow(row);
-  const endpointLabel = readConversationBindingEndpointName(current.binding.endpoint);
-  const targetSummary = current.binding.target.kind === 'session'
-    ? boundedSummary(current.binding.target.sessionId)
-    : current.binding.target.kind === 'discussion' ? boundedSummary(current.binding.target.discussionId)
-      : current.binding.target.kind === 'automation' ? boundedSummary(current.binding.target.automationId) : 'threadRouter';
-  const deliveryMode = current.binding.target.kind === 'session' || current.binding.target.kind === 'discussion'
-    ? current.binding.target.policy.deliveryMode
-    : current.binding.target.kind === 'automation' ? current.binding.target.policy.resultDelivery : 'none';
-  const approval: ConversationBindingManagementRow['approval'] = current.binding.target.kind !== 'session'
+  const endpointLabel = readConversationBindingEndpointName(binding.endpoint);
+  const targetSummary = binding.target.kind === 'session'
+    ? boundedSummary(binding.target.sessionId)
+    : binding.target.kind === 'discussion' ? boundedSummary(binding.target.discussionId)
+      : binding.target.kind === 'automation' ? boundedSummary(binding.target.automationId) : 'threadRouter';
+  const deliveryMode = binding.target.kind === 'session' || binding.target.kind === 'discussion'
+    ? binding.target.policy.deliveryMode
+    : binding.target.kind === 'automation' ? binding.target.policy.resultDelivery : 'none';
+  const approval: ConversationBindingManagementRow['approval'] = binding.target.kind !== 'session'
     ? { kind: 'notApplicable' }
-    : current.binding.target.policy.approvals.kind === 'off'
+    : binding.target.policy.approvals.kind === 'off'
       ? { kind: 'off' }
       : {
         kind: 'enabled',
-        maximumScope: current.binding.target.policy.approvals.maximumScope,
+        maximumScope: binding.target.policy.approvals.maximumScope,
       };
   return {
-    bindingId: row.rowId,
-    ...(current.binding.parentBindingId === undefined ? {} : { parentBindingId: current.binding.parentBindingId }),
-    revision: row.revision,
-    connectionId: current.binding.connectionId,
+    bindingId: binding.id,
+    ...(binding.parentBindingId === undefined ? {} : { parentBindingId: binding.parentBindingId }),
+    revision,
+    connectionId: binding.connectionId,
     endpoint: {
-      audience: current.binding.endpoint.audience,
+      audience: binding.endpoint.audience,
       ...(endpointLabel === null ? {} : { label: boundedSummary(endpointLabel) }),
     },
     target: {
-      kind: current.binding.target.kind,
+      kind: binding.target.kind,
       summary: targetSummary,
-      ...(current.binding.target.kind === 'session' ? { sessionId: current.binding.target.sessionId } : {}),
-      ...(current.binding.target.kind === 'discussion' ? { discussionId: current.binding.target.discussionId } : {}),
+      ...(binding.target.kind === 'session' ? { sessionId: binding.target.sessionId } : {}),
+      ...(binding.target.kind === 'discussion' ? { discussionId: binding.target.discussionId } : {}),
     },
-    inputMode: current.binding.inputMode,
+    inputMode: binding.inputMode,
     deliveryMode,
     approval,
-    enabled: current.binding.enabled,
-    deletionState: current.binding.deletionState,
+    enabled: binding.enabled,
+    deletionState: binding.deletionState,
   };
 }
 
@@ -1065,7 +1067,7 @@ export async function readConversationBindingManagementPage(input: Readonly<{
           || current.binding.target.automationId !== input.automationId)) {
         continue;
       }
-      const binding = projectConversationBindingManagementRow(row, current);
+      const binding = projectConversationBindingManagementRow(row.revision, current.binding);
       const recommendedRecovery = recommendConversationBindingRecovery(binding);
       bindings.push({ ...binding, ...(recommendedRecovery === null ? {} : { recommendedRecovery }) });
     }
@@ -1455,7 +1457,7 @@ export async function commitConversationBindingMutation(input: Readonly<{
   signal?: AbortSignal;
   assertCurrent?: () => void;
 }>): Promise<
-  | Readonly<{ kind: 'updated'; revision: number; connectionRevision: number }>
+  | Readonly<{ kind: 'updated'; revision: number; connectionRevision: number; binding: ConversationBindingV1 }>
   | Readonly<{ kind: 'conflict' }>
   | Readonly<{ kind: 'invalidResult' }>
 > {
@@ -1497,7 +1499,8 @@ export async function commitConversationBindingMutation(input: Readonly<{
     : input.connectionRow.revision;
   return persisted === undefined || connectionRevision === undefined
     ? { kind: 'invalidResult' }
-    : { kind: 'updated', revision: persisted.revision, connectionRevision };
+    : { kind: 'updated', revision: persisted.revision, connectionRevision,
+      binding: { ...input.current.binding, ...input.binding, updatedAt: input.updatedAt } };
 }
 
 /**
@@ -1569,7 +1572,7 @@ function readAccountResolvableConversationBindingAudience(input: Readonly<{
  */
 async function mutateConversationBindingPolicyInAccountCollection(input: ConversationBindingPolicyUpdateInput & Readonly<{
   operation: 'channels_binding_set_enabled' | 'channels_binding_update';
-}>): Promise<ConversationBindingEnablementResult> {
+}>): Promise<ConversationBindingPolicyMutationResult> {
   const now = input.now ?? Date.now;
   assertCurrent(input, input.operation);
   const row = await input.collection.get(input.bindingId, input.signal === undefined ? undefined : { signal: input.signal });
@@ -1653,6 +1656,7 @@ async function mutateConversationBindingPolicyInAccountCollection(input: Convers
       bindingId: input.bindingId,
       revision: row.revision,
       authorityEpoch: transition.binding.authorityEpoch,
+      binding: current.binding,
     };
   }
 
@@ -1685,6 +1689,7 @@ async function mutateConversationBindingPolicyInAccountCollection(input: Convers
     bindingId: input.bindingId,
     revision: result.revision,
     authorityEpoch: transition.binding.authorityEpoch,
+    binding: result.binding,
   };
 }
 
@@ -1695,7 +1700,7 @@ async function mutateConversationBindingPolicyInAccountCollection(input: Convers
  */
 export async function updateConversationBindingPolicyInAccountCollection(
   input: ConversationBindingPolicyUpdateInput,
-): Promise<ConversationBindingEnablementResult> {
+): Promise<ConversationBindingPolicyMutationResult> {
   return await mutateConversationBindingPolicyInAccountCollection({
     ...input,
     operation: 'channels_binding_update',
@@ -1712,8 +1717,9 @@ export async function setConversationBindingEnabledInAccountCollection(input: Re
   assertCurrent?: () => void;
   now?: () => number;
 }>): Promise<ConversationBindingEnablementResult> {
-  return await mutateConversationBindingPolicyInAccountCollection({
+  const { binding: _binding, ...receipt } = await mutateConversationBindingPolicyInAccountCollection({
     ...input,
     operation: 'channels_binding_set_enabled',
   });
+  return receipt;
 }

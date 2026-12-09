@@ -147,6 +147,7 @@ import {
   CHANNEL_STATE_COLLECTION,
 } from '../collections.js';
 import {
+  projectConversationBindingManagementRow,
   readConversationBindingManagementRows,
   readConversationBindingPolicyFromAccountCollection,
   readConversationConnectionManagementRows,
@@ -155,6 +156,7 @@ import {
   updateConversationBindingPolicyInAccountCollection,
   updateConversationConnectionInAccountCollection,
   type ConversationBindingEnablementResult,
+  type ConversationBindingPolicyMutationResult,
   type ConversationBindingManagementRow,
   type ConversationBindingPolicyReadResult,
   type ConversationConnectionManagementRow,
@@ -924,13 +926,12 @@ type AccountLocalMutationOperation<TInput> = Readonly<{
 /**
  * The one direct-Data mutation lifecycle in this surface. It is the offline
  * counterpart of the canonical Action lifecycle, not a second Channel writer:
- * every caller supplies a shared transition/parser/CAS owner as `commit`, and
- * the list deliberately waits for the direct Account reread before it changes.
+ * every caller supplies a shared transition/parser/CAS owner as `commit`.
  */
 function useAccountLocalMutation<TInput, TResult extends Readonly<{ kind: string }>>(
   input: Readonly<{
     signal: AbortSignal;
-    onCommitted: () => void;
+    onCommitted: (result: TResult) => void;
     commit: (write: TInput, signal: AbortSignal) => Promise<TResult | null>;
     describeFailure: (error: unknown) => PluginActionExecution;
   }>,
@@ -954,7 +955,7 @@ function useAccountLocalMutation<TInput, TResult extends Readonly<{ kind: string
     try {
       const result = await input.commit(write, input.signal);
       settled = result === null ? { status: 'idle' } : { status: 'success', result };
-      if (result !== null && result.kind !== 'unchanged' && !input.signal.aborted) input.onCommitted();
+      if (result !== null && result.kind !== 'unchanged' && !input.signal.aborted) input.onCommitted(result);
     } catch (error) {
       settled = input.describeFailure(error);
     }
@@ -1000,14 +1001,14 @@ function useAccountLocalBindingEnablement(input: Readonly<{
 function useAccountLocalBindingPolicy(input: Readonly<{
   collection: ChannelStateCollection;
   signal: AbortSignal;
-  onCommitted: () => void;
+  onCommitted: (result: ConversationBindingPolicyMutationResult) => void;
 }>): BindingPolicyOperation {
   const { collection } = input;
   const host = usePluginHostApi();
   const commit = React.useCallback(async (
     write: BindingPolicyInput,
     signal: AbortSignal,
-  ): Promise<ConversationBindingEnablementResult | null> => {
+  ): Promise<ConversationBindingPolicyMutationResult | null> => {
     if (!await host.admitAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate, write, { signal })) return null;
     return await updateConversationBindingPolicyInAccountCollection({ collection, ...write, signal });
   }, [collection, host]);
@@ -7637,6 +7638,7 @@ function BindingEditJourney(props: Readonly<{
   resource: ResourcePresentation;
   signal: AbortSignal;
   onRefresh: () => void;
+  onBindingCommitted: (binding: ChannelsBinding) => void;
   onRefreshConnection: () => void;
   onClose: (restoreOriginFocus: boolean) => void;
   /** Open on the target step instead of the policy summary. */
@@ -8093,20 +8095,29 @@ function BindingEditJourney(props: Readonly<{
         setFeedback('updateUnavailable');
         return;
       }
-      const reread = await readDetail({ preserveDraft: true });
-      if (reread === undefined) {
-        setOutcomeUnknown(true);
-        return;
+      if (result.data.kind === 'updated') {
+        const { binding, revision } = result.data;
+        if (binding === undefined) {
+          // A predecessor Action returns only the revision and epoch.
+          if (await readDetail({ preserveDraft: true }) === undefined) {
+            setOutcomeUnknown(true);
+            return;
+          }
+          props.onRefresh();
+        } else {
+          setDetail({ kind: 'ready', binding, revision });
+          setDraft(bindingEditorDraftFromBinding(binding));
+          props.onBindingCommitted(projectConversationBindingManagementRow(revision, binding));
+        }
       }
       setOutcomeUnknown(false);
       setFeedback('updated');
-      props.onRefresh();
     } catch {
       if (mountedRef.current && !props.signal.aborted) setFeedback('updateUnavailable');
     } finally {
       submittingRef.current = false;
     }
-  }, [debounceMs, detail, draft, props.onRefresh, props.signal, readDetail, saveLocked, updateAction]);
+  }, [debounceMs, detail, draft, props.onBindingCommitted, props.onRefresh, props.signal, readDetail, saveLocked, updateAction]);
 
   const feedbackContent = (() => {
     if (outcomeUnknown) {
@@ -9134,9 +9145,24 @@ function OnlineBindingsContent({
     </Stack>
   ) : undefined;
   const preferredSessionId = bindingsProps.location.step === 'link' ? bindingsProps.location.sessionId : undefined;
+  const [publishedBindings, setPublishedBindings] = React.useState<ReadonlyMap<string, ChannelsBinding>>(new Map());
+  if (useReplacedAccountCollectionScope([signal])) setPublishedBindings(new Map());
+  const onBindingCommitted = React.useCallback((binding: ChannelsBinding) => {
+    if (signal.aborted) return;
+    setPublishedBindings((current) => new Map(current).set(binding.bindingId, binding));
+  }, [signal]);
+  const presentations = React.useMemo(() => {
+    if (publishedBindings.size === 0) return bindingsProps.presentations;
+    return sortBindingsForDisplay(bindingsProps.presentations.map((presentation) => {
+      const replacement = publishedBindings.get(presentation.binding.bindingId);
+      return replacement !== undefined && replacement.revision > presentation.binding.revision
+        ? { ...presentation, binding: replacement }
+        : presentation;
+    }), bindingsProps.t);
+  }, [bindingsProps.presentations, bindingsProps.t, publishedBindings]);
   const editingPresentation = editor.editing === undefined
     ? undefined
-    : bindingsProps.presentations.find((presentation) => (
+    : presentations.find((presentation) => (
       presentation.binding.bindingId === editor.editing?.bindingId
     ));
   const connectionTest = React.useMemo(
@@ -9146,6 +9172,7 @@ function OnlineBindingsContent({
   return (
     <BindingsContent
       {...bindingsProps}
+      presentations={presentations}
       operation={operation}
       deleteOperation={deleteOperation}
       connectionTest={connectionTest}
@@ -9179,6 +9206,7 @@ function OnlineBindingsContent({
               resource={bindingsProps.resource}
               signal={signal}
               onRefresh={bindingsProps.onRefresh}
+              onBindingCommitted={onBindingCommitted}
               onRefreshConnection={onRefreshConnections}
               onClose={editor.closeEditor}
               {...(editor.editing.intent === undefined ? {} : { initialStage: editor.editing.intent })}
@@ -9213,16 +9241,11 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
   bindingId: string;
   presentation?: BindingPresentation;
   signal: AbortSignal;
-  onCommitted: () => void;
+  onCommitted: (binding: ChannelsBinding) => void;
   onRefresh: () => void;
   onClose: (restoreOriginFocus: boolean) => void;
   t: Translate;
 }>): React.ReactElement {
-  const operation = useAccountLocalBindingPolicy({
-    collection: props.collection,
-    signal: props.signal,
-    onCommitted: props.onCommitted,
-  });
   const stageFocusTarget = usePluginUiFocusTarget();
   const feedbackFocusTarget = usePluginUiFocusTarget();
   const [detail, setDetail] = React.useState<Readonly<{
@@ -9234,6 +9257,18 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
   const [feedback, setFeedback] = React.useState<AccountLocalBindingEditorFeedback | undefined>();
   const mountedRef = React.useRef(true);
   const initialReadStartedRef = React.useRef(false);
+  const onCommitted = React.useCallback((receipt: ConversationBindingPolicyMutationResult) => {
+    if (!mountedRef.current || props.signal.aborted) return;
+    const { binding, revision } = receipt;
+    setDetail({ binding, revision });
+    setDraft(bindingEditorDraftFromBinding(binding));
+    props.onCommitted(projectConversationBindingManagementRow(revision, binding));
+  }, [props.onCommitted, props.signal]);
+  const operation = useAccountLocalBindingPolicy({
+    collection: props.collection,
+    signal: props.signal,
+    onCommitted,
+  });
 
   React.useEffect(() => {
     mountedRef.current = true;
@@ -9388,16 +9423,11 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
     });
     if (!mountedRef.current) return;
     if (settled.status === 'success') {
-      props.onRefresh();
-      // The saved confirmation is reported from the authoritative reread, so it
-      // never claims a change the Account has not returned.
-      if (await readDetail({ preserveDraft: false }) === 'ready' && mountedRef.current) {
-        setFeedback('updated');
-      }
+      setFeedback('updated');
       return;
     }
     if (settled.status === 'error') setFeedback('saveUnavailable');
-  }, [debounceMs, detail, draft, operation, props.bindingId, props.onRefresh, readDetail, saveLocked]);
+  }, [debounceMs, detail, draft, operation, props.bindingId, saveLocked]);
 
   const feedbackContent = (() => {
     if (outcomeUnknown) {
@@ -9718,7 +9748,7 @@ function AccountLocalChannelsPageSurface(props: Readonly<{
   const navigation = useChannelsPageNavigation();
   const channels = useAccountLocalChannels(props.signal, t);
   const { collection, deliveriesCollection } = channels;
-  const { bindings, resource, refresh } = channels.bindingsRead;
+  const { bindings, resource, refresh, publishBinding } = channels.bindingsRead;
   const refreshConnections = channels.connectionsRead.refresh;
   const refreshPage = React.useCallback(() => {
     refresh();
@@ -9737,6 +9767,10 @@ function AccountLocalChannelsPageSurface(props: Readonly<{
   const onCommitted = React.useCallback(() => {
     setSavedPendingMachineReconciliation(true);
   }, []);
+  const onBindingCommitted = React.useCallback((binding: ChannelsBinding) => {
+    publishBinding(binding);
+    onCommitted();
+  }, [onCommitted, publishBinding]);
   const operation = useAccountLocalBindingEnablement({
     collection,
     signal: props.signal,
@@ -9794,7 +9828,7 @@ function AccountLocalChannelsPageSurface(props: Readonly<{
               bindingId={editor.editing.bindingId}
               presentation={editingPresentation}
               signal={props.signal}
-              onCommitted={onCommitted}
+              onCommitted={onBindingCommitted}
               onRefresh={refresh}
               onClose={editor.closeEditor}
               t={t}

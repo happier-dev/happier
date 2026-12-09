@@ -11265,6 +11265,14 @@ existing optional `launchError.rpcErrorCode` closed enum. This admits the
 existing transport code without changing a daemon producer; the prior timeout
 and `RPC_OUTCOME_UNKNOWN` values remain accepted.
 
+## Channels binding update receipts (unreleased 0.3)
+
+A successful guarded `binding/update-v1` can include the committed binding
+with its revision. The editor uses it to update the open binding and its list
+entry. A predecessor result that omits the binding uses the existing exact
+refresh. Strict predecessor readers require a matching Channels declaration to
+accept the new receipt. The enablement Action keeps its existing result shape.
+
 ## Plugin Platform direct-cut frontier
 
 ### Saved provisioner display roles (unreleased 0.3)

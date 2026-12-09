@@ -380,7 +380,7 @@ export type ConversationBindingUpdateInputV1 = ReturnType<
 >;
 export const ConversationBindingUpdateInputV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationBindingUpdateInputV1Schema.jsonSchema)();
 
-const conversationBindingUpdateResultV1 = defineProtocolObject({
+const conversationBindingUpdateResultFieldsV1 = {
     kind: defineProtocolUnion([
         defineProtocolLiteral('updated'),
         defineProtocolLiteral('unchanged'),
@@ -388,7 +388,8 @@ const conversationBindingUpdateResultV1 = defineProtocolObject({
     bindingId: ConversationBindingIdV1ProtocolSchema,
     revision: collectionRowRevision,
     authorityEpoch: authorityEpochV1,
-}, { policy: 'closed' });
+};
+const conversationBindingUpdateResultV1 = defineProtocolObject(conversationBindingUpdateResultFieldsV1, { policy: 'closed' });
 
 /** @internal Relative-only input for composed Channels management schemas. */
 export const ConversationAutomationTargetNotVerifiedResultV1ProtocolSchema = defineProtocolObject({
@@ -451,7 +452,10 @@ export const ConversationAutomationTargetNotVerifiedResultV1JsonSchema: PluginJs
 
 /** Guarded binding update outcomes, including current resolver and verifier feedback. */
 export const ConversationBindingMutationResultV1Schema = defineProtocolUnion([
-    conversationBindingUpdateResultV1,
+    defineProtocolObject({
+        ...conversationBindingUpdateResultFieldsV1,
+        binding: ConversationBindingV1ProtocolSchema.optional(),
+    }, { policy: 'closed' }),
     ConversationAutomationTargetNotVerifiedResultV1ProtocolSchema,
     ConversationBindingResolutionUnavailableV1ProtocolSchema,
     conversationBindingStaleResultV1,
