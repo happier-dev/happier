@@ -45,6 +45,38 @@ export const DESKTOP_WINDOW_ACTION_EVENTS = {
 
 let nextRequestSequence = 0;
 
+type ActionResultWaiter = (result: DesktopWindowActionResult) => void;
+const sharedActionResultWaiters = new Map<string, Set<ActionResultWaiter>>();
+let sharedActionResultUnlisten: (() => void) | null = null;
+let sharedActionResultListenState: {
+    generation: number;
+    promise: Promise<() => void>;
+    stopped: boolean;
+} | null = null;
+let sharedActionResultGeneration = 0;
+
+function actionResultKey(windowLabel: string, requestId: string): string {
+    return `${windowLabel}\0${requestId}`;
+}
+
+function dispatchSharedActionResult(result: DesktopWindowActionResult): void {
+    const key = actionResultKey(result.windowLabel, result.requestId);
+    const waiters = sharedActionResultWaiters.get(key);
+    if (!waiters) return;
+    for (const waiter of [...waiters]) {
+        waiter(result);
+    }
+}
+
+function releaseSharedActionResultListenerIfIdle(): void {
+    if (sharedActionResultWaiters.size > 0) return;
+    sharedActionResultGeneration += 1;
+    sharedActionResultListenState = null;
+    const stop = sharedActionResultUnlisten;
+    sharedActionResultUnlisten = null;
+    stop?.();
+}
+
 export function emitDesktopWindowAction(payload: DesktopWindowActionRequest): Promise<void> {
     return invokeDesktopHost<void>('desktop_window_emit_action', { payload });
 }
@@ -93,20 +125,38 @@ export function executeDesktopWindowActionWithResult(
     }
     nextRequestSequence = (nextRequestSequence + 1) % Number.MAX_SAFE_INTEGER;
     const requestId = payload.requestId ?? `desktop-window-${Date.now().toString(36)}-${nextRequestSequence}`;
+    const key = actionResultKey(payload.windowLabel, requestId);
     let settled = false;
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
-    let dispose: (() => void) | null = null;
+    let waiterRegistered = false;
     return new Promise(resolve => {
         const clearAcknowledgementDeadline = () => {
             if (timeoutId === null) return;
             clearTimeout(timeoutId);
             timeoutId = null;
         };
+        const waiter: ActionResultWaiter = (result) => {
+            if (result.phase === 'admitted') {
+                clearAcknowledgementDeadline();
+                return;
+            }
+            settle(result);
+        };
+        const unregisterWaiter = () => {
+            if (!waiterRegistered) return;
+            waiterRegistered = false;
+            const set = sharedActionResultWaiters.get(key);
+            if (set) {
+                set.delete(waiter);
+                if (set.size === 0) sharedActionResultWaiters.delete(key);
+            }
+            releaseSharedActionResultListenerIfIdle();
+        };
         const settle = (result: DesktopWindowActionResult) => {
             if (settled) return;
             settled = true;
             clearAcknowledgementDeadline();
-            dispose?.();
+            unregisterWaiter();
             options.signal?.removeEventListener('abort', retire);
             resolve(result);
         };
@@ -122,23 +172,56 @@ export function executeDesktopWindowActionWithResult(
                 windowLabel: payload.windowLabel, requestId, ok: false, errorCode: 'ack_timeout', error: 'ack_timeout',
             }), options.timeoutMs);
         }
-        void listenDesktopWindowActionResult(result => {
-            if (result.windowLabel !== payload.windowLabel || result.requestId !== requestId) return;
-            if (result.phase === 'admitted') {
-                clearAcknowledgementDeadline();
-                return;
-            }
-            settle(result);
-        }).then(nextDispose => {
-            if (settled) { nextDispose(); return; }
-            dispose = nextDispose;
-            return emitDesktopWindowAction({ ...payload, requestId });
-        }).catch((error: unknown) => {
+        let set = sharedActionResultWaiters.get(key);
+        if (!set) {
+            set = new Set();
+            sharedActionResultWaiters.set(key, set);
+        }
+        set.add(waiter);
+        waiterRegistered = true;
+        const handleError = (error: unknown) => {
             // Native command failures are strings. Preserve the closed caller
             // refusal; an opaque exception may contain private paths or data.
             const errorCode = error === 'desktop_window_action_source_refused'
                 ? error : 'bridge_emit_failed';
             settle({ windowLabel: payload.windowLabel, requestId, ok: false, errorCode, error: errorCode });
-        });
+        };
+        if (sharedActionResultUnlisten) {
+            void emitDesktopWindowAction({ ...payload, requestId }).catch(handleError);
+            return;
+        }
+        let listenState = sharedActionResultListenState;
+        if (!listenState) {
+            const generation = sharedActionResultGeneration;
+            listenState = {
+                generation,
+                promise: listenDesktopWindowActionResult(dispatchSharedActionResult),
+                stopped: false,
+            };
+            sharedActionResultListenState = listenState;
+        }
+        const activeListenState = listenState;
+        void activeListenState.promise.then(nextDispose => {
+            if (activeListenState.generation !== sharedActionResultGeneration || sharedActionResultWaiters.size === 0) {
+                if (!activeListenState.stopped) {
+                    activeListenState.stopped = true;
+                    if (sharedActionResultListenState === activeListenState) {
+                        sharedActionResultListenState = null;
+                    }
+                    nextDispose();
+                }
+                return;
+            }
+            if (!sharedActionResultUnlisten) {
+                sharedActionResultUnlisten = nextDispose;
+            }
+            if (settled) return;
+            return emitDesktopWindowAction({ ...payload, requestId });
+        }, error => {
+            if (sharedActionResultListenState === activeListenState) {
+                sharedActionResultListenState = null;
+            }
+            throw error;
+        }).catch(handleError);
     });
 }

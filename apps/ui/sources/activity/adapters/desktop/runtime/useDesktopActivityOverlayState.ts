@@ -48,17 +48,23 @@ function modelLeaf<K extends string>(model: Model, key: K): ModelLeaf<K> {
 
 function field<K extends keyof DesktopActivityOverlayFields>(state: DesktopActivityOverlayWindowStatePayload | null, key: K): DesktopActivityOverlayFields[K] | null {
     if (!state) return null;
-    const fields: DesktopActivityOverlayFields = {
-        visible: state.visible, word: state.model.collapsed, faces: modelLeaf(state.model, 'faces'),
-        attention: modelLeaf(state.model, 'attention'),
-        listDetail: state.model.expanded, conversation: modelLeaf(state.model, 'conversation'),
-        get blockingCard() {
-            return (state.model.expanded.cards ?? []).some(card => card.kind === 'permission_request' || card.kind === 'user_question');
-        },
-        availability: state.availability, policy: state.policy, placementDiagnostics: state.placementDiagnostics, frame: state.frame,
-        screenOrigin: state.frame?.screenOrigin,
-    };
-    return fields[key];
+    switch (key) {
+        case 'visible': return state.visible as DesktopActivityOverlayFields[K];
+        case 'word': return state.model.collapsed as DesktopActivityOverlayFields[K];
+        case 'faces': return modelLeaf(state.model, 'faces') as DesktopActivityOverlayFields[K];
+        case 'attention': return modelLeaf(state.model, 'attention') as DesktopActivityOverlayFields[K];
+        case 'listDetail': return state.model.expanded as DesktopActivityOverlayFields[K];
+        case 'blockingCard':
+            return (state.model.expanded.cards ?? []).some(
+                card => card.kind === 'permission_request' || card.kind === 'user_question',
+            ) as DesktopActivityOverlayFields[K];
+        case 'conversation': return modelLeaf(state.model, 'conversation') as DesktopActivityOverlayFields[K];
+        case 'availability': return state.availability as DesktopActivityOverlayFields[K];
+        case 'policy': return state.policy as DesktopActivityOverlayFields[K];
+        case 'placementDiagnostics': return state.placementDiagnostics as DesktopActivityOverlayFields[K];
+        case 'frame': return state.frame as DesktopActivityOverlayFields[K];
+        case 'screenOrigin': return state.frame?.screenOrigin as DesktopActivityOverlayFields[K];
+    }
 }
 
 let snapshot: DesktopActivityOverlayWindowStatePayload | null = null;
@@ -97,7 +103,8 @@ function observe(): () => void {
         if (disposed) { dispose(); return; }
         unlisten = dispose;
         await initialRead;
-        if (!disposed) await read(); // Preserve the asynchronous listener-gap reconciliation.
+        // Skip the gap catch-up IPC when a live native push already superseded initial state.
+        if (!disposed && stateEventVersion === 0) await read();
     }).catch(() => {});
     return () => { disposed = true; unlisten?.(); };
 }
@@ -122,14 +129,45 @@ function subscribe(key: keyof DesktopActivityOverlayFields | 'all', listener: ()
 const subscribeAll = (listener: () => void) => subscribe('all', listener);
 const readSnapshot = () => snapshot;
 const emptySnapshot = () => null;
+const falseSnapshot = () => false;
+
+const fieldSubscribers = new Map<keyof DesktopActivityOverlayFields, (listener: () => void) => () => void>();
+const fieldReaders = new Map<keyof DesktopActivityOverlayFields, () => DesktopActivityOverlayFields[keyof DesktopActivityOverlayFields] | null>();
+const fieldPresentReaders = new Map<keyof DesktopActivityOverlayFields, () => boolean>();
+
+function getFieldSubscriber(key: keyof DesktopActivityOverlayFields) {
+    let fn = fieldSubscribers.get(key);
+    if (!fn) {
+        fn = (listener: () => void) => subscribe(key, listener);
+        fieldSubscribers.set(key, fn);
+    }
+    return fn;
+}
+
+function getFieldReader<K extends keyof DesktopActivityOverlayFields>(key: K): () => DesktopActivityOverlayFields[K] | null {
+    let fn = fieldReaders.get(key);
+    if (!fn) {
+        fn = () => field(snapshot, key);
+        fieldReaders.set(key, fn);
+    }
+    return fn as () => DesktopActivityOverlayFields[K] | null;
+}
+
+function getFieldPresentReader(key: keyof DesktopActivityOverlayFields): () => boolean {
+    let fn = fieldPresentReaders.get(key);
+    if (!fn) {
+        fn = () => field(snapshot, key) != null;
+        fieldPresentReaders.set(key, fn);
+    }
+    return fn;
+}
 
 export function useDesktopActivityOverlayState(): DesktopActivityOverlayWindowStatePayload | null {
     return React.useSyncExternalStore(subscribeAll, readSnapshot, emptySnapshot);
 }
 
 export function useDesktopActivityOverlayField<K extends keyof DesktopActivityOverlayFields>(key: K): DesktopActivityOverlayFields[K] | null {
-    const subscribeField = React.useCallback((listener: () => void) => subscribe(key, listener), [key]);
-    return React.useSyncExternalStore(subscribeField, () => field(snapshot, key), emptySnapshot);
+    return React.useSyncExternalStore(getFieldSubscriber(key), getFieldReader(key), emptySnapshot);
 }
 
 /**
@@ -137,6 +175,5 @@ export function useDesktopActivityOverlayField<K extends keyof DesktopActivityOv
  * panel's leaf); the leaf subscribes to the field's content itself, so its changes never render that owner.
  */
 export function useDesktopActivityOverlayFieldPresent(key: keyof DesktopActivityOverlayFields): boolean {
-    const subscribeField = React.useCallback((listener: () => void) => subscribe(key, listener), [key]);
-    return React.useSyncExternalStore(subscribeField, () => field(snapshot, key) != null, () => false);
+    return React.useSyncExternalStore(getFieldSubscriber(key), getFieldPresentReader(key), falseSnapshot);
 }

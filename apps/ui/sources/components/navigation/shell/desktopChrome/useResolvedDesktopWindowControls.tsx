@@ -28,7 +28,13 @@ export function useResolvedDesktopWindowControls(
 
     React.useEffect(() => {
         if (hasDesktopWindowControlsOverride) {
-            setWindowState({ isMaximized: false, isFullscreen: false });
+            setWindowState((current) =>
+                !current.isMaximized && !current.isFullscreen ? current : { isMaximized: false, isFullscreen: false },
+            );
+            return;
+        }
+
+        if (chromeStrategy === 'none' || chromeStrategy === 'native-windows-frame') {
             return;
         }
 
@@ -37,10 +43,6 @@ export function useResolvedDesktopWindowControls(
 
         const loadWindowChrome = async () => {
             if (!isActive) {
-                return;
-            }
-
-            if (chromeStrategy === 'none') {
                 return;
             }
             const dispose = await listenDesktopWindowState((nextState) => {

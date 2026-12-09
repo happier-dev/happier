@@ -36,6 +36,7 @@ import { usePetSpritesheetSourceResult } from '@/components/pets/render/usePetSp
 import { useSelectedPetPackage } from '@/components/pets/source/useSelectedPetPackage';
 import type { PetCompanionActivityModel } from '@/components/pets/activity';
 import { useLocalSetting } from '@/sync/domains/state/storage';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -203,10 +204,11 @@ function useNativeDesktopPetOverlayWindowState(): Readonly<{
         let unsubscribe: (() => void) | null = null;
         const applyPayload = (payload: unknown) => {
             if (!active) return;
-            setLayout(normalizeNativeLayoutState((payload as { layout?: unknown } | null)?.layout));
+            const nextLayout = normalizeNativeLayoutState((payload as { layout?: unknown } | null)?.layout);
+            setLayout((previous) => retainDeep(previous, nextLayout));
             const nextActivity = readActivityFromWindowStatePayload(payload);
             if (nextActivity) {
-                setActivity(nextActivity);
+                setActivity((previous) => retainDeep(previous, nextActivity));
             }
         };
 
@@ -286,7 +288,8 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
     );
     React.useEffect(() => {
         if (props.nativeLayoutState !== undefined) {
-            setNativeLayoutState(props.nativeLayoutState);
+            const nextLayout = props.nativeLayoutState;
+            setNativeLayoutState((previous) => retainDeep(previous, nextLayout));
         }
     }, [props.nativeLayoutState]);
     React.useEffect(() => {
@@ -295,7 +298,8 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
         let unsubscribe: (() => void) | null = null;
         void listenDesktopPetOverlayWindowState((payload) => {
             if (!active) return;
-            setNativeLayoutState(normalizeNativeLayoutState((payload as { layout?: unknown }).layout));
+            const nextLayout = normalizeNativeLayoutState((payload as { layout?: unknown }).layout);
+            setNativeLayoutState((previous) => retainDeep(previous, nextLayout));
         }).then((nextUnsubscribe) => {
             if (!active) {
                 nextUnsubscribe();
@@ -328,7 +332,9 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
         { fallbackWhileLoading: false },
     );
     // Rust validates drag commands against an active pointer, so preserve IPC order across async Tauri invokes.
+    // Coalesce consecutive in-flight drag moves for the same pointer so high-frequency pointer bursts flush as one summed delta.
     const dragCommandQueueRef = React.useRef<Promise<void>>(Promise.resolve());
+    const pendingDragMoveRef = React.useRef<{ pointerId: number | string; dx: number; dy: number } | null>(null);
     const enqueueDragCommand = React.useCallback((command: () => Promise<void>) => {
         const queuedCommand = dragCommandQueueRef.current
             .catch(() => undefined)
@@ -340,6 +346,7 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
         [petsCompanionSizeScale],
     );
     const handleDragStart = React.useCallback((start: CompanionPointerDragStart) => {
+        pendingDragMoveRef.current = null;
         enqueueDragCommand(() => startDesktopPetOverlayDragSession({
             pointerId: start.pointerId,
             screenX: start.screenX,
@@ -349,14 +356,28 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
     }, [enqueueDragCommand]);
     const handleDragMove = React.useCallback((move: CompanionPointerDragMove) => {
         if (move.coordinateSpace !== 'screen') return;
-        enqueueDragCommand(() => applyDesktopPetOverlayDragDelta({
-            pointerId: move.pointerId,
-            dx: move.deltaX,
-            dy: move.deltaY,
-            coordinateSpace: 'screen',
-        }));
+        const pending = pendingDragMoveRef.current;
+        if (pending && pending.pointerId === move.pointerId) {
+            pending.dx += move.deltaX;
+            pending.dy += move.deltaY;
+            return;
+        }
+        const slot = { pointerId: move.pointerId, dx: move.deltaX, dy: move.deltaY };
+        pendingDragMoveRef.current = slot;
+        enqueueDragCommand(() => {
+            if (pendingDragMoveRef.current === slot) {
+                pendingDragMoveRef.current = null;
+            }
+            return applyDesktopPetOverlayDragDelta({
+                pointerId: slot.pointerId,
+                dx: slot.dx,
+                dy: slot.dy,
+                coordinateSpace: 'screen',
+            });
+        });
     }, [enqueueDragCommand]);
     const handleDragEnd = React.useCallback((end: CompanionPointerDragEnd) => {
+        pendingDragMoveRef.current = null;
         enqueueDragCommand(() => endDesktopPetOverlayDragSession({
             pointerId: end.pointerId,
             cancelled: end.cancelled,
@@ -365,6 +386,7 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
         }));
     }, [enqueueDragCommand]);
     const handleDragRelease = React.useCallback((release: CompanionPointerDragRelease) => {
+        pendingDragMoveRef.current = null;
         enqueueDragCommand(() => releaseDesktopPetOverlayDragVelocity({
             pointerId: release.pointerId,
             vx: release.velocityX,

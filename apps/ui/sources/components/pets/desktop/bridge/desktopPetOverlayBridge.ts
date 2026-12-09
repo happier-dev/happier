@@ -204,7 +204,17 @@ function normalizePointerPayload<TPayload extends { pointerId: DesktopPetOverlay
     };
 }
 
+const pendingMomentumTimers = new Set<ReturnType<typeof setTimeout>>();
+
+function cancelPendingDesktopPetOverlayMomentum(): void {
+    for (const timer of pendingMomentumTimers) {
+        clearTimeout(timer);
+    }
+    pendingMomentumTimers.clear();
+}
+
 export async function startDesktopPetOverlayDragSession(payload: DesktopPetOverlayDragStart): Promise<void> {
+    cancelPendingDesktopPetOverlayMomentum();
     await invokePetOverlay<void>(DESKTOP_PET_OVERLAY_COMMANDS.startDragSession, {
         payload: normalizePointerPayload(payload),
     });
@@ -223,6 +233,7 @@ export async function endDesktopPetOverlayDragSession(payload: DesktopPetOverlay
 }
 
 export async function releaseDesktopPetOverlayDragVelocity(payload: DesktopPetOverlayDragVelocity): Promise<void> {
+    cancelPendingDesktopPetOverlayMomentum();
     const plan = await invokePetOverlay<DesktopPetOverlayMomentumPlan>(DESKTOP_PET_OVERLAY_COMMANDS.releaseDragVelocity, {
         payload: normalizePointerPayload(payload),
     });
@@ -234,6 +245,7 @@ export async function applyDesktopPetOverlayMomentumDelta(payload: DesktopPetOve
 }
 
 function scheduleDesktopPetOverlayMomentumPlan(plan: DesktopPetOverlayMomentumPlan | undefined): void {
+    cancelPendingDesktopPetOverlayMomentum();
     if (!plan || !Array.isArray(plan.deltas)) {
         return;
     }
@@ -241,13 +253,15 @@ function scheduleDesktopPetOverlayMomentumPlan(plan: DesktopPetOverlayMomentumPl
         const delayMs = Number.isFinite(delta.delayMs) && delta.delayMs >= 0
             ? delta.delayMs * (index + 1)
             : plan.tickMs * (index + 1);
-        setTimeout(() => {
+        const timer = setTimeout(() => {
+            pendingMomentumTimers.delete(timer);
             void applyDesktopPetOverlayMomentumDelta({
                 generation: plan.generation,
                 dx: delta.dx,
                 dy: delta.dy,
             }).catch(() => undefined);
         }, delayMs);
+        pendingMomentumTimers.add(timer);
     });
 }
 
@@ -258,6 +272,7 @@ export async function syncDesktopPetOverlayElementMetrics(
 }
 
 export async function resetDesktopPetOverlayPosition(): Promise<void> {
+    cancelPendingDesktopPetOverlayMomentum();
     await invokePetOverlay<void>(DESKTOP_PET_OVERLAY_COMMANDS.resetPosition);
 }
 

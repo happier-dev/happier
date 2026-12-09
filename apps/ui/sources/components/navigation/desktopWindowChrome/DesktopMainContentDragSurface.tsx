@@ -50,19 +50,9 @@ export const DesktopMainContentDragSurface = React.memo((props: DesktopMainConte
     const mode = useDesktopWindowDragMode(props.enabled);
     const enabled = mode === 'command';
     const heightPx = props.heightPx ?? DESKTOP_MAIN_CONTENT_DRAG_HEIGHT_PX;
-
-    const startDraggingFromEvent = React.useCallback((event: DesktopWindowPointerLikeEvent) => {
-        if (!enabled || Platform.OS !== 'web') {
-            return false;
-        }
-        if (!isInsideMainContentTitlebarStrip(event, props.leftOffsetPx, heightPx)) {
-            return false;
-        }
-        return handleDesktopWindowTitlebarMouseAction(
-            event,
-            'DesktopMainContentDragSurface.mouseDown',
-        ) !== 'none';
-    }, [enabled, heightPx, props.leftOffsetPx]);
+    const stripBoundsRef = React.useRef({ leftOffsetPx: props.leftOffsetPx, heightPx });
+    stripBoundsRef.current.leftOffsetPx = props.leftOffsetPx;
+    stripBoundsRef.current.heightPx = heightPx;
 
     React.useEffect(() => {
         if (!enabled || Platform.OS !== 'web') {
@@ -75,14 +65,21 @@ export const DesktopMainContentDragSurface = React.memo((props: DesktopMainConte
         }
 
         const handleMouseDown = (event: MouseEvent) => {
-            startDraggingFromEvent(event);
+            const { leftOffsetPx, heightPx: currentHeightPx } = stripBoundsRef.current;
+            if (!isInsideMainContentTitlebarStrip(event, leftOffsetPx, currentHeightPx)) {
+                return;
+            }
+            handleDesktopWindowTitlebarMouseAction(
+                event,
+                'DesktopMainContentDragSurface.mouseDown',
+            );
         };
 
         ownerDocument.addEventListener('mousedown', handleMouseDown, true);
         return () => {
             ownerDocument.removeEventListener('mousedown', handleMouseDown, true);
         };
-    }, [enabled, startDraggingFromEvent]);
+    }, [enabled]);
 
     return (
         <View

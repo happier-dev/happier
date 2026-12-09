@@ -165,28 +165,106 @@ export type DesktopBrowserViewEvent =
     | Readonly<{ kind: 'diagnosticsAvailable' }>
     | Readonly<{ kind: 'keyboardShortcut'; event: NativeHardwareKeyboardEventLike }>;
 
-/** Native facts and IPC arrivals, scoped to the exact mounted view. No settled polling. */
-export function subscribeDesktopBrowserView(
-    target: Omit<DesktopBrowserViewCommandRequest, 'url'>,
-    listener: (event: DesktopBrowserViewEvent) => void,
-): Promise<() => void> {
-    return listenDesktopHostEvent<unknown>('desktop-browser-view', (payload) => {
-        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
-        const value = payload as Record<string, unknown>;
-        if (value.browserSessionId !== target.browserSessionId || value.viewId !== target.viewId) return;
-        if (value.kind === 'keyboardShortcut') {
-            const event = parseBrowserGuestKeyboardEvent(value.event);
-            if (event) listener({ kind: 'keyboardShortcut', event });
-            return;
-        }
-        if (value.kind === 'diagnosticsAvailable') { listener({ kind: 'diagnosticsAvailable' }); return; }
-        if (value.kind !== 'pageInfoChanged' || typeof value.lifecycleChanged !== 'boolean') return;
+type DesktopBrowserViewListener = (event: DesktopBrowserViewEvent) => void;
+const browserViewListenersByKey = new Map<string, Set<DesktopBrowserViewListener>>();
+let sharedBrowserViewUnlisten: (() => void) | null = null;
+let sharedBrowserViewListenPromise: Promise<void> | null = null;
+let sharedBrowserViewGeneration = 0;
+
+function browserViewSubscriptionKey(browserSessionId: string, viewId: string): string {
+    return `${browserSessionId}\0${viewId}`;
+}
+
+function dispatchSharedBrowserViewEvent(payload: unknown): void {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
+    const value = payload as Record<string, unknown>;
+    if (typeof value.browserSessionId !== 'string' || typeof value.viewId !== 'string') return;
+    const listeners = browserViewListenersByKey.get(browserViewSubscriptionKey(value.browserSessionId, value.viewId));
+    if (!listeners || listeners.size === 0) return;
+
+    let parsedEvent: DesktopBrowserViewEvent | null = null;
+    if (value.kind === 'keyboardShortcut') {
+        const event = parseBrowserGuestKeyboardEvent(value.event);
+        if (event) parsedEvent = { kind: 'keyboardShortcut', event };
+    } else if (value.kind === 'diagnosticsAvailable') {
+        parsedEvent = { kind: 'diagnosticsAvailable' };
+    } else if (value.kind === 'pageInfoChanged' && typeof value.lifecycleChanged === 'boolean') {
         const pageInfo = normalizeDesktopBrowserPageInfo(value.pageInfo);
         const navigationGeneration = readNonNegativeInteger(value.navigationGeneration);
-        if (navigationGeneration === null) return;
-        if (!pageInfo || pageInfo.browserSessionId !== target.browserSessionId || pageInfo.viewId !== target.viewId) return;
-        listener({ kind: 'pageInfoChanged', pageInfo, lifecycleChanged: value.lifecycleChanged, navigationGeneration });
+        if (
+            navigationGeneration !== null
+            && pageInfo
+            && pageInfo.browserSessionId === value.browserSessionId
+            && pageInfo.viewId === value.viewId
+        ) {
+            parsedEvent = { kind: 'pageInfoChanged', pageInfo, lifecycleChanged: value.lifecycleChanged, navigationGeneration };
+        }
+    }
+    if (!parsedEvent) return;
+    for (const listener of [...listeners]) {
+        listener(parsedEvent);
+    }
+}
+
+function releaseSharedBrowserViewListenerIfIdle(): void {
+    if (browserViewListenersByKey.size > 0) return;
+    sharedBrowserViewGeneration += 1;
+    sharedBrowserViewListenPromise = null;
+    const stop = sharedBrowserViewUnlisten;
+    sharedBrowserViewUnlisten = null;
+    stop?.();
+}
+
+function ensureSharedBrowserViewListener(): Promise<void> {
+    if (sharedBrowserViewUnlisten) return Promise.resolve();
+    if (sharedBrowserViewListenPromise) return sharedBrowserViewListenPromise;
+    const generation = sharedBrowserViewGeneration;
+    const pending = listenDesktopHostEvent<unknown>('desktop-browser-view', dispatchSharedBrowserViewEvent).then((stop) => {
+        if (generation !== sharedBrowserViewGeneration || browserViewListenersByKey.size === 0) {
+            stop();
+            return;
+        }
+        sharedBrowserViewUnlisten = stop;
+    }, (error) => {
+        if (generation === sharedBrowserViewGeneration) {
+            sharedBrowserViewListenPromise = null;
+        }
+        throw error;
     });
+    sharedBrowserViewListenPromise = pending;
+    return pending;
+}
+
+/** Native facts and IPC arrivals, scoped to the exact mounted view. No settled polling. */
+export async function subscribeDesktopBrowserView(
+    target: Omit<DesktopBrowserViewCommandRequest, 'url'>,
+    listener: DesktopBrowserViewListener,
+): Promise<() => void> {
+    const key = browserViewSubscriptionKey(target.browserSessionId, target.viewId);
+    let set = browserViewListenersByKey.get(key);
+    if (!set) {
+        set = new Set();
+        browserViewListenersByKey.set(key, set);
+    }
+    set.add(listener);
+    let active = true;
+    const unsubscribe = () => {
+        if (!active) return;
+        active = false;
+        const listeners = browserViewListenersByKey.get(key);
+        if (listeners) {
+            listeners.delete(listener);
+            if (listeners.size === 0) browserViewListenersByKey.delete(key);
+        }
+        releaseSharedBrowserViewListenerIfIdle();
+    };
+    try {
+        await ensureSharedBrowserViewListener();
+    } catch (error) {
+        unsubscribe();
+        throw error;
+    }
+    return unsubscribe;
 }
 
 export type DesktopBrowserDrainDiagnosticsResult = Readonly<{
@@ -591,6 +669,8 @@ export function readDesktopWebViewLaunchAvailability(): DesktopWebViewNativeAvai
     return payload === undefined ? null : normalizeDesktopWebViewNativeAvailability(payload);
 }
 
+let inFlightNativeAvailabilityRead: Promise<DesktopWebViewNativeAvailability> | null = null;
+
 export async function readDesktopWebViewNativeAvailability(): Promise<DesktopWebViewNativeAvailability> {
     const launchAvailability = readDesktopWebViewLaunchAvailability();
     if (launchAvailability) return launchAvailability;
@@ -598,12 +678,24 @@ export async function readDesktopWebViewNativeAvailability(): Promise<DesktopWeb
         return unavailableDesktopWebViewNativeAvailability('tauri_host_unavailable');
     }
 
-    try {
-        const payload = await invokeDesktopHost<unknown>(DESKTOP_BROWSER_GET_AVAILABILITY_COMMAND);
-        return normalizeDesktopWebViewNativeAvailability(payload);
-    } catch {
-        return unavailableDesktopWebViewNativeAvailability('desktop_webview_native_command_unavailable');
+    if (inFlightNativeAvailabilityRead) {
+        return inFlightNativeAvailabilityRead;
     }
+
+    const pending = (async (): Promise<DesktopWebViewNativeAvailability> => {
+        try {
+            const payload = await invokeDesktopHost<unknown>(DESKTOP_BROWSER_GET_AVAILABILITY_COMMAND);
+            return normalizeDesktopWebViewNativeAvailability(payload);
+        } catch {
+            return unavailableDesktopWebViewNativeAvailability('desktop_webview_native_command_unavailable');
+        }
+    })().finally(() => {
+        if (inFlightNativeAvailabilityRead === pending) {
+            inFlightNativeAvailabilityRead = null;
+        }
+    });
+    inFlightNativeAvailabilityRead = pending;
+    return pending;
 }
 
 async function invokeDesktopBrowserCommand(

@@ -57,6 +57,15 @@ const REQUEST_CANCELLED = 'Request cancelled';
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 103, 204, 205, 304]);
 /** Last byte of a body channel message: 0 = a data chunk follows it, 1 = the body ended. */
 const CHUNK_END = 1;
+const NORMALIZED_HTTP_METHODS: ReadonlySet<string> = new Set(['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT']);
+const sharedTextEncoder = new TextEncoder();
+const sharedTextDecoder = new TextDecoder();
+let tauriCoreModulePromise: Promise<typeof import('@tauri-apps/api/core')> | null = null;
+
+function loadTauriCoreModule(): Promise<typeof import('@tauri-apps/api/core')> {
+    tauriCoreModulePromise ??= import('@tauri-apps/api/core');
+    return tauriCoreModulePromise;
+}
 
 type DesktopHttpHead = Readonly<{
     status: number;
@@ -82,8 +91,14 @@ function readFrameBytes(value: unknown): Uint8Array {
 function decodeFetchFrame(value: unknown): Readonly<{ head: DesktopHttpHead; body: Uint8Array }> {
     const frame = readFrameBytes(value);
     const headLength = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint32(0, true);
-    const head = JSON.parse(new TextDecoder().decode(frame.subarray(4, 4 + headLength))) as DesktopHttpHead;
+    const head = JSON.parse(sharedTextDecoder.decode(frame.subarray(4, 4 + headLength))) as DesktopHttpHead;
     return { head, body: frame.subarray(4 + headLength) };
+}
+
+function normalizeFetchMethod(method: string | undefined): string {
+    if (!method) return 'GET';
+    const upper = method.toUpperCase();
+    return NORMALIZED_HTTP_METHODS.has(upper) ? upper : method;
 }
 
 /**
@@ -91,13 +106,30 @@ function decodeFetchFrame(value: unknown): Readonly<{ head: DesktopHttpHead; bod
  * defaults, and the body bytes follow the head unchanged.
  */
 async function encodeRequestFrame(requestId: number, input: RequestInfo | URL, init: RequestInit | undefined): Promise<Uint8Array> {
+    if ((typeof input === 'string' || input instanceof URL) && init?.body == null) {
+        const headers = init?.headers ? Array.from(new Headers(init.headers).entries()) : [];
+        const url = input instanceof URL ? input.toString() : input;
+        const head = sharedTextEncoder.encode(JSON.stringify({
+            requestId,
+            method: normalizeFetchMethod(init?.method),
+            url,
+            headers,
+            // The host reads redirect control from here, not from RequestInit.redirect.
+            ...(init?.redirect === 'manual' ? { maxRedirections: 0 } : {}),
+        }));
+        const frame = new Uint8Array(4 + head.byteLength);
+        new DataView(frame.buffer).setUint32(0, head.byteLength, true);
+        frame.set(head, 4);
+        return frame;
+    }
+
     const headers = new Headers(init?.headers);
     const request = new Request(input, init);
     const body = await request.arrayBuffer();
     for (const [name, value] of request.headers) {
         if (!headers.has(name)) headers.set(name, value);
     }
-    const head = new TextEncoder().encode(JSON.stringify({
+    const head = sharedTextEncoder.encode(JSON.stringify({
         requestId,
         method: request.method,
         url: request.url,
@@ -129,7 +161,7 @@ function streamHostBody(requestId: number, signal: AbortSignal | null | undefine
             };
             signal?.addEventListener('abort', onAbort, { once: true });
             stopAbortWatch = () => signal?.removeEventListener('abort', onAbort);
-            const { Channel } = await import('@tauri-apps/api/core');
+            const { Channel } = await loadTauriCoreModule();
             const channel = new Channel<ArrayBuffer | number[]>((message) => {
                 if (finished) return;
                 const bytes = new Uint8Array(message);
@@ -138,7 +170,7 @@ function streamHostBody(requestId: number, signal: AbortSignal | null | undefine
                     controller.close();
                     return;
                 }
-                controller.enqueue(bytes.slice(0, -1));
+                controller.enqueue(bytes.subarray(0, -1));
             });
             invokeDesktopHost<null>(DESKTOP_HTTP_COMMANDS.readBody, { requestId, channel }).catch((error: unknown) => {
                 if (finished) return;

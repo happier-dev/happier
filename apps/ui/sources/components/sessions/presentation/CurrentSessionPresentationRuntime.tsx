@@ -61,28 +61,57 @@ type PresentationSyncBinding = Readonly<{
     bindingKey: string;
 }>;
 
+function areSurfaceMethodsEqual(
+    left: readonly string[] | undefined,
+    right: readonly string[] | undefined,
+): boolean {
+    if (left === right) return true;
+    if (!left || !right || left.length !== right.length) return false;
+    for (let index = 0; index < left.length; index += 1) {
+        if (left[index] !== right[index]) return false;
+    }
+    return true;
+}
+
 export const CurrentSessionPresentationRuntime = React.memo(function CurrentSessionPresentationRuntime() {
     const clientIdRef = React.useRef<string>(randomUUID());
     const scope = useStorage(state => state.profileScope);
-    const methods = useMountedClientActionMethods(scope?.serverId ?? null, scope?.accountId ?? null);
+    const scopeServerId = scope?.serverId ?? null;
+    const scopeAccountId = scope?.accountId ?? null;
+    const methods = useMountedClientActionMethods(scopeServerId, scopeAccountId);
+    const previousSurfaceRef = React.useRef<Parameters<typeof publishDesktopAppWindowSurface>[0] | undefined>(undefined);
 
     React.useEffect(() => {
         if (desktopHostKind() !== 'tauri') return;
-        let previous: Parameters<typeof publishDesktopAppWindowSurface>[0] | undefined;
+        if (!scopeServerId || !scopeAccountId) {
+            previousSurfaceRef.current = undefined;
+            return;
+        }
         const publish = () => {
-            if (!scope) return;
             const focused = getFocusedSessionAddress();
-            const next = { homeId: scope.serverId, accountId: scope.accountId,
-                sessionId: focused && areServerProfileIdentifiersEquivalent(focused.serverId, scope.serverId) ? focused.sessionId : null,
-                methods };
-            if (previous?.homeId === next.homeId && previous.accountId === next.accountId && previous.sessionId === next.sessionId) return;
-            previous = next;
+            const next = {
+                homeId: scopeServerId,
+                accountId: scopeAccountId,
+                sessionId: focused && areServerProfileIdentifiersEquivalent(focused.serverId, scopeServerId) ? focused.sessionId : null,
+                methods,
+            };
+            const previous = previousSurfaceRef.current;
+            if (
+                previous
+                && previous.homeId === next.homeId
+                && previous.accountId === next.accountId
+                && previous.sessionId === next.sessionId
+                && areSurfaceMethodsEqual(previous.methods, next.methods)
+            ) {
+                return;
+            }
+            previousSurfaceRef.current = next;
             fireAndForget(publishDesktopAppWindowSurface(next), { tag: 'appWindow.surface' });
         };
         publish();
         const stopVisibility = subscribeSessionSurfaceVisibility(publish);
         return stopVisibility;
-    }, [scope, methods]);
+    }, [scopeServerId, scopeAccountId, methods]);
 
     React.useEffect(() => {
         if (desktopHostKind() !== 'tauri') return;
@@ -327,6 +356,16 @@ export const CurrentSessionPresentationRuntime = React.memo(function CurrentSess
                     bindingKey: `${serverAccountScopeKeySuffix(scopeLifetime.scope)}${sessionAddressKey(address)}`,
                 };
                 currentBindingKeys.add(binding.bindingKey);
+                // Background sessions without a mounted composer or presentation adapter cannot bind
+                // or apply commands; skip async scheduling unless already bound or in flight.
+                if (
+                    !boundBindings.has(binding.bindingKey)
+                    && !inFlight.has(binding.bindingKey)
+                    && !readSessionComposerPresentationTargetAtAddress(address)
+                    && !readSessionPresentationAdapterAtAddress(address)
+                ) {
+                    continue;
+                }
                 scheduleSession(binding);
             }
             for (const [bindingKey, binding] of boundBindings) {

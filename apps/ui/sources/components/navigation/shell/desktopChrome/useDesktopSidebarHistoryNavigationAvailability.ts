@@ -43,13 +43,24 @@ export function useDesktopSidebarHistoryNavigationAvailability(): DesktopSidebar
     React.useEffect(() => {
         const history = resolveBrowserHistory();
         if (!history) {
-            setAvailability(UNAVAILABLE_NAVIGATION);
+            setAvailability((previous) =>
+                previous.canNavigateBack === UNAVAILABLE_NAVIGATION.canNavigateBack
+                && previous.canNavigateForward === UNAVAILABLE_NAVIGATION.canNavigateForward
+                    ? previous
+                    : UNAVAILABLE_NAVIGATION,
+            );
             return undefined;
         }
 
         installWorkspaceBrowserHistory();
         const updateAvailability = () => {
-            setAvailability(readBrowserHistoryNavigationAvailability(history) ?? UNAVAILABLE_NAVIGATION);
+            const next = readBrowserHistoryNavigationAvailability(history) ?? UNAVAILABLE_NAVIGATION;
+            setAvailability((previous) =>
+                previous.canNavigateBack === next.canNavigateBack
+                && previous.canNavigateForward === next.canNavigateForward
+                    ? previous
+                    : next,
+            );
         };
         updateAvailability();
 

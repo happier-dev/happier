@@ -44,7 +44,8 @@ let hostActivelyViewed = true;
 let hostActivelyFocused = true;
 let watchStarted = false;
 let documentDiscarded = false;
-const listeners = new Set<() => void>();
+const viewedListeners = new Set<() => void>();
+const focusedListeners = new Set<() => void>();
 
 function readHostActivelyViewedNow(): boolean {
     return isDesktopHost() ? isDesktopMainWindowVisible() : isRuntimeActive();
@@ -58,11 +59,20 @@ function publishHostActivelyViewed(): void {
     if (documentDiscarded) return;
     const nextViewed = readHostActivelyViewedNow();
     const nextFocused = readHostActivelyFocusedNow();
-    if (hostActivelyViewed === nextViewed && hostActivelyFocused === nextFocused) return;
+    const viewedChanged = hostActivelyViewed !== nextViewed;
+    const focusedChanged = hostActivelyFocused !== nextFocused;
+    if (!viewedChanged && !focusedChanged) return;
     hostActivelyViewed = nextViewed;
     hostActivelyFocused = nextFocused;
-    for (const listener of listeners) {
-        listener();
+    if (viewedChanged) {
+        for (const listener of viewedListeners) {
+            listener();
+        }
+    }
+    if (focusedChanged) {
+        for (const listener of focusedListeners) {
+            listener();
+        }
     }
 }
 
@@ -96,9 +106,17 @@ export function readHostActivelyViewed(): boolean {
 
 export function subscribeToHostActivelyViewed(listener: () => void): () => void {
     startHostActivelyViewedWatch();
-    listeners.add(listener);
+    viewedListeners.add(listener);
     return () => {
-        listeners.delete(listener);
+        viewedListeners.delete(listener);
+    };
+}
+
+function subscribeToHostActivelyFocused(listener: () => void): () => void {
+    startHostActivelyViewedWatch();
+    focusedListeners.add(listener);
+    return () => {
+        focusedListeners.delete(listener);
     };
 }
 
@@ -117,6 +135,7 @@ type HostGatedEffect = (hostFact: boolean) => void | (() => void);
  */
 function useHostGatedEffect(
     useEffectHook: typeof React.useEffect,
+    subscribe: (listener: () => void) => () => void,
     read: () => boolean,
     effect: HostGatedEffect,
     deps: React.DependencyList,
@@ -128,7 +147,7 @@ function useHostGatedEffect(
     useEffectHook(() => {
         let current = read();
         let cleanup = latest.current(current);
-        const unsubscribe = subscribeToHostActivelyViewed(() => {
+        const unsubscribe = subscribe(() => {
             const next = read();
             if (next === current) return;
             current = next;
@@ -146,12 +165,12 @@ function useHostGatedEffect(
 
 /** `useEffect` that also re-runs on host visibility changes, receiving the current fact, without a render. */
 export function useHostActivelyViewedEffect(effect: HostGatedEffect, deps: React.DependencyList): void {
-    useHostGatedEffect(React.useEffect, readHostActivelyViewed, effect, deps);
+    useHostGatedEffect(React.useEffect, subscribeToHostActivelyViewed, readHostActivelyViewed, effect, deps);
 }
 
 /** The layout-phase form of {@link useHostActivelyViewedEffect}, for effects that must settle before paint. */
 export function useHostActivelyViewedLayoutEffect(effect: HostGatedEffect, deps: React.DependencyList): void {
-    useHostGatedEffect(React.useLayoutEffect, readHostActivelyViewed, effect, deps);
+    useHostGatedEffect(React.useLayoutEffect, subscribeToHostActivelyViewed, readHostActivelyViewed, effect, deps);
 }
 
 /**
@@ -170,10 +189,10 @@ export function readHostActivelyFocused(): boolean {
 }
 
 export function useHostActivelyFocused(): boolean {
-    return React.useSyncExternalStore(subscribeToHostActivelyViewed, readHostActivelyFocused, () => true);
+    return React.useSyncExternalStore(subscribeToHostActivelyFocused, readHostActivelyFocused, () => true);
 }
 
 /** {@link useHostActivelyViewedEffect} for the focused projection. */
 export function useHostActivelyFocusedEffect(effect: HostGatedEffect, deps: React.DependencyList): void {
-    useHostGatedEffect(React.useEffect, readHostActivelyFocused, effect, deps);
+    useHostGatedEffect(React.useEffect, subscribeToHostActivelyFocused, readHostActivelyFocused, effect, deps);
 }
