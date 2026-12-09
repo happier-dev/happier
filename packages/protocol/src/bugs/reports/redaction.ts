@@ -14,7 +14,11 @@ import { ACCOUNT_REFRESH_CREDENTIAL_V1_SOURCE } from '../../auth/refreshCredenti
 // label naming one, that starts a line follows the literal `\n`, `\t` or `\r`,
 // whose letter denies `\b`. This is the one start-of-secret boundary every
 // prefix and label rule below uses; it also admits a preceding escape.
-const SECRET_TEXT_BOUNDARY = String.raw`(?:\b|(?<=\\[nrt]))`;
+const LINE_ESCAPE_LETTERS = 'nrt';
+const SECRET_TEXT_BOUNDARY = String.raw`(?:\b|(?<=\\[${LINE_ESCAPE_LETTERS}]))`;
+function isLineEscapeLetter(character: string | undefined): boolean {
+  return character !== undefined && character.length === 1 && LINE_ESCAPE_LETTERS.includes(character);
+}
 function secretTextPattern(source: string, flags: string): RegExp {
   return new RegExp(`${SECRET_TEXT_BOUNDARY}${source}`, flags);
 }
@@ -23,6 +27,86 @@ const SECRET_TEXT_START = new RegExp(SECRET_TEXT_BOUNDARY, 'y');
 function startsSecretText(text: string, index: number): boolean {
   SECRET_TEXT_START.lastIndex = index;
   return SECRET_TEXT_START.test(text);
+}
+
+/**
+ * The backslash run of the line escape a key starts after, or 0 when it starts
+ * none. That run is how this text, at its encoding depth, writes a line break
+ * (`\n` once encoded, `\\n` twice), so the same run ends the line. The escape
+ * letter is read as part of the key run, as the boundary reads it, and a label
+ * inside a longer key (`api-key` in `x-api-key`) belongs to that key's line.
+ */
+function lineEscapeRunBefore(text: string, keyStart: number): number {
+  let letter = keyStart;
+  while (isKeyCharacter(text[letter - 1])) letter -= 1;
+  if (!isLineEscapeLetter(text[letter])) return 0;
+  let run = letter;
+  while (run > 0 && text.charCodeAt(run - 1) === 92) run -= 1;
+  return letter - run;
+}
+
+/**
+ * Where an unquoted value starting at `from` ends: at its first stop character,
+ * or, when its key opened an escaped line, at the line escape with that same
+ * backslash run. A longer or shorter run is an escaped backslash, not a line
+ * break, so it stays in the value. Each character is visited once.
+ */
+function findLineValueEnd(text: string, from: number, isStop: (character: string) => boolean, lineRun: number): number {
+  let cursor = from;
+  while (cursor < text.length) {
+    if (text.charCodeAt(cursor) === 92) {
+      const run = cursor;
+      while (text.charCodeAt(cursor) === 92) cursor += 1;
+      if (lineRun > 0 && cursor - run === lineRun && isLineEscapeLetter(text[cursor])) return run;
+      continue;
+    }
+    if (isStop(text.charAt(cursor))) return cursor;
+    cursor += 1;
+  }
+  return cursor;
+}
+
+const isLineBreak = (character: string): boolean => character === '\r' || character === '\n';
+const isWhitespace = (character: string): boolean => /\s/u.test(character);
+const isLabelValueStop = (character: string): boolean => character === '&' || isWhitespace(character);
+const isUnquotedValueStop = (character: string): boolean => character === '"' || character === "'" || isLabelValueStop(character);
+
+function findRedactedDiagnosticValueEnd(text: string, valueStart: number): number | undefined {
+  const marker = '[REDACTED]';
+  if (!text.startsWith(marker, valueStart)) return undefined;
+  const markerEnd = valueStart + marker.length;
+  const quote = readQuote(text, markerEnd);
+  if (quote?.quote !== '"') return undefined;
+  const delimiter = text[markerEnd + quote.token.length];
+  if (delimiter === ',' || delimiter === '}' || delimiter === ']') return markerEnd;
+  return undefined;
+}
+
+/**
+ * Redacts the value after each key `keyPattern` finds: the pattern matches a
+ * key and its separator, and the value runs to `findLineValueEnd`. A header or
+ * label at the start of an escaped line therefore keeps the rest of the
+ * physical line, which in a transcript is the next diagnostic line.
+ */
+function redactLineValues(
+  input: string,
+  keyPattern: RegExp,
+  isStop: (character: string) => boolean,
+  render: (match: RegExpExecArray) => string,
+): string {
+  let output = '';
+  let copyFrom = 0;
+  keyPattern.lastIndex = 0;
+  for (let match = keyPattern.exec(input); match; match = keyPattern.exec(input)) {
+    const valueStart = match.index + match[0].length;
+    const valueEnd = findRedactedDiagnosticValueEnd(input, valueStart)
+      ?? findLineValueEnd(input, valueStart, isStop, lineEscapeRunBefore(input, match.index));
+    if (valueEnd === valueStart) continue;
+    output += `${input.slice(copyFrom, match.index)}${render(match)}`;
+    copyFrom = valueEnd;
+    keyPattern.lastIndex = valueEnd;
+  }
+  return `${output}${input.slice(copyFrom)}`;
 }
 
 // Happier's own Account API tokens have a fixed minted shape, so like the vendor
@@ -44,13 +128,9 @@ const LABELLED_SECRET_KEY = new RegExp(
   'i',
 );
 
-const UNQUOTED_CREDENTIAL_VALUE = /(?:bearer|basic)\s+[^\s&]+|[^\s"'&]+/iuy;
-
-// A diagnostic string can pass through this redactor again after JSON encoding.
-// Once the marker is followed by a closing JSON quote, its escapes are structure.
-const REDACTED_JSON_LABEL_VALUE = String.raw`\[REDACTED\]\\*"(?:[,}\]]|$)`;
-const REDACTED_JSON_LABEL_VALUE_AT = new RegExp(REDACTED_JSON_LABEL_VALUE, 'y');
-const UNREDACTED_LABEL_VALUE_START = `(?!${REDACTED_JSON_LABEL_VALUE})`;
+// An unquoted credential value: a scheme-prefixed one runs over the scheme's
+// space to the next whitespace or `&`; any other one also stops at a quote.
+const UNQUOTED_CREDENTIAL_SCHEME = /(?:bearer|basic)\s+/iy;
 
 const DIAGNOSTIC_URL_PATTERN = secretTextPattern(String.raw`[a-z][a-z0-9+.-]{0,31}:\/\/[^\s"'<>]+`, 'giu');
 const DIAGNOSTIC_URL_CREDENTIAL_SUFFIXES = new Set([
@@ -111,20 +191,25 @@ function readQuote(text: string, index: number): { token: string; quote: string;
 /**
  * Where a quoted value opened by `open` ends: the offset after its closing quote,
  * or the end of the text when it never closes, so a truncated value surrenders
- * nothing. Inside the value one more escaping level applies, so a quote preceded
- * by `depth` backslashes, plus any whole number of escaped backslash pairs at that
- * level (`2 * depth + 2` each), closes it; any other run escapes the quote into
- * the value. Every character is visited once, so an unterminated run of escapes
- * stays linear, and the value has no length bound: a bound only decides how
- * long a secret must be before it is emitted verbatim.
+ * nothing. JSON escapes a double quote, so the opening one's run is the text's
+ * encoding depth: inside the value one more escaping level applies, and a quote
+ * preceded by `depth` backslashes, plus any whole number of escaped backslash
+ * pairs at that level (`2 * depth + 2` each), closes it. JSON never escapes an
+ * apostrophe, so a single quote says nothing about the depth, and any run other
+ * than the opening one is an escaped apostrophe at some depth: only that same run
+ * closes it. Any other run escapes the quote into the value. Every character is
+ * visited once, so an unterminated run of escapes stays linear, and the value
+ * has no length bound: a bound only decides how long a secret must be before it
+ * is emitted verbatim.
  */
 function findQuotedValueEnd(text: string, from: number, open: { quote: string; depth: number }): number {
+  const period = open.quote === '"' ? 2 * open.depth + 2 : Number.POSITIVE_INFINITY;
   let cursor = from;
   while (cursor < text.length) {
     const run = cursor;
     while (text.charCodeAt(cursor) === 92) cursor += 1;
     if (cursor >= text.length) return text.length;
-    if (text[cursor] === open.quote && (cursor - run) % (2 * open.depth + 2) === open.depth) return cursor + 1;
+    if (text[cursor] === open.quote && (cursor - run) % period === open.depth) return cursor + 1;
     cursor += 1;
   }
   return text.length;
@@ -141,8 +226,20 @@ function startsCredentialKey(text: string, index: number): boolean {
 }
 
 /**
- * Redacts the value of a credential assignment: a key, optionally quoted, then
- * `:` or `=`, then a quoted or unquoted value. The key only marks the candidate;
+ * Whether the quote `close` that ends the key starting at `keyStart` has its
+ * opening quote: the same quote token right before the key path the key ends,
+ * so `"db.password"` is a key and `"reset password"` is not.
+ */
+function opensQuotedKey(text: string, keyStart: number, close: string): boolean {
+  let pathStart = keyStart;
+  while (isKeyCharacter(text[pathStart - 1]) || text[pathStart - 1] === '.') pathStart -= 1;
+  const openStart = pathStart - close.length;
+  return openStart >= 0 && text.startsWith(close, openStart) && text[openStart - 1] !== '\\';
+}
+
+/**
+ * Redacts the value of a credential assignment: a key, bare or between two
+ * matching quotes, then `:` or `=`, then a quoted or unquoted value. The key only marks the candidate;
  * whether it names a credential is decided by the shared segment-aware
  * classifier, so `tokenCount` and `secretary` remain ordinary fields. A quoted
  * value is also redacted under any label a label rule below names.
@@ -189,8 +286,12 @@ function redactCredentialAssignments(input: string): string {
       continue;
     }
 
-    let separator = readQuote(input, keyEnd)?.token.length ?? 0;
-    separator += keyEnd;
+    const close = readQuote(input, keyEnd);
+    if (close && !opensQuotedKey(input, index, close.token)) {
+      index = next;
+      continue;
+    }
+    let separator = keyEnd + (close?.token.length ?? 0);
     while (isSpacing(input[separator])) separator += 1;
     if (input[separator] !== ':' && input[separator] !== '=') {
       index = next;
@@ -214,23 +315,21 @@ function redactCredentialAssignments(input: string): string {
 
     // Classify before reading the value: an unquoted value can run to the end of
     // the text, and reading it for every ordinary key would rescan that text.
-    if (!isCredentialKey(key)) {
+    if (!isCredentialKey(key) || findRedactedDiagnosticValueEnd(input, valueStart) !== undefined) {
       index = next;
       continue;
     }
-    REDACTED_JSON_LABEL_VALUE_AT.lastIndex = valueStart;
-    if (REDACTED_JSON_LABEL_VALUE_AT.test(input)) {
-      index = next;
-      continue;
-    }
-    UNQUOTED_CREDENTIAL_VALUE.lastIndex = valueStart;
-    const value = UNQUOTED_CREDENTIAL_VALUE.exec(input)?.[0];
-    if (!value || value.endsWith('[REDACTED]')) {
+    const lineRun = lineEscapeRunBefore(input, index);
+    UNQUOTED_CREDENTIAL_SCHEME.lastIndex = valueStart;
+    const scheme = UNQUOTED_CREDENTIAL_SCHEME.exec(input)?.[0].length ?? 0;
+    let valueEnd = scheme > 0 ? findLineValueEnd(input, valueStart + scheme, isLabelValueStop, lineRun) : valueStart;
+    if (valueEnd === valueStart + scheme) valueEnd = findLineValueEnd(input, valueStart, isUnquotedValueStop, lineRun);
+    if (valueEnd === valueStart || input.slice(valueStart, valueEnd).endsWith('[REDACTED]')) {
       index = next;
       continue;
     }
     output += `${input.slice(copyFrom, valueStart)}[REDACTED]`;
-    copyFrom = valueStart + value.length;
+    copyFrom = valueEnd;
     index = copyFrom;
   }
 
@@ -411,19 +510,30 @@ function redactJsonWebTokensInBase64UrlRun(run: string, text: string, runStart: 
   }
 }
 
+// A header value runs to the end of its line, a label value to whitespace or `&`.
+const AUTHORIZATION_BEARER_KEY = secretTextPattern(String.raw`authorization\s*:\s*bearer\s+`, 'gi');
+const AUTHORIZATION_BASIC_KEY = secretTextPattern(String.raw`authorization\s*:\s*basic\s+`, 'gi');
+const COOKIE_KEY = secretTextPattern(String.raw`(cookie|set-cookie)\s*:\s*`, 'gi');
+const X_API_KEY_KEY = secretTextPattern(String.raw`x-api-key\s*:\s*`, 'gi');
+const LABELLED_SECRET_KEY_LABEL = secretTextPattern(String.raw`(${LABELLED_SECRET_KEY_SOURCE})\s*[:=]\s*`, 'gi');
+const NPMRC_SECRET_KEY_LABEL = secretTextPattern(String.raw`(${NPMRC_SECRET_KEY_SOURCE})\s*=\s*`, 'gi');
+const AWS_SECRET_KEY_LABEL = secretTextPattern(String.raw`(${AWS_SECRET_KEY_SOURCE})\s*[:=]\s*`, 'gi');
+// A Saved Secret reference (`happier:shared-secret:v1:<resource>`) names stored
+// material; it is not the material, and rewriting it breaks every reuse.
+const SECRET_WORD_KEY_LABEL = secretTextPattern(String.raw`(?<!happier:shared-)(${SECRET_WORD_KEY_SOURCE})\s*[:=]\s*`, 'gi');
+
 function redactKnownSensitiveText(input: string): string {
-  return redactCredentialAssignments(
-    redactSensitiveDiagnosticUrls(input)
-      .replace(secretTextPattern(String.raw`authorization\s*:\s*bearer\s+[^\r\n]+`, 'gi'), 'authorization: bearer [REDACTED]')
-      .replace(secretTextPattern(String.raw`authorization\s*:\s*basic\s+[^\r\n]+`, 'gi'), 'authorization: basic [REDACTED]'),
-  )
-    .replace(secretTextPattern(String.raw`bearer\s+[A-Za-z0-9._~+/=-]+`, 'gi'), 'Bearer [REDACTED]')
-    .replace(secretTextPattern(String.raw`(cookie|set-cookie)\s*:\s*[^\r\n]+`, 'gi'), (_match, key: string) => `${key.toLowerCase()}: [REDACTED]`)
-    .replace(secretTextPattern(String.raw`x-api-key\s*:\s*[^\r\n]+`, 'gi'), 'x-api-key: [REDACTED]')
-    .replace(secretTextPattern(String.raw`(${LABELLED_SECRET_KEY_SOURCE})\s*[:=]\s*${UNREDACTED_LABEL_VALUE_START}[^\s&]+`, 'gi'), (_match, key: string) => `${key}: [REDACTED]`)
-    // Legacy npmrc credentials carry no value prefix of their own, and the leading
-    // underscore keeps the generic `password`/`token` rules from ever reaching them.
-    .replace(secretTextPattern(String.raw`(${NPMRC_SECRET_KEY_SOURCE})\s*=\s*${UNREDACTED_LABEL_VALUE_START}\S+`, 'gi'), (_match, key: string) => `${key}=[REDACTED]`)
+  let text = redactSensitiveDiagnosticUrls(input);
+  text = redactLineValues(text, AUTHORIZATION_BEARER_KEY, isLineBreak, () => 'authorization: bearer [REDACTED]');
+  text = redactLineValues(text, AUTHORIZATION_BASIC_KEY, isLineBreak, () => 'authorization: basic [REDACTED]');
+  text = redactCredentialAssignments(text)
+    .replace(secretTextPattern(String.raw`bearer\s+[A-Za-z0-9._~+/=-]+`, 'gi'), 'Bearer [REDACTED]');
+  text = redactLineValues(text, COOKIE_KEY, isLineBreak, (match) => `${(match[1] ?? '').toLowerCase()}: [REDACTED]`);
+  text = redactLineValues(text, X_API_KEY_KEY, isLineBreak, () => 'x-api-key: [REDACTED]');
+  text = redactLineValues(text, LABELLED_SECRET_KEY_LABEL, isLabelValueStop, (match) => `${match[1]}: [REDACTED]`);
+  // Legacy npmrc credentials carry no value prefix of their own, and the leading
+  // underscore keeps the generic `password`/`token` rules from ever reaching them.
+  text = redactLineValues(text, NPMRC_SECRET_KEY_LABEL, isWhitespace, (match) => `${match[1]}=[REDACTED]`)
     // `scheme://user:secret@host` puts a live credential in an otherwise ordinary
     // clone/fetch/registry failure. Only the userinfo component is replaced, so the
     // host and path that make the failure diagnosable survive. The scheme length is
@@ -434,15 +544,13 @@ function redactKnownSensitiveText(input: string): string {
     .replace(
       secretTextPattern(String.raw`[a-z][a-z0-9+.-]{0,31}:\/\/[^\s/]+@`, 'gi'),
       (match) => `${match.slice(0, match.indexOf('://') + 3)}[REDACTED]@`,
-    )
-    .replace(
-      secretTextPattern(String.raw`(${AWS_SECRET_KEY_SOURCE})\s*[:=]\s*${UNREDACTED_LABEL_VALUE_START}[^\s&]+`, 'gi'),
-      (_match, key: string) => `${key}: [REDACTED]`,
-    )
+    );
+  text = redactLineValues(text, AWS_SECRET_KEY_LABEL, isLabelValueStop, (match) => `${match[1]}: [REDACTED]`);
+  text = text
     .replace(
       JSON_WEB_TOKEN_RUN_PATTERN,
-      (_match, delimiter: string, run: string, offset: number, text: string) =>
-        `${delimiter}${redactJsonWebTokensInBase64UrlRun(run, text, offset + delimiter.length)}`,
+      (_match, delimiter: string, run: string, offset: number, source: string) =>
+        `${delimiter}${redactJsonWebTokensInBase64UrlRun(run, source, offset + delimiter.length)}`,
     )
     .replace(ACCOUNT_API_TOKEN_BEARER_V1_TEXT_PATTERN, '[REDACTED]')
     .replace(ACCOUNT_API_TOKEN_CREDENTIAL_V1_TEXT_PATTERN, '[REDACTED]')
@@ -491,19 +599,17 @@ function redactKnownSensitiveText(input: string): string {
     .replace(
       /(-----BEGIN [A-Z0-9 ]{0,32}?PRIVATE KEY-----)[\s\S]*?(?=-----END|$)/g,
       '$1\n[REDACTED]\n',
-    )
-    // Every rule above names its value: by prefix, by label, or by envelope. A
-    // bare AWS secret access key carries none of those, and the only shape it
-    // has is a 40-character mixed-alphabet run — which this repository's own
-    // `…V1`/`…Schema` naming convention produces by the hundred. Judging that
-    // shape destroyed 216 distinct real first-party identifiers across 1,350
-    // tracked source lines, including the file and type names a compile failure
-    // must be able to state, so the shape is not evidence and no guard makes it
-    // evidence. A labelled `aws_secret_access_key=` value stays redacted by the
-    // rule above; a label-free one is now reported verbatim.
-    // A Saved Secret reference (`happier:shared-secret:v1:<resource>`) names stored
-    // material; it is not the material, and rewriting it breaks every reuse.
-    .replace(secretTextPattern(String.raw`(?<!happier:shared-)(${SECRET_WORD_KEY_SOURCE})\s*[:=]\s*[^\s&]+`, 'gi'), (_match, key: string) => `${key}: [REDACTED]`);
+    );
+  // Every rule above names its value: by prefix, by label, or by envelope. A
+  // bare AWS secret access key carries none of those, and the only shape it
+  // has is a 40-character mixed-alphabet run — which this repository's own
+  // `…V1`/`…Schema` naming convention produces by the hundred. Judging that
+  // shape destroyed 216 distinct real first-party identifiers across 1,350
+  // tracked source lines, including the file and type names a compile failure
+  // must be able to state, so the shape is not evidence and no guard makes it
+  // evidence. A labelled `aws_secret_access_key=` value stays redacted by the
+  // rule above; a label-free one is now reported verbatim.
+  return redactLineValues(text, SECRET_WORD_KEY_LABEL, isLabelValueStop, (match) => `${match[1]}: [REDACTED]`);
 }
 
 /**

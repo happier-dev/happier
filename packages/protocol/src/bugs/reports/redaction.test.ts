@@ -698,6 +698,12 @@ describe('every rule redacts its secret in every context a transcript produces',
     ['URL userinfo', null, 'https://fakeuser:fakeUserinfoPw01@git.example.test/r.git', 'fakeUserinfoPw01', 'git.example.test'],
     ['quoted credential assignment', 'secretKey', '"fakeSecretKeyValue01"', 'fakeSecretKeyValue01', 'secretKey'],
     ['unquoted credential assignment', 'secretKey', 'fakeSecretKeyValue02', 'fakeSecretKeyValue02', 'secretKey'],
+    // A quoted value holding the other quote character and an escaped quote of
+    // its own: JSON escapes the double quote but never the apostrophe.
+    ['single-quoted credential assignment', 'secretKey', `'fake\\'q"x fakeSingleTail01'`, 'fakeSingleTail01', 'secretKey'],
+    ['double-quoted credential assignment', 'secretKey', `"fake\\"q'x fakeDoubleTail01"`, 'fakeDoubleTail01', 'secretKey'],
+    ['single-quoted password label', 'password', `'fake\\'q"x fakeSinglePw01'`, 'fakeSinglePw01', 'password'],
+    ['double-quoted password label', 'password', `"fake\\"q'x fakeDoublePw01"`, 'fakeDoublePw01', 'password'],
     ['authorization bearer', 'authorization', 'bearer fakeAuthBearer01', 'fakeAuthBearer01', 'authorization'],
     ['authorization basic', 'authorization', 'basic ZmFrZUJhc2ljMDE=', 'ZmFrZUJhc2ljMDE', 'authorization'],
     ['bearer', 'header', 'Bearer fakeBearerValue01', 'fakeBearerValue01', 'Bearer'],
@@ -736,14 +742,28 @@ describe('every rule redacts its secret in every context a transcript produces',
     label === null ? { output: value } : { [unquoted(label)]: unquoted(value) }
   );
   const assigned = (separator: string) => ([, label, value]: Row): string => `run ${label ?? 'SECRET_ENV'}${separator}${value} done`;
-  const contexts: readonly (readonly [string, (row: Row) => string])[] = [
+  // Text JSON-encoded `times` over: the line after the secret, `fake diagnostic
+  // line`, sits on the same physical line, and `tail` is how that text ends.
+  const encoded = (text: string, times: number): string => (
+    times === 0 ? text : encoded(JSON.stringify(text), times - 1)
+  );
+  const escapedLine = (whitespace: string, times: number) => ({
+    render: (row: Row): string => encoded(`a${whitespace}${written(row)}${whitespace}fake diagnostic line`, times),
+    tail: Array.from({ length: times }).reduce<string>((text) => JSON.stringify(text).slice(1), `${whitespace}fake diagnostic line`),
+  });
+  const escapedNewline = escapedLine('\n', 1);
+  const escapedTab = escapedLine('\t', 1);
+  const escapedCarriageReturn = escapedLine('\r', 1);
+  const escapedNewlineTwice = escapedLine('\n', 2);
+  const contexts: readonly (readonly [string, (row: Row) => string, string?])[] = [
     ['raw', (row) => `run failed: ${written(row)} next`],
     ['start of text', (row) => `${written(row)} next`],
     ['end of text', (row) => `run failed: ${written(row)}`],
     ['after a newline', (row) => `a\n${written(row)}\nb`],
-    ['after an escaped newline', (row) => JSON.stringify(`a\n${written(row)}\nb`)],
-    ['after an escaped tab', (row) => JSON.stringify(`a\t${written(row)}\tb`)],
-    ['after an escaped carriage return', (row) => JSON.stringify(`a\r${written(row)}\rb`)],
+    ['after an escaped newline', escapedNewline.render, escapedNewline.tail],
+    ['after an escaped tab', escapedTab.render, escapedTab.tail],
+    ['after an escaped carriage return', escapedCarriageReturn.render, escapedCarriageReturn.tail],
+    ['after a newline escaped twice', escapedNewlineTwice.render, escapedNewlineTwice.tail],
     ['JSON field', (row) => JSON.stringify(field(row))],
     ['JSON encoded once', (row) => JSON.stringify(JSON.stringify(field(row)))],
     ['JSON encoded twice', (row) => JSON.stringify(JSON.stringify(JSON.stringify(field(row))))],
@@ -757,12 +777,15 @@ describe('every rule redacts its secret in every context a transcript produces',
 
   it.each(rules.flatMap((rule) => contexts
     .filter(([context]) => appliesTo(rule[0], context))
-    .map(([context, render]) => [rule[0], context, render(rule), rule[3], rule[4]] as const)))(
+    .map(([context, render, tail]) => [rule[0], context, render(rule), rule[3], rule[4], rule[1] === null ? undefined : tail] as const)))(
     '%s: %s',
-    (_rule, _context, input, secret, readable) => {
+    (_rule, _context, input, secret, readable, tail) => {
       const redacted = redactBugReportSensitiveText(input);
       expect(redacted).not.toContain(secret);
       if (readable !== null) expect(redacted).toContain(readable);
+      // A header, label or assignment value ends where its escaped line does, so
+      // the diagnostic text after it on the same physical line survives.
+      if (tail !== undefined) expect(redacted.endsWith(tail)).toBe(true);
     },
   );
 
@@ -778,6 +801,13 @@ describe('every rule redacts its secret in every context a transcript produces',
     ['base64url prose', null, 'eyJhbGciOiJIUzI1NiJ9.short.tooshort'],
     ['uuid', null, '3f2504e0-4f89-11d3-9a0c-0305e82c3301'],
     ['Windows path', null, 'C:\\Users\\alice\\notes.txt'],
+    // A key is judged whole: one that merely ends in or contains a secret word is
+    // not a credential key.
+    ['multi-word key ending in a secret word', '"reset password"', '"ordinary value"'],
+    ['multi-word key containing a secret word', '"password hint"', '"ordinary value"'],
+    ['multi-word key ending in token', '"the token"', '"ordinary value"'],
+    ['multi-word key ending in a label', '"oauth client_secret"', '"ordinary value"'],
+    ['single-quoted multi-word key', "'reset password'", "'ordinary value'"],
   ];
   it.each(ordinary.flatMap((row) => contexts.map(([context, render]) => [row[0], context, render(row)] as const)))(
     'keeps %s in %s',
