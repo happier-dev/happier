@@ -1,4 +1,4 @@
-import { CODEX_FORWARD_STREAM_VECTOR_CURSOR_KIND, CODEX_BACKWARD_STREAM_VECTOR_CURSOR_KIND } from '@happier-dev/protocol/sessions/external/legacyDirectSessionWireSchemasV1';
+import { CODEX_FORWARD_STREAM_VECTOR_CURSOR_KIND, CODEX_BACKWARD_STREAM_VECTOR_CURSOR_KIND } from './cursorKinds.js';
 import { expandHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { createCodexNativeAppServerClient } from '../../../runtime/appServer/client.js';
 import { resolveCodexRuntimeStore } from '../../../auth/services/state/sharing/files.js';

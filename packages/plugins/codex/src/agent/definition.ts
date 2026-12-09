@@ -1,4 +1,4 @@
-import { CODEX_BACKWARD_STREAM_VECTOR_CURSOR_KIND, CODEX_FORWARD_STREAM_VECTOR_CURSOR_KIND } from '@happier-dev/protocol/sessions/external/legacyDirectSessionWireSchemasV1';
+import { CODEX_BACKWARD_STREAM_VECTOR_CURSOR_KIND, CODEX_FORWARD_STREAM_VECTOR_CURSOR_KIND } from './surfaces/sessions/external/cursorKinds.js';
 import { codexStateSharingDescriptor } from './auth/services/state/sharing/descriptor.js';
 import { CODEX_NATIVE_HOME, CODEX_CONNECTED_SERVICE_HOME_DIRECTORY_NAME } from './nativeHome.js';
 import type { PluginCustomAgentDeclaration } from '@happier-dev/plugin-sdk/agents';

@@ -3,9 +3,6 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import { ExternalSessionsRpcErrorCodeSchema } from './rpcErrorCodes.js';
 
-export const CODEX_FORWARD_STREAM_VECTOR_CURSOR_KIND = 'codexForwardStreamVector' as const;
-export const CODEX_BACKWARD_STREAM_VECTOR_CURSOR_KIND = 'codexBackwardStreamVector' as const;
-
 export const ExternalSessionTakeoverRequestSchema = lazyZodSchema(() => z.looseObject({
     machineId: z.string().check(z.minLength(1)),
     sessionId: z.string().check(z.minLength(1)),

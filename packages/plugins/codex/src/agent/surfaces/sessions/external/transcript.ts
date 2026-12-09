@@ -1,6 +1,6 @@
-import { CODEX_FORWARD_STREAM_VECTOR_CURSOR_KIND } from '@happier-dev/protocol/sessions/external/legacyDirectSessionWireSchemasV1';
 import { z } from 'zod/mini';
 
+import { CODEX_FORWARD_STREAM_VECTOR_CURSOR_KIND } from './cursorKinds.js';
 
 type CodexAppServerForwardCursorV2 = Readonly<{
   v: 2;
