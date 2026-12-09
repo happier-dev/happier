@@ -5,7 +5,7 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { createCliActionApprovalPresenter } from '@/cli/actions/approvalPrompt';
+import { createCliActionApprovalPresenter } from '@/cli/actions/createCliActionApprovalPresenter';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createCommittedContributedActionInvoker, listRuntimeContributedActionDefinitions } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import type { PluginActionsServiceSeed } from '@/plugins/runtime/invocation/services/actions';

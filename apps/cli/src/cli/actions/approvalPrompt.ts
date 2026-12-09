@@ -1,4 +1,3 @@
-import { stripVTControlCharacters } from 'node:util';
 import { HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { AccountErasureReviewV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
@@ -11,7 +10,7 @@ import type { SessionControlJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
 import { isInteractiveTerminal } from '@/terminal/prompts/promptInput';
 
-const terminalText = (value: string) => stripVTControlCharacters(value).replace(/\p{Cc}/gu, ' ');
+import { terminalText, type CliActionApprovalPresenterOptions } from './createCliActionApprovalPresenter';
 
 function versionLabel(revision: DeploymentReviewRevisionV1): string {
   return revision.kind === 'repository' ? revision.sha.slice(0, 7) : `stored revision ${revision.contentRevision}`;
@@ -88,53 +87,41 @@ async function describeApprovalPrompt(
   return describeActionSummaryPrompt(actionId, getInput, prompt);
 }
 
-/** Both CLI entry points present Ask while the originating call retains custody. */
-export function createCliActionApprovalPresenter(options: Readonly<{
-  actionId: string;
-  json: boolean;
-  envelopeKind: string;
-  approve?: boolean;
-  getInput?: () => unknown;
-}>): CliApprovalRequestedHandler {
-  const present: CliApprovalRequestedHandler = async (artifactId, signal, decide, readPreview) => {
-    const preview = options.actionId === HOME_ACCOUNTS_DELETE_ACTION_ID_V1 ? await readPreview?.() : null;
-    const erasure = AccountErasureReviewV1Schema.safeParse(readRecord(preview).accountErasure);
-    if (options.json) console.error(JSON.stringify({ v: 1, ok: true, kind: options.envelopeKind,
-      data: { kind: 'approval_request_created', artifactId, actionId: options.actionId,
-        ...(erasure.success ? { accountErasure: erasure.data } : {}) },
-    } satisfies SessionControlJsonEnvelope));
-    else {
-      console.error(`Awaiting approval ${artifactId} — approve in the app`);
-      if (erasure.success) for (const { name, memberCount } of erasure.data.sharedEnvironments) {
-        console.error(`${terminalText(name)} will be deleted. ${memberCount} other ${memberCount === 1 ? 'member will' : 'members will'} lose access.`);
-      }
+export async function presentCliActionApproval(
+  options: CliActionApprovalPresenterOptions,
+  ...[artifactId, signal, decide, readPreview]: Parameters<CliApprovalRequestedHandler>
+): Promise<Awaited<ReturnType<CliApprovalRequestedHandler>>> {
+  const preview = options.actionId === HOME_ACCOUNTS_DELETE_ACTION_ID_V1 ? await readPreview?.() : null;
+  const erasure = AccountErasureReviewV1Schema.safeParse(readRecord(preview).accountErasure);
+  if (options.json) console.error(JSON.stringify({ v: 1, ok: true, kind: options.envelopeKind,
+    data: { kind: 'approval_request_created', artifactId, actionId: options.actionId,
+      ...(erasure.success ? { accountErasure: erasure.data } : {}) },
+  } satisfies SessionControlJsonEnvelope));
+  else {
+    console.error(`Awaiting approval ${artifactId} — approve in the app`);
+    if (erasure.success) for (const { name, memberCount } of erasure.data.sharedEnvironments) {
+      console.error(`${terminalText(name)} will be deleted. ${memberCount} other ${memberCount === 1 ? 'member will' : 'members will'} lose access.`);
     }
-    let approve = options.approve === true;
-    if (!approve) {
-      // Only a person at this terminal decides here. Without one, or when the
-      // prompt fails, the request stays open for another surface to decide.
-      if (!isInteractiveTerminal()) return;
-      try {
-        const prompt = await describeApprovalPrompt(options.actionId, signal, readPreview, options.getInput);
-        if (!prompt) return;
-        approve = await promptConfirmYesNo(prompt, { default: 'no', signal });
-      } catch (error) {
-        if (signal.aborted) throw error;
-        // Terminal Ctrl+C retires this wait without deciding the durable Ask.
-        if (error instanceof Error && error.name === 'AbortError') {
-          return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-        }
-        return;
+  }
+  let approve = options.approve === true;
+  if (!approve) {
+    // Only a person at this terminal decides here. Without one, or when the
+    // prompt fails, the request stays open for another surface to decide.
+    if (!isInteractiveTerminal()) return;
+    try {
+      const prompt = await describeApprovalPrompt(options.actionId, signal, readPreview, options.getInput);
+      if (!prompt) return;
+      approve = await promptConfirmYesNo(prompt, { default: 'no', signal });
+    } catch (error) {
+      if (signal.aborted) throw error;
+      // Terminal Ctrl+C retires this wait without deciding the durable Ask.
+      if (error instanceof Error && error.name === 'AbortError') {
+        return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
       }
+      return;
     }
-    const decision = await decide(approve ? 'approve' : 'reject');
-    return !approve && decision.ok
-      ? { ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' } : decision;
-  };
-  return Object.assign(present, { presentPendingChild: (approval: { actionId: string; artifactId: string }, requestId: string) => {
-    if (options.json) console.error(JSON.stringify({ v: 1, ok: true, kind: options.envelopeKind,
-      data: { kind: 'approval_pending', actionId: approval.actionId, artifactId: approval.artifactId, requestId, approveIn: 'app' },
-    } satisfies SessionControlJsonEnvelope));
-    else console.error(`Waiting for ${terminalText(approval.actionId)} approval ${terminalText(approval.artifactId)}. Approve it in the app Inbox to continue.`);
-  } });
+  }
+  const decision = await decide(approve ? 'approve' : 'reject');
+  return !approve && decision.ok
+    ? { ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' } : decision;
 }

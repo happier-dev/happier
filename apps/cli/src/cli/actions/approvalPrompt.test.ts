@@ -1,6 +1,6 @@
 import { PassThrough } from 'node:stream';
 import { stripVTControlCharacters } from 'node:util';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 // test-policy-boundary: the controlling terminal is an OS device; a CLI child with
 // stdin from /dev/null and no /dev/tty is the non-interactive shape under test.
@@ -14,7 +14,7 @@ vi.mock('node:fs', async (importOriginal) => {
   };
 });
 
-import { createCliActionApprovalPresenter } from './approvalPrompt';
+import { createCliActionApprovalPresenter } from './createCliActionApprovalPresenter';
 
 const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
 const stdoutTty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
@@ -41,6 +41,11 @@ afterEach(() => {
 });
 
 describe('CLI Action approval presenter', () => {
+  beforeAll(async () => {
+    // Load the presentation code before replacing the process terminal streams.
+    await import('./approvalPrompt');
+  });
+
   it.each([
     {
       review: { platformRollback: {

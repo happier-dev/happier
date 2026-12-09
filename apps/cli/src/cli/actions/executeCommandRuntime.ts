@@ -466,7 +466,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
       serverFeaturesSnapshotPromise ??= serverFeaturesStore.refresh();
       return serverFeaturesSnapshotPromise;
     };
-    const { createCliActionApprovalPresenter } = await import('./approvalPrompt');
+    const { createCliActionApprovalPresenter } = await import('./createCliActionApprovalPresenter');
     const executorOptions = {
       credentials,
       shareAccountEncryptionModeCache: true,

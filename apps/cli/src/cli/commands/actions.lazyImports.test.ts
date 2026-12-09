@@ -104,7 +104,9 @@ describe('Action command loading', () => {
       process.env.HAPPIER_SERVER_URL = 'http://127.0.0.1:' + server.address().port;
       let unrelatedLoads = 0;
       let heavyModuleLoads = 0;
+      let approvalPromptLoads = 0;
       const hooks = registerHooks({ load(url, context, next) {
+        if (url.endsWith('/approvalPrompt.ts')) approvalPromptLoads++;
         if (url.endsWith('/installedWorkflowActionAuthorization.ts')) unrelatedLoads++;
         if (url.endsWith('/createCliActionExecutorFromCredentials.ts') || url.endsWith('/createCliActionExecutor.ts')) heavyModuleLoads++;
         return next(url, context);
@@ -119,7 +121,7 @@ describe('Action command loading', () => {
           readCredentialsFn: async () => ({ token, encryption: null, credentialProvenance: 'stored_session' }),
         });
         process.exitCode = 0;
-        console.log(JSON.stringify({ requests, intentReads, unrelatedLoads, heavyModuleLoads }));
+        console.log(JSON.stringify({ requests, intentReads, unrelatedLoads, heavyModuleLoads, approvalPromptLoads }));
       } finally {
         hooks.deregister();
         server.closeAllConnections();
@@ -133,7 +135,7 @@ describe('Action command loading', () => {
     ], { cwd: repo, env: { ...process.env, TSX_TSCONFIG_PATH: resolve(repo, 'apps/cli/tsconfig.json') } });
     const [envelope, census] = stdout.trim().split('\n');
     expect(JSON.parse(envelope!), census).toMatchObject({ ok: true });
-    expect(JSON.parse(census!)).toEqual({ requests: ['action.spec.get', 'action.invoke'], intentReads: 1, unrelatedLoads: 0, heavyModuleLoads: 1 });
+    expect(JSON.parse(census!)).toEqual({ requests: ['action.spec.get', 'action.invoke'], intentReads: 1, unrelatedLoads: 0, heavyModuleLoads: 1, approvalPromptLoads: 0 });
   }, 120_000);
 
   it('does not load the Protocol root or execution kernel for a cancelled inbox.get', async () => {
