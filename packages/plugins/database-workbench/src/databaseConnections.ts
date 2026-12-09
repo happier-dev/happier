@@ -411,7 +411,7 @@ export async function admitConnection(target: DatabaseTargetV1, access: Database
     if (!decision.ok) throw new PluginError({ code: decision.refusal });
     // Team members read through the shared read-only login whenever the owner shared one.
     const savedSecretRef = owned ? row.value.savedSecretRef : row.value.teamReadSecretRef ?? row.value.savedSecretRef;
-    return { value: row.value, facts, savedSecretRef };
+    return { value: row.value, facts, savedSecretRef, canSetAgentAccess: owned };
 }
 
 export async function resolveConnection(target: DatabaseTargetV1, access: DatabaseOperationClassV1,
@@ -430,10 +430,9 @@ export async function resolveConnection(target: DatabaseTargetV1, access: Databa
 }
 
 export async function updateConnectionAccess(ref: DatabaseConnectionRefV1, agentAccess: DatabaseAgentAccessV1, context: PluginInvocationContext) {
-    const collection = requireDatabaseConnectionCollection(context);
-    const { signal } = context;
-    const row = await collection.get(ref.connectionId, { signal });
-    if (!row || row.value.ownerAccountId !== ref.ownerAccountId) throw new PluginError({ code: 'database_target_unavailable' });
-    if (row.value.agentAccess !== agentAccess) await collection.put({ ...row.value, agentAccess }, { expectedRevision: row.revision, signal });
+    const { collection, row } = await ownedConnection(ref, context);
+    if (row.value.agentAccess !== agentAccess) {
+        await collection.put({ ...row.value, agentAccess }, { expectedRevision: row.revision, signal: context.signal });
+    }
     return agentAccess;
 }

@@ -3,10 +3,15 @@ import { projectZodProtocolSchema } from '@happier-dev/protocol/plugins/actions/
 import type { ProtocolComposableSchema, ProtocolSchemaInput } from '../protocol/protocolFacade.js';
 import { DatabaseAccessSummaryV1Schema, DatabaseAgentAccessV1Schema } from './schemas/databaseAccess.js';
 
-/** Machine-local targets carry their stored level. Deployment targets name the Environment that owns it. */
+/** The result names the policy owner and carries the access summary for the current requester. */
 const accessReadResult = z.discriminatedUnion('setBy', [
     z.strictObject({
         setBy: z.literal('machine'),
+        agentAccess: DatabaseAgentAccessV1Schema,
+        access: DatabaseAccessSummaryV1Schema,
+    }),
+    z.strictObject({
+        setBy: z.literal('connectionOwner'),
         agentAccess: DatabaseAgentAccessV1Schema,
         access: DatabaseAccessSummaryV1Schema,
     }),

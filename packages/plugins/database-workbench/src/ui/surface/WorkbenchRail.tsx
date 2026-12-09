@@ -105,6 +105,14 @@ export function AccessWord(
         {open && selected.status === 'loading' ? <LoadingState layout="line" rows={1} /> : null}
         {open && !unavailable && selected.value?.setBy === 'machine'
           ? <MachineAgentAccess key={targetKey} targetKey={targetKey} level={selected.value.agentAccess} /> : null}
+        {open && !unavailable && selected.value?.setBy === 'connectionOwner'
+          ? <Stack gap="small">
+            <Field label={translate('plugins.database.access.agents', 'Agents')}>
+              <Text value={databaseAgentAccessLabels(translate)[selected.value.agentAccess]} />
+            </Field>
+            <Text tone="secondary" variant="meta"
+              value={translate('plugins.database.access.setByConnectionOwner', 'Agent access is managed by the connection owner.')} />
+          </Stack> : null}
         {open && !unavailable && policy && environmentTarget ? host?.renderEnvironmentAccessSettings?.({
           target: environmentTarget, policy,
         }) ?? <Text tone="secondary" variant="meta"

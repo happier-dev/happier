@@ -231,7 +231,8 @@ export const plugin = definePlugin({
                 return { setBy: 'machine', agentAccess: admitted.agentAccess, access: admitted.access };
             }
             const admitted = await admitConnection(input.target, 'read', connectionActionContext(context));
-            return { setBy: 'machine', agentAccess: admitted.value.agentAccess, access: summarizeDatabaseAccessV1(admitted.facts) };
+            return { setBy: admitted.canSetAgentAccess ? 'machine' : 'connectionOwner',
+                agentAccess: admitted.value.agentAccess, access: summarizeDatabaseAccessV1(admitted.facts) };
         },
         async setAccess(input, context) {
             const agentAccess = input.target.kind === 'worktree'

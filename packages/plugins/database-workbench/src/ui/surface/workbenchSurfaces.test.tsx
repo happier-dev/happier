@@ -33,6 +33,9 @@ import {
   DATABASE_CONNECTION_SHARED_SECRET_ID, DATABASE_CONNECTION_SHARED_SECRET_PURPOSE, DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1,
 } from '../../actionIdsDatabaseConnections.js';
 import { createMemoryDaemonStorageFixture } from '../../daemonStorage.testkit.js';
+import { createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture } from '../../accountCollections.testkit.js';
+import { databaseConnections } from '../../databaseConnections.js';
+import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '../../resources.js';
 import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/actionExecutor';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
@@ -1770,6 +1773,57 @@ describe('Database workbench surfaces', () => {
     } finally {
       await fixture.dispose();
     }
+  });
+
+  it.each(['view', 'edit'] as const)('shows shared connection policy without owner controls for a %s grant', async grant => {
+    const target = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'shared' } as const;
+    const connected = { ...descriptor, target };
+    const localId = databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1);
+    const daemon = daemonAnswers([connected]);
+    const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: plugin.manifest.id });
+    const recipientCollection = { ...collection, sharing: { ...collection.sharing,
+      async get({ ownerAccountId, rowId }: Parameters<typeof collection.sharing.get>[0]) {
+        expect({ ownerAccountId, rowId }).toEqual({ ownerAccountId: target.ownerAccountId, rowId: target.connectionId });
+        return {
+          ownerAccountId, rowId, revision: 1, access: grant,
+          value: { ownerAccountId, connectionId: rowId, label: connected.label, engine: connected.engine,
+            placement: 'machine' as const, savedSecretRef: 'fixture-secret-ref', agentAccess: 'read' as const },
+        };
+      },
+    } };
+    const account: PluginAccountStorageScope = {
+      get kv(): never { throw new Error('Expected the connection Collection'); },
+      collection(declaration) { return resolveWorkbenchAccountCollectionFixture(declaration, databaseConnections, recipientCollection); },
+    };
+    const host = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
+      services: { storage: { ...createMemoryDaemonStorageFixture().storage, account } },
+    });
+    const readAccess = vi.fn((input: JsonValue) => host.invokeAction(localId, input, {
+      requesterAccount: { accountId: 'recipient' }, authority: 'present_user', agentCaller: false, surface: 'ui',
+    }));
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'recipient-access', mountNonce: 'recipient-access' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={{
+        renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null,
+        renderPopover: input => phoneSheet(input, 240),
+      }}>{renderPage(context)}</PluginUiHostPresentationScope>,
+      subPath: encodeWorkbenchRootSubPath(target),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(connected), executeAction: request =>
+        request.action === localId ? readAccess(request.input ?? null) : daemon(request) },
+    });
+    try {
+      await act(async () => fixture.press(await fixture.getByRole('button', { name: 'Read only' })));
+      await settle(20);
+      expect(readAccess).toHaveBeenCalledWith({ target });
+      await expect(readAccess.mock.results[0]?.value).resolves.toMatchObject({ agentAccess: 'read', access: { canRead: true, canWrite: grant === 'edit' } });
+      expect((await fixture.getAllByRole('button')).find(button => button.name?.startsWith('Agents'))).toBeUndefined();
+      expect(await fixture.queryByRole('button', { name: 'Save' })).toBeUndefined();
+      expect(await fixture.getByText('Agent access is managed by the connection owner.')).toBeTruthy();
+    } finally { await fixture.dispose(); await host.dispose(); }
   });
 
   it('reads Environment access on demand and carries a registered handler refusal to the access sheet', async () => {
