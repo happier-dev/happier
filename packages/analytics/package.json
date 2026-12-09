@@ -1,6 +1,7 @@
 {
   "name": "@happier-dev/analytics",
   "version": "0.1.0",
+  "private": false,
   "description": "Zero-dependency, non-blocking product analytics client for Happier Analytics (Web, React Native, Desktop, Node, CLI).",
   "publishConfig": {
     "access": "public"
