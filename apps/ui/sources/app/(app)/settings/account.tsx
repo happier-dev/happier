@@ -160,6 +160,11 @@ export const WorkspaceRouteBody = React.memo(() => {
     });
     const cancelOnEscape = (event: { nativeEvent: { key: string } }) => { if (event.nativeEvent.key === 'Escape') cancelProfileEditor(); };
 
+    const bindErasureRecovery = (recovery?: { label: string; href: Parameters<typeof router.push>[0] }) => recovery && {
+        label: recovery.label,
+        onPress: () => { if (accountExecution.isCurrent()) router.push(recovery.href); },
+    };
+
     const executeLeavingAction = async (actionId: 'account.signOut' | 'account.credentials.forgetAll' | 'account.delete') => {
         if (!accountScope) throw new Error('Account is unavailable');
         const outcome = await accountExecution.execute(actionId, { ...accountScope,
@@ -188,7 +193,8 @@ export const WorkspaceRouteBody = React.memo(() => {
                 }
                 if (!accountExecution.isCurrent()) return;
             }
-            let recovery: { label: string; onPress: () => void } | undefined;
+            const notice = accountErasureFailureNotice(error, environment);
+            let recovery = bindErasureRecovery(notice.recovery);
             if (environment && environmentId && binding && deploymentRecovery) {
                 const { nextAction, blocker } = deploymentRecovery;
                 const address = { environmentId, serverId: binding.scope.serverId, projectSourceId: environment.projectSourceId };
@@ -198,13 +204,12 @@ export const WorkspaceRouteBody = React.memo(() => {
                     const href = buildDeploymentEnvironmentHref(detach
                         ? { ...address, tab: 'settings', detachTargetLinkId: detach }
                         : { ...address, tab: 'history', deploymentId: blocker.deploymentId });
-                    recovery = {
+                    recovery = bindErasureRecovery({
                         label: t(detach ? 'homeGovernance.erasureDetachTarget' : 'homeGovernance.erasureViewDeployment'),
-                        onPress: () => { if (accountExecution.isCurrent()) router.push(href); },
-                    };
+                        href,
+                    });
                 }
             }
-            const notice = accountErasureFailureNotice(error, environment);
             alertActionFailure({ title: notice.title, reason: notice.body, code: outcome.errorCode,
                 requestId: outcome.requestId, context: readSafeFailureDetails(outcome.details), recovery });
             return;
@@ -229,7 +234,12 @@ export const WorkspaceRouteBody = React.memo(() => {
             // through the same owner that names it for administrators. Only an
             // answer without a verdict keeps the "not confirmed" notice.
             const notice = accountErasureFailureNotice(error);
-            await Modal.alertAsync(notice.title, notice.body);
+            const recovery = bindErasureRecovery(notice.recovery);
+            if (recovery && error instanceof HappyError && accountExecution.isCurrent()) {
+                alertActionFailure({ title: notice.title, reason: notice.body, code: error.code ?? null, recovery });
+            } else {
+                await Modal.alertAsync(notice.title, notice.body);
+            }
         }
         finally { setAccountDeletionPending(false); }
     };

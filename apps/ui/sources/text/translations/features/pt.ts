@@ -7947,6 +7947,8 @@ const pt: typeof en = {
     errorForbidden: 'Já não tens autoridade para esta alteração neste Home.',
     errorOwnerTransferRequired: 'Este Home precisa de pelo menos um proprietário ativo. Torna outra conta proprietária primeiro.',
     errorTeamOwnerTransferRequired: 'Uma equipa ainda precisa desta conta como proprietária. Dá primeiro outro proprietário a essa equipa.',
+    erasureManageTeamOwnership: "Gerir a propriedade",
+    erasureTeamOwnershipConsequence: "Se fores a única pessoa proprietária de uma equipa ativa com outros membros, atribui a propriedade a outro membro antes de eliminares a tua conta. Se fores o único membro, eliminar a tua conta termina imediatamente qualquer subscrição ativa da equipa.",
     errorAccountNotFound: 'Esta conta já não existe neste Home.',
     errorAccountInactive: 'Esta conta não está ativa, por isso não pode receber esta autoridade.',
     errorAccountSignOutInactive: 'Só é possível terminar todas as sessões de contas ativas.',
@@ -18511,6 +18513,7 @@ const portuguese: TeamsTranslationRoot = {
         },
         archive: {
             confirmShort: 'Arquivar',
+            billingConsequence: "Arquivar a equipa termina imediatamente qualquer subscrição ativa da equipa. O restante período pago perde-se.",
             archivedTitle: ({ name }: { name: string }) => `${name} está arquivada`,
             archivedBody: "Arquivar a equipa coloca-a em modo só de leitura e suspende o acesso pela equipa. As sessões, os grupos e as adesões ficam como estavam no momento do arquivo. Os membros ainda podem sair e quem gere a equipa pode restaurá-la.",
             confirm: {

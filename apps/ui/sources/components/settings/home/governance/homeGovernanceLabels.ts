@@ -15,6 +15,7 @@ import type { HomeActionFailure as HomeDomainFailure } from '@/sync/ops/home/hom
 import { resolveHomeAccountStatusPresentation } from '@/sync/domains/home/governance/homeAccountAdministration';
 import type { HomeAccountActionUnavailableReason } from '@/sync/domains/home/governance/homeAccountAdministration';
 import type { HomeAdministrationHomeEntry } from '@/sync/domains/home/governance/homeAdministrationSettingsAdmission';
+import { teamsDirectoryPath } from '@/components/settings/teams/teamsRoutes';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
@@ -213,7 +214,11 @@ function readErasureDeploymentBlocker(details: unknown) {
 type ErasureDeploymentNames = Readonly<{ name?: string; targetName?: string; platform?: string }>;
 
 /** Self-erasure uses the Home's typed verdict and labels read in that same Account scope. */
-export function accountErasureFailureNotice(error: unknown, deployment?: ErasureDeploymentNames): Readonly<{ title: string; body: string }> {
+export function accountErasureFailureNotice(error: unknown, deployment?: ErasureDeploymentNames): Readonly<{
+    title: string;
+    body: string;
+    recovery?: Readonly<{ label: string; href: ReturnType<typeof teamsDirectoryPath> }>;
+}> {
     if (error instanceof HappyError && error.code === ACCOUNT_ERASURE_REVIEW_UNAVAILABLE_CODE) {
         return { title: t('homeGovernance.erasureReviewUnavailableTitle'), body: t('homeGovernance.erasureReviewUnavailable') };
     }
@@ -229,8 +234,13 @@ export function accountErasureFailureNotice(error: unknown, deployment?: Erasure
         || error.code === 'account_erasure_upload_pending')) {
         return homeGovernanceFailureNotice({ kind: 'conflict', retryable: true, code: error.code, details: error.details });
     }
-    if (error instanceof HappyError
-        && (error.code === 'home_owner_transfer_required' || error.code === 'team_owner_transfer_required')) {
+    if (error instanceof HappyError && error.code === 'team_owner_transfer_required') {
+        return {
+            ...homeGovernanceFailureNotice({ kind: 'conflict', retryable: false, code: error.code }),
+            recovery: { label: t('homeGovernance.erasureManageTeamOwnership'), href: teamsDirectoryPath() },
+        };
+    }
+    if (error instanceof HappyError && error.code === 'home_owner_transfer_required') {
         return homeGovernanceFailureNotice({ kind: 'conflict', retryable: false, code: error.code });
     }
     if (error instanceof HappyError && error.code

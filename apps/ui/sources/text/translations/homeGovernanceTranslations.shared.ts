@@ -190,6 +190,8 @@ export const en = {
     errorForbidden: 'You no longer have authority for this change on this Home.',
     errorOwnerTransferRequired: 'This Home needs at least one active owner. Make another account an owner first.',
     errorTeamOwnerTransferRequired: 'A Team still needs this account as its owner. Give that Team another owner first.',
+    erasureManageTeamOwnership: 'Manage ownership',
+    erasureTeamOwnershipConsequence: 'If you are the only owner of an active Team with other members, make another member an owner before you delete your account. If you are the only member, deleting your account ends any active Team subscription immediately.',
     errorAccountNotFound: 'This account no longer exists on this Home.',
     errorAccountInactive: 'This account is not active, so it cannot receive this authority.',
     errorAccountSignOutInactive: 'Only active accounts can be signed out everywhere.',

@@ -103,9 +103,10 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
         irreversible: getActionSpec(actionId).irreversible === true, destructive: presentation.destructive === true,
         serverId: accountContext.serverId, ...(context.signal ? { signal: context.signal } : {}) })
       : actionId === 'account.delete'
-      ? await Modal.prompt(t('settingsAccount.deleteAccountConfirmTitle'), t('settingsAccount.deleteAccountConfirmBody'), {
-        placeholder: 'DELETE', confirmText: t('settingsAccount.deleteAccount'),
-      }) === 'DELETE'
+      ? await Modal.prompt(t('settingsAccount.deleteAccountConfirmTitle'),
+        [t('homeGovernance.erasureTeamOwnershipConsequence'), t('settingsAccount.deleteAccountConfirmBody')].join('\n\n'), {
+          placeholder: 'DELETE', confirmText: t('settingsAccount.deleteAccount'),
+        }) === 'DELETE'
       : await Modal.confirm(title ?? t('approvals.untitled'), confirmationSummary,
         { ...(confirmLabel ? { confirmText: confirmLabel } : {}),
           ...(presentation.destructive ? { destructive: true } : {}),

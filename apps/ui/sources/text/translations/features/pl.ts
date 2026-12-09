@@ -7976,6 +7976,8 @@ const pl: typeof en = {
     errorForbidden: 'Nie masz już uprawnień do tej zmiany w tym Home.',
     errorOwnerTransferRequired: 'Ten Home potrzebuje co najmniej jednego aktywnego właściciela. Najpierw uczyń właścicielem inne konto.',
     errorTeamOwnerTransferRequired: 'Zespół nadal potrzebuje tego konta jako właściciela. Najpierw wskaż innego właściciela tego zespołu.',
+    erasureManageTeamOwnership: "Zarządzaj własnością",
+    erasureTeamOwnershipConsequence: "Jeśli jesteś jedynym właścicielem aktywnego zespołu z innymi członkami, nadaj innemu członkowi rolę właściciela przed usunięciem konta. Jeśli jesteś jedynym członkiem, usunięcie konta natychmiast kończy każdą aktywną subskrypcję zespołu.",
     errorAccountNotFound: 'To konto już nie istnieje w tym Home.',
     errorAccountInactive: 'To konto nie jest aktywne, więc nie może otrzymać tych uprawnień.',
     errorAccountSignOutInactive: 'Tylko aktywne konta można wylogować na wszystkich urządzeniach.',
@@ -18553,6 +18555,7 @@ const polish: TeamsTranslationRoot = {
         },
         archive: {
             confirmShort: 'Archiwizuj',
+            billingConsequence: "Archiwizacja natychmiast kończy każdą aktywną subskrypcję zespołu. Pozostały opłacony okres przepada.",
             archivedTitle: ({ name }: { name: string }) => `${name} jest zarchiwizowany`,
             archivedBody: "Archiwizacja przełącza zespół w tryb tylko do odczytu i wstrzymuje dostęp przez zespół. Sesje, grupy i członkostwa pozostają w stanie z chwili archiwizacji. Członkowie nadal mogą odejść, a osoba zarządzająca zespołem może go przywrócić.",
             confirm: {

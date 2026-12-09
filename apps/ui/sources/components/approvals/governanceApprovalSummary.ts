@@ -79,7 +79,11 @@ export function formatGovernanceSummary(summary: GovernanceApprovalSummary, phas
         }
         case 'teamArchive':
             return phase === 'pending'
-                ? [t('teams.archive.archivedBody'), t('actionConfirmations.governance.teamArchive')].join(' ')
+                ? [
+                    t('teams.archive.archivedBody'),
+                    t('teams.archive.billingConsequence'),
+                    t('actionConfirmations.governance.teamArchive'),
+                ].join(' ')
                 : formatGovernanceChange(phase, t('actionConfirmations.governance.change.teamArchive'));
         case 'nativeCredentialDelivery':
         case 'machinePresetPrepare':

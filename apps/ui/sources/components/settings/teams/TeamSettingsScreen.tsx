@@ -41,7 +41,7 @@ import { useTeamManagerNames } from '@/hooks/teams/useTeamManagerNames';
 import { askTeamManagersText } from './collection/teamsCreateGuidanceText';
 import { MemberDefaultsSummaryRow } from './defaults/MemberDefaultsSummaryRow';
 import { readMemberDefaults } from './defaults/memberDefaults';
-import { teamNewMembersPath } from './teamsRoutes';
+import { teamMembersPath, teamNewMembersPath } from './teamsRoutes';
 import { TeamSection } from './TeamSection';
 import { TeamLogoPicker } from './TeamLogoPicker';
 import type { TeamSectionContext } from './teamSectionContext';
@@ -645,7 +645,7 @@ const TeamLifecycleSection = React.memo(function TeamLifecycleSection(props: Rea
     return (
         <ItemGroup surface="none">
             <SectionButtonRow
-                footnote={error ?? t('teams.archive.archivedBody')}
+                footnote={error ?? [t('teams.archive.archivedBody'), t('teams.archive.billingConsequence')].join(' ')}
                 footnoteTone={error ? 'danger' : 'secondary'}
                 footnoteTestID={error ? 'team-settings-lifecycle-error' : undefined}
                 trailing={recovery ? (
@@ -663,7 +663,15 @@ const TeamLifecycleSection = React.memo(function TeamLifecycleSection(props: Rea
                     />
                 )}
             >
-                {null}
+                {context.team.capabilities.manageMembers && context.team.capabilities.manageOwners ? (
+                    <RoundButton
+                        testID="team-settings-archive-manage-ownership"
+                        size="small"
+                        title={t('homeGovernance.erasureManageTeamOwnership')}
+                        titleNumberOfLines="complete"
+                        onPress={() => router.push(teamMembersPath(context.address))}
+                    />
+                ) : null}
             </SectionButtonRow>
         </ItemGroup>
     );

@@ -7849,6 +7849,8 @@ const zhHant: typeof en = {
     errorForbidden: '你在這個 Home 上已不再具備進行此變更的權限。',
     errorOwnerTransferRequired: '這個 Home 至少需要一位有效的擁有者。請先讓另一個帳戶成為擁有者。',
     errorTeamOwnerTransferRequired: '某個團隊仍需要這個帳戶作為擁有者。請先為該團隊指派另一位擁有者。',
+    erasureManageTeamOwnership: "管理所有權",
+    erasureTeamOwnershipConsequence: "如果你是有其他成員的使用中團隊的唯一擁有者，請先將另一位成員設為擁有者，再刪除帳戶。如果你是唯一成員，刪除帳戶將立即終止團隊的所有有效訂閱。",
     errorAccountNotFound: '這個帳戶已不在該 Home 中。',
     errorAccountInactive: '這個帳戶並非有效狀態，因此無法取得該權限。',
     errorAccountSignOutInactive: '只有有效帳戶才能在所有裝置上登出。',
@@ -18401,6 +18403,7 @@ const traditionalChinese: TeamsTranslationRoot = {
         },
         archive: {
             confirmShort: '封存',
+            billingConsequence: "封存後，團隊的所有有效訂閱將立即終止，剩餘的已付費期間將失效。",
             archivedTitle: ({ name }: { name: string }) => `${name} 已封存`,
             archivedBody: "封存後，團隊會變成唯讀，團隊存取權限會暫停。工作階段、群組和成員資格會保留封存當下的狀態。成員仍可退出，團隊管理員可以還原團隊。",
             confirm: {

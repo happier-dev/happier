@@ -7969,6 +7969,8 @@ const fr: typeof en = {
     errorForbidden: 'Tu n’as plus l’autorité pour cette modification sur ce Home.',
     errorOwnerTransferRequired: 'Ce Home a besoin d’au moins un propriétaire actif. Nomme d’abord un autre propriétaire.',
     errorTeamOwnerTransferRequired: 'Une équipe a encore besoin de ce compte comme propriétaire. Donne-lui d’abord un autre propriétaire.',
+    erasureManageTeamOwnership: "Gérer la propriété",
+    erasureTeamOwnershipConsequence: "Si tu es la seule personne propriétaire d’une équipe active qui compte d’autres membres, donne la propriété à un autre membre avant de supprimer ton compte. Si tu es le seul membre, la suppression du compte met immédiatement fin à tout abonnement actif de l’équipe.",
     errorAccountNotFound: 'Ce compte n’existe plus sur ce Home.',
     errorAccountInactive: 'Ce compte n’est pas actif et ne peut pas recevoir cette autorité.',
     errorAccountSignOutInactive: 'Seuls les comptes actifs peuvent être déconnectés de partout.',
@@ -18582,6 +18584,7 @@ const french: TeamsTranslationRoot = {
         },
         archive: {
             confirmShort: 'Archiver',
+            billingConsequence: "L’archivage met immédiatement fin à tout abonnement actif de l’équipe. Le reste de la période payée est perdu.",
             archivedTitle: ({ name }: { name: string }) => `${name} est archivée`,
             archivedBody: "L’archivage met l’équipe en lecture seule et suspend l’accès à l’équipe. Les sessions, les groupes et les adhésions restent tels qu’au moment de l’archivage. Les membres peuvent toujours quitter l’équipe, et une personne qui la gère peut la restaurer.",
             confirm: {

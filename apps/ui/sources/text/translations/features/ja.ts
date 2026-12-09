@@ -7909,6 +7909,8 @@ const ja: typeof en = {
     errorForbidden: 'この Home でこの変更を行う権限がなくなりました。',
     errorOwnerTransferRequired: 'この Home には有効なオーナーが少なくとも 1 人必要です。先に別のアカウントをオーナーにしてください。',
     errorTeamOwnerTransferRequired: 'あるチームがまだこのアカウントをオーナーとして必要としています。先にそのチームに別のオーナーを設定してください。',
+    erasureManageTeamOwnership: "所有権を管理",
+    erasureTeamOwnershipConsequence: "他のメンバーがいる有効なチームの唯一のオーナーである場合は、アカウントを削除する前に別のメンバーをオーナーにしてください。唯一のメンバーである場合、アカウントを削除すると有効なチームのサブスクリプションは直ちに終了します。",
     errorAccountNotFound: 'このアカウントはこの Home に存在しません。',
     errorAccountInactive: 'このアカウントは有効ではないため、この権限を受け取れません。',
     errorAccountSignOutInactive: 'すべての端末からサインアウトできるのは、有効なアカウントだけです。',
@@ -18461,6 +18463,7 @@ const japanese: TeamsTranslationRoot = {
         },
         archive: {
             confirmShort: 'アーカイブ',
+            billingConsequence: "チームをアーカイブすると、有効なチームのサブスクリプションは直ちに終了し、支払い済み期間の残りは失われます。",
             archivedTitle: ({ name }: { name: string }) => `${name}はアーカイブ済みです`,
             archivedBody: "チームをアーカイブすると読み取り専用になり、チームとしてのアクセスが停止します。セッション、グループ、メンバーシップはアーカイブ時の状態で保持されます。メンバーは引き続き脱退でき、チームの管理者は復元できます。",
             confirm: {

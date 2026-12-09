@@ -7849,6 +7849,8 @@ const zhHans: typeof en = {
     errorForbidden: '你在此 Home 上已不再拥有进行此更改的权限。',
     errorOwnerTransferRequired: '此 Home 至少需要一位活跃的所有者。请先让另一个账户成为所有者。',
     errorTeamOwnerTransferRequired: '某个团队仍需要此账户作为所有者。请先为该团队指定另一位所有者。',
+    erasureManageTeamOwnership: "管理所有权",
+    erasureTeamOwnershipConsequence: "如果你是有其他成员的活跃团队的唯一所有者，请先将另一位成员设为所有者，再删除账户。如果你是唯一成员，删除账户将立即终止团队的所有有效订阅。",
     errorAccountNotFound: '此账户已不在该 Home 中。',
     errorAccountInactive: '此账户未处于活跃状态，无法获得该权限。',
     errorAccountSignOutInactive: '只有活跃账户才能在所有设备上退出登录。',
@@ -18401,6 +18403,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
         },
         archive: {
             confirmShort: '归档',
+            billingConsequence: "归档后，团队的所有有效订阅将立即终止，剩余的已付费时段将失效。",
             archivedTitle: ({ name }: { name: string }) => `${name} 已归档`,
             archivedBody: "归档后，团队变为只读，团队访问权限暂停。会话、群组和成员关系保留归档时的状态。成员仍可退出，团队管理员可以恢复团队。",
             confirm: {

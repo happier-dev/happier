@@ -751,6 +751,7 @@ export const english = {
         },
         archive: {
             confirmShort: 'Archive',
+            billingConsequence: 'Archiving ends any active Team subscription immediately. You lose the rest of the paid period.',
             archivedTitle: ({ name }: { name: string }) => `${name} is archived`,
             archivedBody: "Archiving makes the Team read-only and pauses Team access. Its Sessions, Groups and memberships stay as they are when it’s archived. Members can still leave, and a manager can restore the Team.",
             confirm: {

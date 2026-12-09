@@ -858,6 +858,20 @@ describe('TeamSettingsScreen', () => {
         expect(Modal.confirm).toHaveBeenCalledTimes(2);
     });
 
+    it('warns about billing and opens the exact Team membership page from archive settings', async () => {
+        const team = teamSummaryFixture({
+            capabilities: teamCapabilitiesFixture({ manageSettings: true, archiveTeam: true, manageMembers: true, manageOwners: true }),
+        });
+        const serverId = await addHomeWithTeam(team, { homeKey: 'archive-ownership' });
+        const screen = await renderSettings(serverId);
+        await waitForTestId(screen, 'team-settings-archive');
+
+        expect(screen.getTextContent()).toContain('teams.archive.billingConsequence');
+        await screen.pressByTestIdAsync('team-settings-archive-manage-ownership');
+        expect(routerPush).toHaveBeenCalledWith(`/settings/teams/${serverId}/team-1/members`);
+        expect(harness.requestsFor(TEAM_ARCHIVE_PATH)).toHaveLength(0);
+    });
+
     it('leaves the Team after archiving it and offers restore from the archived Team', async () => {
         const team = teamSummaryFixture({
             capabilities: teamCapabilitiesFixture({ manageSettings: true, archiveTeam: true }),

@@ -7953,6 +7953,8 @@ const ca: typeof en = {
     errorForbidden: 'Ja no tens autoritat per a aquest canvi en aquest Home.',
     errorOwnerTransferRequired: 'Aquest Home necessita almenys un propietari actiu. Fes propietari un altre compte primer.',
     errorTeamOwnerTransferRequired: 'Un equip encara necessita aquest compte com a propietari. Dona primer un altre propietari a aquest equip.',
+    erasureManageTeamOwnership: "Gestiona la propietat",
+    erasureTeamOwnershipConsequence: "Si ets l’únic propietari d’un equip actiu amb altres membres, nomena un altre membre com a propietari abans de suprimir el compte. Si ets l’únic membre, suprimir el compte posa fi immediatament a qualsevol subscripció activa de l’equip.",
     errorAccountNotFound: 'Aquest compte ja no existeix en aquest Home.',
     errorAccountInactive: 'Aquest compte no està actiu, així que no pot rebre aquesta autoritat.',
     errorAccountSignOutInactive: 'Només es poden tancar totes les sessions dels comptes actius.',
@@ -18539,6 +18541,7 @@ const catalan: TeamsTranslationRoot = {
         },
         archive: {
             confirmShort: 'Arxiva',
+            billingConsequence: "Arxivar l’equip posa fi immediatament a qualsevol subscripció activa de l’equip. Perdràs la resta del període pagat.",
             archivedTitle: ({ name }: { name: string }) => `${name} està arxivat`,
             archivedBody: "Arxivar l’equip fa que sigui de només lectura i en suspèn l’accés. Les sessions, els grups i les pertinences es mantenen tal com eren en arxivar-lo. Els membres encara poden marxar i una persona que gestiona l’equip el pot restaurar.",
             confirm: {

@@ -60,6 +60,14 @@ it('shows the named shared environments and affected member counts in a Home Acc
     } finally { await screen.unmount(); }
 });
 
+it('discloses the lost paid period before confirming Team archive', () => {
+    const actionId = 'teams.archive';
+    const actionArgs = getActionSpec(actionId).inputSchema.parse({ v: 1, teamId: 'team-1' });
+    const presentation = presentActionApproval({ kind: 'confirmation', actionId, actionArgs });
+    expect(presentation.summary).toContain('tout abonnement actif de l’équipe');
+    expect(presentation.summary).toContain('Le reste de la période payée est perdu');
+});
+
 it('keeps delete-account consequence alongside named shared environments on account.delete confirmation', () => {
     const spec = getActionSpec('account.delete');
     const actionArgs = spec.inputSchema.parse({ serverId: 'home-1', accountId: 'account-1' });
@@ -73,6 +81,8 @@ it('keeps delete-account consequence alongside named shared environments on acco
         preview: { summary: buildApprovalPreviewSummary(spec, actionArgs), accountErasure },
     });
     expect(presentation.summary).toContain(t('settingsAccount.deleteAccountConsequence'));
+    expect(presentation.summary).toContain('avant de supprimer ton compte');
+    expect(presentation.summary).toContain('abonnement');
     expect(presentation.summary).toContain(t('homeGovernance.erasureSharedEnvironment', accountErasure.sharedEnvironments[0]!));
 });
 

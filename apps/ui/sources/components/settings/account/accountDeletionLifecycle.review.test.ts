@@ -37,6 +37,32 @@ beforeEach(async () => {
 afterEach(async () => { await account.reset(); retireActiveServerAccountScopeLifetime(); publishAppliedActiveServerRuntimeAvailability(false); resetRuntimeFetch(); vi.restoreAllMocks(); });
 
 describe('ordinary Account erasure managed-resource review', () => {
+    it('offers Team ownership recovery after the Home refuses to erase its last owner', async () => {
+        const { accountErasureFailureNotice } = await import('@/components/settings/home/governance/homeGovernanceLabels');
+        setRuntimeFetch(async url => new URL(String(url)).pathname === '/v1/auth/account/delete'
+            ? Response.json({ error: 'team_owner_transfer_required' }, { status: 409 })
+            : new Response('{}', { status: 404 }));
+        const localCleanup = vi.fn();
+        const replace = vi.fn();
+        const refusal = await completeAccountDeletion({ target,
+            deleteCurrentAccount: options => deleteCurrentAccount(credentials, options),
+            logout: async options => {
+                await options?.beforeMutation?.();
+                localCleanup();
+                return { kind: 'completed' };
+            },
+            replace,
+        }).catch((error: unknown) => error);
+
+        expect(refusal).toMatchObject({ code: 'team_owner_transfer_required', status: 409 });
+        expect(accountErasureFailureNotice(refusal)).toMatchObject({
+            body: 'homeGovernance.errorTeamOwnerTransferRequired',
+            recovery: { label: 'homeGovernance.erasureManageTeamOwnership', href: '/settings/teams' },
+        });
+        expect(localCleanup).not.toHaveBeenCalled();
+        expect(replace).not.toHaveBeenCalled();
+    });
+
     it('returns the admitted erasure result when its Account retires before the response arrives', async () => {
         setRuntimeFetch(async (url, init) => {
             if (new URL(String(url)).pathname !== '/v1/auth/account/delete') return new Response('{}', { status: 404 });
