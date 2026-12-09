@@ -514,14 +514,14 @@ describe('reviewed native leave', () => {
       if (snapshot.status !== 'ready') throw new Error('Expected the public Machine metadata');
       expect(await api.client.compareAndSwapMachineMetadata({ expectedMetadataVersion: snapshot.metadataVersion,
         metadata: { ...snapshot.metadata, accessProviderSelections: [] } })).toMatchObject({ status: 'applied' });
-      const review = parseReachabilityInspectResult(await api.invoke('machines.reachability.inspect', {
+      const refused = await api.invoke('machines.reachability.inspect', {
         serverId: 'generic-home', machineId, change: { kind: 'privateNetwork', intent: 'leave', selection: selected },
-      }));
-      expect(review.plan?.basis.currentSelections).toEqual([]);
-      const { result } = await executeReviewedReachabilityConfigure(fixture, api, review);
-      expect(result).toMatchObject({ ok: false, errorCode: 'provider_conflict', effectAttempted: false });
+      });
+      expect(refused).toMatchObject({ ok: false, errorCode: 'provider_conflict' });
+      expect(fixture.home.approvalRequests()).toEqual([]);
       expect(fixture.hostNative.networkJoined()).toBe(true);
       expect(fixture.hostNative.networkMutations()).toBe(0);
+      expect(fixture.elevation.launches).toHaveLength(0);
       expect(await fixture.home.readConnectorGrantCount()).toBe(0);
     } finally { await api.dispose(); }
   });
