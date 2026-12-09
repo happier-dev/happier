@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
+import { createActionExecutor, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions';
 import { DiscussionMessageV1Schema } from '@happier-dev/protocol/discussions/models';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 
@@ -13,6 +14,7 @@ const externalPluginExamplePath = fileURLToPath(new URL('../examples/external-pl
 const sensitivePayload = 'encrypted-transcript-payload'.repeat(1_000);
 const BASIC_EXAMPLE_CHILD_TIMEOUT_MS = 60_000;
 const BASIC_EXAMPLE_TEST_TIMEOUT_MS = BASIC_EXAMPLE_CHILD_TIMEOUT_MS + 5_000;
+const actionDiscovery = createActionExecutor({});
 
 /**
  * Generic request-body parser for the fake HTTP server. It never inspects
@@ -104,7 +106,9 @@ function successfulActionResponse(actionId: string): Readonly<Record<string, unk
     return {
       v: 1,
       actionId,
-      execution: { ok: true, result: { session: { active: false } } },
+      execution: { ok: true, result: { session: {
+        id: 'session-1', active: false, createdAt: 0, updatedAt: 0, activeAt: 0, encryption: null,
+      } } },
     };
   }
   if (actionId === 'agents.backends.list') {
@@ -302,9 +306,15 @@ async function runBasicExample(
     // Actions always carry one, so the client's response-correlation check is
     // now proven over a real HTTP round-trip instead of a fetch mock.
     const requestBody = await readJsonObjectBody(request);
+    const envelope = actionId === 'action.spec.get'
+      ? ExternalActionRequestEnvelopeV1Schema.parse(requestBody)
+      : undefined;
+    const reply = envelope
+      ? { v: 1, actionId, execution: await actionDiscovery.execute('action.spec.get', envelope.input, { surface: 'api' }) }
+      : respond(actionId);
     response.writeHead(200, { 'content-type': 'application/json' });
     response.end(JSON.stringify({
-      ...respond(actionId),
+      ...reply,
       ...(typeof requestBody.requestId === 'string'
         ? { requestId: requestBody.requestId }
         : {}),
@@ -449,7 +459,7 @@ describe('comprehensive SDK example', () => {
   it('prints a compact semantic transcript summary instead of raw transcript payloads', async () => {
     const result = await runBasicExample(successfulActionResponse);
 
-    expect(result.exitCode).toBe(0);
+    expect(result.exitCode, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({
       sessionId: 'session-1',
       followedItemCount: 1,
@@ -470,6 +480,7 @@ describe('comprehensive SDK example', () => {
       'session.status.get',
       'transcript.follow',
       'transcript.unfollow',
+      'action.spec.get',
       'session.message.send',
       'session.transcript.get',
       'session.stop',
@@ -480,12 +491,13 @@ describe('comprehensive SDK example', () => {
 describe('basic SDK example', () => {
   it('prints the assistant result and exits after releasing follow and stopping the Session', async () => {
     const result = await runBasicExample(successfulActionResponse, { examplePath: basicExamplePath });
-    expect(result.exitCode).toBe(0);
+    expect(result.exitCode, result.stderr).toBe(0);
     expect(result.stdout.trim()).toBe('The requested task is complete.');
     expect(result.stdout).not.toContain(sensitivePayload);
     expect(result.actionIds).toEqual([
       'agents.backends.list',
       'session.spawn_new',
+      'action.spec.get',
       'session.message.send',
       'session.status.get',
       'transcript.follow',
@@ -503,7 +515,7 @@ describe('external integration SDK example', () => {
       machineId: 'machine-1',
     });
 
-    expect(result.exitCode).toBe(0);
+    expect(result.exitCode, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({
       discussionId: 'discussion-1',
       runId: 'run-1',
@@ -516,6 +528,7 @@ describe('external integration SDK example', () => {
       'discussion.post',
       'execution.run.start',
       'session.message.send',
+      'action.spec.get',
       'session.message.send',
       'execution.run.get',
       'session.transcript.get',
