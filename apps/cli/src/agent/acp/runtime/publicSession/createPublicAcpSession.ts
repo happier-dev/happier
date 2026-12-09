@@ -2922,9 +2922,6 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         });
       }
       if (fork.resumeSource) {
-        await backend.initializeForSessionOperation();
-        assertComposerCurrent(dependencies);
-        if (!isHistoryForkSupported()) throw new Error('The peer did not negotiate compatible ACP history fork support');
         await backend.resumeExtensionForkSource({ sessionId: request.source.providerSessionId, cwd: request.source.cwd });
         assertComposerCurrent(dependencies);
       }
