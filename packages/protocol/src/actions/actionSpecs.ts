@@ -30,7 +30,7 @@ export { isAgentStartActionV1 } from './agentStartActions.js';
 export { SessionOpenDestinationSchema, type SessionOpenDestination } from './sessionOpenDestination.js';
 import { MEMORY_DOCUMENT_ACTION_SPECS_V1 } from './specs/memoryDocuments.js';
 import { BOT_TEMPLATE_ACTION_SPECS_V1 } from './specs/botTemplates.js';
-import { BotTemplateActionInputSchemasV1, BotTemplateActionOutputSchemasV1, type BotTemplateActionIdV1 } from '../bots/templates/botTemplateActionsV1.js';
+import { BotTemplateActionInputSchemasV1, BotTemplateActionOutputSchemasV1, type BotTemplateActionIdV1 } from '../bots/templates/botTemplateActionSchemasV1.js';
 import { DOC_COLLABORATION_ACTION_SPECS_V1 } from './specs/docCollaboration.js';
 import { WORKFLOW_EVENT_CATALOG_ACTION_SPECS_V1 } from './specs/workflowEvents.js';
 import { ORGANIZATION_POLICY_ACTION_SPECS } from './specs/organizationPolicy.js';

@@ -2,7 +2,7 @@ import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { isBotTemplatePluginReadActionIdV1 } from '../../bots/templates/botTemplateActionIdsV1.js';
 import { BOT_TEMPLATE_ACTION_IDS_V1, BotTemplateActionInputSchemasV1, BotTemplateActionOutputSchemasV1,
   BotTemplateInstantiateAgentAuthoringInputV1Schema,
-  type BotTemplateActionIdV1 } from '../../bots/templates/botTemplateActionsV1.js';
+  type BotTemplateActionIdV1 } from '../../bots/templates/botTemplateActionSchemasV1.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';

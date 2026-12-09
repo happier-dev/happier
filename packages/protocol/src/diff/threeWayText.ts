@@ -1,16 +1,8 @@
-import { z } from '../zodRuntimePolicy.js';
-import { lazyZodSchema } from '../lazyZodSchema.js';
 import { diffArrays } from 'diff';
 import { applyHunks, type HunkLine } from './hunks.js';
+import type { ThreeWayTextChoiceV1, ThreeWayTextComparisonV1 } from './threeWayTextSchemas.js';
+export * from './threeWayTextSchemas.js';
 
-export const ThreeWayTextChoiceV1Schema = lazyZodSchema(() => z.enum(['mine', 'theirs', 'both']));
-export type ThreeWayTextChoiceV1 = z.infer<typeof ThreeWayTextChoiceV1Schema>;
-export const ThreeWayTextComparisonV1Schema = lazyZodSchema(() => z.strictObject({
-  segments: z.array(z.strictObject({ index: z.number().check(z.int(), z.nonnegative()),
-    kind: z.enum(['unchanged', 'mine', 'theirs', 'same', 'conflict']), base: z.string(), mine: z.string(), theirs: z.string() })),
-  text: z.string(),
-}));
-export type ThreeWayTextComparisonV1 = z.infer<typeof ThreeWayTextComparisonV1Schema>;
 export function resolveThreeWayTextV1(comparison: ThreeWayTextComparisonV1, choices: Readonly<Record<string, ThreeWayTextChoiceV1>> = {}): string {
   return comparison.segments.map(segment => segment.kind === 'theirs' ? segment.theirs
     : segment.kind !== 'conflict' || choices[segment.index] === undefined || choices[segment.index] === 'mine' ? segment.mine

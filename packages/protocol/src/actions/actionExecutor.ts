@@ -457,7 +457,7 @@ import { ArtifactAccessActionIdV1Schema, ArtifactAccessActionInputSchemasV1, Art
 import { ArtifactActionIdV1Schema, ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '../artifacts/artifactActionsV1.js';
 import { SocialScheduledPostActionIdV1Schema, SocialScheduledPostActionOutputSchemasV1 } from '../growth/socialScheduledPostActionsV1.js';
 import { BotTemplateActionIdV1Schema, BotTemplateActionOutputSchemasV1,
-  BotTemplateInstantiateAgentAuthoringInputV1Schema } from '../bots/templates/botTemplateActionsV1.js';
+  BotTemplateInstantiateAgentAuthoringInputV1Schema } from '../bots/templates/botTemplateActionSchemasV1.js';
 import { executeDocReadV1, executeDocDiscussionWriteV1, executeDocEditDecisionV1,
   prepareDocEditProposalInputV1 } from './executor/docCollaborationActions.js';
 import { getArtifactKindPolicyV1, isAddressedArtifactReadAllowedV1 } from '../artifacts/artifactSharingV1.js';

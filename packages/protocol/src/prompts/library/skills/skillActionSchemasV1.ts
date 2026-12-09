@@ -8,7 +8,7 @@ import { SkillTrustV1Schema } from './skillTrustV1.js';
 import { SkillListItemV1Schema, SkillUnavailableItemV1Schema, SkillProvenanceV1Schema, SkillRevisionV1Schema, SkillNameV1Schema } from './skillLibraryItemV1.js';
 import { ArtifactSavedByV1Schema } from '../../../artifacts/artifactBinaryV1.js';
 import { SessionCapabilitiesSetOutputV1Schema } from '../../../actions/specs/sessionCapabilities.js';
-import { ThreeWayTextComparisonV1Schema, ThreeWayTextChoiceV1Schema } from '../../../diff/threeWayText.js';
+import { ThreeWayTextComparisonV1Schema, ThreeWayTextChoiceV1Schema } from '../../../diff/threeWayTextSchemas.js';
 
 export const SkillFileInputV1Schema = lazyZodSchema(() => z.strictObject({ path: z.string().check(z.minLength(1)), contentBase64: z.string(),
   contentKind: z.enum(['utf8', 'binary']), unixMode: z.optional(z.nullable(z.number().check(z.int(), z.minimum(0), z.maximum(0o7777)))) }));
