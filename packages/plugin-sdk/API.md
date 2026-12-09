@@ -4142,6 +4142,7 @@
 | `./sessions/file-stores` | `findNewestSessionFileInDir` | value | daemon |
 | `./sessions/file-stores` | `foldPiV3SessionTree` | value | daemon |
 | `./sessions/file-stores` | `getFileBoundaryWitnessRanges` | value | daemon |
+| `./sessions/file-stores` | `hashExternalSessionTranscriptPrefix` | value | daemon |
 | `./sessions/file-stores` | `hashFileBoundaryWitness` | value | daemon |
 | `./sessions/file-stores` | `hashOrderedChatRecordPrefix` | value | daemon |
 | `./sessions/file-stores` | `isBareSessionFileId` | value | daemon |
