@@ -128,7 +128,7 @@ it('accepts a server-minted HS256 lease over WebSocket and rejects invalid lease
   }
 });
 
-it('uses the signed persona for synthesis even after a client session update', async () => {
+it.each(['speech opt-out', 'cumulative prompt budget'] as const)('uses the signed persona with %s', async (scenario) => {
   const recognition = createServer();
   const recognitionSockets = new WebSocketServer({ server: recognition });
   const recognitionPaths: string[] = [];
@@ -141,7 +141,12 @@ it('uses the signed persona for synthesis even after a client session update', a
   vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.pathname.endsWith('/claim')) {
-      return Response.json({ ok: true, reservedSeconds: 30, attestedDurationSeconds: 0 });
+      return Response.json({ ok: true, reservedSeconds: 30, attestedDurationSeconds: 0,
+        ...(scenario === 'cumulative prompt budget' && { providerUsage: {
+          inputTokens: 122_879, outputTokens: 0, cachedInputTokens: 0, sttAudioBytes: 0,
+          ttsCharacters: 0, llmUsageIncomplete: false,
+        } }),
+      });
     }
     if (url.pathname.endsWith('/close')) return Response.json({ ok: true });
     if (url.pathname.endsWith('/chat/completions')) {
@@ -169,16 +174,24 @@ it('uses the signed persona for synthesis even after a client session update', a
     const token = mint.mintLease('lease', new Date(Date.now() + 30_000), { personaId: 'nora', purpose: 'conversation' });
     const socket = new WebSocket(endpointUrl, { headers: { authorization: `Bearer ${token}` } });
     const events: string[] = [];
-    socket.on('message', data => events.push(JSON.parse(String(data)).type));
+    socket.on('message', data => {
+      const event = JSON.parse(String(data));
+      events.push(event.error?.code ?? event.type);
+    });
     await once(socket, 'open');
     socket.send(JSON.stringify({ type: 'input_audio_buffer.append', audio: Buffer.alloc(4800).toString('base64') }));
-    await vi.waitFor(() => expect(recognitionPaths).toEqual(['/custom/listen?encoding=linear16&sample_rate=24000']));
+    await vi.waitFor(() => expect(recognitionPaths).toHaveLength(1));
+    const recognitionUrl = new URL(recognitionPaths[0]!, 'http://localhost');
+    expect(recognitionUrl.pathname).toBe('/custom/listen');
+    expect(recognitionUrl.searchParams.get('sample_rate')).toBe('24000');
+    if (scenario === 'speech opt-out') expect(recognitionUrl.searchParams.get('mip_opt_out')).toBe('true');
     socket.send(JSON.stringify({ type: 'session.update', session: { voice: 'alloy', personaId: 'clara' } }));
     socket.send(JSON.stringify({
       type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Hi' }] },
     }));
     socket.send(JSON.stringify({ type: 'response.create' }));
-    await vi.waitFor(() => expect(events).toContain('response.done'));
+    await vi.waitFor(() => expect(events.find(event => event === 'response.done' || event === 'voice_provider_token_limit'))
+      .toBe('response.done'));
     expect(voices).toEqual(['nova']);
     expect(providerUrls).toEqual(['http://self-hosted.invalid/custom/v1/chat/completions', 'http://speech-host.invalid/speech/v1/audio/speech']);
   } finally {

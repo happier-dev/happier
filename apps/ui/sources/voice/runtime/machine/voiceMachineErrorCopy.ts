@@ -1,5 +1,5 @@
 import type { VoiceMachineError, VoiceMachineErrorKind } from './voiceConversationRuntimeTypes';
-import { isHostedVoiceStopCause, isHostedVoiceTtsStopCause } from '@happier-dev/protocol/voice/hostedVoice';
+import { isHostedVoiceConversationStopCause, isHostedVoiceTtsStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { readLegacyExecutionRunFailureMessage } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -54,6 +54,8 @@ export const VOICE_MACHINE_ERROR_TRANSLATION_KEYS = {
 export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     voice_balance_depleted: 'settingsVoice.pages.conversations.balanceDepleted',
     voice_lease_expired: 'errors.voiceSessionLimitExpired',
+    voice_provider_token_limit: 'session.usageLimitRecovery.banner.title',
+    voice_provider_dollar_limit: 'session.usageLimitRecovery.banner.title',
     voice_capture_recovered: 'voice.readiness.voice_capture_recovered',
     empty_transcript: 'voiceAssistant.dictationNoSpeech',
     audio_user_gesture_required: 'settingsVoice.local.machineErrors.audio_user_gesture_required',
@@ -101,7 +103,7 @@ export function resolveVoiceMachineErrorTranslationKey(
         || (kind === 'provider_error' && (copyReason === 'empty_transcript' || copyReason === 'daemon_streaming_stt_runtime_unavailable' || copyReason === 'usage_limit'
             || copyReason === SERVER_UNREACHABLE_ERROR_CODE
             || copyReason === 'provider_response_invalid' || copyReason === 'source_runtime_reload_required'
-            || isHostedVoiceStopCause(copyReason))))
+            || isHostedVoiceConversationStopCause(copyReason))))
         && isVoiceMachineErrorReasonWithCopy(copyReason)) {
         return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS[copyReason];
     }

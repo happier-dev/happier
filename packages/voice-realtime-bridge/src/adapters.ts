@@ -298,6 +298,7 @@ function streamingStt(url: string, authorization: string, commit: string, end: s
 export function createDeepgramStt(options: SttOptions & { keyterms?: readonly string[] }): Stt {
   const url = new URL(options.url ??
     'wss://api.deepgram.com/v1/listen?model=nova-3&language=multi&encoding=linear16&sample_rate=24000&interim_results=true&vad_events=true&smart_format=true&endpointing=300');
+  url.searchParams.set('mip_opt_out', 'true');
   for (const term of options.keyterms ?? []) url.searchParams.append('keyterm', term);
   return (emit, config) => {
     let final = '';

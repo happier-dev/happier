@@ -88,8 +88,8 @@ Oversized user content or tool output stops with `voice_user_message_limit` or
 ## Provider budgets and endpoints
 
 `VOICE_BRIDGE_MAX_PROVIDER_TOKENS_PER_LEASE` bounds cumulative input and output
-tokens. Its default is the maximum turns multiplied by the maximum output
-tokens (122880 with the defaults). The bridge requests streaming usage and
+tokens. The default allows each permitted turn one token per byte of its
+context limit plus its full output token allowance. The bridge requests streaming usage and
 deducts cumulative usage and estimated prompt tokens before authorizing output.
 It stops with `voice_provider_token_limit` on exhaustion. Cached input tokens
 are included once, in the input total.

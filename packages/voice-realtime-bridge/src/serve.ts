@@ -144,7 +144,10 @@ export function createVoiceRealtimeBridgeFromEnv(env: NodeJS.ProcessEnv) {
     return value;
   };
   const maxDollars = decimal('VOICE_BRIDGE_MAX_PROVIDER_DOLLARS_PER_LEASE');
-  const tokenInput = read('VOICE_BRIDGE_MAX_PROVIDER_TOKENS_PER_LEASE', String(limits.maxTurnsPerSession * limits.maxLlmOutputTokens));
+  // A turn resends its context. Allow one token per context byte as a
+  // conservative default for tokenizers, plus the full output allowance.
+  const defaultMaxTokens = limits.maxTurnsPerSession * (limits.maxContextBytes + limits.maxLlmOutputTokens);
+  const tokenInput = read('VOICE_BRIDGE_MAX_PROVIDER_TOKENS_PER_LEASE', String(defaultMaxTokens));
   const maxTokens = Number(tokenInput);
   if (!/^\d+$/.test(tokenInput) || !Number.isSafeInteger(maxTokens) || maxTokens <= 0) {
     throw new Error('VOICE_BRIDGE_MAX_PROVIDER_TOKENS_PER_LEASE must be a positive integer');
