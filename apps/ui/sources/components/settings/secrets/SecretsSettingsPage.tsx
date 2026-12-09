@@ -81,6 +81,7 @@ export type SecretsSettingsPageProps = Readonly<{
     /** The Account the shared rows belong to; their person-only Reveal and history run in it. Absent: no Reveal. */
     scope?: ServerAccountScope | null;
     personalSecrets: readonly SavedSecret[];
+    renderTeamAutomationSharing?: (entry: SavedSecretCatalogEntryV1) => React.ReactNode;
     sharedEntries: readonly SavedSecretCatalogEntryV1[];
     /** Settings-only repair projection: rows the Home cannot read, with the owner's delete. */
     corruptEntries: readonly SavedSecretCatalogCorruptEntryV1[];
@@ -282,6 +283,7 @@ export const SecretsSettingsPage = React.memo(function SecretsSettingsPage(props
                     entry={openEntry}
                     status={sharedRowStatus(props.resolveSharedReference(openEntry.ref), openEntry)}
                     notices={pageNotices}
+                    teamAutomationSharing={props.renderTeamAutomationSharing?.(openEntry)}
                     accessEditor={accessKey === openEntry.ref ? props.accessEditor?.element ?? null : null}
                     disabled={props.sharedMutationsDisabled}
                     onRename={props.onRenameShared}
@@ -776,6 +778,7 @@ const SharedSecretPage = React.memo(function SharedSecretPage(props: Readonly<{
     status: SavedSecretCatalogEntryV1['materialStatus'];
     notices: React.ReactNode;
     accessEditor: React.ReactNode | null;
+    teamAutomationSharing?: React.ReactNode;
     disabled: boolean;
     onRename?: (entry: SavedSecretCatalogEntryV1, name: string) => boolean | void | Promise<boolean | void>;
     onRotate?: (entry: SavedSecretCatalogEntryV1, value: string) => boolean | void | Promise<boolean | void>;
@@ -945,6 +948,8 @@ const SharedSecretPage = React.memo(function SharedSecretPage(props: Readonly<{
                     {props.accessEditor}
                 </ItemGroup>
             ) : null}
+
+            {props.teamAutomationSharing}
 
             {/* Reveal history lists who saw the value; a passkey's key is never shown, so it has none. */}
             {props.scope && resourceId && entry.capabilities.manageAccess && !passkey ? (

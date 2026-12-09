@@ -441,9 +441,9 @@ function SavedSecretsList({ context, icon }: ListProps) {
           'sharedWithTeamScope' in row
             ? scopeLine(row.sharedWithTeamScope)
             : undefined,
-        href: 'ref' in row ? buildCredentialsSecretRoute({ ref: row.ref, serverId }) : null,
+        href: 'ref' in row ? buildCredentialsSecretRoute({ ref: row.ref, serverId, sharedWithTeamId: context.address.teamId }) : null,
       })),
-    [list.rows, serverId],
+    [list.rows, serverId, context.address.teamId],
   );
   return <KindList address={context.address} icon={icon} state={pagedState(list, rows)} />;
 }

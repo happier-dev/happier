@@ -16,9 +16,10 @@ export function buildMultiProviderPoolSettingsRoute(poolId?: string | null): str
 }
 
 /** A Saved Secret beside the rail (`ref`), or the new-secret draft (`add`). */
-export function buildCredentialsSecretRoute(input: Readonly<{ ref: string; serverId?: string }> | Readonly<{ add: true }>): string {
+export function buildCredentialsSecretRoute(input: Readonly<{ ref: string; serverId?: string; sharedWithTeamId?: string }> | Readonly<{ add: true }>): string {
     const query = new URLSearchParams('ref' in input
-        ? { secret: input.ref, ...(input.serverId ? { serverId: input.serverId } : {}) }
+        ? { secret: input.ref, ...(input.serverId ? { serverId: input.serverId } : {}),
+            ...(input.sharedWithTeamId ? { sharedWithTeamId: input.sharedWithTeamId } : {}) }
         : { add: '1' });
     return `/(app)${CONNECTED_SERVICES_SECRETS_ROUTE}?${query}`;
 }

@@ -317,6 +317,7 @@ describe('Team shared kind list', () => {
     expect(destination.pathname.endsWith('/settings/connected-services/secrets')).toBe(true);
     expect(destination.searchParams.get('serverId')).toBe(serverId);
     expect(destination.searchParams.get('secret')).toBe(ref);
+    expect(destination.searchParams.get('sharedWithTeamId')).toBe('team-1');
     expect(list).toHaveBeenCalledTimes(1);
   });
 

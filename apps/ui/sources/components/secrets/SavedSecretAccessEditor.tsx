@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { parseSavedSecretCatalogReferenceV1, type SavedSecretCatalogEntryV1, type SavedSecretGrantAutomationScopeV1, type SavedSecretResourceEnvelopeCensusRecipientV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { parseSavedSecretCatalogReferenceV1, type SavedSecretCatalogEntryV1, type SavedSecretResourceEnvelopeCensusRecipientV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import type { SavedSecret } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { SharedSavedSecretRepairOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 
@@ -9,7 +9,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { Item } from '@/components/ui/lists/Item';
-import { Switch } from '@/components/ui/forms/Switch';
+import { SavedSecretAutomationScopeSharing } from './SavedSecretAutomationScopeSharing';
 import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
@@ -37,8 +37,7 @@ import { savedSecretAudiencePresentations } from '@/components/sharing/secrets/u
 import { announceShareGrantRemovals } from '@/components/sharing/shareAnnouncements';
 import { savedSecretShareDisclosureMessage } from '@/components/sharing/secrets/savedSecretShareDisclosure';
 import { withProfileAccount } from '@/sync/api/account/apiProfileCatalog';
-import { readSavedSecretCatalogMetadataInContext, readSavedSecretContentsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
-import { sessionAccessSubjectKey } from '@/components/sessions/access/projectSessionAccessEditorSnapshot';
+import { readSavedSecretContentsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 
 /**
  * Who a Saved Secret reaches — for a secret that is already shared, and for one
@@ -186,34 +185,6 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
         revision: entry?.revision ?? null,
     });
     const [finishingSharing, setFinishingSharing] = React.useState(false);
-    const [scopeRead, setScopeRead] = React.useState<Readonly<{
-        targetKey: string; scopes: readonly SavedSecretGrantAutomationScopeV1[];
-    }> | null>(null);
-    const hasSharedAudience = entry?.audience !== null && entry?.audience !== undefined
-        && (entry.audience.teams.length > 0 || entry.audience.accounts.length > 0 || entry.audience.groups.length > 0);
-    const scopeResourceId = hasSharedAudience && parsed?.kind === 'shared_resource' ? parsed.id : null;
-    const { serverId, accountId } = props.scope;
-    const scopedRef = entry?.ref;
-    React.useEffect(() => {
-        if (scopeResourceId === null || scopedRef === undefined) return;
-        const abort = new AbortController();
-        // Request this metadata only while the resource's sharing editor is open.
-        void withProfileAccount({ serverId, accountId }, abort.signal, context =>
-            readSavedSecretCatalogMetadataInContext(context, abort.signal, { automationScopesResourceId: scopeResourceId }))
-            .then(result => {
-                if (abort.signal.aborted || !result.ok) return;
-                const current = result.resources.find(row => 'ref' in row && row.ref === scopedRef);
-                if (current && 'automationScopes' in current && current.automationScopes) {
-                    setScopeRead({ targetKey, scopes: current.automationScopes });
-                }
-            }, () => {
-                // Older Homes do not accept this projection. There is no scope toggle on those Homes.
-            });
-        return () => abort.abort();
-    }, [accountId, scopeResourceId, scopedRef, serverId, targetKey]);
-    const automationScopes = scopeRead?.targetKey === targetKey ? scopeRead.scopes : [];
-    const scopePrincipals = automationScopes.length > 0 ? savedSecretAudiencePresentations(entry?.audience, accountId, null) : null;
-
     React.useEffect(() => {
         targetMounted.current = true;
         return () => { targetMounted.current = false; };
@@ -359,36 +330,6 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
         }
     };
 
-    const changeAutomationScope = async (automationScope: SavedSecretGrantAutomationScopeV1) => {
-        if (entry?.revision == null || scopeResourceId === null
-            || saving || props.approvalPending || dirty || movedUnderEditor) return;
-        setSaving(true);
-        setFailure(null);
-        const finish = async () => {
-            if (!targetMounted.current || currentTargetKey.current !== targetKey) return;
-            const key = sessionAccessSubjectKey(automationScope.grant);
-            setScopeRead(current => current?.targetKey === targetKey
-                ? { ...current, scopes: current.scopes.map(item => sessionAccessSubjectKey(item.grant) === key ? automationScope : item) }
-                : current);
-            await props.onSaved();
-        };
-        try {
-            const result = await setSavedSecretResourceGrants({
-                scope: props.scope, resourceId: scopeResourceId, expectedRevision: entry.revision, automationScope,
-                onApprovalSucceeded: finish,
-            });
-            if (!targetMounted.current || currentTargetKey.current !== targetKey) return;
-            if (result.ok) await finish();
-            else setFailure(resolveActionExecutionErrorMessage(result.failure, operationFailed));
-        } catch (cause) {
-            if (!targetMounted.current || currentTargetKey.current !== targetKey) return;
-            if (isTeamActionApprovalPendingError(cause)) props.requestApproval?.(cause.registration);
-            else setFailure(resolveActionExecutionErrorMessage(cause, operationFailed));
-        } finally {
-            if (targetMounted.current && currentTargetKey.current === targetKey) setSaving(false);
-        }
-    };
-
     const finishSharing = async (revision: number) => {
         if (!parsed || parsed.kind !== 'shared_resource') return;
         setFinishingSharing(true);
@@ -433,15 +374,11 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
                 retainedAudience={entry?.audience ?? undefined}
             />
 
-            {automationScopes.map(({ grant, allowed }) => {
-                const key = sessionAccessSubjectKey(grant);
-                const principal = scopePrincipals?.[key];
-                if (!principal) return null;
-                return <Item key={key} title={t('secrets.catalog.allowTeamAutomations')} subtitle={principal.displayName}
-                    rightElement={<Switch testID={`saved-secret-automation-scope-${key}`} value={allowed}
-                        onValueChange={(next) => { void changeAutomationScope({ grant, allowed: next }); }}
-                        disabled={saving || dirty || movedUnderEditor || props.approvalPending} />} />;
-            })}
+            {entry?.audience && (entry.audience.teams.length + entry.audience.accounts.length + entry.audience.groups.length > 0) ? (
+                <SavedSecretAutomationScopeSharing key={targetKey} scope={props.scope} entry={entry}
+                    disabled={saving || dirty || movedUnderEditor || Boolean(props.approvalPending)}
+                    onPendingChange={setSaving} onSaved={props.onSaved} requestApproval={props.requestApproval} />
+            ) : null}
 
             {readiness.state ? (() => {
                 const state = readiness.state;

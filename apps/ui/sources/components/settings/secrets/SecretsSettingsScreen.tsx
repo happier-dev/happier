@@ -12,6 +12,7 @@ import { SecretsSettingsPage } from '@/components/settings/secrets/SecretsSettin
 import { reviewManagedResourceRemoval } from '@/components/settings/machines/managed/reviewManagedResourceRemoval';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
+import { SavedSecretAutomationScopeSharing } from '@/components/secrets/SavedSecretAutomationScopeSharing';
 import { savedSecretUsedByCopy } from '@/components/secrets/savedSecretRowCopy';
 import { buildCredentialsSecretRoute } from '@/components/settings/connectedServices/collection/connectedServicesCollectionRoutes';
 import { Modal } from '@/modal';
@@ -60,8 +61,9 @@ function alertSavedSecretOperationFailure(reason: string,
 export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen() {
     const router = useRouter();
     const navigation = useNavigation();
-    const params = useLocalSearchParams<{ secret?: string; add?: string; serverId?: string }>();
+    const params = useLocalSearchParams<{ secret?: string; add?: string; serverId?: string; sharedWithTeamId?: string }>();
     const homeId = typeof params.serverId === 'string' ? params.serverId.trim() || null : null;
+    const sharedWithTeamId = typeof params.sharedWithTeamId === 'string' ? params.sharedWithTeamId.trim() || null : null;
     const activeScope = useAccountSettingsScope();
     const { binding } = useServerCredentialAccountScopeBinding(homeId);
     const scope = homeId ? binding?.scope ?? null : activeScope;
@@ -488,6 +490,12 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
             // Every current secret is a resource. Keep its storage and access
             // controls; the catalog routes private edits to the personal Action.
             personalSecrets={EMPTY_PERSONAL_SECRETS}
+            renderTeamAutomationSharing={scope && sharedWithTeamId ? entry => entry.relationship === 'recipient' ? (
+                <SavedSecretAutomationScopeSharing key={JSON.stringify([sharedWithTeamId, entry.ref, entry.revision])}
+                    scope={scope} entry={entry} sharedWithTeamId={sharedWithTeamId}
+                    disabled={sharedMutationPending || approval.approvalPending}
+                    onSaved={catalog.reload} requestApproval={approval.requestApproval} />
+            ) : null : undefined}
             sharedEntries={catalog.entries}
             corruptEntries={catalog.corruptEntries}
             resolveSharedReference={catalog.resolveReference}

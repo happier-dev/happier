@@ -96,23 +96,30 @@ const grantWrites = () => home!.mutations.filter(request => request.path === sav
 const promotionWrites = () => home!.mutations.filter(request => request.path === savedSecretPromotePath);
 
 describe('SavedSecretAccessEditor', () => {
-    it('updates automation consent for one existing share without replacing the audience or opening the secret', async () => {
+    it.each(['owner', 'Team admin'] as const)('updates automation consent for an existing share as %s without opening the secret', async (actor) => {
         const { SavedSecretAccessEditor } = await import('./SavedSecretAccessEditor');
+        const { SavedSecretAutomationScopeSharing } = await import('./SavedSecretAutomationScopeSharing');
         const { Switch } = await import('@/components/ui/forms/Switch');
         const team = { kind: 'team' as const, teamId: 'team-new', name: 'New Team' };
         const target = { ...entry, audience: { accounts: [], teams: [team], groups: [] } };
+        const recipient: SavedSecretCatalogEntryV1 = { ...entry, ownerAccountId: 'other-account', relationship: 'recipient',
+            audience: null, accessSources: [team], capabilities: { ...entry.capabilities, manageAccess: false } };
+        const projected = actor === 'owner' ? target : recipient;
         const grant = { kind: 'team' as const, teamId: team.teamId };
         let allowed = false;
         automationScopeCatalogResponse = () => Response.json({
-            resources: [{ ...target, automationScopes: [{ grant, allowed }] }],
+            resources: [{ ...projected, automationScopes: [{ grant, allowed }] }],
         });
         home!.respondToMutations(request => {
             const input = SharedSavedSecretGrantsSetInputV1Schema.parse(request.body);
             allowed = input.automationScope?.allowed === true;
             return Response.json({ resourceId: input.resourceId, revision: input.expectedRevision });
         });
-        const screen = await renderScreen(<SavedSecretAccessEditor target={{ kind: 'shared', entry: target }}
-            scope={testScope} onClose={() => {}} onSaved={async () => {}} />);
+        const screen = await renderScreen(actor === 'owner'
+            ? <SavedSecretAccessEditor target={{ kind: 'shared', entry: target }}
+                scope={testScope} onClose={() => {}} onSaved={async () => {}} />
+            : <SavedSecretAutomationScopeSharing scope={testScope} entry={recipient} sharedWithTeamId={team.teamId}
+                disabled={false} onSaved={async () => {}} />);
         const toggle = () => screen.findAllByType(Switch).find(node => node.props.testID === 'saved-secret-automation-scope-team:team-new');
         await vi.waitFor(() => expect(toggle()?.props.value).toBe(false));
         await act(async () => { invokeTestInstanceHandler(toggle()!, 'onValueChange', true); });

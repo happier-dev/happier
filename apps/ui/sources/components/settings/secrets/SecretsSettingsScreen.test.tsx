@@ -683,6 +683,36 @@ describe('Saved Secrets request budget (G1)', () => {
 });
 
 describe('Saved Secrets editor continuity through the settings screen', () => {
+    it('shows the qualified Team admin consent on the exact shared secret page', async () => {
+        const { router } = await import('expo-router');
+        const { Switch } = await import('@/components/ui/forms/Switch');
+        const { screen, scope } = await mount(false, true);
+        const shared: SavedSecretCatalogEntryV1 = {
+            ...entry('secret-a'), relationship: 'recipient', ownerAccountId: 'other-owner', audience: null,
+            capabilities: { use: true, reveal: false, rename: false, rotate: false, manageAccess: false, delete: false },
+        };
+        const teamId = 'team-operators';
+        const grant = { kind: 'team' as const, teamId };
+        const catalogPath = '/v1/account/saved-secrets/resources';
+        harness.answer(scope.serverId, catalogPath, { select: (_input, request) => {
+            const query = new URL(request.url).searchParams;
+            const selected = query.get('sharedWithTeamId') === teamId && query.get('automationScopesResourceId') === 'secret-a';
+            return { body: { resources: selected ? [{ ...shared, automationScopes: [{ grant, allowed: false }] }] : [shared] } };
+        } });
+        await act(async () => {
+            applySavedSecretCatalogPage({ scope, entries: [shared], observedAt: 2 });
+            router.setParams({ secret: shared.ref, sharedWithTeamId: teamId });
+        });
+        try {
+            const toggle = () => screen.findAllByType(Switch)
+                .find(node => node.props.testID === 'saved-secret-automation-scope-team:team-operators');
+            await vi.waitFor(() => expect(toggle()?.props).toMatchObject({ value: false, disabled: false }));
+        } finally {
+            await screen.unmount();
+            await act(async () => { router.setParams({ sharedWithTeamId: undefined, secret: undefined }); });
+        }
+    });
+
     it('ignores unrelated Settings revisions while readiness and an opened sharing baseline stay current', async () => {
         const { screen, commits } = await mount(false);
         const { storage } = await import('@/sync/domains/state/storage');
