@@ -1,5 +1,25 @@
 import type { DatabaseCaptureEndpointV1, DatabaseCaptureSummaryV1 } from '@happier-dev/plugin-sdk/database';
 
+/** Older pages remain contiguous while their original head overlaps the live head. */
+export function mergeCaptureHistory<Item>(
+  newest: readonly Item[],
+  anchor: readonly Item[],
+  older: readonly Item[],
+  keyOf: (item: Item) => string,
+): readonly Item[] | null {
+  const seen = new Set(newest.map(keyOf));
+  if (!anchor.some(item => seen.has(keyOf(item)))) return null;
+  const items = [...newest];
+  for (const item of [...anchor, ...older]) {
+    const key = keyOf(item);
+    if (!seen.has(key)) {
+      seen.add(key);
+      items.push(item);
+    }
+  }
+  return items;
+}
+
 /** One route's observed window: requests, errors and time, as the capture store counted them (D27 #9). */
 export type CaptureEndpointView = Readonly<{
   endpoint: DatabaseCaptureEndpointV1;

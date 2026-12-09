@@ -1831,6 +1831,7 @@ Declaration: `dist/index.d.ts`
 - value `matchEntityFilterTimeV1` from `dist/index.d.ts`
 - value `matchFindText` from `dist/index.d.ts`
 - value `matchesHappierMenuQuery` from `dist/index.d.ts`
+- value `mergeCaptureHistory` from `dist/index.d.ts`
 - value `mixHappierColorOverPaper` from `dist/index.d.ts`
 - value `normalizeHappierCodeLanguage` from `dist/index.d.ts`
 - value `normalizeHappierPageOperations` from `dist/index.d.ts`
@@ -3895,6 +3896,7 @@ Declaration: `dist/components/index.d.ts`
 - value `matchEntityFilterTimeV1` from `dist/components/index.d.ts`
 - value `matchFindText` from `dist/components/index.d.ts`
 - value `matchesHappierMenuQuery` from `dist/components/index.d.ts`
+- value `mergeCaptureHistory` from `dist/components/index.d.ts`
 - value `mixHappierColorOverPaper` from `dist/components/index.d.ts`
 - value `normalizeHappierCodeLanguage` from `dist/components/index.d.ts`
 - value `normalizeHappierPageOperations` from `dist/components/index.d.ts`

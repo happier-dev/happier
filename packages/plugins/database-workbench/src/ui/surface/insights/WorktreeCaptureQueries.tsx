@@ -21,13 +21,14 @@ import {
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { Action, Button, ContentInset, Item, ItemGroup, LoadingState, Stack, Text, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
-import { CaptureQueries, CaptureQueryDetail as CapturedQueryDetail, displayDatabaseStatementShape } from '@happier-dev/plugin-ui/components';
+import { CaptureQueries, CaptureQueryDetail as CapturedQueryDetail, displayDatabaseStatementShape, mergeCaptureHistory } from '@happier-dev/plugin-ui/components';
 import { projectPluginActionRejectionV1, useLivePluginResourceProjection, usePluginHostApi } from '@happier-dev/plugin-ui/hostApi';
 import { workbenchTargetKey } from '../../../targetIdentity.js';
 import { WorkbenchOperationError } from '../../operationError.js';
 
 const limit = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
 const emptyQueries: readonly DatabaseCaptureSummaryV1[] = [];
+const queryKey = (item: DatabaseCaptureSummaryV1) => item.id;
 const queryListProjection = {
   decode({ bytes }: Readonly<{ bytes: Uint8Array }>) {
     const snapshot = DatabaseCaptureResourceSnapshotV1Schema.parse(JSON.parse(new TextDecoder().decode(bytes)));
@@ -142,19 +143,18 @@ function CaptureQueryList({ selection }: Readonly<{ selection: Selection }>) {
   const newest = baseline?.items ?? emptyQueries;
   // A history page belongs to a contiguous current list. After a full turnover or
   // clear, start paging from the new head so its intervening rows remain reachable.
-  const newestIds = React.useMemo(() => new Set(newest.map(item => item.id)), [newest]);
-  const detached = baseline && history && !history.anchor.some(item => newestIds.has(item.id));
-  if (detached) setHistory(null);
-  const held = detached ? null : history;
-  const input = React.useMemo(() => held ? { ...selection, page: { limit, before: held.before } } : null, [selection, held]);
+  const input = React.useMemo(() => history ? { ...selection, page: { limit, before: history.before } } : null, [selection, history]);
   const { state, retry } = useCaptureRead<Extract<DatabaseCaptureQueriesListResultV1, { ok: true }>>(
     DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, input, DatabaseCaptureQueriesListResultV1Schema.parse);
-  const page = held && state.kind === 'ready' ? state.value : null;
-  const retained = React.useMemo(() => page ? [...(held?.items ?? []), ...page.items] : held?.items ?? emptyQueries, [held, page]);
+  const page = history && state.kind === 'ready' ? state.value : null;
+  const retained = React.useMemo(() => page ? [...(history?.items ?? []), ...page.items] : history?.items ?? emptyQueries, [history, page]);
   const items = React.useMemo(() => {
-    if (!held) return newest;
-    return [...newest, ...held.anchor.filter(item => !newestIds.has(item.id)), ...retained.filter(item => !newestIds.has(item.id))];
-  }, [held, newest, newestIds, retained]);
+    if (!history) return newest;
+    return mergeCaptureHistory(newest, history.anchor, retained, queryKey);
+  }, [history, newest, retained]);
+  const detached = baseline && history && items === null;
+  if (detached) setHistory(null);
+  const held = detached ? null : history;
   const detail = React.useMemo(() => ({
     openId,
     onOpenChange: setOpenId,
@@ -173,7 +173,7 @@ function CaptureQueryList({ selection }: Readonly<{ selection: Selection }>) {
   }
   return <Stack gap="medium" grow>
     {gap ? <ContentInset><Text tone="warning" value={gap} /></ContentInset> : null}
-    <CaptureQueries items={items} loading={!baseline} locale={locale} detail={detail} more={more} />
+    <CaptureQueries items={items ?? newest} loading={!baseline} locale={locale} detail={detail} more={more} />
     {failure ? <CaptureReadStatus state={{ kind: 'failed', error: failure }} retry={refresh} /> : null}
     {held && state.kind === 'failed' ? <CaptureReadStatus state={state} retry={retry} /> : null}
   </Stack>;

@@ -355,6 +355,31 @@ describe('Environment Telemetry tabs', () => {
       expect(details).toContain('Effect attempted: false');
     } finally { await screen.unmount(); alert.mockRestore(); }
   });
+  it('keeps an in-flight older page when an overlapping live head arrives', async () => {
+    const older = createDeferred<unknown>();
+    const finite = collector(() => older.promise);
+    let pushed = false;
+    const before = { serviceName: checkout.serviceName, method: checkout.method, route: checkout.route };
+    const capture = collector(() => ({ ok: true, source,
+      items: pushed ? [{ ...checkout, route: '/new' }, checkout] : [checkout], nextCursor: before }));
+    const transport = createTelemetryCaptureFixtureTransport(capture.invoke);
+    const screen = await renderScreen(panel(finite.invoke, setUpDetail(), { active: true }, transport));
+    try {
+      await settle();
+      await screen.pressByTestIdAsync('telemetry.capture.endpoints.older');
+      await settle();
+      pushed = true;
+      await act(async () => transport.invalidate());
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.endpoint.POST /new')).not.toBeNull();
+      await act(async () => older.resolve({ ok: true, source, items: [{ ...checkout, route: '/older' }] }));
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.endpoint.POST /older')).not.toBeNull();
+      expect(screen.findByTestId('telemetry.capture.endpoint.POST /checkout')).not.toBeNull();
+      expect(screen.findByTestId('telemetry.capture.endpoint.POST /new')).not.toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
   it('does not use finite first-page reads while following collector capture', async () => {
     let route = '/checkout';
     const before = { serviceName: checkout.serviceName, method: checkout.method, route };

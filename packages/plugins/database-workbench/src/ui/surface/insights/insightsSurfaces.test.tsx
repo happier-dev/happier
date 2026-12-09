@@ -394,7 +394,7 @@ describe('Database Insights surfaces', () => {
       await page.press(await page.getByRole('button', { name: 'Queries' }));
       await settle();
       const transactionRow = (await page.getAllByRole('button'))
-        .find(item => item.name !== undefined && /^(?:Statement|Transaction), /.test(item.name));
+        .find(item => item.name !== undefined && /^Transaction(?: · [^,]+)?, /.test(item.name));
       if (!transactionRow) throw new Error('Expected the captured transaction row');
       await page.press(transactionRow);
       await settle();

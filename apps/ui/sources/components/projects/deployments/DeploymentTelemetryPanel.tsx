@@ -24,7 +24,7 @@ import {
   type CaptureEndpointAction,
   type CaptureListDetail,
 } from '@happier-dev/plugins-telemetry/capture-views';
-import { CaptureQueryDetail, formatHappierDuration } from '@happier-dev/plugin-ui/components';
+import { CaptureQueryDetail, formatHappierDuration, mergeCaptureHistory } from '@happier-dev/plugin-ui/components';
 import { HappierColumnEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import type { PluginUiResourceError, PluginUiResourceProjection } from '@happier-dev/plugin-ui/hostApi';
 import { useMachineServiceResource } from '@/components/machines/resources/useMachineServiceResource';
@@ -304,7 +304,23 @@ function captureResourceFailure(error: PluginUiResourceError | undefined) {
     errorCode: error.code ?? 'telemetry_unavailable', error: error.message }) : null;
 }
 
-/** Follow the selected first page. Older pages are valid only for the collector window that produced their cursor. */
+const endpointKey = (item: DatabaseCaptureEndpointV1) => JSON.stringify([item.serviceName, item.method, item.route]);
+const summaryKey = (item: DatabaseCaptureSummaryV1) => item.id;
+
+function capturePageWithHistory(newest: TelemetryCaptureListPage, anchor: TelemetryCaptureListPage, older: TelemetryCaptureListPage): TelemetryCaptureListPage | null {
+  if (newest.list !== anchor.list || newest.list !== older.list) return null;
+  if (newest.list === 'endpoints' && anchor.list === 'endpoints' && older.list === 'endpoints') {
+    const items = mergeCaptureHistory(newest.items, anchor.items, older.items, endpointKey);
+    return items ? { ...older, items } : null;
+  }
+  if (newest.list !== 'endpoints' && anchor.list !== 'endpoints' && older.list !== 'endpoints') {
+    const items = mergeCaptureHistory(newest.items, anchor.items, older.items, summaryKey);
+    return items ? { ...older, items } : null;
+  }
+  return null;
+}
+
+/** Follow the live head, retaining contiguous older pages in their original cursor window. */
 export function useTelemetryCaptureList(
   lifetime: ServerAccountScopeLifetime | null,
   reads: TelemetryCaptureReads | null,
@@ -325,6 +341,7 @@ export function useTelemetryCaptureList(
   });
   const snapshot = resource?.value;
   const [older, setOlder] = React.useState<Readonly<{
+    reference: typeof reference;
     snapshot: TelemetryCaptureListSnapshot;
     page: TelemetryCaptureListPage;
     failure: ReturnType<typeof telemetryCaptureFailure> | null;
@@ -336,21 +353,27 @@ export function useTelemetryCaptureList(
     pendingPage.current = null;
     setOlder(null);
   }, []);
+  const merged = React.useMemo(() => older?.reference === reference && snapshot
+    ? capturePageWithHistory(snapshot.page, older.snapshot.page, older.page) : null, [older, reference, snapshot]);
+  const detached = older !== null && merged === null;
+  if (detached) setOlder(null);
   React.useEffect(() => {
+    const pending = pendingPage.current;
     return () => {
-      pendingPage.current?.abort();
-      pendingPage.current = null;
+      pending?.abort();
+      if (pendingPage.current === pending) pendingPage.current = null;
     };
-  }, [active, snapshot]);
-  const current = older?.snapshot === snapshot ? older : null;
-  const data = current?.page ?? snapshot?.page ?? null;
+  }, [active, reference, older?.snapshot, older?.pending]);
+  const current = merged ? older : null;
+  const data = merged ?? snapshot?.page ?? null;
   const reading = resource ? resource.pending !== 'idle' : active;
   const more = React.useCallback(() => {
     if (!active || !reads || !snapshot || !data?.nextCursor || reading || pendingPage.current) return;
     const controller = new AbortController();
     pendingPage.current = controller;
-    const { since, until } = snapshot.window;
-    setOlder({ snapshot, page: data, failure: null, pending: true });
+    const anchor = current?.snapshot ?? snapshot;
+    const { since, until } = anchor.window;
+    setOlder({ reference, snapshot: anchor, page: data, failure: null, pending: true });
     const next: Promise<TelemetryCaptureListPage> = data.list === 'endpoints'
       ? reads.endpoints(since, until, data.nextCursor, controller.signal).then(page => ({
         list: 'endpoints', items: [...data.items, ...page.items], nextCursor: page.nextCursor,
@@ -362,17 +385,17 @@ export function useTelemetryCaptureList(
       page => {
         if (!controller.signal.aborted) {
           pendingPage.current = null;
-          setOlder({ snapshot, page, failure: null, pending: false });
+          setOlder({ reference, snapshot: anchor, page, failure: null, pending: false });
         }
       },
       (error: unknown) => {
         if (!controller.signal.aborted) {
           pendingPage.current = null;
-          setOlder({ snapshot, page: data, failure: telemetryCaptureFailure(error), pending: false });
+          setOlder({ reference, snapshot: anchor, page: data, failure: telemetryCaptureFailure(error), pending: false });
         }
       },
     );
-  }, [active, reads, snapshot, data, reading]);
+  }, [active, reads, snapshot, data, reading, reference, current]);
   const resourceFailure = captureResourceFailure(resource?.error);
   return {
     state: {
