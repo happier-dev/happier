@@ -13,9 +13,21 @@ const bookkeeping = new Set(['forked', 'turn.prompt', 'turn.steer', 'turn.cancel
   'permission.set_mode', 'permission.record_approval_result', 'full_compaction.begin', 'full_compaction.cancel',
   'full_compaction.complete', 'micro_compaction.apply', 'plan_mode.enter', 'plan_mode.cancel', 'plan_mode.exit',
   'swarm_mode.enter', 'swarm_mode.exit', 'tools.register_user_tool', 'tools.unregister_user_tool',
-  'tools.set_active_tools', 'tools.update_store', 'usage.record', 'goal.create', 'goal.update', 'goal.clear']);
+  'tools.set_active_tools', 'tools.update_store', 'usage.record', 'goal.create', 'goal.update', 'goal.clear',
+  'changeNotifier.snapshot', 'environment.set_binding', 'llm.tools_snapshot',
+  'plugin.session_start', 'profile.bind', 'prompt.completed', 'token_counting.turn_recorded',
+  'tool_select.initialized', 'tools.settled', 'turn.ended']);
 
-/** Kimi Code 0.18.0 / protocol 1.4. Mirrors the vendor's full transcript, not its folded model context. */
+const wireStepEndFields = [
+  'type', 'uuid', 'turnId', 'step', 'usage', 'finishReason', 'messageId',
+  'llmFirstTokenLatencyMs', 'llmStreamDurationMs', 'providerFinishReason', 'rawFinishReason',
+  'llmClientBlockedMs', 'llmClientConsumeMs', 'llmRequestBuildMs', 'llmServerDecodeMs', 'llmServerFirstTokenMs',
+];
+const wireContentPartFields = [
+  'type', 'uuid', 'turnId', 'step', 'stepUuid', 'part', 'block', 'durationMs', 'startedAt',
+];
+
+/** Projects the retained native transcript from Kimi Code wire protocols 1.4 and 1.5. */
 export async function readKimiTranscript(session: KimiSession, signal: AbortSignal,
   control?: ExternalSessionContentSearchControl): Promise<Readonly<{
   items: AgentExternalSessionTranscriptItem[]; partial: boolean; identity: string;
@@ -72,17 +84,20 @@ export async function readKimiTranscript(session: KimiSession, signal: AbortSign
     const unsupported = () => { partial = true; push({ ...entry(), unsupported: true }); };
     if (!record(value) || typeof value.type !== 'string') { unsupported(); continue; }
     if (value.type === 'metadata') {
-      if (metadata || value.protocol_version !== '1.4') throw new KimiStoreError('unsupported');
-      fieldsKnown(value, ['type', 'time', 'protocol_version', 'created_at']);
+      const version = value.protocol_version;
+      const supported = version === '1.4' && value.min_protocol_version === undefined
+        || version === '1.5' && (value.min_protocol_version === '1.4' || value.min_protocol_version === '1.5');
+      if (metadata || !supported) throw new KimiStoreError('unsupported');
+      fieldsKnown(value, ['type', 'time', 'protocol_version', 'min_protocol_version', 'created_at']);
       metadata = true; continue;
     }
     if (!metadata) throw new KimiStoreError('unsupported');
     switch (value.type) {
       case 'context.append_message': {
-        fieldsKnown(value, ['type', 'time', 'message']);
+        fieldsKnown(value, ['type', 'time', 'agentId', 'message']);
         const message = value.message;
         if (!record(message) || !['user', 'assistant', 'tool'].includes(String(message.role))) { unsupported(); break; }
-        fieldsKnown(message, ['role', 'content', 'toolCalls', 'toolCallId', 'isError', 'origin']);
+        fieldsKnown(message, ['role', 'content', 'toolCalls', 'toolCallId', 'isError', 'origin', 'id']);
         const role = message.role === 'user' ? 'user' : message.role === 'tool' ? 'tool' : 'assistant';
         const origin = record(message.origin) && typeof message.origin.kind === 'string' ? message.origin.kind : undefined;
         const body = text(message.content);
@@ -104,7 +119,7 @@ export async function readKimiTranscript(session: KimiSession, signal: AbortSign
         break;
       }
       case 'context.append_loop_event': {
-        fieldsKnown(value, ['type', 'time', 'event']);
+        fieldsKnown(value, ['type', 'time', 'agentId', 'event']);
         const event = value.event;
         if (!record(event)) { unsupported(); break; }
         switch (event.type) {
@@ -114,12 +129,11 @@ export async function readKimiTranscript(session: KimiSession, signal: AbortSign
             const next = entry(); push(next); steps.set(event.uuid, next); break;
           }
           case 'step.end':
-            fieldsKnown(event, ['type', 'uuid', 'turnId', 'step', 'usage', 'finishReason', 'llmFirstTokenLatencyMs',
-              'llmStreamDurationMs', 'providerFinishReason', 'rawFinishReason']);
+            fieldsKnown(event, wireStepEndFields);
             if (typeof event.uuid !== 'string' || !steps.delete(event.uuid)) { unsupported(); break; }
             flush(); break;
           case 'content.part': {
-            fieldsKnown(event, ['type', 'uuid', 'turnId', 'step', 'stepUuid', 'part']);
+            fieldsKnown(event, wireContentPartFields);
             const step = typeof event.stepUuid === 'string' ? steps.get(event.stepUuid) : undefined;
             if (!step) { unsupported(); break; }
             const body = text([event.part]);

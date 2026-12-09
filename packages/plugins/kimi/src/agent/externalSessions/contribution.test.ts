@@ -1,4 +1,4 @@
-import { appendFile, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -31,10 +31,41 @@ async function setup() {
   return { home, files, runtime, reader, request: { ...invocation(), source, maxItems: 10, maxSerializedBytes: 100_000 } };
 }
 
-describe('registered Kimi Code protocol 1.4 history reader', () => {
+describe('registered Kimi Code history reader', () => {
   it('advertises the native content-search source', () => {
     expect(PLUGIN_MANIFEST.contributes.agents[0]?.surfaces?.externalSession?.sources)
       .toContainEqual(expect.objectContaining({ sourceKind: 'kimiCodeHome', contentSearch: true }));
+  });
+
+  it('previews and follows the wire written by Kimi Code 2.9.1 across native resume', async () => {
+    const { reader, request, runtime, files } = await setup();
+    const remoteSessionId = 'session_fixture';
+    try {
+      // The vendor CLI wrote the first turn and appended the second after ACP session/resume.
+      // Only injected prompts and opaque bookkeeping payload values were shortened.
+      const [initial, append] = await Promise.all(['initial', 'append'].map(suffix =>
+        readFile(new URL(`./__fixtures__/kimi-2.9.1-${suffix}.jsonl`, import.meta.url))));
+      await writeFile(files.wirePath, initial!);
+
+      expect(await reader.listCandidates({ ...request, searchTarget: 'content', searchTerm: 'orchard-rainier' }))
+        .toMatchObject({ ok: true, value: { contentCoverage: 'complete', candidates: [{ remoteSessionId }] } });
+      const initialPage = await reader.pageTranscript({ ...request, remoteSessionId, direction: 'older' });
+      expect(initialPage).toMatchObject({ ok: true, value: { items: [
+        { raw: { role: 'user', content: { text: 'Remember the orchard label orchard-rainier. Reply stored.' } } },
+        { raw: { role: 'agent', content: { data: { type: 'message', message: 'stored' } } } },
+      ] } });
+      if (!initialPage.ok || !initialPage.value.tailCursor) throw new Error('Expected native transcript tail');
+
+      await appendFile(files.wirePath, append!);
+      const continued = await reader.readAfterTranscript({ ...request, remoteSessionId, cursor: initialPage.value.tailCursor });
+      expect(continued).toMatchObject({ ok: true, value: { outcome: 'advanced', hasMore: false, items: [
+        { raw: { role: 'user', content: { text: 'What is the orchard label?' } } },
+        { raw: { role: 'agent', content: { data: { type: 'message', message: 'orchard-rainier' } } } },
+      ] } });
+      if (!continued.ok || continued.value.outcome !== 'advanced') throw new Error('Expected resumed native turn');
+      expect(await reader.readAfterTranscript({ ...request, remoteSessionId, cursor: continued.value.nextCursor }))
+        .toMatchObject({ ok: true, value: { outcome: 'already_current' } });
+    } finally { await runtime.dispose(); }
   });
   it.each([false, true])('finds full decoded assistant bodies and exact locators after launch-home relocation: %s', async relocated => {
     const { reader, request, runtime, home, files } = await setup();
