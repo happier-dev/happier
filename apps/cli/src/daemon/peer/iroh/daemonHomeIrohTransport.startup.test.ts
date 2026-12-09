@@ -93,6 +93,24 @@ afterEach(async () => {
 });
 
 describe('daemon Home startup verification', () => {
+  it('publishes the authenticated identity of a URL-only Home before any feature refresh', async () => {
+    const { homeConnectionDescriptor: _descriptor, ...baseProfile } = profile;
+    const urlOnly = { ...baseProfile, id: 'url-only-home' };
+    const fetchBoundary = vi.fn<typeof fetch>(async () => features());
+    vi.stubGlobal('fetch', fetchBoundary);
+    const transport = await prepareSavedHomeTransport({ runtime: null, profile: urlOnly });
+    try {
+      expect(transport.authenticatedHomeServerIdentityId ?? null).toBeNull();
+      await expect(transport.verifyAuthenticated('fixture-home-token')).resolves.toMatchObject({ status: 'ready' });
+      expect(transport.authenticatedHomeServerIdentityId).toBe('srv_expected');
+      expect((await getServerProfile(urlOnly.id)).homeConnectionDescriptor).toBeUndefined();
+      expect(fetchBoundary).toHaveBeenCalledOnce();
+    } finally {
+      await transport.release();
+    }
+    expect(transport.authenticatedHomeServerIdentityId).toBeNull();
+  });
+
   it.each([[200, 'HOME_FEATURES_UNREADABLE'], [404, 'HOME_FEATURES_ENDPOINT_MISSING']] as const)('settles unsupported HTTP %s Home verification without authentication, publication or automatic retries', async (status, code) => {
     vi.useFakeTimers();
     const fetchBoundary = vi.fn<typeof fetch>(async () => new Response('unreadable-home-features', { status }));

@@ -1211,6 +1211,11 @@ async function prepareOriginalAccountAction(
     ok: false, errorCode, error: errorCode, effectAttempted: false,
     ...(issuerPhase ? { failureCause: readActionFailureCauseV1({ phase: issuerPhase, errorClass: 'UnknownThrownValue', errorCode: errorCode, httpStatus: null }) } : {}),
   });
+  const homeIdentityUnavailable = (phase: 'dispatch.home_identity' | 'dispatch.machine_home_identity'): ActionExecuteFailure => ({
+    ...fail('admission_unavailable', phase),
+    error: 'Authenticated Home identity is unavailable. Retry once the connection to Home is ready.',
+    details: { retryable: true },
+  });
   const phase = <T>(name: string, read: () => T | Promise<T>) => runTracedExternalActionInnerStage(`dispatch.${name}`, read);
   input.signal?.throwIfAborted();
   if (input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && input.target.kind === 'machine' && input.target.project) {
@@ -1563,7 +1568,7 @@ async function prepareOriginalAccountAction(
     || workflowActionOrigin && isReviewedMachineSetupCodecV1({ actionId: input.actionId, workflowActionOrigin }));
   if (controllerCodec) material = { type: 'dataKey', machineKey: randomBytes(32) };
   if (mode.mode === 'e2ee') {
-    if (!input.serverIdentityId) return fail('admission_unavailable', 'dispatch.home_identity');
+    if (!input.serverIdentityId) return homeIdentityUnavailable('dispatch.home_identity');
     if (workflowBinding && accountId !== publisherAccountId) return fail('content_unavailable');
     try { if (!controllerCodec && !material) {
       const keyed = requireAccountEncryptionCredentials(input.credentials).encryption;
@@ -1722,7 +1727,7 @@ async function prepareOriginalAccountAction(
     }
   } else if (telemetryRead && input.target.kind === 'machine' || linkCarrierDispatch && input.target.kind === 'machine' || scopedController || machine && access && (foreign || requiresMachineProof)) {
     const serverIdentityId = input.serverIdentityId;
-    if (!serverIdentityId) return fail('admission_unavailable', 'dispatch.machine_home_identity');
+    if (!serverIdentityId) return homeIdentityUnavailable('dispatch.machine_home_identity');
     const readInstalledMachine = async (observed: CurrentAccountMachineInventoryItem) => {
       const isOriginalTarget = input.target.kind === 'machine' && observed.id === input.target.machineId && requiresMachineProof;
       if (isOriginalTarget && installedRead.status === 'rejected') throw installedRead.reason;

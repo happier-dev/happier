@@ -561,7 +561,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       directory: { kind: 'managed' }, machineSetupPlanInput: { homeId: 'srv_bob_home', machineId: target.machineId,
         sources: [{ kind: 'direct', setup: { scripts: [{ body: 'private setup' }] } }] } };
     const transports = {
-      original: async (input: unknown) => {
+      original: async (input: unknown, serverIdentityId: string | null = 'srv_bob_home') => {
         const machineKey = new Uint8Array(32).fill(59);
         const machine = { id: target.machineId, managedMachineRef: null, kind: 'persistent', active: true,
           installationId: 'installation', revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
@@ -573,7 +573,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
         return executionAuthorizationOwner.dispatchOriginalAccountAction({ actionId: 'session.spawn_new',
           input: input as Record<string, unknown>, requestId: 'cli-spawn-no-agent', target, credentials: { token: accountToken,
             encryption: { type: 'dataKey', machineKey, publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey } },
-          serverHttpBaseUrl: 'https://home.test', serverIdentityId: 'srv_bob_home' });
+          serverHttpBaseUrl: 'https://home.test', serverIdentityId: serverIdentityId ?? undefined });
       },
       sessionAuthored: async (input: unknown) => {
         const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1,
@@ -601,6 +601,15 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       });
       return mints;
     };
+
+    it('refuses pre-identity spawn dispatch with a retryable cause before any effect', async () => {
+      const mints = captureMints();
+      await expect(transports.original(authored, null)).resolves.toMatchObject({
+        ok: false, errorCode: 'admission_unavailable', effectAttempted: false,
+        details: { retryable: true }, failureCause: { phase: 'dispatch.home_identity' },
+      });
+      expect(mints).toHaveLength(0);
+    });
 
     it.each(Object.keys(transports) as Array<keyof typeof transports>)(
       '%s: Home admits the omitted Agent and its grant refusal is the answer', async (name) => {

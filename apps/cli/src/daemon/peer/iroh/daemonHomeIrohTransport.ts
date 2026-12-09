@@ -27,7 +27,6 @@ import {
   getServerProfile,
   setServerProfileEndpointsById,
   adoptServerProfileHomeConnectionDescriptor,
-  refreshServerProfileHomeConnectionDescriptor,
   ServerProfileDescriptorRevisionError,
   ServerProfileIdentityMismatchError,
   type ServerProfile,
@@ -53,6 +52,7 @@ type IdentityProbeInput = Readonly<{
 export type DaemonHomeTransport = Readonly<{
   carrier: 'standard' | 'iroh';
   observedPath: 'direct' | 'relay' | 'unknown';
+  authenticatedHomeServerIdentityId: string | null;
   release(): Promise<void>;
   reacquire(): Promise<ReadinessProbeResult>;
   verifyAuthenticated(token: string): Promise<ReadinessProbeResult>;
@@ -264,6 +264,9 @@ function withReacquisition(
     get observedPath() {
       return active.observedPath;
     },
+    get authenticatedHomeServerIdentityId() {
+      return closing || input.signal?.aborted ? null : active.authenticatedHomeServerIdentityId;
+    },
     async release() {
       if (released) return;
       closing = true;
@@ -312,13 +315,16 @@ async function prepareDaemonHomeIrohTransportOnce(
   superviseReadiness = false,
 ): Promise<ActiveDaemonHomeTransport> {
   const descriptor = profile.homeConnectionDescriptor;
+  let authenticatedHomeServerIdentityId: string | null = null;
   let needsHomeBinding = !descriptor || profile.homeConnectionDescriptorAuthority === 'advisory';
   const observeHomeBinding = async (serverUrl: string, token: string) => {
     if (profile.id && needsHomeBinding) {
-      const outcome = await refreshServerProfileHomeConnectionDescriptor({
+      const { observeServerProfileHomeConnection } = await import('@/server/profileObservation');
+      const observed = await observeServerProfileHomeConnection({
         profileId: profile.id, serverUrl, token, signal: input.signal,
       });
-      if (outcome !== 'unavailable') needsHomeBinding = false;
+      authenticatedHomeServerIdentityId = observed.serverIdentityId ?? authenticatedHomeServerIdentityId;
+      if (observed.descriptorOutcome !== 'unavailable') needsHomeBinding = false;
     }
   };
   if (!descriptor) {
@@ -326,6 +332,7 @@ async function prepareDaemonHomeIrohTransportOnce(
     return {
       carrier: 'standard',
       observedPath: 'unknown',
+      get authenticatedHomeServerIdentityId() { return authenticatedHomeServerIdentityId; },
       release: noRelease,
       verifyAuthenticated: async token => {
         await observeHomeBinding(resolveServerProfileApiUrl(profile), token);
@@ -357,7 +364,10 @@ async function prepareDaemonHomeIrohTransportOnce(
   const publish = input.publishRuntimeOrigin ?? publishServerHttpRuntimeOrigin;
   const verifyAuthenticatedConnection = async (serverUrl: string, token: string) => {
     const readiness = await probe({ serverUrl, token, expectedServerIdentityId: expectedHomeServerIdentityId });
-    if (readiness.status === 'ready') await observeHomeBinding(serverUrl, token);
+    if (readiness.status === 'ready') {
+      authenticatedHomeServerIdentityId = expectedHomeServerIdentityId;
+      await observeHomeBinding(serverUrl, token);
+    }
     return readiness;
   };
   const activateTrustedFallback = async (serverUrl: string): Promise<ActiveDaemonHomeTransport> => {
@@ -368,6 +378,7 @@ async function prepareDaemonHomeIrohTransportOnce(
     return {
       carrier: 'standard',
       observedPath: 'unknown',
+      get authenticatedHomeServerIdentityId() { return authenticatedHomeServerIdentityId; },
       release: async () => unpublish(),
       verifyAuthenticated: async (token) => await verifyAuthenticatedConnection(serverUrl, token),
     };
@@ -474,6 +485,7 @@ async function prepareDaemonHomeIrohTransportOnce(
   return {
     carrier: 'iroh',
     observedPath: nativeLease.observedPath,
+    get authenticatedHomeServerIdentityId() { return authenticatedHomeServerIdentityId; },
     async release() {
       if (released) return;
       unpublish();

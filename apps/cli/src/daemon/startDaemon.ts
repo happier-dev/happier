@@ -1039,7 +1039,8 @@ export async function startDaemon(
       if (homeTransportCancellation.signal.aborted) return null;
       // Home transport authenticates the binding at startup/reconnect.
       // Origin stamps carry that identity; each real use still admits it.
-      if (homeTarget.homeServerIdentityId) return homeTarget.homeServerIdentityId;
+      const boundIdentity = homeIrohTransport?.authenticatedHomeServerIdentityId ?? homeTarget.homeServerIdentityId;
+      if (boundIdentity) return boundIdentity;
       const snapshot = serverFeaturesSnapshotStore.getSnapshot();
       return snapshot?.status === 'ready'
         ? snapshot.features.capabilities.serverIdentity.serverIdentityId ?? null
