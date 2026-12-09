@@ -9,7 +9,7 @@ import { projectManagedOpaquePresetObservationV1, SharedSavedSecretRefV1Schema }
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { settleErasedHostedSandboxLeasesInTx } from '@/app/sandboxes/sandboxLedger';
+import { settleErasedHostedSandboxLeasesInTx, settleHostedSandboxLeaseInTx } from '@/app/sandboxes/sandboxLedger';
 import { openHostedProvider, openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachineProviderEffectHost';
 import { createHostedMachineMaterializer } from '@/app/workers/hostedMachineProvisionerTargets';
 import { db } from '@/storage/db';
@@ -24,12 +24,37 @@ import { ManagedMachineError, projectManagedMachine, readManagedCurrentRequestId
 
 type CleanupIO = Readonly<{ signal: AbortSignal; fetch: typeof fetch }>;
 
+/** Settles any active HostedSandboxLease for a hosted Machine at stop/delete/orphan-reap boundaries. */
+export async function settleActiveHostedSandboxLeaseForMachineInTx(
+    tx: Tx,
+    input: Readonly<{
+        managedMachineId: string;
+        endedAt: Date;
+        activeStatus: 'settled' | 'hibernated';
+    }>,
+): Promise<void> {
+    const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
+    if (!lease || (lease.status !== 'reserved' && lease.status !== 'running')) return;
+    await settleHostedSandboxLeaseInTx(tx, {
+        leaseId: lease.id,
+        fenceToken: lease.fenceToken,
+        endedAt: input.endedAt,
+        status: lease.status === 'running' ? input.activeStatus : 'failed',
+    });
+}
+
 export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: CleanupIO): Promise<boolean> {
     const target = { homeId: row.homeId, managedId: row.id };
     if (row.allocation === 'unsubmitted') {
         const { machine } = await cancelManagedCreation({ actorAccountId: row.custodianAccountId,
             input: { ...target, expectedIntentRevision: row.intentRevision } }, { admittedCreationRecovery: true, onlyIfUnsubmitted: true });
-        return machine.allocation === 'confirmed-absent';
+        if (machine.allocation === 'confirmed-absent') {
+            await inTx(tx => settleActiveHostedSandboxLeaseForMachineInTx(tx, {
+                managedMachineId: row.id, endedAt: new Date(), activeStatus: 'settled',
+            }));
+            return true;
+        }
+        return false;
     }
     const { content, recipients } = readStoredOpaquePresetLaunch(row.launch);
     const parsed = ManagedMachinePresetStoredContentV1Schema.parse(content);
@@ -78,7 +103,13 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
         result: projectManagedOpaquePresetIntentResultV1(deletion.result),
         ...(deletion.observation ? { observation: projectManagedOpaquePresetObservationV1(deletion.observation) } : {}),
     });
-    return reported.machine.allocation === 'confirmed-absent';
+    if (reported.machine.allocation === 'confirmed-absent') {
+        await inTx(tx => settleActiveHostedSandboxLeaseForMachineInTx(tx, {
+            managedMachineId: row.id, endedAt: new Date(), activeStatus: 'settled',
+        }));
+        return true;
+    }
+    return false;
 }
 
 function hostedManagedMachineWhere(accountId: string, homeId?: string) {

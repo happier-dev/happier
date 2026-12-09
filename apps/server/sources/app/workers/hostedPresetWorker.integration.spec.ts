@@ -797,13 +797,19 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
             if (scenario !== 'consented' && !recoverSubmitted
                 && scenario !== 'edited-after-admission') {
                 expect(onError).toHaveBeenCalledWith(expect.objectContaining({
-                    code: scenario === 'pool-disabled' || scenario === 'pool-enabled-without-lease'
-                        ? 'acquisition_disabled' : 'provider_unavailable',
+                    code: scenario === 'pool-disabled' ? 'acquisition_disabled'
+                        : scenario === 'pool-enabled-without-lease' ? 'insufficient_credits'
+                        : 'provider_unavailable',
                 }));
                 expect(calls).toHaveLength(0);
                 expect(await db.machine.count({ where: { accountId: account.id } })).toBe(0);
-                if (scenario === 'pool-disabled' || scenario === 'pool-enabled-without-lease') {
+                if (scenario === 'pool-disabled') {
                     expect(await db.managedMachine.count({ where: { presetId } })).toBe(0);
+                }
+                if (scenario === 'pool-enabled-without-lease') {
+                    expect(await db.hostedSandboxLease.count({ where: { accountId: account.id } })).toBe(0);
+                    const cancelled = await db.managedMachine.findMany({ where: { presetId } });
+                    expect(cancelled.every(row => row.allocation === 'confirmed-absent')).toBe(true);
                 }
                 return;
             }

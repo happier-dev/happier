@@ -2,8 +2,12 @@ import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { computeMachineRepairSetupReceiptDigestV1 } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
+import { registerMachineMaintenanceRoutes } from '@/app/api/routes/machines/registerMachineMaintenanceRoutes';
+import { createSocketRoomDiscoveryHarness } from '@/app/api/testkit/socketHarness';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { setMachineMaintenancePolicyInTx } from '@/app/machines/machineMaintenancePolicy';
 import {
@@ -325,5 +329,122 @@ it('dispatches live-daemon reboot drain, falls back to pinned SSH only on proven
             reason: 'occurrence_already_consumed',
             occurrenceStartDate: '2026-12-13',
         },
+    });
+});
+
+it('wires POST /v1/machines/:id/repair/reboot through dispatchManagedServerRepairReboot for live daemon drain and pinned SSH fallback', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const outsider = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const server = await createEnrolledServer({ accountId: owner.id });
+
+    const setPolicy = await inTx(tx => setMachineMaintenancePolicyInTx(tx, {
+        actorAccountId: owner.id,
+        machineId: server.machineId,
+        window: {
+            v: 1,
+            schedule: {
+                kind: 'daily',
+                startTime: '00:00',
+                endTime: '23:59',
+                timeZone: 'UTC',
+            },
+        },
+        grants: {
+            reboot: 'automatic',
+            osUpdates: 'ask',
+            happierUpdates: 'off',
+        },
+    }));
+    expect(setPolicy.ok).toBe(true);
+
+    let daemonConnected = true;
+    const forwardRpcSpy = vi.fn(async () => ({ ok: true as const, result: { accepted: true } }));
+    const sshSpy = vi.fn(async () => ({ kind: 'dispatched' as const }));
+    const daemonSocket = {
+        id: 'sock-1',
+        data: {
+            clientType: 'machine-scoped',
+            machineId: server.machineId,
+            rpcMethods: [`${server.machineId}:${RPC_METHODS.MACHINES_REBOOT}`],
+        },
+    };
+    const fakeIo = createSocketRoomDiscoveryHarness(async () => (daemonConnected ? [daemonSocket] : []));
+
+    await withAuthenticatedTestApp(app => {
+        app.decorate('machineDaemonPresence', fakeIo as unknown as typeof app.machineDaemonPresence);
+        app.decorate('forwardRpcForUser', forwardRpcSpy as unknown as typeof app.forwardRpcForUser);
+        registerMachineMaintenanceRoutes(app, { runRepairSshReboot: sshSpy });
+    }, async app => {
+        // Outsider is refused with repair_not_enrolled (403)
+        const crossRes = await app.inject({
+            method: 'POST',
+            url: `/v1/machines/${server.machineId}/repair/reboot`,
+            headers: { 'x-test-user-id': outsider.id },
+            payload: {},
+        });
+        expect(crossRes.statusCode, crossRes.body).toBe(403);
+        expect(crossRes.json()).toEqual({ ok: false, error: 'repair_not_enrolled' });
+
+        // requirePowerControl without provider power binding -> 409 power_control_unavailable
+        const noPowerRes = await app.inject({
+            method: 'POST',
+            url: `/v1/machines/${server.machineId}/repair/reboot`,
+            headers: { 'x-test-user-id': owner.id },
+            payload: { requirePowerControl: true },
+        });
+        expect(noPowerRes.statusCode, noPowerRes.body).toBe(409);
+        expect(noPowerRes.json()).toEqual({ ok: false, error: 'power_control_unavailable', canControlPower: false });
+
+        // Live daemon connected -> dispatches machines.reboot via forwardRpcForUser and consumes occurrence
+        const liveRes = await app.inject({
+            method: 'POST',
+            url: `/v1/machines/${server.machineId}/repair/reboot`,
+            headers: { 'x-test-user-id': owner.id },
+            payload: {},
+        });
+        expect(liveRes.statusCode, liveRes.body).toBe(200);
+        expect(liveRes.json()).toMatchObject({ ok: true, path: 'daemon_reboot', occurrenceStartDate: expect.any(String) });
+        expect(forwardRpcSpy).toHaveBeenCalledWith(expect.objectContaining({
+            userId: owner.id,
+            method: `${server.machineId}:${RPC_METHODS.MACHINES_REBOOT}`,
+        }));
+        expect(sshSpy).not.toHaveBeenCalled();
+
+        // Duplicate request in the same occurrence -> 409 occurrence_already_consumed
+        const dupRes = await app.inject({
+            method: 'POST',
+            url: `/v1/machines/${server.machineId}/repair/reboot`,
+            headers: { 'x-test-user-id': owner.id },
+            payload: {},
+        });
+        expect(dupRes.statusCode, dupRes.body).toBe(409);
+        expect(dupRes.json()).toMatchObject({
+            ok: false,
+            error: 'maintenance_not_admitted',
+            admission: { admitted: false, reason: 'occurrence_already_consumed' },
+        });
+
+        // Disconnected daemon on a second enrolled server -> falls back to pinned SSH repair reboot
+        const sshServer = await createEnrolledServer({ accountId: owner.id });
+        const setSshPolicy = await inTx(tx => setMachineMaintenancePolicyInTx(tx, {
+            actorAccountId: owner.id,
+            machineId: sshServer.machineId,
+            window: {
+                v: 1,
+                schedule: { kind: 'daily', startTime: '00:00', endTime: '23:59', timeZone: 'UTC' },
+            },
+            grants: { reboot: 'automatic', osUpdates: 'ask', happierUpdates: 'off' },
+        }));
+        expect(setSshPolicy.ok).toBe(true);
+        daemonConnected = false;
+        const sshRes = await app.inject({
+            method: 'POST',
+            url: `/v1/machines/${sshServer.machineId}/repair/reboot`,
+            headers: { 'x-test-user-id': owner.id },
+            payload: {},
+        });
+        expect(sshRes.statusCode, sshRes.body).toBe(200);
+        expect(sshRes.json()).toMatchObject({ ok: true, path: 'ssh_repair', occurrenceStartDate: expect.any(String) });
+        expect(sshSpy).toHaveBeenCalledTimes(1);
     });
 });
