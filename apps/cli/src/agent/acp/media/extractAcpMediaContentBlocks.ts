@@ -116,10 +116,28 @@ function diagnostic(
   return { code, contentIndex, message };
 }
 
+export function isPlainTextAcpContentBlock(content: unknown): boolean {
+  if (content === null || content === undefined || typeof content === 'string') return true;
+  if (typeof content !== 'object' || Array.isArray(content)) return false;
+  const record = content as Record<string, unknown>;
+  if (record.type !== 'text') return false;
+  return (
+    record.resource === undefined
+    && record.mimeType === undefined
+    && record.mime_type === undefined
+    && record.mediaType === undefined
+    && record.media_type === undefined
+    && !Array.isArray(record.content)
+  );
+}
+
 export function extractAcpMediaContentBlocks(
   content: unknown,
   options: ExtractAcpMediaContentOptions,
 ): ExtractedAcpMediaContent {
+  if (isPlainTextAcpContentBlock(content)) {
+    return { media: [], diagnostics: [], contentWithoutMedia: content };
+  }
   const media: SessionMediaBridgeInput[] = [];
   const diagnostics: AcpSessionMediaDiagnostic[] = [];
   const removed = new Set<number>();

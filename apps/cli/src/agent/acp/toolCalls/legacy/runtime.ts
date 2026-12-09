@@ -112,7 +112,7 @@ export class LegacyAcpToolRuntime {
             {
                 nativeToolName: typeof update.kind === 'string' ? update.kind : known?.kind ?? baseName,
                 recentPromptHadChangeTitle: false,
-                toolCallCountSincePrompt: this.activeCalls().length + (known ? 0 : 1),
+                toolCallCountSincePrompt: this.activeCallCount() + (known ? 0 : 1),
             },
         ) ?? baseName;
         const resolvedName = typeof resolved === 'string' ? resolved : resolved.toolName;
@@ -121,7 +121,7 @@ export class LegacyAcpToolRuntime {
             && !isGenericToolName(baseName)
             ? baseName
             : resolvedName;
-        const wasActive = this.activeCalls().length > 0;
+        const wasActive = this.activeCallCount() > 0;
         const emission = observeRawAcpToolUpdate({
             accumulator: this.accumulator,
             update,
@@ -138,7 +138,7 @@ export class LegacyAcpToolRuntime {
             this.permissionWaiting.delete(emission.call.localId);
             if (waiting) this.options.onPermissionAbandoned?.(update.toolCallId);
         }
-        const isActive = this.activeCalls().length > 0;
+        const isActive = this.activeCallCount() > 0;
         if (!wasActive && isActive) this.options.onBecameActive();
         if (wasActive && !isActive) this.options.onBecameIdle();
         return emission;
@@ -150,7 +150,7 @@ export class LegacyAcpToolRuntime {
         input: Readonly<Record<string, unknown>>;
     }>): AcpToolAccumulatorEmission {
         this.assertActive();
-        const wasActive = this.activeCalls().length > 0;
+        const wasActive = this.activeCallCount() > 0;
         const emission = this.accumulator.observe({
             sessionId: this.options.sessionId(),
             turnId: this.options.turnId(),
@@ -166,7 +166,7 @@ export class LegacyAcpToolRuntime {
         if (emission.kind !== 'ignored') {
             this.permissionWaiting.add(emission.call.localId);
         }
-        if (!wasActive && this.activeCalls().length > 0) this.options.onBecameActive();
+        if (!wasActive && this.activeCallCount() > 0) this.options.onBecameActive();
         return emission;
     }
 
@@ -205,7 +205,7 @@ export class LegacyAcpToolRuntime {
         status: Extract<AcpToolLifecycleStatus, 'completed' | 'failed' | 'cancelled'>,
         retainToolCallIds?: readonly string[],
     ): void {
-        const wasActive = this.activeCalls().length > 0;
+        const wasActive = this.activeCallCount() > 0;
         const emissions = this.accumulator.terminalizeTurn({
             sessionId: this.options.sessionId(),
             turnId: this.options.turnId(),
@@ -219,7 +219,15 @@ export class LegacyAcpToolRuntime {
             this.publish(emission);
             if (emission.kind !== 'ignored') this.permissionWaiting.delete(emission.call.localId);
         }
-        if (wasActive && this.activeCalls().length === 0) this.options.onBecameIdle();
+        if (wasActive && this.activeCallCount() === 0) this.options.onBecameIdle();
+    }
+
+    activeCallCount(): number {
+        return this.accumulator.countActiveCalls({
+            sessionId: this.options.sessionId(),
+            turnId: this.options.turnId(),
+            sidechainId: this.options.sidechainId,
+        });
     }
 
     activeCalls(): readonly MergedAcpToolCall[] {

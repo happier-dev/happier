@@ -5,7 +5,9 @@ type ContextCompactionLifecycleProjection = Readonly<{
     indexByMessageId: ReadonlyMap<string, number>;
 }>;
 
-function readContextCompactionLifecycleId(message: Message): string | null {
+const EMPTY_INDEX_MAP: ReadonlyMap<string, number> = new Map<string, number>();
+
+export function readContextCompactionLifecycleId(message: Message): string | null {
     if (message.kind !== 'agent-event') return null;
     if (message.event.type !== 'context-compaction') return null;
 
@@ -25,25 +27,24 @@ function collectContextCompactionLifecycleProjection(
     messageIdsOldestFirst: readonly string[],
     messagesById: Readonly<Record<string, Message>>,
 ): ContextCompactionLifecycleProjection {
-    const latestIndexByLifecycleId = new Map<string, number>();
-    const indexByMessageId = new Map<string, number>();
+    let latestIndexByLifecycleId: Map<string, number> | null = null;
+    let indexByMessageId: Map<string, number> | null = null;
 
     for (let index = 0; index < messageIdsOldestFirst.length; index += 1) {
         const messageId = messageIdsOldestFirst[index]!;
-        indexByMessageId.set(messageId, index);
-
         const message = messagesById[messageId];
         if (!message) continue;
 
         const lifecycleId = readContextCompactionLifecycleId(message);
         if (lifecycleId) {
-            latestIndexByLifecycleId.set(lifecycleId, index);
+            (latestIndexByLifecycleId ??= new Map()).set(lifecycleId, index);
+            (indexByMessageId ??= new Map()).set(messageId, index);
         }
     }
 
     return {
-        latestIndexByLifecycleId,
-        indexByMessageId,
+        latestIndexByLifecycleId: latestIndexByLifecycleId ?? EMPTY_INDEX_MAP,
+        indexByMessageId: indexByMessageId ?? EMPTY_INDEX_MAP,
     };
 }
 

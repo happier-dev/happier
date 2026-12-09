@@ -144,6 +144,12 @@ export function buildTranscriptNavigationRemoteMessages(params: Readonly<{
     return messages;
 }
 
+type TailTurnAnchor = Readonly<{
+    startIndex: number;
+    startSeq: number;
+    entryIndex: number;
+}>;
+
 export type TranscriptNavigationLoadedMessagesCache = {
     readonly rowsByMessage: WeakMap<Message, TranscriptNavigationLoadedMessage>;
     lastBuild: {
@@ -152,6 +158,11 @@ export type TranscriptNavigationLoadedMessagesCache = {
         readonly messagesById: Readonly<Record<string, Message>>;
         readonly forkMetadataByMessageId: ForkAwareMessageDescriptors['metadataByMessageId'] | undefined;
         readonly loadedMessages: TranscriptNavigationLoadedMessage[];
+    } | null;
+    lastLoadedChange: {
+        readonly previousLoadedMessages: readonly TranscriptNavigationLoadedMessage[];
+        readonly nextLoadedMessages: readonly TranscriptNavigationLoadedMessage[];
+        readonly firstChangedIndex: number;
     } | null;
     previousEntries: readonly TranscriptNavigationEntry[] | null;
     lastDerivation: {
@@ -162,6 +173,7 @@ export type TranscriptNavigationLoadedMessagesCache = {
         readonly pins: DeriveTranscriptNavigationEntriesParams['pins'];
         readonly turnEnds: DeriveTranscriptNavigationEntriesParams['turnEnds'];
         readonly entries: TranscriptNavigationEntry[];
+        readonly tailTurnAnchor: TailTurnAnchor | null;
     } | null;
 };
 
@@ -169,6 +181,7 @@ export function createTranscriptNavigationLoadedMessagesCache(): TranscriptNavig
     return {
         rowsByMessage: new WeakMap<Message, TranscriptNavigationLoadedMessage>(),
         lastBuild: null,
+        lastLoadedChange: null,
         previousEntries: null,
         lastDerivation: null,
     };
@@ -192,32 +205,41 @@ export function buildTranscriptNavigationLoadedMessages(params: Readonly<{
         return cachedBuild.loadedMessages;
     }
 
+    const previousLoaded = cachedBuild ? cachedBuild.loadedMessages : null;
     const loadedMessages: TranscriptNavigationLoadedMessage[] = [];
+    let firstChangedIndex = -1;
     for (const messageId of params.messageIdsOldestFirst) {
         const message = params.messagesById[messageId];
         if (!message) continue;
         const origin = params.forkMetadataByMessageId?.[messageId];
         const isForeignContext = origin !== undefined && (origin.isReadOnlyContext || origin.originSessionId !== params.sessionId);
         const cachedRow = params.cache?.rowsByMessage.get(message);
+        let row: TranscriptNavigationLoadedMessage;
         if (cachedRow && cachedRow.sessionId === params.sessionId && cachedRow.isForeignContext === isForeignContext) {
-            loadedMessages.push(cachedRow);
-            continue;
+            row = cachedRow;
+        } else {
+            row = buildLoadedMessageRow(params.sessionId, message, isForeignContext);
+            params.cache?.rowsByMessage.set(message, row);
         }
-
-        const row = buildLoadedMessageRow(params.sessionId, message, isForeignContext);
-        params.cache?.rowsByMessage.set(message, row);
+        const index = loadedMessages.length;
+        if (previousLoaded && firstChangedIndex === -1 && (index >= previousLoaded.length || previousLoaded[index] !== row)) {
+            firstChangedIndex = index;
+        }
         loadedMessages.push(row);
     }
 
-    if (
-        cachedBuild
-        && cachedBuild.loadedMessages.length === loadedMessages.length
-        && cachedBuild.loadedMessages.every((message, index) => message === loadedMessages[index])
-    ) {
-        return cachedBuild.loadedMessages;
+    if (previousLoaded && firstChangedIndex === -1 && previousLoaded.length === loadedMessages.length) {
+        return previousLoaded;
     }
 
     if (params.cache) {
+        params.cache.lastLoadedChange = previousLoaded
+            ? {
+                previousLoadedMessages: previousLoaded,
+                nextLoadedMessages: loadedMessages,
+                firstChangedIndex: firstChangedIndex === -1 ? loadedMessages.length : firstChangedIndex,
+            }
+            : null;
         params.cache.lastBuild = {
             sessionId: params.sessionId,
             messageIdsOldestFirst: params.messageIdsOldestFirst,
@@ -228,6 +250,156 @@ export function buildTranscriptNavigationLoadedMessages(params: Readonly<{
     }
 
     return loadedMessages;
+}
+
+function computeTailTurnAnchor(params: Readonly<{
+    sessionId: string;
+    mode: DeriveTranscriptNavigationEntriesParams['mode'];
+    loadedMessages: readonly TranscriptNavigationLoadedMessage[];
+    remoteMessages: DeriveTranscriptNavigationEntriesParams['remoteMessages'];
+    pins: DeriveTranscriptNavigationEntriesParams['pins'];
+    entries: readonly TranscriptNavigationEntry[];
+}>): TailTurnAnchor | null {
+    if (params.mode !== 'all' || params.entries.length === 0) return null;
+    const sessionId = normalizeSessionId(params.sessionId);
+    if (!sessionId) return null;
+
+    let startIndex = -1;
+    let startSeq: number | null = null;
+    for (let index = params.loadedMessages.length - 1; index >= 0; index -= 1) {
+        const row = params.loadedMessages[index]!;
+        if (normalizeSessionId(row.sessionId) !== sessionId) continue;
+        if (row.role !== 'user') continue;
+        const seq = normalizeFiniteInteger(row.seq);
+        const text = row.preNormalized === true ? row.text : normalizeTranscriptNavigationTextPreview(row.text);
+        if (seq === null || !text) continue;
+        startIndex = index;
+        startSeq = seq;
+        break;
+    }
+    if (startIndex < 0 || startSeq === null) return null;
+
+    const entryIndex = params.entries.length - 1;
+    const lastEntry = params.entries[entryIndex]!;
+    if (lastEntry.role !== 'user' || lastEntry.seq !== startSeq) return null;
+
+    // Ensure every loaded row strictly before startIndex has seq < startSeq (so nothing
+    // before the anchor can sort into or after the active tail turn).
+    for (let index = 0; index < startIndex; index += 1) {
+        const row = params.loadedMessages[index]!;
+        if (normalizeSessionId(row.sessionId) !== sessionId) continue;
+        const seq = normalizeFiniteInteger(row.seq);
+        if (seq === null || seq >= startSeq) return null;
+    }
+
+    for (const remote of params.remoteMessages) {
+        const remoteSeq = normalizeFiniteInteger(remote.seq);
+        if (remoteSeq !== null && remoteSeq >= startSeq) return null;
+    }
+    for (const pin of params.pins) {
+        const pinSeq = normalizeFiniteInteger(pin.seq);
+        if (pinSeq !== null && pinSeq >= startSeq) return null;
+    }
+
+    return { startIndex, startSeq, entryIndex };
+}
+
+function loadedPrefixMatchesBeforeIndex(
+    cache: TranscriptNavigationLoadedMessagesCache,
+    previousMessages: readonly TranscriptNavigationLoadedMessage[],
+    nextMessages: readonly TranscriptNavigationLoadedMessage[],
+    endExclusive: number,
+): boolean {
+    if (previousMessages.length < endExclusive || nextMessages.length < endExclusive) return false;
+    const lastChange = cache.lastLoadedChange;
+    if (
+        lastChange
+        && lastChange.previousLoadedMessages === previousMessages
+        && lastChange.nextLoadedMessages === nextMessages
+    ) {
+        return lastChange.firstChangedIndex >= endExclusive;
+    }
+    for (let index = 0; index < endExclusive; index += 1) {
+        if (previousMessages[index] !== nextMessages[index]) return false;
+    }
+    return true;
+}
+
+function sameOptionalArrayIdentity<T>(
+    a: readonly T[] | null | undefined,
+    b: readonly T[] | null | undefined,
+): boolean {
+    if (a === b) return true;
+    return (!a || a.length === 0) && (!b || b.length === 0);
+}
+
+function deriveTailTurnEntries(
+    params: DeriveTranscriptNavigationEntriesParams & Readonly<{
+        cache: TranscriptNavigationLoadedMessagesCache;
+    }>,
+    cachedDerivation: TranscriptNavigationLoadedMessagesCache['lastDerivation'],
+): Readonly<{ entries: TranscriptNavigationEntry[]; tailTurnAnchor: TailTurnAnchor | null }> | null {
+    if (!cachedDerivation || !cachedDerivation.tailTurnAnchor) return null;
+    if (cachedDerivation.sessionId !== params.sessionId) return null;
+    if (cachedDerivation.mode !== 'all' || params.mode !== 'all') return null;
+    if (!sameOptionalArrayIdentity(cachedDerivation.remoteMessages, params.remoteMessages)) return null;
+    if (!sameOptionalArrayIdentity(cachedDerivation.pins, params.pins)) return null;
+    if (!sameOptionalArrayIdentity(cachedDerivation.turnEnds, params.turnEnds)) return null;
+
+    const anchor = cachedDerivation.tailTurnAnchor;
+    if (params.loadedMessages.length <= anchor.startIndex) return null;
+    if (!loadedPrefixMatchesBeforeIndex(params.cache, cachedDerivation.loadedMessages, params.loadedMessages, anchor.startIndex)) {
+        return null;
+    }
+
+    const sessionId = normalizeSessionId(params.sessionId);
+    const tailMessages = params.loadedMessages.slice(anchor.startIndex);
+    for (const row of tailMessages) {
+        if (normalizeSessionId(row.sessionId) !== sessionId) return null;
+        const seq = normalizeFiniteInteger(row.seq);
+        if (seq === null || seq < anchor.startSeq) return null;
+    }
+
+    const previousTailEntry = cachedDerivation.entries[anchor.entryIndex];
+    if (!previousTailEntry) return null;
+
+    const tailEntries = deriveTranscriptNavigationEntries({
+        sessionId: params.sessionId,
+        mode: 'all',
+        loadedMessages: tailMessages,
+        remoteMessages: [],
+        pins: [],
+        turnEnds: params.turnEnds,
+        previousEntries: [previousTailEntry],
+    });
+    if (tailEntries.length === 0) return null;
+
+    if (tailEntries.length === 1 && tailEntries[0] === previousTailEntry) {
+        return {
+            entries: cachedDerivation.entries,
+            tailTurnAnchor: anchor,
+        };
+    }
+
+    const nextEntries = anchor.entryIndex === 0
+        ? tailEntries
+        : [...cachedDerivation.entries.slice(0, anchor.entryIndex), ...tailEntries];
+
+    const nextAnchor = tailEntries.length === 1 && tailEntries[0]!.role === 'user' && tailEntries[0]!.seq === anchor.startSeq
+        ? anchor
+        : computeTailTurnAnchor({
+            sessionId: params.sessionId,
+            mode: params.mode,
+            loadedMessages: params.loadedMessages,
+            remoteMessages: params.remoteMessages,
+            pins: params.pins,
+            entries: nextEntries,
+        });
+
+    return {
+        entries: nextEntries,
+        tailTurnAnchor: nextAnchor,
+    };
 }
 
 export function deriveTranscriptNavigationEntriesWithLoadedMessageCache(
@@ -241,16 +413,16 @@ export function deriveTranscriptNavigationEntriesWithLoadedMessageCache(
         && cachedDerivation.sessionId === params.sessionId
         && cachedDerivation.mode === params.mode
         && cachedDerivation.loadedMessages === params.loadedMessages
-        && cachedDerivation.remoteMessages === params.remoteMessages
-        && cachedDerivation.pins === params.pins
-        && cachedDerivation.turnEnds === params.turnEnds
+        && sameOptionalArrayIdentity(cachedDerivation.remoteMessages, params.remoteMessages)
+        && sameOptionalArrayIdentity(cachedDerivation.pins, params.pins)
+        && sameOptionalArrayIdentity(cachedDerivation.turnEnds, params.turnEnds)
     ) {
         return cachedDerivation.entries;
     }
 
-    const appendEntries = deriveSingleAppendedUserTurnEntries(params, cachedDerivation);
-    if (appendEntries) {
-        params.cache.previousEntries = appendEntries;
+    const appendResult = deriveSingleAppendedUserTurnEntries(params, cachedDerivation);
+    if (appendResult) {
+        params.cache.previousEntries = appendResult.entries;
         params.cache.lastDerivation = {
             sessionId: params.sessionId,
             mode: params.mode,
@@ -258,9 +430,26 @@ export function deriveTranscriptNavigationEntriesWithLoadedMessageCache(
             remoteMessages: params.remoteMessages,
             pins: params.pins,
             turnEnds: params.turnEnds,
-            entries: appendEntries,
+            entries: appendResult.entries,
+            tailTurnAnchor: appendResult.tailTurnAnchor,
         };
-        return appendEntries;
+        return appendResult.entries;
+    }
+
+    const tailResult = deriveTailTurnEntries(params, cachedDerivation);
+    if (tailResult) {
+        params.cache.previousEntries = tailResult.entries;
+        params.cache.lastDerivation = {
+            sessionId: params.sessionId,
+            mode: params.mode,
+            loadedMessages: params.loadedMessages,
+            remoteMessages: params.remoteMessages,
+            pins: params.pins,
+            turnEnds: params.turnEnds,
+            entries: tailResult.entries,
+            tailTurnAnchor: tailResult.tailTurnAnchor,
+        };
+        return tailResult.entries;
     }
 
     const entries = deriveTranscriptNavigationEntries({
@@ -281,19 +470,25 @@ export function deriveTranscriptNavigationEntriesWithLoadedMessageCache(
         pins: params.pins,
         turnEnds: params.turnEnds,
         entries,
+        tailTurnAnchor: computeTailTurnAnchor({
+            sessionId: params.sessionId,
+            mode: params.mode,
+            loadedMessages: params.loadedMessages,
+            remoteMessages: params.remoteMessages,
+            pins: params.pins,
+            entries,
+        }),
     };
     return entries;
 }
 
 function loadedMessagePrefixMatches(
+    cache: TranscriptNavigationLoadedMessagesCache,
     previousMessages: readonly TranscriptNavigationLoadedMessage[],
     nextMessages: readonly TranscriptNavigationLoadedMessage[],
 ): boolean {
     if (nextMessages.length !== previousMessages.length + 1) return false;
-    for (let index = 0; index < previousMessages.length; index += 1) {
-        if (previousMessages[index] !== nextMessages[index]) return false;
-    }
-    return true;
+    return loadedPrefixMatchesBeforeIndex(cache, previousMessages, nextMessages, previousMessages.length);
 }
 
 function deriveSingleAppendedUserTurnEntries(
@@ -301,14 +496,14 @@ function deriveSingleAppendedUserTurnEntries(
         cache: TranscriptNavigationLoadedMessagesCache;
     }>,
     cachedDerivation: TranscriptNavigationLoadedMessagesCache['lastDerivation'],
-): TranscriptNavigationEntry[] | null {
+): Readonly<{ entries: TranscriptNavigationEntry[]; tailTurnAnchor: TailTurnAnchor | null }> | null {
     if (!cachedDerivation) return null;
     if (cachedDerivation.sessionId !== params.sessionId) return null;
     if (cachedDerivation.mode !== 'all' || params.mode !== 'all') return null;
-    if (cachedDerivation.remoteMessages !== params.remoteMessages) return null;
-    if (cachedDerivation.pins !== params.pins) return null;
-    if (cachedDerivation.turnEnds !== params.turnEnds) return null;
-    if (!loadedMessagePrefixMatches(cachedDerivation.loadedMessages, params.loadedMessages)) return null;
+    if (!sameOptionalArrayIdentity(cachedDerivation.remoteMessages, params.remoteMessages)) return null;
+    if (!sameOptionalArrayIdentity(cachedDerivation.pins, params.pins)) return null;
+    if (!sameOptionalArrayIdentity(cachedDerivation.turnEnds, params.turnEnds)) return null;
+    if (!loadedMessagePrefixMatches(params.cache, cachedDerivation.loadedMessages, params.loadedMessages)) return null;
 
     const appendedMessage = params.loadedMessages[params.loadedMessages.length - 1];
     if (!appendedMessage || appendedMessage.role !== 'user') return null;
@@ -353,5 +548,29 @@ function deriveSingleAppendedUserTurnEntries(
     }, 'all', null);
     if (!appendedEntry) return null;
 
-    return [...previousEntries, appendedEntry.entry];
+    const nextEntries = [...previousEntries, appendedEntry.entry];
+    const previousTailSeq = cachedDerivation.loadedMessages.length > 0
+        ? normalizeFiniteInteger(cachedDerivation.loadedMessages[cachedDerivation.loadedMessages.length - 1]?.seq)
+        : null;
+    const canKeepStrictAnchor =
+        cachedDerivation.tailTurnAnchor !== null
+        && (previousMaxSeq === null || seq > previousMaxSeq)
+        && (previousTailSeq === null || seq > previousTailSeq);
+    return {
+        entries: nextEntries,
+        tailTurnAnchor: canKeepStrictAnchor
+            ? {
+                startIndex: params.loadedMessages.length - 1,
+                startSeq: seq,
+                entryIndex: nextEntries.length - 1,
+            }
+            : computeTailTurnAnchor({
+                sessionId: params.sessionId,
+                mode: params.mode,
+                loadedMessages: params.loadedMessages,
+                remoteMessages: params.remoteMessages,
+                pins: params.pins,
+                entries: nextEntries,
+            }),
+    };
 }

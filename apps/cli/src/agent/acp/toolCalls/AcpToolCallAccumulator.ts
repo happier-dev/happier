@@ -175,11 +175,32 @@ export class AcpToolCallAccumulator {
         return newest?.record.turnId ?? null;
     }
 
+    countActiveCalls(input: Readonly<{
+        sessionId: string;
+        turnId: string;
+        sidechainId?: string | null;
+    }>): number {
+        if (this.activeCount === 0) return 0;
+        let count = 0;
+        for (const callsByTurn of this.active.values()) {
+            const record = callsByTurn.get(input.turnId);
+            if (
+                record
+                && record.sessionId === input.sessionId
+                && (input.sidechainId === undefined || record.sidechainId === input.sidechainId)
+            ) {
+                count += 1;
+            }
+        }
+        return count;
+    }
+
     listActiveCalls(input: Readonly<{
         sessionId: string;
         turnId: string;
         sidechainId?: string | null;
     }>): readonly MergedAcpToolCall[] {
+        if (this.activeCount === 0) return Object.freeze([]);
         return Object.freeze([...this.active.values()].flatMap((callsByTurn) => [...callsByTurn.values()])
             .filter((record) => record.sessionId === input.sessionId
                 && record.turnId === input.turnId

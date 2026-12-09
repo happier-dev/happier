@@ -1,7 +1,6 @@
 import type { Message } from "@happier-dev/session-core/messages";
 import { isSessionFollowWakeEventLocalId } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
-import { indexFollowWorkerCardsByInputLocalId } from './followWorkerCardDelivery';
 
 export {
     resolveTranscriptEventEmphasisByMessageId,
@@ -22,52 +21,109 @@ export function resolveTranscriptHostWakeCountByMessageId(input: Readonly<{
     messageIdsOldestFirst: readonly string[];
     messagesById: Readonly<Record<string, Message>>;
 }>): TranscriptHostWakeCountByMessageId {
-    const acceptedBatches = new Set<string>();
-    const cardByInputId = indexFollowWorkerCardsByInputLocalId(input.messagesById, input.messageIdsOldestFirst);
-    for (const messageId of input.messageIdsOldestFirst) {
+    let acceptedBatches: Set<string> | null = null;
+    let cardByInputId: Map<string, string> | null = null;
+    let workerUpdatesWithBatch: Array<Readonly<{ messageId: string; batchId: string }>> | null = null;
+    let originalRuns: Array<Extract<Message, { kind: 'user-text' }>[]> | null = null;
+    let currentRun: Extract<Message, { kind: 'user-text' }>[] | null = null;
+
+    for (let index = 0; index < input.messageIdsOldestFirst.length; index += 1) {
+        const messageId = input.messageIdsOldestFirst[index]!;
         const message = input.messagesById[messageId];
-        if (message?.kind === 'agent-event'
-            && isSessionFollowWakeEventLocalId(message.localId)
-            && 'followDeliveryProjection' in message
-            && message.followDeliveryProjection?.status === 'woke') {
-            acceptedBatches.add(message.localId);
+        if (!message) {
+            if (currentRun) {
+                (originalRuns ??= []).push(currentRun);
+                currentRun = null;
+            }
+            continue;
+        }
+
+        if (message.kind === 'agent-event') {
+            if (
+                isSessionFollowWakeEventLocalId(message.localId)
+                && 'followDeliveryProjection' in message
+                && message.followDeliveryProjection?.status === 'woke'
+            ) {
+                (acceptedBatches ??= new Set()).add(message.localId);
+            }
+            if (message.event.type === 'worker-update') {
+                if (message.event.followInputLocalId) {
+                    cardByInputId ??= new Map();
+                    if (!cardByInputId.has(message.event.followInputLocalId)) {
+                        cardByInputId.set(message.event.followInputLocalId, message.id);
+                    }
+                }
+                if (message.event.followWakeEventLocalId) {
+                    (workerUpdatesWithBatch ??= []).push({
+                        messageId,
+                        batchId: message.event.followWakeEventLocalId,
+                    });
+                }
+            } else if (currentRun) {
+                (originalRuns ??= []).push(currentRun);
+                currentRun = null;
+            }
+            continue;
+        }
+
+        if (
+            message.kind === 'user-text'
+            && message.followDeliveryProjection?.status === 'woke'
+            && readHostFollowInputMeta(message.meta)
+        ) {
+            (currentRun ??= []).push(message);
+            continue;
+        }
+
+        if (currentRun) {
+            (originalRuns ??= []).push(currentRun);
+            currentRun = null;
         }
     }
+
+    if (currentRun) {
+        (originalRuns ??= []).push(currentRun);
+    }
+
+    if (!acceptedBatches && !originalRuns) {
+        return EMPTY_TRANSCRIPT_HOST_WAKE_COUNT_BY_MESSAGE_ID;
+    }
+
     let counts: Record<string, number> | null = null;
-    const openerByBatch = new Map<string, string>();
-    for (const messageId of input.messageIdsOldestFirst) {
-        const message = input.messagesById[messageId];
-        if (message?.kind !== 'agent-event' || message.event.type !== 'worker-update') continue;
-        const batchId = message.event.followWakeEventLocalId;
-        if (!batchId || !acceptedBatches.has(batchId)) continue;
-        counts ??= {};
-        const openerId = openerByBatch.get(batchId);
-        if (!openerId) {
-            openerByBatch.set(batchId, messageId);
-            counts[messageId] = 1;
-        } else {
-            counts[openerId] = (counts[openerId] ?? 0) + 1;
+    if (acceptedBatches && workerUpdatesWithBatch) {
+        const openerByBatch = new Map<string, string>();
+        for (const item of workerUpdatesWithBatch) {
+            if (!acceptedBatches.has(item.batchId)) continue;
+            counts ??= {};
+            const openerId = openerByBatch.get(item.batchId);
+            if (!openerId) {
+                openerByBatch.set(item.batchId, item.messageId);
+                counts[item.messageId] = 1;
+            } else {
+                counts[openerId] = (counts[openerId] ?? 0) + 1;
+            }
         }
     }
-    // Original-input deliveries already carry exact server acceptance. A run of
-    // consecutive updates gets one notice, on its first correlated card when
-    // available, otherwise on its first input. Proximity never proves a wake.
-    let originals: Extract<Message, { kind: 'user-text' }>[] = [];
-    const flushOriginals = () => {
-        if (originals.length === 0) return;
-        const cardId = originals.map(message => message.localId ? cardByInputId.get(message.localId) : undefined).find(Boolean);
-        counts ??= {};
-        const noticeId = cardId ?? originals[0]!.id;
-        counts[noticeId] = (counts[noticeId] ?? 0) + originals.length;
-        originals = [];
-    };
-    for (const messageId of input.messageIdsOldestFirst) {
-        const message = input.messagesById[messageId];
-        if (message?.kind === 'user-text' && message.followDeliveryProjection?.status === 'woke'
-            && readHostFollowInputMeta(message.meta)) {
-            originals.push(message);
-        } else if (message?.kind !== 'agent-event' || message.event.type !== 'worker-update') flushOriginals();
+
+    if (originalRuns) {
+        for (const originals of originalRuns) {
+            let cardId: string | undefined;
+            if (cardByInputId) {
+                for (const message of originals) {
+                    if (message.localId) {
+                        const found = cardByInputId.get(message.localId);
+                        if (found) {
+                            cardId = found;
+                            break;
+                        }
+                    }
+                }
+            }
+            counts ??= {};
+            const noticeId = cardId ?? originals[0]!.id;
+            counts[noticeId] = (counts[noticeId] ?? 0) + originals.length;
+        }
     }
-    flushOriginals();
+
     return counts ?? EMPTY_TRANSCRIPT_HOST_WAKE_COUNT_BY_MESSAGE_ID;
 }

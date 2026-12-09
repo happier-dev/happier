@@ -3,7 +3,10 @@ import type { Message } from '@happier-dev/session-core/messages';
 import type { TranscriptWorkflowRunStarts } from '@/sync/store/latestWorkerUpdates';
 import { isWorkflowRunNoticeRepresentedByStart } from '../turnGrouping/workflowTranscriptTurns';
 
-import { filterVisibleContextCompactionLifecycleMessageIds } from './contextCompactionLifecycleProjection';
+import {
+  filterVisibleContextCompactionLifecycleMessageIds,
+  readContextCompactionLifecycleId,
+} from './contextCompactionLifecycleProjection';
 import {
   isRuntimeIssueMessageMeta,
   readRuntimeIssueMessageMeta,
@@ -15,6 +18,18 @@ export type TranscriptRuntimeIssueRepeatCountByMessageId = Readonly<
 
 const EMPTY_REPEAT_COUNTS: TranscriptRuntimeIssueRepeatCountByMessageId =
   Object.freeze({});
+
+type CachedTranscriptVisibilityProjection = Readonly<{
+  messageIdsOldestFirst: readonly string[];
+  workflowRunStarts: TranscriptWorkflowRunStarts | undefined;
+  visible: string[];
+  counts: TranscriptRuntimeIssueRepeatCountByMessageId;
+}>;
+
+const visibilityProjectionCacheByMessages = new WeakMap<
+  Readonly<Record<string, Message>>,
+  CachedTranscriptVisibilityProjection
+>();
 
 /** Two failure rows repeat each other when they say the same thing for the same typed cause. */
 function readRuntimeIssueRepeatKey(
@@ -73,20 +88,91 @@ function collectHiddenTranscriptRows(
   return hidden ? { hidden, counts: counts ?? EMPTY_REPEAT_COUNTS } : null;
 }
 
+function resolveTranscriptVisibilityProjection(
+  messageIdsOldestFirst: readonly string[],
+  messagesById: Readonly<Record<string, Message>>,
+  workflowRunStarts?: TranscriptWorkflowRunStarts,
+): CachedTranscriptVisibilityProjection {
+  const cached = visibilityProjectionCacheByMessages.get(messagesById);
+  if (
+    cached
+    && cached.messageIdsOldestFirst === messageIdsOldestFirst
+    && cached.workflowRunStarts === workflowRunStarts
+  ) {
+    return cached;
+  }
+
+  let hasContextCompactionLifecycle = false;
+  let hidden: Set<string> | null = null;
+  let counts: Record<string, number> | null = null;
+  let previousKey: string | null = null;
+  let previousId: string | null = null;
+  let runLength = 0;
+
+  for (let index = 0; index < messageIdsOldestFirst.length; index += 1) {
+    const messageId = messageIdsOldestFirst[index]!;
+    const message = messagesById[messageId];
+    if (message && readContextCompactionLifecycleId(message) !== null) {
+      hasContextCompactionLifecycle = true;
+      break;
+    }
+    if (isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
+      (hidden ??= new Set()).add(messageId);
+    }
+    const key = readRuntimeIssueRepeatKey(message);
+    if (key !== null && key === previousKey && previousId !== null) {
+      (hidden ??= new Set()).add(previousId);
+      runLength += 1;
+      counts ??= {};
+      delete counts[previousId];
+      counts[messageId] = runLength;
+    } else {
+      runLength = 1;
+    }
+    previousKey = key;
+    previousId = messageId;
+  }
+
+  let visible: string[];
+  let resolvedCounts: TranscriptRuntimeIssueRepeatCountByMessageId;
+  if (hasContextCompactionLifecycle) {
+    const compactionVisible = filterVisibleContextCompactionLifecycleMessageIds(
+      messageIdsOldestFirst,
+      messagesById,
+    );
+    const runs = collectHiddenTranscriptRows(compactionVisible, messagesById, workflowRunStarts);
+    visible = runs
+      ? compactionVisible.filter((messageId) => !runs.hidden.has(messageId))
+      : compactionVisible;
+    resolvedCounts = runs?.counts ?? EMPTY_REPEAT_COUNTS;
+  } else {
+    visible = hidden
+      ? messageIdsOldestFirst.filter((messageId) => !hidden!.has(messageId))
+      : messageIdsOldestFirst.slice();
+    resolvedCounts = counts ?? EMPTY_REPEAT_COUNTS;
+  }
+
+  const projection: CachedTranscriptVisibilityProjection = {
+    messageIdsOldestFirst,
+    workflowRunStarts,
+    visible,
+    counts: resolvedCounts,
+  };
+  visibilityProjectionCacheByMessages.set(messagesById, projection);
+  return projection;
+}
+
 /** The transcript's one row-visibility decision for committed messages, shared by linear and turn grouping. */
 export function filterVisibleTranscriptMessageIds(
   messageIdsOldestFirst: readonly string[],
   messagesById: Readonly<Record<string, Message>>,
   workflowRunStarts?: TranscriptWorkflowRunStarts,
 ): string[] {
-  const visible = filterVisibleContextCompactionLifecycleMessageIds(
+  return resolveTranscriptVisibilityProjection(
     messageIdsOldestFirst,
     messagesById,
-  );
-  const runs = collectHiddenTranscriptRows(visible, messagesById, workflowRunStarts);
-  return runs
-    ? visible.filter((messageId) => !runs.hidden.has(messageId))
-    : visible;
+    workflowRunStarts,
+  ).visible;
 }
 
 /** How many identical failures the drawn row of each repeated run stands for (absent for a single failure). */
@@ -96,14 +182,14 @@ export function resolveTranscriptRuntimeIssueRepeatCountByMessageId(
     messagesById: Readonly<Record<string, Message>>;
   }>,
 ): TranscriptRuntimeIssueRepeatCountByMessageId {
-  const visible = filterVisibleContextCompactionLifecycleMessageIds(
+  const cached = visibilityProjectionCacheByMessages.get(input.messagesById);
+  if (cached && cached.messageIdsOldestFirst === input.messageIdsOldestFirst) {
+    return cached.counts;
+  }
+  return resolveTranscriptVisibilityProjection(
     input.messageIdsOldestFirst,
     input.messagesById,
-  );
-  return (
-    collectHiddenTranscriptRows(visible, input.messagesById)?.counts ??
-    EMPTY_REPEAT_COUNTS
-  );
+  ).counts;
 }
 
 /** The transcript root's repeat counts, read only by failure rows. */

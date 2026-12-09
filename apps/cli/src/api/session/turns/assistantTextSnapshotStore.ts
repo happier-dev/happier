@@ -13,6 +13,24 @@ type ActiveTurn = Readonly<{
   completedAtMs: number | null;
 }>;
 
+type SnapshotCandidateMeta = Readonly<{
+  source: TurnAssistantTextSnapshotSource;
+  seq: number | null;
+  observedAtMs: number;
+}>;
+
+type ActiveSnapshotEntry = {
+  readonly rawText: string;
+  readonly observedAtMs: number;
+  readonly turnToken: string;
+  readonly startSeqExclusive: number | null;
+  readonly seq: number | null;
+  readonly localId: string | null;
+  readonly provider: string | null;
+  readonly source: TurnAssistantTextSnapshotSource;
+  materialized: TurnAssistantTextSnapshot | null;
+};
+
 const SOURCE_PRIORITY: Record<TurnAssistantTextSnapshotSource, number> = {
   streaming: 1,
   ephemeral: 2,
@@ -34,9 +52,34 @@ function normalizeNullableString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function hasNonWhitespaceText(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (
+      code !== 32
+      && code !== 9
+      && code !== 10
+      && code !== 13
+      && code !== 11
+      && code !== 12
+      && code !== 160
+      && (code < 0x2000 || code > 0x200a)
+      && code !== 0xfeff
+      && code !== 0x2028
+      && code !== 0x2029
+      && code !== 0x202f
+      && code !== 0x205f
+      && code !== 0x3000
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function shouldReplaceSnapshot(
-  current: TurnAssistantTextSnapshot | null,
-  next: TurnAssistantTextSnapshot,
+  current: SnapshotCandidateMeta | null,
+  next: SnapshotCandidateMeta,
 ): boolean {
   if (!current) return true;
   const currentPriority = SOURCE_PRIORITY[current.source];
@@ -52,7 +95,26 @@ export function createTurnAssistantTextSnapshotStore(params?: Readonly<{
 }>): TurnAssistantTextSnapshotStore {
   const maxTextChars = params?.maxTextChars ?? DEFAULT_TURN_ASSISTANT_TEXT_SNAPSHOT_MAX_CHARS;
   let activeTurn: ActiveTurn | null = null;
-  let activeSnapshot: TurnAssistantTextSnapshot | null = null;
+  let activeSnapshot: ActiveSnapshotEntry | null = null;
+
+  const materializeSnapshot = (entry: ActiveSnapshotEntry): TurnAssistantTextSnapshot | null => {
+    if (entry.materialized) return entry.materialized;
+    const normalizedText = normalizeAssistantTextSnapshotText(entry.rawText, { maxTextChars });
+    if (!normalizedText) return null;
+    entry.materialized = {
+      text: normalizedText,
+      normalizedText,
+      observedAtMs: entry.observedAtMs,
+      turnToken: entry.turnToken,
+      startSeqExclusive: entry.startSeqExclusive,
+      seq: entry.seq,
+      localId: entry.localId,
+      sidechainId: null,
+      provider: entry.provider,
+      source: entry.source,
+    };
+    return entry.materialized;
+  };
 
   const resolveTurnToken = (input: TurnAssistantTextSnapshotInput): string | null => {
     const explicit = normalizeNullableString(input.turnToken);
@@ -95,37 +157,38 @@ export function createTurnAssistantTextSnapshotStore(params?: Readonly<{
       const sidechainId = normalizeNullableString(input.sidechainId);
       if (sidechainId !== null) return;
 
-      const normalizedText = normalizeAssistantTextSnapshotText(input.text, { maxTextChars });
-      if (!normalizedText) return;
-
       const seq = normalizeSeq(input.seq);
       if (seq !== null && activeTurn.startSeqExclusive !== null && seq <= activeTurn.startSeqExclusive) {
         return;
       }
 
-      const snapshot: TurnAssistantTextSnapshot = {
-        text: normalizedText,
-        normalizedText,
-        observedAtMs: normalizeTime(input.observedAtMs),
+      const observedAtMs = normalizeTime(input.observedAtMs);
+      if (!shouldReplaceSnapshot(activeSnapshot, { source: input.source, seq, observedAtMs })) {
+        return;
+      }
+
+      if (typeof input.text !== 'string' || !hasNonWhitespaceText(input.text)) {
+        return;
+      }
+
+      activeSnapshot = {
+        rawText: input.text,
+        observedAtMs,
         turnToken,
         startSeqExclusive: activeTurn.startSeqExclusive,
         seq,
         localId: normalizeNullableString(input.localId),
-        sidechainId: null,
         provider: normalizeNullableString(input.provider),
         source: input.source,
+        materialized: null,
       };
-
-      if (shouldReplaceSnapshot(activeSnapshot, snapshot)) {
-        activeSnapshot = snapshot;
-      }
     },
 
     getCurrentTurnSnapshot(input) {
       if (!activeSnapshot) return null;
       const turnToken = normalizeNullableString(input?.turnToken);
       if (turnToken && activeSnapshot.turnToken !== turnToken) return null;
-      return activeSnapshot;
+      return materializeSnapshot(activeSnapshot);
     },
 
     getSnapshotAfter(input) {
@@ -136,7 +199,7 @@ export function createTurnAssistantTextSnapshotStore(params?: Readonly<{
       if (activeSnapshot.seq !== null && startSeqExclusive !== null && activeSnapshot.seq <= startSeqExclusive) {
         return null;
       }
-      return activeSnapshot;
+      return materializeSnapshot(activeSnapshot);
     },
 
     clearSnapshot(input) {

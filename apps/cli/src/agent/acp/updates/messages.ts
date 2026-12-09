@@ -1,6 +1,6 @@
 import { logger } from '@/ui/logger';
 
-import { extractAcpMediaContentBlocks } from '../media/extractAcpMediaContentBlocks';
+import { extractAcpMediaContentBlocks, isPlainTextAcpContentBlock } from '../media/extractAcpMediaContentBlocks';
 import { extractTextFromContentBlock } from './content';
 import { DEFAULT_IDLE_TIMEOUT_MS, type HandlerContext, type HandlerResult, type SessionUpdate } from './types';
 import { resolvePostToolCallIdleTimeoutMs } from '../timeouts/acpBackendTimeouts';
@@ -75,6 +75,12 @@ function emitSessionMediaExtractionResult(
   return result.media.length > 0 || result.diagnostics.length > 0;
 }
 
+function readActiveToolCallCount(toolCalls: HandlerContext['toolCalls']): number {
+  return typeof toolCalls.activeCallCount === 'function'
+    ? toolCalls.activeCallCount()
+    : toolCalls.activeCalls().length;
+}
+
 function refreshMessageIdleTimeout(ctx: HandlerContext): void {
   ctx.clearIdleTimeout();
 
@@ -82,17 +88,18 @@ function refreshMessageIdleTimeout(ctx: HandlerContext): void {
     (ctx.toolCallCountSincePrompt === 0
       ? ctx.transport.getPreToolCallIdleTimeoutMs?.()
       : null) ??
-    (ctx.toolCallCountSincePrompt > 0 && ctx.toolCalls.activeCalls().length === 0
+    (ctx.toolCallCountSincePrompt > 0 && readActiveToolCallCount(ctx.toolCalls) === 0
       ? resolvePostToolCallIdleTimeoutMs(ctx.transport)
       : null) ??
     ctx.transport.getIdleTimeout?.() ??
     DEFAULT_IDLE_TIMEOUT_MS;
   ctx.setIdleTimeout(() => {
-    if (ctx.toolCalls.activeCalls().length === 0) {
+    const activeCount = readActiveToolCallCount(ctx.toolCalls);
+    if (activeCount === 0) {
       logger.debug('[AcpBackend] No more chunks received, emitting idle status');
       ctx.emitIdleStatus();
     } else {
-      logger.debug(`[AcpBackend] Delaying idle status - ${ctx.toolCalls.activeCalls().length} active tool calls`);
+      logger.debug(`[AcpBackend] Delaying idle status - ${activeCount} active tool calls`);
     }
   }, idleTimeoutMs);
 }
@@ -105,6 +112,19 @@ export function handleAgentMessageChunk(
   ctx: HandlerContext,
 ): HandlerResult {
   const text = extractTextFromMessageContent(update.content);
+  if (isPlainTextAcpContentBlock(update.content)) {
+    if (typeof text !== 'string' || text.length === 0) {
+      return { handled: false };
+    }
+    logger.debug(`[AcpBackend] Received message chunk (length: ${text.length})`);
+    ctx.emit({
+      type: 'model-output',
+      textDelta: text,
+    });
+    refreshMessageIdleTimeout(ctx);
+    return { handled: true };
+  }
+
   const mediaResult = extractSessionMediaFromMessageContent(update);
   const mediaHandled = mediaResult.media.length > 0 || mediaResult.diagnostics.length > 0;
   if (typeof text !== 'string' || text.length === 0) {
@@ -152,7 +172,7 @@ export function handleAgentThoughtChunk(
   if (!text.trim()) return { handled: true };
 
   // Log thinking chunks when tool calls are active.
-  if (ctx.toolCalls.activeCalls().length > 0) {
+  if (readActiveToolCallCount(ctx.toolCalls) > 0) {
     const activeToolCallsList = ctx.toolCalls.activeCalls().map((call) => call.toolCallId);
     logger.debug(
       `[AcpBackend] 💭 Thinking chunk received (${text.length} chars) during active tool calls: ${activeToolCallsList.join(', ')}`,

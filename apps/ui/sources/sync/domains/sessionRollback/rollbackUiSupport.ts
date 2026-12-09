@@ -216,13 +216,15 @@ export function resolveTranscriptRollbackActions(params: Readonly<{
         || support.supportsLatestTurnRollback
         || capabilitySupportsConversationRollback;
     if (capabilitySupportsConversationRollback) {
+        const trustedTurnStartSeqs = listTrustedRuntimeTurnStartSeqs(params.session);
+        if (trustedTurnStartSeqs.size === 0) return EMPTY_TRANSCRIPT_ROLLBACK_ACTIONS;
         const actions: Record<string, TranscriptRollbackAction> = {};
         for (const messageId of params.messageIdsOldestFirst) {
             const message = params.messagesById[messageId];
             if (!message || message.kind !== 'user-text') continue;
             if (isMessageRolledBack({ message, rollbackRanges: params.rollbackRanges })) continue;
             const seq = readFiniteSeq(message.seq);
-            if (seq == null) continue;
+            if (seq == null || !trustedTurnStartSeqs.has(seq)) continue;
             const action = {
                 target: { type: 'before_user_message', userMessageSeq: seq },
                 restoredDraftText: readMessageDisplayText(message),
@@ -230,11 +232,6 @@ export function resolveTranscriptRollbackActions(params: Readonly<{
                     ? { currentAgentCapabilities: params.currentAgentCapabilities }
                     : {}),
             } satisfies TranscriptRollbackAction;
-            if (!canRollbackConversation({
-                session: params.session,
-                target: action.target,
-                currentAgentCapabilities: params.currentAgentCapabilities,
-            })) continue;
             actions[messageId] = withCheckpointRollbackEvidence(
                 action,
                 sessionId

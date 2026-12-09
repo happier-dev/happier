@@ -5,7 +5,18 @@ import type { WorkflowTranscriptTurnItem } from './workflowTranscriptTurns';
 import { resolveToolCallsGroupPresentation } from '@/components/sessions/transcript/toolCalls/resolveToolCallsGroupPresentation';
 import { resolveTranscriptMessageItemId } from '@/components/sessions/transcript/events/contextCompactionLifecycleProjection';
 import type { TranscriptPlanStep, TranscriptPlanSteps } from '@/components/sessions/transcript/planSteps/transcriptPlanSteps';
-import type { TranscriptTurnContent } from './buildTranscriptTurns';
+import type { TranscriptTurn, TranscriptTurnContent } from './buildTranscriptTurns';
+
+type CachedTurnUnitsEntry = Readonly<{
+    collapsedPreviewCount: number;
+    metadataByMessageId: Readonly<Record<string, ForkMessageMetadata>> | undefined;
+    expandedKey: string;
+    anchorMessageId: string;
+    anchorMessageRef: Message;
+    units: readonly TranscriptTurnUnitListItem[];
+}>;
+
+const cachedTurnUnitsByTurn = new WeakMap<TranscriptTurn, CachedTurnUnitsEntry>();
 
 type ForkMessageMetadata = Readonly<{
     originSessionId: string;
@@ -295,16 +306,17 @@ function placeSyntheticUserActionItemsInChronologicalOrder(
     output: TranscriptTurnUnitListItem[],
     getMessageById: (messageId: string) => Message | null,
 ): TranscriptTurnUnitListItem[] {
-    const syntheticItems = output
-        .map((item, sourceIndex) => ({ item, sourceIndex }))
-        .filter((entry): entry is Readonly<{
-            item: Extract<TranscriptTurnUnitListItem, { kind: 'pending-user-action' }>;
-            sourceIndex: number;
-        }> => (
-            entry.item.kind === 'pending-user-action' &&
-            normalizeSyntheticItemCreatedAt(entry.item.createdAt) !== null
-        ));
-    if (syntheticItems.length === 0) return output;
+    let syntheticItems: Array<Readonly<{
+        item: Extract<TranscriptTurnUnitListItem, { kind: 'pending-user-action' }>;
+        sourceIndex: number;
+    }>> | null = null;
+    for (let sourceIndex = 0; sourceIndex < output.length; sourceIndex += 1) {
+        const item = output[sourceIndex]!;
+        if (item.kind === 'pending-user-action' && normalizeSyntheticItemCreatedAt(item.createdAt) !== null) {
+            (syntheticItems ??= []).push({ item, sourceIndex });
+        }
+    }
+    if (!syntheticItems) return output;
 
     const orderedSyntheticItems = syntheticItems.slice().sort((left, right) => (
         left.item.createdAt - right.item.createdAt || left.sourceIndex - right.sourceIndex
@@ -401,6 +413,100 @@ export function buildTranscriptTurnUnits(params: TranscriptTurnUnitBuildParams):
                 output.push(item);
                 continue;
             }
+            const contents = item.turn.content;
+            const hasPlanStepsInTurn = params.planSteps != null
+                && contents.some((content) => content.stepId !== undefined && params.planSteps!.steps.byId.has(content.stepId));
+
+            if (!hasPlanStepsInTurn) {
+                let expandedKey = '';
+                for (let index = 0; index < contents.length; index += 1) {
+                    const content = contents[index]!;
+                    if (content.kind === 'tool_calls') {
+                        expandedKey += params.isGroupExpanded(content.toolMessageIds) ? '1' : '0';
+                    }
+                }
+                const cached = cachedTurnUnitsByTurn.get(item.turn);
+                if (
+                    cached
+                    && cached.collapsedPreviewCount === collapsedPreviewCount
+                    && cached.metadataByMessageId === params.metadataByMessageId
+                    && cached.expandedKey === expandedKey
+                    && params.getMessageById(cached.anchorMessageId) === cached.anchorMessageRef
+                ) {
+                    for (let index = 0; index < cached.units.length; index += 1) {
+                        output.push(cached.units[index]!);
+                    }
+                    continue;
+                }
+
+                const turnUnits: TranscriptTurnUnitListItem[] = [];
+                let allCommitted = true;
+                let anchorMessageId: string | null = null;
+                let anchorMessageRef: Message | null = null;
+                const getTurnMessage = (messageId: string): Message | null => {
+                    const message = params.getMessageById(messageId);
+                    if (anchorMessageId === null) {
+                        anchorMessageId = messageId;
+                        anchorMessageRef = message;
+                    }
+                    if (
+                        !message
+                        || normalizeSeq(message) === null
+                        || normalizeCreatedAt(message) <= 0
+                        || resolveTranscriptMessageItemId(message) !== `msg:${message.id}`
+                    ) {
+                        allCommitted = false;
+                    }
+                    return message;
+                };
+
+                if (item.turn.userMessageId) {
+                    turnUnits.push(buildMessageItem({
+                        messageId: item.turn.userMessageId,
+                        getMessageById: getTurnMessage,
+                        metadataByMessageId: params.metadataByMessageId,
+                    }));
+                }
+                let groupIdx = 0;
+                for (let index = 0; index < contents.length; index += 1) {
+                    const content = contents[index]!;
+                    if (content.kind === 'message') {
+                        turnUnits.push(buildMessageItem({
+                            messageId: content.messageId,
+                            getMessageById: getTurnMessage,
+                            metadataByMessageId: params.metadataByMessageId,
+                        }));
+                    } else {
+                        const groupExpanded = expandedKey[groupIdx] === '1';
+                        groupIdx += 1;
+                        appendToolGroupUnits({
+                            output: turnUnits,
+                            groupId: content.id,
+                            toolMessageIds: content.toolMessageIds,
+                            getMessageById: getTurnMessage,
+                            metadataByMessageId: params.metadataByMessageId,
+                            groupItemMetadata: null,
+                            isGroupExpanded: () => groupExpanded,
+                            collapsedPreviewCount,
+                        });
+                    }
+                }
+                if (allCommitted && anchorMessageId !== null && anchorMessageRef !== null) {
+                    cachedTurnUnitsByTurn.set(item.turn, {
+                        collapsedPreviewCount,
+                        metadataByMessageId: params.metadataByMessageId,
+                        expandedKey,
+                        anchorMessageId,
+                        anchorMessageRef,
+                        units: turnUnits,
+                    });
+                }
+                for (let index = 0; index < turnUnits.length; index += 1) {
+                    output.push(turnUnits[index]!);
+                }
+                continue;
+            }
+
             if (item.turn.userMessageId) {
                 output.push(buildMessageItem({
                     messageId: item.turn.userMessageId,
@@ -428,7 +534,6 @@ export function buildTranscriptTurnUnits(params: TranscriptTurnUnitBuildParams):
                     collapsedPreviewCount,
                 });
             };
-            const contents = item.turn.content;
             const stretchesByStepId = new Map<string, number>();
             for (let index = 0; index < contents.length;) {
                 const stepId = contents[index]!.stepId;
