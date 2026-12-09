@@ -1,4 +1,5 @@
 import {
+    readAgentSessionRuntimeRetryAttempt,
     resolveRecoverableTurnFailureRetryDecision,
     type RecoverableTurnFailureRetryDecision,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -53,10 +54,10 @@ export function readClaudeAgentSdkRuntimeRetry(message: unknown): Readonly<{
     if (!isRecord(message) || !readProviderWillRetry(message)) return null;
     if (!(message.type === 'system' && message.subtype === 'api_error')
         && !(message.type === 'assistant' && message.isApiErrorMessage === true)) return null;
-    const attempt = readProviderRetryAttempt(message);
+    const attempt = readAgentSessionRuntimeRetryAttempt(readProviderRetryAttempt(message));
     const status = readFiniteNumber(message.error_status ?? message.apiErrorStatus);
     return {
-        attempt: attempt !== null && Number.isSafeInteger(attempt) && attempt > 0 ? attempt : null,
+        attempt: attempt ?? null,
         reason: status === 429 ? 'rate_limited'
             : status !== null && status >= 500 && status <= 599 ? 'server_error' : 'unknown',
     };
