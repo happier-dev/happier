@@ -93,7 +93,7 @@ const CATALOG_BODY = JSON.stringify({
 });
 
 describe('externally contributed Provider catalog format', () => {
-  it('uses the bound OpenRouter key to read the routing-filtered model catalog', async () => {
+  it('uses the bound OpenRouter key to read the routing-filtered catalog and preserves a returned preset ID', async () => {
     const provider = ProviderContributionV1Schema.parse(openrouterManifest.contributes.providers?.[0]);
     if (provider.catalog.source !== 'probe') throw new Error('Expected the OpenRouter catalog probe');
     const probe = provider.catalog.probes[0]!;
@@ -108,6 +108,7 @@ describe('externally contributed Provider catalog format', () => {
         return { status: 200, headers: { 'content-type': 'application/json' },
           body: Buffer.from(JSON.stringify({ data: [
             { id: 'openrouter/auto' }, { id: 'vendor/approved-model', context_length: 128_000 },
+            { id: '@preset/review-fixture', name: 'Review fixture', context_length: 128_000 },
           ] })) };
       },
     });
@@ -122,6 +123,7 @@ describe('externally contributed Provider catalog format', () => {
     expect(destinations).toEqual([{ url: 'https://openrouter.ai/api/v1/models/user', authorization: `Bearer ${token}` }]);
     expect(catalog.models).toEqual([
       { id: 'openrouter/auto' }, { id: 'vendor/approved-model', contextWindowTokens: 128_000 },
+      { id: '@preset/review-fixture', name: 'Review fixture', contextWindowTokens: 128_000 },
     ]);
   });
 
