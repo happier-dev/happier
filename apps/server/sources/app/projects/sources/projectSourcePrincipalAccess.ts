@@ -36,11 +36,26 @@ export async function admitProjectSourcePrincipalSelectionInTx(tx: Tx,
 ): Promise<boolean> {
     const sourcePrincipals = [input.owner, ...input.audience.map(grant => grant.principal)];
     const teamIds = [...new Set(sourcePrincipals.flatMap(principal => principal.kind === 'account' ? [] : [principal.teamId]))];
-    const sourceTeamPrincipalIds = new Set(sourcePrincipals.flatMap(principal => principal.kind === 'team' ? [principal.teamId] : []));
+    const sourceTeamPrincipalIds = new Set<string>();
+    const sourceGroupIdsByTeam = new Map<string, Set<string>>();
+    for (const principal of sourcePrincipals) {
+        if (principal.kind === 'team') sourceTeamPrincipalIds.add(principal.teamId);
+        else if (principal.kind === 'group') {
+            let groupIds = sourceGroupIdsByTeam.get(principal.teamId);
+            if (!groupIds) { groupIds = new Set(); sourceGroupIdsByTeam.set(principal.teamId, groupIds); }
+            groupIds.add(principal.groupId);
+        }
+    }
     // A whole Team is selectable only where the Source itself names that Team.
     const requestedTeamIds = [...new Set(input.teamIds)];
     if (requestedTeamIds.some(teamId => !sourceTeamPrincipalIds.has(teamId))) return false;
-    if (requestedTeamIds.length > 0 && await tx.team.count({ where: { id: { in: requestedTeamIds }, archivedAt: null } }) !== requestedTeamIds.length) return false;
+    if (requestedTeamIds.length > 0) {
+        let activeTeams = 0;
+        for (const ids of portableQueryChunks({ values: requestedTeamIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            activeTeams += await tx.team.count({ where: { id: { in: [...ids] }, archivedAt: null } });
+        }
+        if (activeTeams !== requestedTeamIds.length) return false;
+    }
     const requestedTeamIdsByGroupId = new Map<string, Set<string>>();
     for (const requested of input.groups) {
         let teams = requestedTeamIdsByGroupId.get(requested.id);
@@ -53,7 +68,9 @@ export async function admitProjectSourcePrincipalSelectionInTx(tx: Tx,
             team: { archivedAt: null } }, select: { id: true, teamId: true } });
         for (const group of groups) {
             const requestedTeams = requestedTeamIdsByGroupId.get(group.id);
-            if (projectSourceAdmitsGroup(sourcePrincipals, group)
+            const groupAdmitted = sourceTeamPrincipalIds.has(group.teamId)
+                || sourceGroupIdsByTeam.get(group.teamId)?.has(group.id) === true;
+            if (groupAdmitted
                 && (!requestedTeams || (requestedTeams.size === 1 && requestedTeams.has(group.teamId)))) {
                 eligibleGroupIds.add(group.id);
             }
@@ -108,6 +125,18 @@ export async function admitProjectSourcePrincipalSelectionInTx(tx: Tx,
     }
     // This is structural eligibility of references. At dispatch the real actor's
     // credential is independently qualified by the existing Source admission.
-    return teamAccountIds.every(accountId => sourcePrincipals.some(principal =>
-        projectSourcePrincipalCanRead(principal, accountId, teamId => contexts.get(accountId)?.get(teamId))));
+    return teamAccountIds.every(accountId => {
+        const accountContexts = contexts.get(accountId);
+        if (!accountContexts) return false;
+        for (const [teamId, context] of accountContexts) {
+            if (sourceTeamPrincipalIds.has(teamId) && isTeamPrincipalRoleV1(context.role)) return true;
+            const admittedGroups = sourceGroupIdsByTeam.get(teamId);
+            if (admittedGroups) {
+                for (const groupId of context.groupIds) {
+                    if (admittedGroups.has(groupId)) return true;
+                }
+            }
+        }
+        return false;
+    });
 }

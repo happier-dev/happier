@@ -20,6 +20,7 @@ import { useSkillsLibrary, type SkillsLibrary } from '@/sync/domains/skills/useS
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useAppShellPluginUiDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 
 import { SKILLS_COLLECTION_ROUTE, skillSource } from '../skillsCollectionModel';
@@ -28,11 +29,13 @@ import { useSkillsFirstRun, type SkillsFirstRun } from './useSkillsFirstRun';
 import { useSkillSourceNames } from '../useSkillSourceNames';
 
 
+const SKILL_CHOOSE_DAY_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+  month: 'short',
+  day: 'numeric',
+});
+
 function formatDay(ms: number): string {
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-  }).format(ms);
+  return formatWithCachedDateTimeFormatter(ms, undefined, SKILL_CHOOSE_DAY_FORMAT_OPTIONS);
 }
 
 /**

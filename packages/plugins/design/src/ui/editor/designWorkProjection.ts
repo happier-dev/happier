@@ -364,15 +364,20 @@ export function designSelectionColors(
   const visit = (id: string) => {
     const layer = frame.layerTree.nodes[id];
     if (layer?.kind !== 'element') return;
+    const styles = stylesOf(id, layer);
     for (const property of COLOR_PROPERTIES) {
-      const value = stylesOf(id, layer)[property];
+      const value = styles[property];
       if (!value) continue;
-      for (const match of value.matchAll(TOKEN_REFERENCE))
-        add(match[1]!, match[1]!);
-      for (const match of value
-        .replace(TOKEN_REFERENCE, '')
-        .matchAll(RAW_COLOR))
-        add(match[0].toUpperCase(), null);
+      let rawSource = value;
+      if (value.includes('var(')) {
+        for (const match of value.matchAll(TOKEN_REFERENCE))
+          add(match[1]!, match[1]!);
+        rawSource = value.replace(TOKEN_REFERENCE, '');
+      }
+      if (rawSource.includes('#') || rawSource.includes('(')) {
+        for (const match of rawSource.matchAll(RAW_COLOR))
+          add(match[0].toUpperCase(), null);
+      }
     }
     for (const child of layer.children) visit(child);
   };

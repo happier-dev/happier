@@ -17,6 +17,12 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import type { CheckoutOpenResult } from '@/sync/domains/purchases/purchaseFlow';
 import type { PlanResetRedeemOutcome } from '@/sync/ops/plans/planResetRedeem';
 import { getPreferredLanguage, t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+
+const RESET_PERCENT_FORMAT_OPTIONS: Intl.NumberFormatOptions = Object.freeze({
+  style: 'percent',
+  maximumFractionDigits: 0,
+});
 
 import { PlanLimitCell } from '../PlanLimitCell';
 import {
@@ -255,7 +261,7 @@ function PlanResetBody(props: CustomModalInjectedProps & PlanResetInput) {
   const voice = meter.metric === 'voice_seconds';
   // What the person reads: whole minutes for voice, a count for everything else.
   const units = (value: number) => {
-    const shown = new Intl.NumberFormat(locale).format(voice ? Math.floor(value / 60) : value);
+    const shown = formatWithCachedNumberFormatter(voice ? Math.floor(value / 60) : value, locale);
     return voice ? `${shown} ${t('planSurface.quota.minutesUnit')}` : shown;
   };
   const planLimit = meter.baseLimit ?? meter.limit ?? 0;
@@ -266,8 +272,11 @@ function PlanResetBody(props: CustomModalInjectedProps & PlanResetInput) {
     ? t('planSurface.reset.titleAtLimit', { meter: noun })
     : t('planSurface.reset.titleNear', {
         meter: noun,
-        percent: new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 0 })
-          .format(Math.floor((meter.used / meter.limit) * 100) / 100),
+        percent: formatWithCachedNumberFormatter(
+          Math.floor((meter.used / meter.limit) * 100) / 100,
+          locale,
+          RESET_PERCENT_FORMAT_OPTIONS,
+        ),
       });
   const amount = next ? units(next.amount) : '';
   const limitText = units(planLimit);

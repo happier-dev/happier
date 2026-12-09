@@ -557,6 +557,65 @@ export function createBoardSummaryProjection() {
     };
 }
 
+function isSameWorkflowProgress(
+    a: Extract<BoardCardBody, { kind: 'workflow_run' }>['progress'],
+    b: Extract<BoardCardBody, { kind: 'workflow_run' }>['progress'],
+): boolean {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    return a.completed === b.completed
+        && a.total === b.total
+        && (a as Readonly<{ running?: number }>).running === (b as Readonly<{ running?: number }>).running
+        && (a as Readonly<{ failed?: number }>).failed === (b as Readonly<{ failed?: number }>).failed
+        && (a as Readonly<{ held?: number }>).held === (b as Readonly<{ held?: number }>).held
+        && Object.keys(a).length === Object.keys(b).length;
+}
+
+function isSameCardBody(a: BoardCardBody, b: BoardCardBody): boolean {
+    if (a === b) return true;
+    if (a.kind !== b.kind) return false;
+    switch (a.kind) {
+        case 'none':
+            return true;
+        case 'session': {
+            const other = b as Extract<BoardCardBody, { kind: 'session' }>;
+            return a.serverId === other.serverId
+                && a.sessionId === other.sessionId
+                && a.statusDetail === other.statusDetail;
+        }
+        case 'machine': {
+            const other = b as Extract<BoardCardBody, { kind: 'machine' }>;
+            return a.online === other.online
+                && a.counts.running === other.counts.running
+                && a.counts.needsYou === other.counts.needsYou;
+        }
+        case 'workflow_run': {
+            const other = b as Extract<BoardCardBody, { kind: 'workflow_run' }>;
+            return a.runId === other.runId
+                && a.state === other.state
+                && a.attentionLabel === other.attentionLabel
+                && a.startedAt === other.startedAt
+                && isSameWorkflowProgress(a.progress, other.progress);
+        }
+        case 'workflow': {
+            const other = b as Extract<BoardCardBody, { kind: 'workflow' }>;
+            return a.needsYouCount === other.needsYouCount
+                && a.lastRunWord === other.lastRunWord
+                && a.lastRunAt === other.lastRunAt
+                && a.runSummaryAvailable === other.runSummaryAvailable
+                && a.triggerSummary === other.triggerSummary
+                && a.nextRun.kind === other.nextRun.kind
+                && (a.nextRun.kind !== 'scheduled'
+                    || (other.nextRun.kind === 'scheduled' && a.nextRun.at === other.nextRun.at));
+        }
+        case 'task': {
+            const other = b as Extract<BoardCardBody, { kind: 'task' }>;
+            if (a.item === other.item) return true;
+            return JSON.stringify(a.item) === JSON.stringify(other.item);
+        }
+    }
+}
+
 function isSameCard(a: BoardCard, b: BoardCard): boolean {
     return a === b || a.key === b.key
         && a.picked === b.picked
@@ -569,7 +628,7 @@ function isSameCard(a: BoardCard, b: BoardCard): boolean {
         && a.status.state === b.status.state
         && a.status.attentionType === b.status.attentionType
         && a.status.glyph === b.status.glyph
-        && JSON.stringify(a.body) === JSON.stringify(b.body);
+        && isSameCardBody(a.body, b.body);
 }
 
 /**

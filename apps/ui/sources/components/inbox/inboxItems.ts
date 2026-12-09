@@ -527,6 +527,65 @@ function sameOptionalJsonField(left: unknown, right: unknown): boolean {
     return JSON.stringify(left) === JSON.stringify(right);
 }
 
+function sameOptionalArrayOfJson(left: readonly unknown[] | undefined, right: readonly unknown[] | undefined): boolean {
+    if (left === right) return true;
+    if (!left || !right || left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+        if (!sameOptionalJsonField(left[i], right[i])) return false;
+    }
+    return true;
+}
+
+function sameDiscussionMessageRef(
+    left: NonNullable<InboxItem['discussion']>['messageRef'],
+    right: NonNullable<InboxItem['discussion']>['messageRef'],
+): boolean {
+    if (left === right) return true;
+    return shallow(left, right);
+}
+
+function sameDiscussion(left: InboxItem['discussion'], right: InboxItem['discussion']): boolean {
+    if (left === right) return true;
+    if (left == null || right == null) return false;
+    return left.accountId === right.accountId
+        && left.seq === right.seq
+        && sameDiscussionMessageRef(left.messageRef, right.messageRef)
+        && sameOptionalJsonField(left.anchor, right.anchor)
+        && sameOptionalJsonField(left.replyTarget, right.replyTarget)
+        && sameOptionalJsonField(left.proposalDisposition, right.proposalDisposition);
+}
+
+function sameQuestionHandler(
+    left: NonNullable<InboxItem['question']>['currentHandler'],
+    right: NonNullable<InboxItem['question']>['currentHandler'],
+): boolean {
+    if (left === right) return true;
+    if (left.kind !== right.kind) return false;
+    if (left.kind === 'person') return true;
+    const other = right as Extract<NonNullable<InboxItem['question']>['currentHandler'], { kind: 'session' }>;
+    return left.address.serverId === other.address.serverId
+        && left.address.sessionId === other.address.sessionId;
+}
+
+function sameQuestion(left: InboxItem['question'], right: InboxItem['question']): boolean {
+    if (left === right) return true;
+    if (left == null || right == null) return false;
+    if (left.requestId !== right.requestId
+        || left.type !== right.type
+        || !sameQuestionHandler(left.currentHandler, right.currentHandler)) return false;
+    const leftKeys = Object.keys(left);
+    const rightKeys = Object.keys(right);
+    if (leftKeys.length !== rightKeys.length) return false;
+    for (const key of leftKeys) {
+        if (key === 'currentHandler') continue;
+        if (!sameOptionalJsonField(
+            (left as Readonly<Record<string, unknown>>)[key],
+            (right as Readonly<Record<string, unknown>>)[key],
+        )) return false;
+    }
+    return true;
+}
+
 function sameAuthor(left: InboxItem['author'], right: InboxItem['author']): boolean {
     if (left === right) return true;
     if (left == null || right == null) return false;
@@ -548,10 +607,10 @@ function sameItem(left: InboxItem, right: InboxItem): boolean {
         && left.reportsTo?.title === right.reportsTo?.title && left.workerUpdateHeadline === right.workerUpdateHeadline
         && left.phase === right.phase && shallow(left.workStatus, right.workStatus)
         && sameOptionalJsonField(left.source.onceDelivery, right.source.onceDelivery)
-        && sameOptionalJsonField(left.source.onceDeliveries, right.source.onceDeliveries)
+        && sameOptionalArrayOfJson(left.source.onceDeliveries, right.source.onceDeliveries)
         && sameAuthor(left.author, right.author)
-        && sameOptionalJsonField(left.question, right.question)
-        && sameOptionalJsonField(left.discussion, right.discussion)
+        && sameQuestion(left.question, right.question)
+        && sameDiscussion(left.discussion, right.discussion)
         && left.machineSignIn === right.machineSignIn
         && (left.pluginSessionRows?.length ?? 0) === (right.pluginSessionRows?.length ?? 0)
         && (left.pluginSessionRows ?? []).every((row, index) => row === right.pluginSessionRows?.[index]);

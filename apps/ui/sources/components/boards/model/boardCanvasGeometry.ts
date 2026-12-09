@@ -45,52 +45,194 @@ export function resolveBoardCardDrop(input: Readonly<{
     const point = clampToCanvas(snapping ? { x: snapValue(x), y: snapValue(y) } : { x, y });
     const member = input.footprint;
     if (!member) return point;
-    const { gapPx, gridStepPx: step } = BOARD_CANVAS_METRICS;
-    const obstacles: Readonly<{ x: number; y: number; rightEdge: number; bottomEdge: number }>[] = [];
+    const { cardWidthPx, gapPx, gridStepPx: step } = BOARD_CANVAS_METRICS;
+    type DropObstacle = Readonly<{
+        index: number;
+        x: number;
+        y: number;
+        rightEdge: number;
+        bottomEdge: number;
+        topCandidate: number;
+        bottomCandidate: number;
+    }>;
+    const obstacles: DropObstacle[] = [];
     for (const other of input.occupied ?? []) {
         if (other.key === member.key) continue;
+        const bottomEdge = other.y + other.height + gapPx;
+        const top = other.y - member.height - gapPx;
         obstacles.push({
+            index: obstacles.length,
             x: other.x,
             y: other.y,
             rightEdge: other.x + other.width + gapPx,
-            bottomEdge: other.y + other.height + gapPx,
+            bottomEdge,
+            topCandidate: snapping ? Math.floor(top / step) * step : Math.floor(top),
+            bottomCandidate: snapping ? ceilToBoardCanvasGrid(bottomEdge) : Math.ceil(bottomEdge),
         });
     }
     const pointRight = point.x + member.width + gapPx;
     const pointBottom = point.y + member.height + gapPx;
     if (!obstacles.some(other => point.x < other.rightEdge && other.x < pointRight
         && point.y < other.bottomEdge && other.y < pointBottom)) return point;
-    // A nearest point outside a union of forbidden rectangles lies on their edges (or the
-    // requested axis). Testing their intersections also finds diagonal openings between cards.
-    const xs = new Set([point.x, 0]), ys = new Set([point.y, 0]);
+    // Bucket obstacles by x-stride so each candidate x inspects only horizontally overlapping
+    // obstacles. Pre-sorting by y / bottomEdge turns each candidate x's vertical search from
+    // O(H^2) (all global y-edges x all xOverlaps) into two O(k) linear sweeps away from point.y.
+    const bucketSize = cardWidthPx + gapPx;
+    const xBucketsByY = new Map<number, DropObstacle[]>();
+    const xBucketsByBottomDesc = new Map<number, DropObstacle[]>();
+    const xs = new Set([point.x, 0]);
     for (const other of obstacles) {
         const left = other.x - member.width - gapPx;
-        const top = other.y - member.height - gapPx;
         xs.add(Math.max(0, snapping ? Math.floor(left / step) * step : Math.floor(left)));
         xs.add(snapping ? ceilToBoardCanvasGrid(other.rightEdge) : Math.ceil(other.rightEdge));
-        ys.add(Math.max(0, snapping ? Math.floor(top / step) * step : Math.floor(top)));
-        ys.add(snapping ? ceilToBoardCanvasGrid(other.bottomEdge) : Math.ceil(other.bottomEdge));
+        const firstBucket = Math.floor(other.x / bucketSize);
+        const lastBucket = Math.floor(Math.max(other.x, other.rightEdge - 1) / bucketSize);
+        for (let b = firstBucket; b <= lastBucket; b += 1) {
+            let byY = xBucketsByY.get(b);
+            if (!byY) {
+                byY = [];
+                xBucketsByY.set(b, byY);
+            }
+            byY.push(other);
+        }
+    }
+    for (const [b, list] of xBucketsByY) {
+        list.sort((a, c) => a.y - c.y);
+        const byBottom = list.slice().sort((a, c) => c.bottomEdge - a.bottomEdge);
+        xBucketsByBottomDesc.set(b, byBottom);
     }
     const sortedXs = [...xs].sort((a, b) => Math.abs(a - point.x) - Math.abs(b - point.x));
-    const sortedYs = [...ys].sort((a, b) => Math.abs(a - point.y) - Math.abs(b - point.y));
+    const seenEpoch = new Uint32Array(obstacles.length);
+    let epoch = 0;
     let best = point, distance = Infinity;
+    const memberSpanY = member.height + gapPx;
+    const sweepDownFromSortedList = (list: readonly DropObstacle[] | undefined, x: number, memberRight: number, maxYDown: number): number => {
+        let yDown = point.y;
+        if (!list) return yDown;
+        for (let i = 0; i < list.length; i += 1) {
+            const other = list[i]!;
+            if (other.y >= yDown + memberSpanY) break;
+            if (other.bottomEdge > yDown && x < other.rightEdge && other.x < memberRight) {
+                yDown = other.bottomCandidate;
+                if (yDown >= maxYDown) break;
+            }
+        }
+        return yDown;
+    };
+    const sweepUpFromSortedList = (list: readonly DropObstacle[] | undefined, x: number, memberRight: number, minYUp: number): number => {
+        let yUp = point.y;
+        if (!list) return yUp;
+        for (let i = 0; i < list.length; i += 1) {
+            const other = list[i]!;
+            if (other.bottomEdge <= yUp) break;
+            if (other.y < yUp + memberSpanY && x < other.rightEdge && other.x < memberRight) {
+                yUp = other.topCandidate;
+                if (yUp < minYUp) break;
+            }
+        }
+        return yUp;
+    };
+    const sweepDownTwoLists = (
+        a: readonly DropObstacle[] | undefined,
+        b: readonly DropObstacle[] | undefined,
+        x: number,
+        memberRight: number,
+        maxYDown: number,
+    ): number => {
+        if (!a) return sweepDownFromSortedList(b, x, memberRight, maxYDown);
+        if (!b) return sweepDownFromSortedList(a, x, memberRight, maxYDown);
+        let yDown = point.y;
+        let ia = 0, ib = 0;
+        const na = a.length, nb = b.length;
+        while (ia < na || ib < nb) {
+            const other = ib >= nb || (ia < na && a[ia]!.y <= b[ib]!.y) ? a[ia++]! : b[ib++]!;
+            if (other.y >= yDown + memberSpanY) break;
+            if (other.bottomEdge > yDown && x < other.rightEdge && other.x < memberRight) {
+                yDown = other.bottomCandidate;
+                if (yDown >= maxYDown) break;
+            }
+        }
+        return yDown;
+    };
+    const sweepUpTwoLists = (
+        a: readonly DropObstacle[] | undefined,
+        b: readonly DropObstacle[] | undefined,
+        x: number,
+        memberRight: number,
+        minYUp: number,
+    ): number => {
+        if (!a) return sweepUpFromSortedList(b, x, memberRight, minYUp);
+        if (!b) return sweepUpFromSortedList(a, x, memberRight, minYUp);
+        let yUp = point.y;
+        let ia = 0, ib = 0;
+        const na = a.length, nb = b.length;
+        while (ia < na || ib < nb) {
+            const other = ib >= nb || (ia < na && a[ia]!.bottomEdge >= b[ib]!.bottomEdge) ? a[ia++]! : b[ib++]!;
+            if (other.bottomEdge <= yUp) break;
+            if (other.y < yUp + memberSpanY && x < other.rightEdge && other.x < memberRight) {
+                yUp = other.topCandidate;
+                if (yUp < minYUp) break;
+            }
+        }
+        return yUp;
+    };
     for (const x of sortedXs) {
         const dx2 = (x - point.x) ** 2;
         if (dx2 >= distance) break;
         const memberRight = x + member.width + gapPx;
-        const xOverlaps = obstacles.filter(other => x < other.rightEdge && other.x < memberRight);
-        for (const y of sortedYs) {
-            const candidateDistance = dx2 + (y - point.y) ** 2;
-            if (candidateDistance >= distance) break;
-            const memberBottom = y + member.height + gapPx;
-            let blocked = false;
-            for (const other of xOverlaps) {
-                if (y < other.bottomEdge && other.y < memberBottom) { blocked = true; break; }
+        const firstBucket = Math.floor(x / bucketSize);
+        const lastBucket = Math.floor(Math.max(x, memberRight - 1) / bucketSize);
+        const bucketSpan = lastBucket - firstBucket;
+        const maxDy = Math.sqrt(distance - dx2);
+        const maxYDown = point.y + maxDy;
+
+        let yDown: number;
+        let multiOverlaps: DropObstacle[] | null = null;
+        if (bucketSpan === 0) {
+            yDown = sweepDownFromSortedList(xBucketsByY.get(firstBucket), x, memberRight, maxYDown);
+        } else if (bucketSpan === 1) {
+            yDown = sweepDownTwoLists(xBucketsByY.get(firstBucket), xBucketsByY.get(lastBucket), x, memberRight, maxYDown);
+        } else {
+            epoch += 1;
+            multiOverlaps = [];
+            for (let b = firstBucket; b <= lastBucket; b += 1) {
+                const list = xBucketsByY.get(b);
+                if (!list) continue;
+                for (let i = 0; i < list.length; i += 1) {
+                    const other = list[i]!;
+                    if (seenEpoch[other.index] === epoch) continue;
+                    seenEpoch[other.index] = epoch;
+                    if (x < other.rightEdge && other.x < memberRight) multiOverlaps.push(other);
+                }
             }
-            if (blocked) continue;
-            best = { x, y };
-            distance = candidateDistance;
-            break;
+            multiOverlaps.sort((a, c) => a.y - c.y);
+            yDown = sweepDownFromSortedList(multiOverlaps, x, memberRight, maxYDown);
+        }
+        if (yDown === point.y) {
+            // point.y itself is unobstructed at this x — strictly optimal for this x.
+            best = { x, y: point.y };
+            distance = dx2;
+            continue;
+        }
+        const minYUp = Math.max(0, point.y - maxDy);
+        let yUp: number;
+        if (bucketSpan === 0) {
+            yUp = sweepUpFromSortedList(xBucketsByBottomDesc.get(firstBucket), x, memberRight, minYUp);
+        } else if (bucketSpan === 1) {
+            yUp = sweepUpTwoLists(xBucketsByBottomDesc.get(firstBucket), xBucketsByBottomDesc.get(lastBucket), x, memberRight, minYUp);
+        } else {
+            multiOverlaps!.sort((a, c) => c.bottomEdge - a.bottomEdge);
+            yUp = sweepUpFromSortedList(multiOverlaps!, x, memberRight, minYUp);
+        }
+        const downDist = dx2 + (yDown - point.y) ** 2;
+        const upValid = yUp >= 0;
+        const upDist = upValid ? dx2 + (yUp - point.y) ** 2 : Infinity;
+        if (upDist <= downDist && upDist < distance) {
+            best = { x, y: yUp };
+            distance = upDist;
+        } else if (downDist < distance) {
+            best = { x, y: yDown };
+            distance = downDist;
         }
     }
     return best;
@@ -208,12 +350,41 @@ export function resolveBoardCanvasPositions(input: Readonly<{
     // Stored positions can collide (a card that was not visible when its neighbour was set down); the
     // first in Board order keeps its place and the others settle at the nearest free slot, for display
     // only: the stored position is the user's data and is not rewritten here.
+    // Spatial x-buckets eliminate O(H^2) pairwise overlap scans across hand-placed cards.
+    const handBuckets = new Map<number, (BoardCanvasFootprint & BoardCanvasPoint)[]>();
+    const hasHandOverlap = (member: BoardCanvasFootprint, point: BoardCanvasPoint): boolean => {
+        const firstBucket = Math.floor(point.x / stride);
+        const lastBucket = Math.floor(Math.max(point.x, point.x + member.width - 1) / stride);
+        for (let b = firstBucket; b <= lastBucket; b += 1) {
+            const bucket = handBuckets.get(b);
+            if (!bucket) continue;
+            for (let i = 0; i < bucket.length; i += 1) {
+                if (overlaps(member, point, bucket[i]!)) return true;
+            }
+        }
+        return false;
+    };
+    const indexHandPlaced = (placed: BoardCanvasFootprint & BoardCanvasPoint): void => {
+        const firstBucket = Math.floor(placed.x / stride);
+        const lastBucket = Math.floor(Math.max(placed.x, placed.x + placed.width - 1) / stride);
+        for (let b = firstBucket; b <= lastBucket; b += 1) {
+            let bucket = handBuckets.get(b);
+            if (!bucket) {
+                bucket = [];
+                handBuckets.set(b, bucket);
+            }
+            bucket.push(placed);
+        }
+    };
     const displaced: BoardCanvasFootprint[] = [];
     for (const member of input.members) {
         const saved = input.positionsByItemRef[member.key];
         if (!saved) continue;
-        if (occupied.some(other => overlaps(member, saved, other))) displaced.push(member);
-        else place(member, saved);
+        if (hasHandOverlap(member, saved)) displaced.push(member);
+        else {
+            place(member, saved);
+            indexHandPlaced(occupied[occupied.length - 1]!);
+        }
     }
     for (const member of displaced) {
         place(member, resolveBoardCardDrop({ origin: input.positionsByItemRef[member.key]!, translation: { x: 0, y: 0 },

@@ -14,6 +14,11 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { getPreferredLanguage, t } from '@/text';
 import { formatRelativeTimeOrAbsolute } from '@/utils/time/formatShortRelativeTime';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+
+const SUGGESTION_WEEKDAY_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    weekday: 'long',
+});
 
 import type { HomeComposerSuggestion, HomeComposerSuggestionSince } from './homeComposerSuggestions';
 import { useHomeComposerSuggestions } from './useHomeComposerSuggestions';
@@ -37,7 +42,7 @@ function formatSinceDay(since: HomeComposerSuggestionSince): string {
     if (since.kind === 'yesterday') {
         return formatRelativeTimeOrAbsolute(since.atMs, -1, 'day', locale);
     }
-    return new Intl.DateTimeFormat(locale, { weekday: 'long' }).format(new Date(since.atMs));
+    return formatWithCachedDateTimeFormatter(since.atMs, locale, SUGGESTION_WEEKDAY_FORMAT_OPTIONS);
 }
 
 function presentSuggestion(suggestion: HomeComposerSuggestion): Readonly<{ title: string; detail: string | undefined }> {

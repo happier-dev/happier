@@ -47,13 +47,15 @@ import {
   type SkillUpdateDiffState,
 } from './useSkillsUpdates';
 import { describeRegistrySourceStatus } from '@/registries/describeRegistrySourceStatus';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
+const SKILL_UPDATES_TIME_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+  hour: '2-digit',
+  minute: '2-digit',
+});
 
 function formatTime(ms: number): string {
-  return new Intl.DateTimeFormat(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(ms);
+  return formatWithCachedDateTimeFormatter(ms, undefined, SKILL_UPDATES_TIME_FORMAT_OPTIONS);
 }
 
 function fileText(file: SkillUpdateFileV1['mine']): string {

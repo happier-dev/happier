@@ -15,9 +15,9 @@ import { readOwnedTaskMigrationKeysInTx } from '@/app/todos/accountEncryptionMig
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { resolveDiscussionAudienceInTx } from './access';
+import { resolveDiscussionAudiencesInTx } from './access';
 import { readDiscussionRecipientCensusInTx } from './accessService';
-import { markDiscussionReadersChangedInTx } from './changes';
+import { markDiscussionAudiencesChangedInTx } from './changes';
 import { discussionConversionAttachmentCustody, discussionConversionAttachmentKey, type PreparedDiscussionAttachmentConversions } from './attachmentEncryptionConversion';
 import { discussionAttachmentCandidateStorageKey, discussionAttachmentRejectedUploadReuseKey } from './attachmentService';
 import { taskRowIdForDiscussion } from './taskDiscussionIdentity';
@@ -190,8 +190,8 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
     const { rows, reactionsByTarget } = await readRows(tx, input.accountId);
     const items = new Map(input.directive?.items.map(item => [item.discussionId, item]));
     if (items.size !== (input.directive?.items.length ?? 0) || items.size !== rows.length) return { status: 'migration_incomplete' };
-    const audiences = new Map<string, readonly string[]>();
     const expectedTargetCustody: Array<Readonly<{ storageKey: string; reuseKey: string }>> = [];
+    const nonTaskRows: typeof rows = [];
     // Validate the entire source and target census before changing any resource.
     for (const row of rows) {
         const item = items.get(row.id);
@@ -254,24 +254,59 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
                     || targetReference.sha256 !== candidate.target.contentSha256)) return { status: 'migration_incomplete' };
             }
         }
-        const audience = await resolveDiscussionAudienceInTx(tx, row.id);
-        audiences.set(row.id, audience);
-        if (taskOwned) continue;
-        if (input.toMode === 'plain' && item.recipientKeyEnvelopes.length > 0) return { status: 'migration_incomplete' };
-        const accounts = await tx.account.findMany({ where: { id: { in: audience.filter(id => id !== input.accountId) } }, select: RECIPIENT_READINESS_SELECT });
-        const byAccountId = new Map(accounts.map(account => [account.id, account]));
-        const readyRecipients = accounts.filter(account => deriveAccountRecipientEnvelopeReadinessFromRow(account).status === 'available');
-        if (input.toMode === 'e2ee' && readyRecipients.length !== item.recipientKeyEnvelopes.length) return { status: 'migration_incomplete' };
-        const recipientIds = new Set<string>();
-        for (const envelope of item.recipientKeyEnvelopes) {
-            const account = byAccountId.get(envelope.recipientAccountId);
-            const encryptedDataKey = privacyKit.decodeBase64(envelope.encryptedDataKey);
-            if (!isLegacyEncryptedDataKeyEnvelopeV1(encryptedDataKey) || recipientIds.has(envelope.recipientAccountId) || envelope.recipientAccountId === input.accountId
-                || !audience.includes(envelope.recipientAccountId) || !account
-                || !projectResourceRecipientEnvelope(account, { ...envelope, encryptedDataKey })) return { status: 'migration_incomplete' };
-            recipientIds.add(envelope.recipientAccountId);
+        if (!taskOwned) {
+            if (input.toMode === 'plain' && item.recipientKeyEnvelopes.length > 0) return { status: 'migration_incomplete' };
+            nonTaskRows.push(row);
         }
-        if (!await canWriteClassicalRecipientEnvelopeSetInTx(tx, recipientIds)) {
+    }
+    const audiences = await resolveDiscussionAudiencesInTx(tx, rows.map(row => row.id));
+    if (nonTaskRows.length > 0) {
+        const uniqueOtherRecipientIds = new Set<string>();
+        for (const row of nonTaskRows) {
+            for (const accountId of audiences.get(row.id) ?? []) {
+                if (accountId !== input.accountId) uniqueOtherRecipientIds.add(accountId);
+            }
+        }
+        const readRecipientChunk = (ids: readonly string[]) =>
+            tx.account.findMany({ where: { id: { in: [...ids] } }, select: RECIPIENT_READINESS_SELECT });
+        type RecipientReadinessAccount = Awaited<ReturnType<typeof readRecipientChunk>>[number];
+        const byAccountId = new Map<string, RecipientReadinessAccount>();
+        const readinessByAccountId = new Map<string, ReturnType<typeof deriveAccountRecipientEnvelopeReadinessFromRow>>();
+        if (uniqueOtherRecipientIds.size > 0) {
+            for (const ids of portableQueryChunks({ values: [...uniqueOtherRecipientIds], bindingsPerValue: 1 })) {
+                const accounts = await readRecipientChunk(ids);
+                for (const account of accounts) {
+                    byAccountId.set(account.id, account);
+                    readinessByAccountId.set(account.id, deriveAccountRecipientEnvelopeReadinessFromRow(account));
+                }
+            }
+        }
+        const allEnvelopeRecipientIds = new Set<string>();
+        for (const row of nonTaskRows) {
+            const item = items.get(row.id)!;
+            const audience = audiences.get(row.id) ?? [];
+            const audienceSet = new Set(audience);
+            if (input.toMode === 'e2ee') {
+                let readyRecipientCount = 0;
+                for (const accountId of audienceSet) {
+                    if (accountId !== input.accountId && readinessByAccountId.get(accountId)?.status === 'available') {
+                        readyRecipientCount += 1;
+                    }
+                }
+                if (readyRecipientCount !== item.recipientKeyEnvelopes.length) return { status: 'migration_incomplete' };
+            }
+            const recipientIds = new Set<string>();
+            for (const envelope of item.recipientKeyEnvelopes) {
+                const account = byAccountId.get(envelope.recipientAccountId);
+                const encryptedDataKey = privacyKit.decodeBase64(envelope.encryptedDataKey);
+                if (!isLegacyEncryptedDataKeyEnvelopeV1(encryptedDataKey) || recipientIds.has(envelope.recipientAccountId) || envelope.recipientAccountId === input.accountId
+                    || !audienceSet.has(envelope.recipientAccountId) || !account
+                    || !projectResourceRecipientEnvelope(account, { ...envelope, encryptedDataKey })) return { status: 'migration_incomplete' };
+                recipientIds.add(envelope.recipientAccountId);
+                allEnvelopeRecipientIds.add(envelope.recipientAccountId);
+            }
+        }
+        if (allEnvelopeRecipientIds.size > 0 && !await canWriteClassicalRecipientEnvelopeSetInTx(tx, allEnvelopeRecipientIds)) {
             return { status: 'migration_incomplete' };
         }
     }
@@ -318,9 +353,9 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
         }
         if (taskRowIdForDiscussion(row.id) === null) {
             await tx.discussionKeyEnvelope.deleteMany({ where: { discussionId: row.id } });
-            if (item.recipientKeyEnvelopes.length > 0) {
+            for (const chunk of portableQueryChunks({ values: item.recipientKeyEnvelopes, bindingsPerValue: 6 })) {
                 await tx.discussionKeyEnvelope.createMany({
-                    data: item.recipientKeyEnvelopes.map(envelope => ({
+                    data: chunk.map(envelope => ({
                         discussionId: row.id,
                         ...envelope,
                         encryptedDataKey: privacyKit.decodeBase64(envelope.encryptedDataKey),
@@ -328,8 +363,8 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
                 });
             }
         }
-        await markDiscussionReadersChangedInTx({ tx, discussionId: row.id, additionalAccountIds: audiences.get(row.id), accessChanged: true });
     }
+    await markDiscussionAudiencesChangedInTx(tx, audiences, true);
     if (targetCustodyToConsume.length > 0) {
         const uniquePaths = new Set(targetCustodyToConsume.map(entry => entry.path));
         if (uniquePaths.size !== targetCustodyToConsume.length) throw new Error('Discussion attachment migration source changed');

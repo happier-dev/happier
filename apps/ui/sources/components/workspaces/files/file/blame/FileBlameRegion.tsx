@@ -33,7 +33,19 @@ import {
   type UseFileBlameInput,
 } from '@/sync/domains/session/changes/hooks/useFileBlame';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { t } from '@/text';
+
+const BLAME_DATE_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+  year: 'numeric',
+  month: 'short',
+  day: 'numeric',
+});
+
+const BLAME_CLOCK_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+  hour: '2-digit',
+  minute: '2-digit',
+});
 
 /**
  * Blame on the File page (P8 U5, lab BL1): a run column left of the line numbers in View and Changes,
@@ -119,18 +131,11 @@ function lineRangeLabel(run: FileBlameRun): string {
 }
 
 function formatDate(atMs: number): string {
-  return new Date(atMs).toLocaleDateString(undefined, {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-  });
+  return formatWithCachedDateTimeFormatter(atMs, undefined, BLAME_DATE_FORMAT_OPTIONS);
 }
 
 function formatClock(atMs: number): string {
-  return new Date(atMs).toLocaleTimeString(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return formatWithCachedDateTimeFormatter(atMs, undefined, BLAME_CLOCK_FORMAT_OPTIONS);
 }
 
 /** The run card (lab BL1 B/U): who wrote these lines and the way to them. */

@@ -4,7 +4,7 @@ import { countSupporterMonths } from '@happier-dev/protocol/plans/supporterV1';
 
 import { showsHostedPrices, type CheckoutOpenResult } from '@/sync/domains/purchases/purchaseFlow';
 import { getPreferredLanguage, t } from '@/text';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 /**
  * The one copy and formatting owner for the Plans & Supporter surfaces (plan 04).
@@ -111,18 +111,18 @@ function allowance(value: number | null | undefined): number {
 
 function formatAllowance(value: number | null | undefined, locale?: string): string {
     const count = allowance(value);
-    return count > 0 ? new Intl.NumberFormat(locale).format(count) : t('planSurface.selfHost');
+    return count > 0 ? formatWithCachedNumberFormatter(count, locale) : t('planSurface.selfHost');
 }
 
 /** A monthly hosted allowance: "25,000/mo", or self-host where the plan runs none of it. */
 function formatMonthlyAllowance(value: number | null | undefined, locale?: string): string {
     const count = allowance(value);
-    return count > 0 ? t('planSurface.perMonthCount', { count: new Intl.NumberFormat(locale).format(count) }) : t('planSurface.selfHost');
+    return count > 0 ? t('planSurface.perMonthCount', { count: formatWithCachedNumberFormatter(count, locale) }) : t('planSurface.selfHost');
 }
 
 /** A capacity that is not a spend-bearing service: a number, or no limit where the server sets none. */
 function formatCapacity(value: number | null | undefined, locale?: string): string {
-    return typeof value === 'number' ? new Intl.NumberFormat(locale).format(value) : t('planSurface.noLimit');
+    return typeof value === 'number' ? formatWithCachedNumberFormatter(value, locale) : t('planSurface.noLimit');
 }
 
 /** Built per call, so a language change reaches the keys and titles. One list for the ladder, "What changes" and the Home's Plans page. */
@@ -248,12 +248,12 @@ export function nextPlanUp(ladder: readonly PlanLadderColumn[]): PlanLadderColum
  */
 export function formatMinorAmount(amountMinor: number, currency: string, locale?: string, options: Readonly<{ exact?: boolean }> = {}): string {
     const whole = !options.exact && amountMinor % 100 === 0;
-    return new Intl.NumberFormat(locale, {
+    return formatWithCachedNumberFormatter(amountMinor / 100, locale, {
         style: 'currency',
         currency: currency.toUpperCase(),
         minimumFractionDigits: whole ? 0 : 2,
         maximumFractionDigits: 2,
-    }).format(amountMinor / 100);
+    });
 }
 
 export function formatPrice(price: PlanPriceV1 | null, locale?: string): string {
@@ -317,11 +317,11 @@ export function formatRetentionChange(from: number | null, to: number, locale?: 
     const inYears = (days: number) => days % 365 === 0;
     if (from === null) return { to: formatRetentionPeriod(to), from: null };
     if (inYears(from) !== inYears(to)) return { to: formatRetentionPeriod(to), from: formatRetentionPeriod(from) };
-    return { to: formatRetentionPeriod(to), from: new Intl.NumberFormat(locale).format(inYears(from) ? from / 365 : from) };
+    return { to: formatRetentionPeriod(to), from: formatWithCachedNumberFormatter(inYears(from) ? from / 365 : from, locale) };
 }
 
 export function formatPinLimit(pins: number | null, locale?: string): string {
-    return pins === null ? t('planSurface.noLimit') : new Intl.NumberFormat(locale).format(pins);
+    return pins === null ? t('planSurface.noLimit') : formatWithCachedNumberFormatter(pins, locale);
 }
 
 export function formatStorageLimit(bytes: number | null, locale?: string): string {

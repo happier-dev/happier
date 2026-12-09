@@ -78,21 +78,26 @@ import { useSkillDraft } from '../add/useSkillDraft';
 import { SkillWriteInput } from '../add/SkillWriteInput';
 import { useSkillMakers } from '../useSkillMakers';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+
+const SKILL_DAY_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+  month: 'short',
+  day: 'numeric',
+});
+
+const SKILL_TIME_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+  hour: '2-digit',
+  minute: '2-digit',
+});
 
 
 const LOADING: ItemLoadState = Object.freeze({ kind: 'loading' });
 
 function formatDay(ms: number): string {
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-  }).format(ms);
+  return formatWithCachedDateTimeFormatter(ms, undefined, SKILL_DAY_FORMAT_OPTIONS);
 }
 function formatTime(ms: number): string {
-  return new Intl.DateTimeFormat(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(ms);
+  return formatWithCachedDateTimeFormatter(ms, undefined, SKILL_TIME_FORMAT_OPTIONS);
 }
 function lastKnown(ms: number | null): string | undefined {
   if (!ms) return undefined;

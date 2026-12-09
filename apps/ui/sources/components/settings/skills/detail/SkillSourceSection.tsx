@@ -12,6 +12,7 @@ import { Typography } from '@/constants/Typography';
 import { useMachine } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { CapabilitySource } from '@/components/capabilities/facts/CapabilityFacts';
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
 import type { SkillMaker } from '../skillMaker';
@@ -21,17 +22,20 @@ import { skillSource, skillSourceVerification } from '../skillsCollectionModel';
 import { contentRefLabel } from '../updates/useSkillsUpdates';
 import type { SkillChange, SkillChangeResult } from './useSkillDetail';
 
+const SKILL_SOURCE_TIME_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+  hour: '2-digit',
+  minute: '2-digit',
+});
+const SKILL_SOURCE_DAY_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+  month: 'short',
+  day: 'numeric',
+});
+
 function formatTime(ms: number): string {
-  return new Intl.DateTimeFormat(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(ms);
+  return formatWithCachedDateTimeFormatter(ms, undefined, SKILL_SOURCE_TIME_FORMAT_OPTIONS);
 }
 function formatDay(ms: number): string {
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-  }).format(ms);
+  return formatWithCachedDateTimeFormatter(ms, undefined, SKILL_SOURCE_DAY_FORMAT_OPTIONS);
 }
 
 /** Where a skill came from, as the Source row says it (sd D "Source and updates"). */
