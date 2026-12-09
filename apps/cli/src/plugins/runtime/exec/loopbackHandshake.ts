@@ -84,7 +84,9 @@ export async function readLoopbackHandshakeFrame(params: ReadHandshakeFrameParam
     const signal = lifetime.signal;
 
     return await new Promise<Uint8Array>((resolve, reject) => {
-        let buffer = Buffer.alloc(0);
+        const chunks: Buffer[] = [];
+        let bufferedBytes = 0;
+        let expectedFrameLength: number | null = null;
         let settled = false;
 
         function cleanup(): void {
@@ -94,6 +96,7 @@ export async function readLoopbackHandshakeFrame(params: ReadHandshakeFrameParam
             stdout.off('close', onEnd);
             stdout.off('error', onError);
             signal?.removeEventListener('abort', onAbort);
+            chunks.length = 0;
         }
 
         function succeed(frame: Uint8Array): void {
@@ -114,27 +117,65 @@ export async function readLoopbackHandshakeFrame(params: ReadHandshakeFrameParam
             reject(error);
         }
 
+        function peekFrameLength(): number {
+            const first = chunks[0]!;
+            if (first.byteLength >= LENGTH_PREFIX_BYTES) {
+                return readFrameLength(first, params.byteOrder);
+            }
+            const prefix = Buffer.allocUnsafe(LENGTH_PREFIX_BYTES);
+            let copied = 0;
+            for (let i = 0; i < chunks.length && copied < LENGTH_PREFIX_BYTES; i += 1) {
+                const part = chunks[i]!;
+                const take = Math.min(part.byteLength, LENGTH_PREFIX_BYTES - copied);
+                part.copy(prefix, copied, 0, take);
+                copied += take;
+            }
+            return readFrameLength(prefix, params.byteOrder);
+        }
+
         function processBuffer(): void {
-            if (buffer.byteLength < LENGTH_PREFIX_BYTES) {
+            if (expectedFrameLength === null) {
+                if (bufferedBytes < LENGTH_PREFIX_BYTES) {
+                    return;
+                }
+                const frameLength = peekFrameLength();
+                if (frameLength > maxFrameBytes) {
+                    fail(createPluginExecClientProtocolError('Loopback WebSocket handshake response exceeded the configured size limit', undefined, stderrPreview()));
+                    return;
+                }
+                expectedFrameLength = frameLength;
+            }
+            const totalLength = LENGTH_PREFIX_BYTES + expectedFrameLength;
+            if (bufferedBytes < totalLength) {
                 return;
             }
-            const frameLength = readFrameLength(buffer, params.byteOrder);
-            if (frameLength > maxFrameBytes) {
-                fail(createPluginExecClientProtocolError('Loopback WebSocket handshake response exceeded the configured size limit', undefined, stderrPreview()));
-                return;
+            const frame = new Uint8Array(expectedFrameLength);
+            let skip = LENGTH_PREFIX_BYTES;
+            let written = 0;
+            for (let i = 0; i < chunks.length && written < expectedFrameLength; i += 1) {
+                const part = chunks[i]!;
+                if (skip >= part.byteLength) {
+                    skip -= part.byteLength;
+                    continue;
+                }
+                const available = part.byteLength - skip;
+                const copyLen = Math.min(available, expectedFrameLength - written);
+                frame.set(part.subarray(skip, skip + copyLen), written);
+                written += copyLen;
+                skip = 0;
             }
-            const totalLength = LENGTH_PREFIX_BYTES + frameLength;
-            if (buffer.byteLength < totalLength) {
-                return;
-            }
-            succeed(Uint8Array.from(buffer.subarray(LENGTH_PREFIX_BYTES, totalLength)));
+            succeed(frame);
         }
 
         function onData(chunk: unknown): void {
             if (settled) {
                 return;
             }
-            buffer = Buffer.concat([buffer, toBuffer(chunk)]);
+            const next = toBuffer(chunk);
+            if (next.byteLength > 0) {
+                chunks.push(next);
+                bufferedBytes += next.byteLength;
+            }
             processBuffer();
         }
 

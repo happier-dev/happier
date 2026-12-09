@@ -1,3 +1,5 @@
+const EMPTY_BUFFER = Buffer.alloc(0);
+
 /** Private, same-host IPC. The uint32 prefix is the wire's representable frame boundary. */
 export function encodeBackgroundServiceProcessFrame(value: unknown): Buffer {
     const body = Buffer.from(JSON.stringify(value), 'utf8');
@@ -9,17 +11,110 @@ export function encodeBackgroundServiceProcessFrame(value: unknown): Buffer {
 export function createBackgroundServiceProcessFrameDecoder(): Readonly<{
     push(chunk: Buffer): unknown[];
 }> {
-    let buffered: Buffer = Buffer.alloc(0);
+    const chunks: Buffer[] = [];
+    let headIndex = 0;
+    let headOffset = 0;
+    let bufferedBytes = 0;
+
+    function compactQueue(): void {
+        if (bufferedBytes === 0) {
+            chunks.length = 0;
+            headIndex = 0;
+            headOffset = 0;
+        } else if (headIndex >= 64 && headIndex * 2 >= chunks.length) {
+            chunks.splice(0, headIndex);
+            headIndex = 0;
+        }
+    }
+
+    function peekUInt32BE(): number {
+        const head = chunks[headIndex]!;
+        if (head.byteLength - headOffset >= 4) {
+            return head.readUInt32BE(headOffset);
+        }
+        let value = 0;
+        let needed = 4;
+        let chunkIndex = headIndex;
+        let offset = headOffset;
+        while (needed > 0) {
+            const current = chunks[chunkIndex]!;
+            const available = current.byteLength - offset;
+            const take = available < needed ? available : needed;
+            for (let i = 0; i < take; i += 1) {
+                value = ((value << 8) | current[offset + i]!) >>> 0;
+            }
+            needed -= take;
+            chunkIndex += 1;
+            offset = 0;
+        }
+        return value;
+    }
+
+    function advance(bytes: number): void {
+        let remaining = bytes;
+        bufferedBytes -= bytes;
+        while (remaining > 0) {
+            const head = chunks[headIndex]!;
+            const available = head.byteLength - headOffset;
+            if (remaining < available) {
+                headOffset += remaining;
+                break;
+            }
+            remaining -= available;
+            headIndex += 1;
+            headOffset = 0;
+        }
+    }
+
+    function takeBytes(bytes: number): Buffer {
+        if (bytes === 0) return EMPTY_BUFFER;
+        const head = chunks[headIndex]!;
+        const available = head.byteLength - headOffset;
+        if (available >= bytes) {
+            const slice = head.subarray(headOffset, headOffset + bytes);
+            bufferedBytes -= bytes;
+            if (available === bytes) {
+                headIndex += 1;
+                headOffset = 0;
+            } else {
+                headOffset += bytes;
+            }
+            return slice;
+        }
+        const out = Buffer.allocUnsafe(bytes);
+        let written = 0;
+        bufferedBytes -= bytes;
+        while (written < bytes) {
+            const current = chunks[headIndex]!;
+            const currentAvailable = current.byteLength - headOffset;
+            const copyLen = currentAvailable < bytes - written ? currentAvailable : bytes - written;
+            current.copy(out, written, headOffset, headOffset + copyLen);
+            written += copyLen;
+            if (copyLen === currentAvailable) {
+                headIndex += 1;
+                headOffset = 0;
+            } else {
+                headOffset += copyLen;
+            }
+        }
+        return out;
+    }
+
     return {
         push(chunk) {
-            buffered = buffered.length === 0 ? chunk : Buffer.concat([buffered, chunk]);
-            const frames: unknown[] = [];
-            while (buffered.length >= 4) {
-                const length = buffered.readUInt32BE(0);
-                if (buffered.length < length + 4) break;
-                frames.push(JSON.parse(buffered.subarray(4, length + 4).toString('utf8')));
-                buffered = buffered.subarray(length + 4);
+            if (chunk.byteLength > 0) {
+                chunks.push(chunk);
+                bufferedBytes += chunk.byteLength;
             }
+            const frames: unknown[] = [];
+            while (bufferedBytes >= 4) {
+                const length = peekUInt32BE();
+                if (bufferedBytes < length + 4) break;
+                advance(4);
+                const payload = takeBytes(length);
+                frames.push(JSON.parse(payload.toString('utf8')));
+            }
+            compactQueue();
             return frames;
         },
     };

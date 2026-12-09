@@ -205,30 +205,54 @@ const RELAY_REQUEST_MAX_BYTES = 2 * 1024 * 1024;
 
 function readRequest(socket: Socket): Promise<Readonly<{ request: RelayRequest; rest: Buffer }>> {
     return new Promise((resolve, reject) => {
-        let buffered = Buffer.alloc(0);
+        const chunks: Buffer[] = [];
+        let bufferedBytes = 0;
+        const cleanup = () => {
+            socket.off('data', onData);
+            socket.off('error', onError);
+            socket.off('end', onEnd);
+            chunks.length = 0;
+        };
+        const onError = (error: Error) => { cleanup(); reject(error); };
+        const onEnd = () => { cleanup(); reject(new Error('Session target relay request ended early')); };
         const onData = (chunk: Buffer) => {
-            buffered = Buffer.concat([buffered, chunk]);
-            const newline = buffered.indexOf(0x0a);
-            if (newline < 0) {
-                if (buffered.byteLength > RELAY_REQUEST_MAX_BYTES) { socket.off('data', onData); reject(new Error('Session target relay request too large')); }
+            const newlineInChunk = chunk.indexOf(0x0a);
+            if (newlineInChunk < 0) {
+                bufferedBytes += chunk.byteLength;
+                if (bufferedBytes > RELAY_REQUEST_MAX_BYTES) {
+                    cleanup();
+                    reject(new Error('Session target relay request too large'));
+                    return;
+                }
+                if (chunk.byteLength > 0) chunks.push(chunk);
                 return;
             }
-            socket.off('data', onData);
+            const lineBytes = bufferedBytes + newlineInChunk;
+            if (lineBytes > RELAY_REQUEST_MAX_BYTES) {
+                cleanup();
+                reject(new Error('Session target relay request too large'));
+                return;
+            }
+            const line = chunks.length === 0
+                ? chunk.subarray(0, newlineInChunk)
+                : (newlineInChunk > 0 && chunks.push(chunk.subarray(0, newlineInChunk)), Buffer.concat(chunks, lineBytes));
+            const rest = chunk.subarray(newlineInChunk + 1);
+            cleanup();
             socket.pause();
             try {
-                const parsed: unknown = JSON.parse(buffered.subarray(0, newline).toString('utf8'));
+                const parsed: unknown = JSON.parse(line.toString('utf8'));
                 const request = parsed as RelayRequest;
                 const valid = request && typeof request === 'object'
                     && (request.op === 'exec' && typeof request.command === 'string'
                         || request.op === 'channel' && Array.isArray(request.argv) && request.argv.length > 0
                             && request.argv.every(part => typeof part === 'string'));
                 if (!valid) throw new Error('Invalid Session target relay request');
-                resolve({ request, rest: buffered.subarray(newline + 1) });
+                resolve({ request, rest });
             } catch (error) { reject(error); }
         };
         socket.on('data', onData);
-        socket.once('error', reject);
-        socket.once('end', () => reject(new Error('Session target relay request ended early')));
+        socket.once('error', onError);
+        socket.once('end', onEnd);
     });
 }
 
