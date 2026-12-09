@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { applyAcpModelSelection } from '@/agent/acp/applyAcpModelSelection';
 import { reconcileAcpCatalogRows } from '@/agent/acp/reconcileAcpCatalogRows';
 
 import { logger } from '@/ui/logger';
@@ -2524,7 +2525,7 @@ export function createAcpRuntime(params: {
 
   function resolveAcpModelConfigOptionId(): string | null {
     try {
-      return getAgentModelConfig(params.provider as AgentId).acpModelConfigOptionId ?? null;
+      return getAgentModelConfig(params.provider as AgentId)?.acpModelConfigOptionId ?? null;
     } catch (error) {
       logger.debug(
         `[${params.provider}] Failed to resolve provider model config option id; config-option fallback is unavailable`,
@@ -2544,7 +2545,7 @@ export function createAcpRuntime(params: {
     const modelConfigOptionId = resolveAcpModelConfigOptionId();
     const modelSetMethod = (() => {
       try {
-        return getAgentModelConfig(params.provider as AgentId).acpModelSetMethod ?? 'set_model';
+        return getAgentModelConfig(params.provider as AgentId)?.acpModelSetMethod ?? 'set_model';
       } catch (error) {
         logger.debug(
           `[${params.provider}] Failed to resolve provider model set method; falling back to session/set_model`,
@@ -2574,42 +2575,13 @@ export function createAcpRuntime(params: {
         await b.setSessionConfigOption(activeSessionId, configId, value);
       }
     };
-    // A provider applying models through its model config option still uses session/set_model on a
-    // session that does not advertise that option (e.g. an older CLI that only lists legacy models).
-    const sessionAdvertisesModelOption = modelConfigOptionId !== null && (typeof b.getSessionConfigOptionsState !== 'function'
-      || (b.getSessionConfigOptionsState() ?? []).some((option) => option.id === modelConfigOptionId));
-    if (modelSetMethod === 'config_option' && sessionAdvertisesModelOption) {
-      if (b.setSessionConfigOption && modelConfigOptionId) {
-        await b.setSessionConfigOption(activeSessionId, modelConfigOptionId, resolvedModelId);
-        await applyCompanionConfigUpdates();
-        return;
-      }
-      if (!b.setSessionModel) return;
+    if (!await applyAcpModelSelection(b, activeSessionId, resolvedModelId, {
+      method: modelSetMethod,
+      ...(modelConfigOptionId ? { configOptionId: modelConfigOptionId } : {}),
+    })) {
+      throw new Error('The active ACP backend cannot set session models');
     }
-
-    if (b.setSessionModel) {
-      try {
-        await b.setSessionModel(activeSessionId, resolvedModelId);
-        await applyCompanionConfigUpdates();
-        return;
-      } catch (error) {
-        // A provider rejection has settled the primary request. Only then may the compatibility
-        // config-option path run; racing a timer here can duplicate an effect still in flight.
-        if (!b.setSessionConfigOption || !modelConfigOptionId) throw error;
-        try {
-          await b.setSessionConfigOption(activeSessionId, modelConfigOptionId, resolvedModelId);
-          await applyCompanionConfigUpdates();
-          return;
-        } catch {
-          throw error;
-        }
-      }
-    }
-
-    if (b.setSessionConfigOption && modelConfigOptionId) {
-      await b.setSessionConfigOption(activeSessionId, modelConfigOptionId, resolvedModelId);
-      await applyCompanionConfigUpdates();
-    }
+    await applyCompanionConfigUpdates();
   };
 
   const applyStartupModelOverride = async (): Promise<void> => {
@@ -2621,11 +2593,7 @@ export function createAcpRuntime(params: {
           lastAppliedUpdatedAt: 0,
         });
     if (!pendingModel) return;
-    try {
-      await applySessionModelControl(pendingModel.modelId);
-    } catch (error) {
-      logger.debug(`[${params.provider}] Failed to apply startup model override before pending drain (non-fatal)`, error);
-    }
+    await applySessionModelControl(pendingModel.modelId);
   };
 
   const applyStartupModeOverride = async (): Promise<void> => {

@@ -7,6 +7,7 @@ import { createFakeAcpRuntimeBackend } from '@/testkit/backends/acpRuntimeBacken
 import { createMockSession, createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { SessionControlApplyError } from './sessionControlApplyError';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { reloadConfiguration } from '@/configuration';
 import * as daemonControlClient from '@/daemon/controlClient';
@@ -1382,6 +1383,69 @@ describe('runStandardAcpProvider', () => {
     expect(harness.session.close).toHaveBeenCalledTimes(1);
     expect(harness.metrics.cleanupCalls).toBe(1);
     expect(sessionWasArchived(harness.session)).toBe(false);
+  });
+
+  it('reports a rejected live model selection and clears the failed override', async () => {
+    const harness = createHarness();
+    const sessionBoundary = { ...harness.session, onUserMessage: () => undefined, shouldAttemptPendingMaterialization: () => false };
+    // Keep the canonical fixture's mutable metadata rather than the harness's no-op spies.
+    delete sessionBoundary.getMetadataSnapshot;
+    delete sessionBoundary.updateMetadata;
+    const session = createMutableApiSessionClientFixture({
+      metadata: createTestMetadata({ path: '/tmp/workspace', permissionMode: 'default' }),
+      overrides: sessionBoundary,
+    });
+    const updateMetadata = session.updateMetadata.bind(session);
+    session.updateMetadata = async (updater) => {
+      await updateMetadata((metadata: Metadata | null) => metadata === null ? null : updater(metadata));
+    };
+    harness.deps.initializeBackendRunSessionFn = async () => ({
+      session, reconnectionHandle: null, reportedSessionId: session.sessionId, attachedToExistingSession: false,
+    });
+    delete harness.deps.createProviderEnforcedPermissionHandlerFn;
+    const sent: string[] = [];
+    const rejectedModels: string[] = [];
+    let queueState: ReturnType<typeof createPermissionModeQueueState>;
+    const backend = createFakeAcpRuntimeBackend({
+      sendPrompt: async (_sessionId, prompt) => {
+        sent.push(prompt);
+        if (sent.length === 1) {
+          await session.updateMetadata((metadata) => ({
+            ...metadata, modelOverrideV1: { v: 1, updatedAt: 10, modelId: 'unavailable-model' },
+          }));
+          queueState.messageQueue.push({ text: 'second prompt', localId: 'second' }, { permissionMode: 'default' });
+        }
+      },
+      setSessionModel: async (_sessionId, modelId) => {
+        rejectedModels.push(modelId);
+        throw SessionControlApplyError.definitive(new Error('Model unavailable'));
+      },
+    });
+    harness.config.flavor = 'acp:custom';
+    harness.config.agentMessageType = 'acp:custom';
+    harness.config.deliversSystemPromptAtSpawn = true;
+    harness.config.createRuntime = (params) => createTestAcpRuntime({
+      provider: 'acp:custom', directory: params.directory, session: params.session,
+      messageBuffer: params.messageBuffer, mcpServers: {}, permissionHandler: params.permissionHandler,
+      onThinkingChange: params.setThinking, ensureBackend: async () => backend,
+    });
+    harness.deps.createPermissionModeQueueStateFn = (params: Parameters<typeof createPermissionModeQueueState>[0]) => {
+      const state = createPermissionModeQueueState(params);
+      state.messageQueue.push({ text: 'first prompt', localId: 'first' }, { permissionMode: 'default' });
+      queueState = state;
+      return state;
+    };
+    let turns = 0;
+    harness.deps.runPermissionModePromptLoopFn = (params: Parameters<typeof runPermissionModePromptLoop>[0]) => runPermissionModePromptLoop({
+      ...params, shouldExit: () => turns >= 2 || params.shouldExit(), sendReady: () => { turns++; },
+    });
+    await runStandardAcpProvider(harness.opts, harness.config, harness.deps);
+    expect(sent).toEqual(['first prompt', 'second prompt']);
+    expect(rejectedModels).toEqual(['unavailable-model']);
+    expect(session.getMetadataSnapshot()?.modelOverrideV1?.modelId).not.toBe('unavailable-model');
+    expect(harness.session.sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'message', message: expect.stringContaining('Model unavailable'),
+    }));
   });
 
   it('dispatches provider-owned Stop while the Session flush is blocked', async () => {
