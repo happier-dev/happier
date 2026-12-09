@@ -173,7 +173,10 @@ async function execute(capture: CommandCapture): Promise<ServiceCommandResultV1>
         await capture.assertCurrent();
         signal?.throwIfAborted();
         assertServiceOutputRedactionForHost(launch);
-        process = spawnAuthorizedHostExecLaunchForHost(launch, { ...(!capture.stopNative ? { signal } : {}),
+        const effectiveLaunch = !capture.stdinSource && launch.stdin === undefined
+            ? { ...launch, stdin: new Uint8Array() }
+            : launch;
+        process = spawnAuthorizedHostExecLaunchForHost(effectiveLaunch, { ...(!capture.stopNative ? { signal } : {}),
             ...(capture.rawStdout ? { pipeStdout: true } : {}),
             retainLaunch(value) { release = value; } });
         dispatched = true;

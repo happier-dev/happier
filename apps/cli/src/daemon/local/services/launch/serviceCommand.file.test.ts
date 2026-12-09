@@ -62,4 +62,43 @@ describe('admitted service command finite file input', () => {
             expect(released).toBe(true);
         });
     });
+
+    it('closes stdin immediately for finite commands without stdin input so commands settle and release native effect admission', async () => {
+        const redaction = createProviderRedactionLease({ values: [] });
+        const keys = [{ kind: 'composeProject' as const, dockerEndpoint: 'finite-eof-fixture', projectName: 'eof-project' }];
+        let released = false;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 3000);
+        try {
+            await machineNativeEffectAdmission.run({ operation: { operationId: 'eof-command', kind: 'serviceCommand', signal: controller.signal }, keys }, async context => {
+                const command = commands.admitNativeServiceCommandForHost({
+                    context,
+                    signal: controller.signal,
+                    async assertCurrent() {},
+                    async observeNativeSettlement() { return true; },
+                    async launch() {
+                        return {
+                            command: process.execPath,
+                            args: ['-e', 'process.stdin.resume();process.stdin.on("end",()=>process.stdout.write("eof-settled"));'],
+                            env: {},
+                            secretRedactionLease: redaction,
+                            release() { released = true; },
+                        };
+                    },
+                });
+                const result = await commands.executeAdmittedServiceCommand(command);
+                expect(result).toMatchObject({ kind: 'completed', exitCode: 0, stdout: 'eof-settled', stderr: '' });
+            });
+            expect(released).toBe(true);
+            // Subsequent control/effect on the same composeProject must not be blocked by effect_in_progress.
+            await expect(machineNativeEffectAdmission.run(
+                { operation: { operationId: 'next-control', kind: 'serviceControl' }, keys },
+                async () => 'control-admitted',
+            )).resolves.toBe('control-admitted');
+        } finally {
+            clearTimeout(timeout);
+            await machineNativeEffectAdmission.reconcileUnknown({ keys, async observeSettled() { return true; } });
+            redaction.close();
+        }
+    });
 });
