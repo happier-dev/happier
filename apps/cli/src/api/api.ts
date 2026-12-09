@@ -10,6 +10,8 @@ import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessi
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { resolvePublishedMachineEncryptionContext, MachineContentKeyUnavailableError } from './machine/machineDataEncryptionKey';
 import { readPublishedMachineRow } from './machine/readPublishedMachineRow';
+import { readRestrictedMachineStartup } from './machine/readRestrictedMachineStartup';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MACHINE_INSTALLATION_BINDING_STALE, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -1119,6 +1121,10 @@ export class ApiClient {
     daemonServerId?: string,
   ): Promise<Machine | null> {
     options?.signal?.throwIfAborted();
+    const restrictedScope = readRestrictedMachineCredentialScope(this.credential.token);
+    if (restrictedScope !== undefined) {
+      return this.getRestrictedMachine(machineId, restrictedScope, options?.signal, daemonServerId);
+    }
     const accountMode = await this.getAccountEncryptionMode({ signal: options?.signal });
     const raw = await this.readPublishedMachineRow(machineId, options);
     if (!raw) return null;
@@ -1136,6 +1142,24 @@ export class ApiClient {
       const machine = await ApiClient.decodePublishedMachineForAuthority(machineId, raw, accountMode, stored);
       options?.signal?.throwIfAborted();
       return machine;
+    }
+  }
+
+  private async getRestrictedMachine(
+    machineId: string,
+    scope: Exclude<ReturnType<typeof readRestrictedMachineCredentialScope>, undefined>,
+    signal?: AbortSignal,
+    serverId?: string,
+  ): Promise<Machine> {
+    const { row, dataKey } = await readRestrictedMachineStartup({ credentials: this.credential, scope, machineId, signal, serverId });
+    try {
+      signal?.throwIfAborted();
+      const machine = await ApiClient.decodePublishedMachineForAuthority(machineId, row, 'e2ee', this.credential, undefined, dataKey);
+      signal?.throwIfAborted();
+      return machine;
+    } catch (error) {
+      dataKey.fill(0);
+      throw error;
     }
   }
 
@@ -1169,7 +1193,8 @@ export class ApiClient {
   }
 
   private static async decodePublishedMachineForAuthority(machineId: string, raw: PublishedMachineRow,
-    accountMode: ConnectedServiceAccountEncryptionMode, credentials?: StoredCredentials, authorization?: ExternalActionExecutionAuthorizationV1): Promise<Machine & { encryptionMode: 'plain' | 'e2ee' }> {
+    accountMode: ConnectedServiceAccountEncryptionMode, credentials?: StoredCredentials, authorization?: ExternalActionExecutionAuthorizationV1,
+    installationDataKey?: Uint8Array): Promise<Machine & { encryptionMode: 'plain' | 'e2ee' }> {
       if (raw.id !== machineId) throw new MachineContentKeyUnavailableError(machineId);
       const access = raw.access === undefined ? undefined : AccessibleMachineAccessV1Schema.parse(raw.access);
       if (access && access.accessState !== 'ready') throw new MachineContentKeyUnavailableError(machineId);
@@ -1182,7 +1207,9 @@ export class ApiClient {
       }
       const expectedAccountMode = access?.resourceMode ?? raw.storageMode ?? accountMode;
       if (authorization && !account?.resolveMachineContentEncryptionContext) throw new MachineContentKeyUnavailableError(machineId);
-      const encryptionContext = await (account?.resolveMachineContentEncryptionContext?.(raw) ?? resolvePublishedMachineEncryptionContext({
+      const encryptionContext = installationDataKey
+        ? { encryptionMode: 'e2ee' as const, encryptionVariant: 'dataKey' as const, encryptionKey: installationDataKey }
+        : await (account?.resolveMachineContentEncryptionContext?.(raw) ?? resolvePublishedMachineEncryptionContext({
         credentials: credentials!,
         machineId,
         expectedAccountMode,
@@ -1555,6 +1582,14 @@ export class ApiClient {
     managedEnrollment?: MachineEnrollmentCorrelationV1,
     rePairInstallation?: MachineInstallationIdentityV1,
   }): Promise<Machine> {
+    const timeoutMs = typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+      ? Math.floor(opts.timeoutMs)
+      : 60_000;
+    const restrictedScope = readRestrictedMachineCredentialScope(this.credential.token);
+    if (restrictedScope !== undefined) {
+      if (opts.managedEnrollment || opts.rePairInstallation) throw new MachineContentKeyUnavailableError(opts.machineId);
+      return this.getRestrictedMachine(opts.machineId, restrictedScope, AbortSignal.timeout(timeoutMs));
+    }
     const managedEnrollment = opts.managedEnrollment
       ? MachineEnrollmentCorrelationV1Schema.parse(opts.managedEnrollment) : undefined;
     const devcontainerChild = managedEnrollment && !isDeploymentAppEnrollmentCorrelationV1(managedEnrollment) ? deriveManagedDevcontainerChildProjectionV1({
@@ -1615,10 +1650,6 @@ export class ApiClient {
 
     // Create machine
     try {
-      const timeoutMs =
-        typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
-          ? Math.floor(opts.timeoutMs)
-          : 60_000;
       const response = await axios.post(
         machinesUrl,
         {

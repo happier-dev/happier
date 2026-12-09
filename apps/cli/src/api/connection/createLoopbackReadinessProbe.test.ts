@@ -94,6 +94,26 @@ describe('createLoopbackReadinessProbe', () => {
     );
   });
 
+  it('checks authenticated Restricted readiness at the bearer’s exact Machine detail', async () => {
+    const homeId = 'srv_expected';
+    const machineId = 'installed-machine';
+    const payload = { sub: 'account', sid: 'installed-sign-in', restrictedMachine: { v: 1, homeId, machineId, installationId: 'installation' },
+      provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' } };
+    const token = `header.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.signature`;
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } },
+    }), { status: 200, headers: { 'content-type': 'application/json' } })));
+    axiosGet.mockImplementation(async (url: string) => ({
+      status: url.endsWith(`/v1/machines/${machineId}`) ? 200 : 403,
+      data: { machine: { id: machineId } }, headers: new AxiosHeaders(),
+    }));
+    const probe = createLoopbackReadinessProbe({ serverUrl: 'http://127.0.0.1:48123', token, expectedServerIdentityId: homeId });
+    await expect(probe()).resolves.toEqual({ status: 'ready' });
+    expect(axiosGet).toHaveBeenCalledWith(`http://127.0.0.1:48123/v1/machines/${machineId}`, expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: `Bearer ${token}` }),
+    }));
+  });
+
   it('fails closed when the public Home identity does not match', async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({
       features: {},

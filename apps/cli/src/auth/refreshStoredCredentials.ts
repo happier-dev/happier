@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { readRestrictedMachineCredentialScope } from './restrictedMachineCredentialScope';
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import {
   ACCOUNT_MACHINE_REFRESH_BOOTSTRAP_HTTP_PATH_V1,
@@ -80,6 +81,7 @@ export async function renewStoredCredentialsForActiveHome(input: Readonly<{
   const serverId = configuration.activeServerId;
   const current = await readStoredCredentialsForServerId(serverId);
   if (!current) return null;
+  if (readRestrictedMachineCredentialScope(current.token) !== undefined) return current;
   const refreshCredential = current.refreshCredential;
   if (refreshCredential && !tokenExpiresSoon(current.token)) return current;
   const serverHttpBaseUrl = resolveServerHttpBaseUrl();

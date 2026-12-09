@@ -1,11 +1,13 @@
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
 import { AxiosHeaders } from 'axios';
+import { z } from 'zod/mini';
 import { readRetryLaterHints, type ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 
 import { isAuthenticationStatus } from '@/api/client/httpStatusError';
 import { resolveLoopbackHttpUrl } from '@/api/client/loopbackUrl';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readTerminalAuthHomeIdentity, TerminalAuthEnrollmentVerificationError } from '@/auth/terminalAuthEnrollmentClient';
 
@@ -73,6 +75,8 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
   };
 }
 
+const exactMachineResponse = z.object({ machine: z.object({ id: z.string() }) });
+
 export function createLoopbackReadinessProbe(params: Readonly<{
   serverUrl?: string;
   token: string;
@@ -81,12 +85,20 @@ export function createLoopbackReadinessProbe(params: Readonly<{
 }>): () => Promise<ReadinessProbeResult> {
   return async () => {
     const serverUrl = resolveLoopbackHttpUrl(params.serverUrl ?? resolveServerHttpBaseUrl()).replace(/\/+$/, '');
-    const identity = await createLoopbackHomeIdentityProbe({ ...params, serverUrl })();
+    const restrictedScope = readRestrictedMachineCredentialScope(params.token);
+    if (restrictedScope === null || (restrictedScope && params.expectedServerIdentityId
+      && restrictedScope.homeId !== params.expectedServerIdentityId)) {
+      return { status: 'auth_failed', errorMessage: 'Restricted Machine credential does not match the expected Home' };
+    }
+    const identity = await createLoopbackHomeIdentityProbe({
+      ...params, serverUrl, expectedServerIdentityId: params.expectedServerIdentityId ?? restrictedScope?.homeId,
+    })();
     if (identity.status !== 'ready') return identity;
 
     try {
       params.signal?.throwIfAborted();
-      const authResponse = await axios.get(`${serverUrl}/v1/auth/ping`, {
+      const path = restrictedScope ? `/v1/machines/${encodeURIComponent(restrictedScope.machineId)}` : '/v1/auth/ping';
+      const authResponse = await axios.get(`${serverUrl}${path}`, {
         // The caller's signal owns cancellation; no phase-local cutoff that could
         // reject a healthy, loaded Home.
         signal: params.signal,
@@ -118,6 +130,13 @@ export function createLoopbackReadinessProbe(params: Readonly<{
           status: 'server_unreachable',
           errorMessage: `Authenticated probe returned ${authResponse.status}`,
         };
+      }
+
+      if (restrictedScope) {
+        const detail = exactMachineResponse.safeParse(authResponse.data);
+        if (!detail.success || detail.data.machine.id !== restrictedScope.machineId) {
+          return { status: 'auth_failed', errorMessage: 'Authenticated probe did not return this Restricted Machine' };
+        }
       }
 
       return { status: 'ready' };
