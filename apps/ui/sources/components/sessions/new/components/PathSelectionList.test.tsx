@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { act } from 'react-test-renderer';
 
 import { renderScreen } from '@/dev/testkit';
+import { flattenTestStyle } from '@/dev/testkit/harness/popoverHarness';
 import { installNewSessionComponentsCommonModuleMocks } from './newSessionComponentsTestHelpers';
 import type { AppTextProps, AppTextInputProps } from '@/components/ui/text/Text';
 import { ModalPortalTargetProvider } from '@/modal/portal/ModalPortalTarget';
@@ -45,6 +46,9 @@ vi.mock('@/components/ui/pathBrowser/openMachinePathBrowserModal', () => ({
 
 const network = await installSessionOpsNetworkBoundary();
 await loadSyncSingletonForTests();
+// Collect the Action executor a cross-Home browse imports lazily on first dispatch (about 6 s
+// cold under Vitest) before the per-test resolver flush starts.
+await import('@/sync/ops/actions/defaultActionExecutor');
 let accountScope: Awaited<ReturnType<typeof activateStorageAccountScope>> | null = null;
 afterAll(() => network.dispose());
 afterEach(() => { accountScope?.dispose(); accountScope = null; });
@@ -138,14 +142,7 @@ type OptionWrapperLikeProps = Readonly<{ 'aria-selected'?: boolean }>;
 type ComboboxLikeProps = Readonly<{ 'aria-activedescendant'?: string }>;
 
 function flattenStyle(props: StyleLikeProps): Record<string, unknown> {
-    const style = props.style;
-    if (Array.isArray(style)) {
-        return Object.assign(
-            {} as Record<string, unknown>,
-            ...style.filter(Boolean).map((entry) => entry as Record<string, unknown>),
-        );
-    }
-    return (style as Record<string, unknown> | undefined) ?? {};
+    return flattenTestStyle(props.style);
 }
 
 function readProps<P>(node: ReactTestInstance): P {
@@ -578,7 +575,12 @@ describe('PathSelectionList', () => {
         await act(async () => {
             screen.changeTextByTestId('path-selection-list:header:input', 'Doc');
         });
-        await flushPathSelectionDynamicResolver();
+        // A cross-Home browse admits Account currentness before it executes (b0ed8dfbc63), so wait
+        // for the listing itself rather than a fixed resolver flush.
+        await vi.waitFor(async () => {
+            await flushPathSelectionDynamicResolver();
+            expect(listMachineFileBrowserDirectoryEntriesMock).toHaveBeenCalled();
+        });
 
         expect(listMachineFileBrowserDirectoryEntriesMock).toHaveBeenCalledWith(expect.objectContaining({
             targetId: 'm-1',
