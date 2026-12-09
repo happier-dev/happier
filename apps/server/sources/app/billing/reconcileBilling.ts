@@ -313,10 +313,6 @@ export async function reconcileLocalBillingInTx(tx: Tx, accountId: string, input
             voiceBillingBlocked: account.planVoiceBillingBlocked });
     }
     const { hasSnapshot, verified, candidates: knownPaidFloor } = await readProviderPlanCandidatesInTx(tx, accountId, now, account);
-    const providerRecoveryNeeded = !verified;
-    if (!hasSnapshot && knownPaidFloor.length) {
-        await writeProviderPlanCandidatesInTx(tx, accountId, knownPaidFloor, false);
-    }
     const grant = await readActivePlanGrantInTx(tx, accountId, table.planOrder, now);
     const winner = pickBillingPlan([...knownPaidFloor.filter(candidate => !candidate.endsAt || candidate.endsAt > now),
         ...(grant ? [grant] : [])], table.planOrder);
@@ -338,7 +334,13 @@ export async function reconcileLocalBillingInTx(tx: Tx, accountId: string, input
             });
         }
     }
+    // A grant can lapse with a verified empty provider-plan snapshot. Clearing capacity alone
+    // would leave its paid add-ons invisible to the provider recovery sweep.
+    if ((addOnsChanged && verified) || (!hasSnapshot && knownPaidFloor.length)) {
+        await writeProviderPlanCandidatesInTx(tx, accountId, knownPaidFloor, false);
+    }
     if (addOnsChanged && !plan.changed) await markAccountChangedForPlanInTx(tx, accountId);
+    const providerRecoveryNeeded = !verified || addOnsChanged;
     return { changed: plan.changed || addOnsChanged, ...(providerRecoveryNeeded ? { providerRecoveryNeeded: true } : {}) };
 }
 

@@ -36,7 +36,7 @@ import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
 import { startBillingReconciliationWorker } from "./billingReconciliationWorker";
 import { clearProviderPlanCandidatesInTx, readDueAccountBillingIds, readProviderPlanCandidatesInTx } from "./providerPlanCandidates";
 import { billingRoutes } from "./registerBillingRoutes";
-import { reconcileBillingForRef } from "./reconcileBilling";
+import { reconcileBillingForRef, reconcileLocalBillingInTx } from "./reconcileBilling";
 import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { createPolarClient, type PolarClient, readPolarConfig } from "./polarClient";
 
@@ -849,6 +849,41 @@ describe("Polar billing end to end on a real database", () => {
         } finally {
             await app.close();
         }
+    });
+
+    it("reconciles an add-on still billed after a local plan grant expires", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const now = new Date();
+        const endsAt = new Date(now.getTime() + DAY_MS);
+        const afterExpiry = new Date(endsAt.getTime() + 1);
+        const managedSku = randomUUID();
+        const env = {
+            ...CLOUD_ENV,
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 90, plans: [LITE, PLUS], teams: null, supporter: null,
+                alwaysOn: {
+                    planId: PLUS.id,
+                    managedServers: { polarProductId: managedSku, amountMinor: 400 },
+                    serverMonitors: { polarProductId: randomUUID(), amountMinor: 900 },
+                },
+            }),
+        };
+        await db.planGrant.create({ data: {
+            accountId: account.id, planId: PLUS.id, source: "manual", startsAt: now, endsAt,
+        } });
+        const fake = createFakePolar();
+        const addOn = subscription(account.id, "managed-servers", { product_id: managedSku, units: 1 });
+        fake.state.subscriptions.push(addOn);
+        const polar = createPolarClient({ accessToken: "fixture", webhookSecret: null, baseUrl: "https://api.polar.sh" }, fake.fetchImpl);
+        await reconcileBillingForRef(account.id, { env, polar, now: () => now });
+        expect(addOn.status).toBe("active");
+
+        await inTx(tx => reconcileLocalBillingInTx(tx, account.id, { env, now: afterExpiry }), { isolationLevel: "Serializable" });
+        const due: string[] = [];
+        for await (const id of readDueAccountBillingIds(afterExpiry, true)) due.push(id);
+        expect(due).toContain(account.id);
+        await reconcileBillingForRef(account.id, { env, polar, now: () => afterExpiry });
+        expect(addOn.status).toBe("canceled");
     });
 
     it("handles duplicate add-on checkouts, revokes add-ons when Pro lapses, keeps Polar HTTP outside the capacity lock, and ignores yearly product tags", async () => {
