@@ -204,6 +204,22 @@ it('identifies a conflicting Session selector without disclosing either target',
       details: { phase: 'target_session_selection' } } });
 });
 
+it('admits transcript history for the exact envelope Session and preserves the Machine route', () => {
+  const target = { kind: 'session' as const, sessionId: 'selected-session' };
+  const request = {
+    actionId: 'session.transcript.get' as const,
+    rawInput: { sessionId: target.sessionId, limit: 1, roles: ['assistant'], maxCharsPerMessage: 2_000 },
+    currentMachineId: 'machine',
+  };
+  const machineTarget = { kind: 'machine' as const, machineId: request.currentMachineId };
+  expect(reconcileExternalActionTarget({ ...request, target: machineTarget }))
+    .toMatchObject({ kind: 'ready', target: machineTarget });
+  expect(reconcileExternalActionTarget({ ...request, target }))
+    .toMatchObject({ kind: 'ready', target, context: { defaultSessionId: target.sessionId } });
+  expect(reconcileExternalActionTarget({ ...request, target, rawInput: { ...request.rawInput, sessionId: 'different-session' } }))
+    .toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_not_local' } });
+});
+
 it('preserves selected Session placement and rejects a conflicting authored transcript Machine', () => {
   const actionId = 'sessions.external.transcript.readAfter';
   const rawInput = { machineId: 'source', agentId: 'codex', remoteSessionId: 'record',

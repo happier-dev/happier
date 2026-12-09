@@ -1,5 +1,5 @@
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
-import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, isApprovalRequestObservationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1, isApprovalRequestObservationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { API_TOKEN_DISCOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/auth/apiTokenActionIdsV1';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { callerInputSchema } from '@happier-dev/protocol/actions/executor/callerInput';
@@ -212,9 +212,12 @@ export function reconcileExternalActionTarget(input: Readonly<{
   // the eventual Action. The target resolver still checks requester access.
   const isContextualDiscovery = executionPlacement === 'account'
     && API_TOKEN_DISCOVERY_ACTION_IDS_V1.some(id => id === input.actionId);
-  const bindsEnvelopeSession = isContributedActionInvocation || isSessionBoundApproval || isContextualDiscovery
-    || executionPlacement === 'client' || input.actionId.startsWith('computer.');
   const sessionSelectorId = distinctSessionSelectorIds[0] ?? null;
+  // Fluent History names an exact Session. The Machine-placed reader also
+  // supports explicit Machine reads, so bind only an explicit Session route.
+  const isExactTranscriptRead = input.actionId === SESSION_TRANSCRIPT_GET_ACTION_ID_V1 && sessionSelectorId !== null;
+  const bindsEnvelopeSession = isContributedActionInvocation || isSessionBoundApproval || isContextualDiscovery
+    || isExactTranscriptRead || executionPlacement === 'client' || input.actionId.startsWith('computer.');
   const sessionPlacementFromTarget = executionPlacement === 'session' && !spec.sessionTarget && !sessionSelectorId;
   const target = sessionPlacementFromTarget && input.target?.kind !== 'session' && input.selectedSessionId
     ? { kind: 'session' as const, sessionId: input.selectedSessionId }

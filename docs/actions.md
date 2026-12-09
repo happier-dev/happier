@@ -1912,6 +1912,9 @@ In 0.3 development, the Machine-placed `session.transcript.get` declaration expl
 admits this preflight even without a Session origin. Its signed purpose allows only the
 bodyless `GET /v1/account/encryption/currentness` for the admitted requester Account;
 unrelated Account reads and mismatched signatures or targets remain denied.
+The SDK's fluent Session history also accepts the exact Session as its recipient.
+The daemon requires the decrypted transcript operand to match that recipient and
+verifies requester access and Machine locality through the existing Session resolver.
 
 In 0.3 development, the shared CLI Session transport adapter uses the canonical endpoint-error
 classifier to expose currentness transport/service failures as `server_unreachable` and
