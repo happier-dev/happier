@@ -1,6 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { decodePublishedDesignContentV1 } from '@happier-dev/plugins-design/published-content';
 import { isStorePublishAllowedRegistryKindV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { readBotTemplateArtifactV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import {
     projectRegistryAssetPackListingV1,
     type CommunityIndexMetadataPatchV1,
@@ -60,6 +61,13 @@ function prepareVersion(input: CommunityIndexVersionInputV1) {
         } catch (error) {
             if (error instanceof PluginError && (error.code === 'design_invalid_snapshot' || error.code === 'design_package_invalid')) return null;
             throw error;
+        }
+    }
+    if (payload.kind === 'botTemplate') {
+        try {
+            if (readBotTemplateArtifactV1({ header: payload.header, body: payload.body })?.state !== 'released') return null;
+        } catch {
+            return null;
         }
     }
     const payloadBytes = Buffer.from(JSON.stringify(payload), 'utf8');

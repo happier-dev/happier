@@ -53,7 +53,9 @@ function readCssTokens(css: string): DesignTokenModeV1[] {
             const selector = parent.type === 'rule' ? parent.selector : '';
             const dark = /(?:\.dark\b|\[(?:data-theme|data-design-mode)\s*=\s*["']?dark\b)/u.test(selector)
                 || (parent.type === 'rule' && parent.parent?.type === 'atrule' && /prefers-color-scheme:\s*dark/u.test(parent.parent.params));
-            const global = tailwindTheme || /^(?::root|html)(?:\b|\s|$|\[|\.)/u.test(selector) || dark;
+            const light = /(?:\.light\b|\[(?:data-theme|data-design-mode)\s*=\s*["']?light\b)/u.test(selector)
+                || (parent.type === 'rule' && parent.parent?.type === 'atrule' && /prefers-color-scheme:\s*light/u.test(parent.parent.params));
+            const global = tailwindTheme || /^(?::root|html)(?:\b|\s|$|\[|\.)/u.test(selector) || light || dark;
             if (!global) return;
             const mode = dark ? 'dark' : 'light';
             const tokens = modeTokens.get(mode) ?? {};

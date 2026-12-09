@@ -1,4 +1,10 @@
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import {
+  projectBotTemplateArtifactHeaderV1,
+  projectBotTemplateReleaseV1,
+  readBotTemplateArtifactV1,
+  type BotTemplateArtifactV1,
+} from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { decodeRegistryAssetPackBodyV1, freezeRegistryWorkflowV1, freezeStoreWorkflowAutomationV1,
   isWave2CommunityArtifactKindV1, StorePublishedAsV1Schema, type StorePublishedAsV1, type StoreWorkflowAutomationV1 } from '@happier-dev/protocol/registries';
@@ -151,13 +157,41 @@ export async function freezeArtifactForStore(
     } else if (registryKind && isWave2CommunityArtifactKindV1(registryKind)) {
       if (typeof body !== 'string' || typeof header.kind !== 'string') return null;
       const { publishedAs: _publishedAs, storeCopy: _storeCopy, ...cleanHeader } = header;
-      payload = {
-        kind: registryKind,
-        version,
-        artifactKind: header.kind,
-        header: cleanHeader,
-        body,
-      };
+      if (registryKind === 'botTemplate') {
+        let botArtifact: BotTemplateArtifactV1 | null;
+        try {
+          botArtifact = readBotTemplateArtifactV1({ header: cleanHeader, body });
+        } catch {
+          return null;
+        }
+        if (!botArtifact) return null;
+        const released: BotTemplateArtifactV1 = botArtifact.state === 'released'
+          ? botArtifact
+          : {
+            v: 1,
+            state: 'released',
+            release: projectBotTemplateReleaseV1(botArtifact, {
+              version: `${artifact.bodyVersion}.0.0`,
+              releasedAtMs: artifact.updatedAt ?? Date.now(),
+              changelog: '',
+            }),
+          };
+        payload = {
+          kind: registryKind,
+          version,
+          artifactKind: header.kind,
+          header: projectBotTemplateArtifactHeaderV1(released),
+          body: JSON.stringify(released),
+        };
+      } else {
+        payload = {
+          kind: registryKind,
+          version,
+          artifactKind: header.kind,
+          header: cleanHeader,
+          body,
+        };
+      }
     } else {
       return null;
     }

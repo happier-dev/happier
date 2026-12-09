@@ -11,6 +11,7 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout';
 import { createDesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
+import { projectDesignTokensCss } from '../artifacts/designSystemV1.js';
 import { decodeDesignRepoManifest, encodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
 import { DesignWorkV1Schema, editDesignWorkLayers, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import * as design from '../manifest.js';
@@ -230,11 +231,31 @@ it('rebinds a retained image from the selected bytes when the scene read omitted
     await writeFile(assetPath, retained.bytes);
     io.writes.length = 0;
     const receipt = await saveDesignRepoWork(io.port, write);
+    const updatedManifest = decodeDesignRepoManifest(await readFile(join(root, ref.path))).value;
     expect(receipt.repoSaveBasis.files[operand]).toBe(computeSha256HexDigest(retained.bytes));
-    expect(io.writes).toEqual([framePath]);
+    expect(io.writes.at(-1)).toBe(ref.path);
+    expect(updatedManifest.frames.Frame?.file).not.toBe(manifest.frames.Frame?.file);
+    expect(updatedManifest.frames.Frame?.assetIds).toEqual([retained.assetId]);
+    io.reads.length = 0;
     const reopened = await openDesignRepoWork(io.port, ref, { includeAssets: 'scene' });
+    expect(io.reads).toHaveLength(2);
     expect(reopened.work.frames.Frame?.layerTree.nodes.image).toMatchObject({ assetId: retained.assetId });
     expect(Array.from(reopened.media?.assets.get(retained.assetId)?.bytes ?? [])).toEqual(Array.from(retained.bytes));
+});
+
+it('round-trips Design projected Light and Dark token selectors from repo tokens.css', async () => {
+    const io = await checkout();
+    await writeFile(join(root, 'DESIGN.md'), '# Design System\n');
+    await writeFile(join(root, 'tokens.css'), projectDesignTokensCss([
+        { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#112233' } },
+        { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-ink': '#ddeeff' } },
+    ]));
+    await copyDesignWorkToRepo(io.port, { ref, title: 'Launch', work, media: { assets: [image] } });
+    const opened = await openDesignRepoWork(io.port, ref);
+    expect(opened.repoTokenModes).toEqual([
+        { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#112233' } },
+        { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-ink': '#ddeeff' } },
+    ]);
 });
 
 it('publishes Make Token and Undo together with their HTML and leaves the previous scene open across interruption and conflict', async () => {

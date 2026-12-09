@@ -5976,4 +5976,169 @@ describe('shared Account workflow run owner', () => {
     expect(invocationListCalls).toBe(0);
     expect(excluded.usage).toBeUndefined();
   });
+
+  it('carries forward inherited prefix outputs when replaying a Run that was itself a replay (R11)', async () => {
+    if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+    const snapshot = acceptedSnapshotResult.snapshot;
+    const draft = validateWorkflowDefinition({ ...definition, blocks: ['Prepare', 'Evaluate', 'Report'] }).normalizedDefinition!;
+    const [prepare, evaluate, report] = draft.blocks;
+    const revisedDraft = validateWorkflowDefinition({
+      ...draft,
+      blocks: [prepare!, evaluate!, { ...report!, document: { text: 'Report revised', references: [], attachments: [] } }],
+    }).normalizedDefinition!;
+
+    const replayBId = '88888888-8888-4888-8888-888888888888';
+    const replayCId = '99999999-9999-4999-8999-999999999999';
+
+    // Run A's facts embedded in Replay B's accepted executionSeed (B started at `evaluate`, skipping `prepare`).
+    const rootAIndex = WorkflowRunInvocationIndexV1Schema.parse({
+      id: 'a-root', runId, parentRecordId: null, memberOrdinal: '0', attempt: '0',
+      contentRevision: '1', sequence: '0', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', lifecycle: 'completed',
+    });
+    const prepareAIndex = WorkflowRunInvocationIndexV1Schema.parse({
+      ...rootAIndex, id: 'a-prepare', parentRecordId: rootAIndex.id, memberOrdinal: '0', sequence: '1',
+    });
+    const evaluateAIndex = WorkflowRunInvocationIndexV1Schema.parse({
+      ...rootAIndex, id: 'a-evaluate', parentRecordId: rootAIndex.id, memberOrdinal: '1', sequence: '2',
+    });
+
+    const replayBSource = runSnapshot();
+    replayBSource.run = { ...replayBSource.run, id: replayBId, state: 'failed', sourceArtifactId: 'def-1' };
+    replayBSource.keyCensus = { ...replayBSource.keyCensus, runId: replayBId };
+    replayBSource.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: replayBId },
+      acceptedSnapshot: WorkflowAcceptedSnapshotV1Schema.parse({
+        ...snapshot,
+        definition: draft,
+        authoredDefinition: draft,
+        executionSeed: {
+          kind: 'replay',
+          fromOccurrencePath: { scope: [], blockId: evaluate!.id },
+          source: {
+            seededFromRunId: runId,
+            sourceAttemptId: evaluateAIndex.id,
+            definition: draft,
+            frozenChildren: {},
+            inputs: snapshot.inputs,
+            facts: [
+              { index: rootAIndex, progress: { invocationPath: { scope: [], blockId: '$root' }, attempt: '0', blockKind: 'root' } },
+              { index: prepareAIndex, progress: { invocationPath: { scope: [], blockId: prepare!.id }, attempt: '0', blockKind: 'step', result: 'prepare-from-A' } },
+              { index: evaluateAIndex, progress: { invocationPath: { scope: [], blockId: evaluate!.id }, attempt: '0', blockKind: 'step' } },
+            ],
+          },
+        },
+      }),
+    }));
+
+    // Replay B physically executed only $root, evaluate (ordinal 1), and report (ordinal 2).
+    const rootB = storedRootInvocation(replayBSource);
+    const rootBIndex = WorkflowRunInvocationIndexV1Schema.parse({ ...rootB.index, id: 'b-root', runId: replayBId });
+    const evaluateBIndex = WorkflowRunInvocationIndexV1Schema.parse({
+      ...rootBIndex, id: 'b-evaluate', parentRecordId: rootBIndex.id, memberOrdinal: '1', sequence: '1', lifecycle: 'completed',
+    });
+    const reportBIndex = WorkflowRunInvocationIndexV1Schema.parse({
+      ...rootBIndex, id: 'b-report', parentRecordId: rootBIndex.id, memberOrdinal: '2', sequence: '2', lifecycle: 'failed',
+    });
+    const replayBRows = [
+      { index: rootBIndex, progress: { ...rootB.progress, logicalInvocationRecordId: rootBIndex.id } },
+      {
+        index: evaluateBIndex,
+        progress: WorkflowProgressEnvelopeV1Schema.parse({
+          kind: 'happier.workflow-progress.v1', invocationPath: { scope: [], blockId: evaluate!.id }, attempt: '0',
+          blockKind: 'step', logicalInvocationRecordId: evaluateBIndex.id, result: 'evaluate-from-B',
+        }),
+      },
+      {
+        index: reportBIndex,
+        progress: WorkflowProgressEnvelopeV1Schema.parse({
+          kind: 'happier.workflow-progress.v1', invocationPath: { scope: [], blockId: report!.id }, attempt: '0',
+          blockKind: 'step', logicalInvocationRecordId: reportBIndex.id,
+        }),
+      },
+    ];
+    const progressEnvelopesByInvocationId = Object.fromEntries(replayBRows.map(({ index, progress }) => [
+      index.id,
+      serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain',
+        binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId: replayBId,
+          recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
+          memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+        progress,
+      })),
+    ]));
+
+    let written: Readonly<Record<string, unknown>> | undefined;
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({
+        execute: async operation => {
+          if (operation.operation === 'get') {
+            if (operation.runId === replayBId) return replayBSource;
+            throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+          }
+          if (operation.operation === 'invocations.list') {
+            return {
+              invocations: replayBRows.map(row => row.index),
+              ...(operation.progressEnvelopes ? { progressEnvelopesByInvocationId } : {}),
+              parentRevision: 0,
+            };
+          }
+          if (operation.operation === 'invocations.get') {
+            const index = replayBRows.find(row => row.index.id === operation.invocationId)?.index;
+            if (!index) throw new Error('unknown_fixture_invocation');
+            return { invocation: { index, contentEnvelope: progressEnvelopesByInvocationId[index.id], parentRevision: 0 } };
+          }
+          if (operation.operation === 'admit') {
+            written = operation;
+            return { kind: 'created', run: { ...runSnapshot().run, id: replayCId, sourceArtifactId: 'def-1' } };
+          }
+          throw new Error('unexpected_storage_operation');
+        },
+      }),
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: snapshot.workspaceTarget }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    });
+
+    const input = WorkflowRunStartRequestV1Schema.parse({
+      runId: replayCId,
+      source: {
+        kind: 'inline',
+        sourceArtifactId: 'def-1',
+        definition: revisedDraft,
+        replay: {
+          runId: replayBId,
+          intent: 'from_occurrence',
+          fromOccurrencePath: { scope: [], blockId: report!.id },
+          sourceAttemptId: reportBIndex.id,
+        },
+      },
+    });
+    const context = {
+      surface: 'ui' as const, authority: 'present_user' as const, callerPermissionMode: 'default',
+      externalActionTarget: { kind: 'machine' as const, machineId: 'machine-a',
+        project: { machineId: 'machine-a', directory: '/repo' } },
+    };
+
+    await expect(owner.execute({ actionId: 'workflow.run.start', input, context })).resolves.toMatchObject({ admission: 'created' });
+    const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: replayCId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(String(written?.acceptedEnvelope)),
+    });
+    if (opened.kind !== 'available' || !('executionSeed' in opened.content) || !opened.content.executionSeed?.source) {
+      throw new Error('destination_seed_unavailable');
+    }
+    const seedFacts = opened.content.executionSeed.source.facts;
+    expect(seedFacts.map(({ index, progress }) => ({
+      runId: index.runId,
+      parentRecordId: index.parentRecordId,
+      blockId: progress.invocationPath.blockId,
+      result: progress.result,
+    }))).toEqual(expect.arrayContaining([
+      { runId: replayBId, parentRecordId: null, blockId: '$root', result: undefined },
+      { runId: replayBId, parentRecordId: rootBIndex.id, blockId: prepare!.id, result: 'prepare-from-A' },
+      { runId: replayBId, parentRecordId: rootBIndex.id, blockId: evaluate!.id, result: 'evaluate-from-B' },
+      { runId: replayBId, parentRecordId: rootBIndex.id, blockId: report!.id, result: undefined },
+    ]));
+  });
 });

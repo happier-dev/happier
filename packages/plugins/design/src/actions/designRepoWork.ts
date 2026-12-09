@@ -403,13 +403,14 @@ export async function saveDesignRepoWork(checkout: DesignRepoCheckout, input: Sa
     for (const { next, old, entry, html, css, meta } of change) {
         const oldHtml = entry ? raw.get(entry.file) : undefined;
         const oldCss = entry?.stylesheetFile ? raw.get(entry.stylesheetFile) : undefined;
-        const frame = {
+        const nextAssets = collectDesignFrameAssetIds(next);
+        const frame: FrameEntry = {
             ...(entry && !meta ? entry : frameMapping(next)),
             file: entry?.file ?? immutablePath('frames/frame.html'),
             ...(entry?.stylesheetFile ? { stylesheetFile: entry.stylesheetFile } : {}),
-            ...(entry ? (entry.assetIds ? { assetIds: entry.assetIds } : {})
-                : (collectDesignFrameAssetIds(next).length ? { assetIds: collectDesignFrameAssetIds(next) } : {})),
+            ...(nextAssets.length ? { assetIds: nextAssets } : {}),
         };
+        if (!nextAssets.length) delete frame.assetIds;
         frames[next.frameId] = frame;
         frameRevisions[next.frameId] = old?.frameRevision ?? next.frameRevision;
         if (entry && !html && !css) continue;
@@ -471,11 +472,6 @@ export async function saveDesignRepoWork(checkout: DesignRepoCheckout, input: Sa
             })];
         }),
     ]);
-    for (const [id, frame] of Object.entries(frames)) {
-        const nextAssets = collectDesignFrameAssetIds(work.frames[id]!);
-        if (nextAssets.length) frame.assetIds = nextAssets;
-        else delete frame.assetIds;
-    }
     const savedHash = await write(ref.path, encodeDesignRepoManifest(manifest, eol), manifestHash, pathsToGuard);
     const retained = new Set([...Object.values(frames).flatMap(frameFiles), ...Object.values(assets).map(asset => asset.file)]);
     return { repoSaveBasis: { ...repoSaveBasis, manifestHash: savedHash, files: Object.fromEntries(Object.entries(files).filter(([file]) => retained.has(file))) },

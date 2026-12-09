@@ -12,6 +12,7 @@ import { decodeDesignRepoManifest, encodeDesignRepoManifest } from '../artifacts
 import { designActions, emptyWork } from './designActions.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { addDesignPackageMedia, designMediaActions } from './designMediaActions.js';
+import { openDesignRepoWork } from './designRepoWork.js';
 
 describe('Design media mutation', () => {
     it('saves uploaded media into the selected repo Work and refuses a caller basis that has since changed', async () => {
@@ -280,5 +281,65 @@ describe('Design media mutation', () => {
         expect(retained.assets).toEqual(new Map([[font.assetId, font], [image.assetId, image]]));
         expect(retained.fontFaces).toEqual([face]);
         expect(JSON.parse(retained.snapshot)).toEqual({ ...work, assets: [font.assetId, image.assetId] });
+    });
+
+    it('preserves repoSaveBasis.systemFiles during daemon media import on a DESIGN.md-bound repo Work', async () => {
+        const ref = { kind: 'repo' as const, workspaceId: 'site', machineId: 'laptop', path: '.happier/designs/bound/work.json' };
+        const root = await mkdtemp(join(tmpdir(), 'happier-design-bound-media-'));
+        try {
+            const manifestPath = join(root, ref.path);
+            await mkdir(dirname(manifestPath), { recursive: true });
+            await writeFile(join(root, 'DESIGN.md'), '# Bound System\n');
+            const { roots, nodes, viewports, themeModes, frames } = emptyWork;
+            const original = encodeDesignRepoManifest({
+                v: 1, title: 'Bound', roots, nodes, viewports, themeModes, frames, assets: {}, fontFaces: [],
+                designSystemRef: { kind: 'repo', designMdPath: 'DESIGN.md' },
+            });
+            await writeFile(manifestPath, original);
+            await mkdir(join(root, 'icons'));
+            await writeFile(join(root, 'icons', 'badge.gif'), 'GIF89a');
+            const port = {
+                async listDirectory(path: string) {
+                    return (await readdir(join(root, path), { withFileTypes: true })).flatMap(entry => entry.isFile()
+                        ? [{ name: entry.name, kind: 'file' as const }] : []);
+                },
+                async readFiles(paths: readonly string[]) {
+                    return Promise.all(paths.map(path => readFile(join(root, path)).catch((error: NodeJS.ErrnoException) => {
+                        if (error.code === 'ENOENT') return undefined;
+                        throw error;
+                    })));
+                },
+                async replaceFile({ path, bytes, expectedHash }: {
+                    path: string; bytes: Uint8Array; expectedHash: Parameters<typeof commitGuardedFileReplace>[0]['expectation'];
+                }) {
+                    return commitGuardedFileReplace({ destPath: join(root, path), expectation: expectedHash, source: { kind: 'bytes', bytes } });
+                },
+            };
+            const opened = await openDesignRepoWork(port, ref);
+            expect(opened.repoSaveBasis.systemFiles).toBeDefined();
+
+            const daemon = {
+                signal: new AbortController().signal,
+                services: { worktreeEnvironment: { admitCheckout: async () => port } },
+            } as unknown as PluginInvocationContext;
+
+            const result = await designMediaActions[DESIGN_ACTION_IDS.assetsImport].run({
+                ref,
+                repoSaveBasis: opened.repoSaveBasis,
+                source: { kind: 'repo-folder', workspaceId: ref.workspaceId, machineId: ref.machineId, path: 'icons' },
+            }, daemon);
+            expect(result.assetIds).toHaveLength(1);
+
+            // A genuinely changed DESIGN.md must still fail with version_mismatch.
+            const reopened = await openDesignRepoWork(port, ref);
+            await writeFile(join(root, 'DESIGN.md'), '# Modified externally\n');
+            await expect(designMediaActions[DESIGN_ACTION_IDS.assetsImport].run({
+                ref,
+                repoSaveBasis: reopened.repoSaveBasis,
+                source: { kind: 'repo-folder', workspaceId: ref.workspaceId, machineId: ref.machineId, path: 'icons' },
+            }, daemon)).rejects.toMatchObject({ code: 'version_mismatch', details: { file: 'DESIGN.md' } });
+        } finally {
+            await rm(root, { force: true, recursive: true });
+        }
     });
 });

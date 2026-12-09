@@ -1,6 +1,8 @@
 import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, hashRegistryCopyContentV1, isWave2CommunityArtifactKindV1, materializeRegistryWorkflowV1,
   type RegistryItemPointerV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
+import { buildWidgetDefinitionArtifactHeaderV1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
+import { WidgetDefinitionV1StoredSchema } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { launchPluginSurfaceAction } from '@/components/plugins/surfaces/launchPluginSurfaceAction';
@@ -91,24 +93,39 @@ export async function adoptStoreWave2Artifact(
     throw new HappyError('The pinned Store item is unavailable.', false, { code: 'listing_unavailable' });
   }
   const { publishedAs: _publishedAs, storeCopy: _storeCopy, ...cleanHeader } = publication.header;
-  const nextHeader: Record<string, unknown> = {
-    ...cleanHeader,
-    kind: publication.artifactKind,
-    storeCopy: {
-      lineage: {
-        source,
-        baseContentHash: hashRegistryCopyContentV1({ header: cleanHeader, body: publication.body }),
-      },
+  const artifactId = randomUUID();
+  const storeCopy = {
+    lineage: {
+      source,
+      baseContentHash: hashRegistryCopyContentV1({ header: cleanHeader, body: publication.body }),
     },
   };
+  let nextHeader: Record<string, unknown> = {
+    ...cleanHeader,
+    kind: publication.artifactKind,
+    storeCopy,
+  };
+  let nextBody = publication.body;
+  if (kind === 'widget') {
+    let parsedJson: unknown;
+    try { parsedJson = JSON.parse(publication.body); } catch { throw new Error('invalid_payload'); }
+    const parsedWidget = WidgetDefinitionV1StoredSchema.safeParse(parsedJson);
+    if (!parsedWidget.success) throw new Error('invalid_payload');
+    const remapped = { ...parsedWidget.data, id: artifactId };
+    nextHeader = {
+      ...buildWidgetDefinitionArtifactHeaderV1(remapped),
+      storeCopy,
+    };
+    nextBody = JSON.stringify(remapped);
+  }
   const account = await captureLazyActionAccountContext(recipient.scope.serverId, undefined, undefined, recipient.scope);
   try {
     const created = await account.createArtifactDocument({
-      artifactId: randomUUID(),
+      artifactId,
       header: nextHeader,
-      body: publication.body,
+      body: nextBody,
     });
-    if (!created.ok) {
+    if (typeof created.artifactId !== 'string' || !created.artifactId) {
       throw new HappyError('The Store copy was not confirmed.', false, { code: 'invalid_action_result' });
     }
     return created.artifactId;

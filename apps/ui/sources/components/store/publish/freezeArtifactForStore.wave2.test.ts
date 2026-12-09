@@ -1,0 +1,122 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  BOT_TEMPLATE_ARTIFACT_KIND_V1,
+  BotTemplateArtifactV1Schema,
+  BotTemplateContentV1Schema,
+  projectBotTemplateArtifactHeaderV1,
+  readBotTemplateArtifactV1,
+} from '@happier-dev/protocol/bots/templates/botTemplateV1';
+
+const mockReadArtifact = vi.fn();
+const mockAssertCurrent = vi.fn();
+const mockDispose = vi.fn();
+
+vi.mock('@/sync/ops/actions/actionAccountContext', () => ({
+  captureLazyActionAccountContext: vi.fn(async () => ({
+    readArtifact: mockReadArtifact,
+    assertCurrent: mockAssertCurrent,
+    dispose: mockDispose,
+  })),
+}));
+
+const { freezeArtifactForStore } = await import('./freezeArtifactForStore');
+
+describe('freezeArtifactForStore Wave 2 Bot projection (R9)', () => {
+  const scope = { serverId: 'home-1', accountId: 'acct-1' };
+
+  beforeEach(() => {
+    mockReadArtifact.mockReset();
+    mockAssertCurrent.mockReset();
+    mockDispose.mockReset();
+  });
+
+  it('projects a draft Bot template through its released-content owner, stripping private candidates and source Session context', async () => {
+    const content = BotTemplateContentV1Schema.parse({
+      v: 1,
+      identity: {
+        name: 'Garden Bot',
+        description: 'Reusable gardening advice',
+        face: {
+          style: 'solid',
+          body: 'cat',
+          palette: 'lagoon',
+          seed: 'source-face',
+          pet: { kind: 'accountPet', accountPetId: 'private-pet-id' },
+        },
+      },
+      instructions: { markdown: 'Explain the tradeoffs.' },
+      memoryRules: [],
+      skills: [],
+      needs: { software: [], connectedAccounts: [], mcpServers: [] },
+    });
+    const draft = BotTemplateArtifactV1Schema.parse({
+      v: 1,
+      state: 'draft',
+      sourceSessionRef: { serverId: 'home-1', sessionId: 'private-session-123' },
+      releaseArtifactId: '8e60ee82-ac53-4f6f-b04c-ff7ef873b9c9',
+      content,
+      candidates: {
+        memoryRules: [
+          { key: 'selected-rule', text: 'Prefer native plants', selected: true, personal: false, sourceRef: 'private-mem-ref' },
+          { key: 'private-rule', text: 'PRIVATE_SECRET_MEMORY', selected: false, personal: true },
+        ],
+        skills: [
+          {
+            key: 'private-skill',
+            title: 'Private Skill',
+            bundleSchemaId: 'skills.skill_md_v1',
+            entries: [{ path: 'SKILL.md', contentBase64: Buffer.from('PRIVATE_SKILL_CONTENT').toString('base64'), contentKind: 'utf8' }],
+            selection: 'private',
+          },
+          {
+            key: 'general-skill',
+            title: 'Raw Local Skill',
+            bundleSchemaId: 'skills.skill_md_v1',
+            entries: [{ path: 'SKILL.md', contentBase64: Buffer.from('RAW_LOCAL_CONTENT').toString('base64'), contentKind: 'utf8' }],
+            selection: 'general_copy',
+            generalCopy: {
+              title: 'Generalized Skill',
+              entries: [{ path: 'SKILL.md', contentBase64: Buffer.from('PORTABLE_CONTENT').toString('base64'), contentKind: 'utf8' }],
+            },
+          },
+        ],
+      },
+    });
+    const draftHeader = projectBotTemplateArtifactHeaderV1(draft);
+
+    mockReadArtifact.mockResolvedValueOnce({
+      id: 'draft-bot-1',
+      access: 'owner',
+      title: 'Garden Bot',
+      bodyVersion: 2,
+      updatedAt: 1_700_000_000_000,
+      rawHeader: { ...draftHeader, kind: BOT_TEMPLATE_ARTIFACT_KIND_V1 },
+      body: JSON.stringify(draft),
+    });
+
+    const frozen = await freezeArtifactForStore(scope, 'draft-bot-1', new AbortController().signal);
+
+    expect(frozen).not.toBeNull();
+    expect(frozen!.publication.registryKind).toBe('botTemplate');
+    const payload = frozen!.publication.payload;
+    if (payload.kind !== 'botTemplate') throw new Error('Expected botTemplate payload');
+
+    const serialized = JSON.stringify(payload);
+    expect(serialized).not.toContain('PRIVATE_SECRET_MEMORY');
+    expect(serialized).not.toContain('private-session-123');
+    expect(serialized).not.toContain('sourceSessionRef');
+    expect(serialized).not.toContain('releaseArtifactId');
+    expect(serialized).not.toContain('private-mem-ref');
+    expect(serialized).not.toContain('private-pet-id');
+    expect(serialized).not.toContain('PRIVATE_SKILL_CONTENT');
+    expect(serialized).not.toContain('RAW_LOCAL_CONTENT');
+    expect(serialized).not.toContain('"candidates"');
+
+    const parsed = readBotTemplateArtifactV1({ header: payload.header, body: payload.body });
+    expect(parsed?.state).toBe('released');
+    if (parsed?.state !== 'released') throw new Error('Expected released bot template');
+    expect(parsed.release.content.memoryRules).toEqual([{ key: 'selected-rule', text: 'Prefer native plants' }]);
+    expect(parsed.release.content.skills.map(s => s.title)).toEqual(['Generalized Skill']);
+    expect(parsed.release.content.identity.face?.pet).toBeUndefined();
+  });
+});

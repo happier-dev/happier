@@ -1657,7 +1657,23 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ancestor = graph.get(parentId);
         if (!ancestor) throw workflowError('content_unavailable');
       }
+      const pathKey = (path: { readonly blockId: string; readonly scope: readonly unknown[] }) => JSON.stringify(path);
+      const openSeedContainer = (
+        container: NonNullable<WorkflowRunExecutionSeedV1['source']>['facts'][number]['progress']['container'],
+        position: ReturnType<typeof compareWorkflowAuthoredOccurrenceOrderV1> | undefined,
+      ) => {
+        if (!container) return undefined;
+        if (container.kind === 'body') {
+          const { frameProjectWorkspace: _workspace, closing: _closing, ...body } = container;
+          return body;
+        }
+        const { closing, ...open } = container;
+        return open.kind === 'loop' && position === 'before' && closing?.outcome
+          ? { ...open, closing: { code: closing.code, outcome: closing.outcome } }
+          : open;
+      };
       const facts: NonNullable<WorkflowRunExecutionSeedV1['source']>['facts'] = [];
+      const factIdByPath = new Map<string, string>();
       for (const row of graph.values()) {
         const { index, progress } = row;
         const { blockKind, invocationPath, attempt, frame, container, result } = progress;
@@ -1666,16 +1682,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const isCurrent = isCurrentInvocation(graph, row);
         const prior = isCurrent && (position === 'before' || position === 'enclosing');
         if (!prior && !lineage.has(index.id) && !(isCurrent && invocationPath.blockId === '$root')) continue;
-        let openedContainer = prior ? container : undefined;
-        if (openedContainer?.kind === 'body') {
-          const { frameProjectWorkspace: _workspace, closing: _closing, ...body } = openedContainer;
-          openedContainer = body;
-        } else if (openedContainer) {
-          const { closing, ...open } = openedContainer;
-          openedContainer = open.kind === 'loop' && position === 'before' && closing?.outcome
-            ? { ...open, closing: { code: closing.code, outcome: closing.outcome } }
-            : open;
-        }
+        const openedContainer = prior ? openSeedContainer(container, position) : undefined;
+        if (isCurrent) factIdByPath.set(pathKey(invocationPath), index.id);
         facts.push({
           index: lineage.has(index.id) ? index
             : { ...index, parentRecordId: graph.currentParents.get(index.id) ?? index.parentRecordId },
@@ -1684,6 +1692,45 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             ...(openedContainer === undefined ? {} : { container: openedContainer }),
             ...(position !== 'before' || !prior || index.lifecycle !== 'completed' || result === undefined ? {} : { result }) },
         });
+      }
+      const inheritedSource = 'executionSeed' in source.accepted && source.accepted.executionSeed?.kind === 'replay'
+        ? source.accepted.executionSeed.source : undefined;
+      if (inheritedSource) {
+        const inheritedEntries: Array<{
+          fact: NonNullable<WorkflowRunExecutionSeedV1['source']>['facts'][number];
+          location: NonNullable<ReturnType<typeof locate>>;
+          position: 'before' | 'enclosing';
+        }> = [];
+        for (const fact of inheritedSource.facts) {
+          const { index, progress } = fact;
+          if (index.lifecycle === 'superseded' || progress.invocationPath.blockId === '$root') continue;
+          const key = pathKey(progress.invocationPath);
+          if (factIdByPath.has(key)) continue;
+          const location = locate(progress.invocationPath);
+          if (!location) continue;
+          const position = compareWorkflowAuthoredOccurrenceOrderV1(location.order, cut.order);
+          if (position !== 'before' && position !== 'enclosing') continue;
+          factIdByPath.set(key, index.id);
+          inheritedEntries.push({ fact, location, position });
+        }
+        for (const { fact: { index, progress }, location, position } of inheritedEntries) {
+          const openedContainer = openSeedContainer(progress.container, position);
+          facts.push({
+            index: {
+              ...index,
+              runId: seedAddress.seededFromRunId,
+              parentRecordId: factIdByPath.get(pathKey(location.parent)) ?? index.parentRecordId,
+            },
+            progress: {
+              blockKind: progress.blockKind,
+              invocationPath: progress.invocationPath,
+              attempt: progress.attempt,
+              ...(progress.frame === undefined ? {} : { frame: progress.frame }),
+              ...(openedContainer === undefined ? {} : { container: openedContainer }),
+              ...(position !== 'before' || index.lifecycle !== 'completed' || progress.result === undefined ? {} : { result: progress.result }),
+            },
+          });
+        }
       }
       openedSeed = { ...seedAddress, definition: source.accepted.authoredDefinition, frozenChildren: source.accepted.frozenChildren,
         inputs: source.accepted.inputs, facts,

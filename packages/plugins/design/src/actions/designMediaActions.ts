@@ -87,7 +87,12 @@ async function addDaemonMedia(context: PluginInvocationContext, input: MediaDest
     const { ref, repoSaveBasis } = input;
     const checkout = await admitDesignRepoCheckout(context, ref, 'write');
     const { work: before } = await openDesignRepoWork(checkout, ref, {
-        includeAssets: false, repoSaveBasis: { manifestHash: repoSaveBasis.manifestHash, files: {} },
+        includeAssets: false,
+        repoSaveBasis: {
+            manifestHash: repoSaveBasis.manifestHash,
+            files: {},
+            ...(repoSaveBasis.systemFiles ? { systemFiles: repoSaveBasis.systemFiles } : {}),
+        },
     });
     const { assets, faces } = await acquire({ ref, checkout });
     const assetIds = [...new Set(assets.map(asset => asset.assetId))];
