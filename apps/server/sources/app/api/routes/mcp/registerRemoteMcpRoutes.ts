@@ -120,6 +120,18 @@ let cachedRawBindingIndex: ReadonlyMap<string, ActionId> | null = null;
 const cachedEligibleActionByToolName = new Map<string, ActionId | null>();
 const cachedInputJsonSchemaByTarget = new WeakMap<object, Readonly<Record<string, unknown>>>();
 let cachedCatalog: RemoteMcpToolsListCatalog | null = null;
+let pendingCatalogPromise: Promise<RemoteMcpToolsListCatalog> | null = null;
+
+// Yield between bounded schema-projection chunks during one-time cold materialization
+// (outside any DB transaction or lock) so cold POST /mcp tools/list does not block the
+// event loop for multiple seconds across 1,200+ Action specs.
+const REMOTE_MCP_CATALOG_YIELD_BATCH_SIZE = 32;
+
+function yieldEventLoopTurn(): Promise<void> {
+    return new Promise((resolve) => {
+        setImmediate(resolve);
+    });
+}
 
 function isStandaloneRemoteMcpSpecEligible(spec: ReturnType<typeof getActionSpec>): boolean {
     return (
@@ -195,34 +207,52 @@ function buildInputJsonSchema(spec: ReturnType<typeof getActionSpec>): Readonly<
     return result;
 }
 
-function getStandaloneRemoteMcpCatalog(): RemoteMcpToolsListCatalog {
+function getStandaloneRemoteMcpCatalog(): RemoteMcpToolsListCatalog | Promise<RemoteMcpToolsListCatalog> {
     if (cachedCatalog !== null) {
         return cachedCatalog;
     }
-    const rawBindings = getRawMcpBindingIndex();
-    const wireTools: RemoteMcpWireTool[] = [];
-    for (const [toolName, actionId] of rawBindings) {
-        const spec = getActionSpec(actionId);
-        if (!isStandaloneRemoteMcpSpecEligible(spec)) {
-            cachedEligibleActionByToolName.set(toolName, null);
-            continue;
-        }
-        cachedEligibleActionByToolName.set(toolName, actionId);
-        const readOnlyHint = spec.sideEffectClass === "none" || spec.sideEffectClass === "read";
-        const destructiveHint = spec.safety === "danger";
-        wireTools.push({
-            name: toolName,
-            description: spec.description ?? spec.title ?? spec.id,
-            inputSchema: buildInputJsonSchema(spec),
-            annotations: {
-                ...(spec.title ? { title: spec.title } : {}),
-                readOnlyHint,
-                destructiveHint,
-            },
-        });
+    if (pendingCatalogPromise !== null) {
+        return pendingCatalogPromise;
     }
-    cachedCatalog = createRemoteMcpToolsListCatalog(wireTools);
-    return cachedCatalog;
+    const build = (async (): Promise<RemoteMcpToolsListCatalog> => {
+        const rawBindings = getRawMcpBindingIndex();
+        const wireTools: RemoteMcpWireTool[] = [];
+        let processed = 0;
+        for (const [toolName, actionId] of rawBindings) {
+            const spec = getActionSpec(actionId);
+            if (!isStandaloneRemoteMcpSpecEligible(spec)) {
+                cachedEligibleActionByToolName.set(toolName, null);
+            } else {
+                cachedEligibleActionByToolName.set(toolName, actionId);
+                const readOnlyHint = spec.sideEffectClass === "none" || spec.sideEffectClass === "read";
+                const destructiveHint = spec.safety === "danger";
+                wireTools.push({
+                    name: toolName,
+                    description: spec.description ?? spec.title ?? spec.id,
+                    inputSchema: buildInputJsonSchema(spec),
+                    annotations: {
+                        ...(spec.title ? { title: spec.title } : {}),
+                        readOnlyHint,
+                        destructiveHint,
+                    },
+                });
+            }
+            processed += 1;
+            if (processed % REMOTE_MCP_CATALOG_YIELD_BATCH_SIZE === 0) {
+                await yieldEventLoopTurn();
+            }
+        }
+        const catalog = createRemoteMcpToolsListCatalog(wireTools);
+        cachedCatalog = catalog;
+        return catalog;
+    })();
+    pendingCatalogPromise = build;
+    void build.finally(() => {
+        if (pendingCatalogPromise === build) {
+            pendingCatalogPromise = null;
+        }
+    });
+    return build;
 }
 
 function readNegotiatedProtocolVersion(
@@ -835,7 +865,7 @@ export function registerRemoteMcpRoutes(
             }
 
             if (message.method === "tools/list") {
-                const catalog = getStandaloneRemoteMcpCatalog();
+                const catalog = await getStandaloneRemoteMcpCatalog();
                 const is2026 = fallbackVersion === MCP_PROTOCOL_VERSION_2026_07_28;
                 const prefixBuf = Buffer.from(
                     is2026

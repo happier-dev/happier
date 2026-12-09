@@ -167,4 +167,58 @@ describe("registerRemoteMcpRoutes catalog cost contracts", () => {
             await app.close();
         }
     }, 60_000);
+
+    it("yields to the event loop during cold tools/list materialization and coalesces concurrent cold callers", async () => {
+        vi.resetModules();
+        const freshJsonSchemaMod = await import("@happier-dev/protocol/actions/actionInputJsonSchema");
+        const freshActionSpecsMod = await import("@happier-dev/protocol/actions/actionSpecs");
+        freshActionSpecsMod.listActionSpecs();
+        freshActionSpecsMod.listActionSpecMcpToolBindings();
+        const schemaSpy = vi.spyOn(freshJsonSchemaMod, "zodSchemaToJsonSchemaObject");
+        const { registerRemoteMcpRoutes } = await import("./registerRemoteMcpRoutes");
+
+        const app = createMinimalAuthedApp();
+        registerRemoteMcpRoutes(app);
+        await app.ready();
+        schemaSpy.mockClear();
+
+        try {
+            let coldSettled = false;
+            let eventLoopTurnsDuringColdBuild = 0;
+            const probe = () => {
+                if (coldSettled) return;
+                eventLoopTurnsDuringColdBuild += 1;
+                setImmediate(probe);
+            };
+            const first = app.inject({
+                method: "POST",
+                url: "/mcp",
+                headers: { "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
+                payload: { jsonrpc: "2.0", id: "cold-1", method: "tools/list" },
+            });
+            const second = app.inject({
+                method: "POST",
+                url: "/mcp",
+                headers: { "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
+                payload: { jsonrpc: "2.0", id: "cold-2", method: "tools/list" },
+            });
+            setImmediate(probe);
+            const [res1, res2] = await Promise.all([first, second]);
+            coldSettled = true;
+
+            expect(res1.statusCode).toBe(200);
+            expect(res2.statusCode).toBe(200);
+            const tools1 = (res1.json() as { result: { tools: unknown[] } }).result.tools;
+            const tools2 = (res2.json() as { result: { tools: unknown[] } }).result.tools;
+            expect(tools1.length).toBeGreaterThan(500);
+            expect(tools2.length).toBe(tools1.length);
+            // Cold materialization must yield cooperatively across chunks instead of starving the event loop.
+            expect(eventLoopTurnsDuringColdBuild).toBeGreaterThanOrEqual(5);
+            // Concurrent cold callers must coalesce onto one single-flight build, never compiling schemas twice.
+            expect(schemaSpy.mock.calls.length).toBeLessThanOrEqual(tools1.length);
+        } finally {
+            schemaSpy.mockRestore();
+            await app.close();
+        }
+    }, 60_000);
 });
