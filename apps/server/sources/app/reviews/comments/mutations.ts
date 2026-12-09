@@ -5,6 +5,7 @@ import { ReviewCommentPrepareMutationRequestV1Schema, ReviewCommentPrepareMutati
 import { ReviewCommentOperationErrorCodeV1Schema, ReviewCommentPrincipalHeaderV1Schema, stringifyReviewCommentPrincipalCanonicalJsonV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import { buildReviewCommentEventRequestBindingV1, sealReviewCommentSensitiveEnvelopeV1, openReviewCommentSensitiveMigrationSourceV1, reviewCommentMutationInputWithoutEventEnvelopeV1 } from '@happier-dev/protocol/reviews/comments/content';
 import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
+import { ReviewMetadataV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { REVIEW_COMMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { type ReviewCommentAppearanceV1, type ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
@@ -24,7 +25,8 @@ const ReceiptV1Schema = z.strictObject({
     mode: z.enum(["plain", "e2ee"]), accountVersion: z.optional(z.number().check(z.int())),
     contentPublicKeyFingerprint: z.nullable(z.string()),
     reviewAccess: z.optional(z.strictObject({ reviewId: z.string(), ownerAccountId: z.string(),
-        level: z.enum(["owner", "view", "edit", "admin"]), encryptionMode: z.nullable(z.enum(["plain", "e2ee"])) })),
+        level: z.enum(["owner", "view", "edit", "admin"]), encryptionMode: z.nullable(z.enum(["plain", "e2ee"])),
+        currentRoundOrdinal: z.optional(ReviewMetadataV1Schema.shape.currentRoundOrdinal) })),
     request: ReviewCommentPrepareMutationRequestV1Schema,
     prepared: omit(ReviewCommentPrepareMutationResponseV1Schema, { receipt: true }),
 });
