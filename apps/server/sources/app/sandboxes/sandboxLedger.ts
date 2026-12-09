@@ -6,6 +6,7 @@ import { HOSTED_COMPUTE_SIZES } from '@happier-dev/protocol/plans/hostedComputeS
 import { inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { prepaidLotBalance } from '@/app/plans/prepaidLotBalance';
+import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { isHostedMachineProvider } from '@/app/workers/hostedMachineProvisionerTargets';
 
 // Keep the stored names of the first two tiers readable.
@@ -38,6 +39,21 @@ export function sandboxCredentialSource(funding: SandboxFunding): SandboxCredent
 }
 export function isSandboxPoolEnabled(env: NodeJS.ProcessEnv): boolean {
     return env.HAPPIER_CLOUD_SANDBOX_POOL_ENABLED === 'true';
+}
+
+/** Canonical admission check for hosted preset funding. */
+export function assertHostedPoolFundingAdmitted(
+    funding: SandboxFunding | undefined,
+    env: NodeJS.ProcessEnv,
+): SandboxCredentialSource {
+    if (!funding) return 'user_saved_secret';
+    const source = sandboxCredentialSource(funding);
+    if (source === 'happier_compute_pool') {
+        if (funding.kind !== 'happierCredits' || !isSandboxPoolEnabled(env)) {
+            throw new ManagedMachineError('acquisition_disabled');
+        }
+    }
+    return source;
 }
 
 export class SandboxCreditError extends Error {

@@ -1,5 +1,6 @@
 import type { Server } from 'socket.io';
 import { runServerRepairReboot } from '@happier-dev/cli-common/systemTasks';
+import type { MachineRebootResultV1 } from '@happier-dev/protocol';
 import type { MachineMaintenanceAdmissionV1 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
@@ -16,8 +17,11 @@ import { inTx } from '@/storage/inTx';
 
 export type ManagedServerRepairDaemonPresence = 'connected' | 'disconnected' | 'method-absent' | 'unknown';
 
+export type MachineRebootRefusalV1 = Exclude<MachineRebootResultV1, { kind: 'accepted' }>;
+
 export type ManagedServerLiveRebootResult =
     | Readonly<{ ok: true }>
+    | Readonly<{ ok: false; refusal: MachineRebootRefusalV1 }>
     | Readonly<{ ok: false; error: string }>;
 
 export interface ManagedServerRepairDispatchInput {
@@ -57,6 +61,7 @@ export type ManagedServerRepairDispatchResult =
     | Readonly<{ ok: false; error: 'power_control_unavailable'; canControlPower: false }>
     | Readonly<{ ok: false; error: 'maintenance_not_admitted'; admission: Extract<MachineMaintenanceAdmissionV1, { admitted: false }> }>
     | Readonly<{ ok: false; error: 'daemon_presence_unknown' | 'daemon_reboot_unsupported' }>
+    | Readonly<{ ok: false; error: 'daemon_reboot_refused'; refusal: MachineRebootRefusalV1 }>
     | Readonly<{ ok: false; error: 'daemon_reboot_failed'; cause: string }>
     | Readonly<{
         ok: false;
@@ -156,6 +161,9 @@ export async function dispatchManagedServerRepairReboot(
             installationId: preflight.installationId,
         });
         if (!liveResult.ok) {
+            if ('refusal' in liveResult) {
+                return { ok: false, error: 'daemon_reboot_refused', refusal: liveResult.refusal };
+            }
             return { ok: false, error: 'daemon_reboot_failed', cause: liveResult.error };
         }
         await inTx(tx => recordConsumedMaintenanceOccurrenceInTx(tx, {

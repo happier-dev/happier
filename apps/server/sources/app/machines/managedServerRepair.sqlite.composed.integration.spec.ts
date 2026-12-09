@@ -444,12 +444,11 @@ it('wires POST /v1/machines/:id/repair/reboot through dispatchManagedServerRepai
         expect(unknownRes.json()).toEqual({ ok: false, error: 'daemon_presence_unknown' });
         daemonPresenceMode = 'connected';
 
-        // Non-accepted or malformed daemon replies return 502 with typed cause and do NOT consume the occurrence
-        for (const [replyPayload, expectedCause] of [
-            [{ kind: 'blocked', reasons: ['session'] }, 'blocked'],
-            [{ kind: 'failed', reasonCode: 'not_preauthorized' }, 'failed'],
-            [{ kind: 'unavailable', reason: 'daemon_draining' }, 'unavailable'],
-            [{ accepted: true }, 'invalid_reboot_result'],
+        // Typed daemon MachineRebootResultV1 refusals pass through as 409 daemon_reboot_refused and do NOT consume the occurrence
+        for (const replyPayload of [
+            { kind: 'blocked', reasons: ['session'] },
+            { kind: 'failed', reasonCode: 'not_preauthorized' },
+            { kind: 'unavailable', reason: 'daemon_draining' },
         ] as const) {
             forwardRpcSpy.mockResolvedValueOnce({ ok: true as const, result: replyPayload });
             const refusedRes = await app.inject({
@@ -458,13 +457,42 @@ it('wires POST /v1/machines/:id/repair/reboot through dispatchManagedServerRepai
                 headers: { 'x-test-user-id': owner.id },
                 payload: {},
             });
-            expect(refusedRes.statusCode, refusedRes.body).toBe(502);
+            expect(refusedRes.statusCode, refusedRes.body).toBe(409);
             expect(refusedRes.json()).toEqual({
                 ok: false,
-                error: 'daemon_reboot_failed',
-                cause: expectedCause,
+                error: 'daemon_reboot_refused',
+                refusal: replyPayload,
             });
         }
+
+        // Malformed daemon replies or RPC transport failures remain 502 daemon_reboot_failed and do NOT consume the occurrence
+        forwardRpcSpy.mockResolvedValueOnce({ ok: true as const, result: { accepted: true } });
+        const malformedRes = await app.inject({
+            method: 'POST',
+            url: `/v1/machines/${server.machineId}/repair/reboot`,
+            headers: { 'x-test-user-id': owner.id },
+            payload: {},
+        });
+        expect(malformedRes.statusCode, malformedRes.body).toBe(502);
+        expect(malformedRes.json()).toEqual({
+            ok: false,
+            error: 'daemon_reboot_failed',
+            cause: 'invalid_reboot_result',
+        });
+
+        forwardRpcSpy.mockResolvedValueOnce({ ok: false, error: 'rpc_timeout' } as unknown as { ok: true; result: unknown });
+        const transportFailRes = await app.inject({
+            method: 'POST',
+            url: `/v1/machines/${server.machineId}/repair/reboot`,
+            headers: { 'x-test-user-id': owner.id },
+            payload: {},
+        });
+        expect(transportFailRes.statusCode, transportFailRes.body).toBe(502);
+        expect(transportFailRes.json()).toEqual({
+            ok: false,
+            error: 'daemon_reboot_failed',
+            cause: 'rpc_timeout',
+        });
 
         // Subsequent accepted reboot in the same occurrence still succeeds and sends valid MachineRebootInputV1Schema payload
         const liveRes = await app.inject({

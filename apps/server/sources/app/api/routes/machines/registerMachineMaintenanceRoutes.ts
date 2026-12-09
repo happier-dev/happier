@@ -51,6 +51,11 @@ const RepairRebootConflictResponseSchema = z.union([
     }),
     z.strictObject({
         ok: z.literal(false),
+        error: z.literal('daemon_reboot_refused'),
+        refusal: MachineRebootResultV1Schema,
+    }).check(z.refine(body => body.refusal.kind !== 'accepted')),
+    z.strictObject({
+        ok: z.literal(false),
         error: z.literal('power_control_unavailable'),
         canControlPower: z.literal(false),
     }),
@@ -95,6 +100,7 @@ function repairRebootHttpStatus(result: ManagedServerRepairDispatchResult): numb
         || result.error === 'power_control_unavailable'
         || result.error === 'repair_credential_not_ready'
         || result.error === 'daemon_reboot_unsupported'
+        || result.error === 'daemon_reboot_refused'
     ) {
         return 409;
     }
@@ -208,7 +214,7 @@ export function registerMachineMaintenanceRoutes(
                 if (parsedResult.data.kind === 'accepted') {
                     return { ok: true };
                 }
-                return { ok: false, error: parsedResult.data.kind };
+                return { ok: false, refusal: parsedResult.data };
             },
             ...(options?.runRepairSshReboot ? { runRepairSshReboot: options.runRepairSshReboot } : {}),
         });

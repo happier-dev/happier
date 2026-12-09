@@ -116,6 +116,7 @@ function readHostedLifecyclePage(homeId: string, after?: string, machineIds?: re
             OR: [
                 { desired: 'start' },
                 { desired: 'stop', retention: jsonPathEquals(['effect'], 'delete') },
+                { desired: 'stop', launch: jsonPathEquals(['content', 'v', 'funding', 'kind'], 'happierCredits') },
                 { desired: 'delete', desiredWhen: 'now' },
             ],
             enrolledMachineId: machineIds
@@ -319,17 +320,14 @@ async function runHostedLifecycleSweep(input: Readonly<{
         const page = await readHostedLifecyclePage(input.homeId, after, input.machineIds);
         const now = Date.now();
         const leaseNow = (input.now ?? (() => new Date()))().getTime();
-        const activeStartIds = page
-            .filter(row => row.desired === 'start' && row.enrolledMachine !== null)
+        const pageIds = page
+            .filter(row => row.enrolledMachine !== null)
             .map(row => row.id);
-        const activeLeaseExpiryByManagedId = activeStartIds.length > 0
+        const leaseByManagedId = pageIds.length > 0
             ? new Map((await db.hostedSandboxLease.findMany({
-                where: {
-                    managedMachineId: { in: activeStartIds },
-                    status: { in: ['reserved', 'running'] },
-                },
-                select: { managedMachineId: true, expiresAt: true },
-            })).map(lease => [lease.managedMachineId, lease.expiresAt.getTime()] as const))
+                where: { managedMachineId: { in: pageIds } },
+                select: { managedMachineId: true, status: true, expiresAt: true },
+            })).map(lease => [lease.managedMachineId, lease] as const))
             : null;
         type RowPlan = {
             row: HostedLifecycleRow;
@@ -354,14 +352,19 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         active: machine.active, lastActiveAt: machine.lastActiveAt?.getTime() ?? null,
                         activity, retention, presenceTimeoutMs });
                 let leaseWakeAt: number | undefined;
-                if (row.desired === 'start' && decision.kind !== 'delete') {
-                    const leaseExpiresAt = activeLeaseExpiryByManagedId?.get(row.id);
-                    if (leaseExpiresAt !== undefined) {
-                        if (leaseNow >= leaseExpiresAt) {
-                            decision = { kind: 'stop' as const };
-                        } else {
-                            leaseWakeAt = now + (leaseExpiresAt - leaseNow);
-                        }
+                const lease = leaseByManagedId?.get(row.id);
+                if (lease && decision.kind !== 'delete') {
+                    const isActiveLease = lease.status === 'reserved' || lease.status === 'running';
+                    const leaseExpiresAt = lease.expiresAt.getTime();
+                    if (
+                        row.desired === 'stop'
+                        || decision.kind === 'stop'
+                        || !isActiveLease
+                        || leaseNow >= leaseExpiresAt
+                    ) {
+                        decision = { kind: 'delete' as const };
+                    } else {
+                        leaseWakeAt = now + (leaseExpiresAt - leaseNow);
                     }
                 }
                 plans.push({ row, decision, leaseWakeAt });
@@ -399,11 +402,24 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     const destroyMachine = input.destroyHostedMachine ?? destroyHostedPresetMachine;
                     if (current && current.intentRevision === row.intentRevision) {
                         if (await destroyMachine(current, input)) {
-                            await inTx(tx => settleActiveHostedSandboxLeaseForMachineInTx(tx, {
-                                managedMachineId: current.id,
-                                endedAt: (input.now ?? (() => new Date()))(),
-                                activeStatus: 'settled',
-                            }));
+                            const endedAt = (input.now ?? (() => new Date()))();
+                            await inTx(async tx => {
+                                await settleActiveHostedSandboxLeaseForMachineInTx(tx, {
+                                    managedMachineId: current.id,
+                                    endedAt,
+                                    activeStatus: 'settled',
+                                });
+                                await failAutomationRunWithoutContentInTx({
+                                    tx,
+                                    runId: current.admittedActionRequestId,
+                                    accountId: current.custodianAccountId,
+                                    previousState: 'queued',
+                                    errorCode: 'lease_unavailable',
+                                    settleWorkflowCustody: true,
+                                    where: { claimedByMachineId: null, assignments: { none: {} } },
+                                    now: endedAt,
+                                });
+                            });
                         } else {
                             consider(now + input.retryDelayMs);
                         }
@@ -871,6 +887,17 @@ export function startHostedPresetWorker(options: Readonly<{
                     return;
                 }
                 if (signal.aborted) return;
+                const existingLease = await db.hostedSandboxLease.findUnique({
+                    where: { managedMachineId: admitted.machine.id },
+                    select: { status: true, expiresAt: true },
+                });
+                if (
+                    existingLease
+                    && ((existingLease.status !== 'running' && existingLease.status !== 'reserved')
+                        || existingLease.expiresAt.getTime() <= clockNow().getTime())
+                ) {
+                    throw new SandboxCreditError('lease_unavailable');
+                }
                 await wakeStoppedHostedMachine({
                     homeId,
                     managedId: admitted.machine.id,
@@ -951,6 +978,7 @@ export function startHostedPresetWorker(options: Readonly<{
             requesterAccountId: string;
             presetId: string;
         }>) => {
+            if (jobs.has(row.runId)) return;
             await tryEmitReadyPlacementAndBind({ homeId, ...row });
         };
         if (scanLifecycle) {

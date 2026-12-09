@@ -32,7 +32,7 @@ import {
 } from '@/app/machines/machineMutations';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
-import { isSandboxPoolEnabled, sandboxCredentialSource } from '@/app/sandboxes/sandboxLedger';
+import { assertHostedPoolFundingAdmitted } from '@/app/sandboxes/sandboxLedger';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
 import { admitManagedAcquire } from './managedAcquire';
@@ -718,10 +718,7 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
     const hostedContent = selected.presetContent.content.t === 'plain'
         ? ManagedMachinePresetStoredContentV1Schema.parse(selected.presetContent.content) : undefined;
     const hostedPresetFacts = hostedContent?.t === 'plain' ? hostedContent.v : undefined;
-    if (hostedPresetFacts?.funding && sandboxCredentialSource(hostedPresetFacts.funding) === 'happier_compute_pool') {
-        if (hostedPresetFacts.funding.kind !== 'happierCredits' || !isSandboxPoolEnabled(process.env)) {
-            throw new ManagedMachineError('acquisition_disabled');
-        }
+    if (assertHostedPoolFundingAdmitted(hostedPresetFacts?.funding, process.env) === 'happier_compute_pool') {
         // Pool-billed sandboxes hold one HostedSandboxLease per ManagedMachine; never reuse a stopped Machine unbilled.
         return null;
     }
