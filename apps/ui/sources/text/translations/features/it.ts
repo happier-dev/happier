@@ -23276,6 +23276,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         waitSelfDependency: 'Così il flusso di lavoro resterebbe in attesa della conversazione che lo ha avviato.',
         updateRequired: 'La macchina che lo esegue ha bisogno di un Happier più recente per accettare questo passaggio.',
         ineligible: 'Questa esecuzione è andata avanti, quindi non è più possibile.',
+        automationResourceConsentRequired: 'Una risorsa condivisa richiede un’autorizzazione per l’uso senza supervisione. Chiedi al proprietario o a un amministratore del team di consentire le automazioni del team.',
         runMovedOn: 'L’esecuzione è andata avanti. Aggiorna e riprova.',
         custodyPending: 'Happier sta ancora aspettando la conferma della macchina.',
         executionNotStarted: 'Nessun passaggio è ancora partito.',

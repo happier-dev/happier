@@ -23212,6 +23212,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         waitSelfDependency: 'これではワークフローが、自分を開始した会話を待つことになります。',
         updateRequired: 'これを実行しているマシンがこのステップを受け付けるには、新しい Happier が必要です。',
         ineligible: 'この実行は先に進んだため、それはもうできません。',
+        automationResourceConsentRequired: '共有リソースを無人で使用するには許可が必要です。所有者またはチーム管理者に、チームの自動化を許可するよう依頼してください。',
         runMovedOn: '実行が進みました。更新してもう一度お試しください。',
         custodyPending: 'Happier はまだマシンからの確認を待っています。',
         executionNotStarted: 'まだどのステップも始まっていません。',

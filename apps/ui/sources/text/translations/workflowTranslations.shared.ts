@@ -1213,6 +1213,7 @@ export const en = {
         waitSelfDependency: 'This would leave the workflow waiting on the conversation that started it.',
         updateRequired: 'The machine running this needs a newer Happier before it can accept this step.',
         ineligible: 'This run has moved on, so that is no longer possible.',
+        automationResourceConsentRequired: 'A shared resource needs permission for unattended use. Ask its owner or Team admin to allow Team automations.',
         runMovedOn: 'The run moved on. Refresh and try again.',
         custodyPending: 'Happier is still waiting for the machine to confirm.',
         executionNotStarted: 'No step has started yet.',

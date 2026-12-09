@@ -11,6 +11,7 @@ import {
 import type { WorkflowDefinitionContentUnavailableReasonV1, WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 
 import type { TranslationKeyNoParams } from '@/text/i18n';
+import { isAutomationApiErrorCode } from '@/sync/api/automations/apiAutomationHttp';
 import { isWorkflowOperationErrorCode, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { t } from '@/text';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
@@ -302,6 +303,14 @@ function resolveWorkflowProblemCopy(
         repair: 'none', repairLabel: null, accessibilitySemantics: 'status',
     };
     const code = error instanceof WorkflowActionError && isWorkflowOperationErrorCode(error.code) ? error.code : null;
+    if (
+        isAutomationApiErrorCode(error, 'automation_resource_consent_required')
+        || (code === null && error instanceof WorkflowActionError && error.rawCode === 'automation_resource_consent_required')
+    ) {
+        return present(null, {
+            ...GENERIC_SHAPE, messageKey: 'workflows.problem.automationResourceConsentRequired', repair: 'none',
+        });
+    }
     if (code === null && error instanceof WorkflowActionError) {
         if (isHostedWorkflowLoginIneligible(error.rawCode)) return present(null, {
             ...GENERIC_SHAPE, messageKey: 'workflows.triggers.hosted.cloudReadableLogin', repair: 'none',

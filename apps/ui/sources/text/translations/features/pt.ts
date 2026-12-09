@@ -23262,6 +23262,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         waitSelfDependency: 'Isto deixaria o fluxo de trabalho à espera da conversa que o iniciou.',
         updateRequired: 'A máquina que executa isto precisa de um Happier mais recente para aceitar este passo.',
         ineligible: 'Esta execução avançou, por isso já não é possível.',
+        automationResourceConsentRequired: 'Um recurso compartilhado precisa de permissão para uso sem supervisão. Peça ao proprietário ou a um administrador da equipe que permita as automações da equipe.',
         runMovedOn: 'A execução avançou. Atualize e tente novamente.',
         custodyPending: 'O Happier ainda está à espera da confirmação da máquina.',
         executionNotStarted: 'Ainda não começou nenhum passo.',

@@ -23152,6 +23152,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         waitSelfDependency: '这会让工作流等待启动它的那个对话。',
         updateRequired: '运行它的机器需要更新的 Happier 才能接受这一步。',
         ineligible: '该运行已经继续往下走了，所以这一步不再可行。',
+        automationResourceConsentRequired: '共享资源需要获得许可才能在无人值守时使用。请让资源所有者或团队管理员允许团队自动化使用该资源。',
         runMovedOn: '运行已继续推进。请刷新后重试。',
         custodyPending: 'Happier 仍在等待该机器确认。',
         executionNotStarted: '还没有任何步骤开始。',

@@ -4,7 +4,13 @@ import { WORKFLOW_OPERATION_ERROR_CODES_V1 } from '@happier-dev/protocol/workflo
 import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { actionStartTargetUnavailableV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { AutomationApiError } from '@/sync/api/automations/apiAutomationHttp';
 import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
+
+// This presentation suite does not start a native worklet runtime.
+vi.mock('react-native-worklets', () => ({
+    scheduleOnRN: (callback: (...args: unknown[]) => unknown, ...args: unknown[]) => callback(...args),
+}));
 
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from './workflowRunDisplayName';
@@ -30,6 +36,17 @@ function actionError(rawCode: string | null, message = 'server-internal reason')
  * never reach a person as prose the server chose or as the identifier itself.
  */
 describe('workflowProblemPresentation', () => {
+    it.each([
+        actionError('automation_resource_consent_required'),
+        new AutomationApiError({ code: 'automation_resource_consent_required', status: 400 }),
+    ])('shows a resource consent refusal as a prerequisite the user must resolve before retrying', error => {
+        const presentation = resolveWorkflowProblemPresentation(error);
+        expect(presentation).toMatchObject({
+            message: 'workflows.problem.automationResourceConsentRequired',
+            repair: 'none', repairLabel: null, accessibilitySemantics: 'alert',
+        });
+    });
+
     it.each([
         ['workspace_unavailable', 'workflows.problem.workspaceUnavailable'],
         ['ACP_CATALOG_UNAVAILABLE', 'settings.acpCatalogUnavailable'],

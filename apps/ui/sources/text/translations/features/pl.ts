@@ -23304,6 +23304,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         waitSelfDependency: 'To zostawiłoby przepływ pracy czekający na rozmowę, która go uruchomiła.',
         updateRequired: 'Maszyna, która to wykonuje, potrzebuje nowszego Happiera, aby przyjąć ten krok.',
         ineligible: 'To uruchomienie poszło dalej, więc nie jest to już możliwe.',
+        automationResourceConsentRequired: 'Używanie udostępnionego zasobu bez nadzoru wymaga zgody. Poproś właściciela lub administratora zespołu o zezwolenie na automatyzacje zespołu.',
         runMovedOn: 'Uruchomienie poszło dalej. Odśwież i spróbuj ponownie.',
         custodyPending: 'Happier wciąż czeka na potwierdzenie od maszyny.',
         executionNotStarted: 'Żaden krok jeszcze się nie zaczął.',
