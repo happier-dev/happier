@@ -281,7 +281,8 @@ describe('Cloudflare collector exporter', () => {
       set: expect.arrayContaining([expect.objectContaining({ name: 'OTEL_EXPORTER_OTLP_ENDPOINT',
         source: { kind: 'value', value: 'https://replacement.example.test/' } })]) })]);
     const removed = run({ encryptionMode: 'plain' }, [], { ...worker, off: true, confirm: true }, { owned: [], configured: [], failures: [] });
-    await expect(removed.result).resolves.toMatchObject({ ok: true, state: 'wrangler_required', destinations: [] });
+    await expect(removed.result).resolves.toMatchObject({ ok: true, state: 'redeploy_required' });
+    await expect(removed.result).resolves.not.toHaveProperty('destinations');
     expect(removed.invoked).toEqual([expect.objectContaining({ telemetryMachineId: null, set: [],
       remove: [{ purpose: 'variable', name: 'OTEL_EXPORTER_OTLP_HEADERS', phase: 'runtime' }] })]);
   });

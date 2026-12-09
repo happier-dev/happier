@@ -188,7 +188,10 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
             if (!destination) return refuse('deployment_content_unavailable', { revision: saved.revision });
             const firstFailure = destination.failures[0];
             if (firstFailure) return refuse(firstFailure.code, { revision: saved.revision, ...destination });
-            return { ...success(saved.revision, eventsPublicKey ?? undefined), state: 'wrangler_required', destinations: destination.configured };
+            const settled = success(saved.revision, eventsPublicKey ?? undefined);
+            return destination.configured.length === 0
+                ? settled
+                : { ...settled, state: 'wrangler_required', destinations: destination.configured };
         } catch (error) { return projectDeploymentException(error, { signal: context.signal, phase: 'deployment.telemetry.set' }); }
     };
 }
