@@ -279,6 +279,6 @@ function PetFaceFadeIn(props: Readonly<{ children: React.ReactNode }>) {
       withTiming(1, { duration: botFaceMotionTokens.stillCrossFadeMs }),
     );
   }, [opacity]);
-  const style = useAnimatedStyle(() => ({ opacity: opacity.get() }));
+  const style = useAnimatedStyle(() => ({ opacity: opacity.get() }), [opacity]);
   return <Animated.View style={style}>{props.children}</Animated.View>;
 }

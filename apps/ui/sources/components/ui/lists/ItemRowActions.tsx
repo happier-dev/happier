@@ -121,7 +121,7 @@ const DEFAULT_ACTION_CONTROL_SIZE = 28;
 export function ItemRowActions(props: ItemRowActionsProps) {
     const overflow = useHappierItemOverflowState({ open: props.overflowOpen, onOpenChange: props.onOverflowOpenChange });
     return props.currentUiContext ? <CurrentContextItemRowActions {...props} overflow={overflow} />
-        : <ItemRowActionsContent {...props} overflow={overflow} />;
+        : <ItemRowActionsCompactHost {...props} overflow={overflow} />;
 }
 
 type ItemRowActionsContentProps = ItemRowActionsProps & Readonly<{ overflow: ReturnType<typeof useHappierItemOverflowState> }>;
@@ -130,23 +130,33 @@ function CurrentContextItemRowActions(props: ItemRowActionsContentProps) {
     const key = React.useId();
     const commands = useCurrentUiContextLocalCommands(props.actions.length ? [{ key, title: props.title,
         invoke: value => props.overflow.setOpen(typeof value === 'boolean' ? value : !props.overflow.open) }] : [], { unbound: 'local' });
-    return <ItemRowActionsContent {...props} overflow={{ open: props.overflow.open,
+    return <ItemRowActionsCompactHost {...props} overflow={{ open: props.overflow.open,
         setOpen: next => { void commands.invoke(key, typeof next === 'function' ? next(props.overflow.open) : next); } }} />;
 }
 
-function ItemRowActionsContent(props: ItemRowActionsContentProps) {
+function ItemRowActionsCompactHost(props: ItemRowActionsContentProps) {
+    // Only subscribe to window dimensions when neither overflowOnly nor an explicit layoutWidthPx decides compact mode.
+    if (props.overflowOnly === true) {
+        return <ItemRowActionsContent {...props} compact />;
+    }
+    if (typeof props.layoutWidthPx === 'number' && Number.isFinite(props.layoutWidthPx) && props.layoutWidthPx > 0) {
+        const compact = props.layoutWidthPx < (props.compactThreshold ?? ITEM_ROW_ACTIONS_COMPACT_THRESHOLD_PX);
+        return <ItemRowActionsContent {...props} compact={compact} />;
+    }
+    return <ItemRowActionsWindowCompactHost {...props} />;
+}
+
+function ItemRowActionsWindowCompactHost(props: ItemRowActionsContentProps) {
+    const { width: windowWidth } = usePresentationWindowDimensions();
+    const compact = windowWidth < (props.compactThreshold ?? ITEM_ROW_ACTIONS_COMPACT_THRESHOLD_PX);
+    return <ItemRowActionsContent {...props} compact={compact} />;
+}
+
+function ItemRowActionsContent(props: ItemRowActionsContentProps & Readonly<{ compact: boolean }>) {
     const nameFrameOptions = React.useContext(ItemRowActionsOverflowLabelContext);
     const { theme } = useUnistyles();
     const styles = stylesheet;
-    const { width: windowWidth } = usePresentationWindowDimensions();
-    const widthForCompact =
-        typeof props.layoutWidthPx === 'number'
-        && Number.isFinite(props.layoutWidthPx)
-        && props.layoutWidthPx > 0
-            ? props.layoutWidthPx
-            : windowWidth;
-    const compact = props.overflowOnly === true
-        || widthForCompact < (props.compactThreshold ?? ITEM_ROW_ACTIONS_COMPACT_THRESHOLD_PX);
+    const { compact } = props;
     const { open: showOverflow, setOpen: setShowOverflow } = props.overflow;
     const overflowAnchorRef = React.useRef<View>(null);
     const requestPopoverCloseRef = React.useRef<PopoverRenderProps['requestClose']>(() => setShowOverflow(false));

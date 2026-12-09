@@ -133,7 +133,7 @@ function resolveChipAccessibilityLabel(state: AgentInputFolderChipState): string
  * row, so the next chip sits right after the name and showing × moves nothing (owner 2026-11-05). It never
  * covers the name: a path's tail is what tells two folders apart.
  */
-export function AgentInputFolderChip(props: AgentInputFolderChipProps): React.ReactElement {
+export const AgentInputFolderChip = React.memo(function AgentInputFolderChip(props: AgentInputFolderChipProps): React.ReactElement {
     const { theme } = useUnistyles();
     const railReach = useAgentInputChipRowReach();
     const reducedMotion = useReducedMotionPreference();
@@ -160,7 +160,7 @@ export function AgentInputFolderChip(props: AgentInputFolderChipProps): React.Re
         });
     }, [showRemove, removeShown]);
     // The folder gives its place to ×, so the two glyphs never sit on top of each other.
-    const folderGlyphStyle = useAnimatedStyle(() => ({ opacity: 1 - removeShown.value }));
+    const folderGlyphStyle = useAnimatedStyle(() => ({ opacity: 1 - removeShown.value }), [removeShown]);
 
     const setOpenRef = React.useCallback((node: ChipControl) => {
         openRef.current = node;
@@ -195,6 +195,10 @@ export function AgentInputFolderChip(props: AgentInputFolderChipProps): React.Re
     const handleAccessibilityAction = React.useCallback((event: { nativeEvent: { actionName: string } }) => {
         if (event.nativeEvent.actionName === 'remove') remove();
     }, [remove]);
+    const accessibilityActions = React.useMemo(
+        () => removable ? [{ name: 'remove', label: t('newSession.folder.removeFolder') }] : undefined,
+        [removable],
+    );
 
     const layoutTransition = React.useMemo(() => (
         reducedMotion
@@ -237,7 +241,7 @@ export function AgentInputFolderChip(props: AgentInputFolderChipProps): React.Re
                 accessibilityLabel={resolveChipAccessibilityLabel(state)}
                 accessibilityHint={state.kind === 'machine_unavailable' ? state.reason
                     : state.kind === 'failed' ? t('newSession.folder.addFolder') : undefined}
-                accessibilityActions={removable ? [{ name: 'remove', label: t('newSession.folder.removeFolder') }] : undefined}
+                accessibilityActions={accessibilityActions}
                 onAccessibilityAction={removable ? handleAccessibilityAction : undefined}
                 disabled={disabled}
                 onPress={props.onPress}
@@ -288,7 +292,7 @@ export function AgentInputFolderChip(props: AgentInputFolderChipProps): React.Re
             ) : null}
         </Animated.View>
     );
-}
+});
 
 function useSettledFocusVisible(setVisible: (visible: boolean) => void): (focused: boolean) => void {
     const blurTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);

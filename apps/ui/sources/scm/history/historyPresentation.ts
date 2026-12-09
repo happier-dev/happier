@@ -1,8 +1,30 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
 export const SCM_HISTORY_INITIAL_VISIBLE_COUNT = 12;
 export const SCM_HISTORY_LOAD_MORE_VISIBLE_STEP = 25;
 export const SCM_HISTORY_PAGE_SIZE = 50;
+
+const SCM_HISTORY_DATETIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+});
+const SCM_TIMELINE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+});
+const SCM_TIMELINE_WEEKDAY_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    weekday: 'short',
+});
+const SCM_TIMELINE_MONTH_DAY_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
+    day: 'numeric',
+    month: 'short',
+});
 
 export function formatScmHistoryTimestamp(timestampMs: number): string {
     if (!Number.isFinite(timestampMs) || timestampMs <= 0) {
@@ -14,7 +36,7 @@ export function formatScmHistoryTimestamp(timestampMs: number): string {
         return relative;
     }
 
-    return new Date(timestampMs).toLocaleDateString();
+    return formatWithCachedDateTimeFormatter(timestampMs);
 }
 
 export function formatScmHistoryTimestampAccessibilityLabel(timestampMs: number): string {
@@ -22,7 +44,7 @@ export function formatScmHistoryTimestampAccessibilityLabel(timestampMs: number)
         return '';
     }
 
-    return new Date(timestampMs).toLocaleString();
+    return formatWithCachedDateTimeFormatter(timestampMs, undefined, SCM_HISTORY_DATETIME_OPTIONS);
 }
 
 const WEEK_MS = 6 * 24 * 60 * 60 * 1000;
@@ -34,7 +56,7 @@ const WEEK_MS = 6 * 24 * 60 * 60 * 1000;
 /** The time of day only (the timeline's day groups already say which day). */
 export function formatScmTimelineTime(timestampMs: number): string {
     if (!Number.isFinite(timestampMs) || timestampMs <= 0) return '';
-    return new Date(timestampMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+    return formatWithCachedDateTimeFormatter(timestampMs, undefined, SCM_TIMELINE_TIME_OPTIONS);
 }
 
 export function formatScmTimelineWhen(timestampMs: number, nowMs: number = Date.now()): string {
@@ -45,6 +67,8 @@ export function formatScmTimelineWhen(timestampMs: number, nowMs: number = Date.
         && at.getMonth() === now.getMonth()
         && at.getDate() === now.getDate();
     if (sameDay) return formatScmTimelineTime(timestampMs);
-    if (nowMs - timestampMs < WEEK_MS && nowMs > timestampMs) return at.toLocaleDateString([], { weekday: 'short' });
-    return at.toLocaleDateString([], { day: 'numeric', month: 'short' });
+    if (nowMs - timestampMs < WEEK_MS && nowMs > timestampMs) {
+        return formatWithCachedDateTimeFormatter(at, undefined, SCM_TIMELINE_WEEKDAY_OPTIONS);
+    }
+    return formatWithCachedDateTimeFormatter(at, undefined, SCM_TIMELINE_MONTH_DAY_OPTIONS);
 }

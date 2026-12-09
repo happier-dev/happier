@@ -41,34 +41,37 @@ object HappierHardwareKeyboardShortcutsBridge {
 
     val module = moduleRef?.get() ?: return false
     if (!module.canReceiveHardwareKeyEvents()) return false
-    val payload = payloadFromEvent(event, focusedView, module) ?: return false
-    module.emitHardwareKey(payload)
-    return module.shouldConsumeHardwareKey(payload)
-  }
-
-  private fun payloadFromEvent(event: KeyEvent, focusedView: View?, module: HappierHardwareKeyboardShortcutsModule): Map<String, Any>? {
-    val key = normalizedKey(event.keyCode) ?: return null
-    val modifiers = mapOf(
-      "shift" to event.isShiftPressed,
-      "ctrl" to event.isCtrlPressed,
-      "meta" to event.isMetaPressed,
-      "alt" to event.isAltPressed
-    )
+    val key = normalizedKey(event.keyCode) ?: return false
+    val shift = event.isShiftPressed
+    val ctrl = event.isCtrlPressed
+    val meta = event.isMetaPressed
+    val alt = event.isAltPressed
+    // Activity.currentFocus is the canonical focused native View. ReactEditText
+    // reports itself as a text editor through this platform API.
+    val isEditableTarget = focusedView?.onCheckIsTextEditor() == true
+    val consumed = module.shouldConsumeHardwareKey(key, shift, ctrl, meta, alt)
+    // Focused input keys (plain Return and arrows) are admitted by the same
+    // provider configuration that decides whether Android consumes them.
+    // Unmodified/Shift-only printable characters typed into an editable target
+    // stay native without allocating payloads or crossing the JS bridge unless
+    // explicitly registered in nativeConsumableEventSignatures.
+    if (!shouldEmit(key, shift, ctrl, meta, alt, isEditableTarget) && !consumed) return false
     val payload = mapOf(
       "key" to key,
       "code" to codeName(event.keyCode),
       "characters" to charactersForKey(key),
-      "modifiers" to modifiers,
+      "modifiers" to mapOf(
+        "shift" to shift,
+        "ctrl" to ctrl,
+        "meta" to meta,
+        "alt" to alt
+      ),
       "repeat" to (event.repeatCount > 0),
       "target" to "activity",
-      // Activity.currentFocus is the canonical focused native View. ReactEditText
-      // reports itself as a text editor through this platform API.
-      "isEditableTarget" to (focusedView?.onCheckIsTextEditor() == true)
+      "isEditableTarget" to isEditableTarget
     )
-    // Focused input keys (plain Return and arrows) are admitted by the same
-    // provider configuration that decides whether Android consumes them.
-    if (!shouldEmit(key, modifiers) && !module.shouldConsumeHardwareKey(payload)) return null
-    return payload
+    module.emitHardwareKey(payload)
+    return consumed
   }
 
   private fun normalizedKey(keyCode: Int): String? = when (keyCode) {
@@ -120,16 +123,21 @@ object HappierHardwareKeyboardShortcutsBridge {
     else -> ""
   }
 
-  private fun shouldEmit(key: String, modifiers: Map<String, Boolean>): Boolean {
+  private fun shouldEmit(
+    key: String,
+    shift: Boolean,
+    ctrl: Boolean,
+    meta: Boolean,
+    alt: Boolean,
+    isEditableTarget: Boolean,
+  ): Boolean {
     return when {
       key == "Escape" -> true
-      key == "Enter" -> isSupportedEnterModifier(modifiers)
-      else -> key.length == 1
+      key == "Enter" -> shift || ctrl || meta
+      key.length == 1 -> !isEditableTarget || ctrl || meta || alt
+      else -> false
     }
   }
-
-  private fun isSupportedEnterModifier(modifiers: Map<String, Boolean>): Boolean =
-    modifiers["shift"] == true || modifiers["ctrl"] == true || modifiers["meta"] == true
 
   private fun isImeComposingNavigationKey(keyCode: Int): Boolean = when (keyCode) {
     KeyEvent.KEYCODE_ENTER,

@@ -124,17 +124,37 @@ class HappierHardwareKeyboardShortcutsModule : Module() {
   fun shouldConsumeHardwareKey(payload: Map<String, Any>): Boolean =
     nativeConsumableEventSignatures.contains(signatureForPayload(payload))
 
+  fun shouldConsumeHardwareKey(
+    key: String,
+    shift: Boolean,
+    ctrl: Boolean,
+    meta: Boolean,
+    alt: Boolean,
+  ): Boolean {
+    val signatures = nativeConsumableEventSignatures
+    if (signatures.isEmpty()) return false
+    return signatures.contains(signatureForKey(key, shift, ctrl, meta, alt))
+  }
+
   private fun signatureForPayload(payload: Map<String, Any>): String {
     val key = payload["key"] as? String ?: "Unidentified"
     val modifiers = payload["modifiers"] as? Map<*, *> ?: emptyMap<String, Boolean>()
-    return listOf(
-      key,
-      "shift=${modifiers["shift"] == true}",
-      "ctrl=${modifiers["ctrl"] == true}",
-      "meta=${modifiers["meta"] == true}",
-      "alt=${modifiers["alt"] == true}"
-    ).joinToString("|")
+    return signatureForKey(
+      key = key,
+      shift = modifiers["shift"] == true,
+      ctrl = modifiers["ctrl"] == true,
+      meta = modifiers["meta"] == true,
+      alt = modifiers["alt"] == true,
+    )
   }
+
+  private fun signatureForKey(
+    key: String,
+    shift: Boolean,
+    ctrl: Boolean,
+    meta: Boolean,
+    alt: Boolean,
+  ): String = "$key|shift=$shift|ctrl=$ctrl|meta=$meta|alt=$alt"
 
   private fun updateBridgeRegistration() {
     HappierHardwareKeyboardShortcutsBridge.setModule(this)

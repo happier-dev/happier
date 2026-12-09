@@ -6,6 +6,10 @@ struct GhosttyLinkEvent {
   let text: String?
 }
 
+private let ghosttyLinkDetector: NSDataDetector? = try? NSDataDetector(
+  types: NSTextCheckingResult.CheckingType.link.rawValue
+)
+
 func makeGhosttyLinkEvent(surfaceId: String, url: String, text: String? = nil) -> GhosttyLinkEvent? {
   guard !surfaceId.isEmpty, let components = URLComponents(string: url) else { return nil }
   let scheme = components.scheme?.lowercased()
@@ -15,7 +19,7 @@ func makeGhosttyLinkEvent(surfaceId: String, url: String, text: String? = nil) -
 
 func firstGhosttySafeLinkEvent(surfaceId: String, text: String) -> GhosttyLinkEvent? {
   guard !surfaceId.isEmpty, !text.isEmpty else { return nil }
-  guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
+  guard let detector = ghosttyLinkDetector else {
     return nil
   }
 

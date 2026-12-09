@@ -277,7 +277,7 @@ function BotFaceHero(props: Readonly<{ frame: Frame; visible: boolean; mode: Bot
     breath.set(withRepeat(withTiming(1, { duration: botFaceMotionTokens.alive.heroBreath.periodMs / 2, easing: Easing.inOut(Easing.sin) }), -1, true));
     return () => cancelAnimation(breath);
   }, [breath, lively]);
-  const breathStyle = useAnimatedStyle(() => ({ transformOrigin: '50% 90%', transform: [{ scaleY: 1 + botFaceMotionTokens.alive.heroBreath.sy * breath.get() }] }));
+  const breathStyle = useAnimatedStyle(() => ({ transformOrigin: '50% 90%', transform: [{ scaleY: 1 + botFaceMotionTokens.alive.heroBreath.sy * breath.get() }] }), [breath]);
   const resting = t === null;
   const lookYaw = resting ? look.yaw : 0, lookPitch = resting ? look.pitch : 0, lookRoll = resting ? look.roll : 0, mutter = resting ? look.mutter : null;
   // A settled Lively hero plays its looks, nods and mutter as a loop on the animation driver.

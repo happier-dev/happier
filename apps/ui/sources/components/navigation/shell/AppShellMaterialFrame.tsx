@@ -254,6 +254,10 @@ export function AppShellMaterialFrame(props: Readonly<{
     const contentPane = React.useMemo(() => ({ ref: contentSheet, radius: props.showChrome ? CONTENT_SHEET_RADIUS_PX : 0,
         subscribeLayout: subscribeSheetLayout }), [props.showChrome, subscribeSheetLayout]);
     const [pageSlotWidthPx, setPageSlotWidthPx] = React.useState<number | null>(null);
+    const handlePageSlotLayout = React.useCallback((event: { nativeEvent: { layout: { width: number } } }) => {
+        const next = Math.round(event.nativeEvent.layout.width);
+        setPageSlotWidthPx((previous) => (previous === next ? previous : next));
+    }, []);
     const containerWidthPx = pageSlotWidthPx === null ? null : Math.max(0, pageSlotWidthPx - CONTENT_SHEET_WINDOW_INSET_PX);
     // The cutouts outside the page's corners take the coat of the plane beside them: the column (or, with it
     // hidden, the canvas) on the leading side, the canvas the rail and the window inset stand on at the trailing side.
@@ -310,10 +314,7 @@ export function AppShellMaterialFrame(props: Readonly<{
                 {/* A peek over the open column stands in its place, on its plane (`AppShellPeekLayer`). */}
                 {columnShown ? props.peek : null}
             </AppShellMaterialPlane> : null}
-            <View key="page-slot" style={styles.pageSlot} onLayout={(event) => {
-                const next = Math.round(event.nativeEvent.layout.width);
-                setPageSlotWidthPx((previous) => (previous === next ? previous : next));
-            }}>
+            <View key="page-slot" style={styles.pageSlot} onLayout={webChrome ? handlePageSlotLayout : undefined}>
                 <View key="sheet-column" style={[styles.sheetColumn, props.showChrome && styles.sheetColumnInset]}>
                     {props.showChrome ? <AppShellMaterialPlane group="chrome" color={theme.colors.background.canvas} translucentColor={theme.colors.surface.selected} pointerEvents="none" style={styles.bottomChrome} /> : null}
                     <View key="sheet" testID={APP_SHELL_CONTENT_SHEET_TEST_ID} {...{ dataSet: themeSurfaceDataSet('app-content', 'root', 'default') }} ref={contentSheet} onLayout={onSheetLayout} style={[styles.content, props.showChrome && styles.contentSheet]} {...WEB_MAIN_LANDMARK}

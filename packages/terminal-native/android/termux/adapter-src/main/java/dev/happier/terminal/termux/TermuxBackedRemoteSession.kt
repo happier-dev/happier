@@ -405,7 +405,7 @@ class TermuxBackedRemoteSession(
     requireTermuxMainThread()
     if (disposed) return false
     val candidate = currentViewportText()
-      .splitToSequence(Regex("\\s+"))
+      .splitToSequence(WHITESPACE_PATTERN)
       .mapNotNull(::extractHttpUrlCandidate)
       .firstOrNull()
       ?: accessibleLinkCandidates.lastOrNull()
@@ -458,8 +458,20 @@ class TermuxBackedRemoteSession(
   }
 
   private fun trackAccessibleLinks(bytes: ByteArray) {
-    val combined = linkScanCarry + bytes.toString(Charsets.ISO_8859_1)
+    if (bytes.isEmpty()) return
+    // Fast path: 99%+ of PTY output chunks carry no OSC-8 introducer (ESC ] 8 ;) and no pending
+    // carry; avoid per-chunk ISO-8859-1 String decode, 2 KB concatenation, and Regex scan.
+    if (linkScanCarry.isEmpty() && !mayContainOrStartOsc8(bytes)) {
+      return
+    }
+    val combined = if (linkScanCarry.isEmpty()) {
+      String(bytes, Charsets.ISO_8859_1)
+    } else {
+      linkScanCarry + String(bytes, Charsets.ISO_8859_1)
+    }
+    var lastMatchEnd = 0
     OSC8_LINK_PATTERN.findAll(combined).forEach { match ->
+      lastMatchEnd = match.range.last + 1
       val candidate = extractHttpUrlCandidate(match.groupValues[1]) ?: return@forEach
       accessibleLinkCandidates.remove(candidate)
       accessibleLinkCandidates.addLast(candidate)
@@ -467,7 +479,44 @@ class TermuxBackedRemoteSession(
         accessibleLinkCandidates.removeFirst()
       }
     }
-    linkScanCarry = combined.takeLast(OSC8_LINK_SCAN_CARRY_LENGTH)
+    linkScanCarry = nextOsc8Carry(combined, lastMatchEnd)
+  }
+
+  private fun mayContainOrStartOsc8(bytes: ByteArray): Boolean {
+    val n = bytes.size
+    var i = 0
+    while (i < n) {
+      if (bytes[i] == 0x1B.toByte()) {
+        if (i + 1 >= n) return true
+        if (bytes[i + 1] == 0x5D.toByte()) {
+          if (i + 2 >= n) return true
+          if (bytes[i + 2] == 0x38.toByte()) {
+            if (i + 3 >= n) return true
+            if (bytes[i + 3] == 0x3B.toByte()) return true
+          }
+        }
+      }
+      i++
+    }
+    return false
+  }
+
+  private fun nextOsc8Carry(combined: String, searchFrom: Int): String {
+    val len = combined.length
+    val start = maxOf(searchFrom, len - OSC8_LINK_SCAN_CARRY_LENGTH)
+    var idx = combined.indexOf('\u001B', start)
+    while (idx >= 0) {
+      val rem = len - idx
+      if (rem == 1) return combined.substring(idx)
+      if (combined[idx + 1] == ']') {
+        if (rem == 2) return combined.substring(idx)
+        if (combined[idx + 2] == '8') {
+          if (rem == 3 || combined[idx + 3] == ';') return combined.substring(idx)
+        }
+      }
+      idx = combined.indexOf('\u001B', idx + 1)
+    }
+    return ""
   }
 
   private fun selectedText(): String {
@@ -694,5 +743,6 @@ private const val MAX_LINK_CANDIDATE_LENGTH = 2048
 private const val MAX_ACCESSIBLE_LINK_CANDIDATES = 32
 private const val OSC8_LINK_SCAN_CARRY_LENGTH = MAX_LINK_CANDIDATE_LENGTH + 128
 private val OSC8_LINK_PATTERN = Regex("\\u001B]8;[^;\\u0007\\u001B]*;([^\\u0007\\u001B]*)(?:\\u0007|\\u001B\\\\)")
+private val WHITESPACE_PATTERN = Regex("\\s+")
 private val LEADING_LINK_PUNCTUATION = setOf('<', '(', '[', '{', '"', '\'')
 private val TRAILING_LINK_PUNCTUATION = setOf('.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '"', '\'')

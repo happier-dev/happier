@@ -47,20 +47,69 @@ internal class ComposerChipSpan(
   private val style: () -> ComposerChipStyle,
   private val selected: () -> Boolean,
 ) : ReplacementSpan() {
+  // ReplacementSpan measurement and drawing run strictly on the Android UI thread; reusing these
+  // primitives eliminates per-frame JNI Paint/TextPaint/FontMetrics/RectF allocations and duplicate
+  // TextUtils.ellipsize / measureText work when tokens and paint metrics have not changed.
+  private val scratchTextPaint = TextPaint()
+  private val scratchMeasurePaint = Paint()
+  private val chipPaint = Paint()
+  private val glyphPaint = Paint()
+  private val chipBounds = RectF()
+  private val scratchFontMetricsInt = Paint.FontMetricsInt()
+  private val chipFontMetrics = Paint.FontMetrics()
+  private val glyphFontMetrics = Paint.FontMetrics()
+  private var cachedStyle: ComposerChipStyle? = null
+  private var cachedTextSize: Float = Float.NaN
+  private var cachedTextScaleX: Float = Float.NaN
+  private var cachedTypeface: Typeface? = null
+  private var cachedLabel: String = ""
+  private var cachedWidth: Int = 0
+
   init {
     if (Build.VERSION.SDK_INT >= 30) contentDescription = reference.accessibilityLabel
   }
 
-  private fun label(paint: Paint): String {
-    val tokens = style()
+  private fun ensureLayout(paint: Paint, tokens: ComposerChipStyle) {
+    val textSize = paint.textSize
+    val textScaleX = paint.textScaleX
+    val typeface = paint.typeface
+    if (
+      tokens == cachedStyle
+      && textSize == cachedTextSize
+      && textScaleX == cachedTextScaleX
+      && typeface == cachedTypeface
+    ) {
+      return
+    }
     val chrome = tokens.paddingLeft + tokens.paddingRight + tokens.glyphSize + tokens.gap
     val available = minOf(tokens.maxLabelWidth, (tokens.maxWidth - chrome).coerceAtLeast(0f))
-    return TextUtils.ellipsize(reference.label, TextPaint(paint).apply { typeface = tokens.typeface }, available, TextUtils.TruncateAt.END).toString()
+    scratchTextPaint.set(paint)
+    scratchTextPaint.typeface = tokens.typeface
+    val ellipsized = TextUtils.ellipsize(
+      reference.label,
+      scratchTextPaint,
+      available,
+      TextUtils.TruncateAt.END,
+    ).toString()
+    scratchMeasurePaint.set(paint)
+    scratchMeasurePaint.typeface = tokens.typeface
+    val measuredWidth = minOf(
+      tokens.maxWidth.toInt(),
+      ceil(scratchMeasurePaint.measureText(ellipsized) + chrome).toInt(),
+    )
+    cachedStyle = tokens
+    cachedTextSize = textSize
+    cachedTextScaleX = textScaleX
+    cachedTypeface = typeface
+    cachedLabel = ellipsized
+    cachedWidth = measuredWidth
   }
 
   override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
-    val metrics = paint.fontMetricsInt
-    val height = max(style().height, (metrics.descent - metrics.ascent).toFloat())
+    val tokens = style()
+    paint.getFontMetricsInt(scratchFontMetricsInt)
+    val metrics = scratchFontMetricsInt
+    val height = max(tokens.height, (metrics.descent - metrics.ascent).toFloat())
     fm?.apply {
       ascent = minOf(metrics.ascent, -ceil((height - metrics.descent + metrics.ascent) / 2 - metrics.ascent).toInt())
       descent = ascent + ceil(height).toInt()
@@ -68,53 +117,85 @@ internal class ComposerChipSpan(
       bottom = maxOf(metrics.bottom, descent)
       leading = metrics.leading
     }
-    val tokens = style()
-    return minOf(tokens.maxWidth.toInt(), ceil(Paint(paint).apply { typeface = tokens.typeface }.measureText(label(paint)) + tokens.paddingLeft + tokens.paddingRight + tokens.glyphSize + tokens.gap).toInt())
+    ensureLayout(paint, tokens)
+    return cachedWidth
   }
 
   override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int, x: Float, top: Int, y: Int, bottom: Int, paint: Paint) {
-    val width = getSize(paint, text, start, end, null).toFloat()
+    val tokens = style()
+    ensureLayout(paint, tokens)
+    val width = cachedWidth.toFloat()
     val save = canvas.save()
     canvas.clipRect(x, top.toFloat(), x + width, bottom.toFloat())
-    drawQuietInkChip(canvas, paint, label(paint), reference.glyph ?: "", x, y.toFloat(), width, style(), reference.state, selected())
+    drawQuietInkChip(
+      canvas = canvas,
+      sourcePaint = paint,
+      chipPaint = chipPaint,
+      glyphPaint = glyphPaint,
+      bounds = chipBounds,
+      chipFontMetrics = chipFontMetrics,
+      glyphFontMetrics = glyphFontMetrics,
+      label = cachedLabel,
+      glyph = reference.glyph ?: "",
+      x = x,
+      baseline = y.toFloat(),
+      width = width,
+      style = tokens,
+      state = reference.state,
+      selected = selected(),
+    )
     canvas.restoreToCount(save)
   }
 }
 
 /** One token-driven drawing seam for the composer surface's native art direction. */
 private fun drawQuietInkChip(
-  canvas: Canvas, sourcePaint: Paint, label: String, glyph: String, x: Float, baseline: Float,
-  width: Float, style: ComposerChipStyle, state: String, selected: Boolean,
+  canvas: Canvas,
+  sourcePaint: Paint,
+  chipPaint: Paint,
+  glyphPaint: Paint,
+  bounds: RectF,
+  chipFontMetrics: Paint.FontMetrics,
+  glyphFontMetrics: Paint.FontMetrics,
+  label: String,
+  glyph: String,
+  x: Float,
+  baseline: Float,
+  width: Float,
+  style: ComposerChipStyle,
+  state: String,
+  selected: Boolean,
 ) {
-  val paint = Paint(sourcePaint).apply { isAntiAlias = true }
-  paint.typeface = style.typeface
-  val metrics = paint.fontMetrics
-  val height = max(style.height, metrics.descent - metrics.ascent)
-  val center = baseline + (metrics.ascent + metrics.descent) / 2
-  val bounds = RectF(x, center - height / 2, x + width, center + height / 2)
-  paint.color = style.background
-  canvas.drawRoundRect(bounds, style.radius, style.radius, paint)
+  chipPaint.set(sourcePaint)
+  chipPaint.isAntiAlias = true
+  chipPaint.typeface = style.typeface
+  chipPaint.getFontMetrics(chipFontMetrics)
+  val height = max(style.height, chipFontMetrics.descent - chipFontMetrics.ascent)
+  val center = baseline + (chipFontMetrics.ascent + chipFontMetrics.descent) / 2
+  bounds.set(x, center - height / 2, x + width, center + height / 2)
+  chipPaint.color = style.background
+  canvas.drawRoundRect(bounds, style.radius, style.radius, chipPaint)
   if (selected) {
-    paint.color = style.selection
-    paint.style = Paint.Style.STROKE
-    paint.strokeWidth = sourcePaint.textSize / 14
-    canvas.drawRoundRect(bounds, style.radius, style.radius, paint)
-    paint.style = Paint.Style.FILL
+    chipPaint.color = style.selection
+    chipPaint.style = Paint.Style.STROKE
+    chipPaint.strokeWidth = sourcePaint.textSize / 14
+    canvas.drawRoundRect(bounds, style.radius, style.radius, chipPaint)
+    chipPaint.style = Paint.Style.FILL
   }
-  paint.color = when (state) {
+  chipPaint.color = when (state) {
     "removed", "unavailable" -> style.warning
     "pending", "pending-upload", "uploading" -> style.muted
     else -> style.foreground
   }
-  val glyphPaint = Paint(paint).apply {
-    textSize = style.glyphSize
-    typeface = Typeface.DEFAULT
-    color = when (state) {
-      "removed", "unavailable" -> style.warningGlyphForeground
-      "ready" -> style.glyphForeground
-      else -> paint.color
-    }
+  glyphPaint.set(chipPaint)
+  glyphPaint.textSize = style.glyphSize
+  glyphPaint.typeface = Typeface.DEFAULT
+  glyphPaint.color = when (state) {
+    "removed", "unavailable" -> style.warningGlyphForeground
+    "ready" -> style.glyphForeground
+    else -> chipPaint.color
   }
-  canvas.drawText(glyph, x + style.paddingLeft, center - (glyphPaint.fontMetrics.ascent + glyphPaint.fontMetrics.descent) / 2, glyphPaint)
-  canvas.drawText(label, x + style.paddingLeft + style.glyphSize + style.gap, baseline, paint)
+  glyphPaint.getFontMetrics(glyphFontMetrics)
+  canvas.drawText(glyph, x + style.paddingLeft, center - (glyphFontMetrics.ascent + glyphFontMetrics.descent) / 2, glyphPaint)
+  canvas.drawText(label, x + style.paddingLeft + style.glyphSize + style.gap, baseline, chipPaint)
 }

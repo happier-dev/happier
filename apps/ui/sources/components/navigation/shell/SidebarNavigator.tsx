@@ -109,22 +109,98 @@ export const SidebarNavigator = React.memo(function SidebarNavigator() {
     return <FullSidebarNavigator />;
 });
 
-const FullSidebarNavigator = React.memo(() => {
+type SidebarColumnActionState = Readonly<{
+    present: boolean;
+    visible: boolean;
+    available: boolean;
+    setVisible: (visible: boolean) => void;
+}>;
+
+type SidebarColumnResizeState = Readonly<{
+    collapseArmed: boolean;
+    overshootPx: number;
+    dragging: boolean;
+}>;
+
+type SidebarChromeSnapshot = Readonly<{
+    appShellState: AppShellColumnState;
+    projectsColumnActive: boolean;
+    peekEnabled: boolean;
+    peekCurrentId: string | null;
+    columnShown: boolean;
+    leftOffsetPx: number;
+    sidebarWidth: number;
+    columnResizeState: SidebarColumnResizeState;
+    rightPanelPlacement: ReturnType<typeof useLocalSetting<'rightPanelPlacement'>> | undefined;
+    titleStrip: React.ReactNode;
+    rail: React.ReactNode;
+    column: React.ReactNode;
+    peek: React.ReactNode;
+    catalog: readonly CompactAppDestination[];
+}>;
+
+const EMPTY_DESTINATIONS: readonly CompactAppDestination[] = Object.freeze([]);
+const PHONE_APP_SHELL_STATE: AppShellColumnState = Object.freeze({ present: false, columnVisible: false });
+const IDLE_COLUMN_RESIZE_STATE: SidebarColumnResizeState = Object.freeze({
+    collapseArmed: false,
+    overshootPx: 0,
+    dragging: false,
+});
+const PHONE_CHROME_SNAPSHOT: SidebarChromeSnapshot = Object.freeze({
+    appShellState: PHONE_APP_SHELL_STATE,
+    projectsColumnActive: false,
+    peekEnabled: false,
+    peekCurrentId: null,
+    columnShown: false,
+    leftOffsetPx: 0,
+    sidebarWidth: 0,
+    columnResizeState: IDLE_COLUMN_RESIZE_STATE,
+    rightPanelPlacement: undefined,
+    titleStrip: null,
+    rail: null,
+    column: null,
+    peek: null,
+    catalog: EMPTY_DESTINATIONS,
+});
+
+type SidebarChromeStore = Readonly<{
+    getSnapshot: () => SidebarChromeSnapshot;
+    setSnapshot: (next: SidebarChromeSnapshot) => void;
+    subscribe: (listener: () => void) => () => void;
+}>;
+
+function createSidebarChromeStore(): SidebarChromeStore {
+    let snapshot: SidebarChromeSnapshot = PHONE_CHROME_SNAPSHOT;
+    const listeners = new Set<() => void>();
+    return {
+        getSnapshot: () => snapshot,
+        setSnapshot: (next) => {
+            if (Object.is(snapshot, next)) return;
+            snapshot = next;
+            for (const listener of listeners) listener();
+        },
+        subscribe: (listener) => {
+            listeners.add(listener);
+            return () => { listeners.delete(listener); };
+        },
+    };
+}
+
+/**
+ * Desktop/tablet chrome controller mounted ONLY while `showSidebar || workspaceActive` is true.
+ * On phones (`!showSidebar && !workspaceActive`), none of these desktop/tablet subscriptions mount,
+ * eliminating per-navigation and per-resize rerenders above the retained phone route `<Stack>`.
+ */
+const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridge(props: Readonly<{
+    showSidebar: boolean;
+    workspaceActive: boolean;
+    chromeStore: SidebarChromeStore;
+    columnActionRef: React.MutableRefObject<SidebarColumnActionState>;
+    onSetColumnVisible: (visible: boolean) => void;
+}>) {
+    const { showSidebar, workspaceActive, chromeStore, columnActionRef, onSetColumnVisible } = props;
     const accountScope = useActiveServerAccountScope();
     const { execute, isCurrent } = useMountedActionExecution(accountScope);
-    // The route tree reads only whether the workspace hosts it; tab, title and sync
-    // changes reach the title strip and workspace shell leaves that read them.
-    const workspaceActive = useWorkspaceNavigationActive();
-    // The onboarding journey host owns the whole viewport until its session ends
-    // (visual spec v3 §5): the post-auth setup beats must never render beside the
-    // live app sidebar. Reuse the route-based sidebar-bypass seam rather than
-    // adding a parallel gate — this covers every authed path (in-session hinge,
-    // reload re-latch, replay) on every platform.
-    // The app shell (title strip, rail, the destination's column) stands around the routes on tablets
-    // and desktops once someone is signed in (lab `xrail-R1`).
-    const showSidebar = useWorkspaceShellEnabled();
-    // The title strip carries the top-row panes' tabs; the panes report where they sit under it.
-    const [workspaceBarGeometry] = React.useState(createWorkspaceBarGeometry);
     const { catalog, location } = useAppShellLocation();
     const column = location.column;
     const resolvePeekColumn = React.useCallback((destinationId: string): AppShellShownColumn | null => {
@@ -178,9 +254,6 @@ const FullSidebarNavigator = React.memo(() => {
         [columnShown, showSidebar],
     );
 
-    const handleSetColumnVisible = React.useCallback((visible: boolean) => {
-        getStorage().getState().applyLocalSettings({ sidebarCollapsed: !visible }, { source: 'ui' });
-    }, []);
     const requestSetColumnVisible = React.useCallback(async (visible: boolean) => {
         try {
             const result = await execute('shell.column.set', { visible }, { retainInvocation: true });
@@ -218,16 +291,9 @@ const FullSidebarNavigator = React.memo(() => {
     useKeyboardShortcutHandlers(React.useMemo(() => showSidebar && column.kind !== 'none'
         ? { 'shell.column.toggle': handleToggleColumn }
         : {}, [column.kind, handleToggleColumn, showSidebar]));
-    const columnActionRef = React.useRef({ present: showSidebar, visible: columnShown,
-        available: column.kind !== 'none', setVisible: handleSetColumnVisible });
-    React.useLayoutEffect(() => {
-        columnActionRef.current = { present: showSidebar, visible: columnShown,
-            available: column.kind !== 'none', setVisible: handleSetColumnVisible };
-    });
-    React.useEffect(() => registerShellColumnActionOwner('navigation', () => columnActionRef.current), []);
 
     const columnLandmark = React.useMemo(() => ({ role: 'navigation' as const, label: t('settingsKeyboard.paneRegions.navigation') }), []);
-    const columnContent = (
+    const columnContent = columnShown || sessionsMounted ? (
         <ResizableDockedPane
             widthPx={sidebarWidth}
             // The rows and the handle follow the column's rubber-banded edge, never paint past it.
@@ -263,22 +329,8 @@ const FullSidebarNavigator = React.memo(() => {
                 </AppShellPeekCovered>
             </View>
         </ResizableDockedPane>
-    );
+    ) : null;
 
-    // A sidebar resize re-renders this navigator on every pointer move; the route tree and the
-    // title strip keep their element identity so React stops here and the pages only reflow.
-    const routeStackPresented = !workspaceActive;
-    const routes = React.useMemo(() => <>
-        <View style={[{ flex: 1, minWidth: 0, minHeight: 0 }, !routeStackPresented && { display: 'none' }]}>
-            {/* Expo keeps this stack mounted to own route state while the workspace presents its body. */}
-            <PluginSurfaceFocusEligibilityProvider active={routeStackPresented} currentUiContextActive={routeStackPresented}>
-                <Stack screenOptions={ROUTE_STACK_OPTIONS} screenLayout={renderAppStackScreen} />
-            </PluginSurfaceFocusEligibilityProvider>
-        </View>
-        {routeStackPresented ? null : <WorkspaceShell catalog={catalog} />}
-        {/* The phone bar's one host mounts with whatever paints the page (the site rule is the portal's own). */}
-        <MobileBottomChromePortal site="shell" />
-    </>, [catalog, routeStackPresented]);
     const columnToggleAvailable = column.kind !== 'none';
     const titleStrip = React.useMemo(() => (showSidebar || workspaceActive ? (
         <ShellTitleStrip key="title-strip" columnVisible={columnShown}
@@ -286,33 +338,131 @@ const FullSidebarNavigator = React.memo(() => {
             catalog={catalog} />
     ) : null), [catalog, columnShown, columnToggleAvailable, handleToggleColumn, showSidebar, workspaceActive]);
 
+    const columnResizeState = React.useMemo<SidebarColumnResizeState>(() => (
+        foldAlignedSidebarWidthPx === null
+            ? { collapseArmed: sidebarCollapseArmed, overshootPx: sidebarOvershootPx, dragging: dragSidebarWidthPx !== null }
+            : IDLE_COLUMN_RESIZE_STATE
+    ), [dragSidebarWidthPx, foldAlignedSidebarWidthPx, sidebarCollapseArmed, sidebarOvershootPx]);
+
+    const rail = React.useMemo(() => (showSidebar ? <AppRail key="rail" /> : null), [showSidebar]);
+    const peekWidthPx = columnShown ? sidebarWidth : effectiveSidebarWidthPx;
+    const peek = React.useMemo(() => (showSidebar ? (
+        <AppShellPeekLayer
+            key="column-peek"
+            widthPx={peekWidthPx}
+            resolveColumn={resolvePeekColumn}
+            renderColumn={renderPeekColumn}
+        />
+    ) : null), [peekWidthPx, resolvePeekColumn, showSidebar]);
+
+    const projectsColumnActive = columnShown && column.kind === 'builtin' && column.id === 'projects';
+    const peekCurrentId = column.kind === 'none' ? null : location.railEntryId;
+    const nextSnapshot = React.useMemo<SidebarChromeSnapshot>(() => ({
+        appShellState,
+        projectsColumnActive,
+        peekEnabled: showSidebar,
+        peekCurrentId,
+        columnShown,
+        leftOffsetPx: shellLeftPx,
+        sidebarWidth,
+        columnResizeState,
+        rightPanelPlacement,
+        titleStrip,
+        rail,
+        column: columnContent,
+        peek,
+        catalog,
+    }), [
+        appShellState,
+        catalog,
+        columnContent,
+        columnResizeState,
+        columnShown,
+        peek,
+        peekCurrentId,
+        projectsColumnActive,
+        rail,
+        rightPanelPlacement,
+        shellLeftPx,
+        showSidebar,
+        sidebarWidth,
+        titleStrip,
+    ]);
+
+    React.useLayoutEffect(() => {
+        columnActionRef.current = {
+            present: showSidebar,
+            visible: columnShown,
+            available: column.kind !== 'none',
+            setVisible: onSetColumnVisible,
+        };
+        chromeStore.setSnapshot(nextSnapshot);
+    }, [chromeStore, column.kind, columnActionRef, columnShown, nextSnapshot, onSetColumnVisible, showSidebar]);
+
+    React.useLayoutEffect(() => () => {
+        columnActionRef.current = {
+            present: false,
+            visible: false,
+            available: false,
+            setVisible: onSetColumnVisible,
+        };
+        chromeStore.setSnapshot(PHONE_CHROME_SNAPSHOT);
+    }, [chromeStore, columnActionRef, onSetColumnVisible]);
+
+    return null;
+});
+
+const SidebarNavigatorShellFrame = React.memo(function SidebarNavigatorShellFrame(props: Readonly<{
+    showSidebar: boolean;
+    workspaceActive: boolean;
+    workspaceBarGeometry: ReturnType<typeof createWorkspaceBarGeometry>;
+    chromeStore: SidebarChromeStore;
+}>) {
+    const { showSidebar, workspaceActive, workspaceBarGeometry, chromeStore } = props;
+    const chrome = React.useSyncExternalStore(
+        chromeStore.subscribe,
+        chromeStore.getSnapshot,
+        chromeStore.getSnapshot,
+    );
+
+    // A sidebar resize re-renders this navigator on every pointer move; the route tree keeps its
+    // element identity so React stops here and the pages only reflow.
+    const routeStackPresented = !workspaceActive;
+    const routeStack = React.useMemo(() => (
+        <View style={[{ flex: 1, minWidth: 0, minHeight: 0 }, !routeStackPresented && { display: 'none' }]}>
+            {/* Expo keeps this stack mounted to own route state while the workspace presents its body. */}
+            <PluginSurfaceFocusEligibilityProvider active={routeStackPresented} currentUiContextActive={routeStackPresented}>
+                <Stack screenOptions={ROUTE_STACK_OPTIONS} screenLayout={renderAppStackScreen} />
+            </PluginSurfaceFocusEligibilityProvider>
+        </View>
+    ), [routeStackPresented]);
+
     // Dedicated presenter webviews own their paint; the app's sheet would fill their clear backing.
     // Responsive chrome changes geometry, never the ordinary route navigator or its ancestry.
     return (
-        <AppShellColumnContext.Provider value={appShellState}>
-        <ProjectsColumnModelProvider columnActive={columnShown && column.kind === 'builtin' && column.id === 'projects'}>
+        <AppShellColumnContext.Provider value={chrome.appShellState}>
+        <ProjectsColumnModelProvider columnActive={chrome.projectsColumnActive}>
         <WorkspaceBarGeometryContext.Provider value={workspaceBarGeometry}>
-        <AppShellPeekProvider enabled={showSidebar} currentId={column.kind === 'none' ? null : location.railEntryId} columnShown={columnShown}>
+        <AppShellPeekProvider enabled={chrome.peekEnabled} currentId={chrome.peekCurrentId} columnShown={chrome.columnShown}>
         <InboxSummaryProvider>
         <NavigatorSafeAreaBleed>
         <AppShellMaterialFrame
             showChrome={showSidebar}
             dragEnabled={showSidebar && Platform.OS === 'web' && isDesktopHost()}
-            leftOffsetPx={shellLeftPx}
-            sidebarWidth={sidebarWidth}
-            columnResizeState={foldAlignedSidebarWidthPx === null
-                ? { collapseArmed: sidebarCollapseArmed, overshootPx: sidebarOvershootPx, dragging: dragSidebarWidthPx !== null }
-                : { collapseArmed: false, overshootPx: 0, dragging: false }}
-            rightPanelPlacement={rightPanelPlacement}
-            titleStrip={titleStrip}
-            rail={showSidebar ? <AppRail key="rail" /> : null}
-            column={columnShown || sessionsMounted ? columnContent : null}
-            columnShown={columnShown}
-            peek={showSidebar ? <AppShellPeekLayer key="column-peek"
-                widthPx={columnShown ? sidebarWidth : effectiveSidebarWidthPx}
-                resolveColumn={resolvePeekColumn} renderColumn={renderPeekColumn} /> : null}
+            leftOffsetPx={chrome.leftOffsetPx}
+            sidebarWidth={chrome.sidebarWidth}
+            columnResizeState={chrome.columnResizeState}
+            rightPanelPlacement={chrome.rightPanelPlacement}
+            titleStrip={chrome.titleStrip}
+            rail={chrome.rail}
+            column={chrome.column}
+            columnShown={chrome.columnShown}
+            peek={chrome.peek}
         >
-            {routes}
+            {routeStack}
+            {routeStackPresented ? null : <WorkspaceShell catalog={chrome.catalog} />}
+            {/* The phone bar's one host mounts with whatever paints the page (the site rule is the portal's own). */}
+            <MobileBottomChromePortal site="shell" />
         </AppShellMaterialFrame>
         </NavigatorSafeAreaBleed>
         </InboxSummaryProvider>
@@ -320,5 +470,52 @@ const FullSidebarNavigator = React.memo(() => {
         </WorkspaceBarGeometryContext.Provider>
         </ProjectsColumnModelProvider>
         </AppShellColumnContext.Provider>
+    );
+});
+
+const FullSidebarNavigator = React.memo(() => {
+    // The route tree reads only whether the workspace hosts it; tab, title and sync
+    // changes reach the title strip and workspace shell leaves that read them.
+    const workspaceActive = useWorkspaceNavigationActive();
+    // The onboarding journey host owns the whole viewport until its session ends
+    // (visual spec v3 §5): the post-auth setup beats must never render beside the
+    // live app sidebar. Reuse the route-based sidebar-bypass seam rather than
+    // adding a parallel gate — this covers every authed path (in-session hinge,
+    // reload re-latch, replay) on every platform.
+    // The app shell (title strip, rail, the destination's column) stands around the routes on tablets
+    // and desktops once someone is signed in (lab `xrail-R1`).
+    const showSidebar = useWorkspaceShellEnabled();
+    // The title strip carries the top-row panes' tabs; the panes report where they sit under it.
+    const [workspaceBarGeometry] = React.useState(createWorkspaceBarGeometry);
+    const [chromeStore] = React.useState(createSidebarChromeStore);
+    const handleSetColumnVisible = React.useCallback((visible: boolean) => {
+        getStorage().getState().applyLocalSettings({ sidebarCollapsed: !visible }, { source: 'ui' });
+    }, []);
+    const columnActionRef = React.useRef<SidebarColumnActionState>({
+        present: false,
+        visible: false,
+        available: false,
+        setVisible: handleSetColumnVisible,
+    });
+    React.useEffect(() => registerShellColumnActionOwner('navigation', () => columnActionRef.current), []);
+
+    return (
+        <>
+            {showSidebar || workspaceActive ? (
+                <DesktopSidebarChromeBridge
+                    showSidebar={showSidebar}
+                    workspaceActive={workspaceActive}
+                    chromeStore={chromeStore}
+                    columnActionRef={columnActionRef}
+                    onSetColumnVisible={handleSetColumnVisible}
+                />
+            ) : null}
+            <SidebarNavigatorShellFrame
+                showSidebar={showSidebar}
+                workspaceActive={workspaceActive}
+                workspaceBarGeometry={workspaceBarGeometry}
+                chromeStore={chromeStore}
+            />
+        </>
     );
 });

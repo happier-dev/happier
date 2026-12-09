@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, Pressable, StyleSheet as RNStyleSheet, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
+import { Dimensions, Platform, Pressable, StyleSheet as RNStyleSheet, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
     useAnimatedReaction,
@@ -118,6 +118,30 @@ function finishSettle(value: { value: number }, to: number, reducedMotion: boole
     value.value = reducedMotion ? to : withSpring(to, reanimatedMotionTokens.spring.travel);
 }
 
+const SessionSwitcherScrim = React.memo(function SessionSwitcherScrim(props: Readonly<{
+    docked: boolean;
+    scrimStyle: React.ComponentProps<typeof Animated.View>['style'];
+    onClose: () => void;
+}>): React.ReactElement {
+    const { height: windowHeight } = useWindowDimensions();
+    return (
+        <Animated.View
+            pointerEvents={props.docked ? 'auto' : 'none'}
+            style={[styles.scrim, { height: windowHeight }, props.scrimStyle]}
+            testID={SESSION_SWITCHER_SCRIM_TEST_ID}
+        >
+            {props.docked ? (
+                <Pressable
+                    style={RNStyleSheet.absoluteFill}
+                    onPress={props.onClose}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('phoneNav.switcher.close')}
+                />
+            ) : null}
+        </Animated.View>
+    );
+});
+
 export function SessionSwitcherBand(props: Readonly<{
     sessionId: string;
     serverId: string | null;
@@ -126,7 +150,6 @@ export function SessionSwitcherBand(props: Readonly<{
 
     const router = useRouter();
     const inputEnabled = useSessionSwitcherInputEnabled();
-    const window = useWindowDimensions();
     const insets = useChromeSafeAreaInsets();
     const reducedMotion = useReducedMotionPreference();
     const barScrolls = useCockpitBarScrolls();
@@ -163,18 +186,21 @@ export function SessionSwitcherBand(props: Readonly<{
     const rowBottoms = useSharedValue<number[]>([]);
     const viewportHeight = useSharedValue(0);
     const contentHeight = useSharedValue(0);
-    const bandTop = useSharedValue(window.height);
+    const insetsTopRef = React.useRef(insets.top);
+    insetsTopRef.current = insets.top;
+    const bandTop = useSharedValue(Dimensions.get('window').height);
 
     const handleLayout = React.useCallback((event: LayoutChangeEvent) => {
-        bandTop.value = window.height - event.nativeEvent.layout.height;
-    }, [bandTop, window.height]);
+        bandTop.value = Dimensions.get('window').height - event.nativeEvent.layout.height;
+    }, [bandTop]);
 
     const measureViewport = React.useCallback((mode: SessionSwitcherMode, docked: boolean, content: number) => {
-        const bandHeight = window.height - bandTop.value;
+        const windowHeight = Dimensions.get('window').height;
+        const bandHeight = windowHeight - bandTop.value;
         const rise = mode === 'up' && !docked ? SESSION_SWITCHER_LOCK_PX * SESSION_SWITCHER_LIFT_GAIN : 0;
-        const room = window.height - insets.top - bandHeight - PANEL_GAP - rise - PEEK_ROOM;
+        const room = windowHeight - insetsTopRef.current - bandHeight - PANEL_GAP - rise - PEEK_ROOM;
         return Math.max(Math.min(MIN_VIEWPORT, content), Math.min(content + (docked ? SESSION_SWITCHER_DOCKED_HEADER_HEIGHT : 0), room));
-    }, [bandTop, insets.top, window.height]);
+    }, [bandTop]);
 
     const prepare = React.useCallback(() => {
         if (closeTimerRef.current) { clearTimeout(closeTimerRef.current); closeTimerRef.current = null; }
@@ -334,6 +360,25 @@ export function SessionSwitcherBand(props: Readonly<{
         if (previous != null && at !== previous) scheduleOnRN(selectIndex, at);
     }, [selectIndex]);
 
+    const startPanelRef = React.useRef(startPanel);
+    startPanelRef.current = startPanel;
+    const invokeStartPanel = React.useCallback((mode: SessionSwitcherMode, sideHaptics: boolean) => {
+        startPanelRef.current(mode, sideHaptics);
+    }, []);
+    const finishRef = React.useRef(finish);
+    finishRef.current = finish;
+    const invokeFinish = React.useCallback(
+        (kind: 'open' | 'flick' | 'dock' | 'cancel', at: number, direction: SessionNavigationDirection | null) => {
+            finishRef.current(kind, at, direction);
+        },
+        [],
+    );
+    const lockReachedRef = React.useRef(lockReached);
+    lockReachedRef.current = lockReached;
+    const invokeLockReached = React.useCallback(() => {
+        lockReachedRef.current();
+    }, []);
+
     const settings = React.useMemo(() => ({
         sideways: sidewaysEnabled, dragUp: dragUpEnabled, flick: flickEnabled, holdToDock: holdEnabled,
     }), [dragUpEnabled, flickEnabled, holdEnabled, sidewaysEnabled]);
@@ -383,7 +428,7 @@ export function SessionSwitcherBand(props: Readonly<{
                     scroll.value = 0;
                     ghost.value = 1;
                     finishSettle(open, 1, reducedMotion);
-                    scheduleOnRN(startPanel, start.direction, true);
+                    scheduleOnRN(invokeStartPanel, start.direction, true);
                     return;
                 }
                 if (start.phase === 'lift') {
@@ -391,7 +436,7 @@ export function SessionSwitcherBand(props: Readonly<{
                     count.value = countUp.value;
                     index.value = countUp.value > 0 ? 0 : -1;
                     scroll.value = 0;
-                    scheduleOnRN(startPanel, 'up', false);
+                    scheduleOnRN(invokeStartPanel, 'up', false);
                     return;
                 }
                 phase.value = start.phase;
@@ -415,7 +460,7 @@ export function SessionSwitcherBand(props: Readonly<{
                         anchorY.value = event.absoluteY;
                         anchorIndex.value = 0;
                         lastY.value = event.absoluteY;
-                        scheduleOnRN(lockReached);
+                        scheduleOnRN(invokeLockReached);
                     }
                     return;
                 }
@@ -437,7 +482,7 @@ export function SessionSwitcherBand(props: Readonly<{
                 });
                 phase.value = 'idle';
                 scheduleOnRN(
-                    finish,
+                    invokeFinish,
                     release.kind,
                     release.kind === 'open' ? release.index : 0,
                     release.kind === 'flick' ? release.direction : null,
@@ -448,7 +493,7 @@ export function SessionSwitcherBand(props: Readonly<{
                 // A stroke the system took away before it ended still has to put everything back.
                 if (!success && phase.value !== 'idle' && phase.value !== 'held') {
                     phase.value = 'idle';
-                    scheduleOnRN(finish, 'cancel', 0, null);
+                    scheduleOnRN(invokeFinish, 'cancel', 0, null);
                 }
             });
         if (barScrolls) {
@@ -474,14 +519,14 @@ export function SessionSwitcherBand(props: Readonly<{
                 'worklet';
                 if (success && phase.value === 'held') {
                     phase.value = 'idle';
-                    scheduleOnRN(finish, 'dock', 0, null);
+                    scheduleOnRN(invokeFinish, 'dock', 0, null);
                 }
             });
         return Gesture.Simultaneous(pan, hold);
     }, [
-        anchorIndex, anchorY, barScrolls, contentHeight, count, countNext, countPrevious, countUp, finish, gestureEnabled,
-        ghost, holdEnabled, index, lastY, lift, lockReached, maxAbsX, open, phase, reducedMotion, rowBottoms,
-        reveal, scroll, scrubbed, settings, startPanel, viewportHeight,
+        anchorIndex, anchorY, barScrolls, contentHeight, count, countNext, countPrevious, countUp, invokeFinish, gestureEnabled,
+        ghost, holdEnabled, index, lastY, lift, invokeLockReached, maxAbsX, open, phase, reducedMotion, rowBottoms,
+        reveal, scroll, scrubbed, settings, invokeStartPanel, viewportHeight,
     ]);
 
     // Docked, the list scrolls by dragging; a drag that moves cancels the row press under it.
@@ -521,20 +566,11 @@ export function SessionSwitcherBand(props: Readonly<{
         <SessionSwitcherBandContext.Provider value={controls}>
             <View onLayout={handleLayout} pointerEvents="box-none">
                 {panel ? (
-                    <Animated.View
-                        pointerEvents={panel.docked ? 'auto' : 'none'}
-                        style={[styles.scrim, { height: window.height }, scrimStyle]}
-                        testID={SESSION_SWITCHER_SCRIM_TEST_ID}
-                    >
-                        {panel.docked ? (
-                            <Pressable
-                                style={RNStyleSheet.absoluteFill}
-                                onPress={closeNow}
-                                accessibilityRole="button"
-                                accessibilityLabel={t('phoneNav.switcher.close')}
-                            />
-                        ) : null}
-                    </Animated.View>
+                    <SessionSwitcherScrim
+                        docked={panel.docked}
+                        scrimStyle={scrimStyle}
+                        onClose={closeNow}
+                    />
                 ) : null}
                 <GestureDetector gesture={gesture}>
                     <Animated.View pointerEvents="box-none" style={barStyle}>
