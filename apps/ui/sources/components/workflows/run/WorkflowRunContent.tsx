@@ -51,6 +51,7 @@ import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { Item } from '@/components/ui/lists/Item';
+import { TechnicalDetailsDisclosure, type TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
@@ -382,6 +383,7 @@ export type WorkflowRunContentProps = Readonly<{
      * problem owner so a wait does not assertively interrupt a screen reader.
      */
     errorSemantics?: 'alert' | 'status';
+    errorDetails?: readonly TechnicalDetailsLine[];
     /** Re-run the screen's one canonical detail/index/attention load. */
     onReload?: () => void;
     reloadLabel?: string;
@@ -1657,6 +1659,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                         {props.errorLabel}
                     </Text>
                 )}
+                {props.errorDetails?.length ? (
+                    <TechnicalDetailsDisclosure testID={`${testIDPrefix}-error-details`}
+                        title={t('approvals.technicalDetails')} lines={props.errorDetails} />
+                ) : null}
                 {props.onReload === undefined ? null : (
                     <ToolbarButton
                         testID={`${testIDPrefix}-reload`}

@@ -349,13 +349,73 @@ describe("W12-J server Workflow SQL portable-bind and cost contracts (sqlite)", 
         expect(summaries.summaries).toHaveLength(1);
         expect(summaries.summaries[0]?.lastRun?.runId).toBe(runId);
 
-        const listed = await listWorkflowRuns({
-            accountId: viewerId,
-            projection: "membership",
-            limit: 10,
-            pageByteLimit: 64_000,
+        const ownRunId = randomUUID();
+        const privateRunId = randomUUID();
+        const runFacts = { originKind: "direct", causeKind: null, state: "succeeded", scheduledAt: now, dueAt: now,
+            startedAt: now, finishedAt: now, sourceArtifactId: targetWorkflowId, workflowCustodyState: "settled",
+            workflowAcceptedSnapshotEnvelope: "accepted" } as const;
+        await db.automationRun.create({ data: {
+            ...runFacts, id: privateRunId, accountId: ownerId, createdAt: new Date(now.getTime() + 2_000),
+            assignments: { create: { machineId, priority: 0 } },
+        } });
+        await db.automationRun.create({ data: {
+            ...runFacts, id: ownRunId, accountId: viewerId, createdAt: new Date(0), visibleTeamId: team.id,
+            assignments: { create: { machineId, priority: 0 } },
+        } });
+        const automation = await db.automation.create({ data: {
+            accountId: ownerId, name: "Run summary", templateCiphertext: "{}", templateVersion: 1,
+        } });
+        const automationRunId = randomUUID();
+        await db.automationRun.create({ data: {
+            ...runFacts, id: automationRunId, accountId: ownerId, visibleTeamId: team.id,
+            originKind: "automation", causeKind: "manual", automationId: automation.id, state: "failed",
+            causeOccurredAt: now, createdAt: new Date(now.getTime() + 1_000),
+            assignments: { create: { machineId, priority: 0 } },
+        } });
+        const grantReads: string[][] = [];
+        const authorityReads: string[] = [];
+        const stop = observeSqliteRequests({
+            before: request => {
+                if (request.model && ["TeamMembership", "Artifact", "ArtifactGrant"].includes(request.model)
+                    && request.action.startsWith("find")) authorityReads.push(request.model);
+            },
+            after: (request, result) => {
+                if (request.model === "ArtifactGrant" && request.action === "findMany" && Array.isArray(result)) {
+                    grantReads.push(result.flatMap(row => typeof row.artifactId === "string" ? [row.artifactId] : []));
+                }
+            },
         });
-        expect(listed.runs.some((r) => r.id === runId)).toBe(true);
+        try {
+            const query = { accountId: viewerId, projection: "membership", states: ["succeeded"], limit: 1, pageByteLimit: 64_000 } as const;
+            const own = await listWorkflowRuns({ ...query, sourceArtifactId: targetWorkflowId, starter: "current_account" });
+            expect(own.runs.map(run => run.id)).toEqual([ownRunId]);
+            const full = await listWorkflowRuns({ ...query, projection: undefined, sourceArtifactId: targetWorkflowId, starter: "current_account" });
+            expect(full.keyCensusByRunId[ownRunId]?.access).toBe("owner");
+            const ownerAuthorityReads = authorityReads.splice(0);
+            grantReads.length = 0;
+            const first = await listWorkflowRuns(query);
+            expect(first.runs.map(run => run.id)).toEqual([runId]);
+            expect(first.nextCursor).toBeDefined();
+            const queriedGrantSources = [...new Set(grantReads.flat())];
+            const next = await listWorkflowRuns({ ...query, cursor: first.nextCursor });
+            expect(next.runs.map(run => run.id)).toEqual([ownRunId]);
+            grantReads.length = 0;
+            const mixedSummary = await summarizeWorkflowRuns({
+                accountId: viewerId, sourceArtifactIds: [targetWorkflowId], recent: 1,
+                automationIds: [automation.id], pageByteLimit: 64_000,
+            });
+            expect(mixedSummary.summaries[0]?.recent[0]?.runId).toBe(automationRunId);
+            expect(mixedSummary.automationSummaries[0]?.lastRun?.id).toBe(automationRunId);
+            const summaryGrantSources = [...new Set(grantReads.flat())];
+            await db.teamMembership.updateMany({ where: { accountId: viewerId, teamId: team.id }, data: { status: "suspended" } });
+            const revoked = await listWorkflowRuns(query);
+            expect(revoked.runs.map(run => run.id)).toEqual([ownRunId]);
+            expect({ ownerAuthorityReads, queriedGrantSources, summaryGrantSources }).toEqual({
+                ownerAuthorityReads: [], queriedGrantSources: [targetWorkflowId], summaryGrantSources: [targetWorkflowId],
+            });
+        } finally {
+            stop();
+        }
     });
 
     it("resolves key projection for >=150 (and >999) team members on SQLite without bind overflow", async () => {

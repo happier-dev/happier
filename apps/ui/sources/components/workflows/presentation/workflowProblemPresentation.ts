@@ -19,7 +19,8 @@ import { discussionFailureLabel } from '@/components/discussions/discussionFailu
 import { formatExactTurnAutomationError } from '@/components/automations/automationErrorFormatting';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
-import { describeActionExecutionPrerequisite } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { describeActionExecutionPrerequisite, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 /**
  * The one place a Workflow failure becomes something a person can read.
@@ -242,20 +243,22 @@ const GENERIC_SHAPE: WorkflowProblemShape = {
     accessibilitySemantics: 'alert',
 };
 
-/**
- * The localized state for anything a workflow Action threw.
- *
- * A failure with no recognized workflow code — a transport error, an aborted
- * request, a thrown `Error` from somewhere else — stays generic and keeps
- * `code: null`, because inventing a workflow meaning for it would be the
- * fabricated-code defect rather than the discarded-code one.
- */
+/** Localize Workflow repairs and preserve shared Action refusals with their diagnostics. */
 export function resolveWorkflowProblemPresentation(
     error: unknown,
     scope?: 'run',
     target?: Readonly<{ machineName?: string | null }>,
 ): WorkflowProblemPresentation {
     const problem = resolveWorkflowProblemCopy(error, scope);
+    const actionFailure = error instanceof WorkflowActionError ? error.actionFailure : undefined;
+    if (problem.code === null && problem.repair === 'retry' && actionFailure) {
+        const presented = presentActionExecutionFailure(actionFailure, problem.message, { closedCodesOnly: true });
+        const refused = isActionTurnedOffErrorCode(actionFailure.errorCode)
+            || describeActionExecutionPrerequisite(actionFailure.errorCode) !== null
+            || actionFailure.failureCause?.phase === 'execution_authorization';
+        return { ...problem, message: presented.reason, technicalDetails: presented.technicalDetails,
+            ...(refused ? { repair: 'none', repairLabel: null } as const : {}) };
+    }
     const authorization = error instanceof WorkflowActionError
         ? ExternalActionHttpErrorSchema.safeParse(error.rawDetails) : null;
     const authorizationPhase = authorization?.success && 'authorizationRefusal' in authorization.data
@@ -272,6 +275,8 @@ export function resolveWorkflowProblemPresentation(
             ? { message: `${target.machineName}: ${problem.message}` } : {}),
         technicalDetails: [
         { key: 'code', label: t('workflows.run.technical.failureCode'), value: technicalCode },
+        ...(error instanceof WorkflowActionError && error.requestId ? [{ key: 'requestId',
+            label: t('approvals.failureTechnicalLabels.requestId'), value: error.requestId }] : []),
         ...(authorizationPhase ? [{ key: 'authorization-phase',
             label: t('approvals.failureTechnicalLabels.causePhase'), value: authorizationPhase }] : []),
         ...(details && 'reason' in details && typeof details.reason === 'string'

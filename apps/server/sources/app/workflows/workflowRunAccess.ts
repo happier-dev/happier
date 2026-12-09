@@ -153,69 +153,49 @@ async function readGrantedTeamIdsInTx(tx: Tx, sourceArtifactId: string, candidat
     return grantedTeamIds;
 }
 
+export type WorkflowRunAudiencePair = Readonly<{ sourceArtifactId: string; visibleTeamId: string }>;
+
 /** Collection adapters consume these same source grants and live memberships. */
 export async function resolveWorkflowRunVisibilityScopesInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string; sourceArtifactIds?: readonly string[];
-}>): Promise<ReadonlyArray<Readonly<{ sourceArtifactId: string; visibleTeamIds: readonly string[] }>>> {
-    const uniqueSourceIds = input.sourceArtifactIds === undefined ? undefined : [...new Set(input.sourceArtifactIds)];
-    if (uniqueSourceIds !== undefined && uniqueSourceIds.length === 0) return [];
-    const liveTeamIdSet = new Set<string>();
-    if (uniqueSourceIds === undefined) {
-        const memberships = await resolveTeamMembershipContextsInTx(tx, { where: { accountId: input.actorAccountId } });
-        for (const membership of memberships) {
-            if (membership.effective) liveTeamIdSet.add(membership.teamId);
-        }
-    } else {
-        for (const sourceChunk of portableQueryChunks({ values: uniqueSourceIds, bindingsPerValue: 1, fixedBindings: 4 })) {
-            const memberships = await resolveTeamMembershipContextsInTx(tx, { where: {
-                accountId: input.actorAccountId,
-                team: { artifactGrants: { some: { artifactId: { in: [...sourceChunk] } } } },
-            } });
-            for (const membership of memberships) {
-                if (membership.effective) liveTeamIdSet.add(membership.teamId);
-            }
-        }
-    }
-    const liveTeamIds = [...liveTeamIdSet];
-    if (liveTeamIds.length === 0) return [];
-    // Discover from live workflow-eligible grants even when the caller filters by Run,
-    // trigger, lifecycle or no source at all. A source filter narrows this same audience.
+    actorAccountId: string;
+} & ({ sourceArtifactIds?: readonly string[]; candidatePairs?: never }
+    | { candidatePairs: readonly WorkflowRunAudiencePair[]; sourceArtifactIds?: never })>):
+    Promise<ReadonlyArray<Readonly<{ sourceArtifactId: string; visibleTeamIds: readonly string[] }>>> {
     const artifactFilter: Prisma.ArtifactWhereInput = {
         deletedAt: null,
         OR: [{ kind: null }, { kind: { in: [...WORKFLOW_ARTIFACT_STORED_KINDS] } }],
     };
     const fixedBindings = WORKFLOW_ARTIFACT_STORED_KINDS.length + 4;
-    const teamsBySource = new Map<string, string[]>();
-    const recordGrants = (grants: readonly { artifactId: string; teamId: string | null }[]) => {
-        for (const grant of grants) {
-            if (!grant.teamId) continue;
-            const teams = teamsBySource.get(grant.artifactId) ?? [];
-            teams.push(grant.teamId);
-            teamsBySource.set(grant.artifactId, teams);
-        }
-    };
-    const outerTeamBindingsPerValue = uniqueSourceIds === undefined ? 1 : 2;
-    for (const teamChunk of portableQueryChunks({ values: liveTeamIds, bindingsPerValue: outerTeamBindingsPerValue, fixedBindings })) {
-        if (uniqueSourceIds === undefined) {
-            recordGrants(await tx.artifactGrant.findMany({
-                where: { principalKind: 'team', teamId: { in: [...teamChunk] }, artifact: artifactFilter },
+    const selections = input.candidatePairs !== undefined
+        ? portableQueryChunks({ values: input.candidatePairs, bindingsPerValue: 3, fixedBindings }).map(chunk => ({
+            where: { OR: chunk.map(pair => ({ artifactId: pair.sourceArtifactId, teamId: pair.visibleTeamId })) },
+            bindings: chunk.length * 2,
+            teamIds: [...new Set(chunk.map(pair => pair.visibleTeamId))],
+        }))
+        : input.sourceArtifactIds !== undefined
+            ? portableQueryChunks({ values: [...new Set(input.sourceArtifactIds)], bindingsPerValue: 2, fixedBindings }).map(chunk => ({
+                where: { artifactId: { in: [...chunk] } },
+                bindings: chunk.length,
+                teamIds: undefined,
+            }))
+            : [{ where: undefined, bindings: 0, teamIds: undefined }];
+    const teamsBySource = new Map<string, Set<string>>();
+    for (const { where, bindings, teamIds } of selections) {
+        const memberships = await resolveTeamMembershipContextsInTx(tx, { where: {
+            accountId: input.actorAccountId,
+            ...(teamIds ? { teamId: { in: teamIds } } : where ? { team: { artifactGrants: { some: where } } } : {}),
+        } });
+        const liveTeamIds = [...new Set(memberships.filter(membership => membership.effective).map(membership => membership.teamId))];
+        for (const teamChunk of portableQueryChunks({ values: liveTeamIds, bindingsPerValue: 1, fixedBindings: fixedBindings + bindings })) {
+            const grants = await tx.artifactGrant.findMany({
+                where: { ...where, principalKind: 'team', teamId: { in: [...teamChunk] }, artifact: artifactFilter },
                 select: { artifactId: true, teamId: true },
-            }));
-        } else {
-            for (const sourceChunk of portableQueryChunks({
-                values: uniqueSourceIds,
-                bindingsPerValue: 1,
-                fixedBindings: fixedBindings + teamChunk.length,
-            })) {
-                recordGrants(await tx.artifactGrant.findMany({
-                    where: {
-                        principalKind: 'team',
-                        teamId: { in: [...teamChunk] },
-                        artifactId: { in: [...sourceChunk] },
-                        artifact: artifactFilter,
-                    },
-                    select: { artifactId: true, teamId: true },
-                }));
+            });
+            for (const { artifactId, teamId } of grants) {
+                if (!teamId) continue;
+                const teams = teamsBySource.get(artifactId) ?? new Set<string>();
+                teams.add(teamId);
+                teamsBySource.set(artifactId, teams);
             }
         }
     }
@@ -224,7 +204,7 @@ export async function resolveWorkflowRunVisibilityScopesInTx(tx: Tx, input: Read
         actorAccountId: input.actorAccountId, artifactIds: [...teamsBySource.keys()],
     });
     return [...teamsBySource].filter(([sourceArtifactId]) => accessibleIds.has(sourceArtifactId))
-        .map(([sourceArtifactId, visibleTeamIds]) => ({ sourceArtifactId, visibleTeamIds }));
+        .map(([sourceArtifactId, visibleTeamIds]) => ({ sourceArtifactId, visibleTeamIds: [...visibleTeamIds] }));
 }
 /** Authorize references to already-selected Runs in one audience batch, with no Run rereads. */
 export async function resolveReadableWorkflowRunIdsInTx(tx: Tx, actorAccountId: string,
@@ -654,7 +634,7 @@ export async function readWorkflowRunKeyProjectionsInTx(tx: Tx, input: Readonly<
 }
 
 /** Use the Run facts captured in this page's snapshot; retain admitted authority and Account identity across pages. */
-export function createWorkflowRunKeyProjectionReader(actorAccountId: string):
+export function createWorkflowRunKeyProjectionReader(actorAccountId: string, recipients: "audience" | "caller" = "audience"):
     (tx: Tx, rows: readonly (RunAudienceFacts & { id: string })[]) => Promise<Map<string, WorkflowRunRecipientCensusResponseV1>> {
     const authorityByFacts = new Map<string, Promise<{ access: WorkflowRunAccess; audience: Set<string> }>>();
     const accountsById = new Map<string, RecipientReadinessRow & { seq: number }>();
@@ -738,7 +718,8 @@ export function createWorkflowRunKeyProjectionReader(actorAccountId: string):
                     const access = accessByKey.get(key);
                     if (access) admittedEntries.push({ key, row, access });
                 }
-                const audiences = admittedEntries.length === 1
+                const audiences = recipients === "caller" ? admittedEntries.map(() => [actorAccountId])
+                    : admittedEntries.length === 1
                     ? [await audienceFromFactsInTx(tx, admittedEntries[0]!.row, { teamGrantVerified: admittedEntries[0]!.access.level !== "owner" })]
                     : await resolveWorkflowRunAdmissionRecipientAccountIdsBatchInTx(
                         tx,

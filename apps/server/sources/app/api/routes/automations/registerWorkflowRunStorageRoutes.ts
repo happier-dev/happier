@@ -202,7 +202,6 @@ export function registerWorkflowRunStorageRoutes(
             const lifecyclePoolSelections = app.machineDaemonPresence && app.forwardRpcForUser && (
                 body.operation === 'accepted-snapshot.resolve' || body.operation === 'pause' || body.operation === 'resume'
                 || body.operation === 'cancel' || body.operation === 'origin-input.withdrawn'
-                || body.operation === 'invocations.fact'
                 || body.operation === 'invocations.publish_draft' || body.operation === 'invocations.complete_review'
                 || body.operation === 'transition' || body.operation === 'invocations.recover')
                 ? await prepareWorkflowRunLifecyclePoolSelections({ runId: body.runId,
@@ -264,14 +263,18 @@ export function registerWorkflowRunStorageRoutes(
                 case "invocations.get": return await getWorkflowRunInvocation({ accountId: request.userId, runId: body.runId, invocationId: body.invocationId });
                 case "invocations.current": return await getCurrentWorkflowRunInvocation({ accountId: request.userId, runId: body.runId, parentRecordId: body.parentRecordId, memberOrdinal: BigInt(body.memberOrdinal) });
                 case "invocations.fact": {
-                    const fact = { accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId, lifecyclePoolSelections,
+                    const { machineDaemonPresence: io, forwardRpcForUser } = app;
+                    const prepareLifecyclePools = io && forwardRpcForUser
+                        ? () => prepareWorkflowRunLifecyclePoolSelections({ runId: body.runId, io, forwardRpcForUser })
+                        : undefined;
+                    const fact = { accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId,
                         accountCurrentness: body.accountCurrentness, cancelCleanup: body.cancelCleanup, invocationId: body.invocationId,
                         invocationAttempt: BigInt(body.invocationAttempt), expectedContentRevision: BigInt(body.expectedContentRevision), expectedLifecycle: body.expectedLifecycle,
                         lifecycle: body.lifecycle, contentEnvelope: body.contentEnvelope,
                         ...(body.destinationWrites ? { destinationWrites: body.destinationWrites } : {}),
                         ...(body.discussionRound ? { discussionRound: body.discussionRound } : {}) };
                     if (body.expectedRevision !== undefined && body.resolution !== undefined) {
-                        return await commitWorkflowInvocationFact({ ...fact, expectedRevision: body.expectedRevision, resolution: body.resolution });
+                        return await commitWorkflowInvocationFact({ ...fact, expectedRevision: body.expectedRevision, resolution: body.resolution }, prepareLifecyclePools);
                     }
                     if (body.parentAttempt === undefined || body.resolution === "root_list_progress") throw new WorkflowRunServiceError("invalid_input");
                     return await commitWorkflowInvocationFact({ ...fact, parentAttempt: body.parentAttempt,
@@ -284,7 +287,7 @@ export function registerWorkflowRunStorageRoutes(
                             expectedLifecycle: body.rootProgress.expectedLifecycle,
                             contentEnvelope: body.rootProgress.contentEnvelope,
                             ...(body.rootProgress.destinationWrites ? { destinationWrites: body.rootProgress.destinationWrites } : {}),
-                        } } : {}) });
+                        } } : {}) }, prepareLifecyclePools);
                 }
                 case "invocations.publish_draft": return await publishWorkflowInvocationDraft({ ...body, accountId: request.userId, invocationAttempt: BigInt(body.invocationAttempt), expectedContentRevision: BigInt(body.expectedContentRevision), lifecyclePoolSelections });
                 case "invocations.complete_review": return await completeWorkflowInvocationReview({ ...body, accountId: request.userId, invocationAttempt: BigInt(body.invocationAttempt), expectedContentRevision: BigInt(body.expectedContentRevision), lifecyclePoolSelections });

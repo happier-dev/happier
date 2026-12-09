@@ -127,14 +127,13 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow audien
             .rejects.toMatchObject({ code: 'invalid_input' });
     });
 
-    it.each([undefined, 'required'] as const)('admits default lists with attention=%s in set reads even without Runs', async attention => {
+    it.each([undefined, 'required'] as const)('skips source access for default lists with attention=%s and no matching Runs', async attention => {
         const f = await fixture();
         const read = async (projection?: 'membership') => {
             queries.length = 0;
             const page = await listWorkflowRuns({ accountId: f.viewer.id, ...(attention ? { attention } : {}),
                 ...(projection ? { projection } : {}), pageByteLimit: 1_000_000 });
-            return { page, accessStatements: sourceReads().length,
-                maxBindings: Math.max(0, ...sourceReads().map(query => (JSON.parse(query.params) as unknown[]).length)) };
+            return { page, accessStatements: sourceReads().length };
         };
         const one = await read();
         const additionalIds = Array.from({ length: 100 }, () => randomUUID());
@@ -143,10 +142,10 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow audien
             accessLevel: 'view', createdByAccountId: f.owner.id })) });
         const many = await read();
         console.info('WORKFLOW_DEFAULT_SOURCE_SQL', JSON.stringify({ attention, sources: 101,
-            one: one.accessStatements, many: many.accessStatements, maxBindings: many.maxBindings }));
+            one: one.accessStatements, many: many.accessStatements }));
         expect(one.page.runs).toEqual([]);
         expect(many.page.runs).toEqual([]);
-        expect(one.accessStatements).toBe(1);
+        expect(one.accessStatements).toBe(0);
         expect(many.accessStatements).toBe(one.accessStatements);
 
         const overflowIds = Array.from({ length: 900 }, () => randomUUID());
@@ -155,10 +154,9 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow audien
             accessLevel: 'view', createdByAccountId: f.owner.id })) });
         const overflow = await read();
         console.info('WORKFLOW_DEFAULT_SOURCE_BIND_SQL', JSON.stringify({ attention, sources: 1001,
-            statements: overflow.accessStatements, maxBindings: overflow.maxBindings }));
+            statements: overflow.accessStatements }));
         expect(overflow.page.runs).toEqual([]);
-        expect(overflow.accessStatements).toBe(2);
-        expect(overflow.maxBindings).toBeLessThanOrEqual(999);
+        expect(overflow.accessStatements).toBe(0);
         const scopes = await inTx(tx => resolveWorkflowRunVisibilityScopesInTx(tx, { actorAccountId: f.viewer.id }));
         expect(new Set(scopes.map(scope => scope.sourceArtifactId)))
             .toEqual(new Set([f.sourceArtifactId, ...additionalIds, ...overflowIds]));
@@ -215,7 +213,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow audien
         expect(many.runFactReads).toBe(one.runFactReads);
     });
 
-    it('selects Discussion Runs before pagination in one indexed PostgreSQL read', async () => {
+    it('limits audience discovery and indexed pagination to the selected Discussion Runs', async () => {
         const f = await fixture();
         const [selectedId, unrelatedId] = await f.createRuns(2);
         const discussionId = randomUUID();
@@ -229,7 +227,11 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow audien
         const reads = queries.filter(query => /^SELECT\b/.test(query.query.trimStart())
             && /FROM\s+"public"\."AutomationRun"(?:\s|$)/.test(query.query)
             && /"originDiscussionId"\s*=/.test(query.query));
-        expect(reads).toHaveLength(1);
+        const [audience, capture] = reads;
+        expect(reads).toHaveLength(2);
+        expect(audience?.query).toContain('GROUP BY');
+        expect(audience?.query).not.toMatch(/"(?:workflowAcceptedSnapshotEnvelope|workflowDisplaySummaryEnvelope)"/);
+        expect(capture?.query).toMatch(/ORDER BY.*"createdAt"/s);
         const plan = await db.$transaction(async tx => {
             await tx.$executeRawUnsafe('SET LOCAL enable_seqscan = off');
             return tx.$queryRawUnsafe<Array<{ 'QUERY PLAN': string }>>(

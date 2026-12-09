@@ -90,8 +90,13 @@ it.each([false, true])('prefills with one starter-scoped page despite newer team
         if (input.operation === 'list' && 'request' in input && input.request && typeof input.request === 'object') {
             // Model several teammate pages ahead of the starter's retained Run.
             const request = input.request;
-            if ('starter' in request && request.starter === 'current_account') return { body: hasOwnRun ? ownPage
-                : { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } };
+            if ('starter' in request && request.starter === 'current_account') {
+                if ('projection' in request && request.projection === 'membership') return { body: {
+                    projection: 'membership', runs: hasOwnRun ? [own] : [],
+                    acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, rootProgressByRunId: {},
+                } };
+                return { body: hasOwnRun ? ownPage : { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } };
+            }
             if (!('cursor' in request)) return { body: { ...teammatePage, nextCursor: 'teammate-page-2' } };
             if (request.cursor === 'teammate-page-2') return { body: { ...teammatePage, nextCursor: 'own-page' } };
             return { body: hasOwnRun ? ownPage : { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } };
@@ -109,7 +114,7 @@ it.each([false, true])('prefills with one starter-scoped page despite newer team
     const listRequests = requests().filter(request => request !== null);
     expect(listRequests).toHaveLength(1);
     expect(overrides).toEqual(hasOwnRun ? roleOverrides : undefined);
-    expect(listRequests).toEqual([{ sourceArtifactId, starter: 'current_account', limit: 1 }]);
+    expect(listRequests).toEqual([{ sourceArtifactId, starter: 'current_account', projection: 'membership', limit: 1 }]);
 });
 
 describe('workflow Run list Action client through the Account storage transport', () => {

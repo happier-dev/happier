@@ -557,8 +557,8 @@ it.each(["plain", "e2ee"] as const)("projects %s collection keys without per-Run
             });
         }
         // These are the expensive N+1 reads observed in the live Voice latency trace.
-        // The admitted page acquires the key set once, never one read per Run.
-        expect(requests.filter(request => request === 'WorkflowRunDataKeyEnvelope.findMany')).toHaveLength(1);
+        // The admitted page acquires the E2EE key set once. Plain Runs have no key envelopes.
+        expect(requests.filter(request => request === 'WorkflowRunDataKeyEnvelope.findMany')).toHaveLength(mode === "plain" ? 0 : 1);
         expect(requests.filter(request => request === 'AutomationRun.findUnique')).toHaveLength(0);
     } finally { stop(); }
 });

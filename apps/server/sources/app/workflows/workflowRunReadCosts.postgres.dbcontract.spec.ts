@@ -275,7 +275,10 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
             expect(first.nextCursor).toBeTypeOf("string");
             const selectedRunReads = statements.filter(event => /^SELECT\b/.test(event.query.trimStart())
                 && /FROM\s+"public"\."AutomationRun"(?:\s|$)/.test(event.query) && event.params.includes(triggerId));
-            expect(selectedRunReads).toHaveLength(1);
+            expect(selectedRunReads).toHaveLength(2);
+            expect(selectedRunReads[0]?.query).toContain('GROUP BY');
+            expect(selectedRunReads[0]?.query).not.toMatch(/"(?:workflowAcceptedSnapshotEnvelope|workflowDisplaySummaryEnvelope)"/);
+            expect(selectedRunReads[1]?.query).toMatch(/ORDER BY.*"createdAt"/s);
             const second = await listWorkflowRuns({ ...request, cursor: first.nextCursor });
             expect(second.runs.map(run => run.id)).toEqual([runIds[0]]);
             expect(second.nextCursor).toBeUndefined();
@@ -708,7 +711,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
         }
     });
 
-    it("summarizes actual starts in one metadata query per selection without dropping newer unstarted history", async () => {
+    it("summarizes actual starts with one ranking query per selection and without dropping newer unstarted history", async () => {
         const sourceId = randomUUID();
         const automationId = randomUUID();
         const startedId = randomUUID();
@@ -731,7 +734,10 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
             expect(automation.automationSummaries[0]?.lastRun).toMatchObject({ id: startedId, startedAt: startedAt.toISOString() });
             expect(source.summaries[0]?.lastRun).toMatchObject({ runId: startedId, startedAt: startedAt.toISOString() });
             expect(source.summaries[0]?.recent).toMatchObject([{ runId: unstartedId, state: "cancelled" }]);
-            expect(statements.filter(event => event.query.includes('"AutomationRun"'))).toHaveLength(2);
+            const runReads = () => statements.filter(event => event.query.includes('"AutomationRun"'));
+            const candidateReads = () => runReads().filter(event => event.query.includes('GROUP BY'));
+            expect(runReads()).toHaveLength(3);
+            expect(candidateReads()).toHaveLength(1);
             statements.length = 0;
             const combined = await summarizeWorkflowRuns({
                 accountId: ownerId, sourceArtifactIds: [sourceId], recent: 1, automationIds: [automationId], pageByteLimit: 1_000_000,
@@ -742,12 +748,41 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
                 automationSummaries: [{ automationId, lastRun: { id: startedId, startedAt: startedAt.toISOString() } }],
                 remainingAutomationIds: [],
             });
-            expect(statements.filter(event => event.query.includes('"TeamMembership"'))).toHaveLength(1);
-            expect(statements.filter(event => event.query.includes('"AutomationRun"'))).toHaveLength(2);
+            expect(statements.filter(event => event.query.includes('"TeamMembership"'))).toHaveLength(0);
+            expect(runReads()).toHaveLength(3);
+            expect(candidateReads()).toHaveLength(1);
         } finally {
             await db.automationRun.deleteMany({ where: { automationId } });
             await db.automation.delete({ where: { id: automationId } });
             await db.artifact.delete({ where: { id: sourceId } });
+        }
+    });
+
+    it("does not read lifecycle watchers when preparing a child of a retained terminal Run", async () => {
+        const invocationId = children[1]!;
+        const previousRun = await db.automationRun.findUniqueOrThrow({ where: { id: runId }, select: { state: true, finishedAt: true } });
+        const previousChild = await db.workflowRunInvocation.findUniqueOrThrow({ where: { id: invocationId },
+            select: { lifecycle: true, contentEnvelope: true, contentRevision: true, updatedAt: true } });
+        const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            mode: "plain", binding: { v: 1, purpose: "invocation_progress", accountId: ownerId, runId,
+                recordId: invocationId, sequence: "2", parentRecordId: rootId, memberOrdinal: "1", attempt: "0" },
+            progress: { kind: "happier.workflow-progress.v1", invocationPath: { blockId: "work", scope: [] },
+                blockKind: "step", attempt: "0", logicalInvocationRecordId: invocationId, result: "preparing" },
+        }));
+        await db.automationRun.update({ where: { id: runId }, data: { state: "failed", finishedAt: new Date() } });
+        await db.workflowRunInvocation.update({ where: { id: invocationId }, data: { lifecycle: "pending" } });
+        try {
+            statements.length = 0;
+            const result = await commitWorkflowInvocationFact({
+                accountId: ownerId, runId, machineId, parentAttempt: 1, invocationId, invocationAttempt: 0n,
+                expectedContentRevision: previousChild.contentRevision, expectedLifecycle: "pending", lifecycle: "pending",
+                contentEnvelope, accountCurrentness: { mode: "plain", version: 0, contentKeyFingerprint: null },
+            });
+            expect(result).toMatchObject({ lifecycle: "pending", contentRevision: String(previousChild.contentRevision + 1n) });
+            expect(statements.filter(({ query }) => /^\s*SELECT\b/i.test(query) && query.includes('"AutomationTrigger"'))).toHaveLength(0);
+        } finally {
+            await db.workflowRunInvocation.update({ where: { id: invocationId }, data: previousChild });
+            await db.automationRun.update({ where: { id: runId }, data: previousRun });
         }
     });
 

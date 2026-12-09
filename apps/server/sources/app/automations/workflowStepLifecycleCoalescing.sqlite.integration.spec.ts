@@ -1,6 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import tweetnacl from "tweetnacl";
+import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from "@happier-dev/protocol";
+import { WorkflowInvocationFactResultV1Schema } from "@happier-dev/protocol/workflows/workflowProgressV1";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import {
     prepareWorkflowDestinationPublicationV1,
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
@@ -12,7 +15,7 @@ import {
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
-import { createTrustedMachineInstallation } from "@/testkit/pluginInstallationPublisherTestkit";
+import { createSignedPluginInstallationPublisherHeader, createTrustedMachineInstallation } from "@/testkit/pluginInstallationPublisherTestkit";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/registerWorkflowRunStorageRoutes";
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from "./automationAccountCurrentness";
@@ -39,11 +42,13 @@ describe("Wave 6A server step lifecycle coalescing (sqlite)", () => {
     async function seedClaimedRun() {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const machineId = `machine-${randomUUID()}`;
+        const installationId = `inst-${randomUUID()}`;
+        const keyPair = tweetnacl.sign.keyPair();
         await createTrustedMachineInstallation({
             accountId: account.id,
             machineId,
-            installationId: `inst-${randomUUID()}`,
-            keyPair: tweetnacl.sign.keyPair(),
+            installationId,
+            keyPair,
         });
         const witness = deriveAutomationAccountCurrentnessWitness(
             await db.account.findUniqueOrThrow({ where: { id: account.id }, select: automationAccountCurrentnessSelect }),
@@ -175,6 +180,8 @@ describe("Wave 6A server step lifecycle coalescing (sqlite)", () => {
             account,
             machineId,
             witness,
+            installationId,
+            keyPair,
             runId,
             rootId,
             parentAttempt: claimed.run!.attempt,
@@ -184,6 +191,81 @@ describe("Wave 6A server step lifecycle coalescing (sqlite)", () => {
             sealChild,
         };
     }
+
+    it("skips watcher reads on worker preparation facts and still admits the attention watcher", async () => {
+        const ctx = await seedClaimedRun();
+        const invocationId = randomUUID();
+        await admitWorkflowInvocations({
+            accountId: ctx.account.id, runId: ctx.runId, machineId: ctx.machineId, parentAttempt: ctx.parentAttempt,
+            expectedRevision: ctx.revision, checkpointEnvelope: ctx.sealCheckpoint("2", 0), accountCurrentness: ctx.witness,
+            invocations: [{ id: invocationId, sequence: 1n, memberOrdinal: 0n, parentRecordId: ctx.rootId,
+                contentEnvelope: ctx.sealChild(invocationId, "1", "0", "act-1") }],
+        });
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+            v: 2, templateVersion: 1, triggerEvidence: null, workflow: { t: "plain", v: {
+                workspace: { directory: "/repo" }, executionTarget: { kind: "session" },
+                inlineDefinition: { version: 1, blocks: [{ kind: "wait", id: "notice",
+                    document: { text: "Needs attention", references: [], attachments: [] } }] },
+            } },
+        });
+        if (recipe.kind !== "available") throw new Error("Missing watcher recipe");
+        const automation = await db.automation.create({ data: { accountId: ctx.account.id, name: "Watcher",
+            enabled: true, templateVersion: 1, templateCiphertext: recipe.serialized } });
+        await db.automationAssignment.create({ data: { automationId: automation.id, machineId: ctx.machineId, enabled: true } });
+        const watcher = await db.automationTrigger.create({ data: { automationId: automation.id, kind: "runLifecycle",
+            enabled: true, sourceRunId: ctx.runId, remainingOccurrences: 1,
+            runLifecycleConfigurationJson: JSON.stringify({ kind: "runLifecycle", condition: "needs_attention",
+                source: { kind: "workflow_run", runId: ctx.runId } }) } });
+        await withAuthenticatedTestApp(app => {
+            registerWorkflowRunStorageRoutes(app);
+            Object.assign(app, { machineDaemonPresence: { server: { sockets: new Map() } },
+                forwardRpcForUser: async () => { throw new Error("Fixture uses an assigned Machine"); } });
+        }, async app => {
+            const url = "/v3/automations/runs/workflow-storage";
+            let watcherReads = 0;
+            const stop = observeSqliteRequests({ before: request => {
+                if (request.model === "AutomationTrigger" && request.action.startsWith("find")) watcherReads += 1;
+            } });
+            const fact = async (revision: number, expectedLifecycle: string, lifecycle: string) => {
+                const payload = { operation: "invocations.fact", publisherMachineId: ctx.machineId, runId: ctx.runId,
+                    parentAttempt: ctx.parentAttempt, accountCurrentness: ctx.witness, invocationId, invocationAttempt: "0",
+                    expectedContentRevision: String(revision), expectedLifecycle, lifecycle,
+                    contentEnvelope: ctx.sealChild(invocationId, "1", "0", "act-1", lifecycle) };
+                const response = await app.inject({ method: "POST", url, payload, headers: {
+                    "x-test-user-id": ctx.account.id,
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                        keyPair: ctx.keyPair, machineId: ctx.machineId, installationId: ctx.installationId,
+                        path: url, body: payload, nonce: randomUUID(),
+                    }),
+                } });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(WorkflowInvocationFactResultV1Schema.parse(response.json()).lifecycle).toBe(lifecycle);
+            };
+            try {
+                await fact(0, "pending", "pending");
+                const pendingReads = watcherReads;
+                watcherReads = 0;
+                await fact(1, "pending", "admitting");
+                const admittingReads = watcherReads;
+                expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(0);
+                watcherReads = 0;
+                await fact(2, "admitting", "needs_attention");
+                expect(watcherReads).toBeGreaterThan(0);
+                expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
+                expect((await db.automationTrigger.findUniqueOrThrow({ where: { id: watcher.id } })).remainingOccurrences).toBe(0);
+
+                // A failed parent can retain custody and its assigned Machine
+                // while the Machine reconciles a child that is still preparing.
+                await db.automationRun.update({ where: { id: ctx.runId }, data: { state: "failed", finishedAt: new Date() } });
+                await db.workflowRunInvocation.update({ where: { id: invocationId }, data: { lifecycle: "pending" } });
+                watcherReads = 0;
+                await fact(3, "pending", "pending");
+                expect({ pendingReads, admittingReads, retainedChildReads: watcherReads }).toEqual({
+                    pendingReads: 0, admittingReads: 0, retainedChildReads: 0,
+                });
+            } finally { stop(); }
+        });
+    });
 
     it("supports admitting and skipped admit lifecycles, exact 'existing' replay for admitting, and rejects replaces", async () => {
         const ctx = await seedClaimedRun();

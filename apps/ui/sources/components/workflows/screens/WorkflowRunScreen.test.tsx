@@ -4038,6 +4038,22 @@ describe('WorkflowRunScreen', () => {
             await vi.waitFor(() => expect(readContentProps()?.run).toMatchObject({ state: 'paused', revision: 7 }));
         } finally { unsubscribe(); }
     });
+    it('shows the managed Pause policy refusal with technical details and no retry', async () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'running', availability: { pause: true, cancel: true } });
+        const screen = await renderRunScreen({ run });
+        const state = getStorage().getState();
+        if (!state.profileScope) throw new Error('Missing Account scope');
+        state.applySettingsForScope(state.profileScope, { ...state.settings,
+            actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'workflow.run.pause': { enabled: false } } }),
+        }, 2);
+        act(() => { readContentProps()?.onPause?.(); });
+        await vi.waitFor(() => expect(readContentProps()?.errorLabel).toBe('actionConfirmations.turnedOffUnnamedMessage'));
+        expect(readContentProps()?.onReload).toBeUndefined();
+        expect(detailActions.pauseRun).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('workflow-run-error-details');
+        expect(screen.getTextContent()).toContain('action_disabled');
+    });
+
     it('issues exactly one durable Run operation at a time and refuses the rest until it settles', async () => {
         const invocations = [
             createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', parentRecordId: null, memberOrdinal: '0', sequence: '0' }),

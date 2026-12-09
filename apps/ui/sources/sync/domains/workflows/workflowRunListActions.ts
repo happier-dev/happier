@@ -216,7 +216,7 @@ export async function readWorkflowRunRolePrefill(params: Readonly<{
 }>): Promise<WorkflowRunAcceptedContextV1['roleOverrides']> {
     const detail = params.accountLifetime === undefined ? workflowRunDetailActions
         : createWorkflowRunDetailActions({ accountLifetime: params.accountLifetime });
-    const page = await listWorkflowRuns({ filter: { sourceArtifactId: params.sourceArtifactId, starter: 'current_account' },
+    const page = await listWorkflowRuns({ projection: 'membership', filter: { sourceArtifactId: params.sourceArtifactId, starter: 'current_account' },
         limit: 1, signal: params.signal,
         ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }) });
     const latest = page.runs[0];

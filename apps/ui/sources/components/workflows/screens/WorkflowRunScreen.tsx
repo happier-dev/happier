@@ -2680,6 +2680,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                 completionEmphasis={completionEmphasis}
                 cancelRequested={cancelRequested}
                 errorLabel={visibleProblem?.message ?? null}
+                errorDetails={visibleProblem?.technicalDetails}
                 errorSemantics={visibleProblem?.accessibilitySemantics ?? 'alert'}
                 onReload={repairVisibleProblem}
                 reloadLabel={visibleProblem?.repairLabel ?? undefined}

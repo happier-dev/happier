@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
 import tweetnacl from "tweetnacl";
-import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, type WorkflowDefinitionV1 } from "@happier-dev/protocol/workflows";
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, serializeWorkflowStoredContentEnvelopeV1, type WorkflowDefinitionV1 } from "@happier-dev/protocol/workflows";
 import { WorkflowRunSummaryV1Schema } from "@happier-dev/protocol/workflows/workflowProgressV1";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -54,8 +54,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
             { kind: "wait", id: "answer", document: { text: "Answer", references: [], attachments: [] }, result: { kind: "text" } },
         ] };
-        const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: "plain",
-            binding: { v: 1, purpose: "accepted_snapshot", accountId: owner.id, runId },
+        const { acceptedEnvelope, displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({ mode: "plain", accountId: owner.id, runId,
             acceptedSnapshot: { ...await materializeWorkflowAcceptedSnapshotFixture({ definition, context: {
                 source: { kind: "inline", sourceArtifactId: artifact.id }, inputs: {}, machineId: machine.id, executionTarget: { kind: "session" },
                 workspaceTarget: { project: { machineId: machine.id, directory: "/repo", checkoutRootPath: "/repo" } },
@@ -65,14 +64,60 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                     approvedBy: { accountId: owner.id },
                     steps: [{ actionId: 'machines.setup.apply', input: { machineId: machine.id, setup: {} } }],
                 } } : {}) },
-        }));
+        });
         await db.automationRun.create({ data: { id: runId, accountId: owner.id, originKind: "direct", causeKind: null,
             sourceArtifactId: artifact.id, visibleTeamId: team.id, state: "queued", scheduledAt: new Date(), dueAt: new Date(),
             ...subjectIndex,
             workflowAcceptedSnapshotEnvelope: acceptedEnvelope, workflowCustodyState: "pending",
             assignments: { create: { machineId: machine.id, priority: 0 } } } });
-        return { owner, viewer, team, membership, artifact, runId, machine, acceptedEnvelope };
+        return { owner, viewer, team, membership, artifact, runId, machine, acceptedEnvelope, displayEnvelope };
     }
+
+    it("loads Event display envelopes with the Run batch and keeps membership body-free", async () => {
+        const f = await fixture();
+        const now = new Date();
+        await db.automationRun.update({ where: { id: f.runId }, data: {
+            state: "succeeded", finishedAt: now, workflowDisplaySummaryEnvelope: f.displayEnvelope,
+        } });
+        const incompleteRunId = crypto.randomUUID();
+        // Retained legacy trigger rows can have no Automation association. Current writes reject that shape.
+        await db.$transaction(async tx => {
+            await tx.$executeRaw`PRAGMA ignore_check_constraints = ON`;
+            try {
+                await tx.automationRun.create({ data: {
+                    id: incompleteRunId, accountId: f.owner.id, originKind: "automation", causeKind: "trigger",
+                    causeTriggerKind: "runLifecycle", state: "queued", scheduledAt: now, dueAt: now,
+                    workflowCustodyState: "pending", workflowDisplaySummaryEnvelope: f.displayEnvelope,
+                    assignments: { create: { machineId: f.machine.id, priority: 0 } },
+                } });
+            } finally {
+                await tx.$executeRaw`PRAGMA ignore_check_constraints = OFF`;
+            }
+        });
+        const selects: unknown[] = [];
+        const stop = observeSqliteRequests({ before: request => {
+            if (request.model === "AutomationRun" && request.action === "findMany") selects.push(request.args);
+        } });
+        try {
+            const query = { accountId: f.owner.id, pageByteLimit: 64_000 };
+            const page = await listWorkflowRuns({ ...query, projection: "activity" });
+            expect(page.runs.map(run => run.id)).toEqual(expect.arrayContaining([f.runId, incompleteRunId]));
+            expect(page.displayEnvelopesByRunId).toEqual({ [f.runId]: f.displayEnvelope });
+            expect(page.keyCensusByRunId).not.toHaveProperty(incompleteRunId);
+            expect(selects).toHaveLength(1);
+            selects.length = 0;
+            const membership = await listWorkflowRuns({ ...query, projection: "membership" });
+            expect(membership.displayEnvelopesByRunId).toBeUndefined();
+            expect(membership.acceptedEnvelopesByRunId).toEqual({});
+            expect(JSON.stringify(selects)).not.toContain('"workflowDisplaySummaryEnvelope":true');
+            expect(JSON.stringify(selects)).not.toContain('"workflowAcceptedSnapshotEnvelope":true');
+            await db.automationRun.update({ where: { id: f.runId }, data: { workflowDisplaySummaryEnvelope: null } });
+            const legacy = await listWorkflowRuns({ ...query, projection: "activity" });
+            expect(legacy.acceptedEnvelopesByRunId).toEqual({ [f.runId]: f.acceptedEnvelope });
+        } finally {
+            stop();
+        }
+    });
 
     it('lists only the shared same-subject Run for a Team viewer and retires it on suspension', async () => {
         const serverId = await getOrCreateServerIdentityId();

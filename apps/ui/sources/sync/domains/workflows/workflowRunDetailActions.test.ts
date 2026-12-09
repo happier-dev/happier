@@ -40,6 +40,30 @@ beforeEach(async () => {
 afterEach(async () => { await home.reset(); storage.setState(previous); publishAppliedActiveServerSnapshot(applied, available); });
 
 describe('workflow Run detail Actions through Account HTTP and native RPC', () => {
+    it.each([
+        { code: 'action_disabled' },
+        { code: 'credential_scope_denied', details: { error: 'credential_scope_denied', authorizationRefusal: 'workflow_run_purpose' } },
+    ] as const)('preserves the managed Run refusal $code through Workflow presentation', async ({ code, ...extra }) => {
+        const { callWorkflowAction } = await import('./callWorkflowAction');
+        const { resolveWorkflowProblemPresentation } = await import('@/components/workflows/presentation/workflowProblemPresentation');
+        const { presentActionExecutionFailure } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const failure = {
+            ok: false, errorCode: code, error: code, requestId: 'refused-pause', ...extra,
+            failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: code, httpStatus: 403 },
+        } as const;
+        const error = await callWorkflowAction({
+            actionId: 'workflow.run.pause', input: { runId: 'run-1', expectedRevision: 2 },
+            execute: createFrontDoorActionExecute({ execute: async () => failure }),
+            parseResult: () => { throw new Error('Expected refusal'); },
+        }).catch((refusal: unknown) => refusal);
+        expect(error).toMatchObject({ rawCode: failure.errorCode, requestId: failure.requestId, failureCause: failure.failureCause });
+        const action = presentActionExecutionFailure(failure);
+        expect(resolveWorkflowProblemPresentation(error, 'run')).toMatchObject({
+            message: action.reason, repair: 'none', repairLabel: null, technicalDetails: action.technicalDetails,
+        });
+    });
+
     it('acknowledges the observed failure through the real front door and rejects stale observations', async () => {
         const input = { runId: 'run-1', revision: 2, failedAt: '2026-10-23T10:00:00.000Z' };
         home.answer(serverId, route, { body: { runId: input.runId, attentionSeenFailureAt: input.failedAt } });

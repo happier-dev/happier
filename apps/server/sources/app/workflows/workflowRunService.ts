@@ -82,7 +82,7 @@ import {
     WorkflowRunAccessError, resolveWorkflowRunAccessInTx, readWorkflowRunKeyProjectionInTx, readWorkflowRunWithKeyProjectionInTx,
     readWorkflowRunControlAccessInTx,
     createWorkflowRunKeyProjectionReader,
-    resolveWorkflowRunVisibilityScopesInTx, type WorkflowRunAccess,
+    resolveWorkflowRunVisibilityScopesInTx, type WorkflowRunAccess, type WorkflowRunAudiencePair,
 } from "./workflowRunAccess";
 import type { WorkflowRunRecipientCensusResponseV1 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import type { WorkflowDiscussionRoundProgressV1 } from '@happier-dev/protocol/workflows';
@@ -1734,50 +1734,37 @@ export async function listMachineControlWorkflowRuns(params: PageOptions & Reado
     }, { transactionClass: "workflow-list-runs" });
 }
 
-/** Every collection filter narrows the same owner-or-live-Team audience. */
-export type WorkflowRunCallerScope = Readonly<{ accountId: string; sourceArtifactId?: string }>;
-async function workflowRunCallerScopeWhereTx(tx: Tx, scope: WorkflowRunCallerScope & Readonly<{
-    runId?: string; runIds?: readonly string[]; sourceArtifactIds?: string[];
-}>): Promise<Prisma.AutomationRunWhereInput> {
-    const sourceWhere = scope.sourceArtifactIds === undefined
-        ? (scope.sourceArtifactId ? { sourceArtifactId: scope.sourceArtifactId } : {})
-        : { sourceArtifactId: { in: scope.sourceArtifactIds } };
-    let sourceArtifactIds = scope.sourceArtifactIds ?? (scope.sourceArtifactId ? [scope.sourceArtifactId] : undefined);
-    if ((scope.runId || scope.runIds !== undefined) && sourceArtifactIds?.length !== 0) {
-        // Discover only the exact selection's source facts. This is not access
-        // admission: the same live Team/source owner below decides which
-        // selected Runs the actor may observe.
-        const selectedSources = new Set<string>();
-        const runIdChunks = scope.runIds === undefined
-            ? [undefined]
-            : portableQueryChunks({ values: [...new Set(scope.runIds)], bindingsPerValue: 1, fixedBindings: 6 });
-        for (const runIdChunk of runIdChunks) {
-            const selected = await tx.automationRun.findMany({ where: {
-                workflowCustodyState: { not: null },
-                ...(scope.runId ? { id: scope.runId } : {}),
-                ...(runIdChunk ? { AND: [{ id: { in: [...runIdChunk] } }] } : {}),
-                ...sourceWhere,
-                NOT: { accountId: scope.accountId },
-            }, select: { sourceArtifactId: true } });
-            for (const run of selected) {
-                if (run.sourceArtifactId) selectedSources.add(run.sourceArtifactId);
+/** Discover frozen audiences from Run filters before resolving current access. */
+async function readWorkflowRunCandidateVisibilityInTx(tx: Tx, accountId: string, filters: readonly Prisma.AutomationRunWhereInput[]) {
+    const pairs = new Map<string, WorkflowRunAudiencePair>();
+    for (const where of filters) {
+        const candidates = await tx.automationRun.groupBy({
+            by: ["sourceArtifactId", "visibleTeamId"],
+            where: { AND: [where, { accountId: { not: accountId }, sourceArtifactId: { not: null }, visibleTeamId: { not: null } }] },
+        });
+        for (const { sourceArtifactId, visibleTeamId } of candidates) {
+            if (sourceArtifactId && visibleTeamId) {
+                pairs.set(JSON.stringify([sourceArtifactId, visibleTeamId]), { sourceArtifactId, visibleTeamId });
             }
         }
-        sourceArtifactIds = [...selectedSources];
     }
-    const visibility = sourceArtifactIds?.length === 0 ? [] : await withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, {
-        actorAccountId: scope.accountId, ...(sourceArtifactIds === undefined ? {} : { sourceArtifactIds }),
+    return await withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, {
+        actorAccountId: accountId, candidatePairs: [...pairs.values()],
     }));
+}
+
+function workflowRunVisibilityWhere(accountId: string,
+    visibility: Awaited<ReturnType<typeof resolveWorkflowRunVisibilityScopesInTx>>): Prisma.AutomationRunWhereInput {
     const sourcesByTeam = new Map<string, string[]>();
-    for (const entry of visibility) {
-        for (const teamId of entry.visibleTeamIds) {
+    for (const { sourceArtifactId, visibleTeamIds } of visibility) {
+        for (const teamId of visibleTeamIds) {
             const sources = sourcesByTeam.get(teamId);
-            if (sources) sources.push(entry.sourceArtifactId);
-            else sourcesByTeam.set(teamId, [entry.sourceArtifactId]);
+            if (sources) sources.push(sourceArtifactId);
+            else sourcesByTeam.set(teamId, [sourceArtifactId]);
         }
     }
-    return { ...sourceWhere, OR: [
-        { accountId: scope.accountId },
+    return { OR: [
+        { accountId },
         ...[...sourcesByTeam].map(([visibleTeamId, sources]) => ({ visibleTeamId, sourceArtifactId: { in: sources } })),
     ] };
 }
@@ -1846,67 +1833,63 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     const afterDate = decoded?.status === "ok" ? readKeysetCursorTextV1(decoded.parts[0]) : null;
     const afterId = decoded?.status === "ok" ? readKeysetCursorIdV1(decoded.parts[1]) : null;
     if (params.cursor && (!afterDate || !afterId)) throw new WorkflowRunServiceError("invalid_input");
+    const accountId = params.accountId;
+    const ownerOnly = params.starter === "current_account";
+    const sourceWhere = sourceArtifactIds === undefined
+        ? (params.sourceArtifactId ? { sourceArtifactId: params.sourceArtifactId } : {})
+        : { sourceArtifactId: { in: sourceArtifactIds } };
+    const selectedSourceIds = sourceArtifactIds ?? (params.sourceArtifactId ? [params.sourceArtifactId] : undefined);
+    const filters = (pageAfterDate: string | null, pageAfterId: string | null) => ({
+        ...sourceWhere,
+        ...subject,
+        workflowCustodyState: { not: null },
+        ...(params.runId ? { id: params.runId } : {}),
+        ...(params.origin ? { originKind: params.origin } : {}),
+        ...(params.states ? { state: { in: [...params.states] } } : {}),
+        ...(params.originSessionId ? { originSessionId: params.originSessionId } : {}),
+        ...(params.originDiscussionId ? { originDiscussionId: params.originDiscussionId } : {}),
+        ...(params.automationId ? { automationId: params.automationId } : {}),
+        ...(params.triggerId ? { triggerId: params.triggerId } : {}),
+        ...(params.machineId ? { assignments: { some: { machineId: params.machineId } } } : {}),
+        AND: [
+            ...(params.runIds ? [{ id: { in: [...params.runIds] } }] : []),
+            ...(params.attention === "required" ? [workflowRunAttentionWhere(accountId)] : []),
+            ...(activity ? [workflowRunActivityWhere()] : []),
+            ...(pageAfterDate && pageAfterId ? [{ OR: [
+                { createdAt: { lt: new Date(pageAfterDate) } },
+                { createdAt: new Date(pageAfterDate), id: { lt: pageAfterId } },
+            ] }] : []),
+        ],
+    } satisfies Prisma.AutomationRunWhereInput);
+    const readVisibility = async (tx: Tx): Promise<Prisma.AutomationRunWhereInput> => {
+        if (ownerOnly || selectedSourceIds?.length === 0) return { accountId };
+        const visibility = selectedSourceIds !== undefined && params.runId === undefined && params.runIds === undefined
+            ? await withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, { actorAccountId: accountId, sourceArtifactIds: selectedSourceIds }))
+            : await readWorkflowRunCandidateVisibilityInTx(tx, accountId, [filters(afterDate, afterId)]);
+        return workflowRunVisibilityWhere(accountId, visibility);
+    };
     const captureBatch = async (tx: Tx, callerScope: Prisma.AutomationRunWhereInput,
         readPageKeys: ReturnType<typeof createWorkflowRunKeyProjectionReader> | null,
         pageAfterDate: string | null, pageAfterId: string | null, remaining: number) => {
         const batchSize = Math.min(remaining, WORKFLOW_PAGE_DATABASE_BATCH_ROWS);
-        const additionalWhere: Prisma.AutomationRunWhereInput[] = [];
-        if (params.runIds) additionalWhere.push({ id: { in: [...params.runIds] } });
-        if (params.attention === "required") {
-            additionalWhere.push(workflowRunAttentionWhere(params.accountId));
-        }
-        if (activity) {
-            additionalWhere.push(workflowRunActivityWhere());
-        }
-        if (pageAfterDate && pageAfterId) {
-            additionalWhere.push({
-                OR: [
-                    { createdAt: { lt: new Date(pageAfterDate) } },
-                    { createdAt: new Date(pageAfterDate), id: { lt: pageAfterId } },
-                ],
-            });
-        }
+        const { AND: pageConditions, ...where } = filters(pageAfterDate, pageAfterId);
         const rows = await tx.automationRun.findMany({
-            where: {
-                ...callerScope,
-                ...subject,
-                ...(params.starter === "current_account" ? { accountId: params.accountId } : {}),
-                workflowCustodyState: { not: null },
-                ...(params.runId ? { id: params.runId } : {}),
-                ...(params.origin ? { originKind: params.origin } : {}),
-                ...(params.states ? { state: { in: [...params.states] } } : {}),
-                ...(params.originSessionId ? { originSessionId: params.originSessionId } : {}),
-                ...(params.originDiscussionId ? { originDiscussionId: params.originDiscussionId } : {}),
-                ...(params.automationId ? { automationId: params.automationId } : {}),
-                ...(params.triggerId ? { triggerId: params.triggerId } : {}),
-                ...(params.machineId ? { assignments: { some: { machineId: params.machineId } } } : {}),
-                ...(additionalWhere.length > 0 ? { AND: additionalWhere } : {}),
-            },
+            where: { ...where, AND: [...pageConditions, callerScope] },
             orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: batchSize + 1,
-            select: publicSelection ? { ...workflowRunListSelect, workflowAcceptedSnapshotEnvelope: false }
-                : programRequired ? workflowRunListSelect
-                : { ...workflowRunListSelect, workflowAcceptedSnapshotEnvelope: false, workflowDisplaySummaryEnvelope: true },
+            select: programRequired ? workflowRunListSelect
+                : { ...workflowRunListSelect, workflowAcceptedSnapshotEnvelope: false, workflowDisplaySummaryEnvelope: !membershipOnly },
         }) as WorkflowRunListCapturedRow[];
         const pageRows = rows.slice(0, batchSize);
         const displayIds = activity ? workflowActivityDisplayRunIdsV1(pageRows.map(row =>
             projectRun({ ...row, invocationAttentionRequired: false }, params.accountId))) : null;
-        // Activity fetches display content only for Event Runs in the membership page.
-        const displayCandidateIds = displayIds === null ? null : pageRows.filter(row => displayIds.has(row.id)).map(row => row.id);
-        const displayRows = displayCandidateIds === null ? null : displayCandidateIds.length === 0 ? [] : await tx.automationRun.findMany({
-            where: { id: { in: displayCandidateIds } },
-            select: { id: true, workflowDisplaySummaryEnvelope: true },
-        });
-        const displayById = displayRows === null ? null : new Map(displayRows.map(row => [row.id, row.workflowDisplaySummaryEnvelope]));
-        const displayCandidates = displayById === null ? pageRows
-            : pageRows.map(row => ({ ...row, workflowDisplaySummaryEnvelope: displayById.get(row.id) }));
-        const privateRows = displayById === null ? displayCandidates : displayCandidates.filter(row => displayById.has(row.id));
+        const privateRows = displayIds === null ? pageRows : pageRows.filter(row => displayIds.has(row.id));
         // Runs admitted before display summaries list from their accepted snapshot.
         const summaryless = membershipOnly || programRequired ? [] : privateRows.filter(row => row.workflowDisplaySummaryEnvelope == null);
         const snapshots = summaryless.length === 0 ? null : new Map((await tx.automationRun.findMany({
             where: { id: { in: summaryless.map(row => row.id) } }, select: { id: true, workflowAcceptedSnapshotEnvelope: true },
         })).map(row => [row.id, row.workflowAcceptedSnapshotEnvelope]));
-        const candidateRows = snapshots === null ? displayCandidates
-            : displayCandidates.map(row => snapshots.has(row.id) ? { ...row, workflowAcceptedSnapshotEnvelope: snapshots.get(row.id) ?? null } : row);
+        const candidateRows = snapshots === null ? pageRows
+            : pageRows.map(row => snapshots.has(row.id) ? { ...row, workflowAcceptedSnapshotEnvelope: snapshots.get(row.id) ?? null } : row);
         const candidateIds = new Set(candidateRows.map(row => row.id));
         const selectedReferences = params.invocationProvenance?.filter(ref => candidateIds.has(ref.runId)
             && ref.invocationRecordIds.length > 0) ?? [];
@@ -1929,8 +1912,8 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     const page = await captureReadSnapshot({
         capture: async tx => {
             // Public membership consumes the captured access scope, not private key readiness.
-            const readPageKeys = membershipOnly ? null : createWorkflowRunKeyProjectionReader(params.accountId);
-            const callerScope = await workflowRunCallerScopeWhereTx(tx, { ...params, sourceArtifactIds });
+            const readPageKeys = membershipOnly ? null : createWorkflowRunKeyProjectionReader(accountId, ownerOnly ? "caller" : "audience");
+            const callerScope = await readVisibility(tx);
             return { callerScope, readPageKeys,
                 batch: await captureBatch(tx, callerScope, readPageKeys, afterDate, afterId, wanted) };
         },
@@ -2037,11 +2020,8 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
 }
 
 /** SQL adapts the same canonical owner-or-frozen-Team audience as collection reads. */
-async function workflowSummaryVisibilityInTx(tx: Tx, accountId: string, sourceArtifactIds?: readonly string[]) {
+function workflowSummaryVisibilitySql(accountId: string, scopes: Awaited<ReturnType<typeof resolveWorkflowRunVisibilityScopesInTx>>) {
     const id = workflowRunSqlIdentifier;
-    const scopes = await withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, {
-        actorAccountId: accountId, ...(sourceArtifactIds ? { sourceArtifactIds } : {}),
-    }));
     const pairs = scopes.flatMap(scope => scope.visibleTeamIds.map(teamId => ({ s: scope.sourceArtifactId, t: teamId })));
     if (pairs.length === 0) return prismaRuntime.sql`r.${id("accountId")} = ${accountId}`;
     const pairsJson = JSON.stringify(pairs);
@@ -2070,7 +2050,7 @@ export type WorkflowRunTriggerSummariesResult = Readonly<{
     remainingTriggerIds: readonly string[];
 }>;
 type SummaryReadParams = SourceSummaryReadParams | AutomationSummaryReadParams | CombinedSummaryReadParams;
-type VisibilityPredicateSql = Awaited<ReturnType<typeof workflowSummaryVisibilityInTx>>;
+type VisibilityPredicateSql = ReturnType<typeof workflowSummaryVisibilitySql>;
 type SourceSummaryRow = {
     sourceArtifactId: string; runId: string; state: WorkflowRunState;
     workflowCustodyState: WorkflowCustodyState;
@@ -2185,6 +2165,26 @@ function buildSourceSummarizer(rows: readonly SourceSummaryRow[], recentLimit: n
     };
 }
 
+async function readWorkflowAutomationSummaryVisibilityInTx(tx: Tx, accountId: string,
+    automationIds: readonly string[], sourceArtifactIds: readonly string[] = []) {
+    const selections = [
+        ...automationIds.map(id => ({ id, kind: "automation" as const })),
+        ...sourceArtifactIds.map(id => ({ id, kind: "source" as const })),
+    ];
+    const filters = portableQueryChunks({ values: selections, bindingsPerValue: 1, fixedBindings: 6 }).map(chunk => {
+        const automations: string[] = [];
+        const sources: string[] = [];
+        for (const selection of chunk) {
+            (selection.kind === "automation" ? automations : sources).push(selection.id);
+        }
+        const alternatives: Prisma.AutomationRunWhereInput[] = [];
+        if (automations.length) alternatives.push({ automationId: { in: automations }, originKind: "automation", startedAt: { not: null } });
+        if (sources.length) alternatives.push({ sourceArtifactId: { in: sources }, workflowCustodyState: { not: null } });
+        return { OR: alternatives };
+    });
+    return workflowSummaryVisibilitySql(accountId, await readWorkflowRunCandidateVisibilityInTx(tx, accountId, filters));
+}
+
 async function queryLatestTriggerableRowsInTx(tx: Tx, params: Readonly<{
     accountId: string; groupingColumn: "triggerId" | "automationId"; actualIds: readonly string[]; visibility: VisibilityPredicateSql;
 }>): Promise<TriggerableStatusRow[]> {
@@ -2247,7 +2247,10 @@ export async function summarizeWorkflowRuns(params: SummaryReadParams | Workflow
     const rows = await inReadSnapshot(async (tx) => {
         // The SQL adapter consumes the canonical source visibility decision;
         // it does not load content or issue per-card queries.
-        const visibility = await workflowSummaryVisibilityInTx(tx, params.accountId, params.sourceArtifactIds);
+        const scopes = await withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, {
+            actorAccountId: params.accountId, sourceArtifactIds: params.sourceArtifactIds,
+        }));
+        const visibility = workflowSummaryVisibilitySql(params.accountId, scopes);
         return await querySourceSummaryRowsInTx(tx, {
             accountId: params.accountId, sourceArtifactIds: params.sourceArtifactIds, recent: params.recent, visibility,
         });
@@ -2267,7 +2270,7 @@ export async function readAutomationLastRunAtById(
     const result = new Map<string, number | null>();
     if (uniqueIds.length === 0) return result;
     const rows = await inReadSnapshot(async (tx) => {
-        const visibility = await workflowSummaryVisibilityInTx(tx, accountId);
+        const visibility = await readWorkflowAutomationSummaryVisibilityInTx(tx, accountId, uniqueIds);
         return await queryLatestTriggerableRowsInTx(tx, {
             accountId,
             groupingColumn: "automationId",
@@ -2293,9 +2296,7 @@ async function summarizeCombinedWorkflowRuns(params: CombinedSummaryReadParams):
     const actualAutomationIds = [...new Set(params.automationIds)];
     return await captureReadSnapshot({
         capture: async tx => {
-            // One visibility snapshot covers both explicit sourceArtifactIds and
-            // Automations whose Runs may belong to any visible source or none.
-            const visibility = await workflowSummaryVisibilityInTx(tx, accountId);
+            const visibility = await readWorkflowAutomationSummaryVisibilityInTx(tx, accountId, actualAutomationIds, params.sourceArtifactIds);
             const sourceRows = params.sourceArtifactIds.length === 0
                 ? []
                 : await querySourceSummaryRowsInTx(tx, {
@@ -2390,7 +2391,11 @@ async function summarizeLatestTriggerableRuns(params: AutomationSummaryReadParam
     const groupingColumn = byTrigger ? "triggerId" : "automationId";
     return await captureReadSnapshot({
         capture: async tx => {
-            const visibility = await workflowSummaryVisibilityInTx(tx, accountId, byTrigger ? params.sourceArtifactIds : undefined);
+            const visibility = byTrigger
+                ? workflowSummaryVisibilitySql(accountId, await withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, {
+                    actorAccountId: accountId, sourceArtifactIds: params.sourceArtifactIds,
+                })))
+                : await readWorkflowAutomationSummaryVisibilityInTx(tx, accountId, actualIds);
             const rows = await queryLatestTriggerableRowsInTx(tx, { accountId, groupingColumn, actualIds, visibility });
             return { rows };
         },
@@ -3244,18 +3249,36 @@ type WorkflowInvocationFactParams = Readonly<{
 )> & WorkflowLifecyclePoolInput;
 
 /** Commit a claimed fact, terminal observation, or exact root projection on the assigned interrupted Run. */
-export async function commitWorkflowInvocationFact(params: WorkflowInvocationFactParams): Promise<ReturnType<typeof WorkflowInvocationFactResultV1Schema.parse>> {
+export async function commitWorkflowInvocationFact(params: WorkflowInvocationFactParams,
+    prepareLifecyclePools?: () => Promise<WorkflowLifecyclePoolSelections>): Promise<ReturnType<typeof WorkflowInvocationFactResultV1Schema.parse>> {
+    const observation = params.expectedRevision !== undefined;
+    const inputAdmission = !observation && params.lifecycle === "admitting";
+    const isPreparationLifecycle = (state: WorkflowInvocationLifecycleV1) => state === "pending" || state === "admitting";
+    const preparing = isPreparationLifecycle(params.expectedLifecycle) && isPreparationLifecycle(params.lifecycle);
+    const wasInAttention = WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1.some(lifecycle => lifecycle === params.expectedLifecycle);
+    const isInAttention = WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1.some(lifecycle => lifecycle === params.lifecycle);
+    const attentionTransition = wasInAttention !== isInAttention;
+    const inputDeliverable = params.expectedLifecycle !== "admitting" && params.lifecycle === "admitting";
+    const rootProjection = params.resolution === "root_list_progress";
+    const parentCurrentness = observation ? params.expectedRevision : params.parentAttempt;
+    if (typeof parentCurrentness !== "number" || !Number.isSafeInteger(parentCurrentness)
+        || parentCurrentness < 0
+        || params.invocationAttempt < 0n
+        || params.invocationAttempt > MAX_DATABASE_BIGINT
+        || params.expectedContentRevision < 0n || params.expectedContentRevision > MAX_DATABASE_BIGINT) {
+        throw new WorkflowRunServiceError("invalid_input");
+    }
+    // Input admission can only write a claimed or running parent. For the other
+    // preparation facts, the immutable parent link identifies the delivery-only path.
+    const childPreparation = !inputAdmission && preparing && await db.workflowRunInvocation.findFirst({
+        where: { runId: params.runId, id: params.invocationId, attempt: params.invocationAttempt, parentRecordId: { not: null } },
+        select: { id: true },
+    });
+    const includeWatchers = attentionTransition ? true : inputAdmission || childPreparation ? false : "if_terminal";
+    const lifecyclePoolSelections = prepareLifecyclePools && includeWatchers !== false
+        ? await prepareLifecyclePools()
+        : params.lifecyclePoolSelections;
     return await inTx(async (tx) => {
-        const observation = params.expectedRevision !== undefined;
-        const rootProjection = params.resolution === "root_list_progress";
-        const parentCurrentness = observation ? params.expectedRevision : params.parentAttempt;
-        if (typeof parentCurrentness !== "number" || !Number.isSafeInteger(parentCurrentness)
-            || parentCurrentness < 0
-            || params.invocationAttempt < 0n
-            || params.invocationAttempt > MAX_DATABASE_BIGINT
-            || params.expectedContentRevision < 0n || params.expectedContentRevision > MAX_DATABASE_BIGINT) {
-            throw new WorkflowRunServiceError("invalid_input");
-        }
         const observedSettlement = params.lifecycle === "completed" || params.lifecycle === "failed"
             || params.lifecycle === "cancelled" || params.lifecycle === "needs_attention"
             || params.lifecycle === "outcome_uncertain" && canObserveLostWorkflowActionOperationV1(params.expectedLifecycle);
@@ -3278,7 +3301,7 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
         }
         const parentWhere = observation ? workflowInvocationObservationRunWhere({ accountId: params.accountId,
             runId: params.runId, machineId: params.machineId, expectedRevision: parentCurrentness })
-            : params.lifecycle === "admitting" ? workflowInputAdmissionWhere({
+            : inputAdmission ? workflowInputAdmissionWhere({
                 accountId: params.accountId, runId: params.runId, machineId: params.machineId,
                 parentAttempt: parentCurrentness, cancelCleanup: params.cancelCleanup,
             }) : {
@@ -3288,14 +3311,10 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
         } satisfies Prisma.AutomationRunWhereInput;
         const invocationWhere = { id: params.invocationId, runId: params.runId, attempt: params.invocationAttempt };
         const destinationWrites = params.destinationWrites ?? [];
-        const wasInAttention = WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1.some(lifecycle => lifecycle === params.expectedLifecycle);
-        const isInAttention = WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1.some(lifecycle => lifecycle === params.lifecycle);
-        const attentionTransition = wasInAttention !== isInAttention;
-        const inputDeliverable = params.expectedLifecycle !== "admitting" && params.lifecycle === "admitting";
         const mode = await loadCurrentWorkflowAccountModeTx(
             tx, params.accountId, params.accountCurrentness, params.runId, params.discussionRound?.discussionId,
             {
-                includeWatchers: attentionTransition ? true : "if_terminal",
+                includeWatchers,
                 includeFollowDestinations: "if_terminal",
                 includeManagedWakes: (attentionTransition || inputDeliverable) ? true : "if_terminal",
             },
@@ -3417,9 +3436,7 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
             deliveryAfter = await resolveOriginDeliverySignalFromRowTx(tx, params.accountId, params.runId, postUpdateRun);
         }
         let finalDelivery: OriginDeliverySignal | null = deliveryAfter;
-        if (current.parentRecordId !== null
-            && (current.lifecycle === "pending" || current.lifecycle === "admitting")
-            && (params.lifecycle === "pending" || params.lifecycle === "admitting")) {
+        if (current.parentRecordId !== null && preparing) {
             // Preparation remains durable without refreshing every Run viewer.
             // Input delivery still owns its existing Session hint and wake.
             finalDelivery = await reconcileWorkflowRunAttentionAndHintTx(tx, params.accountId, params.runId, deliveryBefore, inputDeliverable, deliveryAfter);
@@ -3429,7 +3446,7 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
                 attentionChanged: wasInAttention || isInAttention,
             }, {
                 prefetchedRun: postUpdateRun,
-                lifecyclePoolSelections: params.lifecyclePoolSelections,
+                lifecyclePoolSelections,
                 prefetchedDeliveryAfter: deliveryAfter,
                 skipLifecycleAdmission: !attentionTransition && !AUTOMATION_RUN_TERMINAL_STATES.some(state => state === postUpdateRun.state),
                 onDeliveryReconciled: (signal) => { finalDelivery = signal; },
