@@ -517,6 +517,25 @@ describe('a message send after Stop', () => {
     expect(receiverMetadata.sessionExplicitStopV1).toEqual(stop);
   });
 
+  it('holds an Agent send under a manager Stop with that cause; only the manager is named its Resume', async () => {
+    const stop = { v: 1, cause: 'explicit_stop', requestId: 'manager-stop', requestedAtMs: 1, managerSessionId: 'manager-session' } as const;
+    receiverMetadata = { sessionExplicitStopV1: stop };
+    const machineResumeTransport = transport();
+    const send = (callerSessionId: string, localId: string) => sendSessionMessage({ credentials: { token: 'account-token', encryption: null },
+      idOrPrefix: sessionId, message: 'Continue after Stop', localId, wait: false, timeoutMs: 1000,
+      explicitMessageSend: true, executionAuthority: 'account_automation', callerSessionId, machineResumeTransport });
+    const manager = await send('manager-session', 'manager-send');
+    expect(manager).toMatchObject({ ok: false, code: 'held_by_manager', settlementResult: { status: 'held',
+      failureCause: { errorCode: 'held_by_manager' },
+      recovery: { actionId: 'session.open', input: { sessionId, intent: 'resume' } } } });
+    expect(SessionMessageSendResultV1Schema.parse(!manager.ok && manager.settlementResult)).toMatchObject({ status: 'held' });
+    const other = await send('other-session', 'other-send');
+    expect(other).toMatchObject({ ok: false, code: 'held_by_manager', settlementResult: { failureCause: { errorCode: 'held_by_manager' } } });
+    expect(!other.ok && other.settlementResult).not.toHaveProperty('recovery');
+    expect(machineResumeTransport).not.toHaveBeenCalled();
+    expect(receiverMetadata.sessionExplicitStopV1).toEqual(stop);
+  });
+
   it('a send into a Session without a hold mints no Resume authority', async () => {
     receiverMetadata = {};
     const machineResumeTransport = transport();

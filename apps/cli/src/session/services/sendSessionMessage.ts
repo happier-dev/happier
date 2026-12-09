@@ -35,7 +35,7 @@ import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/session
 import { SessionMessageRefV1Schema, type SessionMessageRefV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
 import { EXECUTION_RUN_REPLY_REFUSALS_META_KEY, readExecutionRunReplyRefusal } from '@/agent/runtime/bridges/executionRun/messages/sessionMessageReply';
 import { SessionPendingSendToolOutcomeV1Schema, type SessionPendingSendToolOutcomeV1, type SessionMessageReplyMutationResultV1, type SessionMessageReplyOutcomeV1, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
-import { SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_OPEN_ACTION_ID_V1, SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readHappierActionToolResultCandidates } from '@happier-dev/protocol/actions/happierActionToolResult';
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { resolveToolEnvelopeMeta } from '@happier-dev/protocol/tools/v2/meta';
@@ -264,8 +264,10 @@ type SendSessionMessageParams = Readonly<{
   followRelations?: SessionPendingEnqueueByMachineRequestV1['followRelations'];
   /** Non-ignorable host intent; authored message metadata never supplies it. */
   replyIntent?: SessionInputReplyIntentV1;
-  /** An explicit message send resumes a stopped Session, whoever sends it. Automatic deliveries omit this and stay held. */
+  /** An explicit message send; only a present person's send crosses a Stop hold. Automatic deliveries omit this. */
   explicitMessageSend?: boolean;
+  /** Host-admitted calling Session, never authored metadata; names the Resume of its own manager hold. */
+  callerSessionId?: string;
   /** Captured Action authority; automatic callers cannot clear a person's Stop. */
   executionAuthority?: import('@happier-dev/protocol').ActionExecutorContext['authority'];
   permissionModeOverride?: string;
@@ -2082,10 +2084,15 @@ export async function sendSessionMessage(
   }
 
   if (heldExplicitSend) {
-    const code = 'held_by_person';
+    // A managing Session's Stop holds the Session for that manager, not a person.
+    // Only its Resume restarts it (resolveSessionResumeControlIntent); a send never does.
+    const managerSessionId = stop !== null && !('status' in stop) ? stop.managerSessionId : undefined;
+    const code = managerSessionId === undefined ? 'held_by_person' : 'held_by_manager';
     return { ok: false, code, admissionResult,
       settlementResult: { status: 'held', code: 'session_input_target_unavailable', localId,
-        failureCause: projectActionFailureCauseV1({ code }, 'session.message.send', { allowUnknownErrorCode: true }) } };
+        failureCause: projectActionFailureCauseV1({ code }, 'session.message.send', { allowUnknownErrorCode: true }),
+        ...(managerSessionId !== undefined && managerSessionId === params.callerSessionId ? { recovery: {
+          actionId: SESSION_OPEN_ACTION_ID_V1, input: { sessionId, intent: 'resume' as const } } } : {}) } };
   }
 
   if (receiverDelivery?.disposition === 'hold' || receiverDelivery?.disposition === 'next_turn') {

@@ -9030,8 +9030,14 @@ failure cause under the published `session_input_unauthorized` code. An Agent
 the Machine that owns the Session's runner before Home signs: Home mints that
 Machine's root with the calling Session as its source, the calling Machine
 records the Stop hold and delivers the root, and the Session's Machine runs the
-Stop. Stop decides no Machine reach, so it also works under This machine. An
-Agent Stops only Sessions in its led subtree: a Session outside it, including
+Stop. Stop decides no Machine reach, so it also works under This machine. The
+Stop holds the Session for that managing Session, and a send never crosses the
+hold: the Agent's later `session.message.send` settles `held` with
+`held_by_manager` and names `session.open` with `intent: 'resume'` as its
+recovery. That headless Resume is routed the same way to the Session's Machine,
+but it is a Machine drive: the calling daemon and Home decide Machine reach as
+for any drive, and the Session's Machine resumes it only for its current direct
+manager. An Agent Stops only Sessions in its led subtree: a Session outside it, including
 another Account's Session, is refused as `target_outside_led_subtree` before
 the Stop owner records a hold or reaches any Machine, and Home separately requires the
 same Account and led-subtree membership for the Stop's Session reads and hold

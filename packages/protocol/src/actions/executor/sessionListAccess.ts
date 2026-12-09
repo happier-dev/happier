@@ -1,4 +1,4 @@
-import { SESSION_TURN_CANCEL_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { SESSION_OPEN_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import type { ActionSpec } from '../specs/definition.js';
 import { isSessionStateFieldActionId } from '../sessionStateFieldActions.js';
 import type { ActionContextualDefaults } from '../contextualDefaults.js';
@@ -69,6 +69,16 @@ export function isAutonomousSessionListSurface(surface: unknown): boolean {
 /** Lifecycle Actions that share the caller's server-proved led-Session corpus. */
 export function isLedSubtreeSessionLifecycleActionId(actionId: string): actionId is 'session.stop' | 'session.archive' | 'session.unarchive' {
   return actionId === 'session.stop' || actionId === 'session.archive' || actionId === 'session.unarchive';
+}
+
+/**
+ * A headless Resume of an exact Session: no destination or tab to present. It drives
+ * the Session's own Machine and follows the direct-manager policy, not the led subtree.
+ */
+export function isHeadlessSessionResumeInputV1(actionId: string, input: unknown): boolean {
+  if (actionId !== SESSION_OPEN_ACTION_ID_V1 || !input || typeof input !== 'object' || Array.isArray(input)) return false;
+  const record = input as Readonly<Record<string, unknown>>;
+  return record.intent === 'resume' && !Object.hasOwn(record, 'destination') && !Object.hasOwn(record, 'tabId');
 }
 
 /**
@@ -151,8 +161,7 @@ export async function resolveActionCurrentSessionScopeFailure(
   const ledLifecycleAction = isLedSubtreeSessionLifecycleActionId(actionId);
   // Headless Resume follows the direct-manager policy, not the led-subtree lifecycle scope:
   // only the Session's own manager may reach the native launch, which rechecks that relation.
-  const headlessResume = actionId === 'session.open' && inputRecord.intent === 'resume'
-    && !Object.hasOwn(inputRecord, 'destination') && !Object.hasOwn(inputRecord, 'tabId');
+  const headlessResume = isHeadlessSessionResumeInputV1(actionId, inputRecord);
   if (!Object.prototype.hasOwnProperty.call(inputRecord, 'sessionId')) return null;
   if (typeof inputRecord.sessionId !== 'string') return null;
 
@@ -219,7 +228,7 @@ export async function resolveActionCurrentSessionScopeFailure(
     if (!resolved || 'ok' in resolved) return refuse('caller_context_unavailable');
     if (resolved.caller.kind !== 'session' || resolved.caller.sessionId !== defaultSessionId) return refuse('caller_identity_mismatch');
     // Retain identity facts only within the execution owner's current invocation.
-    if (ledLifecycleAction) retainCallerContext?.(resolved);
+    if (ledLifecycleAction || headlessResume) retainCallerContext?.(resolved);
   }
   if (await admitsAddressedDiscussionSourceRead(actionId, inputRecord, context, deps.discussionAction)) return null;
   if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };

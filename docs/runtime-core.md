@@ -2230,20 +2230,23 @@ activation preserves its retryable disposition and leaves the message queued
 (the composer never marks it Blocked); the client submit result retains the detail.
 The daemon's automatic respawn treats a `held_by_person` or `archived` refusal as
 terminal: it logs one "Respawn suppressed" warning and stops, since only a
-person's Resume, a new message send, or unarchive can change that admission. The composer reads the canonical
+person's Resume or message send, a managing Session's Resume of its own Stop, or unarchive can change that admission. The composer reads the canonical
 persisted admission to show “Stopped by you” with the existing Resume action when a stopped Session
 still has queued input, instead of a generic queued message or a retained Guard wake promise. None of
 these presentation facts can clear a hold or admit a launch. A loaded-daemon
 replay remains separate from source validation.
 
-Any explicit message send into a held Session resumes it, whoever sends it: the
-app composer, phone, queued-message send-now, review and plan surfaces, the
-terminal CLI, an agent or manager Session, Actions and automation or workflow
-sends. The two send owners, `submitSessionUserMessage` and `sendSessionMessage`
-(with `explicitMessageSend`), apply that one rule from the Protocol admission
+Only a person's explicit message send resumes a held Session (see
+[Pending delivery](pending-delivery.md)). The two send owners,
+`submitSessionUserMessage` and `sendSessionMessage` (with `explicitMessageSend`
+and `present_user` authority), apply that one rule from the Protocol admission
 reader and attach the existing `user_request` Resume authority for that send only.
-A consequence: an agent or automation that keeps sending to a Session can resume
-it after a person stopped it. Everything that is not a new send stays held:
+A send from an agent or manager Session, an Action, automation or a workflow stays
+held. Its result is `held` with the cause `held_by_person`, or `held_by_manager`
+when a managing Session authored the Stop. When the sender is that manager, the
+result also names its recovery: a headless `session.open` with `intent: 'resume'`,
+which `resolveSessionResumeControlIntent` admits for the current direct manager.
+Everything that is not a new send stays held:
 daemon restart and respawn, machine reconnect, unattended pending activation,
 connected-service continuations, Session Follow occurrences, returned answers and
 Runs started by automation. The memory worker's hint Runs never target a Session

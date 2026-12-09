@@ -296,8 +296,12 @@ export type PlansActionResultById = {
     readonly "billing.checkout.open": {
         opened: true;
     };
-    readonly "billing.manage.open": void;
-    readonly "billing.restore": void;
+    readonly "billing.manage.open": {
+        opened: true;
+    };
+    readonly "billing.restore": {
+        restored: true;
+    };
     readonly "billing.refresh": void;
     readonly "supporter.profile.get": ActionDtoShape_2125ac3f6493ddd6;
     readonly "supporter.profile.update": void;

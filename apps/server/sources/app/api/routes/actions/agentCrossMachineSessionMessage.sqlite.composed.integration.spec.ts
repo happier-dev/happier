@@ -55,7 +55,8 @@ import { registerMachineSessionRpcHandlers } from '../../../../../../cli/src/api
 import type { RpcRequest } from '../../../../../../cli/src/api/rpc/types';
 import { withConfiguredDaemonTestHome } from '../../../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { runWithServerHttpBaseUrl } from '../../../../../../cli/src/api/client/serverHttpBaseUrl';
-import { prepareExternalActionRequesterAccountAuthorization } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
+import { prepareExternalActionRequesterAccountAuthorizationResult } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
+import { projectSessionActionIssuerRefusal } from '../../../../../../cli/src/api/externalActionIssuerRefusal';
 import { createActionToolExecutorBridge } from '../../../../../../cli/src/agent/tools/happierTools/createActionToolExecutorBridge';
 import type { AgentRuntimeDaemonServiceRequestV1 } from '../../../../../../cli/src/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { createDaemonSessionAccountActionExecutor } from '../../../../../../cli/src/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
@@ -317,8 +318,8 @@ describe('Agent Session message to a Session on another Machine', () => {
         const machineId = admission.targetMachineId ?? m1.id;
         mintedMachines.push(machineId);
         const target = { kind: 'machine' as const, machineId };
-        const authorization =
-          await prepareExternalActionRequesterAccountAuthorization({
+        const prepared =
+          await prepareExternalActionRequesterAccountAuthorizationResult({
             actionId: admission.operation.actionId,
             input: admission.operation.input,
             requestId: admission.operation.requestId,
@@ -337,7 +338,9 @@ describe('Agent Session message to a Session on another Machine', () => {
             sessionActionOrigin: admission.sessionActionOrigin,
             isCurrent: admission.isCallerCurrent,
           });
-        return authorization ? { authorization, target } : null;
+        // As the daemon preparer does, Home's typed refusal reaches the Agent unchanged.
+        return 'ok' in prepared ? projectSessionActionIssuerRefusal(prepared, m1.id)
+          : { authorization: prepared.authorization, target };
       },
       createExecutor: (getCurrentTurnWorkDepth) =>
         createCliActionExecutorFromCredentials({
@@ -785,6 +788,43 @@ describe('Agent Session message to a Session on another Machine', () => {
           expect({ metadata: after.metadata, ownerMetadata: after.ownerMetadata, version: after.metadataVersion })
             .toEqual({ metadata: before.metadata, ownerMetadata: before.ownerMetadata, version: before.metadataVersion });
         }
+
+        // The Stop's hold names S1 as its managing author, not a person (#1060 QA8 row 3).
+        // Only a person's send crosses a hold (docs/pending-delivery.md): S1's send stays
+        // held with that cause and names the Resume that S1, as S2's manager, may run.
+        const heldRow = await db.session.findUniqueOrThrow({ where: { id: f.s2.id } });
+        const storedText = [heldRow.metadata, heldRow.ownerMetadata].flatMap((value) => {
+          const raw = typeof value === 'string' ? value : JSON.stringify(value);
+          return [raw, Buffer.from(raw, 'base64').toString('utf8')];
+        }).join('\n');
+        expect(storedText, storedText.slice(0, 2_000)).toContain(`"managerSessionId":"${f.s1.id}"`);
+        const held = await f.call('session.message.send', {
+          sessionId: f.s2.id,
+          message: 'Continue after Stop',
+        });
+        expect(held, JSON.stringify(held)).toMatchObject({ ok: true, result: {
+          status: 'held',
+          failureCause: { errorCode: 'held_by_manager' },
+          recovery: { actionId: 'session.open', input: { sessionId: f.s2.id, intent: 'resume' } },
+        } });
+
+        // Resume is a Machine drive. S1's daemon routes it to m2, the Session's own
+        // Machine, and Home's reach decision for m1's drives (unlike Stop's) applies:
+        // out of reach, Home refuses m2's root and m2 receives nothing.
+        await db.machine.update({ where: { id: f.m1.id }, data: { driveReach: { kind: 'own_machine' } as never } });
+        const mintedBeforeOpen = f.mintedMachines.length;
+        const outOfReach = await f.call('session.open', { sessionId: f.s2.id, intent: 'resume' });
+        expect(outOfReach, JSON.stringify(outOfReach)).toMatchObject({ ok: false, errorCode: 'machine_reach_denied' });
+        expect(f.mintedMachines.slice(mintedBeforeOpen)).toEqual([f.m2.id]);
+        expect(rpc.received.map((request) => request.method)).toEqual([`${f.m2.id}:${RPC_METHODS.STOP_SESSION}`]);
+        // In reach, Home mints m2's root with S1's Session as source. m1 then forwards that
+        // root to m2 through Home's relay; this harness runs neither the relay nor m2's
+        // launch admission, which the live replay covers.
+        await db.machine.update({ where: { id: f.m1.id }, data: { driveReach: null as never } });
+        await f.call('session.open', { sessionId: f.s2.id, intent: 'resume' });
+        expect(f.mintedMachines.slice(mintedBeforeOpen)).toEqual([f.m2.id, f.m2.id]);
+        expect(f.requests.filter((request) => request.path === '/v1/actions/session.open/execution-authorization')
+          .map((request) => request.status)).toEqual([403, 200]);
       } finally {
         await rpc.close();
         await f.close();

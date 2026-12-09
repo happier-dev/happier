@@ -29,6 +29,7 @@ import { AgentPermissionIntentV1Schema } from '../../runtime/permissionIntentV1.
 import { SessionInputCausalPermissionAuthorityV1Schema, type SessionInputCausalPermissionAuthorityV1, type SessionPermissionSourceAuthorityV1, SourceRefSchema, SourceRevisionOrEpochSchema } from './sessionInputCausalPermissionAuthorityV1.js';
 export { SessionInputCausalPermissionAuthorityV1Schema, SessionPermissionSourceAuthorityV1Schema, type SessionInputCausalPermissionAuthorityV1, type SessionPermissionSourceAuthorityV1 } from './sessionInputCausalPermissionAuthorityV1.js';
 import { SessionIdSchema, TurnIdSchema } from '../idsV1.js';
+import { SESSION_OPEN_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { SessionMessageRefV1Schema } from './sessionMessageRefV1.js';
 import { SessionMessageReplyResolvedOutcomeV1Schema } from './sessionMessageReplyV1.js';
 import { SpawnSessionErrorDetailSchema } from '../spawnSession.js';
@@ -1180,6 +1181,13 @@ export function rejectUnavailableSessionInputV1(phase: string, error?: unknown) 
   } as const satisfies SessionInputEnqueueResultV1;
 }
 
+/** A managing Session resumes a Session its own Stop holds; a send never crosses that hold. */
+export const SessionManagerHoldRecoveryV1Schema = lazyZodSchema(() => z.strictObject({
+  actionId: z.literal(SESSION_OPEN_ACTION_ID_V1),
+  input: z.strictObject({ sessionId: asProtocolZod(SessionIdSchema), intent: z.literal('resume') }),
+}));
+export type SessionManagerHoldRecoveryV1 = z.infer<typeof SessionManagerHoldRecoveryV1Schema>;
+
 export const SessionInputAdmissionResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   SessionInputEnqueueResultV1Schema,
   z.strictObject({
@@ -1187,6 +1195,8 @@ export const SessionInputAdmissionResultV1Schema = lazyZodSchema(() => z.discrim
     localId: PendingLocalIdSchema,
     code: z.enum(['autonomous_check_in', 'session_input_target_unavailable']),
     failureCause: z.optional(ActionFailureCauseV1Schema),
+    /** Held by the sender's own managing-Session Stop: the Resume that sender may run. */
+    recovery: z.optional(SessionManagerHoldRecoveryV1Schema),
   }),
 ]));
 export type SessionInputAdmissionResultV1 = z.infer<typeof SessionInputAdmissionResultV1Schema>;

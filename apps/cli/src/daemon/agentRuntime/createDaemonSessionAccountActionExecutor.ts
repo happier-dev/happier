@@ -47,7 +47,7 @@ import { actionStartTargetUnavailableV1, isAgentStartActionInvocationV1 } from '
 import { hasAgentMachineDriveActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
-import { ActionCurrentSessionScopeFailureDetailsV1Schema, type ActionCurrentSessionScopeFailureDetailsV1 } from '@happier-dev/protocol/actions/executor/sessionListAccess';
+import { ActionCurrentSessionScopeFailureDetailsV1Schema, isHeadlessSessionResumeInputV1, type ActionCurrentSessionScopeFailureDetailsV1 } from '@happier-dev/protocol/actions/executor/sessionListAccess';
 import { createExternalActionStartDiagnosticRecorder, runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 import { readMachineSelectorIds } from '@/daemon/externalActions/reconcileExternalActionTarget';
 import { DiscussionAgentPublisherResponseV1Schema, type DiscussionAgentPublisherRequestV1 } from '@happier-dev/protocol/discussions/api';
@@ -474,16 +474,19 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           targetMachineId = placement.target.machineId;
         }
       }
-      // A Stop runs on the Machine that owns the target Session's runner. Home
-      // mints that Machine's root with this Session as its source; this host's
-      // Stop owner records the hold and sends that Machine its native Stop.
-      // Stop decides no Machine reach.
-      const stopSessionId = readRecord(operation.input).sessionId;
-      if (credentials && targetMachineId === undefined && operation.actionId === 'session.stop'
-        && typeof stopSessionId === 'string' && stopSessionId !== authority.sessionId) {
+      // A Stop or a headless Resume runs on the Machine that owns the target
+      // Session's runner. Home mints that Machine's root with this Session as its
+      // source. This host's Stop owner records the hold and sends that Machine its
+      // native Stop, and decides no Machine reach. A Resume is a Machine drive: the
+      // reach decision below sees the routed Machine, and that Machine's launch
+      // admission rechecks the direct manager.
+      const ownedSessionId = readRecord(operation.input).sessionId;
+      if (credentials && targetMachineId === undefined
+        && (operation.actionId === 'session.stop' || isHeadlessSessionResumeInputV1(operation.actionId, operation.input))
+        && typeof ownedSessionId === 'string' && ownedSessionId !== authority.sessionId) {
         const { readSessionStopOwningMachineId } = await import('@/session/services/requestSessionStop');
         const owner = await readRequesterHomeWithinActionLifetime(() => runWithServerHttpBaseUrl(params.serverHttpBaseUrl,
-          () => readSessionStopOwningMachineId({ credentials, sessionId: stopSessionId,
+          () => readSessionStopOwningMachineId({ credentials, sessionId: ownedSessionId,
             ...(authority.signal ? { signal: authority.signal } : {}) })), authority.signal);
         if (owner && owner !== params.machineId) targetMachineId = owner;
       }
