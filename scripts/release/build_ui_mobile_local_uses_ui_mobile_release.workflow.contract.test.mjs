@@ -183,3 +183,14 @@ test('APK publication keeps fingerprint metadata from its separate native build'
   assert.match(publish.run, /--build-json "dist\/ui-mobile\/native-build_android.json"/);
   assert.equal(publish.env.RELEASE_MESSAGE, '${{ inputs.release_message }}');
 });
+
+test('candidate source checkouts never persist the job token beside native build secrets', () => {
+  const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8'));
+  const checkouts = Object.entries(workflow.jobs).flatMap(([job, def]) => (def.steps ?? [])
+    .filter(step => step.uses?.startsWith('actions/checkout@'))
+    .map(step => ({ job, step })));
+  assert.ok(checkouts.length > 0);
+  for (const { job, step } of checkouts) {
+    assert.equal(step.with?.['persist-credentials'], false, `${job} / ${step.name} must not persist credentials`);
+  }
+});

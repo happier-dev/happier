@@ -895,13 +895,6 @@ jobs:
             echo "decision=blocked_ci" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ "$EVENT_NAME" != "schedule" ]; then
-            echo "release_needed=true" >> "$GITHUB_OUTPUT"
-            echo "waiting_for_ci=false" >> "$GITHUB_OUTPUT"
-            echo "decision=publish" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
           if [ "$CI_AVAILABLE" != "true" ]; then
             echo "release_needed=false" >> "$GITHUB_OUTPUT"
             echo "waiting_for_ci=true" >> "$GITHUB_OUTPUT"
@@ -940,6 +933,14 @@ jobs:
               exit 1
             fi
           done
+
+          # A manual request republishes the current release (repair) or moves forward; never backwards.
+          if [ "$EVENT_NAME" != "schedule" ]; then
+            echo "release_needed=true" >> "$GITHUB_OUTPUT"
+            echo "waiting_for_ci=false" >> "$GITHUB_OUTPUT"
+            echo "decision=publish" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           if [ "$all_current" = "true" ]; then
             echo "release_needed=false" >> "$GITHUB_OUTPUT"
