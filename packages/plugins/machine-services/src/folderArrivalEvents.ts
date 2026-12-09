@@ -529,7 +529,6 @@ export const folderArrivalEventActions = {
         scopes: ['global', 'machine'] as const,
         surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'] as const,
         dangerLevel: 'safe' as const,
-        approvalScope: 'automationTrigger' as const,
         inputSchema: FolderArrivalSourceConfigV1Schema,
         resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(1, FolderArrivalSourceConfigV1Schema.jsonSchema),
         async run(input: unknown, _context: PluginInvocationContext) {
