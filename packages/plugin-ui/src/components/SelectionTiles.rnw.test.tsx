@@ -342,14 +342,18 @@ describe('SelectionTiles', () => {
   });
 
   it.each(['card', 'visual'] as const)('does no untouched %s option work on focus or blur', async (variant) => {
+    const listeners = new Set<() => void>();
+    let window = { top: 0, bottom: 400 };
     const tracker: PluginUiScrollActivityTracker = {
       onScroll() {}, onLayout() {}, onContentSizeChange() {}, invalidateLayout() {},
-      getLayoutRevision: () => 0, getWindow: () => ({ top: 0, bottom: 400 }),
-      subscribe: () => () => {}, measureSpan: async () => ({ top: 0 }),
+      getLayoutRevision: () => 0, getWindow: () => window,
+      subscribe: callback => { listeners.add(callback); return () => { listeners.delete(callback); }; },
+      measureSpan: async () => ({ top: 0 }),
     };
     let untouched = 0;
+    let preparations = 0;
     const options = Array.from({ length: 200 }, (_, index) => {
-      const option = { id: `r${index}`, title: `Choice ${index}`, action: undefined, disabled: false, subtitle: undefined };
+      const option = { id: `r${index}`, get title() { preparations++; return `Choice ${index}`; }, action: undefined, disabled: false, subtitle: undefined };
       return index > 20 && index < 195 ? new Proxy(option, {
         get: (target, key, receiver) => {
           if (key === 'id' || key === 'action' || key === 'disabled' || key === 'subtitle') untouched += 1;
@@ -369,16 +373,30 @@ describe('SelectionTiles', () => {
     try {
       await act(async () => {});
       const selected = mount.container.querySelector<HTMLElement>('[data-testid="cost:r199"]')!;
+      const near = mount.container.querySelector<HTMLElement>('[data-testid="cost:r1"]')!;
       const outside = mount.container.querySelector<HTMLButtonElement>('button')!;
       expect(mount.container.querySelector('[data-testid="cost:r100"]')).toBeNull();
       untouched = 0;
-      await act(async () => { selected.focus(); });
-      expect(document.activeElement).toBe(selected);
+      preparations = 0;
+      await act(async () => { near.focus(); });
+      expect(document.activeElement).toBe(near);
       expect.soft(untouched, 'offscreen option reads on focus').toBe(0);
+      expect.soft(preparations, 'drawn tile preparations on focus').toBe(0);
       untouched = 0;
+      preparations = 0;
       await act(async () => { outside.focus(); });
       expect(document.activeElement).toBe(outside);
       expect.soft(untouched, 'offscreen option reads on departure').toBe(0);
+      expect.soft(preparations, 'drawn tile preparations on departure').toBe(0);
+      await act(async () => { near.focus(); });
+      await act(async () => {
+        window = { top: 3200, bottom: 3600 };
+        listeners.forEach(listener => listener());
+      });
+      expect(near.isConnected).toBe(true);
+      expect(document.activeElement).toBe(near);
+      await act(async () => { outside.focus(); });
+      expect(near.isConnected).toBe(false);
       await pressKey(selected, ' ');
       expect(onChoose).toHaveBeenLastCalledWith('r199');
     } finally { mount.unmount(); }

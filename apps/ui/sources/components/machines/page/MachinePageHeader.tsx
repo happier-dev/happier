@@ -279,6 +279,8 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
             href => router.push(href));
     }, [editRolesHref, router]);
     const replacement = useMachineReplacementActions(target, machineAccountScope);
+    const replacedById = machine?.replacedByMachineId;
+    const replacedByMachineLabel = useServerScopedMachineLabel(target.serverId, replacedById) ?? replacedById ?? null;
     // What the machine publishes (plan 20): its sentence under the name and, when it needs you, its one action.
     const published = useMachineHeadlineResources(target.serverId, machine);
     const attachedPresets = machine?.daemonState?.setup?.attachedPresets;
@@ -340,12 +342,12 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
         nowMs: offlineNowMs,
         managedPowerWord,
         managedMeta: props.managedIdentity?.meta,
-        replacedByMachineLabel: replacement.replacedByMachineLabel,
+        replacedByMachineLabel,
         hostFacts: published?.host ?? null,
         daemonStateOpening: machine.metadata !== null && !hasCurrentMachineContent(machine),
         roleEnvironments,
         onOpenEnvironment: openRoleEnvironment,
-    }) : [], [language, machine, namePending, theme.colors.state.success.foreground, theme.colors.text.tertiary, lastSeenAt, offlineNowMs, managedPowerWord, props.managedIdentity?.meta, published?.host, replacement.replacedByMachineLabel, online, runtimePresence?.showStatus, roleEnvironments, openRoleEnvironment]);
+    }) : [], [language, machine, namePending, theme.colors.state.success.foreground, theme.colors.text.tertiary, lastSeenAt, offlineNowMs, managedPowerWord, props.managedIdentity?.meta, published?.host, replacedByMachineLabel, online, runtimePresence?.showStatus, roleEnvironments, openRoleEnvironment]);
 
     // Entity-header anatomy: presence in the meta, every machine action in one `⋯`.
     const { onRename, renaming } = props;
@@ -609,7 +611,6 @@ const EMPTY_MACHINES: readonly Machine[] = [];
 /** Replace this machine with another, or undo that: the header `⋯` owns both, with their confirmations. */
 export function useMachineReplacementActions(target: MachinePageTarget, accountScope: MachineReachabilityScope | null): Readonly<{
     menuActions: readonly PageHeaderMenuAction[];
-    replacedByMachineLabel: string | null;
 }> {
     const language = usePreferredLanguage();
     const machine = target.machine;
@@ -618,11 +619,9 @@ export function useMachineReplacementActions(target: MachinePageTarget, accountS
     const [replacingMachineId, setReplacingMachineId] = React.useState<string | null>(null);
     const [isClearingReplacement, setIsClearingReplacement] = React.useState(false);
     const replacedById = machine?.replacedByMachineId;
-    // Eligibility uses launch inputs. The caption reads only its resolved target in this Home.
     const hasCandidates = useMachineListForServerSelection(target.serverId, React.useCallback(
         (machines: readonly Machine[]) => Boolean(machineId) && machines.some((candidate) => isReplacementCandidate(candidate, machineId)),
         [machineId]));
-    const replacedByMachineLabel = useServerScopedMachineLabel(target.serverId, replacedById) ?? replacedById ?? null;
 
     const replace = React.useCallback((replacementMachineId: string) => {
         if (!machineId || replacingMachineId) return;
@@ -698,5 +697,5 @@ export function useMachineReplacementActions(target: MachinePageTarget, accountS
         return [];
     }, [language, hasCandidates, clear, isClearingReplacement, openPicker, replacedById, replacingMachineId]);
 
-    return { menuActions, replacedByMachineLabel };
+    return { menuActions };
 }

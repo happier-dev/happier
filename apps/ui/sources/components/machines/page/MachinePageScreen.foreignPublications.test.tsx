@@ -15,8 +15,24 @@ const probe = vi.hoisted(() => ({
     headerCommits: 0,
     settingsCommits: 0,
     exactPresenceObservers: 0,
+    replacementCaptionReaders: 0,
     params: { id: 'page-machine', serverId: 'srv_machine_foreign', tab: 'overview' },
 }));
+vi.mock('@/sync/store/hooks', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/sync/store/hooks')>();
+    return {
+        ...actual,
+        useServerScopedMachineLabel: (...args: Parameters<typeof actual.useServerScopedMachineLabel>) => {
+            const caption = args[0] === probe.params.serverId && args[1] === 'new-machine';
+            React.useEffect(() => {
+                if (!caption) return;
+                probe.replacementCaptionReaders++;
+                return () => { probe.replacementCaptionReaders--; };
+            }, [caption]);
+            return actual.useServerScopedMachineLabel(...args);
+        },
+    };
+});
 vi.mock('@/sync/domains/machines/reachability/useMachinePresenceSummary', async importOriginal => {
     const actual = await importOriginal<typeof import('@/sync/domains/machines/reachability/useMachinePresenceSummary')>();
     return {
@@ -81,6 +97,25 @@ const { t } = await import('@/text');
 
 beforeEach(() => { installReactDomPortalBoundaryForTests(); });
 afterEach(() => { standardCleanup(); vi.restoreAllMocks(); probe.rpc.mockReset(); });
+
+it('gives an already-replaced Machine one caption reader on Settings', async () => {
+    probe.params.tab = 'settings';
+    const serverId = probe.params.serverId;
+    await prepareSessionDraftPersistenceStorage();
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://machine-foreign.example.test', serverIdentityId: serverId });
+    onTestFinished(() => connection.dispose());
+    const accountId = captureActiveServerAccountScopeLifetime()!.scope.accountId;
+    const old = createMachineFixture({ id: probe.params.id, isShared: false, replacedByMachineId: 'new-machine' });
+    const next = createMachineFixture({ id: 'new-machine', isShared: false,
+        metadata: { ...old.metadata!, displayName: 'Replacement desk' } });
+    storage.setState({ isDataReady: true, isSessionDraftsReady: true });
+    await publishMachineInventoryForTest({ serverId, accountId }, [old, next]);
+    const screen = await renderScreen(<AuthProvider initialCredentials={connection.credentials}><MachinePageScreen /></AuthProvider>);
+    onTestFinished(() => screen.unmount());
+    await vi.waitFor(() => expect(screen.findHostByTestId('machine-replacement-repair-undo')).not.toBeNull());
+    expect(screen.getTextContent()).toContain('Replacement desk');
+    expect(probe.replacementCaptionReaders).toBe(1);
+});
 
 it('shares one exact presence observer across the wide header, tab counts, and Settings body', async () => {
     probe.params.tab = 'settings';

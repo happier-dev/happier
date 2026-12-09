@@ -75,7 +75,7 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
     const toggledOn = toggleable && filter.selected === true;
     const testID = filter.testID ?? `selection-list-filter:${filter.id}`;
 
-    const optionsStep = React.useMemo<SelectionListStep | null>(() => filter.options ? {
+    const optionsStep = React.useMemo<SelectionListStep | null>(() => open && canOpen && filter.options && !filter.renderPopoverContent ? {
         id: `filter:${filter.id}`,
         sections: [{
             kind: 'static',
@@ -91,7 +91,7 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
                 testID: `${testID}:${option.id}`,
             })),
         }],
-    } : null, [filter.id, filter.options, filter.resultHint, testID]);
+    } : null, [canOpen, filter.id, filter.options, filter.renderPopoverContent, filter.resultHint, open, testID]);
     const { onChange } = filter;
     const multiple = filter.selectedIds !== undefined;
     const handleSelect = React.useCallback((id: string, _option: SelectionListOption, context?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => {

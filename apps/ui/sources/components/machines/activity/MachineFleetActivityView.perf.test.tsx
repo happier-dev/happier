@@ -10,7 +10,8 @@ import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testki
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, DeploymentReceiptReadBatchInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import {
   DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
   DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
@@ -34,7 +35,27 @@ vi.mock('@legendapp/list/react-native', async importOriginal => {
     LegendList: createCapturingLegendListMock({ renderItems: true }).module.LegendList,
   };
 });
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+const push = vi.hoisted(() => vi.fn());
+const activityReaders = vi.hoisted(() => ({ active: 0 }));
+vi.mock('@/sync/store/hooks', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/sync/store/hooks')>();
+  const { useEffect } = await import('react');
+  return {
+    ...actual,
+    useServerScopedMachineLabel: (...args: Parameters<typeof actual.useServerScopedMachineLabel>) => {
+      useEffect(() => {
+        if (args[1] !== 'machine-a') return;
+        activityReaders.active++;
+        return () => { activityReaders.active--; };
+      }, [args[1]]);
+      return actual.useServerScopedMachineLabel(...args);
+    },
+  };
+});
+vi.mock('expo-router', async () => {
+  const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+  return createExpoRouterMock({ router: { push } }).module;
+});
 vi.mock('@/utils/navigation/useOptionalScreenIsFocused', async importOriginal => ({
   ...await importOriginal<typeof import('@/utils/navigation/useOptionalScreenIsFocused')>(),
   useOptionalScreenIsFocused: () => true,
@@ -48,6 +69,8 @@ const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/act
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+// Load the real Action entry before timing viewport behavior in a cold worker.
+await import('@/sync/ops/actions/defaultActionExecutor');
 
 beforeEach(async () => {
   await homes.reset();
@@ -56,6 +79,122 @@ beforeEach(async () => {
 afterEach(async () => {
   await standardCleanup();
 });
+
+it.each([390, 860])('windows 330 real Activity receipts and opens a revealed receipt at %i px', async (width) => {
+  const accountId = 'account-owner';
+  const serverId = await homes.addHome({
+    name: 'Paged Activity', serverUrl: 'https://fleet-activity-paged.test', serverIdentityId: 'srv_fleet_activity_paged',
+    accountId, currentAccount: true, accountEncryptionMode: 'plain',
+  });
+  const scope = { serverId, accountId };
+  publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
+  storage.getState().activateProfileScope(scope);
+  const machine = createMachineFixture({
+    id: 'machine-a', active: true, activeAt: Date.now(),
+    metadata: createMachineMetadataFixture({ displayName: 'Release Machine' }),
+  });
+  await publishMachineInventoryForTest(scope, [machine]);
+  await homes.setActionPolicy(serverId, 'machines.activity.list', 'ui', 'allowed');
+  machineRpc.mockResolvedValue({ items: [], nextCursor: null });
+  const environment = createDeploymentEnvironmentHeaderV1({ serverId: 'srv_fleet_activity_paged' });
+  const baseTime = Date.UTC(2026, 11, 8, 3);
+  const timestampAt = (index: number) => baseTime - index * 300_000;
+  const receipt = createDeploymentReceiptDetailV1();
+  const account = await captureLazyActionAccountContext(serverId);
+  try {
+    await account.createArtifactDocument({
+      artifactId: receipt.deployment.contentArtifactId,
+      header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Release history', steps: receipt.content.steps },
+      body: JSON.stringify(receipt.content),
+    });
+  } finally {
+    account.dispose();
+  }
+  const rows = Array.from({ length: 330 }, (_, index) => createDeploymentReceiptHeaderV1({
+    ...receipt.deployment, id: `release-${index}`, environmentId: environment.id,
+    requestKey: `release-request-${index}`, actionOperationId: `release-operation-${index}`,
+    requestedAtMs: timestampAt(index),
+    startedAtMs: timestampAt(index) + 1,
+    settledAtMs: timestampAt(index) + 2,
+  }));
+  const timestamps = new Set(rows.map(row => row.requestedAtMs));
+  homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [environment], nextCursor: null, coverage: 'complete' } });
+  let pageReads = 0;
+  homes.answer(serverId, `POST ${DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1}`, {
+    select: input => {
+      const { limitPerEnvironment = 30, requestedAtToMs } = DeploymentReceiptReadBatchInputV1Schema.parse(input);
+      const eligible = rows.filter(row => requestedAtToMs === undefined || row.requestedAtMs < requestedAtToMs);
+      pageReads++;
+      return { body: { ok: true, results: [{ environmentId: environment.id,
+        items: eligible.slice(0, limitPerEnvironment), nextCursor: eligible.length > limitPerEnvironment ? 'older' : null }] } };
+    },
+  });
+  const dates = await import('@/utils/datetime/cachedIntlFormatters');
+  const formats = vi.spyOn(dates, 'formatWithCachedDateTimeFormatter');
+  const scrollTo = vi.fn();
+  let offset = 0;
+  const rect = (height: number) => ({ getBoundingClientRect: () => ({ top: -offset, left: 0, width, height }) });
+  const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active><MachineFleetActivityView /></PluginSurfaceFocusEligibilityProvider>, {
+    createNodeMock: element => {
+      if (String(element.type) === 'ScrollView') return { getInnerViewNode: () => rect(22_000), scrollTo };
+      if (element.props.testID === 'machines.activity.timeline') return rect(18_480);
+      return null;
+    },
+  });
+  try {
+    const older = 'machines.activity.older';
+    const first = 'machines.activity.receipt.release-0';
+    const reading = 'machines.activity.receipt.release-3';
+    const reveal = 'machines.activity.receipt.release-210';
+    await vi.waitFor(() => expect(Boolean(screen.findHostByTestId(first))).toBe(true), { timeout: 25_000 });
+    const scroller = screen.findAll(node => String(node.type) === 'ScrollView' && typeof node.props.onScroll === 'function')[0]!;
+    await act(async () => scroller.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 640 } } }));
+    for (let page = 2; page <= 10; page++) {
+      await act(async () => screen.pressByTestId(older));
+      await vi.waitFor(() => expect(pageReads).toBe(page));
+      await vi.waitFor(() => expect(screen.findHostByTestId(older)?.props.accessibilityState?.busy).not.toBe(true));
+    }
+    const mounted = () => screen.findAll(node => typeof node.type === 'string'
+      && typeof node.props.testID === 'string' && node.props.testID.startsWith('machines.activity.receipt.release-'));
+    expect.soft(pageReads).toBe(10);
+    const mountedAfterTen = mounted().length;
+    expect.soft(mountedAfterTen, 'mounted row bodies after 300 receipts').toBeLessThan(35);
+    expect.soft(activityReaders.active, 'active receipt name readers').toBe(mounted().length);
+    expect.soft(activityReaders.active, 'offscreen rows have no name readers').toBeLessThan(35);
+    expect(Boolean(screen.findHostByTestId(reveal))).toBe(false);
+    const scroll = async (position: number) => await act(async () => {
+      offset = position;
+      scroller.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: offset } } });
+    });
+    await scroll(56 * 3);
+    scrollTo.mockClear();
+    expect(screen.findHostByTestId(reading)).not.toBeNull();
+    formats.mockClear();
+    await act(async () => screen.pressByTestId(older));
+    await vi.waitFor(() => expect(screen.findHostByTestId(older)).toBeNull());
+    expect.soft(pageReads).toBe(11);
+    const preparations = formats.mock.calls.filter(([value]) => typeof value === 'number' && timestamps.has(value)).length;
+    expect.soft(preparations, 'row preparations on Older').toBeLessThan(35);
+    console.info('Activity viewport cost', { width, mountedAfterTen, mountedAfterOlder: mounted().length,
+      activeNameReaders: activityReaders.active, preparations });
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(screen.findHostByTestId(reading)).not.toBeNull();
+    await scroll(210 * 56);
+    await vi.waitFor(() => expect(screen.findHostByTestId(reveal)).not.toBeNull());
+    expect.soft(screen.findHostByTestId(first)).toBeNull();
+    await act(async () => screen.pressByTestId(reveal));
+    expect(push).toHaveBeenLastCalledWith({
+      pathname: '/deployments/[projectSourceId]',
+      params: {
+        serverId: environment.serverId, projectSourceId: environment.projectSourceId,
+        deploymentEnvironment: environment.id, deployment: 'release-210',
+      },
+    });
+  } finally {
+    await screen.unmount();
+    formats.mockRestore();
+  }
+}, 45_000);
 
 it('holds 400 Machine filter labels on a non-name receipt and offers current disambiguated choices', async () => {
   const serverId = await homes.addHome({
@@ -81,14 +220,22 @@ it('holds 400 Machine filter labels on a non-name receipt and offers current dis
   await publishMachineInventoryForTest(scope, machines);
   homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [], nextCursor: null } });
   machineRpc.mockResolvedValue({ items: [], nextCursor: null });
+  const trimName = String.prototype.trim;
+  let coldNames = 0;
+  const coldVisits = vi.spyOn(String.prototype, 'trim').mockImplementation(function (this: string) {
+    if (this.startsWith('Activity Fleet Member ')) coldNames++;
+    return trimName.call(this);
+  });
   const screen = await renderScreen(
     <PluginSurfaceFocusEligibilityProvider active={true}>
       <MachineFleetActivityView />
     </PluginSurfaceFocusEligibilityProvider>,
   );
+  coldVisits.mockRestore();
   try {
     const filter = 'machines.activity.filter.machine';
     expect(screen.findByTestId(filter)).toBeTruthy();
+    expect.soft(coldNames, 'cold Machine names with filter closed on All').toBe(0);
     const updateMetadata = async (machine: (typeof machines)[number], metadata: ReturnType<typeof createMachineMetadataFixture>) => {
       await act(async () => storage.getState().applyMachines(
         [{ ...machine, metadataVersion: 2, metadata }], false,

@@ -60,7 +60,8 @@ const TIMELINE_METRICS = Object.freeze({
   sentenceInsetPx: 3,
 });
 
-function TimelineRow({ content, first, last, timeAlign }: Readonly<{
+/** The same marker and sentence layout for an inline, stand-alone, or host-windowed rail. */
+export function TimelineRow({ content, first, last, timeAlign }: Readonly<{
   content: TimelineItemContent;
   first: boolean;
   last: boolean;
@@ -134,11 +135,19 @@ function TimelineRow({ content, first, last, timeAlign }: Readonly<{
   );
 }
 
+function useTimelineSentenceColumn() {
+  const theme = usePluginTheme();
+  return { paddingLeft: TIMELINE_METRICS.markerPx + theme.spacing.medium };
+}
+
+export function TimelineHeading({ children }: Readonly<{ children: ReactNode }>): ReactElement {
+  return <View style={useTimelineSentenceColumn()}>{children}</View>;
+}
+
 /** A themed event rail over List's scrolling, accessibility and viewport ownership. */
 export function Timeline<Item>({ renderItem, endContent, timeAlign = 'sentence', inline = false, ...props }: TimelineProps<Item>): ReactElement {
-  const theme = usePluginTheme();
   const lastIndex = props.items.length - 1;
-  const sentenceColumn = { paddingLeft: TIMELINE_METRICS.markerPx + theme.spacing.medium };
+  const sentenceColumn = useTimelineSentenceColumn();
   // With no event there is no rail to line up with, so what follows stands where the empty state does.
   const endColumn = props.items.length === 0 ? undefined : sentenceColumn;
   const inlineLabel = resolveAuthorText(usePluginTranslation(), props.accessibilityLabel, props.accessibilityLabelKey);

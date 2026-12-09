@@ -2,9 +2,13 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import {
-  Timeline,
-  type TimelineItemContent,
-} from '@happier-dev/plugin-ui/components';
+  PageCollectionVirtualizer,
+  TimelineHeading,
+  TimelineRow,
+  useOptionalPluginUiScrollActivityTracker,
+  type CollectionVirtualizerRequest,
+  type PageCollectionGeometry,
+} from '@happier-dev/plugin-ui/advanced';
 import type { DeploymentActivityItemV1 } from '@happier-dev/deployments';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -29,6 +33,7 @@ import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { PageFrameWidthsContext } from '@/components/ui/lists/listPresentation';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -66,6 +71,11 @@ const EVERYTHING = '__everything__';
 const ANY_TIME = Object.freeze({ choice: 'any' as FleetActivityWhen, range: Object.freeze({}) });
 const NO_SCOPE = Object.freeze({ serverId: '', accountId: '' });
 const UNKNOWN_ACTOR: ActivityActorView = Object.freeze({ kind: null, name: null, avatar: null });
+const ACTIVITY_ROW_ESTIMATE = 56;
+const ACTIVITY_DAY_ESTIMATE = 40;
+const activityKey = (item: DeploymentActivityItemV1) => item.id;
+const activityRowEstimate = () => ACTIVITY_ROW_ESTIMATE;
+const ignoreHandle = () => {};
 
 function whenLabel(choice: FleetActivityWhen): string {
   switch (choice) {
@@ -80,8 +90,8 @@ function whenLabel(choice: FleetActivityWhen): string {
   }
 }
 
-const formatClock = (ms: number) =>
-  formatWithCachedDateTimeFormatter(ms, getPreferredLanguage(), {
+const formatClock = (ms: number, language: ReturnType<typeof getPreferredLanguage>) =>
+  formatWithCachedDateTimeFormatter(ms, language, {
     hour: 'numeric',
     minute: '2-digit',
   });
@@ -100,15 +110,18 @@ export function MachineFleetActivityView() {
   const focused = useOptionalScreenIsFocused() !== false;
   const presented = layoutPresented && focused;
   const language = usePreferredLanguage();
-  const machines = useMachineListForServer(serverId, Boolean(serverId), presented, 'name');
+  const [machineId, setMachineId] = React.useState<string | null>(null);
+  const [machineChooserOpen, setMachineChooserOpen] = React.useState(false);
+  const selectedMachineLabel = useServerScopedMachineLabel(serverId, machineId);
+  const machines = useMachineListForServer(serverId, Boolean(serverId) && machineChooserOpen, presented, 'name');
+  const allMachinesLabel = t(`${s}.filterAll`);
   const machineChoices = React.useMemo(() => [
-    { id: ALL_MACHINES, label: t(`${s}.filterAll`) },
+    { id: ALL_MACHINES, label: allMachinesLabel },
     ...(machines?.map((machine) => ({
       id: machine.id,
       label: getSettledMachineDisplayName(machine, machines) ?? machine.id,
     })) ?? []),
-  ], [machines, language]);
-  const [machineId, setMachineId] = React.useState<string | null>(null);
+  ], [allMachinesLabel, machines, language]);
   const [actorAccountId, setActorAccountId] = React.useState<string | null>(null);
   const [kind, setKind] = React.useState<'receipt' | 'operation' | null>(null);
   const [when, setWhen] = React.useState<Readonly<{ choice: FleetActivityWhen; range: ReturnType<typeof fleetActivityWhenRange> }>>(ANY_TIME);
@@ -259,6 +272,9 @@ export function MachineFleetActivityView() {
         showLabel: true,
         active: machineId !== null,
         selectedId: machineId ?? ALL_MACHINES,
+        valueLabel: selectedMachineLabel ?? machineId ?? allMachinesLabel,
+        open: machineChooserOpen,
+        onOpenChange: setMachineChooserOpen,
         options: machineChoices,
         onChange: (id: string) => setMachineId(id === ALL_MACHINES ? null : id),
       },
@@ -276,12 +292,12 @@ export function MachineFleetActivityView() {
         },
       },
     ],
-    [actorAccountId, kind, machineId, machineChoices, people, when.choice, language],
+    [actorAccountId, allMachinesLabel, kind, machineId, machineChoices, machineChooserOpen, people, selectedMachineLabel, when.choice, language],
   );
 
   return (
     // The fleet pages (Machines, Updates, Activity) share the wide page column (lab fAct beside fUpd).
-    <ItemList pageColumn="wide">
+    <ItemList pageColumn="wide" testID="machines.activity.scroller">
       <MainScreenHeader
         testID="machines.activity.header"
         title={t(`${s}.title`)}
@@ -336,6 +352,8 @@ export function MachineFleetActivityView() {
               titles={titles}
               onOpenReceipt={openReceipt}
               actors={actors}
+              active={presented}
+              language={language}
             />
           ) : null}
           {state.coverage === 'partial' ? (
@@ -366,60 +384,55 @@ export function MachineFleetActivityView() {
 
 type ActivityDay = ReturnType<typeof buildSessionListDateGroups<DeploymentActivityItemV1>>[number];
 
-/** The card's day groups. People are named by the one profile owner, read once for the Accounts on this page. */
-function ActivityDays(props: Readonly<{
+/** Day headings and their rails share the existing physical page scroller. */
+const ActivityDays = React.memo(function ActivityDays({
+  days, lifetime, titles, actors, onOpenReceipt, active, language,
+}: Readonly<{
   days: readonly ActivityDay[];
   lifetime: ServerAccountScopeLifetime;
   titles: ReadonlyMap<string, string>;
   onOpenReceipt: RowProps['onOpenReceipt'];
-  actors: RowProps['actors'];
+  actors: ReadonlyMap<string, ActivityActorView>;
+  active: boolean;
+  language: ReturnType<typeof getPreferredLanguage>;
 }>) {
-  const scope = props.lifetime.scope;
+  const tracker = useOptionalPluginUiScrollActivityTracker();
+  const width = React.useContext(PageFrameWidthsContext)?.column ?? null;
+  const geometry = React.useMemo<PageCollectionGeometry>(() => ({
+    width, headerHeight: ACTIVITY_DAY_ESTIMATE, defaultRowHeight: ACTIVITY_ROW_ESTIMATE, rowHeight: activityRowEstimate,
+  }), [width]);
+  const sections = React.useMemo(() => days.map(day => ({ key: day.dateKey, title: day.title, data: day.items })), [days]);
+  const scope = lifetime.scope;
+  const request = React.useMemo<CollectionVirtualizerRequest<DeploymentActivityItemV1>>(() => ({
+    kind: 'sections', role: 'list', accessibilityRole: 'list', accessibilityLabel: t(`${s}.title`),
+    sections, keyForItem: activityKey, onHandle: ignoreHandle, testID: 'machines.activity.timeline',
+    renderSectionHeader: (index) => {
+      const { key, title } = sections[index]!;
+      return <View testID={`machines.activity.day.${key}`} style={index === 0 ? styles.day : [styles.day, styles.laterDay]}>
+        <TimelineHeading><Text variant="meta" style={styles.dayTitle}>{title}</Text></TimelineHeading>
+      </View>;
+    },
+    renderItem: (item, index, sectionIndex) => (
+      <ActivityTimelineRow item={item} scope={scope} actor={actors.get(item.id) ?? UNKNOWN_ACTOR}
+        first={index === 0} last={index === sections[sectionIndex!]!.data.length - 1}
+        environmentTitle={item.kind === 'receipt' ? titles.get(item.environment.id) ?? null : null}
+        onOpenReceipt={onOpenReceipt} language={language} />
+    ),
+  }), [sections, scope, actors, titles, onOpenReceipt, language]);
+  if (!tracker) return null;
   return (
     <CorePluginUiPresentationScope>
       <View style={styles.card}>
-        {props.days.map((day) => (
-          <View
-            key={day.dateKey}
-            testID={`machines.activity.day.${day.dateKey}`}
-            style={styles.day}
-          >
-            <Timeline
-              inline
-              timeAlign="end"
-              accessibilityLabel={day.title}
-              header={
-                <Text variant="meta" style={styles.dayTitle}>
-                  {day.title}
-                </Text>
-              }
-              items={day.items}
-              keyForItem={(item) => item.id}
-              renderItem={(item) =>
-                activityRowContent({
-                  item,
-                  scope,
-                  actors: props.actors,
-                  environmentTitle:
-                    item.kind === 'receipt'
-                      ? (props.titles.get(item.environment.id) ?? null)
-                      : null,
-                  onOpenReceipt: props.onOpenReceipt,
-                })
-              }
-            />
-          </View>
-        ))}
+        <PageCollectionVirtualizer request={request} geometry={geometry} tracker={tracker} tabStopKey={null} active={active} />
       </View>
     </CorePluginUiPresentationScope>
   );
-}
+});
 
 type RowProps = Readonly<{
   item: DeploymentActivityItemV1;
   scope: ServerAccountScope;
-  /** Each row's actor, resolved once for the page (keyed by item id). */
-  actors: ReadonlyMap<string, ActivityActorView>;
+  actor: ActivityActorView;
   environmentTitle: string | null;
   onOpenReceipt: (
     environmentId: string,
@@ -451,27 +464,26 @@ function receiptOutcome(
   }
 }
 
-/** Timeline asks for row content; each part is a leaf that reads only the fact it shows (actor, Machine). */
-function activityRowContent(props: RowProps): TimelineItemContent {
-  return {
+const ActivityTimelineRow = React.memo(function ActivityTimelineRow(props: RowProps & Readonly<{
+  first: boolean;
+  last: boolean;
+  language: ReturnType<typeof getPreferredLanguage>;
+}>) {
+  return <View role="listitem"><TimelineRow first={props.first} last={props.last} timeAlign="end" content={{
     glyph: <ActivityMark {...props} />,
     heading: <ActivitySentence {...props} />,
     time: (
       <Text variant="meta" style={styles.time}>
-        {formatClock(props.item.requestedAtMs)}
+        {formatClock(props.item.requestedAtMs, props.language)}
       </Text>
     ),
     body: <ActivitySecondary {...props} />,
-  };
-}
-
-function useActivityActor(props: RowProps): ActivityActorView {
-  return props.actors.get(props.item.id) ?? UNKNOWN_ACTOR;
-}
+  }} /></View>;
+});
 
 function ActivityMark(props: RowProps) {
   const { item } = props;
-  const actor = useActivityActor(props);
+  const actor = props.actor;
   // Without a known actor the row's mark is its outcome, like a deploy at work or stopped.
   const unknown = actor.kind === null;
   if (item.kind === 'receipt') {
@@ -517,7 +529,7 @@ function ActivityMark(props: RowProps) {
 
 function ActivitySentence(props: RowProps) {
   const { item } = props;
-  const actor = useActivityActor(props);
+  const actor = props.actor;
   if (item.kind === 'receipt') {
     const { receipt, environment } = item;
     const revision = receipt.source
@@ -617,9 +629,9 @@ function ActivitySecondary(props: RowProps) {
 const styles = StyleSheet.create((theme) => ({
   card: {
     paddingVertical: theme.space.s12,
-    gap: theme.space.s16,
   },
-  day: { gap: theme.space.s4 },
+  day: { paddingBottom: theme.space.s4 },
+  laterDay: { paddingTop: theme.space.s16 },
   dayTitle: { color: theme.colors.text.secondary },
   verb: { color: theme.colors.text.secondary },
   secondary: { color: theme.colors.text.secondary },

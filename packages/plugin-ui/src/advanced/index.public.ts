@@ -8,6 +8,8 @@
  */
 /** Core host geometry, not ordinary plugin author presentation choices. */
 export { HAPPIER_COLLECTION_RAIL_WIDTH_PX } from '../presentation/layout/pageMetrics.js';
+/** Host-owned sectioned page rails use Timeline's heading and row presentation. */
+export { TimelineHeading, TimelineRow } from '../components/Timeline.js';
 /** A host selection bar drawn outside `List.SelectionActionBar` declares itself, so the list draws no second one. */
 export { useListSelectionBarPresence } from '../components/ListMultiSelection.js';
 /** Native host controls retain focus when a semantic role change replaces their DOM element. */
