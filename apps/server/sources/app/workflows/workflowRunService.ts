@@ -1,3 +1,5 @@
+import type { AutomationV3WorkerClaimRequest } from '@happier-dev/protocol/automations/automationApiV3';
+import { verifyRestrictedWorkflowClaimGrantInTx } from '@/app/automations/automationArmingGrant';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { serializeMachinePresence } from '@/app/machines/machineSerialization';
@@ -845,8 +847,13 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
     authentication?: TeamOperationAuthenticationContext;
     recipientKeyEnvelopes?: readonly WorkflowRunRecipientKeyEnvelopeV1[];
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
+    restrictedRunGrant?: AutomationV3WorkerClaimRequest["restrictedRunGrant"];
 }> & WorkflowLifecyclePoolInput) {
     if (!Number.isSafeInteger(params.expectedAttempt) || params.expectedAttempt < 0) throw new WorkflowRunServiceError("invalid_input");
+    const grant = params.restrictedRunGrant;
+    if (grant && (grant.accountId !== params.accountId || grant.runId !== params.runId
+        || grant.automationId !== params.automationId || grant.machineId !== params.machineId
+        || params.expectedAttempt !== 1)) throw new WorkflowRunServiceError("run_access_denied");
     return await inTx(async (tx) => {
         // Only unresolved snapshots have a prospective audience. Rejoin keeps
         // the frozen Team even when current grants require a new choice.
@@ -859,6 +866,16 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
             admission: { sourceArtifactId: params.sourceArtifactId ?? null, authentication: params.authentication, consentFor,
                 ...(params.visibleTeamId === undefined ? {} : { visibleTeamId: params.visibleTeamId }) },
         }));
+        const now = new Date();
+        if (grant && !await verifyRestrictedWorkflowClaimGrantInTx(tx, { grant, now, requireClaimedAttempt: true })) {
+            throw new WorkflowRunServiceError("run_access_denied");
+        }
+        const restriction = grant ? {
+            state: "claimed" as const,
+            leaseExpiresAt: { gt: now },
+        } : {};
+        const assignment = { machineId: params.machineId,
+            ...(grant ? { admittedMachineInstallationId: grant.installationId } : {}) };
         const mode = unresolved
             ? await assertCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness)
             : await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
@@ -884,7 +901,8 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
                 { workflowCustodyState: null, ...automationRunWithoutExecutionWhere, state: "claimed" },
             ] } : { workflowCustodyState: "pending" }),
             workflowCheckpointEnvelope: null,
-            assignments: { some: { machineId: params.machineId } },
+            ...restriction,
+            assignments: { some: assignment },
         }, select: workflowRunSelect });
         if (!current || current.executionInputEnvelope !== params.definitionEnvelope) throw new WorkflowRunServiceError("currentness_conflict");
         const cause = decodeAutomationRunCause(current);
@@ -943,7 +961,8 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
             workflowAcceptedSnapshotEnvelope: null,
             workflowCheckpointEnvelope: null,
             executionInputEnvelope: params.definitionEnvelope,
-            assignments: { some: { machineId: params.machineId } },
+            ...restriction,
+            assignments: { some: assignment },
         }, data: { workflowAcceptedSnapshotEnvelope: params.acceptedEnvelope,
             workflowDisplaySummaryEnvelope: params.displayEnvelope ?? null, workflowHasCleanup: params.hasCleanup ?? null, workflowCustodyState: "pending", originSessionId,
             originDeliveryAckRevision: params.resultDelivery ? 0 : null,

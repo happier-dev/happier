@@ -5,7 +5,7 @@ import type { Prisma } from "@prisma/client";
 import { afterTx, inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv, isPrismaErrorCode } from "@/storage/prisma";
 import { db } from "@/storage/db";
-import type { AutomationV3WorkerAssignmentsResponse } from '@happier-dev/protocol/automations/automationApiV3';
+import type { AutomationV3WorkerAssignmentsResponse, AutomationV3WorkerClaimRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import { markAccountChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { readMachineAvailabilityStateInTx } from "@/app/machines/machineStateGuards";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
@@ -31,6 +31,7 @@ import {
     leasedAutomationRunClaimWhere,
     readAutomationRunClaimEligibilityWhereInTx,
 } from './automationRunClaimEligibility';
+import { verifyRestrictedWorkflowClaimGrantInTx } from "./automationArmingGrant";
 import { expectedRunTriggerCauseWhere, tryClaimAutomationRunInTx } from './automationRunClaim';
 import {
     fetchAutomationAccountCurrentnessWitnessTx,
@@ -525,6 +526,7 @@ type FindClaimCandidatesParams = Readonly<{
     take?: number;
     expectedTriggerKind?: AutomationTriggerKind;
     recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
+    restrictedRunId?: string;
     scope?: "session_scoped" | "workflow" | "execution";
     admittedMachineInstallationId?: string | null;
     allowUnboundMachineAssignment?: boolean;
@@ -543,6 +545,7 @@ async function findClaimCandidates(params: FindClaimCandidatesParams & Readonly<
         ...eligibility,
         ...(params.runIds ? { id: { in: [...params.runIds] } } : {}),
         ...expectedRunTriggerCauseWhere(params.expectedTriggerKind),
+        ...(params.restrictedRunId ? { id: params.restrictedRunId, state: "queued", attempt: 0 } : {}),
     };
     const orderBy: Prisma.AutomationRunOrderByWithRelationInput[] = [
         { automation: { priority: { sort: "desc", nulls: "last" } } },
@@ -747,6 +750,7 @@ async function resolveClaimReceiptTx(params: Readonly<{
     now: Date;
     expectedTriggerKind?: AutomationTriggerKind;
     accountCurrentness?: AutomationAccountCurrentnessWitnessV1 | null;
+    restrictedRunId?: string;
 }>): Promise<AutomationClaimResult | undefined> {
     const receipt = await params.tx.automationWorkerClaimReceipt.findUnique({
         where: { id: params.claimRequestNonceDigest },
@@ -777,6 +781,7 @@ async function resolveClaimReceiptTx(params: Readonly<{
     const automation = committedResult.result.automation;
     if (
         !run
+        || (params.restrictedRunId !== undefined && (run.id !== params.restrictedRunId || run.attempt !== 1))
         || (run.automationId !== null && !automation)
         || (run.automationId === null && automation !== null)
         || (params.expectedTriggerKind !== undefined && (
@@ -921,6 +926,7 @@ export async function claimAutomationRun(params: {
 
     /** Exact signed HTTP claim identity; direct service callers may omit a receipt. */
     claimRequest?: AutomationClaimRequest;
+    restrictedRunGrant?: AutomationV3WorkerClaimRequest["restrictedRunGrant"];
     /** Pre-verified Machine snapshot from publisher-proof admission to avoid a duplicate Machine read. */
     verifiedMachine?: Readonly<{
         accountId: string;
@@ -933,6 +939,11 @@ export async function claimAutomationRun(params: {
     /** Project the initial attempt-1 Workflow snapshot inside the same claim transaction. */
     includeInitialWorkflowSnapshot?: boolean;
 }): Promise<AutomationClaimResult> {
+    const restrictedGrant = params.restrictedRunGrant;
+    if (restrictedGrant && (params.scope !== "workflow" || params.accountId !== restrictedGrant.accountId
+        || params.machineId !== restrictedGrant.machineId || params.claimRequest?.machineInstallationId !== restrictedGrant.installationId)) {
+        return { run: null, accountCurrentness: null };
+    }
     const recipeFeaturePolicy = params.recipeFeaturePolicy ?? await resolveAutomationRecipeFeaturePolicy();
     const execute = async (): Promise<AutomationClaimResult> => await inTx(async (tx) => {
         let machineCustodianAccountId: string | null = null;
@@ -983,7 +994,8 @@ export async function claimAutomationRun(params: {
             recipeFeaturePolicy,
             scope: params.scope,
             admittedMachineInstallationId: machineInstallationId,
-            allowUnboundMachineAssignment: machineCustodianAccountId === params.accountId,
+            allowUnboundMachineAssignment: !restrictedGrant && machineCustodianAccountId === params.accountId,
+            restrictedRunId: restrictedGrant?.runId,
         };
         // SQLite serializes writers at BEGIN IMMEDIATE and acquireWorkflowPublicationLocksInTx
         // is a no-op, so one full candidate read suffices without a second post-lock pass.
@@ -1046,12 +1058,13 @@ export async function claimAutomationRun(params: {
                 ? await tx.automationWorkerClaimReceipt.findUnique({ where: { id: claimRequestNonceDigest }, select: { id: true } })
                 : null;
             if (!receipt) {
-                return await settleClaimRequest({ run: null, accountCurrentness: null });
+                return restrictedGrant ? { run: null, accountCurrentness: null }
+                    : await settleClaimRequest({ run: null, accountCurrentness: null });
             }
         }
         await acquireWorkflowPublicationLocksInTx(tx, {
             accountId: params.accountId,
-            runIds: candidateRunIds,
+            runIds: restrictedGrant ? [restrictedGrant.runId] : candidateRunIds,
             ...(discoveredRuns?.length ? { preloadedRuns: discoveredRuns } : {}),
             includeWatchers: "if_schedule_cause",
             includeFollowDestinations: false,
@@ -1071,6 +1084,9 @@ export async function claimAutomationRun(params: {
         if (params.claimRequest && params.claimRequest.expiresAt.getTime() <= now.getTime()) {
             return { run: null, accountCurrentness: null };
         }
+        if (restrictedGrant && !await verifyRestrictedWorkflowClaimGrantInTx(tx, { grant: restrictedGrant, now })) {
+            return { run: null, accountCurrentness: null };
+        }
         if (claimRequestNonceDigest) {
             const replayed = await resolveClaimReceiptTx({
                 tx,
@@ -1081,6 +1097,7 @@ export async function claimAutomationRun(params: {
                 now,
                 expectedTriggerKind: params.expectedTriggerKind,
                 accountCurrentness: fencedCurrentness,
+                restrictedRunId: restrictedGrant?.runId,
             });
             if (replayed !== undefined) return replayed;
         }
@@ -1590,14 +1607,19 @@ export async function claimAutomationRun(params: {
             nonce: params.claimRequest.nonce,
         });
         return await inTx(async (tx) => {
+            const now = new Date();
+            if (restrictedGrant && !await verifyRestrictedWorkflowClaimGrantInTx(tx, { grant: restrictedGrant, now })) {
+                return { run: null, accountCurrentness: null };
+            }
             const replayed = await resolveClaimReceiptTx({
                 tx,
                 accountId: params.accountId,
                 machineId: params.machineId,
                 machineInstallationId: params.claimRequest!.machineInstallationId,
                 claimRequestNonceDigest,
-                now: new Date(),
+                now,
                 expectedTriggerKind: params.expectedTriggerKind,
+                restrictedRunId: restrictedGrant?.runId,
             });
             // A conflicting request never retries the non-idempotent effect.
             // The winner should be visible after the unique-key conflict; if a

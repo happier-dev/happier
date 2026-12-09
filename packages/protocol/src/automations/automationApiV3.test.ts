@@ -27,6 +27,34 @@ it('admits the closed session-scoped claim selector without accepting arbitrary 
   expect(Api.AutomationV3WorkerClaimRequestSchema.safeParse({ machineId: 'machine-1', scope: 'all' }).success).toBe(false);
 });
 
+it('carries an exact Restricted grant only on a Workflow claim for its recipient', () => {
+  const restrictedRunGrant = {
+    v: 1,
+    homeId: 'home',
+    accountId: 'arming-account',
+    automationId: 'automation',
+    templateVersion: 4,
+    armingGrantId: 'current-arming-grant',
+    runId: 'workflow-run',
+    automationRunId: 'workflow-run',
+    managedId: 'managed-machine',
+    machineId: 'machine-1',
+    installationId: 'installation-1',
+    sealedContent: 'installation-sealed-content',
+    originProof: { v: 1, accountSignature: 'account-origin' },
+  };
+  const request = { machineId: 'machine-1', scope: 'workflow', restrictedRunGrant };
+  const schema = Api.AutomationV3WorkerClaimRequestSchema;
+  expect(schema.parse(request)).toEqual(request);
+  expect(schema.safeParse({ ...request, machineId: 'sibling-machine' }).success).toBe(false);
+  expect(schema.safeParse({ ...request, restrictedRunGrant: { ...restrictedRunGrant, automationRunId: 'sibling' } }).success).toBe(false);
+  expect(schema.safeParse({ ...request, restrictedRunGrant: { ...restrictedRunGrant, originProof: undefined } }).success).toBe(false);
+  expect(schema.safeParse({ ...request, scope: 'execution' }).success).toBe(false);
+  expect(schema.safeParse({ ...request, scope: undefined }).success).toBe(false);
+  expect(schema.safeParse({ ...request, restrictedRunGrant: { ...restrictedRunGrant, templateVersion: undefined } }).success)
+    .toBe(false);
+});
+
 const recipe = {
   v: 1 as const,
   templateVersion: 3,

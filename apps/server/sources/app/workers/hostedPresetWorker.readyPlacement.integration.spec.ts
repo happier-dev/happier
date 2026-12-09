@@ -3,7 +3,7 @@ import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
-import { automationArmingGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { automationArmingGrantXWingContextV1, automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -14,6 +14,10 @@ import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { readCurrentArmedWorkflowGrantForRunInTx } from '@/app/automations/automationArmingGrant';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
+import { claimAutomationRun } from '@/app/automations/automationClaimService';
+import { resolveAutomationWorkflowAcceptedSnapshot } from '@/app/workflows/workflowRunService';
+import { WORKFLOW_RUN_CIPHERTEXT_PREFIX } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { bindPresetAcquiredMachineToAutomationRunInTx } from '@/app/machines/managed/managedWake';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -288,6 +292,100 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(await readArm()).toMatchObject(nextGrant);
             expect(await readForRun()).toEqual({ status: 'automation_rearm_required' });
             expect(await readArm()).not.toEqual(first);
+
+            {
+                const admitted = await inTx(tx => admitAutomationRunTx({
+                    tx, accountId: account.accountId, automationId,
+                    cause: { kind: 'manual', invokedAt: now.getTime() }, triggerEvidenceEnvelope: null,
+                    manualIdempotencyKey: randomUUID(), now, recipeFeaturePolicy: { workflowsEnabled: true },
+                }));
+                if (admitted.kind !== 'admitted') throw new Error('Expected re-armed Run');
+                const guestId = randomUUID();
+                const guestInstallationId = randomUUID();
+                const guestKeys = tweetnacl.sign.keyPair();
+                const guestRecipient = await createXWingDraft11Recipient(randomBytes(32));
+                guestRecipient.secretKey.fill(0);
+                const installation = { homeId, accountId: account.accountId, machineId: guestId,
+                    installationId: guestInstallationId,
+                    installationEd25519Pk: encodeBase64(guestKeys.publicKey, 'base64url'),
+                    installationXWingPk: encodeBase64(guestRecipient.publicKey, 'base64url') };
+                const recoverySecret = new Uint8Array(32).fill(accountSeed + 12);
+                const signing = { recoverySecret, accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk, randomBytes };
+                const binding = await signMachineInstallationBindingV1({ ...signing, payload: { v: 1, ...installation } });
+                if (!binding) throw new Error('Expected Account-signed installation');
+                const signInId = randomUUID();
+                await db.accountSignIn.create({ data: { id: signInId, accountId: account.accountId, kind: 'terminal' } });
+                const guest = await db.machine.create({ data: {
+                    id: guestId, accountId: account.accountId, installationId: guestInstallationId,
+                    active: true, lastActiveAt: now, metadata: 'guest', accessClass: 'restricted', signInId,
+                    installationPublicKey: guestKeys.publicKey, installationXWingPublicKey: guestRecipient.publicKey,
+                    installationBinding: binding,
+                } });
+                const managed = await db.managedMachine.create({ data: {
+                    homeId, custodianAccountId: account.accountId, controllerMachineId: controller.id,
+                    controllerInstallationId, presetId, presetRevision: 1, admittedActionRequestId: admitted.run.id,
+                    admittedInput: {}, allocation: 'bound', enrolledMachineId: guest.id,
+                    launch: {}, retention: { kind: 'unused', afterMs: 60_000, effect: 'stop' }, wakeOnAcceptedMessage: true,
+                } });
+                expect(await inTx(tx => bindPresetAcquiredMachineToAutomationRunInTx(tx, {
+                    custodianAccountId: account.accountId, homeId,
+                    controller: { machineId: controller.id, installationId: controllerInstallationId },
+                    runId: admitted.run.id, managedId: managed.id, enrolledMachineId: guest.id,
+                }))).toEqual({ bound: true });
+                const scope = { homeId, accountId: account.accountId, automationId,
+                    templateVersion: 2, armingGrantId: nextGrant.armingGrantId,
+                    runId: admitted.run.id, automationRunId: admitted.run.id, managedId: managed.id,
+                    machineId: guest.id, installationId: guestInstallationId };
+                const sealedContent = await sealMachineSecretGrantBoxV1({
+                    plaintext: new TextEncoder().encode('arm-secret-sentinel'),
+                    recipientXWingPublicKey: guestRecipient.publicKey,
+                    context: automationRunGrantXWingContextV1(scope), randomBytes,
+                });
+                const originProof = await signHostedRestrictedRunGrantOriginV1({
+                    ...signing, sealedContent, scope: { ...scope, installationXWingPk: installation.installationXWingPk,
+                        installationEd25519Pk: installation.installationEd25519Pk },
+                });
+                recoverySecret.fill(0);
+                if (!originProof) throw new Error('Expected Account proof over the guest box');
+                const grant = { v: 1 as const, ...scope, sealedContent, originProof };
+                const nonce = randomUUID();
+                const claim = (restrictedRunGrant: typeof grant, requestNonce = nonce) => claimAutomationRun({
+                    accountId: account.accountId, machineId: guest.id, leaseDurationMs: 30_000,
+                    verifiedMachine: { accountId: account.accountId, kind: guest.kind, installationId: guestInstallationId,
+                        encryptionMode: 'e2ee' },
+                    scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true },
+                    claimRequest: { machineInstallationId: guestInstallationId, nonce: requestNonce,
+                        expiresAt: new Date(Date.now() + 60_000) }, restrictedRunGrant,
+                });
+                expect((await claim({ ...grant, runId: run.run.id, automationRunId: run.run.id })).run).toBeNull();
+                expect((await claim({ ...grant, sealedContent: nextGrant.sealedContent })).run).toBeNull();
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id }, select: { state: true, attempt: true } }))
+                    .toEqual({ state: 'queued', attempt: 0 });
+                const claimed = await claim(grant);
+                expect(claimed.run).toMatchObject({ id: admitted.run.id, attempt: 1, state: 'claimed' });
+                expect((await claim(grant)).receiptReplay?.run).toMatchObject({ id: admitted.run.id, attempt: 1 });
+                expect((await claim(grant, randomUUID())).run).toBeNull();
+                expect(await claim({ ...grant, sealedContent: nextGrant.sealedContent })).toEqual({ run: null, accountCurrentness: null });
+                if (!claimed.accountCurrentness) throw new Error('Expected claimed Account currentness');
+                const pending = await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id } });
+                if (!pending.executionInputEnvelope) throw new Error('Expected frozen definition envelope');
+                const snapshot = {
+                    accountId: account.accountId, automationId, machineId: guest.id, runId: admitted.run.id,
+                    expectedAttempt: 1, expectedRevision: pending.revision, accountCurrentness: claimed.accountCurrentness,
+                    definitionEnvelope: pending.executionInputEnvelope,
+                    acceptedEnvelope: JSON.stringify({ t: 'encrypted', c: WORKFLOW_RUN_CIPHERTEXT_PREFIX + encodeBase64(randomBytes(64)) }),
+                    restrictedRunGrant: { ...grant, sealedContent: nextGrant.sealedContent },
+                };
+                await expect(resolveAutomationWorkflowAcceptedSnapshot(snapshot)).rejects.toMatchObject({ code: 'run_access_denied' });
+                await expect(resolveAutomationWorkflowAcceptedSnapshot({ ...snapshot, restrictedRunGrant: { ...grant, runId: run.run.id, automationRunId: run.run.id } }))
+                    .rejects.toMatchObject({ code: 'run_access_denied' });
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id },
+                    select: { revision: true, workflowAcceptedSnapshotEnvelope: true } })).toEqual({
+                    revision: pending.revision, workflowAcceptedSnapshotEnvelope: null,
+                });
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.run.id }, select: { state: true, attempt: true } }))
+                    .toEqual({ state: 'queued', attempt: 0 });
+            }
         } finally {
             account.currentRecipient.secretKey.fill(0);
             await app.close();

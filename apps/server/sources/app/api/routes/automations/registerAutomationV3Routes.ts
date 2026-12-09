@@ -877,6 +877,9 @@ export function registerAutomationV3Routes(
         schema: { body: AutomationV3WorkerClaimRequestSchema },
     }, async (request, reply) => {
         const body = request.body;
+        if ((request.authTokenKind === 'restricted_machine') !== Boolean(body.restrictedRunGrant)) {
+            return reply.code(401).send(null);
+        }
         const publisherInput = {
             dependencies: workerPublisherDependencies,
             accountId: request.userId,
@@ -897,6 +900,7 @@ export function registerAutomationV3Routes(
             leaseDurationMs: body.leaseDurationMs ?? 30_000,
             recipeFeaturePolicy: await resolveAutomationRecipeFeaturePolicy({ request }),
             ...(body.scope !== undefined ? { scope: body.scope } : {}),
+            ...(body.restrictedRunGrant ? { restrictedRunGrant: body.restrictedRunGrant } : {}),
             ...(publisher.verifiedMachine ? { verifiedMachine: publisher.verifiedMachine } : {}),
             ...(includeWorkflowSnapshot ? { includeInitialWorkflowSnapshot: true } : {}),
             claimRequest: {

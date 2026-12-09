@@ -4,10 +4,13 @@ import {
     AccountArmedWorkflowGrantV1Schema,
     type AccountArmedWorkflowGrantV1,
     type AutomationArmingGrantV1,
+    type MachineAutomationRunSecretGrantV1,
 } from '@happier-dev/protocol/automations/automationApiV3';
-import { decodeBase64, readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { verifyHostedRestrictedRunGrantOriginV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 
 import { readQualifiedConnectedAccountSourceIdentitiesInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
@@ -128,6 +131,7 @@ type FrozenArmedWorkflowRunInputs = Readonly<{
 export async function readCurrentArmedWorkflowGrantForRunInTx(
     tx: Tx,
     pin: AutomationArmingRunPinV1,
+    replay?: Readonly<{ machineId: string; now: Date }>,
 ): Promise<typeof rearmRequired | Readonly<{
     status: 'available';
     grant: AccountArmedWorkflowGrantV1;
@@ -135,7 +139,9 @@ export async function readCurrentArmedWorkflowGrantForRunInTx(
 }>> {
     if (pin.templateVersion === undefined || pin.automationRunId !== pin.runId) return rearmRequired;
     const run = await tx.automationRun.findFirst({
-        where: { id: pin.runId, accountId: pin.accountId, automationId: pin.automationId, state: 'queued', attempt: 0 },
+        where: { id: pin.runId, accountId: pin.accountId, automationId: pin.automationId,
+            OR: [{ state: 'queued', attempt: 0 }, ...(replay ? [{ state: 'claimed' as const, attempt: 1,
+                claimedByMachineId: replay.machineId, leaseExpiresAt: { gt: replay.now } }] : [])] },
         select: {
             admittedPresetPlacement: true,
             executionInputEnvelope: true,
@@ -187,4 +193,60 @@ export async function readCurrentArmedWorkflowGrantForRunInTx(
             accountCurrentness,
         },
     };
+}
+
+/** Validates the exact placed first Run under its existing claim fences. */
+export async function verifyRestrictedWorkflowClaimGrantInTx(
+    tx: Tx,
+    input: Readonly<{
+        grant: MachineAutomationRunSecretGrantV1 & { originProof: unknown };
+        now: Date;
+        requireClaimedAttempt?: true;
+    }>,
+): Promise<boolean> {
+    const { grant, now } = input;
+    if (grant.runId !== grant.automationRunId) return false;
+    const run = await tx.automationRun.findFirst({
+        where: {
+            id: grant.runId, accountId: grant.accountId, automationId: grant.automationId,
+            managedCreationId: grant.managedId, originKind: 'automation', workflowCustodyState: 'pending',
+            ...(input.requireClaimedAttempt ? { state: 'claimed', attempt: 1,
+                claimedByMachineId: grant.machineId, leaseExpiresAt: { gt: now } } : {}),
+            assignments: { some: { machineId: grant.machineId, admittedMachineInstallationId: grant.installationId } },
+            managedCreation: { is: {
+                homeId: grant.homeId, custodianAccountId: grant.accountId, admittedActionRequestId: grant.runId,
+                creationState: 'active', allocation: 'bound', archivedAt: null, enrolledMachineId: grant.machineId,
+            } },
+        },
+        select: { managedCreation: { select: { presetId: true, controllerMachineId: true, controllerInstallationId: true } } },
+    });
+    const allocation = run?.managedCreation;
+    if (!allocation?.presetId || !allocation.controllerMachineId || !allocation.controllerInstallationId) return false;
+    const arm = await readCurrentArmedWorkflowGrantForRunInTx(tx, {
+        homeId: grant.homeId, accountId: grant.accountId, automationId: grant.automationId,
+        templateVersion: grant.templateVersion, runId: grant.runId, automationRunId: grant.automationRunId,
+        presetId: allocation.presetId, controllerMachineId: allocation.controllerMachineId,
+        controllerInstallationId: allocation.controllerInstallationId,
+    }, { machineId: grant.machineId, now });
+    if (arm.status !== 'available' || arm.grant.armingGrantId !== grant.armingGrantId) return false;
+    const [guest, accountSigning] = await Promise.all([
+        tx.machine.findFirst({
+            where: { id: grant.machineId, accountId: grant.accountId, installationId: grant.installationId,
+                ...persistentMachineWhere, accessClass: 'restricted', signInId: { not: null }, revokedAt: null, replacedByMachineId: null },
+            select: { installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true },
+        }),
+        readCurrentAccountPqBindingInTx(tx, grant.accountId),
+    ]);
+    if (!guest?.installationPublicKey || !guest.installationXWingPublicKey || !accountSigning) return false;
+    const installation = { homeId: grant.homeId, accountId: grant.accountId, machineId: grant.machineId,
+        installationId: grant.installationId, installationEd25519Pk: encodeBase64(guest.installationPublicKey, 'base64url'),
+        installationXWingPk: encodeBase64(guest.installationXWingPublicKey, 'base64url') };
+    const accountMlDsa65Pk = accountSigning.binding.mlDsa65Pk;
+    if (!await verifyMachineInstallationBindingV1({ binding: guest.installationBinding, accountMlDsa65Pk,
+        expected: { v: 1, ...installation } })) return false;
+    return await verifyHostedRestrictedRunGrantOriginV1({
+        scope: { ...installation, automationId: grant.automationId, templateVersion: grant.templateVersion,
+            armingGrantId: grant.armingGrantId, runId: grant.runId, automationRunId: grant.automationRunId, managedId: grant.managedId },
+        sealedContent: grant.sealedContent, proof: grant.originProof, accountMlDsa65Pk,
+    });
 }

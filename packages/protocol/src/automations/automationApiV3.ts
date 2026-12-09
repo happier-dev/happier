@@ -244,7 +244,7 @@ export const AutomationCloudDataViewTargetSchema = lazyZodSchema(() => z.strictO
 }));
 export type AutomationCloudDataViewTarget = z.infer<typeof AutomationCloudDataViewTargetSchema>;
 
-const AutomationArmingResourceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+export const AutomationArmingResourceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('savedSecret'),
     ownerAccountId: IDENTIFIER_SCHEMA,
@@ -883,6 +883,11 @@ export const MachineAutomationRunSecretGrantV1Schema = lazyZodSchema(() => z.str
 }));
 export type MachineAutomationRunSecretGrantV1 = z.infer<typeof MachineAutomationRunSecretGrantV1Schema>;
 
+// The Account origin owner parses and verifies this field before it grants any authority.
+export const MachineAutomationRunClaimGrantV1Schema = lazyZodSchema(() => z.extend(MachineAutomationRunSecretGrantV1Schema, {
+  originProof: z.unknown(),
+}));
+
 /** The trusted controller re-seals only to the verified guest for this Run. */
 export function automationRunGrantXWingContextV1(input: Omit<MachineAutomationRunSecretGrantV1, 'v' | 'sealedContent'>): Uint8Array {
   return new TextEncoder().encode('happier:machine-secret-grant:v1\0automation-run\0' + JSON.stringify([
@@ -897,7 +902,14 @@ export const AutomationV3WorkerClaimRequestSchema = lazyZodSchema(() => z.strict
   leaseDurationMs: z.optional(AutomationV3WorkerLeaseDurationMsSchema),
   /** At ordinary worker capacity, admit only session-scoped trigger runs. */
   scope: z.optional(z.enum(['session_scoped', 'workflow', 'execution'])),
-}));
+  restrictedRunGrant: z.optional(MachineAutomationRunClaimGrantV1Schema),
+}).check(z.superRefine((request, context) => {
+  const grant = request.restrictedRunGrant;
+  if (grant && (request.scope !== 'workflow' || grant.machineId !== request.machineId
+    || grant.runId !== grant.automationRunId || grant.originProof === undefined)) {
+    context.addIssue({ code: 'custom', path: ['restrictedRunGrant'], message: 'Restricted Workflow claim recipient mismatch' });
+  }
+})));
 export type AutomationV3WorkerClaimRequest = z.infer<typeof AutomationV3WorkerClaimRequestSchema>;
 
 const AutomationRunExecutionInputEnvelopeSchema = lazyZodSchema(() => z.string().check(z.minLength(1), maxCodeUnits(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES), z.superRefine((value, context) => {
