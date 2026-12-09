@@ -7,6 +7,32 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { ProviderUsageParseResultV1Schema } from '@happier-dev/protocol/providers/contributions';
 
 describe('DEEPSEEK_PROVIDER_CONTRIBUTION', () => {
+  it('projects current model identifiers and the effort levels from the hosted model inventory', async () => {
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: plugin });
+    try {
+      const catalog = PLUGIN_MANIFEST.contributes.providers[0]?.catalog;
+      if (catalog?.source !== 'static+probe') throw new Error('Expected DeepSeek static and dynamic catalog');
+      const [probe] = catalog.probes;
+      expect(probe?.path).toBe('/models');
+      const parse = probe && kit.registration('providers', 'deepseek')?.catalogParsers?.[probe.parser];
+      if (!parse) throw new Error('Missing DeepSeek model parser');
+      const inventory = parse({ object: 'list', data: [
+        { id: 'deepseek-flash', object: 'model', owned_by: 'deepseek', name: 'DeepSeek-V4.1-Flash', context_window: 1048576,
+          max_output_tokens: 393216, effort: { supported_levels: ['low', 'high', 'max'], default_level: 'high' } },
+        { id: 'deepseek-new', object: 'model', owned_by: 'deepseek' },
+      ] });
+      expect(inventory.models).toEqual([
+        expect.objectContaining({ id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', contextWindowTokens: 1048576,
+          capabilities: { reasoningControls: 'supported' }, modelOptions: [expect.objectContaining({
+            id: 'reasoning_effort', currentValue: 'high', options: [
+              { value: 'low', name: 'Low' }, { value: 'high', name: 'High' }, { value: 'max', name: 'Max' },
+            ],
+          })] }),
+        { id: 'deepseek-new' },
+      ]);
+    } finally { await kit.dispose(); }
+  });
+
   it('registers the balance reader and admits separate denominated balances without a cap or conversion', async () => {
     expect(PLUGIN_MANIFEST.contributes.providers[0]?.usageSources).toEqual([
       { id: 'balance', endpointTemplateId: 'deepseek-openai-chat', path: '/user/balance', parser: 'deepseek-balance' },
@@ -36,7 +62,9 @@ describe('DEEPSEEK_PROVIDER_CONTRIBUTION', () => {
     if (catalog?.source !== 'static+probe') throw new Error('Expected DeepSeek static+probe catalog');
     expect(catalog.staticModels.filter(model => 'inlineCompletion' in model).map(model => model.id)).toEqual(['deepseek-v4-pro']);
     expect(new Set(catalog.staticModels.map(model => model.id)).size).toBe(catalog.staticModels.length);
-    expect(catalog.staticModels.find(model => model.id === 'deepseek-v4-flash')).toMatchObject({ aliases: ['deepseek-chat', 'deepseek-reasoner'] });
+    expect(catalog.staticModels.find(model => model.id === 'deepseek-flash')).toMatchObject({
+      aliases: expect.arrayContaining(['deepseek-v4-flash', 'deepseek-chat', 'deepseek-reasoner']),
+    });
     const fim = catalog.staticModels.find(model => model.id === 'deepseek-v4-pro');
     expect(fim).toMatchObject({
       upstreamRef: { vendor: 'deepseek', vendorModelId: 'deepseek-v4-pro' },
@@ -75,16 +103,16 @@ describe('DEEPSEEK_PROVIDER_CONTRIBUTION', () => {
       },
       catalog: {
         source: 'static+probe',
-        probes: [{ endpointTemplateId: 'deepseek-openai-chat', path: '/v1/models', parser: 'openai-models' }],
+        probes: [{ endpointTemplateId: 'deepseek-openai-chat', path: '/models', parser: 'deepseek-models' }],
       },
       legacyProfileMigrations: [{
         sourceProfileId: 'deepseek',
         descriptorRevision: 2,
         credentialBinding: { legacyEnvVarName: 'DEEPSEEK_AUTH_TOKEN', credentialSlotId: 'apiKey' },
-        primaryModel: { agentTargetKey: 'agent:claude', legacyEnvVarName: 'ANTHROPIC_MODEL', defaultModelId: 'deepseek-v4-flash' },
+        primaryModel: { agentTargetKey: 'agent:claude', legacyEnvVarName: 'ANTHROPIC_MODEL', defaultModelId: 'deepseek-flash' },
         implicitModelAliasReplacements: [
-          { legacyModelId: 'deepseek-chat', replacementModelId: 'deepseek-v4-flash' },
-          { legacyModelId: 'deepseek-reasoner', replacementModelId: 'deepseek-v4-flash' },
+          { legacyModelId: 'deepseek-chat', replacementModelId: 'deepseek-flash' },
+          { legacyModelId: 'deepseek-reasoner', replacementModelId: 'deepseek-flash' },
         ],
         migratedEnvironmentVariables: expect.arrayContaining([
           { name: 'ANTHROPIC_MODEL', value: '${DEEPSEEK_MODEL:-deepseek-v4-flash}' },
@@ -114,7 +142,7 @@ describe('DEEPSEEK_PROVIDER_CONTRIBUTION', () => {
         staleProbeModels: [],
       },
     }).rows.map((row) => row.descriptor.id)).toEqual([
-      'deepseek-v4-flash',
+      'deepseek-flash',
       'deepseek-v4-pro',
       'deepseek-account-model',
     ]);

@@ -58,14 +58,15 @@ export const DEEPSEEK_PROVIDER_CONTRIBUTION = {
     source: 'static+probe',
     manualModelPolicy: 'allowed',
     staticModels: [
-      { id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash', aliases: ['deepseek-chat', 'deepseek-reasoner'], contextWindowTokens: 1_000_000 },
+      { id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash',
+        aliases: ['deepseek-v4-flash', 'deepseek-chat', 'deepseek-reasoner'], contextWindowTokens: 1048576 },
       // FIM's documented ceiling is a usable allowance, not the chat limit:
       // https://api-docs.deepseek.com/guides/fim_completion/ (maximum 4K tokens).
       { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', contextWindowTokens: 1_000_000,
         upstreamRef: { vendor: 'deepseek', vendorModelId: 'deepseek-v4-pro' },
         inlineCompletion: { operationId: 'native-fim', tokenAccounting: 'utf8-bytes', promptOverheadTokens: 3, outputTokens: 4096, maxOutputTokens: 4096 } },
     ],
-    probes: [{ endpointTemplateId: 'deepseek-openai-chat', path: '/v1/models', parser: 'openai-models' }],
+    probes: [{ endpointTemplateId: 'deepseek-openai-chat', path: '/models', parser: 'deepseek-models' }],
   },
   // Beta FIM is a distinct admitted endpoint; never rewrite an ordinary chat URL.
   // Tokenizer evidence: deepseek-ai/DeepSeek-V4-Pro tokenizer.json (ByteLevel BPE).
@@ -75,13 +76,13 @@ export const DEEPSEEK_PROVIDER_CONTRIBUTION = {
     sourceProfileId: 'deepseek',
     descriptorRevision: 2,
     implicitModelAliasReplacements: [
-      { legacyModelId: 'deepseek-chat', replacementModelId: 'deepseek-v4-flash' },
-      { legacyModelId: 'deepseek-reasoner', replacementModelId: 'deepseek-v4-flash' },
+      { legacyModelId: 'deepseek-chat', replacementModelId: 'deepseek-flash' },
+      { legacyModelId: 'deepseek-reasoner', replacementModelId: 'deepseek-flash' },
     ],
     credentialBinding: { legacyEnvVarName: 'DEEPSEEK_AUTH_TOKEN', credentialSlotId: 'apiKey' },
     primaryModel: {
       agentTargetKey: 'agent:claude', legacyEnvVarName: 'ANTHROPIC_MODEL',
-      legacyProcessEnvAlias: 'DEEPSEEK_MODEL', defaultModelId: 'deepseek-v4-flash',
+      legacyProcessEnvAlias: 'DEEPSEEK_MODEL', defaultModelId: 'deepseek-flash',
     },
     migratedEnvironmentVariables: [
       { name: 'ANTHROPIC_BASE_URL', value: '${DEEPSEEK_BASE_URL:-https://api.deepseek.com/anthropic}' },

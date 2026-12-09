@@ -1,9 +1,11 @@
 {
   "v": 1,
   "contributionKey": "happier.provider.deepseek/deepseek",
-  "reviewedAt": "2026-10-28",
+  "reviewedAt": "2026-12-09",
   "sources": [
     { "id": "balance-api", "kind": "official-doc", "url": "https://api-docs.deepseek.com/api/get-user-balance/", "accessedAt": "2026-10-27", "revision": "current-2026-10-27" },
+    { "id": "models-api", "kind": "official-doc", "url": "https://api-docs.deepseek.com/api/list-models/", "accessedAt": "2026-12-09", "revision": "current-2026-12-09" },
+    { "id": "flash-v4.1", "kind": "official-doc", "url": "https://api-docs.deepseek.com/quick_start/pricing/", "accessedAt": "2026-12-09", "revision": "DeepSeek-V4.1-Flash-1017" },
     { "id": "v4-release", "kind": "official-doc", "url": "https://api-docs.deepseek.com/news/news260424/", "accessedAt": "2026-07-12", "revision": "2026-04-24-v4-preview" },
     { "id": "anthropic-api", "kind": "official-doc", "url": "https://api-docs.deepseek.com/guides/anthropic_api/", "accessedAt": "2026-07-12", "revision": "current-2026-07-12" },
     { "id": "api-reference", "kind": "official-doc", "url": "https://api-docs.deepseek.com/api/create-chat-completion/", "accessedAt": "2026-07-12", "revision": "current-2026-07-12" },
@@ -16,9 +18,9 @@
   ],
   "facts": [
     { "path": "usageSources.balance", "sourceIds": ["balance-api"], "status": "verified" },
-    { "path": "catalog.probes.deepseek-openai-chat.openai-models", "sourceIds": ["api-reference"], "status": "verified" },
+    { "path": "catalog.probes.deepseek-openai-chat.deepseek-models", "sourceIds": ["models-api"], "status": "verified" },
     { "path": "catalog.source", "sourceIds": ["v4-release", "api-reference"], "status": "verified" },
-    { "path": "catalog.staticModels.deepseek-v4-flash", "sourceIds": ["v4-release"], "status": "verified" },
+    { "path": "catalog.staticModels.deepseek-flash", "sourceIds": ["models-api", "flash-v4.1"], "status": "verified" },
     { "path": "catalog.staticModels.deepseek-v4-pro", "sourceIds": ["v4-release", "current-models", "fim-guide", "fim-api", "pro-tokenizer"], "status": "verified" },
     { "path": "credential.keyUrl", "sourceIds": ["api-reference"], "status": "verified" },
     { "path": "credential.kind", "sourceIds": ["anthropic-api", "api-reference"], "status": "verified" },

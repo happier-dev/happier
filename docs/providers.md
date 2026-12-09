@@ -576,6 +576,10 @@ its ordinary key for `/v1/credits`, producing remaining USD credits and lifetime
 spend from that one response. Unknown caps stay null and reported negative
 balances are preserved; neither becomes a fabricated percentage or zero.
 
+DeepSeek discovers its current model IDs, context windows, and advertised effort
+levels from its [Models API](https://api-docs.deepseek.com/api/list-models/).
+The legacy Flash and chat IDs resolve to the current Flash catalog entry.
+
 DeepSeek contributes `/user/balance` through the same admitted GET and
 plugin-parser path. Each `balance_infos` entry produces a separate balance
 meter with its reported `CNY` or `USD` currency; granted and topped-up balances
