@@ -16,6 +16,17 @@ import { isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/mach
 import { z } from "zod/mini";
 import type { Fastify } from "../../types";
 
+const MACHINE_REPLACEMENT_PRECHECK_SELECT = {
+    id: true,
+    accountId: true,
+    kind: true,
+    active: true,
+    revokedAt: true,
+    contentPublicKeyFingerprint: true,
+    replacedByMachineId: true,
+    dataEncryptionKey: true,
+} as const;
+
 export function registerMachineReplacementRoutes(app: Fastify): void {
     app.post('/v1/machines/:oldMachineId/replacement', {
         preHandler: app.authenticate,
@@ -46,7 +57,8 @@ export function registerMachineReplacementRoutes(app: Fastify): void {
                 : [oldMachineId, replacementMachineId];
             const machines = await tx.machine.findMany({
                 where: { accountId: userId, id: { in: machineIds } },
-            }).then(decodeMachineStoredContent);
+                select: MACHINE_REPLACEMENT_PRECHECK_SELECT,
+            });
             const oldMachine = machines.find(machine => machine.id === oldMachineId) ?? null;
             const replacementMachine = machines.find(machine => machine.id === replacementMachineId) ?? null;
             if (
@@ -139,7 +151,8 @@ export function registerMachineReplacementRoutes(app: Fastify): void {
         const result = await inTx(async (tx) => {
             const machine = await tx.machine.findFirst({
                 where: { accountId: userId, id: oldMachineId },
-            }).then(decodeMachineStoredContent);
+                select: { dataEncryptionKey: true },
+            });
             if (!machine) {
                 return { kind: "not_found" as const };
             }

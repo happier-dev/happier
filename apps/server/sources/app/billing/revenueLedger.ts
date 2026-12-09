@@ -2,18 +2,22 @@ import { isAccountIdForStorageKey } from '@happier-dev/protocol/auth/accountIdFo
 
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { inTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 import type { PolarDisputeWebhook, PolarOrder, PolarRefund } from './polarClient';
 import type { RevenueCatWebhookEvent } from './revenueCatClient';
 
+const PAID_POLAR_ORDER_STATUSES = new Set(['paid', 'partially_refunded', 'refunded']);
+const CURRENCY_CODE_RE = /^[a-z]{3}$/i;
+
 function verifiedOrderAmount(order: PolarOrder): number | null {
-    if (!order.paid || !['paid', 'partially_refunded', 'refunded'].includes(order.status)) return null;
+    if (!order.paid || !PAID_POLAR_ORDER_STATUSES.has(order.status)) return null;
     if (!Number.isSafeInteger(order.net_amount) || (order.net_amount ?? -1) < 0) return null;
     return order.net_amount!;
 }
 
 function verifiedCurrency(value: string | undefined): string | null {
-    return value && /^[a-z]{3}$/i.test(value) ? value.toLowerCase() : null;
+    return value && CURRENCY_CODE_RE.test(value) ? value.toLowerCase() : null;
 }
 
 function verifiedDate(value: string): Date | null {
@@ -32,21 +36,59 @@ function featureKey(order: PolarOrder): string | null {
     return typeof kind === 'string' ? kind : null;
 }
 
-/** Record only provider-identified paid orders; replay never creates another movement. */
-export async function recordVerifiedPolarOrderInTx(tx: Tx, order: PolarOrder, env: NodeJS.ProcessEnv, accountId: string | null): Promise<boolean> {
-    if (!isServerFeatureEnabledForRequest('plans', env)) return false;
+function buildVerifiedPolarOrderEntry(order: PolarOrder, accountId: string | null) {
     const grossCents = verifiedOrderAmount(order);
     const currency = verifiedCurrency(order.currency);
     const occurredAt = verifiedDate(order.created_at);
-    if (grossCents === null || !currency || !occurredAt) return false;
-    if (accountId && (order.metadata?.reference_id !== accountId || order.customer?.external_id !== accountId)) return false;
-    const id = `polar:order:${order.id}`;
-    await tx.billingRevenueEntry.upsert({ where: { id }, create: {
-        id, accountId, provider: 'polar', kind: 'order', externalId: order.id,
-        grossCents, feeCents: 0, feeEstimated: true, netCents: grossCents,
-        currency, featureKey: featureKey(order), occurredAt,
-    }, update: {} });
+    if (grossCents === null || !currency || !occurredAt) return null;
+    if (accountId && (order.metadata?.reference_id !== accountId || order.customer?.external_id !== accountId)) return null;
+    return {
+        id: `polar:order:${order.id}`,
+        accountId,
+        provider: 'polar' as const,
+        kind: 'order' as const,
+        externalId: order.id,
+        grossCents,
+        feeCents: 0,
+        feeEstimated: true,
+        netCents: grossCents,
+        currency,
+        featureKey: featureKey(order),
+        occurredAt,
+    };
+}
+
+/** Record only provider-identified paid orders; replay never creates another movement. */
+export async function recordVerifiedPolarOrderInTx(tx: Tx, order: PolarOrder, env: NodeJS.ProcessEnv, accountId: string | null): Promise<boolean> {
+    if (!isServerFeatureEnabledForRequest('plans', env)) return false;
+    const entry = buildVerifiedPolarOrderEntry(order, accountId);
+    if (!entry) return false;
+    await tx.billingRevenueEntry.upsert({ where: { id: entry.id }, create: entry, update: {} });
     return true;
+}
+
+async function recordVerifiedPolarOrderEntriesBatchInTx(
+    tx: Tx,
+    entries: readonly NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>[],
+): Promise<void> {
+    if (entries.length === 0) return;
+    const deduplicated = new Map<string, NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>>();
+    for (const entry of entries) {
+        if (!deduplicated.has(entry.id)) deduplicated.set(entry.id, entry);
+    }
+    const existingIds = new Set<string>();
+    for (const chunk of portableQueryChunks({ values: [...deduplicated.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
+        const existing = await tx.billingRevenueEntry.findMany({
+            where: { id: { in: [...chunk] } },
+            select: { id: true },
+        });
+        for (const row of existing) existingIds.add(row.id);
+    }
+    const missing = [...deduplicated.values()].filter((entry) => !existingIds.has(entry.id));
+    if (missing.length === 0) return;
+    for (const chunk of portableQueryChunks({ values: missing, bindingsPerValue: 12, fixedBindings: 1 })) {
+        await tx.billingRevenueEntry.createMany({ data: [...chunk] });
+    }
 }
 
 /** A signed refund event carries the distinct movement identity and financial date. */
@@ -113,17 +155,26 @@ export async function recordVerifiedPolarOrdersInTx(
     tx: Tx, orders: readonly PolarOrder[], accountId: string, env: NodeJS.ProcessEnv,
 ): Promise<void> {
     if (!isServerFeatureEnabledForRequest('plans', env)) return;
-    for (const order of orders) await recordVerifiedPolarOrderInTx(tx, order, env, accountId);
+    const entries: NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>[] = [];
+    for (const order of orders) {
+        const entry = buildVerifiedPolarOrderEntry(order, accountId);
+        if (entry) entries.push(entry);
+    }
+    await recordVerifiedPolarOrderEntriesBatchInTx(tx, entries);
 }
 
 /** Team orders are provider-verified and count in operator totals without a personal Account link. */
 export async function recordVerifiedPolarTeamOrders(teamId: string, orders: readonly PolarOrder[], env: NodeJS.ProcessEnv): Promise<void> {
     if (!isServerFeatureEnabledForRequest('plans', env)) return;
+    const entries: NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>[] = [];
+    for (const order of orders) {
+        if (order.metadata?.team_id !== teamId || order.product?.metadata?.happier_kind !== 'team') continue;
+        const entry = buildVerifiedPolarOrderEntry(order, null);
+        if (entry) entries.push(entry);
+    }
+    if (entries.length === 0) return;
     await inTx(async tx => {
-        for (const order of orders) {
-            if (order.metadata?.team_id !== teamId || order.product?.metadata?.happier_kind !== 'team') continue;
-            await recordVerifiedPolarOrderInTx(tx, order, env, null);
-        }
+        await recordVerifiedPolarOrderEntriesBatchInTx(tx, entries);
     });
 }
 

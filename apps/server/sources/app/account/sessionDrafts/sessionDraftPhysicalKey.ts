@@ -14,7 +14,7 @@ export const ACCOUNT_SCOPED_KV_MAX_PERSISTED_KEY_UTF8_BYTES = 191;
  */
 export function sessionDraftPhysicalKey(address: SessionDraftAddressV2): string | null {
     const key = `${ACCOUNT_SESSION_DRAFT_KV_PREFIX}${canonicalSessionDraftAddressV2(address)}`;
-    return new TextEncoder().encode(key).byteLength <= ACCOUNT_SCOPED_KV_MAX_PERSISTED_KEY_UTF8_BYTES
+    return Buffer.byteLength(key, "utf8") <= ACCOUNT_SCOPED_KV_MAX_PERSISTED_KEY_UTF8_BYTES
         ? key
         : null;
 }

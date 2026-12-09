@@ -1,5 +1,5 @@
-import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { hasSessionFollowSessionSource } from './sessionFollowSourceIdentity';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import {
@@ -13,6 +13,11 @@ import {
 import { verifyCurrentMaterializedRunnerPrincipalInTx } from '@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import type { EffectiveSessionAccess } from '@/app/session/access/sessionAccess';
+
+const SESSION_MANAGED_SUBTREE_SELECT = {
+    id: true,
+    ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
+} as const;
 
 /** A proved runtime subtree grants shared observation, never hosting Account authority. */
 export function projectSessionRuntimeManagedSubtreeAccess(input: Readonly<{ accountId: string; sessionId: string }>): EffectiveSessionAccess {
@@ -53,8 +58,8 @@ export async function readSessionManagedSubtreeSessionIdsInTx(tx: Tx, input: Rea
     });
     const root = await tx.session.findFirst({
         where: { AND: [access.where, { id: input.rootSessionId }] },
-        select: withSessionContentSelect({ id: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT }),
-    }).then(decodeSessionStoredContent);
+        select: SESSION_MANAGED_SUBTREE_SELECT,
+    });
     if (!root || (root.accountId !== input.accountId && !isSessionTranscriptShareable(root))) return [];
 
     const selected = input.sessionIds === undefined ? undefined : new Set(input.sessionIds);
@@ -63,26 +68,30 @@ export async function readSessionManagedSubtreeSessionIdsInTx(tx: Tx, input: Rea
     const visited = new Set([root.id, ...frontier]);
     const children = new Map<string, string[]>();
     while (frontier.length > 0) {
-        const edges = await tx.sessionFollowEdge.findMany({
-            where: { relation: 'manager', ...(selected
-                ? { sourceSessionId: { in: frontier } }
-                : { destinationSessionId: { in: frontier } }) },
-            select: { sourceSessionId: true, destinationSessionId: true },
-        });
-        frontier = [];
-        for (const edge of edges.filter(hasSessionFollowSessionSource)) {
-            const next = selected ? edge.destinationSessionId : edge.sourceSessionId;
-            if (selected) {
-                const siblings = children.get(edge.destinationSessionId) ?? [];
-                siblings.push(edge.sourceSessionId);
-                children.set(edge.destinationSessionId, siblings);
-            } else {
-                reachable.add(edge.sourceSessionId);
+        const nextFrontier: string[] = [];
+        for (const chunk of portableQueryChunks({ values: frontier, bindingsPerValue: 1, fixedBindings: 2 })) {
+            const edges = await tx.sessionFollowEdge.findMany({
+                where: { relation: 'manager', ...(selected
+                    ? { sourceSessionId: { in: [...chunk] } }
+                    : { destinationSessionId: { in: [...chunk] } }) },
+                select: { sourceSessionId: true, destinationSessionId: true },
+            });
+            for (const edge of edges) {
+                if (!hasSessionFollowSessionSource(edge)) continue;
+                const next = selected ? edge.destinationSessionId : edge.sourceSessionId;
+                if (selected) {
+                    const siblings = children.get(edge.destinationSessionId) ?? [];
+                    siblings.push(edge.sourceSessionId);
+                    children.set(edge.destinationSessionId, siblings);
+                } else {
+                    reachable.add(edge.sourceSessionId);
+                }
+                if (visited.has(next)) continue;
+                visited.add(next);
+                nextFrontier.push(next);
             }
-            if (visited.has(next)) continue;
-            visited.add(next);
-            frontier.push(next);
         }
+        frontier = nextFrontier;
     }
     if (selected) {
         // Ancestry can cross unreadable intermediates, just like full listing.
@@ -98,11 +107,30 @@ export async function readSessionManagedSubtreeSessionIdsInTx(tx: Tx, input: Rea
     }
     // Traverse unreadable intermediates without returning their identity. The
     // canonical access owner also restricts Runner credentials to current_session.
-    const rows = await tx.session.findMany({
-        where: { AND: [access.where, { id: { in: selected ? [...selected].filter(id => reachable.has(id)) : [...reachable] } }] },
-        select: withSessionContentSelect({ id: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT }),
-    }).then(decodeSessionStoredContent);
-    return rows.filter((row) => row.accountId === input.accountId
-        || !input.requireOwnedTarget && isSessionTranscriptShareable(row))
-        .map((row) => row.id);
+    const candidateIds = selected ? [...selected].filter(id => reachable.has(id)) : [...reachable];
+    if (candidateIds.length === 0) return [];
+    const result: string[] = [];
+    const otherIds: string[] = [];
+    for (const id of candidateIds) {
+        if (id === root.id) {
+            if (root.accountId === input.accountId || !input.requireOwnedTarget) {
+                result.push(root.id);
+            }
+        } else {
+            otherIds.push(id);
+        }
+    }
+    if (otherIds.length === 0) return result;
+    for (const chunk of portableQueryChunks({ values: otherIds, bindingsPerValue: 1, fixedBindings: 16 })) {
+        const rows = await tx.session.findMany({
+            where: { AND: [access.where, { id: { in: [...chunk] } }] },
+            select: SESSION_MANAGED_SUBTREE_SELECT,
+        });
+        for (const row of rows) {
+            if (row.accountId === input.accountId || (!input.requireOwnedTarget && isSessionTranscriptShareable(row))) {
+                result.push(row.id);
+            }
+        }
+    }
+    return result;
 }

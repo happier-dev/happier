@@ -5,6 +5,7 @@ import { TeamCredentialSessionUsePolicyV1Schema, TeamCredentialRequestPolicyV1Sc
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { narrowTeamCredentialAudience, readTeamCredentialAudience, readTeamCredentialDeliveryConfiguration, serializeTeamCredentialAudience } from './resourceDeliveryRead';
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { acquireTeamMembershipAccountAdmissionInTx } from "../memberships/membershipService";
 import { AccountStatus } from "@/storage/enums.generated";
 import { acquireTeamMutationLockInTx, resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from "../actorContext";
@@ -32,6 +33,8 @@ import {
     prepareTeamCredentialResourceDisplayNameForWriteInTx,
     readTeamCredentialResourceDisplayNameStored,
 } from './privateLabels';
+
+const NULLABLE_REQUEST_POLICY_SCHEMA = z.nullable(TeamCredentialRequestPolicyV1Schema);
 
 export type UpdateTeamCredentialResourceInput = TeamCredentialResourceUpdateInputV1;
 
@@ -93,10 +96,11 @@ async function resolveTeamCredentialUpdateAuthorityInTx(
     const canManageStructurally = actor !== null
         && resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).manageCredentials;
     const isCustodian = input.resource.custodianAccountId === input.actorAccountId;
-    const custodianAccount = isCustodian
-        ? await tx.account.findUnique({ where: { id: input.actorAccountId }, select: { status: true } })
-        : null;
-    const isActiveCustodian = custodianAccount?.status === AccountStatus.active;
+    const isActiveCustodian = isCustodian && (
+        actor !== null
+            ? actor.accountStatus === AccountStatus.active
+            : (await tx.account.findUnique({ where: { id: input.actorAccountId }, select: { status: true } }))?.status === AccountStatus.active
+    );
     let manager: Promise<TeamCredentialAuthorityResult> | undefined;
     let consent: Promise<TeamCredentialAuthorityResult> | undefined;
     const requireManager = (): Promise<TeamCredentialAuthorityResult> => manager ??= actor === null || !canManageStructurally
@@ -168,7 +172,7 @@ async function applyResourceReplacementInTx(
     const storedPolicy = parseJson(resource.requestPolicyJson);
     const storedDelivery = readTeamCredentialDeliveryConfiguration(resource.disclosureCeiling);
     const storedSessionPolicy = TeamCredentialSessionUsePolicyV1Schema.safeParse(resource.sessionUsePolicy);
-    const storedRequestPolicy = z.nullable(TeamCredentialRequestPolicyV1Schema).safeParse(storedPolicy);
+    const storedRequestPolicy = NULLABLE_REQUEST_POLICY_SCHEMA.safeParse(storedPolicy);
     const storedPlacement = readTeamCredentialBrokerPlacement(resource);
     const storedDisplayName = readTeamCredentialResourceDisplayNameStored(resource.displayName);
     if (!storedSource.success || !storedDelivery.success || !storedSessionPolicy.success
@@ -185,7 +189,10 @@ async function applyResourceReplacementInTx(
             where: { resourceId: resource.id },
             select: { teamMembershipId: true, deliveryMode: true },
         }),
-        tx.teamCredentialUsageLimit.findMany({ where: { resourceId: resource.id } }),
+        tx.teamCredentialUsageLimit.findMany({
+            where: { resourceId: resource.id },
+            select: { id: true, subjectKind: true, subjectId: true, period: true, metric: true, enabled: true },
+        }),
     ]);
     const currentAudience = readTeamCredentialAudience({ allMembersDeliveryMode: resource.allMembersDeliveryMode,
         groupGrants: currentGroups, memberGrants: currentMembers });
@@ -456,13 +463,24 @@ async function applyResourceReplacementInTx(
         }
     }
     if (deleteIds.size > 0) {
-        await tx.teamCredentialUsageLimit.deleteMany({
-            where: { resourceId: resource.id, id: { in: [...deleteIds] } },
-        });
+        for (const chunk of portableQueryChunks({ values: [...deleteIds], bindingsPerValue: 1, fixedBindings: 2 })) {
+            await tx.teamCredentialUsageLimit.deleteMany({
+                where: { resourceId: resource.id, id: { in: [...chunk] } },
+            });
+        }
         for (const limitId of deleteIds) {
             await deleteTeamCredentialUsageCountersInTx(tx, resource.custodianAccountId, limitId);
         }
     }
+    const limitsToCreate: Array<{
+        resourceId: string;
+        subjectKind: string;
+        subjectId: string;
+        period: string;
+        metric: string;
+        maximum: string;
+        enabled: boolean;
+    }> = [];
     for (const limit of validatedUpserts) {
         if (limit.existingId !== null) {
             await tx.teamCredentialUsageLimit.update({
@@ -470,7 +488,7 @@ async function applyResourceReplacementInTx(
                 data: { maximum: limit.maximum, enabled: limit.enabled },
             });
         } else {
-            await tx.teamCredentialUsageLimit.create({ data: {
+            limitsToCreate.push({
                 resourceId: resource.id,
                 subjectKind: limit.subjectKind,
                 subjectId: limit.subjectId,
@@ -478,7 +496,12 @@ async function applyResourceReplacementInTx(
                 metric: limit.metric,
                 maximum: limit.maximum,
                 enabled: limit.enabled,
-            } });
+            });
+        }
+    }
+    if (limitsToCreate.length > 0) {
+        for (const chunk of portableQueryChunks({ values: limitsToCreate, bindingsPerValue: 10, fixedBindings: 1 })) {
+            await tx.teamCredentialUsageLimit.createMany({ data: [...chunk] });
         }
     }
     if (directAuthorityChanged) {
@@ -604,7 +627,7 @@ export async function updateTeamCredentialResourceInTx(
     let requestPolicyChanged: boolean;
     if (requestPolicy === undefined) {
         const storedRequestPolicy = parseJson(resource.requestPolicyJson);
-        const parsed = z.nullable(TeamCredentialRequestPolicyV1Schema).safeParse(storedRequestPolicy);
+        const parsed = NULLABLE_REQUEST_POLICY_SCHEMA.safeParse(storedRequestPolicy);
         if (!parsed.success) return { ok: false, error: "resource_corrupt" };
         requestPolicy = parsed.data;
         requestPolicyChanged = !isDeepStrictEqual(storedRequestPolicy, requestPolicy);
@@ -735,6 +758,8 @@ export async function updateTeamCredentialResourceInTx(
         || requestPolicyChanged
         || brokerMachineId !== resource.brokerMachineId
         || brokerPoolId !== resource.brokerPoolId;
+    const clearsDirectMaterial = patch.enabled === false
+        || (isLoweringDisclosure && !nextDeliveryPolicy.preferredAllowedModes.includes('direct'));
     const nextRevision = authorityChanged ? patch.expectedRevision + 1 : patch.expectedRevision;
     const updated = await tx.teamCredentialResource.updateMany({ where: { id: resource.id, revision: patch.expectedRevision }, data: {
         ...(patch.displayName === undefined ? {} : { displayName: displayName.serialized }),
@@ -744,6 +769,7 @@ export async function updateTeamCredentialResourceInTx(
         requestPolicyJson: nextRequestPolicy === null ? null : JSON.stringify(nextRequestPolicy),
         brokerMachineId, brokerPoolId, revision: nextRevision,
         allMembersDeliveryMode: storedNextAudience.allMembersDeliveryMode,
+        ...(clearsDirectMaterial ? { directSourceVersionsJson: null } : {}),
     } });
     if (updated.count !== 1) return { ok: false, error: "resource_changed" };
     if (isLoweringDisclosure) {
@@ -758,12 +784,8 @@ export async function updateTeamCredentialResourceInTx(
             data: storedNextAudience.memberGrants.map(grant => ({ resourceId: resource.id, ...grant })),
         });
     }
-    if (patch.enabled === false || (isLoweringDisclosure && !nextDeliveryPolicy.preferredAllowedModes.includes('direct'))) {
+    if (clearsDirectMaterial) {
         await tx.teamCredentialRecipientMaterial.deleteMany({ where: { resourceId: resource.id } });
-        await tx.teamCredentialResource.update({
-            where: { id: resource.id },
-            data: { directSourceVersionsJson: null },
-        });
     }
     if (authorityChanged) await publishNativeCredentialPolicyChangesInTx(tx, { resourceIds: [resource.id] });
     await recordTeamCredentialResourceActivityInTx(tx, {

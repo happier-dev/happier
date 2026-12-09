@@ -35,13 +35,46 @@ type LimitError = 'invalid_limit' | 'not_found_or_not_visible' | 'forbidden' | '
     | 'limit_identity_immutable' | 'subject_not_in_team' | 'token_limit_unavailable' | 'cost_limit_unavailable'
     | 'resource_corrupt' | 'team_authentication_required' | 'team_authentication_policy_unavailable';
 
+const MANAGER_RESOURCE_SELECT = {
+    id: true,
+    teamId: true,
+    custodianAccountId: true,
+    displayName: true,
+    revision: true,
+    allMembersDeliveryMode: true,
+    sessionUsePolicy: true,
+} as const;
+
+const READABLE_RESOURCE_SELECT = {
+    id: true,
+    teamId: true,
+    custodianAccountId: true,
+    allMembersDeliveryMode: true,
+    sessionUsePolicy: true,
+} as const;
+
+const USAGE_LIMIT_ROW_SELECT = {
+    id: true,
+    resourceId: true,
+    subjectKind: true,
+    subjectId: true,
+    period: true,
+    metric: true,
+    maximum: true,
+    enabled: true,
+    createdAt: true,
+} as const;
+
 async function resolveManagerResourceInTx(
     tx: Tx,
     actorAccountId: string,
     resourceId: string,
     authentication: TeamOperationAuthenticationContext,
 ) {
-    const resource = await tx.teamCredentialResource.findUnique({ where: { id: resourceId } });
+    const resource = await tx.teamCredentialResource.findUnique({
+        where: { id: resourceId },
+        select: MANAGER_RESOURCE_SELECT,
+    });
     if (!resource) return { ok: false as const, error: 'not_found_or_not_visible' as const };
     const actor = await resolveTeamActorContextInTx(tx, { teamId: resource.teamId, actorAccountId });
     // A non-member cannot tell this resource from a missing one.
@@ -63,7 +96,10 @@ async function resolveReadableResourceInTx(
     resourceId: string,
     authentication: TeamOperationAuthenticationContext,
 ) {
-    const resource = await tx.teamCredentialResource.findUnique({ where: { id: resourceId } });
+    const resource = await tx.teamCredentialResource.findUnique({
+        where: { id: resourceId },
+        select: READABLE_RESOURCE_SELECT,
+    });
     if (!resource) return { ok: false as const, error: 'not_found_or_not_visible' as const };
     const actor = await resolveTeamActorContextInTx(tx, { teamId: resource.teamId, actorAccountId });
     if (!actor || actor.accountStatus !== AccountStatus.active) {
@@ -228,24 +264,29 @@ export async function listTeamCredentialUsageLimitsInTx(
                 }],
             } : {}),
         },
+        select: USAGE_LIMIT_ROW_SELECT,
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         take: parsed.data.limit + 1,
     });
     const page = rows.slice(0, parsed.data.limit);
+    if (page.length === 0) {
+        return { ok: true as const, limits: [], nextCursor: null };
+    }
     const parsedRows = page.map(parseLimitRow);
-    const usageCapabilities = resolveCurrentTeamCredentialUsageCapabilitiesForResource({
-        allMembersDeliveryMode: auth.resource.allMembersDeliveryMode,
-        groupGrants: await tx.teamCredentialGroupGrant.findMany({
-            where: { resourceId: auth.resource.id }, select: { deliveryMode: true },
-        }),
-        memberGrants: await tx.teamCredentialMemberGrant.findMany({
-            where: { resourceId: auth.resource.id }, select: { deliveryMode: true },
-        }),
-        sessionUsePolicy: auth.resource.sessionUsePolicy,
-    });
-    if (parsedRows.some((row) => row.metric === 'total_tokens')
-        && usageCapabilities.totalTokens !== 'available') {
-        return { ok: false as const, error: 'token_limit_unavailable' as const };
+    if (parsedRows.some((row) => row.metric === 'total_tokens')) {
+        const usageCapabilities = resolveCurrentTeamCredentialUsageCapabilitiesForResource({
+            allMembersDeliveryMode: auth.resource.allMembersDeliveryMode,
+            groupGrants: await tx.teamCredentialGroupGrant.findMany({
+                where: { resourceId: auth.resource.id }, select: { deliveryMode: true },
+            }),
+            memberGrants: await tx.teamCredentialMemberGrant.findMany({
+                where: { resourceId: auth.resource.id }, select: { deliveryMode: true },
+            }),
+            sessionUsePolicy: auth.resource.sessionUsePolicy,
+        });
+        if (usageCapabilities.totalTokens !== 'available') {
+            return { ok: false as const, error: 'token_limit_unavailable' as const };
+        }
     }
     const evaluation = await projectTeamCredentialUsageLimitsInTx(tx, {
         resourceId: input.resourceId, actorAccountId: input.actorAccountId, limits: parsedRows,
@@ -302,16 +343,22 @@ export async function upsertTeamCredentialUsageLimitInTx(
     if (!validated.ok) return validated;
     const maximum = validated.maximum;
     const existing = body.limit.id
-        ? await tx.teamCredentialUsageLimit.findUnique({ where: { id: body.limit.id } })
-        : await tx.teamCredentialUsageLimit.findUnique({ where: {
-            resourceId_subjectKind_subjectId_period_metric: {
-                resourceId: auth.resource.id,
-                subjectKind: body.limit.subjectKind,
-                subjectId: body.limit.subjectId,
-                period: body.limit.period,
-                metric: body.limit.metric,
+        ? await tx.teamCredentialUsageLimit.findUnique({
+            where: { id: body.limit.id },
+            select: { id: true, resourceId: true, subjectKind: true, subjectId: true, period: true, metric: true },
+        })
+        : await tx.teamCredentialUsageLimit.findUnique({
+            where: {
+                resourceId_subjectKind_subjectId_period_metric: {
+                    resourceId: auth.resource.id,
+                    subjectKind: body.limit.subjectKind,
+                    subjectId: body.limit.subjectId,
+                    period: body.limit.period,
+                    metric: body.limit.metric,
+                },
             },
-        } });
+            select: { id: true, resourceId: true, subjectKind: true, subjectId: true, period: true, metric: true },
+        });
     if (existing && existing.resourceId !== auth.resource.id) return { ok: false, error: 'not_found_or_not_visible' };
     if (existing && (existing.subjectKind !== body.limit.subjectKind || existing.subjectId !== body.limit.subjectId
         || existing.period !== body.limit.period || existing.metric !== body.limit.metric)) {
@@ -332,10 +379,11 @@ export async function upsertTeamCredentialUsageLimitInTx(
         } });
     await recordTeamCredentialResourceActivityInTx(tx, { teamId: auth.resource.teamId, resourceId: auth.resource.id, kind: 'limits_changed', actor: { kind: 'account', accountId: input.actorAccountId }, subjectDisplayName: auth.displayName });
     await publishTeamChangedInTx(tx, { teamId: auth.resource.teamId, additionalAccountIds: [auth.resource.custodianAccountId, input.actorAccountId], discussions: 'unchanged' });
+    const parsedRow = parseLimitRow(row);
     const projection = await projectTeamCredentialUsageLimitsInTx(tx, {
         resourceId: auth.resource.id,
         actorAccountId: input.actorAccountId,
-        limits: [parseLimitRow(row)],
+        limits: [parsedRow],
     });
     if (!projection.ok && 'unavailable' in projection) {
         return { ok: false, error: 'cost_limit_unavailable' };
@@ -346,7 +394,7 @@ export async function upsertTeamCredentialUsageLimitInTx(
         ok: true,
         resourceId: auth.resource.id,
         revision: body.expectedRevision,
-        limit: projectLimit(parseLimitRow(row), decision.recorded, decision.resetsAt),
+        limit: projectLimit(parsedRow, decision.recorded, decision.resetsAt),
     };
 }
 
@@ -362,7 +410,10 @@ export async function deleteTeamCredentialUsageLimitInTx(
     const auth = await resolveManagerResourceInTx(tx, input.actorAccountId, parsed.data.resourceId, input.authentication);
     if (!auth.ok) return auth;
     if (auth.resource.revision !== parsed.data.expectedRevision) return { ok: false, error: 'resource_changed' };
-    const row = await tx.teamCredentialUsageLimit.findUnique({ where: { id: parsed.data.limitId } });
+    const row = await tx.teamCredentialUsageLimit.findUnique({
+        where: { id: parsed.data.limitId },
+        select: { id: true, resourceId: true },
+    });
     if (!row || row.resourceId !== auth.resource.id) return { ok: false, error: 'not_found_or_not_visible' };
     const updated = await tx.teamCredentialResource.updateMany({
         where: { id: auth.resource.id, revision: parsed.data.expectedRevision },

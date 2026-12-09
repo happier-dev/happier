@@ -58,6 +58,14 @@ const SESSION_DRAFT_ROW_SELECT = {
     updatedAt: true,
 } as const;
 
+const SESSION_DRAFT_ACCOUNT_ROW_SELECT = {
+    accountId: true,
+    ...SESSION_DRAFT_ROW_SELECT,
+} as const;
+
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
+
 type SessionDraftKvRow = Readonly<{
     key: string;
     value: Uint8Array | null;
@@ -71,7 +79,7 @@ export function encodeSessionDraftContentForKv(
 ): string | null {
     return content === null
         ? null
-        : privacyKit.encodeBase64(new TextEncoder().encode(JSON.stringify(content)));
+        : privacyKit.encodeBase64(UTF8_ENCODER.encode(JSON.stringify(content)));
 }
 
 export function decodeSessionDraftContentFromKv(
@@ -80,7 +88,7 @@ export function decodeSessionDraftContentFromKv(
     if (value === null) return null;
     let raw: unknown;
     try {
-        raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(value));
+        raw = JSON.parse(UTF8_FATAL_DECODER.decode(value));
     } catch {
         throw new Error("Stored session draft content is malformed");
     }
@@ -218,6 +226,97 @@ async function readRowInTx(
 }
 
 /**
+ * Tombstones every draft address bound to the Session across a set of Accounts
+ * in one batched sweep. Parsed canonical addresses and the encoded segment
+ * prefix keep one Session from matching a sibling whose id shares its leading
+ * characters.
+ */
+export async function tombstoneSessionDraftsForLifecycleInTx(
+    tx: Tx,
+    params: Readonly<{ accountIds: readonly string[]; sessionId: string }>,
+): Promise<boolean> {
+    const accountIds = [...new Set(params.accountIds)];
+    if (accountIds.length === 0) return false;
+    const mainAddress = { kind: "session" as const, sessionId: params.sessionId };
+    const mainKey = sessionDraftPhysicalKey(mainAddress);
+    const keyMatchers = [
+        ...(mainKey ? [{ key: mainKey }] : []),
+        { key: { startsWith: sessionDraftPhysicalKeySessionPrefix(params.sessionId) } },
+    ];
+    const targetsByAccount = new Map<string, Array<{ row: SessionDraftKvRow; address: SessionDraftAddressV2 }>>();
+    for (const accountChunk of portableQueryChunks({
+        values: accountIds,
+        bindingsPerValue: 1,
+        fixedBindings: 4, // key matchers, non-null filter, and Prisma offset bind.
+    })) {
+        const rows = await tx.userKVStore.findMany({
+            where: {
+                accountId: { in: [...accountChunk] },
+                value: { not: null },
+                OR: keyMatchers,
+            },
+            orderBy: [{ accountId: "asc" }, { key: "asc" }],
+            select: SESSION_DRAFT_ACCOUNT_ROW_SELECT,
+        });
+        for (const row of rows) {
+            const address = parseSessionDraftPhysicalKey(row.key);
+            if (!address || isAccountOwnedDraftAddressV2(address) || address.sessionId !== params.sessionId) continue;
+            const list = targetsByAccount.get(row.accountId) ?? [];
+            list.push({ row, address });
+            targetsByAccount.set(row.accountId, list);
+        }
+    }
+    if (targetsByAccount.size === 0) return false;
+
+    const allTargets: Array<{ accountId: string; row: SessionDraftKvRow; address: SessionDraftAddressV2 }> = [];
+    for (const accountId of accountIds) {
+        const targets = targetsByAccount.get(accountId);
+        if (!targets || targets.length === 0) continue;
+        const application = await applyUserKvMutationsInTx(
+            tx,
+            { uid: accountId },
+            targets.map(({ row }) => ({ key: row.key, value: null, version: row.version })),
+        );
+        if (!application.success) {
+            throw new Error("Session draft lifecycle tombstone lost its transactional revision");
+        }
+        for (const target of targets) {
+            allTargets.push({ accountId, ...target });
+        }
+    }
+
+    // The KV CAS result has revisions but not persisted timestamps. Read those
+    // facts together across matching accounts while retaining census order for publication.
+    const updatedByAccountAndKey = new Map<string, SessionDraftKvRow>();
+    const compositeKey = (accountId: string, key: string) => `${accountId}\u0000${key}`;
+    for (const chunk of portableQueryChunks({
+        values: allTargets,
+        bindingsPerValue: 2,
+        fixedBindings: 1, // Prisma offset bind.
+    })) {
+        const updated = await tx.userKVStore.findMany({
+            where: {
+                OR: chunk.map(({ accountId, row }) => ({ accountId, key: row.key })),
+            },
+            select: SESSION_DRAFT_ACCOUNT_ROW_SELECT,
+        });
+        for (const row of updated) {
+            updatedByAccountAndKey.set(compositeKey(row.accountId, row.key), row);
+        }
+    }
+    for (const { accountId, row, address } of allTargets) {
+        const updated = updatedByAccountAndKey.get(compositeKey(accountId, row.key));
+        if (!updated) throw new Error("Session draft lifecycle tombstone row disappeared");
+        await publishDraftMutationInTx(tx, {
+            accountId,
+            address,
+            record: mapRow(updated, address),
+        });
+    }
+    return true;
+}
+
+/**
  * Tombstones every draft address bound to the Session — the main composer draft
  * plus its Run, discussion and new-discussion drafts — in one lifecycle
  * transaction. Parsed canonical addresses and the encoded segment prefix keep
@@ -227,59 +326,10 @@ export async function tombstoneSessionDraftForLifecycleInTx(
     tx: Tx,
     params: Readonly<{ accountId: string; sessionId: string }>,
 ): Promise<boolean> {
-    const mainAddress = { kind: "session" as const, sessionId: params.sessionId };
-    const mainKey = sessionDraftPhysicalKey(mainAddress);
-    const rows = await tx.userKVStore.findMany({
-        where: {
-            accountId: params.accountId,
-            value: { not: null },
-            OR: [
-                ...(mainKey ? [{ key: mainKey }] : []),
-                { key: { startsWith: sessionDraftPhysicalKeySessionPrefix(params.sessionId) } },
-            ],
-        },
-        orderBy: { key: "asc" },
-        select: SESSION_DRAFT_ROW_SELECT,
+    return await tombstoneSessionDraftsForLifecycleInTx(tx, {
+        accountIds: [params.accountId],
+        sessionId: params.sessionId,
     });
-    const targets: Array<{ row: SessionDraftKvRow; address: SessionDraftAddressV2 }> = [];
-    for (const row of rows) {
-        const address = parseSessionDraftPhysicalKey(row.key);
-        if (!address || isAccountOwnedDraftAddressV2(address) || address.sessionId !== params.sessionId) continue;
-        targets.push({ row, address });
-    }
-    if (targets.length === 0) return false;
-    const application = await applyUserKvMutationsInTx(
-        tx,
-        { uid: params.accountId },
-        targets.map(({ row }) => ({ key: row.key, value: null, version: row.version })),
-    );
-    if (!application.success) {
-        throw new Error("Session draft lifecycle tombstone lost its transactional revision");
-    }
-    // The KV CAS result has revisions but not persisted timestamps. Read those
-    // facts together while retaining the census order for publication below.
-    const updatedByKey = new Map<string, SessionDraftKvRow>();
-    for (const keys of portableQueryChunks({
-        values: targets.map(({ row }) => row.key),
-        bindingsPerValue: 1,
-        fixedBindings: 2, // Account id and Prisma's offset bind.
-    })) {
-        const updated = await tx.userKVStore.findMany({
-            where: { accountId: params.accountId, key: { in: [...keys] } },
-            select: SESSION_DRAFT_ROW_SELECT,
-        });
-        for (const row of updated) updatedByKey.set(row.key, row);
-    }
-    for (const { row, address } of targets) {
-        const updated = updatedByKey.get(row.key);
-        if (!updated) throw new Error("Session draft lifecycle tombstone row disappeared");
-        await publishDraftMutationInTx(tx, {
-            accountId: params.accountId,
-            address,
-            record: mapRow(updated, address),
-        });
-    }
-    return true;
 }
 
 /** Conversion and exact replay consume the same Account-owned draft census. */
@@ -498,11 +548,15 @@ async function readReachableDraftSessions(tx: Tx, params: Readonly<{
 }>, sessionIds: readonly string[]): Promise<ReadonlySet<string>> {
     if (sessionIds.length === 0) return new Set();
     const accessWhere = await buildSessionDraftReadAccessWhere(tx, params.accountId, params.authentication);
-    const sessions = await tx.session.findMany({
-        where: { AND: [{ id: { in: [...sessionIds] } }, accessWhere] },
-        select: { id: true },
-    });
-    return new Set(sessions.map(session => session.id));
+    const reachable = new Set<string>();
+    for (const chunk of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 16 })) {
+        const sessions = await tx.session.findMany({
+            where: { AND: [{ id: { in: [...chunk] } }, accessWhere] },
+            select: { id: true },
+        });
+        for (const session of sessions) reachable.add(session.id);
+    }
+    return reachable;
 }
 
 /**
@@ -533,11 +587,18 @@ export async function listSessionDrafts(params: Readonly<{
                 if (key) addressesByKey.set(key, address);
             }
             if (addressesByKey.size === 0) return { items: [] };
-            const rows = await tx.userKVStore.findMany({
-                where: { accountId: params.accountId, key: { in: [...addressesByKey.keys()] } },
-                select: SESSION_DRAFT_ROW_SELECT,
-            });
-            const rowsByKey = new Map(rows.map(row => [row.key, row]));
+            const rowsByKey = new Map<string, SessionDraftKvRow>();
+            for (const keys of portableQueryChunks({
+                values: [...addressesByKey.keys()],
+                bindingsPerValue: 1,
+                fixedBindings: 2,
+            })) {
+                const rows = await tx.userKVStore.findMany({
+                    where: { accountId: params.accountId, key: { in: [...keys] } },
+                    select: SESSION_DRAFT_ROW_SELECT,
+                });
+                for (const row of rows) rowsByKey.set(row.key, row);
+            }
             const items: SessionDraftRecordV2[] = [];
             for (const [key, address] of addressesByKey) {
                 const row = rowsByKey.get(key);

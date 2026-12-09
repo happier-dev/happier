@@ -2,8 +2,13 @@ import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import type { Prisma } from '@prisma/client';
 import { log } from '@/utils/logging/log';
 import { acquireAccountChangePublicationLocksInTx, markAccountsChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
-import { tombstoneSessionDraftForLifecycleInTx } from '@/app/account/sessionDrafts/sessionDraftService';
+import { tombstoneSessionDraftsForLifecycleInTx } from '@/app/account/sessionDrafts/sessionDraftService';
 import { SessionDeletedChangeHintV1Schema } from '@happier-dev/protocol/changes';
+
+const SESSION_DELETED_CHANGE_HINT = SessionDeletedChangeHintV1Schema.parse({
+    v: 1,
+    lifecycle: 'deleted',
+});
 import { resolveCurrentSessionRecipientAccountIdsBySessionInTx, resolveSessionGrantedAccountIdsInTx } from '@/app/session/access/sessionRecipients';
 import { deleteAutomationTx } from '@/app/automations/automationCrudService';
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
@@ -159,16 +164,10 @@ export async function deleteSessionWithRecipientsInTx(
             : null),
     };
     const recipientCursors: AccountChangePublication[] = [];
-    const deletionHint = SessionDeletedChangeHintV1Schema.parse({
-        v: 1,
-        lifecycle: 'deleted',
+    await tombstoneSessionDraftsForLifecycleInTx(tx, {
+        accountIds: [...recipientAccountIds],
+        sessionId: params.sessionId,
     });
-    for (const accountId of recipientAccountIds) {
-        await tombstoneSessionDraftForLifecycleInTx(tx, {
-            accountId,
-            sessionId: params.sessionId,
-        });
-    }
     const scopedAutomations = await tx.automation.findMany({
         where: { accountId: session.accountId, scopeSessionId: params.sessionId, deletedAt: null },
         select: { id: true }, orderBy: { id: 'asc' },
@@ -191,7 +190,7 @@ export async function deleteSessionWithRecipientsInTx(
             }
             await publishSessionProviderBrokerConsumersChangedInTx(tx, params.sessionId);
             recipientCursors.push(...await markAccountsChanged(tx, { accountIds: [...recipientAccountIds],
-                kind: 'session', entityId: params.sessionId, hint: deletionHint }));
+                kind: 'session', entityId: params.sessionId, hint: SESSION_DELETED_CHANGE_HINT }));
         },
     });
 

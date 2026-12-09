@@ -8,6 +8,9 @@ import {
     encodeSensitiveContentForAtRestStorage,
 } from "@/app/encryption/sensitiveContentAtRestStorage";
 
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
+
 type RecipientMaterialKey = Readonly<{
     resourceId: string;
     recipientAccountId: string;
@@ -31,7 +34,7 @@ export function encodeTeamCredentialRecipientMaterial(
             env,
         })
         : JSON.stringify(stored);
-    return new TextEncoder().encode(json);
+    return UTF8_ENCODER.encode(json);
 }
 
 export function readLegacyPlainTeamCredentialRecipientMaterial(raw: unknown) {
@@ -45,7 +48,7 @@ export function decodeTeamCredentialRecipientMaterial(
     value: Uint8Array,
 ): TeamCredentialDirectMaterialStoredV1 | null {
     try {
-        const json = new TextDecoder().decode(value);
+        const json = UTF8_DECODER.decode(value);
         const raw: unknown = JSON.parse(json);
         if (key.recipientMode === "e2ee") return parseTeamCredentialDirectMaterialStoredV1(raw);
         return readLegacyPlainTeamCredentialRecipientMaterial(raw) ?? decodeSensitiveContentFromAtRestStorage({

@@ -58,11 +58,21 @@ export async function validateTeamCredentialAudienceDraftInTx(
     if (modes.some(routes => routes.includes('brokered')) && input.brokerPlacement === null) {
         return { ok: false, error: 'broker_unavailable' };
     }
-    const groups = await tx.teamGroup.findMany({
-        where: { id: { in: audience.groupGrants.map(grant => grant.teamGroupId) }, teamId: input.teamId, archivedAt: null },
-        select: { id: true },
-    });
-    if (groups.length !== audience.groupGrants.length) return { ok: false, error: 'invalid_audience' };
+    if (audience.groupGrants.length > 0) {
+        let matchedGroupCount = 0;
+        for (const groupIds of portableQueryChunks({
+            values: audience.groupGrants.map(grant => grant.teamGroupId),
+            bindingsPerValue: 1,
+            fixedBindings: 3, // teamId, archivedAt IS NULL, and Prisma OFFSET bind.
+        })) {
+            const groups = await tx.teamGroup.findMany({
+                where: { id: { in: [...groupIds] }, teamId: input.teamId, archivedAt: null },
+                select: { id: true },
+            });
+            matchedGroupCount += groups.length;
+        }
+        if (matchedGroupCount !== audience.groupGrants.length) return { ok: false, error: 'invalid_audience' };
+    }
     for (const membershipIds of portableQueryChunks({
         values: audience.memberGrants.map(grant => grant.teamMembershipId), bindingsPerValue: 1,
         // Team equality plus Prisma's OFFSET bind; relation reads use the same bounded set.
@@ -177,7 +187,21 @@ export async function setTeamCredentialAudienceInTx(
     });
     await acquireTeamMutationLockInTx(tx, resourceIdentity.teamId);
     await recheckAdmission();
-    const resource = await tx.teamCredentialResource.findUnique({ where: { id: input.resourceId } });
+    const resource = await tx.teamCredentialResource.findUnique({
+        where: { id: input.resourceId },
+        select: {
+            id: true,
+            teamId: true,
+            custodianAccountId: true,
+            revision: true,
+            displayName: true,
+            disclosureCeiling: true,
+            sourceBindingJson: true,
+            allMembersDeliveryMode: true,
+            brokerMachineId: true,
+            brokerPoolId: true,
+        },
+    });
     if (!resource) return { ok: false, error: "resource_not_found" };
     if (resource.custodianAccountId !== resourceIdentity.custodianAccountId) {
         throw new TransactionReplayRequiredError("transaction-account-audience-changed");
@@ -186,10 +210,11 @@ export async function setTeamCredentialAudienceInTx(
     const canManageStructurally = actor !== null
         && resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).manageCredentials;
     const isCustodian = resource.custodianAccountId === params.actorAccountId;
-    const custodianAccount = isCustodian
-        ? await tx.account.findUnique({ where: { id: params.actorAccountId }, select: { status: true } })
-        : null;
-    const isActiveCustodian = custodianAccount?.status === AccountStatus.active;
+    const isActiveCustodian = isCustodian && (
+        actor !== null
+            ? actor.accountStatus === AccountStatus.active
+            : (await tx.account.findUnique({ where: { id: params.actorAccountId }, select: { status: true } }))?.status === AccountStatus.active
+    );
     if (!canManageStructurally && !isActiveCustodian) {
         return { ok: false, error: isTeamCredentialResourceOutsider({
             actor, custodianAccountId: resource.custodianAccountId, actorAccountId: params.actorAccountId,

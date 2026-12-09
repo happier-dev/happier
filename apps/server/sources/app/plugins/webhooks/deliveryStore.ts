@@ -34,6 +34,8 @@ import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } fro
 const TERMINAL_COMPACTION_BATCH_V1 = 500;
 // Reserve the public response/error path; this never extends ingress custody.
 const WEBHOOK_INGRESS_TRANSACTION_SETTLEMENT_RESERVE_MS_V1 = 1_000;
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 function resolveWebhookDeliveryTransactionDeadlineAtMsV1(
     deadlineAtMs: number | undefined,
@@ -49,7 +51,7 @@ function decodeMoveCursorV1(cursor: string | undefined): string | null {
     if (cursor === undefined) return null;
     if (!cursor.startsWith("wh_move_")) throw new TypeError("Invalid plugin webhook move cursor");
     try {
-        const value = new TextDecoder("utf-8", { fatal: true }).decode(
+        const value = UTF8_FATAL_DECODER.decode(
             decodeBase64(cursor.slice("wh_move_".length), "base64url"),
         );
         if (value.length === 0) throw new Error("empty cursor");
@@ -60,7 +62,7 @@ function decodeMoveCursorV1(cursor: string | undefined): string | null {
 }
 
 function encodeMoveCursorV1(deliveryId: string): string {
-    return `wh_move_${encodeBase64(new TextEncoder().encode(deliveryId), "base64url")}`;
+    return `wh_move_${encodeBase64(UTF8_ENCODER.encode(deliveryId), "base64url")}`;
 }
 
 export async function movePendingPluginWebhookDeliveriesV1(params: Readonly<{
