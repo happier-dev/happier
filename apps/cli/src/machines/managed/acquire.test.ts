@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { logger } from '@/ui/logger';
 import { registerDaemonExternalActionRoute } from '@/daemon/externalActions/registerDaemonExternalActionRoute';
@@ -1705,7 +1706,7 @@ describe('opaque managed preset admission', () => {
         const binding = { serverIdentityId: homeId, accountId: 'owner', actionId: 'workflow.run.start' as const,
             requestId: 'original-workflow-root', authentication: { kind: 'account' as const, tokenEpoch: 7 }, target };
         const material = { type: 'dataKey' as const, machineKey: carrier.custodianKey };
-        const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding, material, input: start, workflowPreparation: { project, acquisition: carrier.acquisition }, randomBytes: tweetnacl.randomBytes });
         const opened = openExternalActionRequestV2({ binding, envelope, material,
             projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
@@ -2834,7 +2835,7 @@ describe('opaque managed preset admission', () => {
             const target = { kind: 'machine' as const, machineId: controller.machineId };
             const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(31) };
             const envelope = ingress === 'api-token' ? { v: 1 as const, requestId, target, input: parentInput }
-                : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: { serverIdentityId: homeId, accountId: principal.accountId,
                     authentication,
                     actionId: 'machines.managed.acquire', requestId, target },

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { access, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -657,7 +658,7 @@ describe('Rank 7 Phase 1 — readReviewedExternalActionInput parity', () => {
     })).toEqual(payload);
     expect(refused).toBeUndefined();
 
-    const v2Envelope = sealExternalActionRequestV2({
+    const v2Envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: baseBinding,
       material,
@@ -674,7 +675,7 @@ describe('Rank 7 Phase 1 — readReviewedExternalActionInput parity', () => {
   });
 
   it('reports canonical refusal reasons for invalid envelope, missing custody, binding mismatch, and unavailable encryption', async () => {
-    const v2Envelope = sealExternalActionRequestV2({
+    const v2Envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: baseBinding,
       material,

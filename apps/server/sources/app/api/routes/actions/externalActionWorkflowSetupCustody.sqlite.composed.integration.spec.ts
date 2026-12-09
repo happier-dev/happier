@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol';
@@ -108,7 +109,7 @@ it.each([
         }
         let parent: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
         {
-            const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: { serverIdentityId: server.homeId, accountId: server.accountId,
                     authentication: { kind: 'account', tokenEpoch: server.tokenEpoch }, actionId: parentActionId, requestId: parentRequestId,
                     target: { kind: 'machine', machineId: publisher.id } }, input: combinedInput, material,
@@ -167,7 +168,7 @@ it.each([
                 const extra = { ...setupInput.targets[0], machineId: unlisted.id };
                 const input = MachineSetupApplyInputV1Schema.parse({ ...setupInput, machineId: target.machineId,
                     targets: broadenScope ? [...setupInput.targets, extra] : [extra] });
-                const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                     binding: { serverIdentityId: server.homeId, accountId: server.accountId,
                         authentication: { kind: 'account', tokenEpoch: server.tokenEpoch }, actionId, requestId, target },
                     input, material, randomBytes: length => new Uint8Array(randomBytes(length)) })
@@ -187,7 +188,7 @@ it.each([
         const requestId = `${runId}/${randomUUID()}/0`;
         const target = { kind: 'machine' as const, machineId: receiver.id };
         const input = fleet ? update : setupInput;
-        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: {
+        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: {
             serverIdentityId: server.homeId, accountId: server.accountId, authentication: { kind: 'account', tokenEpoch: server.tokenEpoch },
             actionId, requestId, target }, input, material, randomBytes: length => new Uint8Array(randomBytes(length)) })
             : ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId, target, input });

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import Fastify from 'fastify';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
@@ -78,7 +79,7 @@ it.each(['plain', 'e2ee'] as const)('issues requester-bound Browser and Computer
         const input = { kind: 'openView', commandId: crypto.randomUUID(), browserSessionId,
             viewId: 'guest-view', platform: 'web', target: { kind: 'externalUrl', targetId: 'guest-view', url: 'https://example.com/' } };
         const envelope = mode === 'plain' ? { v: 1 as const, requestId, target, input }
-            : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 material: { type: 'dataKey', machineKey: dataKey }, randomBytes: nacl.randomBytes, input,
                 binding: { serverIdentityId: homeId, accountId, actionId, requestId, target,
                     authentication: { kind: 'account', tokenEpoch: guest.tokenEpoch } } });

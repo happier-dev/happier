@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -115,7 +116,7 @@ describe('credential-free native services codec', () => {
         requestId: 'native-services-codec', target };
       const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
       const envelope = ExternalActionRequestEnvelopeSchema.parse(accountEncryptionMode === 'e2ee'
-        ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
           binding, material, input: machine, randomBytes: tweetnacl.randomBytes })
         : { v: 1, requestId: binding.requestId, target, input: machine });
       const authorization = sealManagedControllerActionCodecV1({ authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,

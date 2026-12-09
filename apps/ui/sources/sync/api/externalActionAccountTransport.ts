@@ -8,7 +8,7 @@ import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/
 import { createScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/createScopedSocketConnectParams';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
+import { isActionAccountScopeChangedError, isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
 import { isMachineTerminalStreamActionIdV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -28,7 +28,7 @@ import { sealExternalActionRequesterAccountContextV1, sealManagedControllerActio
     type ExternalActionRequesterInvocationV1, type TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
 import { projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
-import { openExternalActionResponseV2, sealExternalActionRequestV2, type ExternalActionEncryptionBindingV2,
+import { openExternalActionResponseV2, projectExternalActionAccountMaterialV2, sealExternalActionRequestV2, type ExternalActionEncryptionBindingV2,
     type ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -61,6 +61,11 @@ import { serializeRequesterAccountCredentials } from '@/sync/ops/actions/request
 import { tellRequesterMachineUseOnce } from '@/sync/ops/account/requesterMachineNotice';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { AccountScopedContentRootRequiredError, admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { fetchAccountEncryptionIdentity, fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
+import { resolveAccountScopedCryptoMaterialFromCredentials, resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
+import { HappyError } from '@/utils/errors/errors';
 import { ServerFetchWriteTimeoutError } from '@/sync/http/client';
 import { readServerUnreachableFetchCode, SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -78,7 +83,6 @@ type MachineCustody = Readonly<{
 
 type HostResourceFrameReceiver = (value: unknown) => void;
 
-type Material = Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>;
 /** Retained by one UI press, only if its issued response was lost. */
 export type UiActionResponseRecovery = {
     resume?: (ports: Readonly<{
@@ -378,10 +382,10 @@ export function readCurrentOwnActionMachine(account: LazyActionAccountContext, m
 
 type OriginalAccountActionTransportParams = DeploymentReviewTransport & Readonly<{
     account: LazyActionAccountContext;
+    accountMode: 'plain' | 'e2ee';
     binding: ExternalActionEncryptionBindingV2;
     input: unknown;
     authority?: ActionRequiredAuthority;
-    material?: Material;
     workflowPlacement?: Readonly<{
         workflowPreparation: ExternalActionWorkflowPreparationV1;
         retainedRoot?: ExternalActionRetainedWorkflowRootV1;
@@ -410,6 +414,45 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & Readonly
 /** Reuses the external Action codecs; caller admission and result schemas stay with their owners. */
 export async function executeOriginalAccountActionTransport(params: OriginalAccountActionTransportParams): Promise<ActionExecuteResult> {
     return await executeOriginalAccountActionTransportWithAdmission(params);
+}
+
+async function resolveExternalActionAccountCrypto(
+    account: LazyActionAccountContext, signal: AbortSignal | undefined, usage: 'identity' | 'fresh-authority',
+) {
+    const { mode, identity } = await (async () => {
+        try {
+            const identity = await fetchAccountEncryptionIdentity(account.credentials, { request: account.request, signal, usage });
+            return { mode: identity.mode, identity };
+        } catch (error) {
+            if (!(error instanceof HappyError && error.status === 404
+                && error.code === 'account-encryption-currentness-unavailable')) throw error;
+            return await fetchAccountEncryptionMode(account.credentials, { request: account.request, signal, usage: 'fresh-authority' });
+        }
+    })();
+    const writePolicy = admitAccountWritePolicy(identity ?? { mode });
+    account.assertCurrent();
+    signal?.throwIfAborted();
+    if (mode !== 'e2ee') throw new AccountScopedContentRootRequiredError();
+    if (identity?.rotatedContentKeyFingerprint) {
+        const encryption = await resolveScopedAccountEncryption({ serverId: account.serverId, serverUrl: account.endpointUrl,
+            credentials: account.credentials, observedIdentity: identity });
+        const contentRoot = await encryption?.borrowAdmittedRotatedContentRoot(identity.rotatedContentKeyFingerprint);
+        account.assertCurrent();
+        signal?.throwIfAborted();
+        if (!contentRoot || writePolicy.writeRule !== 'current') throw new AccountScopedContentRootRequiredError();
+        if (usage === 'identity' && 'legacyContentKey' in account.credentials && account.credentials.legacyContentKey) {
+            const predecessor = resolveAccountScopedCryptoMaterialFromCredentials(account.credentials);
+            if (predecessor.type === 'dataKey' && predecessor.predecessorReadOnly) {
+                return { mode, writePolicy, material: { ...predecessor, contentRoot } };
+            }
+        }
+        return { mode, writePolicy, material: { type: 'contentRoot' as const, contentRoot } };
+    }
+    const material = identity ? resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials: account.credentials,
+        accountCurrentness: identity, serverId: account.serverId, includeContentRoot: writePolicy.writeRule === 'current' })?.material
+        : resolveAccountScopedCryptoMaterialFromCredentials(account.credentials);
+    if (!material || writePolicy.writeRule === 'current' && !material.contentRoot) throw new AccountScopedContentRootRequiredError();
+    return { mode, writePolicy, material: projectExternalActionAccountMaterialV2(material) };
 }
 
 const ACTION_REQUEST_ORIGIN = {
@@ -457,12 +500,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         managedAdmission: projectExternalActionManagedAdmissionV1(binding.actionId, params.input) });
     // This invocation key is independent of every Account key and credential.
     const codecMaterial = prepareManagedControllerCodec ? { type: 'dataKey' as const, machineKey: getRandomBytes(32) } : undefined;
-    const material = codecMaterial
-        ? (telemetryRead || custody?.accountMode === 'e2ee' ? codecMaterial : undefined)
-        : params.material;
     if ((finite || params.invocation || retainedResource) && !custody && !telemetryRead && !deploymentReadCarrier) return failure('admission_unavailable');
     if (custody) {
-        if ((custody.accountMode === 'e2ee') !== Boolean(material)) return failure('content_unavailable');
         if (account.credentialAuthorityKind !== 'account' || !receivingMachineId || !('authentication' in binding)
             || binding.serverIdentityId !== account.serverIdentityId || binding.accountId !== account.accountId) return failure('admission_unavailable');
     }
@@ -496,13 +535,33 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         ? params.invocation?.sessionCreationDefaults?.managedPresetAcquisition : undefined;
     const sessionSpawnAdmission = spawnInput && (spawnInput.machineSetupPlanInput !== undefined || presetAcquisition)
         ? projectApiTokenSessionSpawnAdmissionV1(spawnInput, { managedPresetAcquisition: presetAcquisition }) : undefined;
-    const sealed = params.workflowPlacement?.retainedRoot?.envelope ?? (material
-        ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, randomBytes: getRandomBytes, input, ...operands,
-            ...(sessionSpawnAdmission ? { sessionSpawnAdmission } : {}),
-            ...(params.pluginInvocation ? { pluginInvocation: params.pluginInvocation } : {}) })
-        : ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target: binding.target, input, ...operands,
-            ...(sessionSpawnAdmission ? { sessionSpawnAdmission } : {}),
-            ...(params.pluginInvocation ? { pluginInvocation: params.pluginInvocation } : {}) }));
+    const retainedRoot = params.workflowPlacement?.retainedRoot;
+    let accountCrypto: Awaited<ReturnType<typeof resolveExternalActionAccountCrypto>> | undefined;
+    if (!codecMaterial && params.accountMode === 'e2ee') {
+        try {
+            accountCrypto = await resolveExternalActionAccountCrypto(account, params.signal, retainedRoot ? 'identity' : 'fresh-authority');
+        } catch (error) {
+            if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
+            return parseActionExecuteFailure(error) ?? failure(error instanceof AccountScopedContentRootRequiredError
+                ? error.code : 'content_unavailable');
+        }
+    }
+    const material = codecMaterial && (telemetryRead || custody?.accountMode === 'e2ee') ? codecMaterial : accountCrypto?.material;
+    if (custody && (custody.accountMode === 'e2ee') !== Boolean(material)) return failure('content_unavailable');
+    const publicOperands = { ...operands, ...(sessionSpawnAdmission ? { sessionSpawnAdmission } : {}),
+        ...(params.pluginInvocation ? { pluginInvocation: params.pluginInvocation } : {}) };
+    let sealed: ExternalActionRequestEnvelopeV2 | ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>;
+    if (retainedRoot) sealed = retainedRoot.envelope;
+    else if (material) {
+        try {
+            sealed = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                binding, material, writePolicy: accountCrypto?.writePolicy ?? 'invocation', randomBytes: getRandomBytes, input,
+                ...publicOperands });
+        } catch (error) {
+            if (error instanceof AccountScopedContentRootRequiredError) return failure(error.code);
+            throw error;
+        }
+    } else sealed = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target: binding.target, input, ...publicOperands });
     const envelope = { ...sealed, ...(params.handoffAdmission ? { handoffAdmission: params.handoffAdmission } : {}),
         ...(telemetryRead && sealed.v === 2 ? { telemetryCollectorCodec: true as const } : {}) };
     let request: unknown = envelope;
@@ -860,19 +919,20 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     }
     const authentication = readOriginalAccountActionAuthentication(account.credentials.token);
     let workflowPlacement: Extract<Awaited<ReturnType<typeof prepareUiManagedWorkflowPlacement>>, { kind: 'bound' }> | undefined;
-    let workflowEncryption: Awaited<ReturnType<LazyActionAccountContext['resolveAccountEncryption']>> | undefined;
+    let workflowMode: 'plain' | 'e2ee' | undefined;
     const project = params.machineTarget?.project;
     if (params.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && project?.sessionPlacement?.kind === 'preset') {
         const start = WorkflowRunStartRequestV1Schema.parse(params.input);
         if (!start.managedCreation) {
             if (!authentication || !account.serverIdentityId) return failure('admission_unavailable');
             if (project.sessionPlacement.homeId !== account.serverIdentityId) return failure('server_target_mismatch');
-            workflowEncryption = await account.resolveAccountEncryption();
-            const { accountMode, encryption } = workflowEncryption;
-            if (accountMode === 'e2ee' && !encryption) return failure('content_unavailable');
+            const mode = await account.resolveAccountMode(params.signal);
+            workflowMode = mode;
+            const material = mode === 'e2ee'
+                ? (await resolveExternalActionAccountCrypto(account, params.signal, 'identity')).material : undefined;
             const prepared = await prepareUiManagedWorkflowPlacement({ account, start, project,
-                accountId: account.accountId, authentication, accountEncryptionMode: accountMode,
-                ...(encryption ? { material: { type: 'dataKey', machineKey: encryption.getContentPrivateKey() } } : {}),
+                accountId: account.accountId, authentication, accountEncryptionMode: mode,
+                ...(material ? { material } : {}),
                 ...(params.signal ? { signal: params.signal } : {}) });
             if (!prepared) return failure('managed_response_invalid');
             if (prepared.kind === 'refused') return failure(prepared.code);
@@ -964,15 +1024,14 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     // demand and finite placement need Home custody even for an own guest.
     if (params.foreignTargetOnly && !needsCustody) return null;
     if (!authentication || !account.serverIdentityId) return failure('admission_unavailable');
-    const { accountMode, encryption } = workflowEncryption ?? await account.resolveAccountEncryption();
+    const accountMode = workflowMode ?? await account.resolveAccountMode(params.signal);
     if (custody && !scopedController && !foreignCustody && custody.resourceMode !== accountMode) return failure('admission_unavailable');
     if (!telemetryRead && !deploymentCarrierDispatch && needsCustody && !custody?.installationId) return failure('content_unavailable');
     if (!telemetryRead && !deploymentCarrierDispatch && (foreignCustody || params.invocation) && !custody?.installationPublicKey) return failure('content_unavailable');
-    if (!telemetryRead && accountMode === 'e2ee' && !encryption) return failure('content_unavailable');
     const preparedSpawnInput = sessionInput
         ? projectSessionSpawnHome(sessionInput, { serverId: account.serverIdentityId, machineId: params.machineId }) : undefined;
     const transport: OriginalAccountActionTransportParams = {
-        account, input: preparedSpawnInput ?? projectPortableActionHomeInput(params.input, account), authority: params.authority,
+        account, accountMode, input: preparedSpawnInput ?? projectPortableActionHomeInput(params.input, account), authority: params.authority,
         ...(workflowPlacement ? { workflowPlacement } : {}),
         ...(params.deploymentReview ? { deploymentReview: params.deploymentReview } : {}),
         ...(params.responseRecovery ? { responseRecovery: params.responseRecovery } : {}),
@@ -993,8 +1052,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(params.handoffAdmission ? { handoffAdmission: params.handoffAdmission } : {}),
         binding: { serverIdentityId: account.serverIdentityId, accountId: account.accountId, authentication,
             actionId: params.actionId, requestId: params.requestId, target },
-        ...(telemetryRead ? { telemetryCollector: { scope: telemetryRead, accountMode } }
-            : accountMode === 'e2ee' && encryption ? { material: { type: 'dataKey', machineKey: encryption.getContentPrivateKey() } } : {}),
+        ...(telemetryRead ? { telemetryCollector: { scope: telemetryRead, accountMode } } : {}),
         ...(deploymentCarrierDispatch && deploymentReadCarrier ? { deploymentReadCarrier: { scope: deploymentReadCarrier,
             accountMode, ...(buildLogInstallationId ? { buildLogInstallationId } : {}) } } : {}),
         ...(needsCustody && custody?.installationId ? { machineCustody: {

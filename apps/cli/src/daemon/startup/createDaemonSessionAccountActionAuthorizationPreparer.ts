@@ -3,7 +3,7 @@ import type { StoredCredentials } from '@/persistence';
 import { readStoredCredentialsForServerId, sameStoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { fetchAccountProfile } from '@/api/accountProfile';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { prepareExternalActionRequesterAccountAuthorizationResult } from '@/api/externalActionExecutionAuthorization';
 import { projectSessionActionIssuerRefusal, type ExternalActionIssuerRefusal } from '@/api/externalActionIssuerRefusal';
@@ -16,7 +16,8 @@ import { readManagedMachine } from '@/machines/managed/readManagedMachine';
 import { resolveRequesterDeploymentMachine } from '@/deployments/resolveRequesterDeploymentMachine';
 import { isDeploymentEnvironmentPlacementActionV1, readDeploymentExecutionMachineOperandV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ExternalActionActionIdV1Schema, type ExternalActionExecutionAuthorizationV1, type ExternalActionTargetV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { MANAGED_MACHINE_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -75,8 +76,8 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(params: Re
           projection: 'self',
           ...(authority.signal ? { signal: authority.signal } : {}),
         }),
-        fetchAccountEncryptionCurrentness({
-          credentials: credentials, token: credentials.token,
+        resolveCliAccountContentStorageContext({
+          credentials,
           serverBaseUrl: serverHttpBaseUrl,
           ...(authority.signal ? { signal: authority.signal } : {}),
         }),
@@ -101,13 +102,10 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(params: Re
       tokenEpochHint < 0
     )
       return refused('preparation', 'token_epoch_hint');
-    const material =
-      credentials.encryption?.type === 'legacy'
-        ? {
-            type: 'dataKey' as const,
-            machineKey: resolveAccountContentSecretKey(credentials.encryption),
-          }
-        : credentials.encryption;
+    const actionCrypto = encryption.mode === 'e2ee' ? {
+      material: projectExternalActionAccountMaterialV2(encryption.material),
+      writePolicy: admitAccountWritePolicy({ mode: encryption.mode, ...encryption.writePolicy }),
+    } : undefined;
     const { getActionSpec, resolveActionExecutionPlacementForInput } = await import('@happier-dev/protocol/actions/actionSpecs');
     const actionSpec = getActionSpec(operation.actionId);
     const executionPlacement = resolveActionExecutionPlacementForInput(actionSpec, operation.input, sessionActionOrigin.caller, operation.surface ?? 'agent');
@@ -196,7 +194,7 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(params: Re
         accountEncryptionMode: encryption.mode,
         tokenEpochHint,
         token: credentials.token,
-        ...(material ? { material } : {}),
+        ...(actionCrypto ? { actionCrypto } : {}),
         serverId: params.serverId,
         serverIdentityId: origin.serverIdentityId,
         serverHttpBaseUrl,

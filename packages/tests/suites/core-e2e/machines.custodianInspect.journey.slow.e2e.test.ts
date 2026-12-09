@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -111,7 +112,7 @@ it('TH.J4 admits Check now by the current custodian of another creator’s Machi
     const actionId = 'machines.managed.inspect';
     const tokenEpoch = readCredentialEpochFromToken(custodian.auth.token);
     if (tokenEpoch === null) throw new Error('The real custodian credential has no usable epoch');
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: { serverIdentityId: fixture.serverId, accountId: custodianId, authentication: { kind: 'account', tokenEpoch },
         actionId, requestId: randomUUID(), target: { kind: 'machine', machineId: controller.machineId } },
       input, material: { type: 'dataKey', machineKey: custodian.auth.accountMachineKey }, randomBytes });

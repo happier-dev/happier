@@ -3018,7 +3018,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         accountId: binding.accountId, serverIdentityId: binding.serverIdentityId, credentialId: binding.credentialId,
         actionId: binding.actionId, requestId: binding.requestId, target: binding.target,
       } : undefined;
-      const envelope = scenario === 'pat-e2ee' && apiTokenBinding ? sealExternalActionRequestV2({
+      const envelope = scenario === 'pat-e2ee' && apiTokenBinding ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         binding: apiTokenBinding, input: { action, input: operation }, material: receiverMaterial,
         projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, apiTokenContentAccess: protectedAccess,
         randomBytes: length => new Uint8Array(length).fill(1),

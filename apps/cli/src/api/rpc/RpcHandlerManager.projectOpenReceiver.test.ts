@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol';
@@ -106,7 +107,7 @@ describe('Project Open writer-target ingress', () => {
     // Only D holds this material; P2 is given none.
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(19) };
     const envelope = version === 1 ? ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'open', target, input })
-      : sealExternalActionRequestV2({ binding: { serverIdentityId: home, accountId: 'owner', actionId: 'projects.open', requestId: 'open',
+      : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), binding: { serverIdentityId: home, accountId: 'owner', actionId: 'projects.open', requestId: 'open',
         target, credentialId }, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         material, input, randomBytes: tweetnacl.randomBytes });
     const sourceAdmission = { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'source',

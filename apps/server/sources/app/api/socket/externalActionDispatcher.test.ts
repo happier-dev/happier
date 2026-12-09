@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from "node:crypto";
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -1094,7 +1095,7 @@ describe("createExternalActionDaemonDispatcher", () => {
             requestId: "protected-cancellation",
             target: { kind: "machine" as const, machineId: "machine-1" },
         };
-        const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding,
             input: { actionId: "session.message.send" },
             material: protectedMaterial,

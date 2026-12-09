@@ -5,9 +5,14 @@ import { MachineServiceLogsResourceContinuationV1Schema, MachineServiceLogsGener
 import { z } from '../zodRuntimePolicy.js';
 
 import { AccountApiTokenCredentialV1Schema } from '../auth/accountApiTokens.js';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
-import { ACCOUNT_SCOPED_BLOB_V1_PREFIX_BYTES, ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES, ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES } from '../crypto/accountScopedCipherEnvelope.js';
-import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
+import {
+  assertAccountScopedLegacyWriteMaterial, openAccountScopedBlobCiphertext, resolveAccountContentSecretKey, sealAccountScopedBlobCiphertext,
+  type AccountScopedContentCryptoMaterial, type AccountScopedWriteRule, type AdmittedAccountWritePolicy,
+} from '../crypto/accountScopedCipher.js';
+import {
+  ACCOUNT_SCOPED_BLOB_V1_PREFIX_BYTES, ACCOUNT_SCOPED_BLOB_V2_PREFIX, ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES, ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES,
+} from '../crypto/accountScopedCipherEnvelope.js';
+import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { StrictJsonValueSchema, sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { ActionExecuteResult } from './actionExecutionResult.js';
@@ -93,8 +98,23 @@ const ResponseSchema = lazyZodSchema(() => z.union([
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ApiTokenBindingSchema, responseShape())), (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AccountBindingSchema, responseShape())),
 ]));
 
-type Material = Extract<AccountScopedCryptoMaterial, Readonly<{ type: 'dataKey' }>>;
-type SealOptions = Readonly<{ material: Material; randomBytes: (length: number) => Uint8Array }>;
+/** The predecessor frame needs the Account data key; the current frame needs the Account content root. */
+export type ExternalActionEncryptionMaterialV2 = Extract<AccountScopedContentCryptoMaterial, Readonly<{ type: 'dataKey' | 'contentRoot' }>>;
+type Material = ExternalActionEncryptionMaterialV2;
+
+/** Projects admitted Account material onto the transport: a legacy credential seals with its Account data key. */
+export function projectExternalActionAccountMaterialV2(material: AccountScopedContentCryptoMaterial): ExternalActionEncryptionMaterialV2 {
+  if (material.type !== 'legacy') return material;
+  return { type: 'dataKey', machineKey: resolveAccountContentSecretKey(material),
+    ...(material.contentRoot ? { contentRoot: material.contentRoot } : {}),
+    ...(material.legacyContentKey ? { predecessorReadOnly: true as const } : {}) };
+}
+type RequestSealOptions = Readonly<{
+  material: Material;
+  writePolicy: AdmittedAccountWritePolicy | 'invocation';
+  randomBytes: (length: number) => Uint8Array;
+}>;
+type ResponseSealOptions = Readonly<{ material: Material; randomBytes: (length: number) => Uint8Array }>;
 type MachineRuntimeDemandProjector = (actionId: string, input: unknown, target: ExternalActionTargetV1) => 'required' | undefined;
 const kind = 'external_action_transport' as const;
 
@@ -109,17 +129,26 @@ function matches(actual: ExternalActionEncryptionBindingV2, expected: ExternalAc
     && externalActionTargetsEqualV1(actual.target, expected.target);
 }
 
-function open(ciphertext: string, material: Material, maximumPlaintextBytes: number): unknown {
-  if (material.type !== 'dataKey' || material.machineKey.length !== 32) return null;
-  const bytes = decodeBase64(ciphertext, 'base64');
-  if (bytes.length > maximumPlaintextBytes
-    + ACCOUNT_SCOPED_BLOB_V1_PREFIX_BYTES + ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES + ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES
-    || encodeBase64(bytes, 'base64') !== ciphertext) return null;
-  const opened = openAccountScopedBlobCiphertext({ kind, material, ciphertext });
-  return opened?.format === 'account_scoped_v1' && opened.kindTag === 'canonical' ? opened.value : null;
+function frameOf(ciphertext: string): AccountScopedWriteRule {
+  return ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX) ? 'current' : 'predecessor';
 }
 
-export function sealExternalActionRequestV2(params: SealOptions & Readonly<{
+/** After a successful request open, check that its authenticated frame can also carry a reply. */
+export function assertExternalActionResponseSealMaterialV2(request: ExternalActionRequestEnvelopeV2, material: Material): void {
+  if (frameOf(request.payload.c) === 'predecessor') assertAccountScopedLegacyWriteMaterial(material);
+}
+
+function open(ciphertext: string, material: Material, maximumPlaintextBytes: number): unknown {
+  const frame = frameOf(ciphertext);
+  if (frame === 'predecessor' && (material.type !== 'dataKey' || material.machineKey.length !== 32)) return null;
+  const bytes = readCanonicalPaddedBase64DecodedLength(frame === 'current' ? ciphertext.slice(ACCOUNT_SCOPED_BLOB_V2_PREFIX.length) : ciphertext);
+  if (bytes === null || bytes > maximumPlaintextBytes
+    + ACCOUNT_SCOPED_BLOB_V1_PREFIX_BYTES + ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES + ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES) return null;
+  const opened = openAccountScopedBlobCiphertext({ kind, material, ciphertext });
+  return opened?.format === (frame === 'current' ? 'account_scoped_v2' : 'account_scoped_v1') && opened.kindTag === 'canonical' ? opened.value : null;
+}
+
+export function sealExternalActionRequestV2(params: RequestSealOptions & Readonly<{
   binding: ExternalActionEncryptionBindingV2; input: unknown;
   workflowPreparation?: z.infer<typeof ExternalActionWorkflowPreparationV1Schema>;
   projectMachineRuntimeDemand: MachineRuntimeDemandProjector;
@@ -140,7 +169,11 @@ export function sealExternalActionRequestV2(params: SealOptions & Readonly<{
     ...(params.selectedActionInputDigest ? { selectedActionInputDigest: params.selectedActionInputDigest } : {}) };
   const payload = RequestSchema.parse({ ...params.binding, v: 2, direction: 'request', input: params.input, ...operands,
     ...(params.apiTokenContentAccess ? { apiTokenContentAccess: params.apiTokenContentAccess } : {}) });
-  if (params.material.type !== 'dataKey' || params.material.machineKey.length !== 32) throw new TypeError('Invalid external Action material');
+  // Independently keyed invocations use their existing transport frame.
+  const writeRule = params.writePolicy === 'invocation' ? 'predecessor' : params.writePolicy.writeRule;
+  if (writeRule === 'predecessor' && (params.material.type !== 'dataKey' || params.material.machineKey.length !== 32)) {
+    throw new TypeError('Invalid external Action material');
+  }
   if (!isExternalActionRequestWithinLimit({ v: 1, requestId: payload.requestId, target: payload.target, input: payload.input, ...operands })) {
     throw new RangeError('External Action request exceeds its decoded limit');
   }
@@ -180,7 +213,8 @@ export function sealExternalActionRequestV2(params: SealOptions & Readonly<{
     ...discussionOperands,
     ...sessionBatchOperands,
     ...(teamCredentialResourceId === undefined ? {} : { teamCredentialResourceId }),
-    payload: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ ...params, writeRule: 'predecessor', kind, payload }) },
+    payload: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ material: params.material, randomBytes: params.randomBytes,
+      writeRule, kind, payload }) },
     ...(managedAdmission ? { managedAdmission } : {}),
     ...(workspaceSyncAdmission ? { workspaceSyncAdmission } : {}),
     ...(params.sessionSpawnAdmission ? { sessionSpawnAdmission: params.sessionSpawnAdmission } : {}),
@@ -338,8 +372,8 @@ export function openExternalActionRequestV2(params: Readonly<{
   } catch (error) { return refused(error); }
 }
 
-/** Applies the existing result projection/ceiling once, then seals the complete outcome. */
-export function prepareExternalActionResponseV2(params: SealOptions & Readonly<{
+/** Applies the result limit once and seals the outcome in the frame of its authenticated request. */
+export function prepareExternalActionResponseV2(params: ResponseSealOptions & Readonly<{
   binding: ExternalActionEncryptionBindingV2; request: ExternalActionRequestEnvelopeV2;
   executedMachineId: string; execution: unknown;
 }>): PreparedExternalActionResponseEnvelope & Readonly<{ response: ExternalActionResponseEnvelopeV2 }> {
@@ -350,7 +384,8 @@ export function prepareExternalActionResponseV2(params: SealOptions & Readonly<{
     requestPayloadDigest: computeCanonicalDomainSeparatedDigest('happier:external_action_request:v2', [params.request.payload.c]),
     execution: projected.response.execution });
   const response: ExternalActionResponseEnvelopeV2 = { v: 2, actionId: payload.actionId, requestId: payload.requestId,
-    payload: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ ...params, writeRule: 'predecessor', kind, payload }) } };
+    payload: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ material: params.material, randomBytes: params.randomBytes,
+      writeRule: frameOf(params.request.payload.c), kind, payload }) } };
   const body = JSON.stringify(response);
   return { response, body, byteLength: new TextEncoder().encode(body).byteLength };
 }
@@ -361,7 +396,8 @@ export function openExternalActionResponseV2(params: Readonly<{
 }>): ActionExecuteResult | null {
   try {
     const envelope = ExternalActionResponseEnvelopeV2Schema.parse(params.envelope);
-    if (envelope.actionId !== params.binding.actionId || envelope.requestId !== params.binding.requestId) return null;
+    if (envelope.actionId !== params.binding.actionId || envelope.requestId !== params.binding.requestId
+      || frameOf(envelope.payload.c) !== frameOf(params.request.payload.c)) return null;
     const decoded = ResponseSchema.safeParse(open(
       envelope.payload.c,
       params.material,

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { SessionSpawnNewApiInputSchema } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { Buffer } from "node:buffer";
@@ -464,7 +465,7 @@ describe("external Action server-to-daemon request carrier", () => {
         });
         const relay = async (sessionId: string, requestId: string) => {
             const binding = bindingFor(requestId);
-            const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, randomBytes: length => new Uint8Array(length).fill(4), input: {
+            const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, randomBytes: length => new Uint8Array(length).fill(4), input: {
                 sessionId, message: 'Reply without tools', localId: requestId, permissionModeOverride: 'read_only', reply: 'none',
             } });
             const response = await app.inject({ method: 'POST', url: '/v1/actions/session.message.send',
@@ -736,7 +737,7 @@ describe("external Action server-to-daemon request carrier", () => {
 
             // The real socket must carry base64-expanded V2 bodies above V1's wire ceiling.
             const privateInput = sessionSpawnInput('x'.repeat(EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES - 1024));
-            const privateRequest = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: privateBinding, input: privateInput,
+            const privateRequest = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: privateBinding, input: privateInput,
                 material, randomBytes: (length) => new Uint8Array(length).fill(2) });
             responseResult = exactResponseResult;
             const privateResponse = await app.inject({ ...responseBoundaryRequest,

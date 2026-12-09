@@ -299,7 +299,7 @@ import type {
   TargetActionCurrentIntentResult,
 } from '@/plugins/runtime/invocation/actionExecutor';
 import type { DaemonPatVerifier } from './auth/daemonPatVerifier';
-import type { AccountServerPatEncryptionAccessReader } from './auth/accountServerPatEncryptionAccess';
+import type { AccountServerPatReader } from './auth/accountServerPatEncryptionAccess';
 import {
   registerDaemonExternalActionRoute,
 } from './externalActions/registerDaemonExternalActionRoute';
@@ -333,7 +333,8 @@ type DaemonExternalActionApi = Readonly<{
   currentAccountId?: string;
   currentServerHttpBaseUrl?: string;
   verifyPat: DaemonPatVerifier;
-  readEncryptionAccess?: AccountServerPatEncryptionAccessReader;
+  readEncryptionAccess?: AccountServerPatReader;
+  readAccountCurrentness?: AccountServerPatReader;
   executor: ExternalActionExecutor;
   approvalAcknowledgement?: Parameters<typeof executeExternalAction>[0]['approvalAcknowledgement'];
   executeOriginalAccountAction?: (request: SignedRootActionExecuteRequest & Readonly<{

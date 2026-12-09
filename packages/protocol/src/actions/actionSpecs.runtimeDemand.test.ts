@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { getActionSpec, projectExternalActionMachineRuntimeDemandV1, readExternalActionMachineRuntimeDemandV1 } from './actionSpecs.js';
 import { sealExternalActionRequestV2 } from './externalActionEncryption.js';
 import type { ActionExecutorContext } from './executor/types.js';
@@ -13,7 +14,9 @@ it('requires public Send delivery runtime while local ordinary and enqueued inpu
     const input = { sessionId: target.sessionId, message: 'hello', ...(kind ? { requestedAction: { v: 1, kind } } : {}) };
     const demand = getActionSpec('session.message.send').machineRuntimeDemandForInput?.(input, context);
     expect(demand).toEqual({ target, serverId: 'home', ...(kind === 'send_now' ? {} : { activation: 'accepted-input' }) });
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const envelope = sealExternalActionRequestV2({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: { serverIdentityId: 'srv_home', accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
         actionId: 'session.message.send', requestId: 'send-now', target }, input,
       material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) }, randomBytes: size => new Uint8Array(size).fill(5) });

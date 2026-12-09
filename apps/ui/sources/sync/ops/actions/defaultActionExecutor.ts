@@ -3473,13 +3473,11 @@ function deferActionPort<T>(create: () => T): () => T {
         const authentication = readOriginalAccountActionAuthentication(accountContext.credentials.token);
         const homeId = accountContext.serverIdentityId;
         if (!authentication || !homeId) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
-        const { accountMode, encryption } = await accountContext.resolveAccountEncryption(context?.signal);
-        if (accountMode === 'e2ee' && !encryption) return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
-        const execution = await executeOriginalAccountActionTransport({ account: accountContext,
+        const accountMode = await accountContext.resolveAccountMode(context?.signal);
+        const execution = await executeOriginalAccountActionTransport({ account: accountContext, accountMode,
           binding: { serverIdentityId: homeId, accountId: accountContext.accountId, authentication,
             actionId: SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, requestId: context?.actionRequestId ?? randomUUID(), target: address },
           input: { sessionId, permissionMode, applyTiming: 'immediate' }, authority: context?.authority, signal: context?.signal,
-          ...(accountMode === 'e2ee' && encryption ? { material: { type: 'dataKey', machineKey: encryption.getContentPrivateKey() } } : {}),
         });
         if (!execution.ok) return execution;
         const settled = readRecord(execution.result);

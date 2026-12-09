@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { expect, it } from 'vitest';
 import nacl from 'tweetnacl';
 import type { Server } from 'socket.io';
@@ -127,7 +128,7 @@ export function registerManagedChildAuthorizationCharacterization(): void {
                         recipientPublicKey: contentKeys.publicKey, randomBytes: nacl.randomBytes }) } });
                 const binding = root.binding;
                 if (!('authentication' in binding)) throw new Error('managed_acquire_account_binding_required');
-                const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                     binding: { serverIdentityId: binding.serverIdentityId, accountId: binding.accountId,
                         actionId: binding.actionId, requestId: crypto.randomUUID(), target: binding.target,
                         authentication: { kind: binding.authentication.kind, tokenEpoch: binding.authentication.tokenEpoch } },

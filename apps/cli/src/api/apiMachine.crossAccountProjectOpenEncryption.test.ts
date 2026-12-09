@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import axios from 'axios';
@@ -6,7 +7,8 @@ import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -225,9 +227,9 @@ async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: 
             publicKey: tweetnacl.box.keyPair.fromSecretKey(custodianEncryptionKey).publicKey,
           },
     };
-    const requesterSealMaterial = requesterCredentials.encryption!.type === 'legacy'
-      ? { type: 'dataKey' as const, machineKey: resolveAccountContentSecretKey(requesterCredentials.encryption!) }
-      : requesterCredentials.encryption!;
+    const requesterCrypto = resolveCliAccountScopedCryptoMaterial(requesterCredentials);
+    if (!requesterCrypto) throw new Error('Requester Account encryption is required');
+    const requesterSealMaterial = projectExternalActionAccountMaterialV2(requesterCrypto);
 
     const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [] as [], extraIncludePatterns: [] as [] };
     const contentPolicy = { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) };
@@ -265,7 +267,7 @@ async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: 
       },
     });
     const target = { kind: 'machine' as const, machineId: targetMachineId };
-    const envelope = sealExternalActionRequestV2({
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       binding: {
         serverIdentityId: homeId,
         accountId: requesterAccountId,

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { onTestFinished, vi } from 'vitest';
 import axios, { type AxiosRequestConfig } from 'axios';
@@ -195,7 +196,7 @@ export async function createActionOperationCancellationFixture(input: Readonly<{
     requestId: 'reviewed-cancel', target, authentication: { kind: 'account' as const, tokenEpoch: 7 } };
   const envelope = ExternalActionRequestEnvelopeSchema.parse(mode === 'plain'
     ? { v: 1, requestId: encryptionBinding.requestId, target, input: input.actionInput ?? address }
-    : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: encryptionBinding, input: input.actionInput ?? address, material, randomBytes: nacl.randomBytes }));
+    : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: encryptionBinding, input: input.actionInput ?? address, material, randomBytes: nacl.randomBytes }));
   const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(envelope);
   const deploymentNativeAdmission = actionId === 'deployments.deploy' && input.deploymentCandidateSource
     ? projectDeploymentNativeAdmissionV1(actionId, input.actionInput) : undefined;
@@ -222,7 +223,7 @@ export async function createActionOperationCancellationFixture(input: Readonly<{
     const cancelEnvelope = actionId === 'action.operations.cancel' ? envelope
       : ExternalActionRequestEnvelopeSchema.parse(mode === 'plain'
         ? { v: 1, requestId: cancelBinding.requestId, target, input: cancelInput }
-        : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: cancelBinding, input: cancelInput, material, randomBytes: nacl.randomBytes }));
+        : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: cancelBinding, input: cancelInput, material, randomBytes: nacl.randomBytes }));
     const cancelRoot = actionId === 'action.operations.cancel' ? root : ExternalActionExecutionAuthorizationV1Schema.parse({
       v: 1, token: 'home-pending-cancel-root', binding: { ...cancelBinding,
         custodianAccountId: 'custodian', machineId, installationId: installation.installationId,

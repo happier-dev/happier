@@ -95,8 +95,8 @@ import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizati
 import { SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { HandoffFiniteCarrierClaimV1Schema, OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { AdmittedFiniteTransferCarrierV1Schema, HandoffFiniteExportPreparedV1Schema } from '@happier-dev/protocol/socketRpc';
-import { openExternalActionRequestV2, openExternalActionResponseV2, projectExternalActionEncryptionBindingV2, sealExternalActionRequestV2,
-  type ExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { openExternalActionRequestV2, openExternalActionResponseV2, projectExternalActionAccountMaterialV2, projectExternalActionEncryptionBindingV2, sealExternalActionRequestV2,
+  type ExternalActionEncryptionBindingV2, type ExternalActionEncryptionMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ProjectServiceRelocateInputV1Schema, isAdmittedProjectServiceMoveChildInputV1, readProjectServiceMoveChildEffectV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
@@ -116,12 +116,13 @@ import { assertResolvedHomeTargetIdentity, type ResolvedHomeTarget } from '@happ
 import { resolveCliHomeTarget } from '@/server/homeTarget';
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
-import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import { listCurrentAccountMachines, readCurrentAccountMachineHostFactsFromPublication, type CurrentAccountMachineInventoryItem } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { resolveOriginalAccountMachineTarget } from '@/api/machine/originalAccountTarget';
-import { requireAccountEncryptionCredentials } from '@/api/client/encryptionKey';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { hasStoredSessionCredentialProvenance, type StoredCredentials } from '@/persistence';
 import { ExternalActionSignedAuthenticationV1Schema, type ExternalActionSignedAuthenticationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { AUTHORITY_CEILING_HEADER_V1, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -1467,23 +1468,25 @@ async function prepareOriginalAccountAction(
       ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) };
   let workflowPlacement: Awaited<ReturnType<typeof prepareOriginalAccountWorkflowPlacement>> = null;
   let workflowMode: Awaited<ReturnType<typeof readAccountEncryptionModeOnce>> | undefined;
-  let workflowMaterial: Extract<AccountScopedCryptoMaterial, { type: 'dataKey' }> | undefined;
+  const readAccountMode = () => readAccountEncryptionModeOnce({ credentials: input.credentials,
+    request: () => axios.get<unknown>(`${homeUrl}/v1/account/encryption`, {
+      headers, ...(input.signal ? { signal: input.signal } : {}), validateStatus: () => true,
+    }) });
+  const readAccountStorage = () => resolveCliAccountContentStorageContext({
+    credentials: input.credentials, serverBaseUrl: homeUrl,
+    authorizationHeaders: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...headers },
+    shouldContinue: () => !input.signal?.aborted,
+    ...(input.signal ? { signal: input.signal } : {}),
+  });
   if (workflowPlacementRequested && !workflow && input.target.kind === 'machine' && input.target.project) {
     if (input.target.project.sessionPlacement?.kind !== 'preset'
       || input.target.project.sessionPlacement.homeId !== input.serverIdentityId) return fail('server_target_mismatch');
-    workflowMode = await phase('account_mode', () => readAccountEncryptionModeOnce({ credentials: input.credentials,
-      request: () => axios.get<unknown>(`${homeUrl}/v1/account/encryption`, {
-        headers, ...(input.signal ? { signal: input.signal } : {}), validateStatus: () => true,
-      }) }));
+    workflowMode = await phase('account_mode', readAccountMode);
     if (workflowMode.kind !== 'resolved') return fail('content_unavailable');
-    if (workflowMode.mode === 'e2ee') {
-      try {
-        const keyed = requireAccountEncryptionCredentials(input.credentials).encryption;
-        workflowMaterial = { type: 'dataKey', machineKey: resolveAccountContentSecretKey(keyed) };
-      } catch { return fail('content_unavailable'); }
-    }
     const project = input.target.project;
     const accountEncryptionMode = workflowMode.mode;
+    const retainedMaterial = accountEncryptionMode === 'e2ee' ? resolveCliAccountScopedCryptoMaterial(input.credentials, 'read') : null;
+    const workflowMaterial = retainedMaterial ? projectExternalActionAccountMaterialV2(retainedMaterial) : undefined;
     workflowPlacement = await phase('workflow_creation', () => prepareOriginalAccountWorkflowPlacement({
       start: WorkflowRunStartRequestV1Schema.parse(input.input), project,
       accountId, authentication: authentication.data, accountEncryptionMode,
@@ -1511,12 +1514,9 @@ async function prepareOriginalAccountAction(
     ? phase('installed_machine', () => readExternalActionMachinePublication({ serverHttpBaseUrl: homeUrl,
       machineId: target.machineId, headers, ...(input.signal ? { signal: input.signal } : {}) })) : undefined;
   const [modeRead, inventoryRead, installedRead] = await Promise.allSettled([
-    workflowMode ? Promise.resolve(workflowMode) : workflowBinding ? Promise.resolve(workflowBinding.accountEncryptionMode
-      ? { kind: 'resolved' as const, mode: workflowBinding.accountEncryptionMode }
-      : { kind: 'unavailable' as const })
-      : phase('account_mode', () => readAccountEncryptionModeOnce({ credentials: input.credentials, request: () => axios.get<unknown>(`${homeUrl}/v1/account/encryption`, {
-      headers, ...(input.signal ? { signal: input.signal } : {}), validateStatus: () => true,
-    }) })),
+    workflowMode ?? (workflowBinding ? (workflowBinding.accountEncryptionMode
+      ? { kind: 'resolved' as const, mode: workflowBinding.accountEncryptionMode } : { kind: 'unavailable' as const })
+      : phase('account_mode', readAccountMode)),
     target.kind === 'machine' && needsInventory
       ? phase('machine_inventory', () => publicationRead
         ? readCurrentAccountMachineHostFactsFromPublication({ publication: publicationRead, machineId: target.machineId, serverHttpBaseUrl: homeUrl,
@@ -1534,6 +1534,7 @@ async function prepareOriginalAccountAction(
   if (modeRead.status === 'rejected') throw modeRead.reason;
   const mode = modeRead.value;
   if (mode.kind !== 'resolved') return fail('content_unavailable');
+  if (workflowBinding && mode.mode !== workflowBinding.accountEncryptionMode) return fail('content_unavailable');
   if (inventoryRead.status === 'rejected') throw inventoryRead.reason;
   machines = inventoryRead.value;
   let machine: CurrentAccountMachineInventoryItem | undefined;
@@ -1557,7 +1558,6 @@ async function prepareOriginalAccountAction(
       foreign = selected.foreign;
     }
   }
-  let material: Extract<AccountScopedCryptoMaterial, { type: 'dataKey' }> | undefined = workflowMaterial;
   const stepReplay = workflow?.context.approvedActionReplay;
   const workflowActionOrigin = workflow && workflowCaller?.kind === 'workflowRun'
     ? { runId: workflowCaller.runId, requestId: input.requestId,
@@ -1567,16 +1567,29 @@ async function prepareOriginalAccountAction(
         ? { stepApprovalArtifactId: stepReplay.artifactId } : {}),
       ...(workflowCaller.authorization.reviewedChild ? { reviewedChild: workflowCaller.authorization.reviewedChild } : {}) }
     : undefined;
-  const controllerCodec = Boolean(telemetryRead || foreign && isManagedControllerCodecActionV1({ actionId: input.actionId, managedAdmission })
-    || workflowActionOrigin && isReviewedMachineSetupCodecV1({ actionId: input.actionId, workflowActionOrigin }));
-  if (controllerCodec) material = { type: 'dataKey', machineKey: randomBytes(32) };
+  const controllerMaterial = (telemetryRead || foreign && isManagedControllerCodecActionV1({ actionId: input.actionId, managedAdmission })
+    || workflowActionOrigin && isReviewedMachineSetupCodecV1({ actionId: input.actionId, workflowActionOrigin }))
+    ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined;
+  let actionCrypto: Readonly<{ material: ExternalActionEncryptionMaterialV2; writePolicy: AdmittedAccountWritePolicy | 'invocation' }> | undefined;
+  let material: ExternalActionEncryptionMaterialV2 | undefined = controllerMaterial;
+  if (controllerMaterial) actionCrypto = { material: controllerMaterial, writePolicy: 'invocation' };
   if (mode.mode === 'e2ee') {
     if (!input.serverIdentityId) return homeIdentityUnavailable('dispatch.home_identity');
     if (workflowBinding && accountId !== publisherAccountId) return fail('content_unavailable');
-    try { if (!controllerCodec && !material) {
-      const keyed = requireAccountEncryptionCredentials(input.credentials).encryption;
-      material = { type: 'dataKey', machineKey: resolveAccountContentSecretKey(keyed) }; }
-    } catch { return fail('content_unavailable'); }
+    if (!controllerMaterial) {
+      try {
+        if (workflowPlacement?.kind === 'bound' && workflowPlacement.retainedRoot) {
+          const retained = resolveCliAccountScopedCryptoMaterial(input.credentials);
+          if (!retained) return fail('content_unavailable');
+          material = projectExternalActionAccountMaterialV2(retained);
+        } else {
+          const account = await phase('account_write_currentness', readAccountStorage);
+          if (account.mode !== 'e2ee' || !await isCurrent()) return fail('content_unavailable');
+          material = projectExternalActionAccountMaterialV2(account.material);
+          actionCrypto = { material, writePolicy: admitAccountWritePolicy({ mode: account.mode, ...account.writePolicy }) };
+        }
+      } catch (error) { return parseActionExecuteFailure(error) ?? fail('content_unavailable'); }
+    }
   }
   const actionId = ExternalActionActionIdV1Schema.parse(input.actionId);
   const requestId = input.requestId;
@@ -1592,9 +1605,9 @@ async function prepareOriginalAccountAction(
     // Requester execution keeps private input locally. Project the admission input
     // to JSON before either envelope codec so native optional fields can be absent.
     const envelopeInput = projectNativeJsonValueForTransport(input.executeOnRequester?.input ?? input.input);
-    originalEnvelope = binding && material
+    originalEnvelope = binding && actionCrypto
       ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
-          binding, material, input: envelopeInput, randomBytes,
+          binding, ...actionCrypto, input: envelopeInput, randomBytes,
           ...(workflowPreparation ? { workflowPreparation } : {}),
           ...(sessionSpawnAdmission && (sessionSpawnAdmission.machineSetupRequested || sessionPresetAcquisition)
             ? { sessionSpawnAdmission } : {}) })
@@ -1716,8 +1729,8 @@ async function prepareOriginalAccountAction(
         // Own-Account target: the sealer checks Home's key against its own content. A foreign
         // custodian's content is not ours to open; its delivered key stays Home-vouched (docs/encryption.md).
         const executorKeyPin = foreignLeaf ? undefined : await readOwnInstalledExecutorKeyPin(installed, input.credentials, mode.mode);
-        const authorization = controllerCodec && material
-          ? sealManagedControllerActionCodecV1({ authorization: minted.authorization, material, executorKeyPin,
+        const authorization = controllerMaterial
+          ? sealManagedControllerActionCodecV1({ authorization: minted.authorization, material: controllerMaterial, executorKeyPin,
             ...(input.invocation ? { invocation: input.invocation } : {}),
             installationPublicKey: decodeBase64(installed.installationPublicKey), randomBytes })
           : sealExternalActionRequesterAccountContextV1({ authorization: minted.authorization, executorKeyPin,
@@ -1802,9 +1815,9 @@ async function prepareOriginalAccountAction(
       let authorization = signedAuthorization;
       let admittedBody: ExternalActionExecutionAuthorizationRequestV1;
       try {
-        if (controllerCodec) {
+        if (controllerMaterial) {
           const key = telemetryRead ? telemetryReadInstallationPublicKey : installed?.installationPublicKey;
-          if (!key || !material || authorization.managedFiniteWake) return fail('admission_unavailable', 'dispatch.controller_codec');
+          if (!key || authorization.managedFiniteWake) return fail('admission_unavailable', 'dispatch.controller_codec');
           try {
             // The sealing owner refuses a Home-delivered key its Environment content does not pin.
             const collectorKeyPins = telemetryRead && isTelemetryCollectorKeyPinRequiredV1(authorization.binding)
@@ -1813,7 +1826,7 @@ async function prepareOriginalAccountAction(
                   serverIdentityId, ...(input.signal ? { signal: input.signal } : {}) }),
                 readTelemetryEnvironmentContentV1(authorization.binding)) : undefined;
             if (collectorKeyPins && !await isCurrent()) return fail('target_unavailable', 'dispatch.collector_key_pin.currentness');
-            authorization = sealManagedControllerActionCodecV1({ authorization, material,
+            authorization = sealManagedControllerActionCodecV1({ authorization, material: controllerMaterial,
               ...(collectorKeyPins ? { collectorKeyPins } : {}),
               ...(invocation ? { invocation } : {}),
               installationPublicKey: decodeBase64(key, telemetryRead || scopedController ? 'base64url' : 'base64'), randomBytes });
@@ -1866,7 +1879,7 @@ async function prepareOriginalAccountAction(
           ...(surface ? { onIssued: () => {
             const notice = { credentials: input.credentials, serverBaseUrl: homeUrl, surface } as const;
             const wake = authorization.managedFiniteWake;
-            if (foreign && authorization.requesterAccountContext && !controllerCodec) {
+            if (foreign && authorization.requesterAccountContext && !controllerMaterial) {
               reportRequesterMachineUse({ ...notice, machineId: destinationId, ...(machine ? { machineLabel: machine.label } : {}),
                 owner: (scopedController?.custodian ?? access?.custodian)?.displayName || null });
             }
@@ -1886,7 +1899,7 @@ async function prepareOriginalAccountAction(
       const prepared = await prepareDelivery(invocation, signal);
       return 'deliver' in prepared ? await prepared.deliver() : prepared;
     };
-    if (managedAdmission?.actionId === MANAGED_EXEC_ACTION_ID_V1 && foreign && controllerCodec
+    if (managedAdmission?.actionId === MANAGED_EXEC_ACTION_ID_V1 && foreign && controllerMaterial
       && !input.invocation?.presentUserConfirmation && input.reviewManagedExecOnRequester) {
       return await input.reviewManagedExecOnRequester(deliver);
     }
@@ -1920,13 +1933,9 @@ export async function deliverAdmittedExternalActionRoot(input: Readonly<{
     return fail('target_unavailable');
   }
   const homeUrl = normalizeServerHttpBaseUrl(input.serverHttpBaseUrl);
-  let material: Extract<AccountScopedCryptoMaterial, { type: 'dataKey' }> | undefined;
-  if (input.envelope.v === 2) {
-    try {
-      const keyed = requireAccountEncryptionCredentials(input.credentials).encryption;
-      material = { type: 'dataKey', machineKey: resolveAccountContentSecretKey(keyed) };
-    } catch { return fail('content_unavailable'); }
-  }
+  const accountMaterial = input.envelope.v === 2 ? resolveCliAccountScopedCryptoMaterial(input.credentials) : null;
+  if (input.envelope.v === 2 && !accountMaterial) return fail('content_unavailable');
+  const material = accountMaterial ? projectExternalActionAccountMaterialV2(accountMaterial) : undefined;
   const actionInput = input.actionInput !== undefined
     ? input.actionInput : input.envelope.v === 1 ? input.envelope.input : undefined;
   const consumesRequesterAccountContent = doesExternalActionConsumeRequesterAccountContentV1({
@@ -2546,7 +2555,7 @@ export async function prepareExternalActionRequesterAccountAuthorizationResult(i
   sourceMachineId?: string;
   /** Accepted managed Session work rechecks current origin policy, not an ended turn. */
   isContinuationCurrent?: (authorization: ExternalActionExecutionAuthorizationV1) => Promise<boolean>;
-  material?: Extract<AccountScopedCryptoMaterial, Readonly<{ type: 'dataKey' }>>;
+  actionCrypto?: Readonly<{ material: ExternalActionEncryptionMaterialV2; writePolicy: AdmittedAccountWritePolicy | 'invocation' }>;
   serverId: string;
   serverIdentityId: string;
   serverHttpBaseUrl: string;
@@ -2616,14 +2625,14 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
       requesterIdentity = { authentication };
     }
     if (input.accountEncryptionMode === 'e2ee') {
-      if (!input.material) return refused('preparation', 'account_encryption_material');
+      if (!input.actionCrypto) return refused('preparation', 'account_encryption_material');
       envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         binding: { serverIdentityId: input.serverIdentityId, accountId: input.accountId,
           ...('authentication' in requesterIdentity ? { authentication: {
             kind: requesterIdentity.authentication.kind, tokenEpoch: requesterIdentity.authentication.tokenEpoch,
           } } : { credentialId: requesterIdentity.credentialId }),
           actionId, requestId: input.requestId, target: input.target },
-        input: input.input, material: input.material, randomBytes,
+        input: input.input, ...input.actionCrypto, randomBytes,
         // Setup-bearing Session authoring also binds the public setup presence;
         // ordinary Session authoring still inherits launch choices at agent start.
         ...(actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && (!sessionActionOrigin
@@ -2932,7 +2941,7 @@ export function resolveExternalActionServerRequestHeaders(input: Readonly<{
 export function isManagedSessionStartTransportAvailable(params: Readonly<{
   authorization?: ExternalActionExecutionAuthorizationV1;
   installationId: string;
-  material?: Extract<AccountScopedCryptoMaterial, Readonly<{ type: 'dataKey' }>>;
+  encryption?: NonNullable<Awaited<ReturnType<import('@/daemon/externalActions/executeExternalAction').ResolveExternalActionEncryption>>>;
 }>): boolean {
   return isManagedChildTransportAvailable({ ...params, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1 });
 }
@@ -2940,7 +2949,7 @@ export function isManagedSessionStartTransportAvailable(params: Readonly<{
 function isManagedChildTransportAvailable(params: Readonly<{
   authorization?: ExternalActionExecutionAuthorizationV1;
   installationId: string;
-  material?: Extract<AccountScopedCryptoMaterial, Readonly<{ type: 'dataKey' }>>;
+  encryption?: NonNullable<Awaited<ReturnType<import('@/daemon/externalActions/executeExternalAction').ResolveExternalActionEncryption>>>;
   actionId: string;
 }>): boolean {
   const root = params.authorization?.binding;
@@ -2948,7 +2957,7 @@ function isManagedChildTransportAvailable(params: Readonly<{
     && root.installationId === params.installationId
     && root.target.kind === 'machine' && root.target.machineId === root.machineId
     && (root.accountEncryptionMode === 'plain' || root.accountEncryptionMode === 'e2ee'
-      && ('authentication' in root && root.accountId !== root.custodianAccountId || params.material?.machineKey.length === 32));
+      && ('authentication' in root && root.accountId !== root.custodianAccountId || params.encryption?.serverIdentityId === root.serverIdentityId));
 }
 
 type ManagedChildDispatchParams = Readonly<{
@@ -2965,7 +2974,8 @@ type ManagedChildDispatchParams = Readonly<{
   privateKey: ExternalActionMachineRequestSigningKey;
   serverHttpBaseUrl: string;
   homeTarget?: ResolvedHomeTarget;
-  material?: Extract<AccountScopedCryptoMaterial, Readonly<{ type: 'dataKey' }>>;
+  credentials?: StoredCredentials;
+  encryption?: NonNullable<Awaited<ReturnType<import('@/daemon/externalActions/executeExternalAction').ResolveExternalActionEncryption>>>;
   signal?: AbortSignal;
 }>;
 export async function dispatchManagedSessionStart(params: ManagedChildDispatchParams): Promise<ActionExecuteResult> {
@@ -3105,15 +3115,31 @@ async function dispatchManagedChild(params: Omit<ManagedChildDispatchParams, 'in
   }
   // Each child is an independent invocation, not a reuse of the parent codec or
   // either Account's encryption key. Only the exact enrolled guest can open it.
-  const childMaterial = managedChildCodec ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : params.material;
+  const invocationMaterial = managedChildCodec ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined;
+  let childCrypto: Readonly<{ material: ExternalActionEncryptionMaterialV2; writePolicy: AdmittedAccountWritePolicy | 'invocation' }> | undefined;
+  if (root.accountEncryptionMode === 'e2ee') {
+    if (invocationMaterial) childCrypto = { material: invocationMaterial, writePolicy: 'invocation' };
+    else {
+      const requester = readRequesterAccountActionTransportContext(params.authorization);
+      const credentials = requester?.credentials ?? params.credentials;
+      if (!credentials || (requester && !await requester.isCurrent())) return fail('admission_unavailable');
+      try {
+        const account = await resolveCliAccountContentStorageContext({ credentials,
+          serverBaseUrl: requester?.serverHttpBaseUrl ?? params.serverHttpBaseUrl, signal: params.signal });
+        if (account.mode !== 'e2ee' || (requester && !await requester.isCurrent())) return fail('content_unavailable');
+        childCrypto = { material: projectExternalActionAccountMaterialV2(account.material),
+          writePolicy: admitAccountWritePolicy({ mode: account.mode, ...account.writePolicy }) };
+      } catch (error) { return parseActionExecuteFailure(error) ?? fail('content_unavailable'); }
+    }
+  }
   const baseEnvelope = ExternalActionRequestEnvelopeSchema.parse(projectNativeJsonValueForTransport(root.accountEncryptionMode === 'e2ee'
-    ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: actionInput, material: childMaterial!, randomBytes,
+    ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: actionInput, ...childCrypto!, randomBytes,
         ...(params.actionId === 'session.spawn_new' ? { sessionSpawnAdmission: projectApiTokenSessionSpawnAdmissionV1(sessionInput) } : {}) })
     : { v: 1 as const, requestId, target, input: actionInput }));
   const envelope = recipient
     ? sealManagedCreationActionCodecV1({ authorization: params.authorization, actionId: params.actionId,
       continuation: params.continuation, envelope: baseEnvelope, recipient,
-      ...(managedChildCodec && childMaterial ? { material: childMaterial } : {}), randomBytes,
+      ...(invocationMaterial ? { material: invocationMaterial } : {}), randomBytes,
       ...(invocation ? { invocation } : {}),
       ...(params.sessionCreationTag ? { sessionCreationTag: params.sessionCreationTag } : {}),
       ...(reviewedParent ? { reviewedParent } : {}) }) : baseEnvelope;
@@ -3144,8 +3170,8 @@ async function dispatchManagedChild(params: Omit<ManagedChildDispatchParams, 'in
         && error.data.requestId !== envelope.requestId) return fail('invalid_action_output');
       return error.success ? projectRelayedHomeAuthorizationFailure(projectExternalActionHttpFailureV1(error.data)) : fail('target_unavailable');
     }
-    if (envelope.v === 2 && childMaterial) return await observe(openExternalActionResponseV2({ envelope: response.data,
-      binding, request: envelope, material: childMaterial }) ?? fail('invalid_encrypted_envelope'));
+    if (envelope.v === 2 && childCrypto) return await observe(openExternalActionResponseV2({ envelope: response.data,
+      binding, request: envelope, material: childCrypto.material }) ?? fail('invalid_encrypted_envelope'));
     const responseEnvelope = parseExternalActionResponseEnvelopeV1(response.data);
     return await observe(responseEnvelope && responseEnvelope.actionId === params.actionId
       && responseEnvelope.requestId === requestId ? readExternalActionResponseExecutionV1(responseEnvelope) : fail('invalid_envelope'));
@@ -3385,7 +3411,7 @@ export async function prepareExternalActionHandoffContinuationAuthorization(inpu
   privateKey: ExternalActionMachineRequestSigningKey;
   serverHttpBaseUrl: string;
   /** The requester Account's own material, in either stored form. */
-  material?: AccountScopedCryptoMaterial;
+  credentials: StoredCredentials;
   /** Receives the typed reason when no child is prepared. */
   onRefused?: (reason: ExternalActionHandoffAuthorizationRefusalReason) => void;
   signal?: AbortSignal;
@@ -3423,15 +3449,16 @@ async function prepareExternalActionHandoffAuthorization(input: Omit<
     const actionId = ExternalActionActionIdV1Schema.parse(input.actionId);
     const handoffAdmission = { sessionId: admission.sessionId, sourceMachineId: admission.sourceMachineId,
       targetMachineId: admission.targetMachineId };
-    // The requester's stored recovery secret and data key name the same Account content key.
-    const material = input.material?.type === 'legacy'
-      ? { type: 'dataKey' as const, machineKey: resolveAccountContentSecretKey(input.material) } : input.material;
-    if (binding.accountEncryptionMode === 'e2ee' && !material) return refused('account_material_unavailable');
-    const envelope = binding.accountEncryptionMode === 'e2ee' && material
+    const admitted = binding.accountEncryptionMode === 'e2ee' ? await resolveCliAccountContentStorageContext({
+      credentials: input.credentials, serverBaseUrl: input.serverHttpBaseUrl, signal: input.signal,
+    }) : undefined;
+    if (binding.accountEncryptionMode === 'e2ee' && admitted?.mode !== 'e2ee') return refused('account_material_unavailable');
+    const envelope = admitted?.mode === 'e2ee'
       // The opener's canonical binding: sign-in evidence stays on the root, not in the ciphertext.
       ? { ...sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
           binding: projectExternalActionEncryptionBindingV2({ ...binding, actionId, target }),
-          input: input.input, material, randomBytes }), handoffAdmission }
+          input: input.input, material: projectExternalActionAccountMaterialV2(admitted.material),
+          writePolicy: admitAccountWritePolicy({ mode: admitted.mode, ...admitted.writePolicy }), randomBytes }), handoffAdmission }
       : { v: 1 as const, requestId: binding.requestId, target, input: input.input, handoffAdmission };
     const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1, machineId: input.machineId,
       envelope,

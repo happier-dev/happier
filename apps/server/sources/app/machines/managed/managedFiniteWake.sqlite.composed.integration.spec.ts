@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
@@ -1779,7 +1780,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
             targets: { sessions: [], machines: [test.guest.id] } };
         const tokenId = randomUUID();
         const pat = await auth.createApiToken({ accountId: requester.id, tokenId, label: await prepareE2eeAccountApiTokenLabel(requester.id, tokenId, 'passive only'), grant });
-        const envelope = { ...sealExternalActionRequestV2({
+        const envelope = { ...sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             binding: { serverIdentityId: homeId, accountId: requester.id, credentialId: pat.tokenId,
                 actionId, requestId: test.requestId, target: { kind: 'machine', machineId: test.guest.id } },
             input: { rootPath: '/work', path: '.' },

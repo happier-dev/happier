@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -632,7 +633,7 @@ describe('admitted requester Event publisher', () => {
                     if (encryptionMode === 'plain') {
                         return { v: 1 as const, requestId: mintRequestId, target, input: wrappedInput };
                     }
-                    return sealExternalActionRequestV2({
+                    return sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                         projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                         binding: {
                             serverIdentityId,

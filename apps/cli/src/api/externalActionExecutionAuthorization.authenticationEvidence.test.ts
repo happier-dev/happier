@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -28,7 +29,7 @@ it.each([
   } : { artifactId: 'own-draft', expectedRevision: { headerVersion: 1, bodyVersion: 1 } };
   const args = { actionId, input, requestId: 'evidence-request', target,
     machineId: 'machine', accountId: 'requester', accountEncryptionMode: mode, tokenEpochHint: 1, token,
-    ...(mode === 'e2ee' ? { material } : {}), serverId: 'home-profile', serverIdentityId: 'srv_evidence_home',
+    ...(mode === 'e2ee' ? { actionCrypto: { material, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }) } } : {}), serverId: 'home-profile', serverIdentityId: 'srv_evidence_home',
     serverHttpBaseUrl: 'https://evidence-home.test', installationId: 'installation',
     privateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(18)).secretKey };
   let minted = false;

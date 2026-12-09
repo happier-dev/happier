@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io';
 import * as privacyKit from 'privacy-kit';
@@ -288,7 +289,7 @@ describe('Q020 Link-only Guest mint carrier key & redacted Environment reads (re
                     mode: 'read' as const,
                 },
             };
-            const envelope = sealExternalActionRequestV2({
+            const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: {
                     serverIdentityId: serverId,
@@ -333,7 +334,7 @@ describe('Q020 Link-only Guest mint carrier key & redacted Environment reads (re
                 resource: { pluginId: describeAction.pluginId, localId: DATABASE_CONNECTION_RESOURCE_ID_V1 },
                 context: { kind: 'surface', mountInstanceKey: 'environment-page', launchInput: describeInput },
             })!;
-            const describeEnvelope = sealExternalActionRequestV2({
+            const describeEnvelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: { serverIdentityId: serverId, accountId: guest.id,
                     authentication: { kind: 'account', tokenEpoch: guest.tokenEpoch },
@@ -366,7 +367,7 @@ describe('Q020 Link-only Guest mint carrier key & redacted Environment reads (re
                 admittedMachine: expect.objectContaining({ actorAccountId: guest.id, custodianAccountId: owner.id, installationId, role: 'use' }),
             }), expect.anything());
 
-            const funnelEnvelope = sealExternalActionRequestV2({
+            const funnelEnvelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: {
                     serverIdentityId: serverId,

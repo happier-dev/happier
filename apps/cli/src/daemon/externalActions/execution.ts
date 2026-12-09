@@ -1019,7 +1019,7 @@ resolveServerFeaturesSnapshot?: () =>
               const child = { serverId: params.serverId, authorization, authority: context.authority, context, observeRecordedApprovalExecution,
                 continuation: { managedId: machine.id, creationRequestId: authorization.binding.requestId, expectedIntentRevision: machine.intentRevision },
                 installationId: externalActionInstallationIdentity.installationId, privateKey: externalActionInstallationIdentity.privateKey,
-                serverHttpBaseUrl: params.serverBaseUrl, ...(encryption ? { material: encryption.material } : {}), ...(context.signal ? { signal: context.signal } : {}) };
+                serverHttpBaseUrl: params.serverBaseUrl, ...(encryption ? { encryption, credentials } : {}), ...(context.signal ? { signal: context.signal } : {}) };
               const input = await prepareManagedMachineSetupApplyInput({ target, creation: { preset, setup },
                 readPlan: input => dispatchManagedMachineSetupPlan({ ...child, input, retainedCreationSetup: { preset, setup } }) });
               if ('ok' in input) return input;
@@ -1083,7 +1083,7 @@ resolveServerFeaturesSnapshot?: () =>
               isManagedSessionStartTransportAvailable({
                 authorization: context.externalActionExecutionAuthorization,
                 installationId: root.installationId,
-                ...(encryption ? { material: encryption.material } : {}),
+                ...(encryption ? { encryption } : {}),
               })
             );
           },
@@ -1140,7 +1140,7 @@ resolveServerFeaturesSnapshot?: () =>
                 installationId:
                   externalActionInstallationIdentity.installationId,
                 privateKey: externalActionInstallationIdentity.privateKey,
-                ...(encryption ? { material: encryption.material } : {}),
+                ...(encryption ? { encryption, credentials } : {}),
                 ...(context.signal ? { signal: context.signal } : {}),
               });
             }
@@ -1172,7 +1172,7 @@ resolveServerFeaturesSnapshot?: () =>
               serverHttpBaseUrl: params.serverBaseUrl,
               installationId: externalActionInstallationIdentity.installationId,
               privateKey: externalActionInstallationIdentity.privateKey,
-              ...(encryption ? { material: encryption.material } : {}),
+              ...(encryption ? { encryption, credentials } : {}),
               ...(context.signal ? { signal: context.signal } : {}),
             });
           },

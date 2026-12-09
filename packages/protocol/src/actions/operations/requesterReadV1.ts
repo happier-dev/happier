@@ -68,8 +68,9 @@ export async function executeRequesterActionOperationV1(params: RequesterOperati
   const authentication = { kind: params.authenticationKind ?? 'account', tokenEpoch: params.tokenEpoch };
   const binding = { actionId, target, accountId: params.accountId, requestId: params.requestId,
     serverIdentityId: params.serverIdentityId, authentication };
+  // A one-use transport key, not Account content: the Account's write rule does not apply.
   const material = { type: 'dataKey' as const, machineKey: params.randomBytes(32) };
-  const envelope = { ...sealExternalActionRequestV2({ binding, material,
+  const envelope = { ...sealExternalActionRequestV2({ binding, material, writePolicy: 'invocation',
     projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
     randomBytes: params.randomBytes, input: projectNativeJsonValueForTransport({ ...params.input, serverId: params.serverIdentityId }) }),
     requesterOperationRead: true as const };

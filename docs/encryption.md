@@ -3318,6 +3318,15 @@ ciphertext and assigns the first revision. The writer activation switch and the
 Account's v2 write policy must both be active. Ordinary KV opens preserve the
 observed revision.
 
+The encrypted External Action wire envelope is still version 2. Account-bound
+request seals select their inner frame from the Home's Account write policy.
+The SDK reads currentness with its API token when it seals using Account
+custody. Machine, Runner and independent invocation keys keep their existing
+frame. The receiver opens historical Account requests when it holds the
+predecessor key. A reply authenticates the exact request ciphertext digest and
+uses the request's inner frame. When predecessor custody is read-only, the
+receiver refuses a predecessor request before it executes the Action.
+
 CLI Account-scoped crypto takes current and predecessor material from stored
 custody through one resolver. A rotated recovery key derives the current root.
 The original Account content key, when held separately, can open historical

@@ -1547,7 +1547,7 @@ it.skipIf(process.platform !== 'linux').each([
       installationPublicKey: Buffer.from(installed.installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes });
     const authorization = await prepareExternalActionHandoffPreflightAuthorization({ authorization: root, input: request,
       machineId: installed.machineId, sourceMachineId: 'member-source', sourceInstallationId: 'member-source-installation',
-      privateKey: Buffer.from(sourceKey.secretKey).toString('base64url'), serverHttpBaseUrl: installed.serverHttpBaseUrl });
+      privateKey: Buffer.from(sourceKey.secretKey).toString('base64url'), serverHttpBaseUrl: installed.serverHttpBaseUrl, credentials: setup.credentials });
     if (!authorization) throw new Error('The actual handoff peer authorization producer refused the capture');
     return SessionHandoffWorkspaceCaptureResultV3Schema.parse(readMachineActionRpcResult(await installed.invoke(
       RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3, request,

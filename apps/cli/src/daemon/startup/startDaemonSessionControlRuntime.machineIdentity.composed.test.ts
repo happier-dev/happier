@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -129,7 +130,7 @@ it('preserves a live Machine identity through Session-control runtime creation a
     const target = { kind: 'machine' as const, machineId: registered.id };
     const actionBinding = { accountId: 'owner', authentication: { kind: 'account' as const, tokenEpoch: 0 }, actionId,
       requestId: 'rotation-dispatch', serverIdentityId: serverId, target };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: actionBinding, material, randomBytes: nacl.randomBytes, input: { rootPath: directory, path: 'payload.txt' } });
     const authorization = sealExternalActionRequesterAccountContextV1({
       authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-admission', binding: {

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { executeExternalAction } from '../../../../../../cli/src/daemon/externalActions/executeExternalAction';
 import { createDaemonExternalActionTargetResolver } from '../../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '../../../../../../cli/src/testkit/actionTransportDeps';
@@ -527,7 +528,7 @@ describe('ordinary Account managed Action origination', () => {
         const input = { sessionId: source.session.id, message: 'queued during replacement', localId: 'restart-gap-input' };
         const requestId = crypto.randomUUID();
         const envelope = mode === 'plain' ? { v: 1 as const, requestId, target, input }
-            : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: binding('session.message.send', requestId), material,
+            : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: binding('session.message.send', requestId), material,
                 input, randomBytes: length => new Uint8Array(length).fill(9) });
         const send = (actionId = 'session.message.send') => instance.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
             headers: { authorization: `Bearer ${token}` }, payload: actionId === 'session.message.send' ? envelope
@@ -1684,7 +1685,7 @@ describe('ordinary Account managed Action origination', () => {
         });
         const dispatch = (id: string) => instance.inject({ method: 'POST', url: '/v1/actions/machines.managed.acquire',
             headers: { authorization: `Bearer ${member.token}` }, payload: outcome === 'encrypted-refused'
-                ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                     binding: { serverIdentityId: homeId, accountId: member.account.id,
                         actionId: 'machines.managed.acquire', requestId: id,
                         target: { kind: 'machine', machineId: custodian.controller.machineId },
@@ -1898,7 +1899,7 @@ describe('ordinary Account managed Action origination', () => {
             requestEnvelopeDigest: 'unrelated-admission', input: { input: controller.input,
                 requestId: crypto.randomUUID(), continuationPresent: false } });
         const instance = await app(async () => { throw new Error('Proof issuance cannot perform a native effect'); });
-        const makeEnvelope = (managedId: string) => sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId,
+        const makeEnvelope = (managedId: string) => sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId,
             accountId: requester.account.id, authentication: { kind: 'account', tokenEpoch: requester.account.tokenEpoch },
             actionId, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: controller.controller.machineId } },
             input: actionId === 'action.operations.list' || actionId === 'action.operations.get'
@@ -2156,7 +2157,7 @@ describe('ordinary Account managed Action origination', () => {
             const target = { kind: 'machine' as const, machineId: selected.controller.machineId };
             // Plain envelopes go through the canonical envelope schema, as every reader parses them.
             return mode === 'plain' ? ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId, target, input: value })
-                : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId, accountId: selected.account.id,
+                : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId, accountId: selected.account.id,
                     authentication: { kind: 'account', tokenEpoch: selected.account.tokenEpoch },
                     actionId: rootActionId, requestId, target }, input: value,
                     material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
@@ -2321,7 +2322,7 @@ describe('ordinary Account managed Action origination', () => {
         const deleteInput = { homeId, managedId: created.machine.id, expectedRevision: 0,
             when: 'now' as const, intent: 'delete' as const, reviewedDependencies: true as const };
         const envelope = mode === 'plain' ? { v: 1 as const, requestId, target, input: deleteInput }
-            : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId, accountId: selected.account.id,
+            : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId, accountId: selected.account.id,
                 authentication: { kind: 'account', tokenEpoch: selected.account.tokenEpoch }, actionId, requestId, target },
                 input: deleteInput, material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
                 randomBytes: length => new Uint8Array(length).fill(3) });
@@ -2380,7 +2381,7 @@ describe('ordinary Account managed Action origination', () => {
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: capabilities } });
         const seal = (actionId: string, machineId: string, requestId: string, value: unknown) => mode === 'plain'
             ? { v: 1 as const, requestId, target: { kind: 'machine' as const, machineId }, input: value }
-            : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId, accountId: selected.account.id,
+            : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId, accountId: selected.account.id,
                 authentication: { kind: 'account', tokenEpoch: selected.account.tokenEpoch }, actionId, requestId,
                 target: { kind: 'machine', machineId } }, input: value,
                 material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
@@ -2617,7 +2618,7 @@ describe('ordinary Account managed Action origination', () => {
         const agentStart = { directory: { kind: 'path', path: '/repo' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'native.agent', localId: 'agent' } },
             creationKey: 'managed-agent-start', initialInput: { text: prompt } };
-        const sealed = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId, accountId: selected.account.id,
+        const sealed = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId, accountId: selected.account.id,
             actionId: 'machines.managed.acquire', requestId: selected.requestId,
             target: { kind: 'machine', machineId: selected.controller.machineId },
             authentication: { kind: 'account', tokenEpoch: selected.account.tokenEpoch } },
@@ -2645,7 +2646,7 @@ describe('ordinary Account managed Action origination', () => {
 
     it('refuses a sealed acquire with missing managed admission before retaining or forwarding it', async () => {
         const selected = await fixture(true, 'e2ee');
-        const sealed = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId, accountId: selected.account.id,
+        const sealed = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId, accountId: selected.account.id,
             actionId: 'machines.managed.acquire', requestId: selected.requestId,
             target: { kind: 'machine', machineId: selected.controller.machineId },
             authentication: { kind: 'account', tokenEpoch: selected.account.tokenEpoch } },
@@ -2684,7 +2685,7 @@ describe('ordinary Account managed Action origination', () => {
         } : {
             selection: { kind: 'preset', homeId, id: preset.id, revision: 1 }, controller: selected.controller,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
-        const sealed = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId, accountId: selected.account.id,
+        const sealed = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId, accountId: selected.account.id,
             actionId: 'machines.managed.acquire', requestId: selected.requestId,
             target: { kind: 'machine', machineId: selected.controller.machineId },
             authentication: { kind: 'account', tokenEpoch: selected.account.tokenEpoch } },
@@ -2737,7 +2738,7 @@ describe('ordinary Account managed Action origination', () => {
         const agentStart = { directory: { kind: 'path' as const, path: '/repo' },
             agentTarget: { kind: 'agent' as const, identity: { pluginId: 'native.agent', localId: 'agent' } },
             creationKey: 'retained-guest-start' };
-        const rootEnvelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId,
+        const rootEnvelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId,
             accountId: selected.account.id, authentication: { kind: 'account', tokenEpoch: selected.account.tokenEpoch },
             actionId: 'machines.managed.acquire', requestId: selected.requestId,
             target: { kind: 'machine', machineId: selected.controller.machineId } },
@@ -2760,7 +2761,7 @@ describe('ordinary Account managed Action origination', () => {
                     schemaVersion: 1, value: { id: 'retained-legacy-resource' } }, enrolledMachineId: guest.id,
                 retention: selected.input.selection.retention, wakeOnAcceptedMessage: false } });
             const spawnInput = { ...agentStart, executionTarget: { serverId: homeId, machineId: guest.id } };
-            const envelope = { ...sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId,
+            const envelope = { ...sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId,
                 accountId: selected.account.id, authentication: { kind: 'account', tokenEpoch: selected.account.tokenEpoch },
                 actionId: 'session.spawn_new', requestId: 'legacy-child', target: { kind: 'machine', machineId: guest.id } },
                 input: spawnInput, material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
@@ -2846,7 +2847,7 @@ describe('ordinary Account managed Action origination', () => {
         const requestId = crypto.randomUUID();
         const target = { kind: 'machine' as const, machineId: selected.controller.machineId };
         const envelope = mode === 'plain' ? { v: 1 as const, requestId, target, input: actionInput }
-            : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: { serverIdentityId: homeId, accountId: selected.account.id,
                     authentication: { kind: 'account', tokenEpoch: selected.account.tokenEpoch }, actionId, requestId, target },
                 input: actionInput, material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(8) },
@@ -3134,7 +3135,7 @@ describe('ordinary Account managed Action origination', () => {
             } });
             const rootEnvelope = mode === 'plain' ? { v: 1 as const, requestId: selected.requestId,
                 target: { kind: 'machine' as const, machineId: selected.controller.machineId }, input: rootInput }
-                : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId, accountId: selected.account.id,
+                : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId, accountId: selected.account.id,
                     authentication: { kind: 'account', tokenEpoch: selected.account.tokenEpoch }, actionId: 'machines.managed.acquire',
                     requestId: selected.requestId, target: { kind: 'machine', machineId: selected.controller.machineId } },
                     input: rootInput, material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
@@ -3170,7 +3171,7 @@ describe('ordinary Account managed Action origination', () => {
             const spawnPath = bindExternalActionExecutionAuthorizationHttpPathV1('session.spawn_new');
             const spawnEnvelope = mode === 'plain' ? { v: 1 as const, requestId: 'setup-waiting-session',
                 target: { kind: 'machine' as const, machineId: guest.id }, input: spawnInput }
-                : { ...sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId, accountId: selected.account.id,
+                : { ...sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId, accountId: selected.account.id,
                     authentication: { kind: 'account', tokenEpoch: selected.account.tokenEpoch }, actionId: 'session.spawn_new',
                     requestId: 'setup-waiting-session', target: { kind: 'machine', machineId: guest.id } }, input: spawnInput,
                     material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) }, randomBytes: length => new Uint8Array(length).fill(4) }),
@@ -3198,7 +3199,7 @@ describe('ordinary Account managed Action origination', () => {
                     : input;
                 return { v: 1, machineId: input.machineId,
                 envelope: mode === 'plain' ? { v: 1 as const, requestId: 'creation-setup', target: { kind: 'machine' as const, machineId: input.machineId }, input: actionInput }
-                    : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId, accountId: selected.account.id,
+                    : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId, accountId: selected.account.id,
                         authentication: { kind: 'account', tokenEpoch: selected.account.tokenEpoch }, actionId,
                         requestId: 'creation-setup', target: { kind: 'machine', machineId: input.machineId } }, input: actionInput,
                         material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(8) },
@@ -3367,7 +3368,7 @@ describe('ordinary Account managed Action origination', () => {
         const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7) };
         const seal = (actionId: string, machineId: string, input: unknown, requestId = selected.requestId) => mode === 'plain'
             ? ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId, target: { kind: 'machine', machineId }, input })
-            : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: { serverIdentityId: homeId, accountId: requester.account.id,
                     authentication: { kind: 'account', tokenEpoch: requester.account.tokenEpoch }, actionId,
                     requestId, target: { kind: 'machine', machineId } }, input, material, randomBytes: tweetnacl.randomBytes });
@@ -3624,7 +3625,7 @@ describe('ordinary Account managed Action origination', () => {
         try {
             const seal = (actionId: string, machineId: string, input: unknown, requestId: string = selected.requestId) =>
                 mode === 'plain' ? ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId, target: { kind: 'machine', machineId }, input })
-                    : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId, accountId: selected.account.id,
+                    : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId, accountId: selected.account.id,
                         authentication: { kind: 'account', tokenEpoch: selected.account.tokenEpoch }, actionId,
                         requestId, target: { kind: 'machine', machineId } }, input,
                         material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) }, randomBytes: length => new Uint8Array(length).fill(3) });
@@ -3984,7 +3985,7 @@ describe('ordinary Account managed Action origination', () => {
                 creationKey: 'guest-start', initialInput: { text: 'Original retained Agent continuation' } };
             const rootInput = ManagedAcquireInputV1Schema.parse({ ...creationInput, agentStart });
             const rootMaterial = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
-            const rootEnvelope = retainedRequester ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId,
+            const rootEnvelope = retainedRequester ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId,
                 accountId: requester.account.id, authentication: { kind: 'account', tokenEpoch: requester.account.tokenEpoch },
                 actionId: 'machines.managed.acquire', requestId: selected.requestId,
                 target: { kind: 'machine', machineId: selected.controller.machineId } }, input: rootInput,
@@ -4037,7 +4038,7 @@ describe('ordinary Account managed Action origination', () => {
                 agentTarget: { kind: 'agent' as const, identity: { pluginId: 'native.agent', localId: 'agent' } },
                 creationKey: 'guest-start', initialInput: { text: privateText } };
             const childMaterial = { type: 'dataKey' as const, machineKey: retainedRequester ? tweetnacl.randomBytes(32) : new Uint8Array(32).fill(7) };
-            const baseEnvelope = { ...sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId,
+            const baseEnvelope = { ...sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId,
                 accountId: selected.account.id, authentication: { kind: 'account', tokenEpoch: selected.account.tokenEpoch },
                 actionId: 'session.spawn_new', requestId: childRequestId, target: { kind: 'machine', machineId: guest.id } },
                 input: spawnInput, material: childMaterial,
@@ -4194,7 +4195,7 @@ describe('ordinary Account managed Action origination', () => {
             const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
             const strangerToken = await auth.createToken(stranger.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             expect(await resolveMachineAccess({ actorAccountId: stranger.id, machineId: guest.id })).toBeNull();
-            const strangerEnvelope = { ...sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId,
+            const strangerEnvelope = { ...sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId,
                 accountId: stranger.id, authentication: { kind: 'account', tokenEpoch: stranger.tokenEpoch },
                 actionId: 'session.spawn_new', requestId: 'stranger-guest-start', target: { kind: 'machine', machineId: guest.id } },
                 input: spawnInput, material: childMaterial, randomBytes: tweetnacl.randomBytes }),

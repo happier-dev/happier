@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { projectExternalActionMachineRuntimeDemandV1 } from '../actionSpecs.js';
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor, type ActionExecutorContext } from '../actionExecutor.js';
@@ -8,6 +9,8 @@ import type { DeploymentBackupActionIdV1, DeploymentBackupActionResultV1 } from 
 import { ExternalActionExecutionAuthorizationV1Schema, projectExternalActionDeploymentNativeEnvelopeAdmissionV1 } from '../externalActionApi.js';
 import { sealExternalActionRequestV2 } from '../externalActionEncryption.js';
 import { computeExternalActionRequestEnvelopeDigestV1, isExternalActionAuthorizationBoundToEnvelope } from '../externalActionExecutionAuthorization.js';
+
+const predecessorPolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 const common = { serverId: 'srv_backup', environmentId: 'production', machineId: 'runtime', installationId: 'installed',
   targetLinkId: 'target', deploymentId: 'deployment', expectedRevision: 3, configRevision: 2 };
@@ -44,7 +47,7 @@ describe('configured deployment backup Actions', () => {
     const target = { kind: 'machine', machineId: common.machineId } as const;
     for (const mode of ['plain', 'e2ee'] as const) {
       const envelope = mode === 'plain' ? { v: 1, requestId: 'backup', target, input: entry.input } as const
-        : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: common.serverId, accountId: 'owner', actionId,
+        : sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: common.serverId, accountId: 'owner', actionId,
           requestId: 'backup', target, authentication: { kind: 'account', tokenEpoch: 1 } }, input: entry.input,
           material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) }, randomBytes: n => new Uint8Array(n).fill(2) });
       const native = projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId, envelope });

@@ -8,14 +8,13 @@ import { projectActionFailureCauseV1, type ActionExecuteFailure, type ActionExec
 import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionHttpErrorSchema, isExternalActionSubmittedUnknownHttpResponse,
   parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1,
   type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
-import { openExternalActionResponseV2, type ExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { openExternalActionResponseV2, type ExternalActionEncryptionBindingV2, type ExternalActionEncryptionMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 /** One response owner for original and installed Workflow Action delivery. */
 export async function deliverExternalActionRequest(input: Readonly<{
   actionId: string; serverHttpBaseUrl: string; body: unknown; envelope: ExternalActionRequestEnvelope;
-  headers: Readonly<Record<string, string>>; material?: Extract<AccountScopedCryptoMaterial, { type: 'dataKey' }>;
+  headers: Readonly<Record<string, string>>; material?: ExternalActionEncryptionMaterialV2;
   binding?: ExternalActionEncryptionBindingV2; signal?: AbortSignal; isCurrent(): Promise<boolean>;
   onIssued?: () => void;
 }>): Promise<ActionExecuteResult> {

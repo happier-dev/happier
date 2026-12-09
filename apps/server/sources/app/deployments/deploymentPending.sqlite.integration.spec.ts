@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
@@ -145,7 +146,7 @@ describe('protected deployment pending storage', () => {
             const signingMachineId = signer.machineId ?? machineId;
             const target = { kind: 'machine' as const, machineId: signingMachineId };
             const envelope = mode === 'plain' ? { v: 1, requestId, target, input }
-                : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, input, material: { type: 'dataKey', machineKey: signer.machineKey }, randomBytes: nacl.randomBytes,
+                : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, input, material: { type: 'dataKey', machineKey: signer.machineKey }, randomBytes: nacl.randomBytes,
                     binding: { serverIdentityId: serverId, accountId: signer.accountId, actionId, requestId, target,
                         authentication: { kind: 'account', tokenEpoch: signer.tokenEpoch } } });
             const minted = await admittedApp.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),

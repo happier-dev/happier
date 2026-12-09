@@ -1,8 +1,11 @@
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { projectExternalActionMachineRuntimeDemandV1 } from './actionSpecs.js';
 import { describe, expect, it } from 'vitest';
 import { ManagedAcquireInputV1Schema, ManagedAdmissionComputeInputV1Schema } from '../machines/managed/actionsV1.js';
 import { ExternalActionManagedAdmissionV1Schema } from './externalActionApi.js';
 import { openExternalActionRequestV2, sealExternalActionRequestV2 } from './externalActionEncryption.js';
+
+const predecessorPolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 describe('encrypted managed acquire producer', () => {
   it.each([false, true])('projects only compute admission with continuation=%s for every caller', continuationPresent => {
@@ -17,7 +20,7 @@ describe('encrypted managed acquire producer', () => {
     const binding = { serverIdentityId: 'srv_home', accountId: 'account', authentication: { kind: 'account' as const, tokenEpoch: 0 },
       actionId: 'machines.managed.acquire', requestId: 'request', target: { kind: 'machine' as const, machineId: 'controller' } };
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material, randomBytes: length => new Uint8Array(length).fill(2) });
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material, randomBytes: length => new Uint8Array(length).fill(2) });
     const { agentStart: _private, ...compute } = input;
     expect(ExternalActionManagedAdmissionV1Schema.parse(request.managedAdmission)).toEqual({
       actionId: 'machines.managed.acquire', input: ManagedAdmissionComputeInputV1Schema.parse(compute), continuationPresent });

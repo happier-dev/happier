@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '../../machines/managed/actionIdsV1.js';
 import { projectExternalActionMachineRuntimeDemandV1 } from '../../actions/actionSpecs.js';
 import { describe, expect, it } from 'vitest';
@@ -22,6 +23,8 @@ import { deriveSessionCreationTagV1, SessionCreationKeyV1Schema } from './sessio
 import { WorkspaceSyncSourceWriterTargetRoutingV1Schema } from '../../rpc/socket.js';
 import { WorkspaceSyncCommittedCopyTargetV1Schema } from '../control/handoff/workspaceSyncCommittedCopyV1.js';
 import { computeWorkspaceSyncPolicyDigest } from '../control/handoff/workspaceSyncSchemas.js';
+
+const predecessorPolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 const request = {
   kind: 'requester_session_bootstrap_v1',
@@ -333,7 +336,7 @@ describe('requester bootstrap installation confidentiality', () => {
       actionId: 'machines.setup.plan', requestId: 'create', target: { kind: 'machine' as const, machineId: 'guest' } };
     const continuation = { managedId: 'managed', creationRequestId: 'create', expectedIntentRevision: 3 };
     const envelope = bootstrap.sealManagedCreationActionCodecV1({ authorization: parent, actionId: 'machines.setup.plan', continuation,
-      envelope: sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: { homeId: 'srv_home', machineId: 'guest' }, material, randomBytes: tweetnacl.randomBytes }),
+      envelope: sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: { homeId: 'srv_home', machineId: 'guest' }, material, randomBytes: tweetnacl.randomBytes }),
       recipient: { machineId: 'guest', installationId: 'guest-installation', installationPublicKey: encodeBase64(installation.publicKey, 'base64url') },
       material, randomBytes: tweetnacl.randomBytes });
     const authorization = { ...parent, token: 'child-home-proof', binding: { ...parent.binding, ...binding,
@@ -427,7 +430,7 @@ describe('requester bootstrap installation confidentiality', () => {
       actionId: 'machines.agentIsolation.preview', requestId, target };
     const requestInput = { serverId: 'srv_home', machineId: 'guest', enabled: true };
     const material = mode === 'e2ee' ? { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) } : undefined;
-    const base = material ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: requestInput, material, randomBytes: tweetnacl.randomBytes })
+    const base = material ? sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: requestInput, material, randomBytes: tweetnacl.randomBytes })
       : ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, input: requestInput });
     const continuation = { managedId: 'managed', creationRequestId: 'create', expectedIntentRevision: 3 };
     const reviewedParent = WorkflowApprovedOperationParentV1Schema.parse({ actionId: parent.binding.actionId,

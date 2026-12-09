@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1, projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import {
@@ -135,7 +136,7 @@ describe('registerExternalActionRpcHandler', () => {
     const binding = { serverIdentityId: 'srv_saved_query', accountId: principal.accountId, credentialId: principal.credentialId,
       actionId, requestId: 'qa-saved-query', target };
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(24) };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding, material, input: { action, input }, randomBytes: tweetnacl.randomBytes });
     const admitted = authorizedDispatch({ actionId, envelope, principal, placement: { machineId: target.machineId, target } });
     const dispatch = { ...admitted, executionAuthorization: { ...admitted.executionAuthorization,
@@ -238,7 +239,7 @@ describe('registerExternalActionRpcHandler', () => {
     const binding = { serverIdentityId: 'srv_saved_secret', accountId: principal.accountId, credentialId: principal.credentialId,
       actionId, requestId: 'saved-secret-create', target };
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(24) };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding, material, input: { name: 'SDK private fixture', kind: 'apiKey', value: syntheticValue }, randomBytes: tweetnacl.randomBytes });
     const admitted = authorizedDispatch({ actionId, envelope, principal, placement: { machineId: target.machineId, target } });
     const dispatch = { ...admitted, executionAuthorization: { ...admitted.executionAuthorization,
@@ -403,7 +404,7 @@ describe('registerExternalActionRpcHandler', () => {
         callerPermissionMode: 'default' as const, sourceTurnId: 'controller-turn', requestId: 'c74-root' };
       const binding = { accountId, authentication, serverIdentityId, actionId, requestId: origin.requestId, target };
       const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(26) };
-      const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         binding, material, input: { serverId: serverIdentityId, machineId }, randomBytes: tweetnacl.randomBytes });
       const dispatch = {
         actionId, envelope, placement: { machineId, target },
@@ -457,7 +458,7 @@ describe('registerExternalActionRpcHandler', () => {
       const target = { kind: 'machine' as const, machineId: 'machine-1' };
       const principal = { accountId: 'account-1', principalId: 'principal-1', credentialId: '00000000-0000-4000-8000-000000000001',
         grant: API_TOKEN_FULL_GRANT_V1, authority: 'account_automation' as const };
-      const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: 'srv_reserved',
+      const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: 'srv_reserved',
         accountId: principal.accountId, credentialId: principal.credentialId, actionId: 'action.spec.get',
         requestId: 'phase-request', target }, material, input: { id: 'private-target-canary' }, randomBytes: tweetnacl.randomBytes });
       const request = authorizedDispatch({ actionId: 'action.spec.get', envelope, principal,
@@ -616,7 +617,7 @@ describe('registerExternalActionRpcHandler', () => {
     const binding = { serverIdentityId: 'srv_peer_confirmation', accountId: 'account-1', authentication,
       actionId, requestId: 'peer-confirm', target };
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(24) };
-    const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input, randomBytes: tweetnacl.randomBytes })
+    const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input, randomBytes: tweetnacl.randomBytes })
       : { v: 1 as const, requestId: binding.requestId, target, input };
     const admittedDispatch = authorizedDispatch({ actionId, envelope,
       principal: { accountId: 'account-1', authentication, authority: 'account_automation' },

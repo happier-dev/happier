@@ -19,7 +19,7 @@ export type MachineListOptions = Readonly<{
 }>;
 
 /** Account E2EE material or the exact target's Machine content key. */
-export type ProtectedActionMaterial = Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>;
+export type ProtectedActionMaterial = Readonly<{ type: 'dataKey'; machineKey: Uint8Array; contentRoot?: Uint8Array }>;
 
 export function parseMachineBootstrapRows(
   value: unknown,

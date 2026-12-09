@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import fastify, { type FastifyRequest } from 'fastify';
 import { prepareTeamGroupUpdateActionInput } from '@happier-dev/protocol/teams/group';
@@ -162,7 +163,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
         const binding = { serverIdentityId: storage.state.homeId, accountId: 'account',
             authentication: { kind: 'account' as const, tokenEpoch: 1 }, actionId,
             requestId: requested.envelope.requestId, target: requested.envelope.target } satisfies Parameters<typeof sealExternalActionRequestV2>[0]['binding'];
-        const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding, material, input: intent, randomBytes: tweetnacl.randomBytes });
         const installationProof = signMachineInstallationProof({ privateKey: installation.secretKey,
             payload: { version: 1, accountId: 'account', ...requested.sessionActionSource, externalActionOrigin: {
@@ -244,7 +245,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
         const binding = { serverIdentityId: storage.state.homeId, accountId: 'account',
             authentication: { kind: 'account' as const, tokenEpoch: 1 }, actionId,
             requestId: requested.envelope.requestId, target: requested.envelope.target } satisfies Parameters<typeof sealExternalActionRequestV2>[0]['binding'];
-        const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding, material, input: intent, randomBytes: tweetnacl.randomBytes });
         const installationProof = signMachineInstallationProof({ privateKey: installation.secretKey,
             payload: { version: 1, accountId: 'account', ...requested.sessionActionSource, externalActionOrigin: {
@@ -872,7 +873,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
             authentication: { kind: 'account', tokenEpoch: 1 }, actionId, requestId: `app-update-${mode}`,
             target: { kind: 'machine', machineId: 'machine' } } satisfies Parameters<typeof sealExternalActionRequestV2>[0]['binding'];
         const envelope = mode === 'e2ee'
-            ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding, material, input, randomBytes: tweetnacl.randomBytes })
             : protocol.ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target: binding.target, input });
         const admitted: ExternalActionExecutionAuthorizationV1[] = [];

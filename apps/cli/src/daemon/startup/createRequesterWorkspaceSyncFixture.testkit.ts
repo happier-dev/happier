@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { ApiMachineClient, type ApiMachineClientLifecycleDependencies } from '@/api/apiMachine';
 import { ApiClient } from '@/api/api';
@@ -800,7 +801,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     const encryptionBinding = { accountId: 'member-a', serverIdentityId: installed.homeServerIdentityId,
       actionId, authentication: { kind: 'account' as const, tokenEpoch: 0 },
       requestId: invocation.operationId, target: { kind: 'machine' as const, machineId: installed.machineId } };
-    const envelope = original?.envelope ?? (accountMode === 'e2ee' ? sealExternalActionRequestV2({ binding: encryptionBinding,
+    const envelope = original?.envelope ?? (accountMode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), binding: encryptionBinding,
       projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, material, input: invocation.actionInput, randomBytes: tweetnacl.randomBytes })
       : { v: 1 as const, requestId: invocation.operationId, target: encryptionBinding.target, input: invocation.actionInput });
     const wire = original?.authorization ?? (actionId === 'workspace.sync.relationship.create' ? createHomeAuthorization(envelope)

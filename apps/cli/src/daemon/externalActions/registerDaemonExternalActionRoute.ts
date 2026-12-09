@@ -10,7 +10,7 @@ import { createDaemonControlRequestLifetime as createRequestLifetime } from '../
 import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, AccountApiTokenEncryptionAccessRequestV1Schema, parseAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ExternalActionRequestEnvelope } from '@happier-dev/protocol';
-import type { AccountServerPatEncryptionAccessReader } from '../auth/accountServerPatEncryptionAccess';
+import type { AccountServerPatReader } from '../auth/accountServerPatEncryptionAccess';
 import { EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES_V2, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, projectExternalActionHttpError, readExternalActionProtectedRequestId } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ExternalActionHttpErrorCode, PreparedExternalActionResponseEnvelope } from '@happier-dev/protocol/actions';
 
@@ -159,7 +159,8 @@ export function registerDaemonExternalActionRoute(
     resolveTarget: ResolveExternalActionTarget;
     resolveEncryption?: ResolveExternalActionEncryption;
     prepareRequesterAccountContext?: PrepareExternalActionRequesterAccountContext;
-    readEncryptionAccess?: AccountServerPatEncryptionAccessReader;
+    readEncryptionAccess?: AccountServerPatReader;
+    readAccountCurrentness?: AccountServerPatReader;
   }>,
 ): void {
   if (!input.currentMachineId.trim()) {
@@ -169,24 +170,33 @@ export function registerDaemonExternalActionRoute(
     throw new Error('Daemon external Action route requires a current server ID');
   }
 
-  app.post(ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, async (request, reply) => {
-    if (!AccountApiTokenEncryptionAccessRequestV1Schema.safeParse(request.body).success) {
-      return sendExternalActionJson(reply, 400, { error: 'invalid_request' });
-    }
+  async function proxyVerifiedPatRead(request: FastifyRequest, reply: FastifyReply, read: AccountServerPatReader) {
     const token = readBearerAuthorization(request.headers.authorization);
     if (!token) return sendExternalActionJson(reply, 401, { error: 'invalid_token' });
     const lifetime = createRequestLifetime(request, reply);
     try {
       const principal = await input.verifyPat(token, lifetime.signal);
       if (!principal.ok) return sendExternalActionJson(reply, principal.code === 'invalid_token' ? 401 : 503, { error: principal.code });
-      if (!input.readEncryptionAccess) return sendExternalActionJson(reply, 409, { error: 'api_token_encryption_unavailable' });
-      const result = await input.readEncryptionAccess(token, lifetime.signal);
+      const result = await read(token, lifetime.signal);
       return sendExternalActionJson(reply, result.statusCode, result.body);
     } catch (error) {
       recordFailureCause(error, 'external_action.requester_authentication');
       return sendExternalActionJson(reply, 503, { error: 'auth_unavailable' });
     } finally { lifetime.dispose(); }
+  }
+
+  app.post(ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, async (request, reply) => {
+    if (!AccountApiTokenEncryptionAccessRequestV1Schema.safeParse(request.body).success) {
+      return sendExternalActionJson(reply, 400, { error: 'invalid_request' });
+    }
+    return proxyVerifiedPatRead(request, reply, input.readEncryptionAccess ?? (async () => ({
+      statusCode: 409, body: { error: 'api_token_encryption_unavailable' },
+    })));
   });
+  const readAccountCurrentness = input.readAccountCurrentness;
+  if (readAccountCurrentness) {
+    app.get('/v1/account/encryption/currentness', (request, reply) => proxyVerifiedPatRead(request, reply, readAccountCurrentness));
+  }
 
   app.post<{
     Params: ExternalActionRouteParams;

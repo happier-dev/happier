@@ -325,7 +325,7 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
     }
     if (!controller) return failure('admission_unavailable');
     if (operationActionId && (!('machineId' in input) || input.machineId !== controller.machineId)) return failure('controller_retired');
-    const { accountMode, encryption } = await account.resolveAccountEncryption();
+    const accountMode = await account.resolveAccountMode(params.signal);
     params.signal?.throwIfAborted();
     const target = { kind: 'machine' as const, machineId: controller.machineId };
     const addressedContext = { ...context, externalActionTarget: context.externalActionTarget ?? target };
@@ -336,11 +336,9 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
     const provisionerRole = readManagedProvisionerCredentialRootRoleV1(actionId);
     // Both controller catalog forms read credential metadata for the admitted requester.
     const provisionerRead = actionId === MACHINE_PROVISIONERS_LIST_ACTION_ID_V1 || provisionerRole === 'check' || provisionerRole === 'options';
-    let material: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }> | undefined;
     let usesControllerCodec = false;
     let machineCustody: Parameters<typeof executeOriginalAccountActionTransport>[0]['machineCustody'];
     if (accountMode === 'e2ee' || actionId === 'machines.managed.acquire' || foreignManagedCustody || confirmation || provisionerRead) {
-        if (accountMode === 'e2ee' && !encryption) return failure('content_unavailable');
         if (scopedControllerAccess) {
             machineCustody = { accountMode, installationId: controller.installationId,
                 installationPublicKey: decodeBase64(scopedControllerAccess.installationPublicKey, 'base64url'),
@@ -378,7 +376,6 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
         }
         usesControllerCodec = Boolean(machineCustody && machineCustody.custodian.accountId !== account.accountId
             && isManagedControllerCodecActionV1({ actionId, managedAdmission: projectExternalActionManagedAdmissionV1(actionId, input) }));
-        if (encryption && !usesControllerCodec) material = { type: 'dataKey', machineKey: encryption.getContentPrivateKey() };
     }
     // Narrow the authenticated Account carrier before the installed daemon's
     // canonical Action policy creates the Ask. Human replay stays with that owner.
@@ -392,10 +389,9 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
     }) : undefined;
     if (codecInvocation && !codecInvocation.success) return failure('admission_unavailable');
     const responseRecovery: UiActionResponseRecovery | undefined = acquireRecovery ? {} : undefined;
-    const execution = await executeOriginalAccountActionTransport({ account, binding, input, authority: context.authority,
+    const execution = await executeOriginalAccountActionTransport({ account, accountMode, binding, input, authority: context.authority,
         ...(codecInvocation?.success ? { invocation: codecInvocation.data } : {}),
         ...(invocation.pluginInvocation ? { pluginInvocation: invocation.pluginInvocation } : {}),
-        ...(material ? { material } : {}),
         ...(machineCustody ? { machineCustody } : {}),
         ...(responseRecovery ? { responseRecovery } : {}),
         ...(params.signal ? { signal: params.signal } : {}),

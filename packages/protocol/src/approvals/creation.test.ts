@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { projectExternalActionMachineRuntimeDemandV1 } from '../actions/actionSpecs.js';
 import { describe, expect, it } from 'vitest';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
@@ -16,6 +17,8 @@ import { ExternalActionExecutionAuthorizationV1Schema, projectExternalActionDepl
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../actions/externalActionExecutionAuthorization.js';
 import { isDeploymentChildRootActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
+
+const predecessorPolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 function proposal(value = 'private-value'): ApprovalRequestV2 {
   const actionId = 'identity.providers.secret.replace';
@@ -91,7 +94,7 @@ describe('approval Artifact request identity', () => {
   ] as const)('creates and rejoins an encrypted $actionId review without losing signed native admission', async ({ actionId, input }) => {
     const home = persistence();
     const target = { kind: 'machine', machineId: 'controller' } as const;
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: 'srv_home', accountId: 'account',
+    const envelope = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: 'srv_home', accountId: 'account',
       actionId, requestId: 'native-review', target, authentication: { kind: 'account', tokenEpoch: 1 } }, input,
       material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) }, randomBytes: n => new Uint8Array(n).fill(2) });
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-admission', binding: {

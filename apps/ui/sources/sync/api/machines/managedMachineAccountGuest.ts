@@ -46,16 +46,14 @@ export async function completeUiManagedAccountGuest(params: Readonly<{
         const { executeOriginalAccountActionTransport, readOriginalAccountActionAuthentication } = await import('../externalActionAccountTransport');
         const authentication = readOriginalAccountActionAuthentication(account.credentials.token);
         if (!authentication) throw new ManagedMachineControllerError('admission_unavailable');
-        const { accountMode, encryption } = await account.resolveAccountEncryption();
-        if (accountMode === 'e2ee' && !encryption) throw new ManagedMachineControllerError('content_unavailable');
+        const accountMode = await account.resolveAccountMode(params.signal);
         await applyManagedMachineEnrollmentPolicies({ machine, resumeCreation: params.resumeCreation, dispatch: request =>
-            executeOriginalAccountActionTransport({ account, input: request.input, authority: params.context.authority,
+            executeOriginalAccountActionTransport({ account, accountMode, input: request.input, authority: params.context.authority,
                 binding: { serverIdentityId: machine.homeId, accountId: account.accountId, authentication,
                     actionId: request.actionId, requestId: retained.requestId, target: { kind: 'machine', machineId: installation.machineId } },
                 machineCustody: { accountMode, installationId: installation.installationId,
                     installationPublicKey: decodeBase64(installation.installationPublicKey, 'base64url'),
                     custodian: { accountId: account.accountId } },
-                ...(accountMode === 'e2ee' && encryption ? { material: { type: 'dataKey', machineKey: encryption.getContentPrivateKey() } } : {}),
                 managedContinuation: invocationServices.managedContinuation, signal }),
         });
     }

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
 import { access, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
@@ -398,7 +399,7 @@ it.runIf(process.platform === 'linux')('runs an approved custodian CLI command t
     const mint = (actor: typeof requester) => mintExternalActionExecutionAuthorization({
         actionId: MANAGED_EXEC_ACTION_ID_V1, machineId: target.machineId,
         pat: actor.credentials.token, serverHttpBaseUrl: home.baseUrl,
-        envelope: sealExternalActionRequestV2({ binding: { actionId: MANAGED_EXEC_ACTION_ID_V1,
+        envelope: sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), binding: { actionId: MANAGED_EXEC_ACTION_ID_V1,
             accountId: actor.accountId, serverIdentityId: home.serverId, requestId: randomUUID(), target,
             authentication: { kind: 'account', tokenEpoch: actor.tokenEpoch },
         }, input, material, randomBytes: nacl.randomBytes, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 }),

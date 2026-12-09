@@ -19,13 +19,13 @@ export async function dispatchManagedMachineEnrollmentIsolation(machine: Managed
         if (!input.externalActionMachineRequestPrivateKey || !controller || authorization.binding.machineId !== controller.machineId
             || authorization.binding.installationId !== controller.installationId
             || authorization.binding.serverIdentityId !== machine.homeId) throw new ManagedMachineControllerError('admission_unavailable');
-        const material = await resolveManagedCreationChildMaterial(authorization, machine.homeId, options.signal);
+        const encryption = await resolveManagedCreationChildMaterial(authorization, machine.homeId, options.signal);
         return dispatchManagedMachineAgentIsolation({ ...request,
             observeRecordedApprovalExecution: input.observeRecordedApprovalExecution,
             serverId: context.serverId ?? machine.homeId, homeTarget: input.homeTarget, context, continuation,
             authorization, authority: context.authority, installationId: controller.installationId,
             privateKey: input.externalActionMachineRequestPrivateKey, serverHttpBaseUrl: input.serverUrl,
-            ...(material ? { material } : {}), signal: options.signal });
+            ...(encryption ? { encryption } : {}), signal: options.signal });
     }
     return dispatchLocalManagedMachineAgentIsolation({ ...request, homeId: machine.homeId, context,
         observeRecordedApprovalExecution: input.observeRecordedApprovalExecution,

@@ -906,6 +906,7 @@ function createClient(
         // happen is sealing a *known* Runner target with anything but that
         // Runner's verified content key, and that resolution throws instead.
         let material: ProtectedActionMaterial | undefined;
+        let usingAccountMaterial = false;
         try {
           // Concurrent bootstrap waiters share the network read, not cancellation.
           // Immutable Runner selections and explicit owned active persistent E2EE
@@ -955,6 +956,7 @@ function createClient(
             cachedMachineTargetKey = runnerTargetKey;
             releaseMachineMaterial = () => encryption.releaseMachineMaterial(resolved);
             material = resolved.kind === 'plain' ? undefined : resolved.material;
+            usingAccountMaterial = resolved.kind === 'account';
           } catch (error) {
             // A canceled waiter does not own the shared bootstrap's lifetime.
             // Release its material when that bootstrap settles, without canceling peers.
@@ -963,6 +965,7 @@ function createClient(
           }
         } catch (error) {
           if (error !== MACHINE_BOOTSTRAP_UNAVAILABLE) throw error;
+          usingAccountMaterial = true;
           const materialPromise = getAccountMaterial();
           material = allowAfterClose ? await materialPromise : await waitForClientMaterial(
             materialPromise, combinedSignal(options.signal, lifecycle.controller.signal),
@@ -976,6 +979,35 @@ function createClient(
           const binding = { serverIdentityId: encryption.pins.serverIdentityId,
             accountId: encryption.pins.accountId, credentialId: encryption.pins.tokenId,
             actionId, requestId: requestId!, target: target.data };
+          let writePolicy: Parameters<typeof sealExternalActionRequestV2>[0]['writePolicy'] = 'invocation';
+          if (usingAccountMaterial) {
+            const [{ AccountEncryptionCurrentnessResponseSchema }, { admitAccountWritePolicy },
+              fingerprint, witness] = await Promise.all([
+              import('@happier-dev/protocol/account/encryptionMode'),
+              import('@happier-dev/protocol/crypto/accountScopedCipher'),
+              encryption.rotatedContentKeyFingerprint(),
+              requestJson({ path: 'v1/account/encryption/currentness', method: 'GET', signal: options.signal,
+                requestId, allowAfterClose }).then(value => ({ kind: 'currentness' as const, value }), (error: unknown) => {
+                // Older Homes disallow PAT access to this route. A daemon-hosted API may omit the route.
+                if (isMachineBootstrapNotServed(error) || error instanceof HappierTransportError
+                    && error.status === 403 && error.code === 'present_user_required') return { kind: 'predecessor' as const };
+                throw error;
+              }),
+            ]);
+            const currentness = witness.kind === 'currentness' ? AccountEncryptionCurrentnessResponseSchema.safeParse(witness.value) : null;
+            if (currentness && (!currentness.success || currentness.data.mode !== 'e2ee')) {
+              throw new HappierTransportError('The Home returned invalid Account write currentness.', {
+                code: 'invalid_encrypted_envelope', requestId,
+              });
+            }
+            writePolicy = admitAccountWritePolicy(currentness?.data ?? { mode: 'e2ee' });
+            if (currentness?.data.rotatedContentKeyFingerprint !== fingerprint
+                || writePolicy.writeRule === 'current' && !material.contentRoot) {
+              throw new HappierTransportError('The API credential needs current Account encryption material.', {
+                code: 're_link_required', requestId,
+              });
+            }
+          }
           let sessionSpawnAdmission;
           try {
             if (actionId === 'session.spawn_new' && target.data.kind === 'machine') {
@@ -997,7 +1029,7 @@ function createClient(
                   ? projectActionSpecMachineRuntimeDemand(actionSpec, reqInput, reqTarget)
                   : undefined
               ),
-              binding, input: requestInput, material,
+              binding, input: requestInput, material, writePolicy,
               ...(apiTokenContentAccess ? { apiTokenContentAccess } : {}),
               ...(sessionSpawnAdmission ? { sessionSpawnAdmission } : {}),
               randomBytes: (length) => globalThis.crypto.getRandomValues(new Uint8Array(length)),

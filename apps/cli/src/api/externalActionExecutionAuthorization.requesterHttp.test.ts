@@ -1,3 +1,6 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { openManagedControllerActionCodecV1, openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -48,6 +51,8 @@ import { assertDeploymentContentAuthorityForHost } from '@/deployments/deploymen
 import { createPublishCatalogPreparation } from '@/workspaces/publishProject';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+
+const predecessorPolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(18));
 // Only the Home HTTP boundary is mocked; exercise the real local provenance reader.
@@ -485,7 +490,10 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } };
     vi.spyOn(axios, 'get').mockImplementation(async url => String(url).endsWith('/v1/account/encryption')
       ? { status: 200, data: { mode: 'e2ee', updatedAt: 1 } }
-      : String(url).endsWith('/v1/machines') ? { status: 200, data: [machine] } : { status: 200, data: { machine } });
+      : String(url).endsWith('/v1/account/encryption/currentness')
+        ? { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee',
+          contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(nacl.box.keyPair.fromSecretKey(machineKey).publicKey) }) }
+        : String(url).endsWith('/v1/machines') ? { status: 200, data: [machine] } : { status: 200, data: { machine } });
     let received: unknown;
     vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
       received = body; return { status: 403, data: { error: 'permission_denied' } };
@@ -513,7 +521,10 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } };
     vi.spyOn(axios, 'get').mockImplementation(async url => String(url).endsWith('/v1/account/encryption')
       ? { status: 200, data: { mode: 'e2ee', updatedAt: 1 } }
-      : String(url).endsWith('/v1/machines') ? { status: 200, data: [machine] } : { status: 200, data: { machine } });
+      : String(url).endsWith('/v1/account/encryption/currentness')
+        ? { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee',
+          contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(nacl.box.keyPair.fromSecretKey(machineKey).publicKey) }) }
+        : String(url).endsWith('/v1/machines') ? { status: 200, data: [machine] } : { status: 200, data: { machine } });
     let received: unknown;
     vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
       received = body; return { status: 403, data: { error: 'permission_denied' } };
@@ -549,7 +560,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       accountId: 'bob', accountEncryptionMode: 'e2ee', tokenEpochHint: 7, token: accountToken,
       serverId: 'bob-profile', serverIdentityId: 'srv_bob_home', serverHttpBaseUrl: 'https://bob-home.test',
       installationId: 'alice-installation', privateKey: keys.secretKey,
-      material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
+      actionCrypto: { material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) }, writePolicy: predecessorPolicy },
     });
     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(received);
     expect(request.envelope).toMatchObject({ v: 2, sessionSpawnAdmission: { machineSetupRequested: true } });
@@ -569,7 +580,10 @@ describe('requester HTTP authority on the existing external Action carrier', () 
           access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } };
         vi.spyOn(axios, 'get').mockImplementation(async url => String(url).endsWith('/v1/account/encryption')
           ? { status: 200, data: { mode: 'e2ee', updatedAt: 1 } }
-          : String(url).endsWith('/v1/machines') ? { status: 200, data: [machine] } : { status: 200, data: { machine } });
+          : String(url).endsWith('/v1/account/encryption/currentness')
+            ? { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee',
+              contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(nacl.box.keyPair.fromSecretKey(machineKey).publicKey) }) }
+            : String(url).endsWith('/v1/machines') ? { status: 200, data: [machine] } : { status: 200, data: { machine } });
         return executionAuthorizationOwner.dispatchOriginalAccountAction({ actionId: 'session.spawn_new',
           input: input as Record<string, unknown>, requestId: 'cli-spawn-no-agent', target, credentials: { token: accountToken,
             encryption: { type: 'dataKey', machineKey, publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey } },
@@ -585,7 +599,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
           accountId: 'bob', accountEncryptionMode: 'e2ee', tokenEpochHint: 7, token: accountToken,
           serverId: 'bob-profile', serverIdentityId: 'srv_bob_home', serverHttpBaseUrl: 'https://bob-home.test',
           installationId: 'alice-installation', privateKey: keys.secretKey,
-          material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
+          actionCrypto: { material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) }, writePolicy: predecessorPolicy },
         });
       },
     } as const;
@@ -977,7 +991,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       accountId: 'bob', accountEncryptionMode: 'e2ee' as const, tokenEpochHint: 7, token: accountToken,
       serverId: 'bob-profile', serverIdentityId: 'srv_bob_home', serverHttpBaseUrl: 'https://home.test',
       installationId: 'alice-installation', privateKey: keys.secretKey,
-      material: { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(19) } };
+      actionCrypto: { material: { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(19) }, writePolicy: predecessorPolicy } };
     expect(await prepareExternalActionRequesterAccountAuthorization(request))
       .toMatchObject({ binding: { deploymentPreparationAdmission: admission } });
     substitute = true;
@@ -1007,7 +1021,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     const request = { actionId, input: readInput, requestId: 'deployment-read-request', target, machineId: target.machineId,
       accountId: 'bob', accountEncryptionMode: 'e2ee' as const, tokenEpochHint: 7, token: accountToken,
       serverId: 'bob-profile', serverIdentityId: 'srv_bob_home', serverHttpBaseUrl: 'https://home.test',
-      installationId: 'alice-installation', privateKey: keys.secretKey, material };
+      installationId: 'alice-installation', privateKey: keys.secretKey, actionCrypto: { material, writePolicy: predecessorPolicy } };
     expect(await prepareExternalActionRequesterAccountAuthorization(request))
       .toMatchObject({ binding: { deploymentReadAdmission: projectDeploymentReadAdmissionV1(actionId, readInput) } });
     substitute = true;
@@ -1641,7 +1655,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       requestId: 'reset-request', target: resetTarget, machineId: target.machineId, accountId: 'bob', accountEncryptionMode: mode,
       tokenEpochHint: 7, token: accountToken, serverId: 'bob-profile', serverIdentityId: 'srv_bob_home',
       serverHttpBaseUrl: 'https://bob-home.test', installationId: 'alice-installation', privateKey: keys.secretKey,
-      ...(mode === 'e2ee' ? { material } : {}) };
+      ...(mode === 'e2ee' ? { actionCrypto: { material, writePolicy: predecessorPolicy } } : {}) };
     const prepared = await prepareExternalActionRequesterAccountAuthorization(request);
     expect(prepared).toMatchObject({ binding: { pendingResetStartAdmission: projectExternalActionPendingResetStartAdmissionV1(resetInput) } });
     if (!prepared?.requesterHttpProjection) throw new Error('Fresh-reset preparation did not admit requester signing');
@@ -1732,7 +1746,8 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     if (typeof prepare !== 'function') return;
     const input = { authorization: root, input: { sessionId: 'same-session', sourceMachineId: 'source', targetMachineId: 'target' },
       machineId: 'target', sourceMachineId: 'source', sourceInstallationId: 'source-installation',
-      privateKey: keys.secretKey, serverHttpBaseUrl: 'https://bob-home.test' };
+      privateKey: keys.secretKey, serverHttpBaseUrl: 'https://bob-home.test',
+      credentials: { token: 'bob-fixture', encryption: null } };
     expect(await prepare(input)).toMatchObject({ token: 'preflight-child' });
     changeRoot = true;
     expect(await prepare(input)).toBeNull();
@@ -1779,7 +1794,8 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     if (typeof prepare !== 'function') return;
     const input = { authorization: root, handoffId: 'handoff', actionId: 'session.handoff.status.get',
       input: { handoffId: 'handoff' }, machineId: 'target', sourceMachineId: 'source',
-      sourceInstallationId: 'source-installation', privateKey: keys.secretKey, serverHttpBaseUrl: 'https://bob-home.test' };
+      sourceInstallationId: 'source-installation', privateKey: keys.secretKey, serverHttpBaseUrl: 'https://bob-home.test',
+      credentials: { token: 'bob-fixture', encryption: null } };
     expect(await prepare(input)).toMatchObject({ token: 'handoff-child', binding: { sessionActionOrigin: origin,
       handoffContinuation: { handoffId: 'handoff', rootRequestId: origin.requestId } } });
     changeRoot = true;
@@ -2007,7 +2023,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       ? deriveAccountMachineKeyFromRecoverySecret(recoverySecret) : recoverySecret };
     const args = { actionId: 'notifications.notify_me', input: envelope.input, requestId: envelope.requestId,
       target, machineId: target.machineId, accountId: 'bob', accountEncryptionMode, tokenEpochHint: 7,
-      token: accountToken, ...(accountEncryptionMode === 'e2ee' ? { material } : {}),
+      token: accountToken, ...(accountEncryptionMode === 'e2ee' ? { actionCrypto: { material, writePolicy: predecessorPolicy } } : {}),
       serverId: 'bob-profile', serverIdentityId: 'srv_bob_home', serverHttpBaseUrl: 'https://bob-home.test',
       installationId: 'alice-installation', privateKey: keys.secretKey };
     vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
@@ -2038,7 +2054,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     if (accountEncryptionMode === 'e2ee') {
       // Exercise fixture sealing outside the owner's fail-closed catch so a
       // malformed crypto fixture reports its actual canonical schema failure.
-      sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: args.serverIdentityId, accountId: args.accountId,
+      sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: args.serverIdentityId, accountId: args.accountId,
         authentication: { kind: 'account', tokenEpoch: args.tokenEpochHint }, actionId: args.actionId,
         requestId: args.requestId, target }, input: args.input, material,
         randomBytes: (length) => new Uint8Array(length).fill(19) });
@@ -2053,7 +2069,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     const args = { actionId: 'notifications.notify_me', input: envelope.input, requestId: envelope.requestId,
       target, machineId: target.machineId, accountId: 'bob', accountEncryptionMode: 'e2ee' as const,
       tokenEpochHint: 7, token: accountToken,
-      material: { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(21) },
+      actionCrypto: { material: { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(21) }, writePolicy: predecessorPolicy },
       serverId: 'bob-profile', serverIdentityId: 'srv_bob_home', serverHttpBaseUrl: 'https://bob-home.test',
       installationId: 'alice-installation', privateKey: keys.secretKey };
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
@@ -2092,7 +2108,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     expect(await prepareExternalActionRequesterAccountAuthorization(args)).toBeNull();
     expect(network).not.toHaveBeenCalled();
     expect(await prepareExternalActionRequesterAccountAuthorization({ ...args,
-      material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(21) } })).toBeNull();
+      actionCrypto: { material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(21) }, writePolicy: predecessorPolicy } })).toBeNull();
     expect(current).toBe(false);
   });
 });

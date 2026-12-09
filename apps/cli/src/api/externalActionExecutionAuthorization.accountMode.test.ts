@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { x25519 } from '@noble/curves/ed25519';
@@ -24,7 +25,7 @@ it.each(['plain', 'e2ee'] as const)('opens owned deployment content with the ord
   const target = { kind: 'machine' as const, machineId: 'controller' };
   const args = { actionId: 'artifact.delete', input: { artifactId: 'receipt', expectedRevision: { headerVersion: 1, bodyVersion: 1 } },
     requestId: 'mode-request', target, machineId: 'controller', accountId: 'requester',
-    accountEncryptionMode: mode, tokenEpochHint: 1, token, ...(mode === 'e2ee' ? { material } : {}),
+    accountEncryptionMode: mode, tokenEpochHint: 1, token, ...(mode === 'e2ee' ? { actionCrypto: { material, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }) } } : {}),
     serverId: 'home-profile', serverIdentityId: 'srv_mode_home', serverHttpBaseUrl: 'https://mode-home.test',
     installationId: 'installation', privateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(18)).secretKey };
   // Home's HTTP mint is the boundary; retain the real ordinary issuer and signed HTTP projection.

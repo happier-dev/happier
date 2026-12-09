@@ -75,6 +75,21 @@ beforeEach(async () => {
 });
 afterEach(async () => { account?.dispose(); account = null; vi.useRealTimers(); await homes.reset(); });
 
+const encryptedHomeUrl = 'https://encrypted-action.test';
+async function captureEncryptedActionHome(secret: Uint8Array, accountScopedWriteV2At: number | null = null) {
+    if (!account) throw new Error('Expected captured Account');
+    const credentials = { token: account.credentials.token, secret: encodeBase64(secret, 'base64url') };
+    account.dispose();
+    serverId = await homes.addHome({ name: 'Encrypted Action Home', serverUrl: encryptedHomeUrl,
+        serverIdentityId: binding.serverIdentityId, accountId: binding.accountId, currentAccount: true,
+        accountEncryptionMode: 'e2ee', credentials });
+    homes.answer(serverId, '/v1/account/encryption/currentness', { body: {
+        ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials), accountScopedWriteV2At,
+    } });
+    account = await captureLazyActionAccountContext(serverId);
+    return account;
+}
+
 function answerOwnedMachine() {
     const machine = { ...createPlainMachineRowFixture({ id: 'machine-1', accountId: 'owner' }), installationId: 'installation-1' };
     homes.answer(serverId, '/v1/machines/machine-1', { body: { machine } });
@@ -216,7 +231,7 @@ it.each(['project', 'child refusal', 'connection lost'] as const)(
             return outcome === 'connection lost' ? { dispatchThenFail: true }
                 : { body: { v: 1, actionId, requestId: envelope.requestId, execution } };
         } });
-        const result = await executeOriginalAccountActionTransport({ account, binding: optionsBinding, input: optionInput });
+        const result = await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding: optionsBinding, input: optionInput });
         if (outcome === 'project') {
             expect(result).toEqual({ ok: true, result: { actionId: optionInput.actionId, fieldPath: optionInput.fieldPath,
                 optionsSourceId: null, options: [option] } });
@@ -346,7 +361,7 @@ it('seals the mounted selection and operands while Home admits only the database
         return { body: { v: 1, actionId: route.actionId, requestId: route.requestId,
             execution: { ok: true, result: 'accepted' } } };
     } });
-    expect(await executeOriginalAccountActionTransport({ account, binding: route, input, authority: 'account_automation',
+    expect(await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding: route, input, authority: 'account_automation',
         pluginInvocation: { kind: 'mountedPluginSurface', mountedBinding },
         invocation: { caller: { kind: 'plugin', ...mountedBinding }, surface: 'ui',
             authority: 'account_automation', selectedActionInput: selection },
@@ -364,7 +379,7 @@ it('seals the mounted selection and operands while Home admits only the database
 
 async function execute() {
     if (!account) throw new Error('Expected captured Account');
-    const result = await executeOriginalAccountActionTransport({ account, binding,
+    const result = await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding,
         input: { machineId: 'machine-1', pluginId: 'example.plugin' }, authority: 'present_user' });
     expect(homes.requestsFor(path)).toHaveLength(1);
     expect(ActionExecuteFailureSchema.safeParse(result).success).toBe(true);
@@ -372,6 +387,23 @@ async function execute() {
 }
 
 describe('captured Account Action response decoding', () => {
+    it('authenticates the reply to a request sealed under the switched Home policy', async () => {
+        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const secret = new Uint8Array(32).fill(71);
+        const captured = await captureEncryptedActionHome(secret, 1);
+        const material = { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(secret) };
+        const input = { machineId: 'machine-1', pluginId: 'example.plugin' };
+        homes.answer(serverId, path, { select: body => {
+            const request = ExternalActionRequestEnvelopeV2Schema.parse(body);
+            expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                envelope: request, binding, material })).toMatchObject({ input });
+            return { body: prepareExternalActionResponseV2({ binding, request, material, randomBytes: getRandomBytes,
+                executedMachineId: 'machine-1', execution: { ok: true, result: 'accepted' } }).response };
+        } });
+        await expect(executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee', binding, input }))
+            .resolves.toEqual({ ok: true, result: 'accepted' });
+        expect(homes.requestsFor(path)).toHaveLength(1);
+    });
     it.each(['caller retirement', 'Account retirement', 'lost acknowledgement'] as const)(
         'settles a non-custodian Resume through Home HTTP after %s', async phase => {
             const caller = new AbortController();
@@ -440,7 +472,7 @@ describe('captured Account Action response decoding', () => {
                 return { respondAfter: held, body: { v: 1, actionId, requestId: effectBinding.requestId,
                     execution: { ok: true, result: { completed: true } } } };
             } });
-            const pending = executeOriginalAccountActionTransport({ account: captured, binding: effectBinding,
+            const pending = executeOriginalAccountActionTransport({ account: captured, accountMode: 'plain', binding: effectBinding,
                 input: { machineId: 'machine-1', pluginId: 'example.plugin' } });
             const settled = pending.then(result => ({ result }), error => ({ error }));
             try {
@@ -476,7 +508,7 @@ describe('captured Account Action response decoding', () => {
                     body: { v: 1, actionId: sendBinding.actionId, requestId: sendBinding.requestId,
                         execution: { ok: false, errorCode: 'permission_denied', error: 'Unavailable' } } };
             } });
-            const pending = executeOriginalAccountActionTransport({ account: captured, binding: sendBinding,
+            const pending = executeOriginalAccountActionTransport({ account: captured, accountMode: 'plain', binding: sendBinding,
                 input: { sessionId: 'session-1', message: 'Hello', localId: sendBinding.requestId } });
             const settled = pending.then(result => ({ result }), error => ({ error }));
             try {
@@ -644,8 +676,7 @@ describe('captured Account Action response decoding', () => {
             } catch (error) { boundaryFailure = error; throw error; }
         } });
         const requestParse = vi.spyOn(ExternalActionExecutionAuthorizationRequestV1Schema, 'parse');
-        const result = await executeOriginalAccountActionTransport({ account, binding: { ...binding, actionId, requestId }, input,
-            ...(material ? { material } : {}),
+        const result = await executeOriginalAccountActionTransport({ account, accountMode, binding: { ...binding, actionId, requestId }, input,
             authority: 'present_user', invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
             machineCustody: { accountMode, installationId: 'installation-1', installationPublicKey: keys.publicKey,
                 custodian: { accountId: 'custodian' } },
@@ -864,7 +895,7 @@ describe('captured Account Action response decoding', () => {
             undefined, undefined, undefined, failureCause);
         homes.answer(serverId, stage === 'mint' ? `${path}/execution-authorization` : path,
             { status: refusal.statusCode, body: refusal.payload });
-        const result = await executeOriginalAccountActionTransport({ account, binding, input: {}, authority: 'present_user',
+        const result = await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding, input: {}, authority: 'present_user',
             ...(stage === 'mint' ? { machineCustody: { accountMode: 'plain' as const,
                 installationId: 'installation-1', custodian: { accountId: 'foreign-owner' },
                 installationPublicKey: nacl.box.keyPair().publicKey } } : {}) });
@@ -1275,7 +1306,7 @@ describe('captured Account Action response decoding', () => {
             return { body: { v: 1, actionId: logsBinding.actionId, requestId: logsBinding.requestId,
                 execution: { ok: true, result: { accepted: true } } } };
         } });
-        const request = { account, binding: logsBinding, input, resourceContinuation, machineServiceLogsGeneration,
+        const request = { account, accountMode: 'plain' as const, binding: logsBinding, input, resourceContinuation, machineServiceLogsGeneration,
             machineCustody: { accountMode: 'plain' as const, installationId: 'installation-1',
                 installationPublicKey: installation.publicKey, custodian: { accountId: 'owner' } } };
         expect(await executeOriginalAccountActionTransport(request)).toEqual({ ok: true, result: { accepted: true } });
@@ -1303,7 +1334,7 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, actionPath, { body: { v: 1, actionId: appBinding.actionId,
             requestId: appBinding.requestId, execution: { ok: true, result: { checkedAt: 1, results: [] } } } });
         const captured = account;
-        const call = () => executeOriginalAccountActionTransport({ account: captured, binding: appBinding, input,
+        const call = () => executeOriginalAccountActionTransport({ account: captured, accountMode: 'plain', binding: appBinding, input,
             machineCustody: { accountMode: 'plain', installationId: 'installation-1', installationPublicKey: keys.publicKey,
                 custodian: { accountId: 'custodian' } } });
         for (const invalid of ['missing', 'substituted'] as const) {
@@ -1418,7 +1449,7 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, path, { status: refusal.statusCode,
             body: projectExternalActionHttpError(code, 'another-request').payload });
         if (!account) throw new Error('Expected captured Account');
-        expect(await executeOriginalAccountActionTransport({ account, binding, input: {} }))
+        expect(await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding, input: {} }))
             .toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
     });
 
@@ -1431,7 +1462,7 @@ describe('captured Account Action response decoding', () => {
                 execution: { ok: true, result: { completed: true } } } };
         } });
         if (!account) throw new Error('Expected captured Account');
-        expect(await executeOriginalAccountActionTransport({ account, binding, input: {
+        expect(await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding, input: {
             machineId: 'machine-1', pluginId: 'example.plugin', optional: undefined,
             options: { optional: undefined, enabled: false, selection: null },
         } })).toEqual({ ok: true, result: { completed: true } });
@@ -1441,7 +1472,7 @@ describe('captured Account Action response decoding', () => {
     it.each([new Map(), [undefined], { callback: () => true }])('refuses genuinely non-JSON input before HTTP issuance (%j)', async invalid => {
         if (!account) throw new Error('Expected captured Account');
         const onTransportIssued = vi.fn();
-        expect(await executeOriginalAccountActionTransport({ account, binding,
+        expect(await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding,
             input: { invalid }, onTransportIssued })).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
         expect(homes.requestsFor(path)).toEqual([]);
         expect(onTransportIssued).not.toHaveBeenCalled();
@@ -1455,7 +1486,7 @@ describe('captured Account Action response decoding', () => {
         if (!account) throw new Error('Expected captured Account');
         vi.useFakeTimers();
         let settled = false;
-        const pending = executeOriginalAccountActionTransport({ account, binding,
+        const pending = executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding,
             input: { machineId: 'machine-1', pluginId: 'example.plugin' }, authority: 'present_user' })
             .finally(() => { settled = true; });
         await waitForHomeGovernance(() => expect(homes.requestsFor(path)).toHaveLength(1));
@@ -1475,11 +1506,17 @@ describe('captured Account Action response decoding', () => {
     describe('protected approval decision HTTP responses', () => {
         const decisionBinding = { ...binding, actionId: APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, requestId: 'decision-1' };
         const decisionPath = `/v1/actions/${decisionBinding.actionId}`;
-        const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(19) };
+        let material: { type: 'dataKey'; machineKey: Uint8Array };
+        beforeEach(async () => {
+            const captured = await captureEncryptedActionHome(new Uint8Array(32).fill(19));
+            const { encryption } = await captured.resolveAccountEncryption();
+            if (!encryption) throw new Error('Expected protected decision material');
+            material = { type: 'dataKey', machineKey: encryption.getContentPrivateKey() };
+        });
 
         function decide() {
             if (!account) throw new Error('Expected captured Account');
-            return executeOriginalAccountActionTransport({ account, binding: decisionBinding, material,
+            return executeOriginalAccountActionTransport({ account, accountMode: 'e2ee', binding: decisionBinding,
                 input: { artifactId: 'approval-1', decision: 'approve' }, authority: 'present_user' });
         }
 
@@ -1492,7 +1529,7 @@ describe('captured Account Action response decoding', () => {
 
         it.each([...gatewayReplies, { status: 200, contentType: 'text/plain', body: plainText }])(
             'classifies HTTP $status with a $contentType body after a protected decision', async ({ status, contentType, body }) => {
-                setRuntimeFetch((input, init) => String(input) === `https://plugin-transport.test${decisionPath}`
+                setRuntimeFetch((input, init) => String(input) === `${encryptedHomeUrl}${decisionPath}`
                     ? Promise.resolve(new Response(body, { status, headers: { 'content-type': contentType } }))
                     : homes.request(input, init));
                 try {
@@ -1531,7 +1568,7 @@ describe('captured Account Action response decoding', () => {
     it('returns a typed refusal when an effect cannot reach Home before issuance', async () => {
         if (!account) throw new Error('Expected captured Account');
         const disconnected = { ...account, requestEffectReceipt: async () => { throw new TypeError('Failed to fetch'); } };
-        const result = await executeOriginalAccountActionTransport({ account: disconnected, binding,
+        const result = await executeOriginalAccountActionTransport({ account: disconnected, accountMode: 'plain', binding,
             input: { machineId: 'machine-1', pluginId: 'example.plugin' }, authority: 'present_user' });
         expect(result).toMatchObject({ ok: false, errorCode: 'server_unreachable', effectAttempted: false,
             failureCause: { phase: 'external_action.http.execute', errorClass: 'TypeError' } });
@@ -1564,7 +1601,7 @@ describe('captured Account Action response decoding', () => {
             expect(body).toEqual(issued);
             return { body: { v: 1, actionId: rollback.actionId, requestId: rollback.requestId, execution: refusal } };
         } });
-        expect(await executeOriginalAccountActionTransport({ account, binding: rollback,
+        expect(await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding: rollback,
             input: { serverId: rollback.serverIdentityId, environmentId: 'env', deploymentId: 'old', requestKey: 'rollback-press' },
             responseRecovery: recovery })).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
         expect(homes.requestsFor(route)).toHaveLength(1);
@@ -1582,7 +1619,7 @@ describe('captured Account Action response decoding', () => {
         const route = '/v1/actions/deployments.rollback';
         const recovery: import('./externalActionAccountTransport').UiActionResponseRecovery = {};
         homes.answer(serverId, route, { dispatchThenFail: true });
-        expect(await executeOriginalAccountActionTransport({ account, binding: rollback,
+        expect(await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding: rollback,
             input: { serverId: rollback.serverIdentityId, environmentId: 'env', deploymentId: 'old' },
             responseRecovery: recovery })).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
         const { deriveApprovalRequestSourceIdFromIdentityV1 } = await import('@happier-dev/protocol/approvals/creation');
@@ -1624,7 +1661,7 @@ describe('captured Account Action response decoding', () => {
         if (!account) throw new Error('Expected captured Account');
         vi.useFakeTimers();
         const timeoutMs = readSpawnSessionRpcTimeoutMsFromEnv();
-        const pending = executeOriginalAccountActionTransport({ account, binding,
+        const pending = executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding,
             input: { machineId: 'machine-1', pluginId: 'example.plugin' }, authority: 'present_user', timeoutMs });
         try {
             await waitForHomeGovernance(() => expect(homes.requestsFor(path)).toHaveLength(1));
@@ -1658,7 +1695,7 @@ it.each([{ code: 'target_not_local', stage: 'effect' }, { code: 'credential_scop
         : projectExternalActionHttpError(code, binding.requestId, undefined, undefined, 'target_installation', undefined, failureCause);
     homes.answer(serverId, stage === 'mint' ? `${path}/execution-authorization` : path, { status: refusal.statusCode, body: refusal.payload });
     if (!account) throw new Error('Expected captured Account');
-    const result = stage === 'mint' ? await executeOriginalAccountActionTransport({ account, binding, input: {}, authority: 'present_user',
+    const result = stage === 'mint' ? await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding, input: {}, authority: 'present_user',
         machineCustody: { accountMode: 'plain', installationId: 'installation-1', custodian: { accountId: 'foreign-owner' },
             installationPublicKey: nacl.box.keyPair().publicKey } }) : await execute();
     expect(result).toMatchObject({ ok: false, errorCode: code, requestId: binding.requestId, failureCause,
@@ -1673,12 +1710,11 @@ it('keeps an outer-only V1 execution failure correlation after matching the resp
 
 
 it.each([true, false])('keeps closed cause but binds encrypted diagnostic adoption to the issued request (%s)', async correlated => {
-    if (!account) throw new Error('Expected captured Account');
+    const captured = await captureEncryptedActionHome(new Uint8Array(32).fill(13));
     const diagnostic = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' };
     homes.answer(serverId, path, { status: 409, body: { error: 'invalid_request', code: 'target_unavailable', diagnostic,
         ...(correlated ? { requestId: binding.requestId } : {}) } });
-    const result = await executeOriginalAccountActionTransport({ account, binding, input: {},
-        material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(13) } });
+    const result = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee', binding, input: {} });
     expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
     if (correlated) expect(result).toMatchObject({ details: diagnostic });
     else expect(result).not.toHaveProperty('details');

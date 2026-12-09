@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
   decodeExternalActionHttpBodyV1,
   EXTERNAL_ACTION_HTTP_BODY_HEADER_V1,
@@ -107,7 +108,7 @@ describe('private external Action origins with the real CLI executor', () => {
   it('does not acquire Account content for a protected read carrying legacy content access', async () => {
     const publicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey);
     const wrappingSecret = new Uint8Array(32).fill(3);
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding, input: { id: 'session.message.send' }, material,
       apiTokenContentAccess: { contentPublicKey: publicKey, wrappingSecret: encodeBase64(wrappingSecret, 'base64url') },
       randomBytes: length => new Uint8Array(length).fill(1) });
@@ -138,7 +139,7 @@ describe('private external Action origins with the real CLI executor', () => {
       actions: { families: [], ids: ['deployments.deploy', 'action.operations.get'] },
       targets: { sessions: [], machines: [], environments: ['environment'] }, create: null });
     const deploymentBinding = { ...binding, actionId: 'deployments.deploy' };
-    const encrypted = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: deploymentBinding,
+    const encrypted = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: deploymentBinding,
       input: { serverId: binding.serverIdentityId, environmentId: 'environment', targetLinkId: 'target-link', requestKey: 'deploy' },
       apiTokenContentAccess: { contentPublicKey: publicKey, wrappingSecret: encodeBase64(wrappingSecret, 'base64url') },
       material, randomBytes: length => new Uint8Array(length).fill(1) });
@@ -190,7 +191,7 @@ describe('private external Action origins with the real CLI executor', () => {
     const invokeBinding = { ...binding, actionId: 'action.invoke', requestId: `invoke-${mode}` };
     const input = { action: { pluginId: 'happier.database', localId: 'rows/read' }, input: { operation: 'rows.read' } };
     const envelope = mode === 'e2ee'
-      ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: invokeBinding,
+      ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: invokeBinding,
         input, material, apiTokenContentAccess: { contentPublicKey: publicKey, wrappingSecret: encodeBase64(wrappingSecret, 'base64url') },
         randomBytes: length => new Uint8Array(length).fill(1) })
       : { v: 1 as const, requestId: invokeBinding.requestId, target, input };
@@ -234,7 +235,7 @@ describe('private external Action origins with the real CLI executor', () => {
       targets: { sessions: [], machines: [], environments: ['environment'] }, create: null });
     const input = { serverId: binding.serverIdentityId, environmentId: 'environment', sha: 'a'.repeat(40), requestKey: 'ci-1' };
     const envelope = shape === 'bearer' ? { v: 1 as const, requestId: binding.requestId, target, input }
-      : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         binding: { ...binding, actionId: 'deployments.deploy' }, input, material,
         randomBytes: length => new Uint8Array(length).fill(1) });
     const network = vi.spyOn(axios, 'request').mockImplementation(async () => {
@@ -418,7 +419,7 @@ describe('private external Action origins with the real CLI executor', () => {
     const requestBinding = { ...binding, actionId: 'teams.archive', requestId: `unproven-relay-${version}` };
     const envelope = version === 1
       ? { v: 1 as const, requestId: requestBinding.requestId, target, input }
-      : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: requestBinding, material, input,
+      : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: requestBinding, material, input,
         randomBytes: (length) => new Uint8Array(length).fill(4) });
     try {
       await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!({
@@ -873,7 +874,7 @@ describe('private external Action origins with the real CLI executor', () => {
       externalActionMachineInstallationId: 'machine-installation-1',
     })).executor };
     const poolBinding = { ...binding, actionId: 'machines.pools.update', requestId: 'pool-conflict' };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: poolBinding, material, randomBytes: (length) => new Uint8Array(length).fill(4),
+    const request = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: poolBinding, material, randomBytes: (length) => new Uint8Array(length).fill(4),
       input: update });
     const poolAuthorization = executionAuthorization(poolBinding.actionId, request, 'pool-authorization');
     try {
@@ -947,7 +948,7 @@ describe('private external Action origins with the real CLI executor', () => {
     const app = fastify();
     registerDaemonExternalActionRoute(app, { ...owner(), currentMachineId: target.machineId,
       verifyPat: async () => ({ ...principal, ok: true, expiresAt: null }) });
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
+    const request = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
       input: { id: 'session.message.send' }, randomBytes: (length) => new Uint8Array(length).fill(2) });
     try {
       const response = await app.inject({ method: 'POST', url: '/v1/actions/action.spec.get', payload: request,
@@ -964,7 +965,7 @@ describe('private external Action origins with the real CLI executor', () => {
     registerExternalActionRpcHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
       ...owner(), machineId: target.machineId, resolveAccountId: async () => principal.accountId,
     });
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
+    const request = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
       input: { id: 'session.message.send' }, randomBytes: (length) => new Uint8Array(length).fill(3) });
     const handle = handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!;
     const dispatch = {

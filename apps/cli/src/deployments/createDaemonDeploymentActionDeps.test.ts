@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -6388,7 +6389,7 @@ describe('installed deployment storage and target composition', () => {
                     requestId: 'compact-native-review', target };
                 const rootInput = rollbackSelection ? compactRollbackInput : compactInput;
                 // The receipt-page UI seals its unchanged compact root before native preparation.
-                const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: rootBinding, input: rootInput,
+                const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: rootBinding, input: rootInput,
                     material: { type: 'dataKey', machineKey }, randomBytes: length => new Uint8Array(randomBytes(length)) })
                     : { v: 1 as const, requestId: rootBinding.requestId, target, input: rootInput };
                 const preparationAdmission = projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId, envelope });
@@ -6588,7 +6589,7 @@ describe('installed deployment storage and target composition', () => {
                 const rootInput = rollbackSelection ? compactRollbackInput : compactInput;
                 const target = { kind: 'machine' as const, machineId: 'machine-a' };
                 const binding = { ...originalAuthorization.binding, requestId, target };
-                const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({
+                const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: {
                         serverIdentityId: homeServerIdentityId, accountId: 'owner', requestId, target,
                         actionId: preparation.actionId, authentication: { kind: 'account', tokenEpoch: 1 },

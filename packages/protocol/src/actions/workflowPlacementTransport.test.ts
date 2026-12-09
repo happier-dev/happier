@@ -3,7 +3,9 @@ import { ExternalActionRequestEnvelopeV1Schema } from './externalActionApi.js';
 import { openExternalActionRequestV2, sealExternalActionRequestV2 } from './externalActionEncryption.js';
 import { computeExternalActionRequestEnvelopeDigestV1, isExternalActionAuthorizationBoundToEnvelope } from './externalActionExecutionAuthorization.js';
 import { projectExternalActionMachineRuntimeDemandV1 } from './actionSpecs.js';
-import { sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
+
+const predecessorPolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 describe('Workflow preset preparation transport', () => {
   it.each(['plain', 'e2ee'] as const)('binds the selected revision and pool controller to the %s root', mode => {
@@ -21,7 +23,7 @@ describe('Workflow preset preparation transport', () => {
     const seal = (preparation: typeof workflowPreparation) => {
       const selectedTarget = { ...target, machineId: preparation.acquisition.controller.machineId,
         project: { ...target.project, machineId: preparation.acquisition.controller.machineId } };
-      const params = { binding: { ...binding, target: selectedTarget }, input, workflowPreparation: preparation, material,
+      const params = { binding: { ...binding, target: selectedTarget }, input, workflowPreparation: preparation, material, writePolicy: predecessorPolicy,
         randomBytes: (length: number) => new Uint8Array(length).fill(2), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 };
       return mode === 'plain' ? ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId,
         target: selectedTarget, input, workflowPreparation: preparation }) : sealExternalActionRequestV2(params);

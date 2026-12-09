@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import nacl from 'tweetnacl';
@@ -76,7 +77,7 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
     const rootInput = getActionSpec(binding.actionId).inputSchema.parse(options.rootInput ?? job.input);
     const envelope = encryptionMode === 'plain'
         ? ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target: binding.target, input: rootInput })
-        : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: rootInput,
+        : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: rootInput,
             material: { type: 'dataKey', machineKey }, randomBytes: nacl.randomBytes });
     const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(envelope);
     const deploymentPreparationAdmission = projectDeploymentPreparationAdmissionV1(binding.actionId, rootInput);

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
@@ -416,7 +417,7 @@ describe("managed acquisition durable authority", () => {
         const original = ExternalActionRetainedWorkflowRootV1Schema.parse(retainedWorkflowRoot);
         if (original.envelope.v !== 1) throw new Error('plain_original_root_required');
         const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(19) };
-        const encrypted = { binding: original.binding, envelope: sealExternalActionRequestV2({
+        const encrypted = { binding: original.binding, envelope: sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             binding: original.binding, input: original.envelope.input, workflowPreparation: original.envelope.workflowPreparation,
             material, randomBytes: length => new Uint8Array(length).fill(7), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         }) };

@@ -2,7 +2,8 @@ import { projectExternalActionMachineRuntimeDemandV1, readExternalActionMachineR
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { describe, expect, it } from 'vitest';
-import { sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '../crypto/accountScopedCipherEnvelope.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { computeWorkspaceSyncPolicyDigest } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import {
@@ -34,6 +35,8 @@ import {
   prepareExternalActionResponseV2,
 } from './externalActionEncryption.js';
 
+const predecessorPolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+
 const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
 const binding = {
   serverIdentityId: 'srv_test', accountId: 'account-1',
@@ -44,6 +47,61 @@ const binding = {
 const randomBytes = (length: number) => new Uint8Array(length).fill(2);
 
 describe('whole external Action encryption', () => {
+  it('round-trips an encrypted request and reply after Account key rotation', () => {
+    const rotated = {
+      ...material,
+      contentRoot: new Uint8Array(32).fill(17),
+      predecessorReadOnly: true as const,
+    };
+    const input = { sessionId: 'session-1', text: 'continue' };
+    const current = { type: 'contentRoot' as const, contentRoot: rotated.contentRoot };
+    const options = { binding, material: rotated, randomBytes,
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 };
+    const currentPolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+    const request = sealExternalActionRequestV2({ ...options, input, writePolicy: currentPolicy });
+    expect(request.payload.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)).toBe(true);
+    expect(openExternalActionRequestV2({ ...options, material, envelope: request })).toBeNull();
+    expect(openExternalActionRequestV2({ ...options, material: current, envelope: request })).toEqual({ input });
+
+    const execution = { ok: true, result: { status: 'sent' } };
+    const { response } = prepareExternalActionResponseV2({ ...options, material: current, request, execution,
+      executedMachineId: binding.target.machineId });
+    expect(response.payload.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)).toBe(true);
+    expect(openExternalActionResponseV2({ ...options, material, request, envelope: response })).toBeNull();
+    expect(openExternalActionResponseV2({ ...options, request, envelope: response })).toEqual(execution);
+  });
+  it('keeps already-sealed predecessor exchanges readable after rotation', () => {
+    const input = { sessionId: 'session-1', text: 'continue' };
+    const options = { binding, material, randomBytes,
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 };
+    const request = sealExternalActionRequestV2({ ...options, input, writePolicy: predecessorPolicy });
+    const execution = { ok: true, result: { status: 'sent' } };
+    const { response } = prepareExternalActionResponseV2({ ...options, request, execution,
+      executedMachineId: binding.target.machineId });
+    const retained = { ...material, contentRoot: new Uint8Array(32).fill(17), predecessorReadOnly: true as const };
+
+    expect(openExternalActionRequestV2({ ...options, material: retained, envelope: request })).toEqual({ input });
+    expect(openExternalActionResponseV2({ ...options, material: retained, request, envelope: response })).toEqual(execution);
+    expect(() => sealExternalActionRequestV2({ ...options, material: retained, input, writePolicy: predecessorPolicy }))
+      .toThrow(expect.objectContaining({ code: 're_link_required' }));
+  });
+
+  it('uses the independent invocation key for both sides of an invocation exchange', () => {
+    const input = { sessionId: 'session-1', text: 'continue' };
+    const options = { binding, material, randomBytes,
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 };
+    const request = sealExternalActionRequestV2({ ...options, input, writePolicy: 'invocation' });
+    const execution = { ok: true, result: { status: 'sent' } };
+    const { response } = prepareExternalActionResponseV2({ ...options, request, execution,
+      executedMachineId: binding.target.machineId });
+    const accountRoot = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(17) };
+
+    expect(openExternalActionRequestV2({ ...options, envelope: request })).toEqual({ input });
+    expect(openExternalActionRequestV2({ ...options, material: accountRoot, envelope: request })).toBeNull();
+    expect(openExternalActionResponseV2({ ...options, request, envelope: response })).toEqual(execution);
+    expect(openExternalActionResponseV2({ ...options, material: accountRoot, request, envelope: response })).toBeNull();
+  });
+
   it('binds the selected GitHub App repository outside the sealed Project Open input', () => {
     const openBinding = { ...binding, actionId: 'projects.open' };
     const input = { serverId: 'srv_test', machineId: 'machine-1',
@@ -51,7 +109,7 @@ describe('whole external Action encryption', () => {
         repository: { nameWithOwner: 'Acme/repository' }, protocol: 'https' } },
       materialization: { kind: 'clone', destinationParentPath: '/workspaces', destinationDirectoryName: 'repository',
         authentication: 'connected_account', gitHubApp: { installationId: 'installation', repositoryId: 99 } } };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const envelope = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: openBinding, input, material, randomBytes });
     expect(envelope.gitHubAppCloneSelection).toEqual({ installationId: 'installation', repositoryId: 99 });
     const open = (candidate: unknown) => openExternalActionRequestV2({
@@ -67,7 +125,7 @@ describe('whole external Action encryption', () => {
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
       sessionPlacement: { kind: 'machine', target: { serverId: 'srv_test', machineId: 'machine-1' },
         projectFiles: { kind: 'git_clone', gitHubApp: { installationId: 'installation', repositoryId: 99 } } } };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const envelope = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: spawnBinding, input, material, randomBytes });
     expect(envelope.gitHubAppCloneSelection).toEqual({ installationId: 'installation', repositoryId: 99 });
     const open = (candidate: unknown) => openExternalActionRequestV2({
@@ -81,7 +139,7 @@ describe('whole external Action encryption', () => {
     const readBinding = { ...binding, actionId: 'discussion.read' };
     const anchorTask = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-a', binding.accountId) };
     const input = { anchorTask, throughSeq: 2 };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: readBinding, input, material, randomBytes });
     const open = (envelope: unknown) => openExternalActionRequestV2({
       projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding: readBinding, material,
@@ -96,7 +154,7 @@ describe('whole external Action encryption', () => {
   it('carries an authored primary Team for signed spawn and rejects a substituted Team', () => {
     const spawnBinding = { ...binding, actionId: 'session.spawn_new' };
     const input = { primaryTeamId: 'authored-team' };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: spawnBinding, input, material, randomBytes });
     expect(request.projectSessionDefaultsAdmission).toEqual({ primaryTeamId: input.primaryTeamId });
     const open = (envelope: unknown) => openExternalActionRequestV2({
@@ -111,7 +169,7 @@ describe('whole external Action encryption', () => {
   it('seals an own-Machine terminal read byte-identically to the envelope before the session operand', () => {
     const readBinding = { ...binding, actionId: 'machines.terminal.read' };
     const input = { serverId: 'srv_test', machineId: 'machine-1', terminalId: 'terminal-a', byteOffset: 0 };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: readBinding, input, material, randomBytes });
     // Sealed by the protocol at ebf567707ae^ with the same binding, input, key and random bytes.
     expect(JSON.stringify(request)).toBe(JSON.stringify({"v":2,"requestId":"reused-request","target":{"kind":"machine","machineId":"machine-1"},"payload":{"t":"encrypted","c":"oRsCAgICAgICAgICAgICAgICAgICAgICAgJZ6a5+zxn1dFLcN0DF0LBhYSlqvdQsh7auPpzc6LwEN3wHishhXaCA9b8mfO6x59ZiiI5R4qTcs8W3XOt40iioBGO1rb0HC7IoEmrIJ5KlhEk8StQWdpYLu/uxxO/RWm55Ordzd4Lde+d8ZQ39wnyAVh44hsUAJHNhT16a3jKEwHVlhKTF2JuHMN17l19mJpsPHeNccK+YLEY8VOOFsAEMZQvOeLROsdPrus/f1dq6Ms8amlzO+9PBrP5kqK1xzhhD1NxEPUXwZuHbKfUrBF4XUHA37cS4HfY3VNy0DYtRa7s39pyrzcvExGy7jtbCbyFZb9VFtAcOVKmvy69yb8Pci0tU2e0hBEGkVqVrqR23K27s2Qke6iCD3iT43FmJwaEqCQYGIoDetLNbmAAIFXaDM8rnEBbwMhSHenrg64h9PdvBPO3OvBaT8tI8MQc5aEq2kkmXvQ8HeFtINlldTAU75tTxywppnN6d8JxlsiRb"}}));
@@ -123,7 +181,7 @@ describe('whole external Action encryption', () => {
   it('carries the terminal session operand only when the sender opts in, and rejects a substituted terminal', () => {
     const readBinding = { ...binding, actionId: 'machines.terminal.read' };
     const input = { serverId: 'srv_test', machineId: 'machine-1', terminalId: 'terminal-a', byteOffset: 0 };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: readBinding, input, material, randomBytes, terminalSession: true });
     expect(request.terminalId).toBe('terminal-a');
     const open = (envelope: unknown) => openExternalActionRequestV2({
@@ -131,7 +189,7 @@ describe('whole external Action encryption', () => {
     expect(open(request)).toEqual({ input });
     expect(open({ ...request, terminalId: 'terminal-b' })).toBeNull();
     // Writes never carry the operand, even when the sender opts in.
-    expect(sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    expect(sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: { ...binding, actionId: 'machines.terminal.write' }, terminalSession: true,
       input: { serverId: 'srv_test', machineId: 'machine-1', terminalId: 'terminal-a', event: { t: 'text', data: 'x' } },
       material, randomBytes })).not.toHaveProperty('terminalId');
@@ -140,7 +198,7 @@ describe('whole external Action encryption', () => {
   it('keeps the finite theme-content read intent inside its authenticated requester envelope', () => {
     const themeBinding = { ...binding, actionId: 'registries.items.read' };
     const input = { kind: 'theme', sourceId: 'private-open-vsx', itemId: 'sample/palette' };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: themeBinding, input, registryThemeContent: true, material, randomBytes });
     expect(Reflect.has(request, 'registryThemeContent')).toBe(false);
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
@@ -152,7 +210,7 @@ describe('whole external Action encryption', () => {
     const prepareBinding = { ...binding, actionId };
     const input = { homeId: binding.serverIdentityId, id: 'private-preset', expectedRevision: 7,
       ...(actionId === 'machines.presets.prepare' ? { machineId: 'machine-1' } : {}) };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: prepareBinding, input, material, randomBytes });
     expect(request).toMatchObject({ presetPreparationAdmission: input });
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
@@ -162,7 +220,7 @@ describe('whole external Action encryption', () => {
       expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         envelope: { ...request, presetPreparationAdmission: changed }, binding: prepareBinding, material })).toBeNull();
     }
-    const ordinary = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const ordinary = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding, input: { sessionId: 'session', text: 'message' }, material, randomBytes });
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       envelope: { ...ordinary, presetPreparationAdmission: input }, binding, material })).toBeNull();
@@ -173,7 +231,7 @@ describe('whole external Action encryption', () => {
       details: { review: { actionArgs: { browserSessionId: 'owner-session', viewId: 'view' },
         preview: { summary: 'Restart web, then start serve-web-private-command' } }, reviewDigest: 'D'.repeat(43) } };
     const reviewBinding = { ...binding, actionId: 'browser.view.open' };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: reviewBinding, input: { browserSessionId: 'owner-session', viewId: 'view' }, material, randomBytes });
     const prepared = prepareExternalActionResponseV2({ binding: reviewBinding, request, executedMachineId: 'machine-1',
       execution, material, randomBytes });
@@ -200,7 +258,7 @@ describe('whole external Action encryption', () => {
         config: { path: '/private/repository' }, credentialBindings: [],
         sources: [{ kind: 'dump', sourceId: 'database', service: 'postgres', consistency: 'logical' }],
         ownership: { environmentId: 'environment', prefix: 'private-owner-prefix' }, retention: { kind: 'keepEverything' } } };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const envelope = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: root, input, material, randomBytes });
     expect(envelope.deploymentNativeAdmission).toMatchObject({ kind: 'backupConfigure', actionId: root.actionId,
       environmentId: input.environmentId, expectedRevision: 2, intent: 'save', receiverMachineId: 'receiver' });
@@ -222,7 +280,7 @@ describe('whole external Action encryption', () => {
   it('binds Browser Session routing to the sealed operands before execution', () => {
     const browserBinding = { ...binding, actionId: 'browser.view.open' };
     const input = { browserSessionId: 'owner-session', viewId: 'view' };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: browserBinding, input, material, randomBytes });
     expect(request).toMatchObject({ browserSessionId: 'owner-session' });
     const open = (envelope: unknown) => openExternalActionRequestV2({
@@ -237,6 +295,7 @@ describe('whole external Action encryption', () => {
     const stop = { ...binding, actionId: 'deployments.cancel' };
     const input = { serverId: binding.serverIdentityId, environmentId: 'environment', deploymentId: 'receipt', expectedReceiptRevision: 2 };
     const request = sealExternalActionRequestV2({
+      writePolicy: predecessorPolicy,
       projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: stop, input, material, randomBytes,
     });
     const open = (envelope: unknown) => openExternalActionRequestV2({
@@ -268,7 +327,7 @@ describe('whole external Action encryption', () => {
         targetLinkId: 'link', expectedTargetLinkRevision: 2 }
       : { serverId: 'home', environmentId: 'environment', expectedRevision: 2,
         set: [{ purpose: 'variable', name: 'PUBLIC_LABEL', phase: 'runtime', source: { kind: 'value', value: 'private-value' } }], remove: [] };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: bindingRequest, input, material, randomBytes });
     expect(request.deploymentMetadataEnvironmentId).toBe(input.environmentId);
     expect(JSON.stringify(request)).not.toContain('private-value');
@@ -287,7 +346,7 @@ describe('whole external Action encryption', () => {
     const open = (envelope: ReturnType<typeof sealExternalActionRequestV2>) => openExternalActionRequestV2({
       projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding: observer, material,
     });
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: observer, input, material, randomBytes });
     expect(open(request)).toEqual({ input });
     expect.soft(request.deploymentMetadataReceiptId).toBe(input.deploymentId);
@@ -299,7 +358,7 @@ describe('whole external Action encryption', () => {
   it('keeps managed guest diagnostics encrypted while binding its exact resource for admission', () => {
     const recoveryBinding = { ...binding, actionId: 'machines.managed.inspect' };
     const input = { homeId: 'home', managedId: 'resource', includeGuestDiagnostics: true };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: recoveryBinding, input, material, randomBytes });
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: recoveryBinding, input, material, randomBytes });
     expect(request.managedAdmission).toEqual({ actionId: recoveryBinding.actionId,
       input: { homeId: input.homeId, managedId: input.managedId } });
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding: recoveryBinding, material })).toEqual({ input });
@@ -315,7 +374,7 @@ describe('whole external Action encryption', () => {
     { actionId: 'session.message.send', expected: 'required' },
     { actionId: 'daemon.filesystem.readFile', expected: 'required' },
   ] as const)('admits sealed runtime demand only for a declared finite root: $actionId', ({ actionId, expected }) => {
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const envelope = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: { ...binding, actionId }, input: { rootPath: '/work', path: '.', message: 'private' }, material, randomBytes });
     const projected = { ...envelope, machineRuntimeDemand: 'required' as const };
     expect(readExternalActionMachineRuntimeDemandV1(actionId, projected)).toBe(expected);
@@ -335,7 +394,7 @@ describe('whole external Action encryption', () => {
     { actionId: 'daemon.filesystem.listDirectory', target: binding.target, input: { rootPath: '/work', path: '.' }, demanded: false },
   ])('projects only explicit pre-effect runtime demand for $actionId ($demanded)', ({ actionId, target, input, demanded }) => {
     const root = { ...binding, actionId, target };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: root, input, material, randomBytes });
+    const envelope = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: root, input, material, randomBytes });
     expect(envelope).toMatchObject(demanded ? { machineRuntimeDemand: 'required' } : {});
     if (!demanded) expect(envelope).not.toHaveProperty('machineRuntimeDemand');
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: root, envelope, material })?.input).toEqual(input);
@@ -359,7 +418,7 @@ describe('whole external Action encryption', () => {
               expected: { kind: 'absent' }, value: { runsOn: { kind: 'workers', destination: { kind: 'machine', machineId: binding.target.machineId } }, unavailable: 'fail' } } }
           : { machineId: binding.target.machineId, targetId: 'project-service:web', workspace,
             declaration: { workspaceRefId: workspace.workspaceId, selection: { kind: 'manifest', name: 'web' } } };
-      const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: preparationBinding, input, material, randomBytes });
+      const envelope = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: preparationBinding, input, material, randomBytes });
       expect(envelope).toMatchObject({ workspaceSyncAdmission: {
         sourceMachineId: workspace.machineId, sourceWorkspaceRefId: workspace.workspaceId } });
       expect(JSON.stringify(envelope)).not.toContain('/private/');
@@ -383,7 +442,7 @@ describe('whole external Action encryption', () => {
         managedId: 'private-managed-identity', controller: { machineId: 'private-controller', installationId: 'private-installation' },
         rootPath: '/guest/private-path' },
     };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const envelope = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: sourceBinding, input, material, randomBytes });
     expect(envelope).toMatchObject({ projectSourceCheckoutId: input.checkout.workspaceId });
     expect(JSON.stringify(envelope)).not.toMatch(/private-(?:path|controller|installation|managed-identity)/u);
@@ -398,7 +457,7 @@ describe('whole external Action encryption', () => {
     const linkBinding = { ...binding, actionId: 'deployments.targets.link' };
     const input = { serverId: binding.serverIdentityId, environmentId: 'admitted-environment',
       provider: { private: 'sealed-provider-content' } };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: linkBinding, input, material, randomBytes });
+    const envelope = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: linkBinding, input, material, randomBytes });
     expect(Reflect.get(envelope, 'deploymentLinkEnvironmentId')).toBe(input.environmentId);
     expect(JSON.stringify(envelope)).not.toContain('sealed-provider-content');
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding: linkBinding, material })).toEqual({ input });
@@ -417,7 +476,7 @@ describe('whole external Action encryption', () => {
         kind, ...(kind === 'create_relationship' ? { mode: 'keep_both_in_sync', flushBeforeCommit: true } : {}),
         ...(kind === 'relationship' ? { relationshipId: 'existing-relationship', flushBeforeCommit: true }
           : { contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } }) } } };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: syncBinding, input, material, randomBytes });
+    const envelope = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: syncBinding, input, material, randomBytes });
     expect(envelope).toMatchObject({ workspaceSyncAdmission: {
       sourceMachineId: 'source-machine', sourceWorkspaceRefId: 'source-workspace',
       ...(kind === 'relationship' ? { relationshipId: 'existing-relationship' } : {}) } });
@@ -443,7 +502,7 @@ describe('whole external Action encryption', () => {
             policyDigest: 'ecf40d098d4b8ace3d0f51cb9e3fa9bea4b3b1f975afb51ed60e6e157d44c8de' }, flushBeforeCommit: true },
       },
     };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const envelope = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: syncBinding, input, material, randomBytes });
     expect(envelope.workspaceSyncAdmission).toEqual({
       sourceMachineId: input.machineId,
@@ -456,13 +515,13 @@ describe('whole external Action encryption', () => {
     const operationBinding = { ...binding, actionId: 'action.operations.get' };
     const input = { serverId: binding.serverIdentityId, machineId: binding.target.machineId,
       operationId: 'original-operation', environmentId: 'selected-environment' };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: operationBinding, input, material, randomBytes });
+    const envelope = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: operationBinding, input, material, randomBytes });
     expect(envelope.deploymentNativeAdmission).toEqual({ environmentId: input.environmentId });
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding: operationBinding, material })).toEqual({ input });
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: { ...envelope,
       deploymentNativeAdmission: { environmentId: 'another-environment' } }, binding: operationBinding, material })).toBeNull();
     const { environmentId: _environmentId, ...ordinary } = input;
-    const ordinaryEnvelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: operationBinding, input: ordinary, material, randomBytes });
+    const ordinaryEnvelope = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: operationBinding, input: ordinary, material, randomBytes });
     expect(ordinaryEnvelope.deploymentNativeAdmission).toBeUndefined();
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: ordinaryEnvelope, binding: operationBinding, material })).toEqual({ input: ordinary });
   });
@@ -472,18 +531,18 @@ describe('whole external Action encryption', () => {
     const apiTokenContentAccess = { contentPublicKey: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
       wrappingSecret: 'AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI' };
     const args = { binding: deploymentBinding, input, material, randomBytes, apiTokenContentAccess };
-    const envelope = sealExternalActionRequestV2({ ...args, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+    const envelope = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, ...args, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding: deploymentBinding, material }))
       .toEqual({ input, apiTokenContentAccess });
     expect(JSON.stringify(envelope)).not.toContain(apiTokenContentAccess.wrappingSecret);
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding: { ...deploymentBinding, credentialId: '00000000-0000-4000-8000-000000000002' }, material })).toBeNull();
-    const ordinaryEnvelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, ...args, binding });
+    const ordinaryEnvelope = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, ...args, binding });
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: ordinaryEnvelope, binding, material }))
       .toEqual({ input, apiTokenContentAccess });
     expect(JSON.stringify(ordinaryEnvelope)).not.toContain(apiTokenContentAccess.wrappingSecret);
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: ordinaryEnvelope,
       binding: { ...binding, credentialId: '00000000-0000-4000-8000-000000000002' }, material })).toBeNull();
-    expect(() => sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, ...args, binding: {
+    expect(() => sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, ...args, binding: {
       serverIdentityId: binding.serverIdentityId, accountId: binding.accountId, actionId: deploymentBinding.actionId,
       requestId: binding.requestId, target: binding.target, authentication: { kind: 'account', tokenEpoch: 1 },
     } })).toThrow();
@@ -519,7 +578,7 @@ describe('whole external Action encryption', () => {
       ? { ...base, domainId: 'domain-a', expectedRevision: 1, expectedDomainRevision: 1, targetLinkId: 'runtime',
         expectedTargetLinkRevision: 1, contentArtifactId: 'domain-content', contentHeaderVersion: 1, contentBodyVersion: 1 }
       : { ...base, domainId: 'domain-a', expectedRevision: 1, expectedDomainRevision: 1 };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: nativeBinding, input, material, randomBytes });
+    const envelope = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: nativeBinding, input, material, randomBytes });
     expect(envelope).toMatchObject({ deploymentNativeAdmission: { environmentId: input.environmentId } });
     expect(envelope.deploymentNativeAdmission).toEqual(projectDeploymentNativeAdmissionV1(actionId, input));
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding: nativeBinding, material })).toEqual({ input });
@@ -548,7 +607,7 @@ describe('whole external Action encryption', () => {
     const { resourceContinuation } = ExternalActionRequestEnvelopeV1Schema.parse(plain);
     const args = { binding: { ...binding, actionId: 'machines.services.logs.read' }, input,
       resourceContinuation, material, randomBytes };
-    const request = sealExternalActionRequestV2({ ...args, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, ...args, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding: args.binding, material }))
       .toEqual({ input, resourceContinuation });
     expect(ExternalActionRequestEnvelopeV1Schema.safeParse({ ...plain, resourceContinuation: {
@@ -578,7 +637,7 @@ describe('whole external Action encryption', () => {
   it('binds encrypted shared quota reads to the exact Team share', () => {
     const quotaBinding = { ...binding, actionId: 'connectedServices.quota.get' };
     const input = { teamCredential: { resourceId: 'approved-share' } };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: quotaBinding, input, material, randomBytes });
     expect(request.teamCredentialResourceId).toBe('approved-share');
     const open = (envelope: typeof request) => openExternalActionRequestV2({
@@ -592,7 +651,7 @@ describe('whole external Action encryption', () => {
   it('binds encrypted Discussion repair admission to the exact root Discussion', () => {
     const discussionBinding = { ...binding, actionId: 'discussion.get' };
     const input = { discussionId: 'discussion-a' };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: discussionBinding, input, material, randomBytes });
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: discussionBinding, input, material, randomBytes });
     expect(request).toMatchObject({ discussionId: input.discussionId });
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding: discussionBinding, material })).toEqual({ input });
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: { ...request, discussionId: 'discussion-b' },
@@ -618,7 +677,7 @@ describe('whole external Action encryption', () => {
     const { resourceContinuation } = ExternalActionRequestEnvelopeV1Schema.parse(plain);
     const args = { binding: { ...binding, actionId: 'machines.services.logs.read' }, input,
       resourceContinuation, material, randomBytes };
-    const request = sealExternalActionRequestV2({ ...args, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, ...args, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
     expect(request).not.toHaveProperty('resourceContinuation');
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding: args.binding, material }))
       .toEqual({ input, resourceContinuation });
@@ -635,7 +694,7 @@ describe('whole external Action encryption', () => {
       managed: { homeId: 'home', managedId: 'resource' } } },
   ])('binds the exact $actionId recovery resource without disclosing other operands', ({ actionId, input }) => {
     const recoveryBinding = { ...binding, actionId };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: recoveryBinding, input, material, randomBytes });
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: recoveryBinding, input, material, randomBytes });
     const projected = 'managed' in input ? { ...input.managed, ...('operationId' in input ? { operationId: input.operationId } : {}) }
       : input;
     expect(request.managedAdmission).toEqual({ actionId, input: projected });
@@ -657,7 +716,7 @@ describe('whole external Action encryption', () => {
   it('binds only exact Environment app-update demand and rejects substituted or missing admission', () => {
     const appBinding = { ...binding, actionId: 'registries.updates.check' };
     const input = { kind: 'app', environments: [{ environmentId: 'instantiated', expectedRevision: 3 }] };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: appBinding, input, material, randomBytes });
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: appBinding, input, material, randomBytes });
     expect(request).toMatchObject({ registryAppUpdateAdmission: { environments: input.environments } });
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding: appBinding, material })).toEqual({ input });
     for (const replacement of [{ environments: [{ environmentId: 'other', expectedRevision: 3 }] },
@@ -669,7 +728,7 @@ describe('whole external Action encryption', () => {
     const { registryAppUpdateAdmission: _admission, ...missing } = request;
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: missing, binding: appBinding, material })).toBeNull();
     const skillInput = { kind: 'skill', keys: ['skill'] };
-    const skillRequest = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: appBinding, input: skillInput, material, randomBytes });
+    const skillRequest = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: appBinding, input: skillInput, material, randomBytes });
     expect(skillRequest).not.toHaveProperty('registryAppUpdateAdmission');
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: skillRequest, binding: appBinding, material })).toEqual({ input: skillInput });
   });
@@ -689,7 +748,7 @@ describe('whole external Action encryption', () => {
     for (const createInput of [input, { ...preparedMetadata, controllerMachineId: binding.target.machineId,
       contentArtifactId: 'independent-content', contentHeaderVersion: 1, contentBodyVersion: 1,
       copyPlan: { bindings: [] }, copyIntentCommitment: 'A'.repeat(43) }]) {
-      const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: createBinding, input: createInput, material, randomBytes });
+      const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: createBinding, input: createInput, material, randomBytes });
       expect(request).toMatchObject({ deploymentPreparationAdmission: admission });
       expect(JSON.stringify(request)).not.toContain('private-copy-value');
       expect(JSON.stringify(request)).not.toContain('PRIVATE_VALUE');
@@ -712,7 +771,7 @@ describe('whole external Action encryption', () => {
       baseCommit: 'a'.repeat(40), environmentId: 'staging' };
     const admission = { operation: 'prepare', source: { id: 'source', revision: 1 },
       workspace: { kind: 'workspace-ref', id: 'workspace' }, environment: { id: 'staging' } };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: prepareBinding, input, material, randomBytes });
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: prepareBinding, input, material, randomBytes });
     expect(request).toMatchObject({ deploymentPreparationAdmission: admission });
     expect(JSON.stringify(request)).not.toContain('private/project');
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding: prepareBinding, material })).toEqual({ input });
@@ -741,7 +800,7 @@ describe('whole external Action encryption', () => {
       } }],
     }] });
     const setupBinding = { ...binding, actionId: 'machines.setup.apply' };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: setupBinding, input, material, randomBytes });
     const admission = { operation: 'setup' as const, deployments: [], machineTargets: [root.machineId],
       connectorGrants: [{ machineId: root.machineId, grantRef }] };
@@ -775,7 +834,7 @@ describe('whole external Action encryption', () => {
         ? MachineSetupApplyInputV1Schema.parse({ ...root, targets: [{ ...root, sources, desiredRevision: 0, recipePlans: [], appChildren: [child] }] })
         : MachineSetupCombinedPlanInputV1Schema.parse({ ...root, targets: [{ ...root, mode: 'effects', sources, appChildren: [child] }] });
       const setupBinding = { ...binding, actionId };
-      const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: setupBinding, input, material, randomBytes });
+      const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: setupBinding, input, material, randomBytes });
       const reference = { machineId: root.machineId, environment: { id: 'staging', revision: 4 },
         target: { id: 'runtime', revision: 2 }, candidate: { contentArtifactId: 'candidate', contentHeaderVersion: 2, contentBodyVersion: 3 } };
       const admission = { operation: 'setup', deployments: [reference] };
@@ -792,7 +851,7 @@ describe('whole external Action encryption', () => {
       const { deploymentPreparationAdmission: _admission, ...missing } = request;
       expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: missing, binding: setupBinding, material })).toBeNull();
       const plainSetup = { ...root, targets: input.targets.map(({ appChildren: _children, ...target }) => target) };
-      const ordinary = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: setupBinding, input: plainSetup, material, randomBytes });
+      const ordinary = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: setupBinding, input: plainSetup, material, randomBytes });
       if (actionId === 'machines.setup.apply') expect(ordinary).toMatchObject({ deploymentPreparationAdmission: {
         operation: 'setup', deployments: [], machineTargets: [root.machineId],
       } });
@@ -823,7 +882,7 @@ describe('whole external Action encryption', () => {
         ? MachineSetupApplyInputV1Schema.parse({ ...root, targets: [{ ...root, sources, desiredRevision: 0, recipePlans: [], appChildren: [child] }] })
         : MachineSetupCombinedPlanInputV1Schema.parse({ ...root, targets: [{ ...root, mode: 'effects', sources, appChildren: [child] }] });
       const setupBinding = { ...binding, actionId };
-      const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: setupBinding, input, material, randomBytes });
+      const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: setupBinding, input, material, randomBytes });
       const admission = { operation: 'setup', deployments: [],
         ...(actionId === 'machines.setup.apply' ? {
           machineTargets: [root.machineId],
@@ -849,7 +908,7 @@ describe('whole external Action encryption', () => {
       expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: missing, binding: setupBinding, material })).toBeNull();
       if (actionId === 'machines.setup.plan') {
         const scalarInput = { ...root, mode: 'effects', sources, appChildren: [child] };
-        const scalar = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: setupBinding, input: scalarInput, material, randomBytes });
+        const scalar = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: setupBinding, input: scalarInput, material, randomBytes });
         expect(scalar.deploymentPreparationAdmission).toEqual(admission);
         expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: scalar, binding: setupBinding, material })).toEqual({ input: scalarInput });
         for (const privateValue of ['Private catalog app title', 'private-runtime-value', 'PRIVATE_VALUE', templateRef.ref.repo]) {
@@ -869,7 +928,7 @@ describe('whole external Action encryption', () => {
     const input = { action, input: { operation: 'statement.run', mode: 'read', target,
       statement: { sql: 'SELECT $1', parameters: [{ type: 'text', value: 'private-sql-value' }] } } };
     const readBinding = { ...binding, actionId: 'action.invoke' };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: readBinding, input, material, randomBytes });
     expect(request.deploymentReadAdmission).toEqual({ actionId: 'action.invoke', action,
       environmentId: environment.environmentId, targetLinkId: target.targetLinkId, databaseTarget: target, access: 'read' });
@@ -889,6 +948,7 @@ describe('whole external Action encryption', () => {
     const input = { action: contributedAction, input: { secretToken: 'requester-private-token' } };
     const invokeBinding = { ...binding, actionId: 'action.invoke' };
     const request = sealExternalActionRequestV2({
+      writePolicy: predecessorPolicy,
       projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: invokeBinding, input, material, randomBytes,
     });
@@ -915,6 +975,7 @@ describe('whole external Action encryption', () => {
     expect(phases).toEqual(['contributed_action_admission', 'contributed_action_admission']);
 
     const ordinary = sealExternalActionRequestV2({
+      writePolicy: predecessorPolicy,
       projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding, input: { sessionId: 'session-1', text: 'hello' }, material, randomBytes,
     });
@@ -935,7 +996,7 @@ describe('whole external Action encryption', () => {
         environmentId: 'environment', environmentInstanceId: 'instance', composeService: 'private-service-name',
         serviceId: 'instance/private-service-name' } };
       const readBinding = { ...binding, actionId };
-      const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: readBinding, input, material, randomBytes });
+      const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: readBinding, input, material, randomBytes });
       const { serverId: _serverId, ...routing } = references;
       const admission = { actionId, ...routing, ...operation };
       expect(request).toMatchObject({ deploymentReadAdmission: admission });
@@ -955,7 +1016,7 @@ describe('whole external Action encryption', () => {
     const input = { serverId: binding.serverIdentityId, machineId: binding.target.machineId,
       projectId: 'selected-project', environments: [{ environmentId: 'environment', expectedRevision: 3 }] };
     const readBinding = { ...binding, actionId: 'projects.readiness.read' };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: readBinding, input, material, randomBytes });
     expect(request.deploymentReadAdmission).toEqual({ actionId: readBinding.actionId, machineId: input.machineId,
       projectId: input.projectId, environments: input.environments });
@@ -974,7 +1035,7 @@ describe('whole external Action encryption', () => {
     const input = { serverId: binding.serverIdentityId, environmentId: 'environment', targetLinkId: 'runtime',
       machineId: binding.target.machineId };
     const readBinding = { ...binding, actionId: 'deployments.health.current' };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: readBinding, input, material, randomBytes });
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: readBinding, input, material, randomBytes });
     expect(request.deploymentReadAdmission).toEqual({ actionId: readBinding.actionId,
       environmentId: input.environmentId, targetLinkId: input.targetLinkId, machineId: input.machineId });
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding: readBinding, material })).toEqual({ input });
@@ -987,7 +1048,7 @@ describe('whole external Action encryption', () => {
     }
   });
   it('preserves pre-effect refusal evidence through the encrypted public envelope', () => {
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: {}, material, randomBytes });
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: {}, material, randomBytes });
     const execution = { ok: false as const, effectAttempted: false,
       errorCode: 'target_unavailable', error: 'target_unavailable' };
     const prepared = prepareExternalActionResponseV2({ binding, request, execution, material,
@@ -1000,7 +1061,7 @@ describe('whole external Action encryption', () => {
     const approvalBinding = { ...binding, actionId: 'approval.request.decide' };
     const input = { artifactId: 'private-draft-artifact', decision: 'approve', originServerId: 'device-home',
       narrowedInput: { privateText: 'Never expose this narrowed operand' } };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: approvalBinding, input, material, randomBytes });
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: approvalBinding, input, material, randomBytes });
     expect(request).toMatchObject({ approvalDecisionAdmission: { artifactId: input.artifactId, decision: input.decision } });
     expect(JSON.stringify(request)).not.toContain(input.narrowedInput.privateText);
     expect(JSON.stringify(request)).not.toContain(input.originServerId);
@@ -1015,12 +1076,12 @@ describe('whole external Action encryption', () => {
     // the new signed settlement purpose requires the new admission at Home.
     const { approvalDecisionAdmission: _admission, ...legacy } = request;
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: legacy, binding: approvalBinding, material })).toEqual({ input });
-    const unrelated = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: {}, material, randomBytes });
+    const unrelated = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: {}, material, randomBytes });
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: { ...unrelated,
       approvalDecisionAdmission: { artifactId: input.artifactId, decision: input.decision } }, binding, material })).toBeNull();
   });
   it('reports only the failed opening phase while preserving opaque public refusal', () => {
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, randomBytes, input: { privateInput: 'private-content' } });
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, randomBytes, input: { privateInput: 'private-content' } });
     const failures: unknown[] = [];
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding,
       material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(3) },
@@ -1042,7 +1103,7 @@ describe('whole external Action encryption', () => {
       materializationRef: { machineId: binding.target.machineId, pluginId: 'happier.inspector', materializationId: 'installed' },
     } };
     const input = { privateInput: 'account content' };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, randomBytes, input, pluginInvocation });
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, randomBytes, input, pluginInvocation });
     expect(request.pluginInvocation).toEqual(pluginInvocation);
     expect(JSON.stringify(request)).not.toContain(input.privateInput);
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding, material })).toEqual({ input });
@@ -1051,7 +1112,7 @@ describe('whole external Action encryption', () => {
     const selectedActionInputDigest = 'a'.repeat(43);
     const input = { query: 'read' };
     const params = { projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
-      randomBytes, input, selectedActionInputDigest };
+      writePolicy: predecessorPolicy, randomBytes, input, selectedActionInputDigest };
     const request = sealExternalActionRequestV2(params);
     expect(ExternalActionRequestEnvelopeV2Schema.safeParse({ ...request, selectedActionInputDigest }).success).toBe(false);
     expect(JSON.stringify(request)).not.toContain(selectedActionInputDigest);
@@ -1065,7 +1126,7 @@ describe('whole external Action encryption', () => {
     const resetBinding = { ...binding, actionId: 'session.pending.resetStart.set', target: { kind: 'session' as const, sessionId: 'session' } };
     const input = { sessionId: 'session', localId: 'prepared', reset,
       initialInput: { content: { t: 'encrypted' as const, c: 'private-session-ciphertext' } } };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: resetBinding, input, material, randomBytes });
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: resetBinding, input, material, randomBytes });
     expect(request).toMatchObject({ pendingResetStartAdmission: projectExternalActionPendingResetStartAdmissionV1(input) });
     expect(JSON.stringify(request)).not.toContain('weekly');
     expect(JSON.stringify(request)).not.toContain('private-session-ciphertext');
@@ -1073,7 +1134,7 @@ describe('whole external Action encryption', () => {
     // Strict JSON preserves lone UTF-16 surrogates; digest encoding must not
     // collapse distinct accepted identities into TextEncoder's replacement character.
     const surrogateInput = { ...input, reset: { ...reset, meterId: '\ud800' } };
-    const surrogateRequest = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: resetBinding, input: surrogateInput, material, randomBytes });
+    const surrogateRequest = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: resetBinding, input: surrogateInput, material, randomBytes });
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: { ...surrogateRequest,
       pendingResetStartAdmission: projectExternalActionPendingResetStartAdmissionV1({ ...surrogateInput,
         reset: { ...reset, meterId: '\ufffd' } }) }, binding: resetBinding, material })).toBeNull();
@@ -1095,7 +1156,7 @@ describe('whole external Action encryption', () => {
     const terminal = { ...routing, actionId: 'projects.script.run', authentication: { kind: 'terminal' as const, tokenEpoch: 7 } };
     const account = { ...terminal, authentication: { kind: 'account' as const, tokenEpoch: 7 } };
     const input = { privateCommand: 'caller-owned finite work' };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: terminal, input, material, randomBytes });
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: terminal, input, material, randomBytes });
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding: terminal, material })).toEqual({ input });
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding: account, material })).toBeNull();
     const response = prepareExternalActionResponseV2({ binding: terminal, request,
@@ -1108,7 +1169,7 @@ describe('whole external Action encryption', () => {
     const { credentialId: _credentialId, ...routing } = binding;
     const accountBinding = { ...routing, authentication: { kind: 'account' as const, tokenEpoch: 7 } };
     const input = { privateStartupInstructions: 'Do not expose this to the Home' };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: accountBinding, input, material, randomBytes });
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: accountBinding, input, material, randomBytes });
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding: accountBinding, material })).toEqual({ input });
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding: { ...accountBinding,
       authentication: { kind: 'account', tokenEpoch: 8 } }, material })).toBeNull();
@@ -1138,7 +1199,7 @@ describe('whole external Action encryption', () => {
       expect(isExternalActionRequestWithinLimit(completeEnvelope)).toBe(true);
 
       const completeBinding = { ...binding, target: completeTarget };
-      const sealed = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      const sealed = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         binding: completeBinding,
         input: completeInput,
         material,
@@ -1162,7 +1223,7 @@ describe('whole external Action encryption', () => {
     const bytes = new TextEncoder().encode(JSON.stringify({ v: 1, requestId: binding.requestId, target, input })).byteLength;
     input.reset.meterId = 'x'.repeat(EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES - bytes);
     const resetBinding = { ...binding, actionId: 'session.pending.resetStart.set', target };
-    const sealed = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: resetBinding, input, material, randomBytes });
+    const sealed = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: resetBinding, input, material, randomBytes });
     expect(isExternalActionRequestWithinLimit(sealed)).toBe(true);
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: sealed, binding: resetBinding, material })).toEqual({ input });
   }, 120_000);
@@ -1187,7 +1248,7 @@ describe('whole external Action encryption', () => {
       ...baseEnvelope,
       target: completeTarget,
     })).toBe(true);
-    expect(() => sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    expect(() => sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: { ...binding, target: completeTarget },
       input: {},
       material,
@@ -1196,7 +1257,7 @@ describe('whole external Action encryption', () => {
   }, 120_000);
 
   it('preserves the complete decoded V1 response budget', () => {
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: {}, material, randomBytes });
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: {}, material, randomBytes });
     const fixedResponseBytes = measureExternalActionResponseEnvelopeUtf8BytesV1({
       v: 1,
       actionId: binding.actionId,
@@ -1231,7 +1292,7 @@ describe('whole external Action encryption', () => {
   }, 30_000);
 
   it('rejects an authenticated response that exceeds the existing decoded response budget', () => {
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: {}, material, randomBytes });
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: {}, material, randomBytes });
     const fixed = measureExternalActionResponseEnvelopeUtf8BytesV1({ v: 1, actionId: binding.actionId,
       requestId: binding.requestId, execution: { ok: true, result: '' } });
     const c = sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'external_action_transport', material, randomBytes,
@@ -1244,7 +1305,7 @@ describe('whole external Action encryption', () => {
 
   it('protects complete input and result and binds a response to exact ciphertext', () => {
     const input = { sessionId: 'session-1', message: 'private request sentinel' };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material, randomBytes });
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material, randomBytes });
     expect(JSON.stringify(request)).not.toContain(input.message);
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding, material })).toEqual({ input });
     const execution = { ok: false as const, errorCode: 'conflict', error: 'private error sentinel',
@@ -1253,22 +1314,22 @@ describe('whole external Action encryption', () => {
       execution, material, randomBytes });
     expect(response.body).not.toContain('sentinel');
     expect(openExternalActionResponseV2({ envelope: response.response, binding, request, material })).toEqual({ ...execution, requestId: binding.requestId });
-    const changed = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: { ...input, message: 'other' }, material, randomBytes });
+    const changed = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: { ...input, message: 'other' }, material, randomBytes });
     expect(openExternalActionResponseV2({ envelope: response.response, binding, request: changed, material })).toBeNull();
-    const resealed = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material,
+    const resealed = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material,
       randomBytes: (length) => new Uint8Array(length).fill(3) });
     expect(openExternalActionResponseV2({ envelope: response.response, binding, request: resealed, material })).toBeNull();
   });
 
   it.each(['serverIdentityId', 'accountId', 'credentialId', 'actionId', 'requestId'] as const)(
     'rejects a different authenticated %s', (field) => {
-      const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: {}, material, randomBytes });
+      const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: {}, material, randomBytes });
       expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding: { ...binding, [field]: 'different' }, material })).toBeNull();
     },
   );
 
   it('rejects target swapping, wrong key, unknown fields and response direction as input', () => {
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: {}, material, randomBytes });
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: {}, material, randomBytes });
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: { ...request, target: { kind: 'session', sessionId: 'other' } }, binding, material })).toBeNull();
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding, material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(1) } })).toBeNull();
     for (const extra of [{ direction: 'response' }, { authority: 'present_user' }]) {
@@ -1280,7 +1341,7 @@ describe('whole external Action encryption', () => {
 
   it('binds every Machine target field inside the encrypted request', () => {
     const projectBinding = { ...binding, target: { ...binding.target, project: { machineId: 'machine-1', directory: '/repo/a', workspaceRefId: 'workspace-1' } } };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: projectBinding, input: {}, material, randomBytes });
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: projectBinding, input: {}, material, randomBytes });
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding: projectBinding, material })).toEqual({ input: {} });
     for (const target of [
       { kind: 'machine' as const, machineId: 'machine-2', project: { ...projectBinding.target.project, machineId: 'machine-2' } },
@@ -1294,7 +1355,7 @@ describe('whole external Action encryption', () => {
   });
 
   it('retains nested stored ciphertext and protects approval results', () => {
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: {}, material, randomBytes });
+    const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: {}, material, randomBytes });
     for (const result of [
       { content: { t: 'encrypted', c: 'stored ciphertext stays byte exact' } },
       { kind: 'approval_request_created', artifactId: 'private-artifact', actionId: binding.actionId },
@@ -1310,7 +1371,7 @@ describe('whole external Action encryption', () => {
 
 
 it('retains a V2 outer-only failure ID only after authenticated request matching', () => {
-  const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+  const request = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
     binding, input: { sessionId: 'session-1', message: 'hello' }, material, randomBytes });
   const execution = { ok: false as const, errorCode: 'target_not_local', error: 'target_not_local' };
   const prepared = prepareExternalActionResponseV2({ binding, request, executedMachineId: 'machine-1', execution, material, randomBytes });

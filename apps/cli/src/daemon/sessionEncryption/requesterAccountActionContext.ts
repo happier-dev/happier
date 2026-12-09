@@ -8,9 +8,10 @@ import type { StoredCredentials } from '@/persistence';
 import type { AccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createRequesterAccountSettingsPublication } from '@/settings/accountSettings/requesterAccountSettingsPublication';
-import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { AccountEncryptionCurrentnessUnavailableError } from '@/api/client/accountEncryptionCurrentness';
 import type { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import type { ResolveExternalActionEncryption } from '../externalActions/executeExternalAction';
 import type { RequesterEnvironmentAccessObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { ExecutionRunNativeOfferedModelReader } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
@@ -146,11 +147,9 @@ export function rebindRequesterAccountActionContext(
 export function createRequesterEncryptionResolver(credentials: StoredCredentials, serverIdentityId: string,
   isCurrent: () => Promise<boolean>): ResolveExternalActionEncryption {
   return async signal => {
-    if (signal?.aborted || !await isCurrent() || !credentials.encryption) return null;
-    const encryption = credentials.encryption;
-    return { serverIdentityId, material: encryption.type === 'legacy'
-      ? { type: 'dataKey' as const, machineKey: resolveAccountContentSecretKey(encryption) }
-      : encryption };
+    if (signal?.aborted || !await isCurrent()) return null;
+    const material = resolveCliAccountScopedCryptoMaterial(credentials);
+    return material ? { serverIdentityId, material: projectExternalActionAccountMaterialV2(material) } : null;
   };
 }
 

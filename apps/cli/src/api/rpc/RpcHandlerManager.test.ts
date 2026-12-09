@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionExecutor, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
@@ -2834,7 +2835,7 @@ describe('RpcHandlerManager external Action cancellation', () => {
     const binding = { actionId: 'browser.diagnostics.snapshot', target, accountId,
       requestId: 'external-action-request', serverIdentityId: 'srv_requester',
       authentication: { kind: 'account' as const, tokenEpoch: 3 } };
-    const envelope = sealExternalActionRequestV2({ binding, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), binding, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       material: outcome === 'invalid_encrypted_envelope' ? { ...material, machineKey: new Uint8Array(32).fill(20) } : material,
       input: { browserSessionId: 'browser-session', viewId: 'browser-view' }, randomBytes: tweetnacl.randomBytes });
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'test-root', binding: { ...binding,

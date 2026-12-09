@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import axios from 'axios';
@@ -127,7 +128,7 @@ it.each([
         const resourceContinuation = method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ
             ? { method, params: { machineId: target.machineId, resource: selected } }
             : { method, params: { machineId: target.machineId, resource: selected, subscriptionId: stream?.id ?? 'held-database' } };
-        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding, input, material, randomBytes: tweetnacl.randomBytes, resourceContinuation })
             : { v: 1 as const, requestId: binding.requestId, target, input, resourceContinuation };
         const admitted = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-home-proof', binding: {

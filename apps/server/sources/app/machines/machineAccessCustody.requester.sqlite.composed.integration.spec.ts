@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
@@ -1291,7 +1292,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             mode: 'mirror_exactly', purpose: 'worker_clean_copy', destinationIntent: 'materialize_from_source_workspace',
             contentPolicy: { ...content, policyDigest: computeWorkspaceSyncPolicyDigest(content) } };
         const envelope = version === 1 ? { v: 1 as const, requestId, target: selectedTarget, input }
-            : sealExternalActionRequestV2({ binding: { serverIdentityId: homeId, accountId: actor.id,
+            : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), binding: { serverIdentityId: homeId, accountId: actor.id,
                 actionId: 'workspace.sync.relationship.create', requestId, target: selectedTarget,
                 authentication: { kind: 'account', tokenEpoch: actor.tokenEpoch } }, input, material, randomBytes: tweetnacl.randomBytes,
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });

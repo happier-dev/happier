@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
@@ -262,7 +263,7 @@ describe('Prepare original admission through preset HTTP and storage', () => {
         await db.managedMachinePreset.create({ data: { id, homeId, custodianAccountId: accountId, name: '',
             launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', ...original }) } });
         const input = { homeId, id, expectedRevision: 0, machineId };
-        const envelope = sealExternalActionRequestV2({ binding: { serverIdentityId: homeId, accountId,
+        const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), binding: { serverIdentityId: homeId, accountId,
             authentication: { kind: 'terminal', tokenEpoch: account.tokenEpoch }, actionId: MACHINE_PRESET_PREPARE_ACTION_ID_V1,
             requestId: 'encrypted-preparation', target: { kind: 'machine', machineId } }, input,
             material: { type: 'dataKey', machineKey: nacl.randomBytes(32) }, randomBytes: nacl.randomBytes,

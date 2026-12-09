@@ -221,7 +221,8 @@ import {
   ConnectedServiceIdSchema,
   readBuiltInLegacyConnectedAccountServiceKeyIngress,
 } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { parseBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
 import { projectProviderAccountUsageSnapshotToConnectedServiceQuotaSnapshotV1 } from '@happier-dev/protocol/connect/accountUsage';
 
@@ -303,7 +304,7 @@ import type {
   RuntimeActionExecute,
 } from '@happier-dev/protocol/actions';
 import { createAccountServerPatIntrospector } from '../auth/accountServerPatIntrospector';
-import { createAccountServerPatEncryptionAccessReader } from '../auth/accountServerPatEncryptionAccess';
+import { createAccountServerPatCurrentnessReader, createAccountServerPatEncryptionAccessReader } from '../auth/accountServerPatEncryptionAccess';
 import { createDaemonPatVerifier } from '../auth/daemonPatVerifier';
 import {
   createDaemonExternalActionContributedApprovalReplay,
@@ -12372,20 +12373,9 @@ export async function startDaemonSessionControlRuntime(
               ...(executeManagedFiniteWake ? { executeManagedFiniteWake } : {}) } : null;
           },
           resolveEncryption: async (signal) => {
-            const credentialMaterial = params.credentials.encryption;
-            if (!credentialMaterial) return null;
-            const material =
-              credentialMaterial.type === 'legacy'
-                ? credentialMaterial.secret.length === 32
-                  ? {
-                      type: 'dataKey' as const,
-                      machineKey: resolveAccountContentSecretKey(credentialMaterial),
-                    }
-                  : null
-                : credentialMaterial.machineKey.length === 32
-                  ? credentialMaterial
-                  : null;
-            if (!material) return null;
+            const credentials = resolveCliAccountScopedCryptoMaterial(params.credentials, 'read');
+            if (!credentials) return null;
+            const material = projectExternalActionAccountMaterialV2(credentials);
             const origin =
               await params.resolveCurrentMachineExecutionOriginContext?.(
                 signal,
@@ -12622,6 +12612,9 @@ export async function startDaemonSessionControlRuntime(
             authority: request.authority, signal: request.signal,
           });
         },
+        readAccountCurrentness: createAccountServerPatCurrentnessReader({
+          get serverBaseUrl() { return params.serverBaseUrl; },
+        }),
         readEncryptionAccess: createAccountServerPatEncryptionAccessReader({
           accountId: externalActionAccountId,
           get serverBaseUrl() { return params.serverBaseUrl; },

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ConnectedServiceUsageSourceV1 } from '@happier-dev/protocol';
 import type { SimulatorPreviewResourceReadResult } from '@/daemon/devices/simulator/adapter';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -2323,7 +2324,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 const binding = { serverIdentityId: homeId, accountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 1 },
                     actionId, requestId: keyFreeCreation && actionId === 'machines.managed.acquire' ? 'private-acquire' : `codec-${actionId}`, target };
                 const envelope = ExternalActionRequestEnvelopeSchema.parse(managedCodec === 'e2ee' || keyFreeCreation
-                    ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: actionInput, material: codecMaterial, randomBytes: tweetnacl.randomBytes })
+                    ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: actionInput, material: codecMaterial, randomBytes: tweetnacl.randomBytes })
                     : { v: 1 as const, requestId: binding.requestId, target, input: actionInput });
                 const authorization = sealManagedControllerActionCodecV1({ authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
                     token: keyFreeCreation && actionId === 'machines.managed.acquire' ? 'private-root' : `root-${actionId}`, binding: {
@@ -3693,7 +3694,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     machineId: 'machine-external-action-ingress',
                 },
             };
-            const protectedRequest = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            const protectedRequest = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: protectedBinding,
                 input: { sessionId: 'session-protected' },
                 material: encryption.material,
@@ -3737,7 +3738,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 serverIdentityId: 'srv_different_home',
                 requestId: 'legacy-protected-action-wrong-home',
             };
-            const wrongHomeRequest = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            const wrongHomeRequest = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: wrongHomeBinding,
                 input: { sessionId: 'session-protected' },
                 material: encryption.material,

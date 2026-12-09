@@ -6,11 +6,10 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 
 import { ExternalActionWorkflowPreparationV1Schema, isExternalActionRequestVersionAllowedForAccountModeV1,
     type ExternalActionSignedAuthenticationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { openExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { openExternalActionRequestV2, type ExternalActionEncryptionMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import type { WorkflowRunStartRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { captureManagedWorkflowProjectFilesSourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 
 export type ManagedPresetAcquireOriginV1 = Readonly<{
@@ -70,7 +69,7 @@ export async function prepareManagedWorkflowPlacementV1(params: Readonly<{
     accountId: string;
     authentication: ExternalActionSignedAuthenticationV1;
     accountEncryptionMode: 'plain' | 'e2ee';
-    material?: Extract<AccountScopedCryptoMaterial, { type: 'dataKey' }>;
+    material?: ExternalActionEncryptionMaterialV2;
     readRetained: (input: { homeId: string; creationRequestId: string }) => Promise<ManagedMachineActionOutputV1<'machines.managed.get'> | null>;
     bindPreset: (input: { homeId: string; id: string }, requestId: string) => Promise<ManagedPresetAcquireOriginV1 | null>;
 }>) {

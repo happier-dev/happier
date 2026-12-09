@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
 import { plainPrivateLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -177,7 +178,7 @@ describe('current Source deployment authority', () => {
                         input: { source: { kind: 'environment', serverId, environmentId },
                             ...(operation === 'list' ? { page: { limit: 6 } } : {}),
                             ...(operation === 'finding' ? { v: 1 } : {}) } };
-                const envelope = sealExternalActionRequestV2({ material, input, randomBytes: nacl.randomBytes,
+                const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, input, randomBytes: nacl.randomBytes,
                     projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                     binding: { accountId, serverIdentityId: serverId, actionId: ACTION_INVOKE_ACTION_ID_V1, target,
                         requestId: crypto.randomUUID(), authentication: { kind: 'account', tokenEpoch: 0 } } });

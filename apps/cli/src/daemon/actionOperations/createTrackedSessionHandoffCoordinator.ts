@@ -560,7 +560,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
               authorization: admittedContinuation.authorization, handoffId, holdTarget: true,
               actionId: SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, input: request, machineId, sourceMachineId: signer.machineId,
               sourceInstallationId: signer.installationId, privateKey: signer.privateKey, serverHttpBaseUrl: boundary.serverHttpBaseUrl,
-              ...(credentials.encryption ? { material: credentials.encryption } : {}), ...(signal ? { signal } : {}),
+              credentials, ...(signal ? { signal } : {}),
             });
             const currentSigner = boundary.readSourceInstallation();
             if (!currentSigner || currentSigner.machineId !== signer.machineId

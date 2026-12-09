@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createHash, randomUUID } from 'node:crypto';
 import nacl from 'tweetnacl';
 import { expect } from 'vitest';
@@ -108,7 +109,7 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
     }>) => {
         const binding = { serverIdentityId: home.serverId, accountId: home.accountId, actionId, requestId, target,
             authentication: { kind: 'account' as const, tokenEpoch: 0 } };
-        const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding, input, material, randomBytes: nacl.randomBytes });
         const minted = await post(bindExternalActionExecutionAuthorizationHttpPathV1(actionId), {
             v: 1, machineId: home.machineId, envelope,

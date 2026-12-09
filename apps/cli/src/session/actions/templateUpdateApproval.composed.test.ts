@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -109,7 +110,7 @@ it.each(['plain', 'e2ee'] as const)('projects a supplied signed Session-agent or
     const prepared = await prepareExternalActionRequesterAccountAuthorizationWithEnvelope({
       actionId: 'template.updates.apply', input, requestId, target, machineId, sourceMachineId: machineId,
       accountId, accountEncryptionMode: mode, tokenEpochHint: 7, token,
-      ...(resource.mode === 'e2ee' ? { material: { type: 'dataKey' as const, machineKey } } : {}),
+      ...(resource.mode === 'e2ee' ? { actionCrypto: { material: { type: 'dataKey' as const, machineKey }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) } } : {}),
       serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: endpoint, installationId,
       privateKey: keys.secretKey, sessionActionOrigin, signal: lifetime.signal });
     const authorization = prepared?.authorization;

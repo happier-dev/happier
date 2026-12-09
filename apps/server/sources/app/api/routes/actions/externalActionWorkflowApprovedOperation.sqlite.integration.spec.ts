@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -228,7 +229,7 @@ it.each(['ask', 'trigger-template', 'e2ee', 'teardown', 'move-link', 'move-link-
             serverIdentityId: server.homeId, accountId: server.accountId, authentication: { kind: 'account', tokenEpoch: server.tokenEpoch },
             actionId, requestId, target,
         } as const;
-        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding, input, material, randomBytes: length => new Uint8Array(randomBytes(length)) })
             : ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId, target, input });
         const workflowActionOrigin = { runId, requestId };
@@ -262,7 +263,7 @@ it.each(['ask', 'trigger-template', 'e2ee', 'teardown', 'move-link', 'move-link-
             const siblingInput = { ...input, requestKey: `${randomUUID()}:link`, replacesLinkId: siblingLink.id,
                 expectedTargetLinkRevision: siblingLink.revision };
             const siblingBinding = { ...binding, requestId: siblingRequestId };
-            const siblingEnvelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            const siblingEnvelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: siblingBinding, input: siblingInput, material, randomBytes: length => new Uint8Array(randomBytes(length)) })
                 : ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: siblingRequestId, target, input: siblingInput });
             const siblingOrigin = { runId, requestId: siblingRequestId };

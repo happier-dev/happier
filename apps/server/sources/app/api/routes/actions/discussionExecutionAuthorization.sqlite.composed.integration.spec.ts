@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createHash, randomUUID } from 'node:crypto';
 import { Server } from 'socket.io';
@@ -201,7 +202,7 @@ describe('signed Account Discussion HTTP admission', () => {
             const material = { type: 'dataKey' as const, machineKey: contentKeys.secretKey };
             const envelope = version === 1
                 ? ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target, input })
-                : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material, randomBytes: tweetnacl.randomBytes });
+                : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material, randomBytes: tweetnacl.randomBytes });
             const deps = createDiscussionActionDeps({ credentials: { token: f.presentUserToken, encryption: null }, serverId,
                 serverHttpBaseUrl: await f.app.listen({ port: 0, host: '127.0.0.1' }), serverIdentityId: serverId,
                 externalActionMachineInstallationId: f.machine.installationId!, externalActionMachineRequestPrivateKey: f.keyPair.secretKey });
@@ -540,7 +541,7 @@ describe('signed Account Discussion HTTP admission', () => {
             }
             const origin = workflowActionOrigin ?? sessionOrigin;
             const buildEnvelope = (rootInput: typeof input) => encrypted
-                ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId, accountId: f.account.id,
+                ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId, accountId: f.account.id,
                     actionId: 'deployments.prepare', requestId: origin.requestId,
                     target: { kind: 'machine', machineId: f.machine.id }, authentication: { kind: 'account', tokenEpoch: 0 } },
                     input: rootInput, material: { type: 'dataKey', machineKey: contentKeys.secretKey }, randomBytes: tweetnacl.randomBytes })
@@ -1139,7 +1140,7 @@ describe('signed Account Discussion HTTP admission', () => {
                 caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
                 sourceTurnId: 'completed-native-turn', callerPermissionMode: 'default',
                 causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' }, requestId: randomUUID() });
-            const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId, accountId: f.account.id,
+            const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId, accountId: f.account.id,
                 actionId, requestId: origin.requestId, target, authentication: { kind: 'account', tokenEpoch: 0 } },
                 input: { creationLocalId: 'native-reviewed-create', firstMessage: { localId: 'native-first', content } },
                 material: { type: 'dataKey', machineKey: contentKeys.secretKey },

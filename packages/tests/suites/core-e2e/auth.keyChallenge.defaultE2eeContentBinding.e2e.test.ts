@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -126,7 +127,7 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
       const homeId = features.data.capabilities.serverIdentity.serverIdentityId;
       const start = (token: string) => {
         const actionId = 'session.spawn_new';
-        const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
           binding: { serverIdentityId: homeId, accountId, authentication: { kind: 'terminal', tokenEpoch: 0 },
             actionId, requestId: randomUUID(), target: { kind: 'machine', machineId } },
           input: { executionTarget: { serverId: homeId, machineId }, directory: { kind: 'path', path: testDir } },

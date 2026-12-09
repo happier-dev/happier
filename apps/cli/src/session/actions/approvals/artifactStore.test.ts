@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import axios from 'axios';
 import { z } from 'zod/mini';
@@ -249,7 +250,7 @@ describe('createCliApprovalsArtifactStore', () => {
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(45) };
     const binding = { serverIdentityId: 'srv_home', accountId: 'requester',
       authentication: { kind: 'terminal' as const, tokenEpoch: 1 }, actionId, requestId: envelope.requestId, target };
-    const wireEnvelope = mode === 'plain' ? envelope : sealExternalActionRequestV2({
+    const wireEnvelope = mode === 'plain' ? envelope : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding, material, input, randomBytes: tweetnacl.randomBytes,
     });

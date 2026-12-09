@@ -121,9 +121,14 @@ export function createClientCredential(token: string) {
       resolved.material.machineKey.fill(0);
     }
   };
+  const rotatedContentKeyFingerprint = async () => {
+    if (!accountXWingPublicKey) return undefined;
+    const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionKeyFingerprintV1');
+    return computeAccountEncryptionMigrateKeyFingerprintV1(decodeBase64(accountXWingPublicKey, 'base64url'));
+  };
   return {
     bearer,
-    encryption: { pins, getMaterial, getMachineMaterial, invalidateMachineMaterial, releaseMachineMaterial,
+    encryption: { pins, getMaterial, getMachineMaterial, invalidateMachineMaterial, releaseMachineMaterial, rotatedContentKeyFingerprint,
       /** Same-token content access stays inside the encrypted request, never an Authorization value.
        * A restricted credential has none to delegate (null); the receiving owner answers with its typed requirement. */
       apiTokenContentAccess: () => {

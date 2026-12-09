@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -173,7 +174,7 @@ it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoi
             ? { method, params: { machineId, resource: selected } }
             : { method, params: { machineId, resource: selected, subscriptionId: 'selected-capture' } };
         const envelope = encryptionMode === 'e2ee'
-            ? { ...sealExternalActionRequestV2({ binding, input, material, resourceContinuation,
+            ? { ...sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), binding, input, material, resourceContinuation,
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes: nacl.randomBytes }),
                 telemetryCollectorCodec: true as const }
             : { v: 1 as const, requestId: binding.requestId, target, input: view === 'queries' ? operand : input, resourceContinuation };

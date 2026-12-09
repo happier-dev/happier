@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import axios, { AxiosError } from 'axios';
@@ -353,7 +354,7 @@ describe('guest Workflow Run through public external Action ingress', () => {
         actionId: 'workflow.run.start' as const, requestId: 'workflow-guest-request', target };
       const envelope = machineMaterial === null
         ? ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target, input: start })
-        : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
           binding, input: start, material: machineMaterial, randomBytes });
       const rootAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-workflow-admission', binding: {
         ...binding, machineId: 'guest', custodianAccountId: 'account', installationId: 'guest-installation',
@@ -396,7 +397,7 @@ describe('guest Workflow Run through public external Action ingress', () => {
         const parentEnvelope = machineMaterial === null
           ? ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target: controllerTarget,
             input: parentStart, workflowPreparation })
-          : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+          : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding: parentBinding, input: parentStart, workflowPreparation, material: machineMaterial, randomBytes });
         const parentRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-controller-root', binding: {
           ...rootAuthorization.binding, machineId: 'controller', installationId: managedCreation.controller.installationId, target: controllerTarget,

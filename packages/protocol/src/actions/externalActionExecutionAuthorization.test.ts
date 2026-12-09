@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { projectExternalActionMachineRuntimeDemandV1 } from './actionSpecs.js';
 import { expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -24,12 +25,14 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeDeploymentEnvironmentUpdateInputDigestV1, computeDeploymentEnvironmentUpdateMetadataDigestV1,
   isDeploymentEnvironmentUpdateNativeAdmissionV1 } from '../deployments/deploymentCandidatePublicationV1.js';
 
+const predecessorPolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+
 it.each(['plain', 'e2ee'] as const)('binds demanded Project defaults operands in the %s envelope', mode => {
   const actionId = 'projects.sessionDefaults.get';
   const target = { kind: 'machine', machineId: 'controller' } as const;
   const input = { projectRef: { serverId: 'srv_home', projectKey: 'selected' }, sourceRef: { serverId: 'srv_home', sourceId: 'source' } };
   const envelope = mode === 'plain' ? { v: 1, requestId: 'project-defaults', target, input } as const
-    : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    : sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: { serverIdentityId: 'srv_home', accountId: 'actor', actionId, requestId: 'project-defaults', target,
         authentication: { kind: 'account', tokenEpoch: 1 } }, input,
       material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) }, randomBytes: n => new Uint8Array(n).fill(2) });
@@ -55,7 +58,7 @@ it.each(['session.spawn_new', 'template.instantiate'] as const)('binds %s defaul
   const input = actionId === 'session.spawn_new' ? creation : { creation };
   for (const mode of ['plain', 'e2ee'] as const) {
     const envelope = mode === 'plain' ? { v: 1, requestId: 'creation-defaults', target, input } as const
-      : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      : sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         binding: { serverIdentityId: 'srv_home', accountId: 'actor', actionId, requestId: 'creation-defaults', target,
           authentication: { kind: 'account', tokenEpoch: 1 } }, input,
         material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) }, randomBytes: n => new Uint8Array(n).fill(2) });
@@ -76,7 +79,7 @@ it.each(['session.spawn_new', 'template.instantiate'] as const)('binds %s defaul
 it.each(['session.spawn_new', 'template.instantiate'] as const)('omits %s Project defaults admission without a selected Project', actionId => {
   const target = { kind: 'machine', machineId: 'controller' } as const;
   const creation = { executionTarget: { serverId: 'srv_home', machineId: target.machineId }, directory: { kind: 'path', path: '/repo' } };
-  const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+  const envelope = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
     binding: { serverIdentityId: 'srv_home', accountId: 'actor', actionId, requestId: 'no-project', target,
       authentication: { kind: 'account', tokenEpoch: 1 } }, input: actionId === 'session.spawn_new' ? creation : { creation },
     material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) }, randomBytes: n => new Uint8Array(n).fill(2) });
@@ -98,7 +101,7 @@ it.each(['plain', 'e2ee'] as const)('retains telemetry native scope across its %
   const target = { kind: 'machine', machineId: 'controller' } as const;
   const input = { serverId: 'srv_home', environmentId: 'environment', expectedRevision: 4, collector: { machineId: 'collector' } };
   const envelope = mode === 'plain' ? { v: 1, requestId: 'telemetry-request', target, input } as const
-    : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    : sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: { serverIdentityId: input.serverId, accountId: 'actor', actionId, requestId: 'telemetry-request', target,
         authentication: { kind: 'account', tokenEpoch: 1 } }, input,
       material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) }, randomBytes: n => new Uint8Array(n).fill(2) });
@@ -149,7 +152,7 @@ it.each([
       runtimeTargetLinkId: 'runtime', domain: null, bindingBlueprints: [], data: [] } } }
       : { patch: { buildMachineId: 'builder' } }) };
   const envelope = mode === 'plain' ? { v: 1, requestId: 'preview-placement', target, input } as const
-    : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    : sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: { serverIdentityId: input.serverId, accountId: 'actor', actionId, requestId: 'preview-placement', target,
         authentication: { kind: 'account', tokenEpoch: 1 } }, input,
       material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) }, randomBytes: n => new Uint8Array(n).fill(2) });
@@ -198,7 +201,7 @@ it.each(['plain', 'e2ee'] as const)('binds ingress preparation to the admitted E
     contentArtifactId: 'current-content', contentHeaderVersion: 1, contentBodyVersion: 1,
     patch: { ingress: { kind: 'cloudflareTunnel' } } };
   const envelope = mode === 'plain' ? { v: 1, requestId: 'ingress-root', target, input } as const
-    : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: 'srv_ingress', accountId: 'actor', actionId,
+    : sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: 'srv_ingress', accountId: 'actor', actionId,
       requestId: 'ingress-root', target, authentication: { kind: 'account', tokenEpoch: 1 } }, input,
       material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) }, randomBytes: n => new Uint8Array(n).fill(2) });
   const native = projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId, envelope });
@@ -228,7 +231,7 @@ it.each(['plain', 'e2ee'] as const)('binds exact Domain public-input custody wit
     targetLinkId: 'runtime', expectedTargetLinkRevision: 1, requestKey: 'request',
     contentArtifactId: 'domain-content', contentHeaderVersion: 1, contentBodyVersion: 1 };
   const envelope = mode === 'plain' ? { v: 1, requestId: 'domain-root', target, input } as const
-    : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: 'srv_domain', accountId: 'actor', actionId,
+    : sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: 'srv_domain', accountId: 'actor', actionId,
       requestId: 'domain-root', target, authentication: { kind: 'account', tokenEpoch: 1 } }, input,
       material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) }, randomBytes: n => new Uint8Array(n).fill(2) });
   const deploymentNativeAdmission = projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId, envelope });
@@ -256,7 +259,7 @@ it.each([
     source: { kind: 'repository' as const, snapshotId: 'backup' }, expectedRevision: 3, mode,
     ...(mode === 'confirm' ? { prepareOperationId: 'prepared-restore' } : {}) };
   const envelope = accountMode === 'plain' ? { v: 1, requestId: 'restore-root', target, input } as const
-    : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: 'srv_restore', accountId: 'owner', actionId,
+    : sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: 'srv_restore', accountId: 'owner', actionId,
       requestId: 'restore-root', target, authentication: { kind: 'account', tokenEpoch: 1 } }, input,
       material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) }, randomBytes: n => new Uint8Array(n).fill(2) });
   const deploymentNativeAdmission = projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId, envelope });
@@ -287,7 +290,7 @@ it.each(['plain', 'e2ee'] as const)('binds native teardown to its explicit Envir
     targetLinkId: 'runtime', expectedTargetLinkRevision: 1, requestKey: 'cleanup', reason: 'manual',
     contentArtifactId: 'cleanup-receipt', contentHeaderVersion: 1, contentBodyVersion: 1 };
   const envelope = mode === 'plain' ? { v: 1, requestId: 'cleanup-root', target, input } as const
-    : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: 'srv_binding', accountId: 'actor', actionId,
+    : sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: 'srv_binding', accountId: 'actor', actionId,
       requestId: 'cleanup-root', target, authentication: { kind: 'account', tokenEpoch: 1 } }, input,
       material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) }, randomBytes: n => new Uint8Array(n).fill(2) });
   const { binding } = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'proof', binding: {
@@ -309,7 +312,7 @@ it.each(['plain', 'e2ee'] as const)('requires a signed exact receipt on Observe 
   const input = { serverId: 'srv_binding', environmentId: 'environment', deploymentId: 'receipt' };
   const authentication = { kind: 'account', tokenEpoch: 1 } as const;
   const envelope = mode === 'plain' ? { v: 1, requestId, target, input } as const
-    : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    : sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: { serverIdentityId: input.serverId, accountId: 'actor', actionId, requestId, target, authentication },
       input, material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) },
       randomBytes: size => new Uint8Array(size).fill(2) });
@@ -335,7 +338,7 @@ it.each(['plain', 'e2ee'] as const)('binds a Link replacement to its exact repla
     targetId: 'own-server', role: 'runtime', targetKind: 'ownServer', ...replacement };
   const authentication = { kind: 'account', tokenEpoch: 1 } as const;
   const envelope = mode === 'plain' ? { v: 1, requestId, target, input } as const
-    : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    : sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: { serverIdentityId: input.serverId, accountId: 'actor', actionId, requestId, target, authentication },
       input, material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) },
       randomBytes: size => new Uint8Array(size).fill(2) });
@@ -359,7 +362,7 @@ it.each(['plain', 'e2ee'] as const)('leaves an ordinary qualified Action outside
   const target = { kind: 'machine', machineId: 'receiver' } as const;
   const input = { action: { pluginId: 'acme.reviewed-picker', localId: 'assign' }, input: { issue: 'ISSUE-42', assignee: 'alice' } };
   const envelope = mode === 'plain' ? { v: 1, requestId: 'ordinary-root', target, input } as const
-    : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    : sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: { serverIdentityId: 'srv_binding', accountId: 'actor', actionId, requestId: 'ordinary-root', target,
         authentication: { kind: 'account', tokenEpoch: 1 } }, input,
       material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) }, randomBytes: n => new Uint8Array(n).fill(2) });
@@ -368,7 +371,7 @@ it.each(['plain', 'e2ee'] as const)('leaves an ordinary qualified Action outside
 
 it('retains required deployment read metadata and refuses a mismatched real read admission', () => {
   const target = { kind: 'machine', machineId: 'receiver' } as const;
-  const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+  const envelope = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
     binding: { serverIdentityId: 'srv_binding', accountId: 'actor', actionId: 'deployments.health.read', requestId: 'read-root', target,
       authentication: { kind: 'account', tokenEpoch: 1 } },
     input: { serverId: 'srv_binding', environmentId: 'environment', deploymentId: 'receipt', targetLinkId: 'runtime',
@@ -395,7 +398,7 @@ it.each(['deployments.prepare', 'deployments.health.read'] as const)(
           environmentId: 'environment', environmentInstanceId: 'instance', composeService: 'web', serviceId: 'instance/web' } });
     for (const mode of ['plain', 'e2ee'] as const) {
       const envelope = mode === 'plain' ? { v: 1, requestId: 'root', target, input } as const
-        : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: 'srv_binding', accountId: 'actor', actionId,
+        : sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: 'srv_binding', accountId: 'actor', actionId,
           requestId: 'root', target, authentication: { kind: 'account', tokenEpoch: 1 } }, input,
           material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) }, randomBytes: n => new Uint8Array(n).fill(2) });
       const deploymentReadAdmission = projectExternalActionDeploymentReadEnvelopeAdmissionV1({ actionId, envelope });
@@ -635,7 +638,7 @@ it.each([1, 2] as const)('binds the installed TARGET decryption attestation to t
       workspaceId: 'source-ref', machineId: 'source-child', rootPath: '/child/source' } },
     materialization: { kind: 'sync' as const, targetPath: '/child/target', workspaceAction: { kind: 'copy_once' as const } } };
   const originalActionEnvelope = version === 1 ? { v: 1 as const, requestId: 'original-open', target, input }
-    : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: input.serverId, accountId: 'requester',
+    : sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: input.serverId, accountId: 'requester',
       credentialId: '11111111-1111-4111-8111-111111111111', actionId: 'projects.open', requestId: 'original-open', target },
       input, material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(24) }, randomBytes: tweetnacl.randomBytes });
   const workspaceSyncSourceRouting = { ...WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: 'prepare',
@@ -913,7 +916,7 @@ it.each(['plain', 'e2ee'] as const)('binds draft DNS root references and keeps p
     expectedRevision: 1, expectedTargetLinkRevision: 2, requestKey: 'dns-attempt',
     content: { hostname: 'private-draft.test', target: { service: 'web', containerPort: 8080 } } };
   const envelope = mode === 'plain' ? { v: 1 as const, requestId: 'dns-root', target, input }
-    : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    : sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: { serverIdentityId: input.serverId, accountId: 'actor', actionId, requestId: 'dns-root', target,
         authentication: { kind: 'account', tokenEpoch: 1 } }, input,
       material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) }, randomBytes: n => new Uint8Array(n).fill(2) });
@@ -983,6 +986,7 @@ it('binds no session from an old-shape V2 read and refuses a session root presen
   const actionId = 'machines.terminal.read';
   const target = { kind: 'machine', machineId: 'shared-machine' } as const;
   const seal = (requestId: string, terminalId: string, terminalSession?: true) => sealExternalActionRequestV2({
+    writePolicy: predecessorPolicy,
     projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
     binding: { serverIdentityId: 'srv_home', accountId: 'viewer', actionId, requestId, target, authentication: { kind: 'account', tokenEpoch: 1 } },
     input: { serverId: 'srv_home', machineId: target.machineId, terminalId, byteOffset: 0 },
@@ -1014,6 +1018,7 @@ it.each(['plain', 'e2ee'] as const)('binds exact contributedActionId on %s actio
   const requestId = `contributed-${mode}`;
   const envelope = mode === 'plain' ? { v: 1 as const, requestId, target, input }
     : sealExternalActionRequestV2({
+      writePolicy: predecessorPolicy,
       projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: { serverIdentityId: 'srv_home', accountId: 'requester', actionId, requestId, target,
         authentication: { kind: 'account', tokenEpoch: 1 } },

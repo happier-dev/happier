@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createServer } from 'node:http';
 import { Server } from 'socket.io';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -240,7 +241,7 @@ describe('Machine RPC replacement Home custody', () => {
       target: { kind: 'machine' as const, machineId: 'current' } };
     const envelope = accountMode === 'plain'
       ? { v: 1 as const, requestId: encryptionBinding.requestId, target: encryptionBinding.target, input }
-      : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         binding: encryptionBinding, input, material: { type: 'dataKey', machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) },
         randomBytes: nacl.randomBytes });
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', binding: {

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { join } from 'node:path';
 import { readFile, writeFile } from 'node:fs/promises';
 import axios from 'axios';
@@ -84,7 +85,7 @@ it.each((['plain', 'e2ee'] as const).flatMap(mode => (['http', 'socket'] as cons
                 serverIdentityId: home, authentication: principal.authentication, target, requestId: `shared-inventory-${method ?? 'finite'}` };
             const operands = method ? { resourceContinuation: { method, params: { machineId: target.machineId, resource,
                 ...(method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN ? { subscriptionId: 'shared-inventory-watch' } : {}) } } } : {};
-            const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({
+            const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material,
                 randomBytes: nacl.randomBytes, ...operands,
             }) : { v: 1 as const, requestId: binding.requestId, target, input, ...operands };

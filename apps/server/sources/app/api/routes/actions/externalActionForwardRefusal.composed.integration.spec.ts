@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { Server } from 'socket.io';
@@ -55,7 +56,7 @@ it.each([
     const input = { serverId: homeId, machineId };
     const payload = mode === 'plain'
         ? { v: 1, requestId, target: { kind: 'machine', machineId }, input }
-        : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding: { serverIdentityId: homeId, accountId: account.id,
                 authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
                 actionId: 'machines.services.list', requestId, target: { kind: 'machine', machineId } },

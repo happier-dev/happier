@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { projectExternalActionMachineRuntimeDemandV1 } from './actionSpecs.js';
 import { expect, it } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
@@ -5,6 +6,8 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from './externalActionEx
 import { openExternalActionRequestV2, sealExternalActionRequestV2 } from './externalActionEncryption.js';
 import { ApprovalRequestV2Schema } from '../approvals/approvalRequestV1.js';
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1 } from '../approvals/approvalArtifactHeaderV1.js';
+
+const predecessorPolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
 it.each(['stop', 'start', 'delete', 'cancel', 'skip'] as const)('retains encrypted managed %s admission through the signed approval Artifact', intent => {
   const creation = intent === 'cancel' || intent === 'skip';
@@ -16,7 +19,7 @@ it.each(['stop', 'start', 'delete', 'cancel', 'skip'] as const)('retains encrypt
   const binding = { serverIdentityId: input.homeId, accountId: 'account', actionId, requestId: 'request', target,
     authentication: { kind: 'terminal' as const, tokenEpoch: 0 } };
   const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
-  const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material,
+  const envelope = sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material,
     randomBytes: length => new Uint8Array(length).fill(2) });
   expect(envelope.managedAdmission).toEqual({ actionId, input });
   expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding, material })).toEqual({ input });

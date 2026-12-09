@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { describe, expect, it, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/protocol';
@@ -61,7 +62,7 @@ describe('managed controller invocation codec', () => {
       actionId, requestId: 'codec-inspect', target };
     const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
     const envelope = ExternalActionRequestEnvelopeSchema.parse(accountEncryptionMode === 'e2ee'
-      ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input: actionInput, randomBytes: tweetnacl.randomBytes })
+      ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input: actionInput, randomBytes: tweetnacl.randomBytes })
       : { v: 1 as const, requestId: binding.requestId, target, input: actionInput });
     const authorization = sealManagedControllerActionCodecV1({ authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-managed-root', binding: {
       ...binding, custodianAccountId: 'company', accountEncryptionMode,
@@ -183,7 +184,7 @@ describe('managed controller invocation codec', () => {
       // always do); its per-invocation codec key is not Account material.
       const crossed = ExternalActionRequestEnvelopeSchema.parse(accountEncryptionMode === 'e2ee'
         ? { v: 1 as const, requestId: binding.requestId, target, input: actionInput }
-        : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input: actionInput, randomBytes: tweetnacl.randomBytes }));
+        : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input: actionInput, randomBytes: tweetnacl.randomBytes }));
       const { requesterAccountContext: _codec, ...root } = authorization;
       const crossedAuthorization = sealManagedControllerActionCodecV1({ authorization: ExternalActionExecutionAuthorizationV1Schema.parse({
         ...root, binding: { ...root.binding, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(crossed) } }),

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import Fastify from "fastify";
 import fastifyRateLimit from "@fastify/rate-limit";
@@ -653,7 +654,7 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
         const headers = { authorization: `Bearer ${token}` };
         const requestId = crypto.randomUUID();
         const target = { kind: 'machine' as const, machineId: crypto.randomUUID() };
-        const envelope = encryptionMode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        const envelope = encryptionMode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding: { serverIdentityId: await getOrCreateServerIdentityId(), accountId: account.id,
                 authentication: { kind, tokenEpoch: account.tokenEpoch },
                 actionId, requestId, target },

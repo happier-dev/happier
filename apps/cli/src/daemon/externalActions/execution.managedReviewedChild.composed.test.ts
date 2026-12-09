@@ -288,7 +288,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
     canonicalServerUrl: serverUrl, revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] }, authority: 'current_connection' });
   const dispatchAdmin = (childContext: ActionExecutorContext) => dispatchManagedMachineAdminAccess({ input: adminInput, serverId: homeId,
     context: childContext, authorization, authority, installationId: controller.installationId,
-    ...(mode === 'e2ee' ? { material } : {}),
+    ...(mode === 'e2ee' ? { credentials, encryption: { serverIdentityId: homeId, material } } : {}),
     observeRecordedApprovalExecution: controllerObserver.observeRecordedApprovalExecution,
     privateKey: controllerKeys.secretKey, serverHttpBaseUrl: serverUrl,
     homeTarget,

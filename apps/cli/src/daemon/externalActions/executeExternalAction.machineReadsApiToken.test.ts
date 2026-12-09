@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
@@ -262,7 +263,7 @@ describe('SDK / API-token machine reads (machines.guard.get & machines.processes
         const input = { machineId };
         const envelope = ExternalActionRequestEnvelopeSchema.parse(
           accountEncryptionMode === 'e2ee'
-            ? sealExternalActionRequestV2({
+            ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: encryptionBinding,
                 material,

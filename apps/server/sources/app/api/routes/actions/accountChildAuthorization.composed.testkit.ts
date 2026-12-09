@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { expect, it, vi } from 'vitest';
 import { Server } from 'socket.io';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -350,7 +351,7 @@ export function registerAccountChildAuthorizationComposedTests(): void {
                 expect(await savedCheckRead(outsiderToken)).toMatchObject({
                     ok: false, errorCode: 'credential_scope_denied', effectAttempted: false,
                 });
-                const unsupportedCollectorRead = sealExternalActionRequestV2({
+                const unsupportedCollectorRead = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                     binding: { serverIdentityId: serverId, accountId: guest.account.id,
                         authentication: { kind: 'terminal', tokenEpoch: 0 }, actionId: ACTION_INVOKE_ACTION_ID_V1,
@@ -381,7 +382,7 @@ export function registerAccountChildAuthorizationComposedTests(): void {
                 const action = parseQualifiedPluginActionId(TELEMETRY_COSTS_READ_ACTION_ID_V1)!;
                 const input = { action, input: { source: { kind: 'environment', serverId, environmentId },
                     since: 100, until: 200, granularity: 'hour' } };
-                const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId, accountId: f.account.id,
+                const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId, accountId: f.account.id,
                     credentialId, actionId: ACTION_INVOKE_ACTION_ID_V1, requestId,
                     target: { kind: 'machine', machineId: collectorMachineId } },
                     material, input: value ?? input, randomBytes });

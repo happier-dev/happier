@@ -7,10 +7,11 @@ import type { ActionExecutorContext, ExternalActionExecutionAuthorizationV1, Ext
   ExternalActionTargetV1 } from '@happier-dev/protocol';
 import { ExternalActionWorkflowSessionLeafV1Schema, type InstalledWorkflowSessionLeafAdmission } from '@happier-dev/protocol/actions/externalActionApi';
 import { WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
-import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { prepareExternalActionRequesterAccountAuthorizationResult, deliverExternalActionRequest,
   type dispatchOriginalAccountAction,
   type ExternalActionMachineRequestSigningKey } from './externalActionExecutionAuthorization';
@@ -61,17 +62,17 @@ export async function prepareInstalledWorkflowActionAuthorizationResult(input: I
   const extras = payload?.extras;
   const tokenEpochHint = payload?.tokenEpoch ?? (extras && typeof extras === 'object' && 'tokenEpoch' in extras ? extras.tokenEpoch : undefined) ?? 0;
   if (typeof tokenEpochHint !== 'number' || !Number.isSafeInteger(tokenEpochHint) || tokenEpochHint < 0) return null;
-  const encryptionRequest = { credentials: input.credentials, token: input.credentials.token,
-    serverBaseUrl: input.serverHttpBaseUrl, signal: input.context.signal };
-  const encryption = await fetchAccountEncryptionCurrentness(encryptionRequest);
-  const material = input.credentials.encryption?.type === 'legacy'
-    ? { type: 'dataKey' as const, machineKey: resolveAccountContentSecretKey(input.credentials.encryption) }
-    : input.credentials.encryption;
+  const encryption = await resolveCliAccountContentStorageContext({ credentials: input.credentials,
+    serverBaseUrl: input.serverHttpBaseUrl, signal: input.context.signal });
+  const actionCrypto = encryption.mode === 'e2ee' ? {
+    material: projectExternalActionAccountMaterialV2(encryption.material),
+    writePolicy: admitAccountWritePolicy({ mode: encryption.mode, ...encryption.writePolicy }),
+  } : undefined;
   return prepareExternalActionRequesterAccountAuthorizationResult({ ...input, accountId,
     requestId, token: input.credentials.token, tokenEpochHint, accountEncryptionMode: encryption.mode,
     workflowActionOrigin: { runId, requestId, ...(sessionAuthority ? { sessionAuthority } : {}),
       ...(sessionLeaf?.success ? { sessionLeaf: sessionLeaf.data } : {}) },
-    ...(material ? { material } : {}), signal: input.context.signal });
+    ...(actionCrypto ? { actionCrypto } : {}), signal: input.context.signal });
 }
 
 export async function prepareInstalledWorkflowActionAuthorizationWithEnvelope(input: InstalledWorkflowActionInput):
@@ -116,7 +117,7 @@ export async function dispatchInstalledWorkflowNativeSetupAction(input: Paramete
     tokenEpochHint: 'authentication' in binding ? binding.authentication.tokenEpoch : 0, token: input.credentials.token,
     executionAuthorization: parent, workflowActionOrigin: { runId: caller.runId, requestId: input.requestId,
       ...(reviewedChild ? { reviewedChild } : {}) },
-    material, controllerCodecMaterial: material, serverId: context.serverId ?? input.serverIdentityId!,
+    actionCrypto: { material, writePolicy: 'invocation' }, controllerCodecMaterial: material, serverId: context.serverId ?? input.serverIdentityId!,
     ...(context.machineSetupAppBlockIds ? { machineSetupAppBlockIds: context.machineSetupAppBlockIds } : {}),
     serverIdentityId: input.serverIdentityId!, serverHttpBaseUrl: input.serverHttpBaseUrl,
     installationId: installed.installationId, privateKey: installed.privateKey, isCurrent,

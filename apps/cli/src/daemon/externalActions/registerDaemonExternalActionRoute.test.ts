@@ -141,6 +141,23 @@ async function createApp(overrides: Partial<Parameters<typeof registerDaemonExte
 }
 
 describe('registerDaemonExternalActionRoute', () => {
+  it('forwards only the verified caller’s currentness read to its Home', async () => {
+    const body = { mode: 'e2ee', version: 3, accountScopedWriteV2At: 123,
+      signingKeyFingerprint: null, contentKeyFingerprint: 'retained', updatedAt: 123 };
+    const readAccountCurrentness = vi.fn(async () => ({ statusCode: 200, body }));
+    const app = await createApp({ readAccountCurrentness });
+    try {
+      const url = '/v1/account/encryption/currentness';
+      expect((await app.inject({ method: 'GET', url })).statusCode).toBe(401);
+      expect(readAccountCurrentness).not.toHaveBeenCalled();
+      const response = await app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${PAT}` } });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual(body);
+      expect(response.headers['cache-control']).toBe('no-store');
+      expect(readAccountCurrentness).toHaveBeenCalledWith(PAT, expect.any(AbortSignal));
+    } finally { await app.close(); }
+  });
+
   it('retains the Home target-unavailable diagnostic and typed cause before dispatch', async () => {
     const requestId = 'direct-unavailable-mint';
     const diagnostic = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } as const;

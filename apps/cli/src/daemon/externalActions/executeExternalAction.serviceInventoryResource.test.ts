@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -39,7 +40,7 @@ describe('credential-free shared service inventory Resource', () => {
         params: { machineId: target.machineId, resource: kind === 'mismatched-resource'
           ? { ...resource, input: { ...input, machineId: 'another-machine' } } : resource },
       } };
-      const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({
+      const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material,
         randomBytes: tweetnacl.randomBytes, ...operands,
       }) : { v: 1 as const, requestId: binding.requestId, target, input, ...operands };

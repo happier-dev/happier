@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -500,7 +501,7 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
               actionId: action, requestId, target: destination };
             const material = { type: 'dataKey' as const, machineKey: f.accountKey };
             const payload = mode === 'plain' ? { v: 1 as const, requestId, target: destination, input }
-              : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+              : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding, input, material, apiTokenContentAccess: f.apiTokenContentAccess, randomBytes: nacl.randomBytes });
             return typed.inject({ method: 'POST', url: `/v1/actions/${action}`,
               headers: { authorization: `Bearer ${f.pat.token}` }, payload }).then(response => ({
@@ -769,7 +770,7 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
       const target = { kind: 'machine' as const, machineId: read.json().controllerMachineId };
       const input = { serverId: f.serverId, environmentId: f.environmentId, sha: 'a'.repeat(40), requestKey: '1-1' };
       const payload = mode === 'plain' ? { v: 1, requestId: 'ci-run-1', target, input }
-        : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
           binding: { serverIdentityId: f.serverId, accountId: f.account.id, credentialId: f.tokenId,
             actionId: 'deployments.deploy', requestId: 'ci-run-1', target },
           input, material: { type: 'dataKey', machineKey: f.accountKey },

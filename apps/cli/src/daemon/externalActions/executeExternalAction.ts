@@ -27,7 +27,7 @@ import { projectPrivateMountedDatabaseReadInputV1, readDeploymentReadAdmissionHo
 import { projectDeploymentPreparationAdmissionV1, projectDeploymentNativeAdmissionV1, isDeploymentBackupNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/rebootActionIdsV1';
-import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { assertExternalActionResponseSealMaterialV2, openExternalActionRequestV2, prepareExternalActionResponseV2, type ExternalActionEncryptionMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { SIGNED_ROOT_ACTION_OUTPUT_SCHEMAS, PublicActionIdSchema, SignedRootActionIdSchema, isPluginProvenanceOnlyActionId } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecuteResult, ActionExecutorContext, ExternalActionRequestEnvelope, ExternalActionResponseEnvelopeV1, ExternalActionTargetV1, PreparedExternalActionResponseEnvelope, ExternalActionEncryptionBindingV2, ExternalActionExecutionAuthorizationV1, ExternalActionServerPrincipalV1, SignedRootActionId } from '@happier-dev/protocol/actions';
 import type { ActionStartDiagnosticV1 } from '@happier-dev/protocol/actions/executor/actionStartDiagnostics';
@@ -131,7 +131,7 @@ export type ResolveExternalActionTarget = (input: Readonly<{
 /** Existing daemon credential and stable Home identity, resolved at invocation. */
 export type ResolveExternalActionEncryption = (signal?: AbortSignal, authorization?: ExternalActionExecutionAuthorizationV1) => Promise<Readonly<{
   serverIdentityId: string;
-  material: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>;
+  material: ExternalActionEncryptionMaterialV2;
 }> | null>;
 
 /** Home currentness at the reached executor admission boundary, not a cached grant. */
@@ -579,6 +579,12 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       }); } }));
     diagnoseSessionInput('strict_envelope_open', opened ? 'opened' : 'refused');
     if (!opened) {
+      return { kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: request.requestId };
+    }
+    try {
+      assertExternalActionResponseSealMaterialV2(request, encryption.material);
+    } catch (error) {
+      refuseExternalActionPhase('response_material', input.currentMachineId, error);
       return { kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: request.requestId };
     }
     decodedInput = opened.input;

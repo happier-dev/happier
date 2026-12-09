@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { AccountStoredContentUpgradeRequiredV1Schema } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -152,7 +153,7 @@ function createExactLimitMultibyteResult() {
 }
 
 describe('executeExternalAction', () => {
-  it.each(['committed', 'missing'] as const)('uses the managed start birth observation without running the original Action again (%s)', async birth => {
+  it.each(['committed', 'missing', 'rotated', 'current'] as const)('uses the managed start birth observation without running the original Action again (%s)', async birth => {
     const actionId = 'session.spawn_new';
     const target = { kind: 'machine', machineId: 'managed-guest' } as const;
     const authentication = { kind: 'account', tokenEpoch: 1 } as const;
@@ -160,10 +161,13 @@ describe('executeExternalAction', () => {
     const binding = { accountId: account.accountId, authentication, serverIdentityId: 'srv_home',
       actionId, requestId: 'managed-start', target };
     const material = { type: 'dataKey', machineKey: new Uint8Array(32).fill(17) } as const;
+    const currentMaterial = { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(58) } as const;
+    const requestMaterial = birth === 'current' ? currentMaterial : material;
     const spawn = { executionTarget: { serverId: binding.serverIdentityId, machineId: target.machineId },
       directory: { kind: 'managed' as const }, agentTarget: { kind: 'agent' as const,
         identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
-    const envelope = sealExternalActionRequestV2({ binding, material, input: spawn, randomBytes: tweetnacl.randomBytes,
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: birth === 'current' ? 1 : null }),
+      binding, material: requestMaterial, input: spawn, randomBytes: tweetnacl.randomBytes,
       projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       sessionSpawnAdmission: projectApiTokenSessionSpawnAdmissionV1(spawn) });
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-root', binding: {
@@ -179,19 +183,28 @@ describe('executeExternalAction', () => {
     const missing = { type: 'error', code: 'spawn_failed', retryable: true,
       failureCause: { phase: 'session.creation', errorClass: 'Error', errorCode: 'spawn_failed',
         nativeErrorReason: 'daemon_reconnected_before_session_birth_confirmed', httpStatus: null } } as const;
-    const executor = { execute: effects, observeSessionBirth: async () => birth === 'committed' ? persistedResult : missing };
+    const committed = birth === 'committed' || birth === 'current';
+    const observeSessionBirth = vi.fn(async () => committed ? persistedResult : missing);
+    const executor = { execute: effects, observeSessionBirth };
     const result = await executeExternalAction({ actionId, envelope, principal: account,
       currentMachineId: target.machineId, currentAccountId: account.accountId, currentInstallationId: 'installation',
       currentServerId: binding.serverIdentityId, executionAuthorization: authorization, executor,
       verifyExecutionAuthorization: async () => true,
       externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey,
-      resolveEncryption: async () => ({ serverIdentityId: binding.serverIdentityId, material }),
+      resolveEncryption: async () => ({ serverIdentityId: binding.serverIdentityId,
+        material: birth === 'rotated'
+          ? { ...material, predecessorReadOnly: true, contentRoot: currentMaterial.contentRoot } : requestMaterial }),
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'fixture', encryption: null } }),
       observeSessionBirth: true,
     });
     expect(effects).not.toHaveBeenCalled();
+    if (birth === 'rotated') {
+      expect(observeSessionBirth).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: binding.requestId });
+      return;
+    }
     expect(result.kind === 'response' && openExternalActionResponseV2({ envelope: result.response,
-      request: envelope, binding, material })).toMatchObject(birth === 'committed' ? { ok: true, result: {
+      request: envelope, binding, material: requestMaterial })).toMatchObject(committed ? { ok: true, result: {
         ...persistedResult, organizationPlacement: { sectionId: null, tagIds: [] },
       } } : { ok: false, errorCode: 'spawn_failed', details: missing });
   });
@@ -277,7 +290,7 @@ describe('executeExternalAction', () => {
         }) };
       const facts = projectApiTokenSessionSpawnAdmissionV1(spawn);
       const { machineSetupRequested: _setup, ...withoutSetup } = facts;
-      const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         binding, material, input: spawn, randomBytes: tweetnacl.randomBytes,
         ...(variant === 'omitted-projection' ? {} : { sessionSpawnAdmission: variant === 'omitted-setup-fact'
           ? withoutSetup : { ...facts, machineSetupRequested: true } }),
@@ -317,7 +330,7 @@ describe('executeExternalAction', () => {
       ...(presetBacked ? { sessionPlacement: { kind: 'preset' as const, homeId: binding.serverIdentityId, presetId: 'shared-preset' } } : {}) };
     const admission = presetBacked ? projectApiTokenSessionSpawnAdmissionV1(spawn, { managedPresetAcquisition: acquisition }) : undefined;
     const envelope = { ...(mode === 'plain' ? { v: 1 as const, requestId: binding.requestId, target, input: spawn }
-      : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         binding, material, input: spawn, randomBytes: tweetnacl.randomBytes })),
       ...(admission ? { sessionSpawnAdmission: admission } : {}) };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'preset-scoped-root', binding: {
@@ -374,7 +387,7 @@ describe('executeExternalAction', () => {
         const binding = { serverIdentityId: 'srv_domain_home', accountId: accountPrincipal.accountId,
           authentication: accountPrincipal.authentication, actionId, requestId: crypto.randomUUID(), target };
         const envelope = mode === 'e2ee'
-          ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material, randomBytes: tweetnacl.randomBytes })
+          ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material, randomBytes: tweetnacl.randomBytes })
           : { v: 1 as const, requestId: binding.requestId, target, input };
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-domain-proof', binding: {
           ...binding, machineId: target.machineId, custodianAccountId: accountPrincipal.accountId,
@@ -433,7 +446,7 @@ describe('executeExternalAction', () => {
         authentication: accountPrincipal.authentication, actionId, requestId: crypto.randomUUID(), target };
       const intent = themeContent ? { registryThemeContent: true as const } : {};
       const envelope = mode === 'e2ee'
-        ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
           binding, input, material, randomBytes: tweetnacl.randomBytes, ...intent })
         : { v: 1 as const, requestId: binding.requestId, target, input, ...intent };
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-theme-proof', binding: {
@@ -482,7 +495,7 @@ describe('executeExternalAction', () => {
       const binding = { serverIdentityId: 'srv_logs_home', accountId: accountPrincipal.accountId,
         authentication: accountPrincipal.authentication, actionId, requestId, target };
       const envelope = mode === 'e2ee'
-        ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input, ...protectedInput,
+        ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input, ...protectedInput,
           randomBytes: length => new Uint8Array(length).fill(46) })
         : { v: 1 as const, requestId: binding.requestId, target, input, ...protectedInput };
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-logs-proof', binding: {
@@ -632,7 +645,7 @@ describe('executeExternalAction', () => {
         const input = getActionSpec(actionId).inputSchema.parse({ ...publicInput, serverId: home });
         const binding = { serverIdentityId: 'srv_preparation', accountId: principal.accountId,
           credentialId: requestPrincipal.credentialId, actionId, requestId: `${actionId}-${home}`, target };
-        const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input, randomBytes: tweetnacl.randomBytes });
+        const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input, randomBytes: tweetnacl.randomBytes });
         expect(envelope.deploymentPreparationAdmission?.operation).toBe(actionId === 'deployments.environments.create' ? 'create'
           : actionId === 'machines.reboot' ? 'setup' : 'catalog');
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
@@ -675,7 +688,7 @@ describe('executeExternalAction', () => {
     }] };
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(54) };
     const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(55));
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding, material, input, randomBytes: tweetnacl.randomBytes });
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'setup-root', binding: {
       ...binding, machineId: target.machineId, custodianAccountId: principal.accountId, installationId: 'installation',
@@ -726,7 +739,7 @@ describe('executeExternalAction', () => {
       const input = { ...admittedInput, level };
       const binding = { serverIdentityId: 'srv_backup', accountId: principal.accountId, authentication: requestPrincipal.authentication,
         actionId, requestId: `backup-${mode}-${level}`, target };
-      const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input, randomBytes: tweetnacl.randomBytes })
+      const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input, randomBytes: tweetnacl.randomBytes })
         : { v: 1 as const, requestId: binding.requestId, target, input };
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
         ...binding, custodianAccountId: principal.accountId,
@@ -817,7 +830,7 @@ describe('executeExternalAction', () => {
     const authentication = { kind, tokenEpoch: 3 };
     const binding = { serverIdentityId: 'srv_browser', accountId, authentication, actionId,
       requestId: `browser-own-${kind}`, target };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, randomBytes: tweetnacl.randomBytes,
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, randomBytes: tweetnacl.randomBytes,
       input: { browserSessionId: 'browser-session', viewId: 'browser-view' } });
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'browser-home-root', binding: { ...binding,
       custodianAccountId: accountId, machineId: target.machineId, installationId: 'browser-installation',
@@ -919,7 +932,7 @@ describe('executeExternalAction', () => {
     const authentication = { kind, tokenEpoch: 7 };
     const binding = { serverIdentityId: 'srv_home', accountId, authentication, actionId,
       requestId: 'connect-decision', target };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding, material, input: { artifactId: 'connect-approval', decision: 'approve' }, randomBytes: tweetnacl.randomBytes });
     const authorization = sealExternalActionRequesterAccountContextV1({ authorization: { v: 1, token: 'home-root', binding: {
       ...binding, accountEncryptionMode: 'e2ee', custodianAccountId: 'custodian', machineId: target.machineId,
@@ -1040,7 +1053,7 @@ describe('executeExternalAction', () => {
     const principal = { accountId, authority: 'account_automation' as const, authentication };
     const binding = { serverIdentityId: 'srv_home', accountId, authentication, actionId,
       requestId: 'terminal-e2ee-request', target };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input: { homeId: 'srv_home' }, randomBytes: tweetnacl.randomBytes });
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input: { homeId: 'srv_home' }, randomBytes: tweetnacl.randomBytes });
     const authorization = sealExternalActionRequesterAccountContextV1({ authorization: { v: 1, token: 'home-terminal-root', binding: {
       ...binding, accountEncryptionMode: 'e2ee', custodianAccountId: 'alice', machineId: target.machineId,
       installationId: 'alice-installation', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
@@ -1130,7 +1143,7 @@ describe('executeExternalAction', () => {
     // with this fresh Home Account root. The UI composed test owns that earlier hop.
     const binding = { serverIdentityId: serverId, accountId, authentication: { kind: 'account' as const, tokenEpoch: 7 },
       actionId, requestId: 'approved-secret-binding', target };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding, material, randomBytes: tweetnacl.randomBytes, input });
     const invocation: ExternalActionRequesterInvocationV1 = { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
       presentUserConfirmation: { actionId, inputDigest: computeActionInputApprovalDigestV1(actionId, input),
@@ -1890,7 +1903,7 @@ describe('executeExternalAction', () => {
     const binding = { accountId: accountPrincipal.accountId, authentication: accountPrincipal.authentication,
       serverIdentityId: 'srv_home', actionId, requestId: 'reviewed-request', target };
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(23) };
-    const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input,
+    const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input,
       randomBytes: length => new Uint8Array(length).fill(12),
       ...(actionId === 'machines.managed.acquire' ? { managedAdmission: {
         actionId: 'machines.managed.acquire' as const, input: ManagedAdmissionComputeInputV1Schema.parse(input), continuationPresent: false,
@@ -2267,7 +2280,7 @@ describe('executeExternalAction', () => {
     const executor = createActionExecutor({ ...createUnavailableHostActionDeps(), managedMachineAction });
     const run = async (actionId: 'machines.managed.list' | 'machines.managed.acquire', actionInput: unknown,
       projection?: Parameters<typeof executeExternalAction>[0]['envelope']) => {
-      const envelope = { ...sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { accountId: accountPrincipal.accountId,
+      const envelope = { ...sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { accountId: accountPrincipal.accountId,
         authentication: accountPrincipal.authentication, serverIdentityId: 'srv_home', actionId, requestId: 'ordinary', target },
         input: actionInput, material, randomBytes: length => new Uint8Array(length).fill(12) }),
         ...(projection && typeof projection === 'object' ? projection : {}),
@@ -2354,7 +2367,7 @@ describe('executeExternalAction', () => {
     const binding = { serverIdentityId: 'srv_home', accountId: 'bob',
       credentialId: '00000000-0000-4000-8000-000000000001', actionId: 'session.spawn_new',
       requestId: 'shared-machine-start', target };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material: machineMaterial,
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material: machineMaterial,
       input: { creationKey: 'shared-start', agentTarget: { kind: 'agent',
         identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, directory: { kind: 'managed' } },
       randomBytes: (length) => new Uint8Array(length).fill(2) });
@@ -2398,7 +2411,7 @@ describe('executeExternalAction', () => {
     const binding = { serverIdentityId: 'srv_home', accountId: 'bob',
       credentialId: '00000000-0000-4000-8000-000000000001', actionId: 'session.spawn_new',
       requestId: 'one-admission', target };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
       input: { creationKey: 'one-admission', agentTarget: { kind: 'agent',
         identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, directory: { kind: 'managed' } },
       randomBytes: (length) => new Uint8Array(length).fill(2) });
@@ -2475,7 +2488,7 @@ describe('executeExternalAction', () => {
     const binding = { serverIdentityId: 'srv_test', accountId: principal.accountId,
       credentialId: '00000000-0000-4000-8000-000000000001', actionId: 'session.permission_mode.set',
       requestId: 'narrowed-send', target: { kind: 'session' as const, sessionId: 'session-1' } };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
       input: { sessionId: 'session-1', permissionMode: 'yolo' },
       randomBytes: (length) => new Uint8Array(length).fill(2) });
     const authorization = { v: 1 as const, token: 'current-home-proof', binding: {
@@ -2515,7 +2528,7 @@ describe('executeExternalAction', () => {
     const sessionSpawnNew = vi.fn(async () => SESSION_SPAWN_PENDING_RESULT);
     const executor = createActionExecutor({ ...createUnavailableHostActionDeps(), sessionSpawnNew });
     const run = async (directory: unknown) => {
-      const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input: {
+      const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input: {
         creationKey: 'create-bound',
         agentTarget, directory, organizationPlacement: publicPlacement,
       }, randomBytes: (length) => new Uint8Array(length).fill(2) });
@@ -2980,7 +2993,7 @@ describe('executeExternalAction', () => {
     const binding = { serverIdentityId: 'srv_test', accountId: principal.accountId,
       credentialId: '00000000-0000-4000-8000-000000000001', actionId: 'session.message.send',
       requestId: 'wrong-receiver', target: { kind: 'machine' as const, machineId: 'other-machine' } };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
       input: { sessionId: 'session-1', message: 'private-input' }, randomBytes: (length) => new Uint8Array(length).fill(2) });
     const result = await executeExternalAction({ actionId: binding.actionId, envelope,
       principal: { ...principal, credentialId: binding.credentialId }, currentMachineId: 'machine-1',
@@ -3000,7 +3013,7 @@ describe('executeExternalAction', () => {
     const binding = { serverIdentityId: 'srv_test', accountId: principal.accountId,
       credentialId: '00000000-0000-4000-8000-000000000001', actionId: 'session.message.send',
       requestId: 'foreign-session', target: { kind: 'session' as const, sessionId: 'session-other' } };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
       input: { sessionId: 'session-other', message: 'private-input' },
       randomBytes: (length) => new Uint8Array(length).fill(2) });
     const resolveTarget = vi.fn<ResolveExternalActionTarget>();
@@ -3029,7 +3042,7 @@ describe('executeExternalAction', () => {
     const binding = { serverIdentityId: 'srv_test', accountId: principal.accountId,
       credentialId: '00000000-0000-4000-8000-000000000001', actionId: 'session.message.send',
       requestId: 'foreign-session', target: { kind: 'session' as const, sessionId: 'session-other' } };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
       input: { sessionId: 'session-other', message: 'private-input' },
       randomBytes: (length) => new Uint8Array(length).fill(2) });
     const resolveTarget = vi.fn<ResolveExternalActionTarget>(async () => null);
@@ -3048,7 +3061,7 @@ describe('executeExternalAction', () => {
     const binding = { serverIdentityId: 'srv_test', accountId: principal.accountId,
       credentialId: '00000000-0000-4000-8000-000000000001', actionId: 'session.message.send',
       requestId: 'own-session', target: { kind: 'session' as const, sessionId: 'session-own' } };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
       input: { sessionId: 'session-own', message: 'hello' },
       randomBytes: (length) => new Uint8Array(length).fill(2) });
     const resolveTarget = vi.fn<ResolveExternalActionTarget>(async () => binding.target);
@@ -3071,7 +3084,7 @@ describe('executeExternalAction', () => {
     const binding = { serverIdentityId: 'srv_test', accountId: principal.accountId,
       credentialId: '00000000-0000-4000-8000-000000000001', actionId: 'action.spec.get',
       requestId: 'waited-send-discovery', target: { kind: 'session' as const, sessionId: 'session-own' } };
-    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding, material, input: { id: 'session.message.send', includeOutputSchema: false },
       randomBytes: length => new Uint8Array(length).fill(2) });
     const result = await executeExternalAction({ actionId: binding.actionId, envelope,
@@ -3165,7 +3178,7 @@ describe('executeExternalAction', () => {
       actionId: 'session.message.send', requestId: 'protected-reconciliation',
       target: { kind: 'session' as const, sessionId: 'session-1' },
     };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const request = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding, material, randomBytes: (length) => new Uint8Array(length).fill(2),
       input: { sessionId: 'different-session', message: 'private-input-sentinel' },
     });
@@ -3229,7 +3242,7 @@ describe('executeExternalAction', () => {
       actionId: kind === 'untyped' ? 'session.activity.get' : 'deployments.teardown', requestId: 'protected-executor-failure',
       target: { kind: 'machine' as const, machineId: 'machine-1' },
     };
-    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    const request = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding,
       material,
       input: kind !== 'untyped'

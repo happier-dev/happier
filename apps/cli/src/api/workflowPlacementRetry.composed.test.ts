@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -29,7 +30,7 @@ it.each(['plain', 'e2ee'] as const)('rejoins an unknown %s Workflow acquisition 
         homeId: 'srv_home', id: 'saved-preset', revision: 4 },
         controller: { machineId: 'original-controller', installationId: 'installation' } } };
     const original = mode === 'plain' ? { v: 1 as const, requestId: binding.requestId, target, input: start, workflowPreparation }
-        : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding, input: start, workflowPreparation, material, randomBytes: length => new Uint8Array(length).fill(65) });
     const row = ManagedGetOutputV1Schema.parse({ id: 'retained-machine', homeId: 'srv_home', custodianAccountId: 'owner',
         launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Original guest', choices: {} },

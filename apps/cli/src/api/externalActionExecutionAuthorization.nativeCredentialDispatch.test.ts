@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -68,7 +69,7 @@ it.each(['plain', 'e2ee'] as const)('carries only the exact source-signed %s spa
     actionId: 'session.spawn_new', requestId: 'spawn-request', target };
   const publicSpawnInput = { ...spawnInput, organizationPlacement: { sectionId: 'section', tagIds: [] } };
   const originalActionEnvelope = mode === 'plain' ? { v: 1 as const, requestId: 'spawn-request', target, input: StrictJsonValueSchema.parse(publicSpawnInput) }
-    : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: encryptionBinding, material, input: publicSpawnInput, randomBytes: nacl.randomBytes });
+    : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: encryptionBinding, material, input: publicSpawnInput, randomBytes: nacl.randomBytes });
   const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'approved-spawn', binding: {
     serverIdentityId: 'srv_home', accountId: 'member', authentication: { kind: 'account', tokenEpoch: 2 },
     actionId: 'session.spawn_new', requestId: originalActionEnvelope.requestId,
@@ -267,7 +268,7 @@ it.each(['plain', 'e2ee'] as const)('carries only the exact source-signed %s spa
   }
   const { teamCredentialBindings: _selected, ...withoutTeam } = publicSpawnInput;
   const absentEnvelope = mode === 'plain' ? { v: 1 as const, requestId: 'spawn-request', target, input: StrictJsonValueSchema.parse(withoutTeam) }
-    : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: encryptionBinding, material, input: withoutTeam, randomBytes: nacl.randomBytes });
+    : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: encryptionBinding, material, input: withoutTeam, randomBytes: nacl.randomBytes });
   const absentAuthorization = await admit({ ...root, binding: { ...root.binding,
     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(absentEnvelope) } });
   const beforeAbsent = post.mock.calls.length;

@@ -73,7 +73,7 @@ export function createSessionHandoffPreflightMachineRpc(deps: Readonly<{
           machineId: input.machineId, sourceMachineId: signer.machineId, sourceInstallationId: signer.installationId,
           privateKey: signer.privateKey, serverHttpBaseUrl: boundary.serverHttpBaseUrl,
           // The requester's own Account material seals the child request.
-          ...(input.credentials.encryption ? { material: input.credentials.encryption } : {}),
+          credentials: input.credentials,
           onRefused: reason => { childRefusal = reason; },
           ...(signal ? { signal } : {}),
         });

@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
@@ -324,7 +325,7 @@ describe('composed CLI managed Action origination', () => {
         const requestId = crypto.randomUUID();
         const binding = { actionId, target, requestId, accountId: owner.account.id, serverIdentityId: homeId,
             authentication: { kind: 'account' as const, tokenEpoch: owner.account.tokenEpoch } };
-        const envelope = { ...sealExternalActionRequestV2({ binding,
+        const envelope = { ...sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), binding,
             material: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) },
             projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             randomBytes: tweetnacl.randomBytes,
@@ -990,7 +991,7 @@ describe('composed CLI managed Action origination', () => {
         // Home never opens E2EE Action content. This test exercises its real
         // signed preparation read, with no optional app-preparation carrier.
         const envelope = mode === 'plain' ? { v: 1 as const, requestId: selected.requestId, target, input }
-            : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(23) },
+            : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(23) },
                 randomBytes: tweetnacl.randomBytes });
         const instance = await app(async () => { throw new Error('A currentness read cannot dispatch setup'); },
             registerAccountEncryptionRoutes, []);
@@ -1425,7 +1426,7 @@ describe('composed CLI managed Action origination', () => {
                 actionId, requestId: crypto.randomUUID(), target };
             const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
             const envelope = { ...(mode === 'plain' ? { v: 1 as const, requestId: binding.requestId, target, input }
-                : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                     binding, material, input, randomBytes: tweetnacl.randomBytes })), sessionSpawnAdmission: admission };
             const response = await instance.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
                 headers: { authorization: `Bearer ${requester.token}` }, payload: { v: 1, machineId: target.machineId, envelope } });
@@ -1822,7 +1823,7 @@ describe('composed CLI managed Action origination', () => {
             actionId: 'machines.managed.acquire', requestId: crypto.randomUUID(), target };
         const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
         let envelope = mode === 'plain' ? { v: 1 as const, requestId: binding.requestId, target, input }
-            : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding, material, input, randomBytes: tweetnacl.randomBytes });
         let deliveries = 0;
         const instance = await app(async () => {
@@ -2082,7 +2083,7 @@ describe('composed CLI managed Action origination', () => {
             actionId, requestId: crypto.randomUUID(), target };
         const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
         const envelope = mode === 'plain' ? { v: 1 as const, requestId: binding.requestId, target, input }
-            : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding, material, input, randomBytes: tweetnacl.randomBytes });
         let nativeEffects = 0;
         let artifactWrites = 0;

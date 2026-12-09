@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -175,7 +176,7 @@ describe('CLI input requester through protected custody and danger approval', ()
         requestId: `continuation-${args.localId}`, target };
       const material = { type: 'dataKey' as const, machineKey: secret };
       const envelope = mode === 'plain' ? { v: 1 as const, requestId: binding.requestId, target, input }
-        : sealExternalActionRequestV2({ binding, material, input, randomBytes: tweetnacl.randomBytes,
+        : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), binding, material, input, randomBytes: tweetnacl.randomBytes,
           projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
       const result = await executeExternalAction({ actionId: 'session.message.send', envelope,
         principal: { accountId, authority: 'account_automation', authentication }, localRootInvocation: invocation,

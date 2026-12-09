@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
@@ -596,7 +597,7 @@ describe('deployment children retain their controller Action authority', () => {
             machineId: f.controller.id, target, requestId: envelope.requestId,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
         }, { input: { ...input, environmentId } });
-        const sealed = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        const sealed = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding: { serverIdentityId: serverId, accountId: f.account.id, authentication: { kind: 'account', tokenEpoch: f.account.tokenEpoch }, actionId, requestId: envelope.requestId, target },
             input, material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) }, randomBytes: nacl.randomBytes });
         expect(projectExternalActionDeploymentMetadataEnvelopeEnvironmentIdV1({ actionId, envelope: sealed })).toBe(f.environment.id);
@@ -770,7 +771,7 @@ describe('deployment children retain their controller Action authority', () => {
             } } : { repository, sourceRepository, baseBranch: 'main', baseCommit: 'a'.repeat(40) }) });
         const requestId = crypto.randomUUID();
         const authentication = { kind: 'account' as const, tokenEpoch: f.account.tokenEpoch };
-        const envelope = contentMode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        const envelope = contentMode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding: { serverIdentityId: serverId, accountId: f.account.id, authentication, actionId, requestId, target }, input,
             material: { type: 'dataKey', machineKey: f.member.contentKey }, randomBytes: nacl.randomBytes })
             : { v: 1 as const, requestId, target, input };
@@ -3361,7 +3362,7 @@ describe('deployment children retain their controller Action authority', () => {
                 const target = { kind: 'machine' as const, machineId: f.controller.id };
                 const operand = { ...input, target: { ...input.target, installationId } };
                 const envelope = contentMode === 'plain' ? { v: 1 as const, requestId, target, input: operand }
-                    : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                    : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                         binding: { serverIdentityId: serverId, accountId: f.account.id,
                             authentication: { kind: 'terminal', tokenEpoch: f.account.tokenEpoch }, actionId, requestId, target },
                         input: operand, material: { type: 'dataKey', machineKey: f.controller.contentKey }, randomBytes: nacl.randomBytes });
@@ -4596,7 +4597,7 @@ describe('deployment children retain their controller Action authority', () => {
             const requestId = crypto.randomUUID();
             const authentication = { kind: 'account' as const, tokenEpoch: f.account.tokenEpoch };
             const mint = async (value = input, accountId = f.account.id) => {
-                const wire = contentMode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId,
+                const wire = contentMode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId,
                     accountId, authentication, actionId, requestId, target }, input: value,
                     material: { type: 'dataKey', machineKey: f.member.contentKey }, randomBytes: nacl.randomBytes })
                     : { v: 1 as const, requestId, target, input: value };
@@ -4810,7 +4811,7 @@ describe('deployment children retain their controller Action authority', () => {
         const mint = (value: DeploymentBackupRestoreInputV1 = input, accountId = f.account.id) => {
             const authentication = { kind: 'account' as const, tokenEpoch: f.account.tokenEpoch };
             const executionTarget = { kind: 'machine' as const, machineId: value.machineId };
-            const wire = contentMode === 'e2ee' ? sealExternalActionRequestV2({
+            const wire = contentMode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: { serverIdentityId: serverId, accountId, authentication, actionId,
                     requestId: envelope.requestId, target: executionTarget }, input: value,
@@ -5141,7 +5142,7 @@ describe('deployment children retain their controller Action authority', () => {
             const requestId = crypto.randomUUID();
             const authentication = { kind: 'account' as const, tokenEpoch: f.account.tokenEpoch };
             const executionTarget = { kind: 'machine' as const, machineId: value.machineId };
-            const wire = contentMode === 'e2ee' ? sealExternalActionRequestV2({
+            const wire = contentMode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: { serverIdentityId: serverId, accountId: f.account.id, authentication, actionId, requestId, target: executionTarget },
                 input: value, material: { type: 'dataKey', machineKey: [f.outsider, f.builder, f.controller]
@@ -5240,7 +5241,7 @@ describe('deployment children retain their controller Action authority', () => {
             starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'restore-turn', callerPermissionMode: null, requestId: envelope.requestId };
         const mintRequest = async (value: DeploymentBackupRestoreInputV1 = input, accountId = f.account.id, fromSession = false) => {
             const authentication = { kind: 'account' as const, tokenEpoch: f.account.tokenEpoch };
-            const wire = contentMode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId,
+            const wire = contentMode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId,
                 accountId, authentication, actionId, requestId: envelope.requestId, target }, input: value,
                 material: { type: 'dataKey', machineKey: f.member.contentKey }, randomBytes: nacl.randomBytes })
                 : { ...envelope, input: value };
@@ -5820,7 +5821,7 @@ describe('deployment children retain their controller Action authority', () => {
                 const requestId = crypto.randomUUID();
                 const target = { kind: 'machine' as const, machineId: f.controller.id };
                 const envelope = contentMode === 'plain' ? { v: 1 as const, requestId, target, input }
-                    : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                    : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                         binding: { serverIdentityId: serverId, accountId: f.account.id,
                             authentication: { kind, tokenEpoch: f.account.tokenEpoch }, actionId, requestId, target },
                         input, material: { type: 'dataKey', machineKey: f.controller.contentKey }, randomBytes: nacl.randomBytes });
@@ -6124,7 +6125,7 @@ describe('deployment children retain their controller Action authority', () => {
             requestKey: crypto.randomUUID(), ...await f.content('deployment-domain.v1') };
         const material = { type: 'dataKey' as const, machineKey: f.controller.contentKey };
         const envelope = contentMode === 'e2ee'
-            ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material, randomBytes: nacl.randomBytes })
+            ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material, randomBytes: nacl.randomBytes })
             : { v: 1 as const, requestId: binding.requestId, target, input };
         const dispatch = createExternalActionDaemonDispatcher({ io: createSocketRoomDiscoveryHarness(async () => []),
             forwardRpc: async ({ callParams }) => {
@@ -7184,7 +7185,7 @@ describe('deployment children retain their controller Action authority', () => {
         const authentication = { kind: 'account' as const, tokenEpoch: f.account.tokenEpoch };
         const { placements: _derivedPlacements, ...withoutPlacements } = input;
         const rootInput = encryptedRoot ? withoutPlacements : input;
-        const envelope = encryptedRoot ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId,
+        const envelope = encryptedRoot ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId,
             accountId: f.account.id, authentication, actionId: 'deployments.domains.add', requestId, target },
             input: rootInput, material: { type: 'dataKey', machineKey: f.controller.contentKey }, randomBytes: nacl.randomBytes })
             : { v: 1 as const, requestId, target, input: rootInput };
@@ -7897,7 +7898,7 @@ describe('deployment children retain their controller Action authority', () => {
             if (contentMode === 'e2ee') {
                 // An E2EE Account's browser request seals its operands; Home admits it through the production mint route.
                 const requestId = crypto.randomUUID();
-                const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                     binding: { serverIdentityId: serverId, accountId: f.account.id, authentication: { kind, tokenEpoch: f.account.tokenEpoch },
                         actionId: ACTION_INVOKE_ACTION_ID_V1, requestId, target },
                     input, material: { type: 'dataKey', machineKey: f.controller.contentKey }, randomBytes: nacl.randomBytes });
@@ -8120,7 +8121,7 @@ describe('deployment children retain their controller Action authority', () => {
                 const requestId = crypto.randomUUID();
                 const authentication = { kind: 'account' as const, tokenEpoch: account.tokenEpoch };
                 const binding = { serverIdentityId: serverId, accountId: account.id, authentication, actionId, requestId, target };
-                const envelope = contentMode === 'e2ee' ? sealExternalActionRequestV2({
+                const envelope = contentMode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: selectedInput,
                     material: { type: 'dataKey', machineKey: controller.contentKey }, randomBytes: nacl.randomBytes,
                 }) : { v: 1 as const, requestId, target, input: selectedInput };
@@ -8253,7 +8254,7 @@ describe('deployment children retain their controller Action authority', () => {
             const target = { kind: 'machine' as const, machineId: machine.id };
             const requestId = crypto.randomUUID();
             const authentication = { kind: 'account' as const, tokenEpoch: account.tokenEpoch };
-            const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: { serverIdentityId: serverId, accountId: account.id, authentication, actionId, requestId, target }, input,
                 material: { type: 'dataKey', machineKey: machine.contentKey }, randomBytes: nacl.randomBytes })
                 : { v: 1 as const, requestId, target, input };
@@ -8376,7 +8377,7 @@ describe('deployment children retain their controller Action authority', () => {
                     const requestId = crypto.randomUUID();
                     const scope = { serverIdentityId: serverId, accountId: f.account.id, authentication, actionId, requestId, target };
                     const envelope = contentMode === 'e2ee'
-                        ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                        ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                             binding: scope, input, material: { type: 'dataKey', machineKey: f.controller.contentKey }, randomBytes: nacl.randomBytes })
                         : { v: 1 as const, requestId, target, input };
                     const native = projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId, envelope });
@@ -8445,7 +8446,7 @@ describe('deployment children retain their controller Action authority', () => {
             collector: { machineId: f.controller.id } };
         const requestId = crypto.randomUUID();
         const authentication = { kind: 'account' as const, tokenEpoch: f.account.tokenEpoch };
-        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding: { serverIdentityId: serverId, accountId: f.account.id, authentication, actionId, requestId, target }, input: original,
             material: { type: 'dataKey', machineKey: f.controller.contentKey }, randomBytes: nacl.randomBytes })
             : { v: 1 as const, requestId, target, input: original };
@@ -8549,7 +8550,7 @@ describe('deployment children retain their controller Action authority', () => {
                     const requestId = crypto.randomUUID();
                     const binding = { serverIdentityId: serverId, accountId: f.account.id, authentication, actionId, requestId, target };
                     const envelope = contentMode === 'e2ee'
-                        ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                        ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                             binding, input, material: { type: 'dataKey', machineKey: f.controller.contentKey }, randomBytes: nacl.randomBytes })
                         : { v: 1 as const, requestId, target, input };
                     const native = projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId, envelope });
@@ -8650,7 +8651,7 @@ describe('deployment children retain their controller Action authority', () => {
             const requestId = crypto.randomUUID();
             const scope = { serverIdentityId: serverId, accountId: f.account.id, authentication, actionId, requestId, target };
             const envelope = contentMode === 'e2ee'
-                ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                     binding: scope, input: original, material: { type: 'dataKey', machineKey: f.controller.contentKey }, randomBytes: nacl.randomBytes })
                 : { v: 1 as const, requestId, target, input: original };
             const native = projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId, envelope });
@@ -8953,7 +8954,7 @@ describe('deployment children retain their controller Action authority', () => {
                 expectedRevision: f.environmentRevision, collector: { machineId: collector.id }, publicCollectorDomain };
             const requestId = crypto.randomUUID();
             const authentication = { kind: 'account' as const, tokenEpoch: f.account.tokenEpoch };
-            const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: { serverIdentityId: serverId, accountId: f.account.id, authentication, actionId, requestId, target }, input,
                 material: { type: 'dataKey', machineKey: f.controller.contentKey }, randomBytes: nacl.randomBytes })
                 : { v: 1 as const, requestId, target, input };
@@ -9034,7 +9035,7 @@ describe('deployment children retain their controller Action authority', () => {
             const target = { kind: 'machine' as const, machineId: machine.id };
             const requestId = crypto.randomUUID();
             const authentication = { kind: 'account' as const, tokenEpoch: account.tokenEpoch };
-            const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: { serverIdentityId: serverId, accountId: account.id, authentication, actionId, requestId, target }, input,
                 material: { type: 'dataKey', machineKey: machine.contentKey }, randomBytes: nacl.randomBytes })
                 : { v: 1 as const, requestId, target, input };
@@ -9374,7 +9375,7 @@ describe('deployment children retain their controller Action authority', () => {
             contentBodyVersion: f.environment.contentBodyVersion, patch };
         const requestId = crypto.randomUUID();
         const authentication = { kind: 'account' as const, tokenEpoch: f.account.tokenEpoch };
-        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId,
+        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId,
             accountId: f.account.id, authentication, actionId, requestId, target }, input,
             material: { type: 'dataKey', machineKey: f.controller.contentKey }, randomBytes: nacl.randomBytes })
             : { v: 1 as const, requestId, target, input };
@@ -9435,7 +9436,7 @@ describe('deployment children retain their controller Action authority', () => {
             const preparedInput = { ...input, expectedRevision: input.expectedRevision + 1,
                 contentArtifactId: artifactId, contentHeaderVersion: 1, contentBodyVersion: 1 };
             const preparedRequestId = crypto.randomUUID();
-            const preparedEnvelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId,
+            const preparedEnvelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId,
                 accountId: f.account.id, authentication, actionId, requestId: preparedRequestId, target }, input: preparedInput,
                 material: { type: 'dataKey', machineKey: f.controller.contentKey }, randomBytes: nacl.randomBytes })
                 : { v: 1 as const, requestId: preparedRequestId, target, input: preparedInput };
@@ -9452,7 +9453,7 @@ describe('deployment children retain their controller Action authority', () => {
             expect(preparedResult.statusCode, preparedResult.body).toBe(200);
             const { patch: _ingress, ...ordinaryInput } = { ...preparedInput, expectedRevision: input.expectedRevision + 2 };
             const ordinaryRequestId = crypto.randomUUID();
-            const ordinaryEnvelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId,
+            const ordinaryEnvelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId,
                 accountId: f.account.id, authentication, actionId, requestId: ordinaryRequestId, target }, input: ordinaryInput,
                 material: { type: 'dataKey', machineKey: f.controller.contentKey }, randomBytes: nacl.randomBytes })
                 : { v: 1 as const, requestId: ordinaryRequestId, target, input: ordinaryInput };
@@ -9520,7 +9521,7 @@ describe('deployment children retain their controller Action authority', () => {
             requestKey: crypto.randomUUID(), content };
         const requestId = crypto.randomUUID();
         const authentication = { kind: 'account' as const, tokenEpoch: f.account.tokenEpoch };
-        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId,
+        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId,
             accountId: f.account.id, authentication, actionId, requestId, target }, input,
             material: { type: 'dataKey', machineKey: f.controller.contentKey }, randomBytes: nacl.randomBytes })
             : { v: 1 as const, requestId, target, input };
@@ -10441,7 +10442,7 @@ describe('deployment children retain their controller Action authority', () => {
             requestKey: crypto.randomUUID(), content: { hostname: 'private-preview.test', target: { service: 'web', containerPort: 8080 } } };
         const requestId = crypto.randomUUID();
         const authentication = { kind: 'account' as const, tokenEpoch: f.account.tokenEpoch };
-        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding: { serverIdentityId: serverId, accountId: f.account.id, authentication, actionId, requestId, target }, input,
             material: { type: 'dataKey', machineKey: f.controller.contentKey }, randomBytes: nacl.randomBytes })
             : { v: 1 as const, requestId, target, input };
@@ -10628,7 +10629,7 @@ describe('deployment children retain their controller Action authority', () => {
             expectedRevision: created.revision, expectedDomainRevision: created.domain.revision, requestKey: crypto.randomUUID() };
         const authentication = { kind: 'account' as const, tokenEpoch: f.account.tokenEpoch };
         const requestId = crypto.randomUUID();
-        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId,
+        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId,
             accountId: f.account.id, authentication, actionId, requestId, target }, input: rootInput,
             material: { type: 'dataKey', machineKey: f.controller.contentKey }, randomBytes: nacl.randomBytes })
             : { v: 1 as const, requestId, target, input: rootInput };
@@ -10959,7 +10960,7 @@ describe('deployment children retain their controller Action authority', () => {
         const target = { kind: 'machine' as const, machineId: f.controller.id };
         const authentication = { kind: 'account' as const, tokenEpoch: f.account.tokenEpoch };
         const requestId = crypto.randomUUID();
-        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding: { serverIdentityId: serverId, accountId: f.account.id, authentication, actionId, requestId, target }, input,
             material: { type: 'dataKey', machineKey: f.controller.contentKey }, randomBytes: nacl.randomBytes })
             : { v: 1 as const, requestId, target, input };
@@ -12639,7 +12640,7 @@ describe('deployment children retain their controller Action authority', () => {
         const input = { serverId, environmentId: f.environment.id, deploymentId: f.receipt.id };
         const requestId = crypto.randomUUID();
         const authentication = { kind: 'account' as const, tokenEpoch: f.account.tokenEpoch };
-        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId,
+        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: serverId,
             accountId: f.account.id, authentication, actionId, requestId, target }, input,
             material: { type: 'dataKey', machineKey: f.controller.contentKey }, randomBytes: nacl.randomBytes })
             : { v: 1 as const, requestId, target, input };

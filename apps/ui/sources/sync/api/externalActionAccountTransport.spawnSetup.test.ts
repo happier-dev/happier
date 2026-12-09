@@ -4,6 +4,8 @@ import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/ac
 import { ExternalActionRequestEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { openExternalActionRequestV2, type ExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { readSpawnSessionRpcTimeoutMsFromEnv } from '@/sync/domains/session/spawn/spawnSessionRpcTimeout';
 import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -45,7 +47,7 @@ describe('original Account encrypted spawn setup transport', () => {
         });
         vi.useFakeTimers();
         const timeoutMs = readSpawnSessionRpcTimeoutMsFromEnv();
-        const pending = executeOriginalAccountActionTransport({ account, binding: { ...binding, actionId, requestId }, timeoutMs,
+        const pending = executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding: { ...binding, actionId, requestId }, timeoutMs,
             input: { executionTarget, creationKey: 'manual:muse-spawn-after-headers',
                 directory: { kind: 'path', path: '/project' },
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.pi', localId: 'pi' } } } });
@@ -92,7 +94,18 @@ describe('original Account encrypted spawn setup transport', () => {
     it('binds private setup presence to the existing encrypted spawn admission projection', async () => {
         if (!account) throw new Error('Expected captured Account');
         const spawnBinding = { ...binding, actionId: 'session.spawn_new', requestId: 'spawn-setup' };
-        const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7) };
+        const credentials = { token: account.credentials.token, secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
+        account.dispose();
+        serverId = await homes.addHome({ name: 'Encrypted spawn setup', serverUrl: 'https://encrypted-spawn-setup.test',
+            serverIdentityId: binding.serverIdentityId, accountId: binding.accountId, currentAccount: true,
+            accountEncryptionMode: 'e2ee', credentials });
+        homes.answer(serverId, '/v1/account/encryption/currentness', {
+            body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+        });
+        account = await captureLazyActionAccountContext(serverId);
+        const { encryption } = await account.resolveAccountEncryption();
+        if (!encryption) throw new Error('Expected captured encryption');
+        const material = { type: 'dataKey' as const, machineKey: encryption.getContentPrivateKey() };
         const input = { executionTarget: { serverId: binding.serverIdentityId, machineId: 'machine-1' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             directory: { kind: 'managed' }, machineSetupPlanInput: { homeId: binding.serverIdentityId,
@@ -102,7 +115,7 @@ describe('original Account encrypted spawn setup transport', () => {
             received = body;
             return { status: 409, body: { error: 'invalid_request', code: 'target_unavailable', requestId: spawnBinding.requestId } };
         } });
-        await executeOriginalAccountActionTransport({ account, binding: spawnBinding, input, material });
+        await executeOriginalAccountActionTransport({ account, accountMode: 'e2ee', binding: spawnBinding, input });
         const envelope = ExternalActionRequestEnvelopeV2Schema.parse(received);
         expect(envelope.sessionSpawnAdmission).toMatchObject({ machineSetupRequested: true });
         expect(JSON.stringify(envelope)).not.toContain('private setup');

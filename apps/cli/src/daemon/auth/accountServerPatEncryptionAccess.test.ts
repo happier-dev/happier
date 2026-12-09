@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const post = vi.hoisted(() => vi.fn());
-vi.mock('axios', () => ({ default: { post, defaults: {} } }));
+const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+vi.mock('axios', () => ({ default: { get, post, defaults: {}, interceptors: { request: { use: vi.fn() } } } }));
 
-import { createAccountServerPatEncryptionAccessReader } from './accountServerPatEncryptionAccess';
+import { createAccountServerPatCurrentnessReader, createAccountServerPatEncryptionAccessReader } from './accountServerPatEncryptionAccess';
 
 const tokenId = '00000000-0000-4000-8000-000000000001';
 const token = `hap_v1_${tokenId}_${'A'.repeat(43)}`;
@@ -44,5 +44,22 @@ describe('direct daemon PAT-self wrapping transport', () => {
     expect(post).not.toHaveBeenCalled();
     post.mockRejectedValue(new Error('sensitive-upstream-diagnostic'));
     await expect(read(token)).resolves.toEqual({ statusCode: 503, body: { error: 'auth_unavailable' } });
+  });
+});
+
+describe('direct daemon PAT currentness transport', () => {
+  it('uses the caller bearer at its Home and preserves refusals', async () => {
+    const currentness = { mode: 'e2ee', version: 3, accountScopedWriteV2At: 123,
+      signingKeyFingerprint: null, contentKeyFingerprint: 'retained', updatedAt: 123 };
+    get.mockResolvedValueOnce({ status: 200, data: currentness })
+      .mockResolvedValueOnce({ status: 403, data: { error: 'credential_scope_denied' } })
+      .mockResolvedValueOnce({ status: 401, data: { error: 'invalid_token' } });
+    const read = createAccountServerPatCurrentnessReader({ serverBaseUrl: 'https://home.example/base/' });
+    const { signal } = new AbortController();
+    await expect(read(token, signal)).resolves.toEqual({ statusCode: 200, body: currentness });
+    expect(get).toHaveBeenCalledWith('https://home.example/base/v1/account/encryption/currentness',
+      expect.objectContaining({ headers: { Authorization: `Bearer ${token}` }, signal }));
+    await expect(read(token)).resolves.toEqual({ statusCode: 403, body: { error: 'credential_scope_denied' } });
+    await expect(read(token)).resolves.toEqual({ statusCode: 401, body: { error: 'invalid_token' } });
   });
 });

@@ -12,5 +12,5 @@ export async function resolveManagedCreationChildMaterial(authorization: Externa
     if (!managedChildRequiresRequesterMaterial(authorization.binding)) return undefined;
     const encryption = await readRequesterAccountActionContext(authorization)?.resolveEncryption(signal, authorization);
     if (encryption?.serverIdentityId !== homeId) throw new ManagedMachineControllerError('admission_unavailable');
-    return encryption.material;
+    return encryption;
 }

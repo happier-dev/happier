@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -87,7 +88,7 @@ describe('Home-signed Environment metadata reads', () => {
         const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
         const randomBytes = (length: number) => new Uint8Array(length).fill(2);
         const envelope = version === 1 ? { v: 1 as const, requestId, target, input: normalizeStrictJsonValue(input) }
-            : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material, randomBytes });
+            : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material, randomBytes });
         let forwardedAuthorization: ExternalActionExecutionAuthorizationV1 | undefined;
         let forwardFailure: unknown;
         const io = new Server();

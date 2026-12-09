@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import axios from 'axios';
 import { randomUUID } from 'node:crypto';
@@ -65,6 +66,19 @@ import { type SocketRpcContent } from '@happier-dev/sync-client';
 
 const keyPair = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
 const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
+const predecessorPublicKey = nacl.box.keyPair.fromSecretKey(material.machineKey).publicKey;
+const predecessorCredentials = { token: 'requester-token', encryption: { ...material, publicKey: predecessorPublicKey } };
+
+function answerPredecessorCurrentness() {
+    const snapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        material, dataKeyPublicKey: predecessorPublicKey });
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+        expect(url).toBe('https://home.example/v1/account/encryption/currentness');
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', settingsVersion: 0,
+            contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint) }) };
+    });
+}
+
 const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'root-proof', binding: {
     serverIdentityId: 'srv_home', accountId: 'account', authentication: { kind: 'account', tokenEpoch: 2 },
     actionId: 'machines.managed.acquire', requestId: 'creation', requestEnvelopeDigest: 'a'.repeat(43),
@@ -308,7 +322,7 @@ describe('managed continuation through the ordinary public Action transport', ()
             } catch (error) { boundaryFailure = error instanceof Error ? error.message : String(error); throw error; }
         });
         const dispatch = { continuation, authorization: parent, installationId: 'installation', privateKey: keyPair.secretKey,
-            ...(mode === 'e2ee' && !foreign ? { material: ownMaterial } : {}),
+            ...(mode === 'e2ee' && !foreign ? { credentials } : {}),
             serverHttpBaseUrl: 'https://home.example', invocation: { caller: { kind: 'host' as const }, surface: 'ui' as const, authority: 'present_user' as const } };
         const sessionInput = admitSessionSpawnNewActionInputV2(SessionSpawnNewActionInputV2Schema.parse({ executionTarget: input.executionTarget, directory: input.directory,
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
@@ -355,10 +369,10 @@ describe('managed continuation through the ordinary public Action transport', ()
             delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).envelope;
             return { status: 409, data: { code: 'action_not_admitted', requestId: 'creation' } };
         });
-        await dispatchManagedSessionStart({ input: { ...input, initialTriggers: undefined }, continuation, authorization: parent, material,
+        await dispatchManagedSessionStart({ input: { ...input, initialTriggers: undefined }, continuation, authorization: parent,
             installationId: 'installation', privateKey: keyPair.secretKey, serverHttpBaseUrl: 'https://home.example' });
         expect(delivered).toMatchObject({ v: 1, input: { initialInput: input.initialInput } });
-        await dispatchManagedSessionStart({ input: { ...input, initialTriggers: undefined }, continuation, authorization: parent, material,
+        await dispatchManagedSessionStart({ input: { ...input, initialTriggers: undefined }, continuation, authorization: parent,
             invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
             installationId: 'installation', privateKey: keyPair.secretKey, serverHttpBaseUrl: 'https://home.example' });
         expect(delivered).toHaveProperty('managedCreationCodec.kind', 'installation_sealed_v1');
@@ -501,7 +515,7 @@ describe('managed continuation through the ordinary public Action transport', ()
             expect(readMachineSetupPlanChildInputV1({ rootActionId, rootInput: input,
                 machineId: child.machineId, input: child })).toEqual(child);
             const envelope = mode === 'plain' ? ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target, input })
-                : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input,
+                : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input,
                     material: { type: 'dataKey', machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) }, randomBytes: nacl.randomBytes });
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, binding: { ...root.binding,
                 ...binding, machineId: sourceMachineId, installationId: sourceInstallationId,
@@ -567,7 +581,8 @@ describe('managed continuation through the ordinary public Action transport', ()
                 ...(code === 'action_outcome_unknown' ? { diagnostic: { reason: 'daemon_rpc_refused', errorCode: 'RPC_FORBIDDEN' } } : {}) } };
         };
         vi.spyOn(axios, 'post').mockResolvedValueOnce(response(root.binding.requestId)).mockResolvedValueOnce(response('other-request'));
-        const request = { input, continuation, authorization: root, material, installationId: 'installation',
+        answerPredecessorCurrentness();
+        const request = { input, continuation, authorization: root, credentials: predecessorCredentials, installationId: 'installation',
             privateKey: keyPair.secretKey, serverHttpBaseUrl: 'https://home.example', targetMachineId: 'guest' };
         expect(await dispatchManagedSessionStart(request))
             .toMatchObject({ ok: false, errorCode: code,
@@ -795,8 +810,10 @@ describe('managed continuation through the ordinary public Action transport', ()
                         exclusions: [], support: [], ...(actions.length === 1 ? {} : { recipePlans: [] }) }
                     : { operationId: 'setup-operation' } } }).response };
         });
+        answerPredecessorCurrentness();
         const dispatch = { serverId: 'home-profile', continuation, authorization: root,
-            serverHttpBaseUrl: 'https://home.example', installationId: 'installation', privateKey: keyPair.secretKey, material };
+            serverHttpBaseUrl: 'https://home.example', installationId: 'installation', privateKey: keyPair.secretKey,
+            credentials: predecessorCredentials };
         expect(await dispatchManagedMachineSetupPlan({ ...dispatch, input: { homeId: 'srv_home', machineId: 'guest' } }))
             .toMatchObject({ ok: true, result: { desiredRevision: 3 } });
         const effectsDispatch = { ...dispatch, input: effectsInput, retainedCreationSetup };
@@ -832,6 +849,7 @@ describe('managed continuation through the ordinary public Action transport', ()
     });
 
     it('qualifies a real local profile to its exact Home before sealing guest input and admission facts', async () => {
+        answerPredecessorCurrentness();
         let emittedRequestId: string | undefined;
         let openedInput: unknown;
         let admissionFacts: unknown;
@@ -858,7 +876,7 @@ describe('managed continuation through the ordinary public Action transport', ()
         });
         await expect(dispatchManagedSessionStart({ input, continuation, authorization: root,
             serverHttpBaseUrl: 'https://home.example', installationId: 'installation', privateKey: keyPair.secretKey,
-            material })).resolves.toMatchObject({ ok: true, result: { sessionId: 'real-session' } });
+            credentials: predecessorCredentials })).resolves.toMatchObject({ ok: true, result: { sessionId: 'real-session' } });
         // Keep this outside the HTTP boundary: an assertion thrown inside an
         // HTTP adapter is correctly treated as a transport failure by callers.
         expect(emittedRequestId).toBe(root.binding.requestId);
@@ -883,18 +901,19 @@ describe('managed continuation through the ordinary public Action transport', ()
             binding: { ...unknownMode, actionId: 'machines.managed.bootstrap.retry', requestId: 'retry' } });
         await expect(dispatchManagedMachineAgentIsolation({ ...args, actionId: 'machines.agentIsolation.preview',
             input: { serverId: 'srv_home', machineId: 'guest', enabled: true }, serverId: 'home-profile',
-            authorization: retry, material })).resolves.toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+            authorization: retry })).resolves.toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
         expect(post).not.toHaveBeenCalled();
         await expect(dispatchManagedSessionStart({ ...args, authorization: { ...root,
             binding: { ...root.binding, accountEncryptionMode: 'plain' } } })).resolves.toMatchObject({ ok: true, result: { sessionId: 'plain-session' } });
     });
 
     it('preserves a signed child dispatch refusal and its phase', async () => {
+        answerPredecessorCurrentness();
         const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 403,
             data: { error: 'credential_scope_denied', authorizationRefusal: 'effect_family' } });
         await expect(dispatchManagedSessionStart({ input, continuation, authorization: root,
             serverHttpBaseUrl: 'https://home.example', installationId: 'installation', privateKey: keyPair.secretKey,
-            material })).resolves.toMatchObject({
+            credentials: predecessorCredentials })).resolves.toMatchObject({
             ok: false, errorCode: 'action_forbidden', error: 'action_forbidden (home_signed_authorization_rejected:effect_family)',
             failureCause: { phase: 'home.authorization.effect_family', httpStatus: 403 },
         });
@@ -912,7 +931,7 @@ describe('managed continuation through the ordinary public Action transport', ()
         await expect(dispatchManagedSessionStart({ input: { ...input,
             executionTarget: { ...input.executionTarget, serverId: 'other-profile' } }, continuation, authorization: root,
             serverHttpBaseUrl: 'https://home.example', installationId: 'installation', privateKey: keyPair.secretKey,
-            material })).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+            credentials: predecessorCredentials })).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
         expect(post).not.toHaveBeenCalled();
     });
 });

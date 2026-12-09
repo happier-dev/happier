@@ -1,10 +1,39 @@
 import axios from 'axios';
 import { expect, it, vi } from 'vitest';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { openExternalActionRequestV2, openExternalActionResponseV2, prepareExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createDeploymentChildRequesterHarness } from '@/testkit/backends/deploymentChildRequesterHarness';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { retainVerifiedExternalActionRequester, readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { canReadIncompleteSecretMaskingForHost } from '@/plugins/runtime/invocation/services/managedServiceNativeLogs';
-import { rebindRequesterAccountActionContext, readRequesterAccountActionContext } from './requesterAccountActionContext';
+import { createRequesterEncryptionResolver, rebindRequesterAccountActionContext, readRequesterAccountActionContext } from './requesterAccountActionContext';
+
+it('opens and answers a rotated Account request with the authorized requester’s stored custody', async () => {
+  const secret = new Uint8Array(32).fill(17);
+  const legacyContentKey = new Uint8Array(32).fill(9);
+  const recoveryLocator = new Uint8Array(32).fill(21);
+  const sender = { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(secret) };
+  const target = { kind: 'machine' as const, machineId: 'target-machine' };
+  const binding = { serverIdentityId: 'srv_home', accountId: 'requester', authentication: { kind: 'account' as const, tokenEpoch: 0 },
+    actionId: 'session.message.send', requestId: 'rotated-request', target };
+  const input = { sessionId: 'session-1', text: 'continue' };
+  const options = { binding, randomBytes: (length: number) => new Uint8Array(length).fill(2),
+    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 };
+  const request = sealExternalActionRequestV2({ ...options, input, material: sender,
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) });
+  const resolveEncryption = createRequesterEncryptionResolver({ token: 'requester-token',
+    encryption: { type: 'legacy', secret, recoveryLocator, legacyContentKey } }, binding.serverIdentityId, async () => true);
+  const recipient = await resolveEncryption();
+  if (!recipient) throw new Error('Requester custody was not resolved');
+
+  expect(openExternalActionRequestV2({ ...options, material: recipient.material, envelope: request })).toEqual({ input });
+  const execution = { ok: true, result: { status: 'sent' } };
+  const { response } = prepareExternalActionResponseV2({ ...options, request, execution, material: recipient.material,
+    executedMachineId: target.machineId });
+  expect(openExternalActionResponseV2({ ...options, request, envelope: response, material: sender })).toEqual(execution);
+});
 
 it('preserves verified person disclosure through same-root Account custody enrichment without blessing copied or changed roots', async () => {
   const channel = await createRequesterCurrentnessSocketHarness();

@@ -810,18 +810,21 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                 const observed = await observe({ actionId: MANAGED_ACQUIRE_ACTION_ID_V1, input: acquisition,
                     actionRequestId: requestId, response: 'terminal', execute: async operation => {
                         const lifetime = AbortSignal.any([signal, operation.signal]);
-                        const { fetchAccountEncryptionCurrentness } = await import('@/api/client/accountEncryptionCurrentness');
+                        const { resolveCliAccountContentStorageContext } = await import('@/api/client/accountKvJsonTransport');
                         const { prepareExternalActionRequesterAccountAuthorizationResult } = await import('@/api/externalActionExecutionAuthorization');
-                        const { resolveAccountContentSecretKey } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
-                        const account = await fetchAccountEncryptionCurrentness({ token, credentials: boundCredentials,
+                        const { projectExternalActionAccountMaterialV2 } = await import('@happier-dev/protocol/actions/externalActionEncryption');
+                        const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+                        const account = await resolveCliAccountContentStorageContext({ credentials: boundCredentials,
                             serverBaseUrl: params.serverBaseUrl, signal: lifetime });
-                        const material = encryption?.type === 'legacy'
-                            ? { type: 'dataKey' as const, machineKey: resolveAccountContentSecretKey(encryption) } : encryption;
+                        const actionCrypto = account.mode === 'e2ee' ? {
+                            material: projectExternalActionAccountMaterialV2(account.material),
+                            writePolicy: admitAccountWritePolicy({ mode: account.mode, ...account.writePolicy }),
+                        } : undefined;
                         const target = { kind: 'machine' as const, machineId: wake.controller.machineId };
                         const issued = await prepareExternalActionRequesterAccountAuthorizationResult({
                             actionId: MANAGED_ACQUIRE_ACTION_ID_V1, input: acquisition, requestId, target,
                             machineId: target.machineId, accountId: requesterAccountId, accountEncryptionMode: account.mode,
-                            token, tokenEpochHint, ...(material ? { material } : {}), serverId: params.serverId,
+                            token, tokenEpochHint, ...(actionCrypto ? { actionCrypto } : {}), serverId: params.serverId,
                             serverIdentityId: host.homeId, serverHttpBaseUrl: params.serverBaseUrl,
                             installationId: installation.installationId, privateKey: installation.privateKey,
                             isCurrent: async () => host.isCurrent(), signal: lifetime,

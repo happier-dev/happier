@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
@@ -104,7 +105,7 @@ describe('PAT custody for machines.services.* and projects.services.pin', () => 
     async (actionId, input, mode) => {
       const requestId = `req-${actionId}-${mode}`;
       const envelope: ExternalActionRequestEnvelope = mode === 'e2ee'
-        ? sealExternalActionRequestV2({
+        ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding: { serverIdentityId, accountId: principal.accountId, credentialId, actionId, requestId, target },
             input,
@@ -160,7 +161,7 @@ describe('PAT custody for machines.services.* and projects.services.pin', () => 
     'fails closed with project_requester_authority_unavailable for no-content E2EE PAT on %s',
     async (actionId, input) => {
       const requestId = `req-no-content-${actionId}`;
-      const envelope = sealExternalActionRequestV2({
+      const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         binding: { serverIdentityId, accountId: principal.accountId, credentialId, actionId, requestId, target },
         input,

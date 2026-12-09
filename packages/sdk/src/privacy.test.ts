@@ -13,6 +13,10 @@ import {
   signRunnerMachineContentKeyBindingV1,
   wrapApiTokenEncryptionAccessV1,
 } from '@happier-dev/protocol';
+import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -177,7 +181,8 @@ async function serve(params: Readonly<{
   machines?: readonly unknown[];
   /** Status this endpoint answers `/v1/machines` with instead of the projection. */
   machinesFailureStatus?: number;
-  requestMaterial?: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>;
+  requestMaterial?: Parameters<typeof openExternalActionRequestV2>[0]['material'];
+  currentness?: () => unknown;
 }> = {}) {
   const captured: Array<{ path: string; authorization: string | undefined; body: string }> = [];
   const failures: unknown[] = [];
@@ -203,6 +208,11 @@ async function serve(params: Readonly<{
         return;
       }
       send(response, params.machines ?? []);
+      return;
+    }
+    if (path === '/v1/account/encryption/currentness') {
+      send(response, params.currentness?.() ?? { mode: 'e2ee', version: 1, updatedAt: 1,
+        accountScopedWriteV2At: null, signingKeyFingerprint: null, contentKeyFingerprint: null });
       return;
     }
     const envelope = ExternalActionRequestEnvelopeV2Schema.parse(JSON.parse(body));
@@ -245,6 +255,44 @@ async function serve(params: Readonly<{
 }
 
 describe('SDK protected invocation lifecycle through real HTTP', () => {
+  it('uses the switched Home policy for a rotated Account request and opens the protected reply', async () => {
+    const contentRoot = new Uint8Array(32).fill(28);
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+    const accountXWingPublicKey = encodeBase64(recipient.publicKey, 'base64url');
+    const credential = formatAccountApiTokenCredentialV1({ bearer, accountXWingPublicKey, serverIdentityId: pins.serverIdentityId,
+      accountId: pins.accountId, contentPublicKey: pins.contentPublicKey,
+      wrappingSecret: encodeBase64(wrappingSecret, 'base64url') });
+    const access = await wrapApiTokenEncryptionAccessV2({ context: { ...pins, accountXWingPublicKey }, wrappingSecret,
+      contentPrivateKey: material.machineKey, contentRoot, randomBytes: length => new Uint8Array(length).fill(4) });
+    const server = await serve({
+      bootstrap: response => server.send(response, { ...accessResponse, encryptionAccess: access }),
+      currentness: () => ({ mode: 'e2ee', version: 2, updatedAt: 2, accountScopedWriteV2At: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null,
+        rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey) }),
+      requestMaterial: { type: 'contentRoot', contentRoot },
+    });
+    const client = connect({ endpoint: server.endpoint, token: credential });
+    try {
+      await expect(client.machine('machine-1').sessions.get('session-1').send('rotated input'))
+        .resolves.toMatchObject({ status: 'accepted' });
+      expect(server.failures).toEqual([]);
+      expect(server.captured.find(call => call.path === '/v1/account/encryption/currentness')?.authorization)
+        .toBe(`Bearer ${bearer}`);
+    } finally { recipient.secretKey.fill(0); await client.close(); await server.close(); }
+  });
+  it('requires relinking before sending with predecessor-only Account material after activation', async () => {
+    const server = await serve({ currentness: () => ({ mode: 'e2ee', version: 2, updatedAt: 2, accountScopedWriteV2At: 1,
+      signingKeyFingerprint: null, contentKeyFingerprint: null }) });
+    const client = connect({ endpoint: server.endpoint, token });
+    try {
+      await expect(client.machine('machine-1').sessions.get('session-1').send('private input'))
+        .rejects.toMatchObject({ code: 're_link_required' });
+      expect(server.captured.map(call => call.path)).toEqual([
+        '/v1/machines', '/v1/auth/api-tokens/encryption-access', '/v1/account/encryption/currentness',
+      ]);
+    } finally { await client.close(); await server.close(); }
+  });
+
   it('carries encryption-only same-token deployment material inside the exact encrypted request', async () => {
     const server = await serve({ invoke: ({ binding, request }, response) => {
       expect(binding.actionId).toBe('deployments.deploy');
@@ -935,11 +983,11 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
     try {
       await expect(client.machine('machine-1').sessions.get('session-1').send('input-sentinel'))
         .rejects.toMatchObject({ code: 'encrypted_action_unsupported', status: 409, details: undefined });
-      // The one target-Machine read, Account bootstrap when needed, and exactly one
-      // Action attempt: no retry and no downgraded second send.
+      // The target and Account reads precede exactly one protected Action attempt.
       expect(server.captured.map((call) => call.path)).toEqual([
         '/v1/machines',
         '/v1/auth/api-tokens/encryption-access',
+        '/v1/account/encryption/currentness',
         '/v1/actions/session.message.send',
       ]);
     } finally { await client.close(); await server.close(); }
@@ -976,6 +1024,7 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       expect(server.captured.map((call) => call.path)).toEqual([
         '/v1/machines',
         '/v1/auth/api-tokens/encryption-access',
+        '/v1/account/encryption/currentness',
         '/v1/actions/session.message.send',
       ]);
     } finally { await client.close(); await server.close(); }
