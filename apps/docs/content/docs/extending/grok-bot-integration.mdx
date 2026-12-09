@@ -1,100 +1,40 @@
 ---
 title: Grok Bot integration
-description: Install and manage Happier sessions through Grok on X — setup, monitoring, and session control in one shareable bot.
+description: Set up a Grok Bot on X to monitor and manage your Happier sessions.
 ---
 
-Run Happier through a shareable Grok Bot on X. The bot installs Happier, pairs with your account, and manages your sessions from its own Linux computer.
+Use the Happier session control bot to check on your coding sessions or send them instructions from Grok on X. The bot uses the Happier CLI and `happier mcp serve` on its host.
 
-**[Install the Happier session control Grok Bot →](https://x.ai/bot/eI3Gm7MjAxV_bgJ_MB0pk)**
+**[Open the Happier session control Grok Bot](https://x.ai/bot/eI3Gm7MjAxV_bgJ_MB0pk)**
 
-## What it does
+## Set up the connection
 
-The bot connects to your Happier account or self-hosted relay and controls sessions through `happier mcp serve`. The bot template defines three autonomy levels you can choose:
+1. Open the bot and ask it to set up Happier. Follow the [agent setup guide](/getting-started/agent-setup) to install the CLI on the bot host.
+2. Complete the CLI sign-in and approve the connection yourself in Happier. If the hosted bot cannot give you a private way to complete sign-in, use an MCP host where you control the CLI terminal. For a self-hosted relay, make sure the bot host can reach it and [select the server profile](/extending/happier-as-mcp-server#target-a-specific-server) before signing in.
+3. Ask the bot to list your sessions to verify the connection.
 
-- **Watch only** — the bot lists sessions and reports status when asked.
-- **Assist** — the bot answers simple questions about sessions (status, agent, machine) without changing anything.
-- **Drive** — the bot starts sessions, sends messages, and manages session state on your behalf.
+If you use two accounts on the same relay, follow [the separate CLI state setup](/extending/happier-as-mcp-server#use-two-accounts-on-the-same-relay).
 
-The template's default policy requires your approval for permission requests unless you explicitly allow autonomous approval. (Happier itself supports autonomous permission responses through `session.permission.respond`; the bot template adds the approval requirement as a guardrail.)
+## Choose what the bot can do
 
-## First run
+Tell the bot how you want it to help:
 
-On first use, the bot walks through setup:
+- **Watch** to list sessions and check their status.
+- **Assist** to summarize sessions and identify work that needs your attention.
+- **Drive** to start sessions and send instructions on your behalf.
 
-1. Installs the Happier CLI on the bot's own Linux computer (using the public install script).
-2. Pairs with Happier Cloud or your self-hosted relay by sending you the one-time approval link to approve in the Happier app.
-3. Optionally joins your Tailscale tailnet if you are using a private self-hosted relay.
-4. Starts the Happier daemon.
+Ask the bot to bring permission decisions to you. Review requests in [Inbox and approvals](/sessions/inbox-and-approvals). The [Happier MCP reference](/extending/happier-as-mcp-server) lists the operations available to connected hosts.
 
-The setup follows the [agent setup guide](/getting-started/agent-setup).
+## Monitor sessions
 
-## Session management
+If the bot has scheduling enabled, ask it to check for sessions that need attention and report what it finds. Use Happier notifications and the Inbox for permission prompts and other work that needs a response.
 
-The bot uses `happier mcp serve` to:
+## Manage account access
 
-- list and summarize sessions (status, agent, machine)
-- start new sessions
-- send messages to sessions
-- change session settings (permission mode, model)
-- stop or archive sessions
+Treat the bot host as a trusted account client. It can act with the access of the paired account. In an end-to-end encrypted account, the CLI on the bot host decrypts the session content it reads.
 
-All operations go through the same Happier MCP server interface that any MCP host can use. See [Happier as an MCP server](/extending/happier-as-mcp-server) for the full tool catalog.
+To disconnect the integration, stop its Happier MCP process and run `happier auth logout` on the bot host with the same CLI state and server profile it used to sign in.
 
-## Monitoring
+Removing a machine from Happier manages that machine's role as an execution target. Manage the integration's account sign-in separately.
 
-The bot can poll sessions on a schedule (recommended: every 5–15 minutes) and notify you when:
-
-- a session is waiting on a permission request
-- a session has finished a turn
-- a session has an error
-
-Happier does not yet push events to external listeners (tracked in [issue #795](https://github.com/happier-dev/happier/issues/795)), so monitoring uses polling.
-
-## Keep-alive
-
-On systems without systemd, the bot runs a keep-alive routine that restarts the Happier daemon and Tailscale when they stop. This ensures the bot's connection stays up even if a process exits.
-
-## Multiple relays
-
-By default, the bot manages one Happier connection. If you want to manage sessions on a second relay (for example, a work account and a personal account), isolate the second relay's credentials with `HAPPIER_HOME_DIR`.
-
-`happier mcp serve` uses the active server profile in its CLI state directory.
-See [Target a specific server](/extending/happier-as-mcp-server#target-a-specific-server) to set that profile before starting the bot.
-
-The bot does not automatically configure multiple relays. Ask it to set up a second connection if you need one.
-
-## Security
-
-The bot's Linux computer becomes one of your paired devices:
-
-- **End-to-end encryption is preserved.** Session content is decrypted on the bot's computer, just as it would be on your own machine.
-- **The bot has the same access as any paired device.** It can read, create, and manage sessions your account allows.
-- **Revoke access from the app.** Remove the bot's machine from your paired machines in the Happier app when you no longer want it connected.
-
-Treat the bot's machine the same way you would treat a dev box or VPS where you run sessions: as a trusted device with access to your Happier account.
-
-## Autonomy levels
-
-The bot template defines how much it can do without asking:
-
-| Level | The bot can… | Requires your approval |
-| --- | --- | --- |
-| Watch only | List sessions, report status | Everything else |
-| Assist | Answer questions about sessions, summarize state | Starting sessions, sending messages, changing settings |
-| Drive | Start sessions, send messages, manage session state | Permission-gated operations (unless you allow autonomous approval) |
-
-The default is **assist**. Change it by telling the bot which level you want. These rules are part of the bot template's policy, not Happier itself.
-
-## Limitations
-
-- **No push events yet.** The bot polls sessions for updates. Real-time notifications will be available when Happier supports external event listeners ([issue #795](https://github.com/happier-dev/happier/issues/795)).
-- **One computer.** The bot runs on its own Linux computer. It cannot manage sessions across multiple machines unless you pair each one separately.
-- **No file access.** The bot cannot browse or edit files in your project folders. It manages sessions, not the working trees.
-
-## Related
-
-- [Happier as an MCP server](/extending/happier-as-mcp-server) — the MCP interface the bot uses.
-- [Grok Bot guide](https://github.com/happier-dev/guides/pull/80) — step-by-step walkthrough for setting up and using the bot.
-- [Set up with your coding agent](/getting-started/agent-setup) — the setup flow the bot follows.
-- [Inbox and approvals](/sessions/inbox-and-approvals) — permission requests the bot can monitor.
-- [Machines and the daemon](/apps/daemon) — how the daemon runs on the bot's computer.
+[Read the walkthrough for managing coding sessions from an AI assistant](https://guides.happier.dev/manage-ai-coding-sessions-from-an-ai-assistant).
