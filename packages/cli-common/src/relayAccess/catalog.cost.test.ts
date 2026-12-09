@@ -141,8 +141,8 @@ describe('relayAccess catalog & tailscale membership cold-import and AJV compile
             expect(parseRelayAccessConfig(lanInvalid)).toBeNull();
         }
 
-        // localOnly and tailscaleServe share `emptyConfig` (1 schema), lan (1), cloudflareNamed (1) = 3 compiles total across 600 calls.
-        expect(compileCalls).toBe(3);
+        // All builtin relay-access schemas validate through protocolComposableSchema with 0 AJV compiles across 600 calls.
+        expect(compileCalls).toBe(0);
 
         // Custom plugin catalog entry compiles once and validates repeated calls.
         const customCatalog: readonly AccessProviderCatalogEntry[] = [{
@@ -172,7 +172,7 @@ describe('relayAccess catalog & tailscale membership cold-import and AJV compile
                 credentialRefs: [],
             }, customCatalog)).toBeNull();
         }
-        expect(compileCalls).toBe(4);
+        expect(compileCalls).toBe(1);
 
         // Credential purpose admission and createBuiltinRelayAccessSelection refusal remain intact.
         expect(parseRelayAccessConfig({

@@ -3,8 +3,12 @@ import type { BuiltinAccessProviderDefinition } from './types.js';
 import type { AccessProviderContributionV1 } from '@happier-dev/protocol/plugins/contributions/catalog';
 import { AccessProviderSelectionV1Schema, accessProviderRefsEqualV1,
     type AccessProviderRefV1, type AccessCredentialPurposeRefV1 } from '@happier-dev/protocol/plugins/contributions/accessProviderSelection';
-import { compilePluginJsonSchema, isValidPluginJsonSchemaValue,
-    type PluginJsonSchemaValidator } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
+import {
+    defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion,
+    isValidPluginJsonSchemaValue,
+    type PluginJsonSchemaValidator, type ProtocolComposableSchema,
+} from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
+import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import type { RelayAccessConfig, RelayAccessProviderDescriptor, RelayAccessProviderId } from './types.js';
 export type { RelayAccessConfig, RelayAccessProviderDescriptor, RelayAccessProviderId, RelayAccessRemedyId } from './types.js';
 
@@ -20,7 +24,42 @@ type BuiltinDeclaration = Readonly<{
     targets: AccessProviderContributionV1['targets']; https?: AccessProviderContributionV1['https'];
     temporary?: RelayAccessProviderDescriptor['temporary'];
 }>;
-const emptyConfig = { type: 'object', properties: {}, additionalProperties: false } as const;
+const nonEmptyString = defineProtocolString({ minLength: 1 });
+const emptyConfigSchema = defineProtocolObject({}, { policy: 'closed' });
+const lanConfigSchema = defineProtocolObject({ url: nonEmptyString }, { policy: 'closed' });
+const cloudflareNamedConfigSchema = defineProtocolObject({
+    hostname: nonEmptyString,
+    // Existing hostname-only Home selections remain readable. The
+    // reviewed Domain selection carries the complete explicit leaf,
+    // never inferred Cloudflare or connector image coordinates.
+    controller: defineProtocolObject({
+        accountId: nonEmptyString,
+        zoneId: nonEmptyString,
+        connector: defineProtocolObject({
+            imageRef: nonEmptyString,
+            version: nonEmptyString,
+        }, { policy: 'closed' }),
+        tunnel: defineProtocolUnion([
+            defineProtocolObject({ kind: defineProtocolLiteral('create'), name: nonEmptyString }, { policy: 'closed' }),
+            defineProtocolObject({ kind: defineProtocolLiteral('adopt'), tunnelId: nonEmptyString, name: nonEmptyString }, { policy: 'closed' }),
+        ]),
+        owned: defineProtocolArray(defineProtocolObject({
+            hostname: nonEmptyString,
+            path: nonEmptyString.optional(),
+            expectedService: nonEmptyString,
+        }, { policy: 'closed' })),
+        dnsOwnership: defineProtocolArray(defineProtocolObject({
+            hostname: nonEmptyString,
+            recordId: nonEmptyString,
+        }, { policy: 'closed' })),
+    }, { policy: 'closed' }).optional(),
+}, { policy: 'closed' });
+const builtinConfigSchemas = new WeakMap<object, ProtocolComposableSchema<unknown>>([
+    [emptyConfigSchema.jsonSchema, emptyConfigSchema],
+    [lanConfigSchema.jsonSchema, lanConfigSchema],
+    [cloudflareNamedConfigSchema.jsonSchema, cloudflareNamedConfigSchema],
+]);
+const emptyConfig = emptyConfigSchema.jsonSchema;
 const declarations: readonly BuiltinDeclaration[] = [
     { id: 'localOnly', title: 'Local only', exposure: 'local', homeAccessMethod: 'local_only', configSchema: emptyConfig,
         icon: 'lock', homeUi: { titleKey: 'settings.relayAccess.providers.localOnly.title', subtitleKey: 'settings.relayAccess.providers.localOnly.subtitle' },
@@ -29,7 +68,7 @@ const declarations: readonly BuiltinDeclaration[] = [
         icon: 'wifi-high', homeUi: { titleKey: 'settings.relayAccess.providers.lan.title', subtitleKey: 'settings.relayAccess.providers.lan.subtitle', configStep: {
             testIDPrefix: 'relay-access-lan', hintKey: 'setupOnboarding.relayAccessUrlBody', fields: [{ id: 'url', labelKey: 'settings.relayAccess.fields.urlLabel', placeholderKey: 'common.urlPlaceholder', format: 'url', settingKey: 'lanUrl' }],
         } },
-        configSchema: { type: 'object', properties: { url: { type: 'string', minLength: 1 } }, required: ['url'], additionalProperties: false },
+        configSchema: lanConfigSchema.jsonSchema,
         targets: ['homeRelay'], requiresUpstreamUrl: false, prerequisites: [{ kind: 'manualUrl' }] },
     { id: 'tailscaleServe', title: 'Tailscale Serve', exposure: 'privateNetwork', homeAccessMethod: 'tailscale_serve', configSchema: emptyConfig,
         temporary: { audience: 'tailnet', testOnly: false },
@@ -51,32 +90,7 @@ const declarations: readonly BuiltinDeclaration[] = [
             testIDPrefix: 'relay-access-cloudflare', hintKey: 'setupOnboarding.relayAccessCloudflareBody', fields: [{ id: 'hostname', labelKey: 'settings.relayAccess.fields.hostnameLabel', format: 'hostname', settingKey: 'cloudflareHostname' }],
         } },
         remedies: { notConfigured: 'cloudflare.configure' },
-        configSchema: { type: 'object', properties: {
-            hostname: { type: 'string', minLength: 1 },
-            // Existing hostname-only Home selections remain readable. The
-            // reviewed Domain selection carries the complete explicit leaf,
-            // never inferred Cloudflare or connector image coordinates.
-            controller: { type: 'object', additionalProperties: false, properties: {
-                accountId: { type: 'string', minLength: 1 }, zoneId: { type: 'string', minLength: 1 },
-                connector: { type: 'object', additionalProperties: false, properties: {
-                    imageRef: { type: 'string', minLength: 1 }, version: { type: 'string', minLength: 1 },
-                }, required: ['imageRef', 'version'] },
-                tunnel: { oneOf: [
-                    { type: 'object', additionalProperties: false, properties: {
-                        kind: { const: 'create' }, name: { type: 'string', minLength: 1 },
-                    }, required: ['kind', 'name'] },
-                    { type: 'object', additionalProperties: false, properties: {
-                        kind: { const: 'adopt' }, tunnelId: { type: 'string', minLength: 1 }, name: { type: 'string', minLength: 1 },
-                    }, required: ['kind', 'tunnelId', 'name'] },
-                ] },
-                owned: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
-                    hostname: { type: 'string', minLength: 1 }, path: { type: 'string', minLength: 1 }, expectedService: { type: 'string', minLength: 1 },
-                }, required: ['hostname', 'expectedService'] } },
-                dnsOwnership: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
-                    hostname: { type: 'string', minLength: 1 }, recordId: { type: 'string', minLength: 1 },
-                }, required: ['hostname', 'recordId'] } },
-            }, required: ['accountId', 'zoneId', 'connector', 'tunnel', 'owned', 'dnsOwnership'] },
-        }, required: ['hostname'], additionalProperties: false },
+        configSchema: cloudflareNamedConfigSchema.jsonSchema,
         targets: ['domainRoute', 'homeRelay'], https: { hostname: 'custom', ports: [443], paths: true },
         requiresUpstreamUrl: true, prerequisites: [{ kind: 'cloudflareHostname' }, { kind: 'credentialPurpose', purpose: 'tunnel.manage' }],
         credentialPurposes: [{ purpose: 'tunnel.manage', required: true }] },
@@ -151,7 +165,12 @@ export function parseRelayAccessConfig(value: unknown, catalog: readonly AccessP
     const descriptor = catalog === relayAccessProviderDescriptors && 'kind' in provider && provider.kind === 'builtin'
         ? (Object.hasOwn(relayAccessProviderDescriptorsById, provider.id) ? relayAccessProviderDescriptorsById[provider.id] : undefined)
         : catalog.find(entry => accessProviderRefsEqualV1(entry.provider, provider));
-    if (!descriptor || !isValidPluginJsonSchemaValue(getCompiledConfigSchemaValidator(descriptor.definition.configSchema), selection.data.config)) return null;
+    if (!descriptor) return null;
+    const builtinSchema = builtinConfigSchemas.get(descriptor.definition.configSchema);
+    const configValid = builtinSchema
+        ? builtinSchema.safeParse(selection.data.config).success
+        : isValidPluginJsonSchemaValue(getCompiledConfigSchemaValidator(descriptor.definition.configSchema), selection.data.config);
+    if (!configValid) return null;
     if (selection.data.credentialRefs.length > 0) {
         const purposes = new Set(descriptor.definition.credentialPurposes.map(requirement => requirement.purpose));
         if (selection.data.credentialRefs.some(ref => !purposes.has(ref.purpose))) return null;
