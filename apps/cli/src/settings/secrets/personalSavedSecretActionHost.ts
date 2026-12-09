@@ -20,7 +20,7 @@ import { humanizeConnectedServiceIdentity, resolveConnectedAccountPrimaryNameV1,
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { runWithServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getRandomBytes } from '@/api/encryption';
 import { logger } from '@/ui/logger';
@@ -102,7 +102,7 @@ async function updateOwnedSavedSecretResource(owner: OwnedSavedSecretOperation, 
     executeMutation: NonNullable<OwnedSavedSecretUpdateForOperationInput['executeMutation']>;
 }>) {
     const { accountId, scopeKey, assertCurrent } = owner;
-    const storage = await resolveCliAccountStorageContext({ credentials: input.credentials, signal: input.signal });
+    const storage = await resolveCliAccountContentStorageContext({ credentials: input.credentials, signal: input.signal });
     const prepared = prepareSavedSecretResourceUpdateContentV1({ resourceId: resource.resourceId,
         resourceMode: resource.encryptionMode, accountMode: storage.mode, storedContent: resource.storedContent,
         resourceDataKey: resource.resourceDataKey, nextName: input.nextName, nextValue: input.nextValue, nextSource: input.nextSource });
@@ -110,9 +110,9 @@ async function updateOwnedSavedSecretResource(owner: OwnedSavedSecretOperation, 
     const { content, mode: nextMode } = prepared;
     const convertingToE2ee = nextMode === 'e2ee' && resource.encryptionMode === 'plain';
     const conversion = convertingToE2ee
-        ? (await import('./hydrateSavedSecretCatalog')).prepareSavedSecretResourceCreateForOperation({
+        ? await (await import('./hydrateSavedSecretCatalog')).prepareSavedSecretResourceCreateForOperation({
             credentials: input.credentials, accountId, accountMode: nextMode, resourceId: resource.resourceId,
-            displayName: content.name, kind: content.kind, content,
+            displayName: content.name, kind: content.kind, content, signal: input.signal,
         }) : null;
     const storedContent = conversion?.storedContent ?? (nextMode === 'plain'
         ? sealSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'plain', content })
@@ -325,10 +325,10 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
                 const drafts = fields.filter(field => !selected || selected.has(field.item.id))
                     .map(field => createSavedSecretVaultLinkDraftV1(args.source.contribution, field));
                 if (!drafts.length) return { secrets: [] };
-                const storage = await resolveCliAccountStorageContext({ credentials: params.credentials, signal: context.signal });
+                const storage = await resolveCliAccountContentStorageContext({ credentials: params.credentials, signal: context.signal });
                 const { prepareSavedSecretResourceCreateForOperation } = await import('./hydrateSavedSecretCatalog');
-                const resources = drafts.map(draft => prepareSavedSecretResourceCreateForOperation({ credentials: params.credentials, accountId,
-                    accountMode: storage.mode, resourceId: randomUUID(), displayName: draft.name, kind: draft.kind, source: draft.source }));
+                const resources = await Promise.all(drafts.map(draft => prepareSavedSecretResourceCreateForOperation({ credentials: params.credentials, accountId,
+                    accountMode: storage.mode, resourceId: randomUUID(), displayName: draft.name, kind: draft.kind, source: draft.source, signal: context.signal })));
                 const [first, ...additionalSavedSecretResources] = resources;
                 SharedSavedSecretPromoteOutputV1Schema.parse(await mutate({ ...first,
                     additionalSavedSecretResources, nextSettings: null, profileMutations: [],
@@ -365,13 +365,13 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
             },
             create: async args => {
                 const { prepareSavedSecretResourceCreateForOperation } = await import('./hydrateSavedSecretCatalog');
-                const storage = await resolveCliAccountStorageContext({ credentials: params.credentials, signal: context.signal });
+                const storage = await resolveCliAccountContentStorageContext({ credentials: params.credentials, signal: context.signal });
                 await assertCurrent();
                 const secretId = randomUUID();
                 const source = args.storeIn ? await store(args.storeIn, args.name, args.value!) : args.source;
-                const request = prepareSavedSecretResourceCreateForOperation({ credentials: params.credentials, accountId,
+                const request = await prepareSavedSecretResourceCreateForOperation({ credentials: params.credentials, accountId,
                     accountMode: storage.mode, resourceId: secretId, displayName: args.name,
-                    kind: source?.kind === 'passkey' ? 'other' : args.kind ?? 'apiKey', value: source ? undefined : args.value, source });
+                    kind: source?.kind === 'passkey' ? 'other' : args.kind ?? 'apiKey', value: source ? undefined : args.value, source, signal: context.signal });
                 SharedSavedSecretMutationOutputV1Schema.parse(await mutate(request));
                 return { secretId, secretRef: formatSharedSavedSecretRefV1(secretId) };
             },

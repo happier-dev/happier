@@ -61,7 +61,7 @@ describe('registry RPC production registration',()=>{
     // Persistence and Home/third-party transports are genuine system boundaries.
     const persistence=await import('@/persistence');vi.spyOn(persistence,'readStoredCredentials').mockResolvedValue(credentials);
     const prepare=(value:string)=>prepareSavedSecretResourceCreateForOperation({credentials,accountId:'daemon-primary',accountMode:'e2ee',resourceId:'daemon-token',displayName:'Daemon token',kind:'token',value});
-    const old=prepare('stale-private-token');const fresh=prepare('fresh-private-token');
+    const old=await prepare('stale-private-token');const fresh=await prepare('fresh-private-token');
     if(!old.keyEnvelopes?.length||!fresh.keyEnvelopes?.length)throw new Error('Encrypted secrets must produce recipient envelopes');
     const freshEnvelope=fresh.keyEnvelopes[0]!;
     const handlers=new Map<string,RpcHandler>();

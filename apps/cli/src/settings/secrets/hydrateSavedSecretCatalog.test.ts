@@ -1,4 +1,10 @@
 import axios from 'axios';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
+import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import tweetnacl from 'tweetnacl';
 import {
   AccountSettingsSchema,
@@ -333,7 +339,7 @@ describe('Saved Secret catalog hydration', () => {
     expect(persistenceMocks.readStoredCredentials).not.toHaveBeenCalled();
   });
 
-  it('prepares classified source material with the canonical Settings and resource envelopes in both Account modes', () => {
+  it('prepares classified source material with the canonical Settings and resource envelopes in both Account modes', async () => {
     const prepare = 'prepareProfileEnvironmentVariableSavedSecretPromotionForOperation' in savedSecretOperationOwner
       ? savedSecretOperationOwner.prepareProfileEnvironmentVariableSavedSecretPromotionForOperation : undefined;
     expect(typeof prepare).toBe('function');
@@ -348,7 +354,7 @@ describe('Saved Secret catalog hydration', () => {
       profileCatalog: { status: 'ready' as const, source: 'legacy' as const, records: [], tombstones: [], diagnostics: [],
         referenceGuardRevision: 'absent' as const, authority: 'inactive' as const, control: null, controlRevision: 'absent' as const },
       randomBytes: (length: number) => new Uint8Array(length).fill(7) };
-    const plain = prepare({ ...base, credentials: { token, encryption: null }, accountMode: 'plain',
+    const plain = await prepare({ ...base, credentials: { token, encryption: null }, accountMode: 'plain',
       referenceCensus: { accountMode: 'plain', profiles: { referenceGuardRevision: 'absent', rows: [] } } });
     expect(plain.encryptionMode).toBe('plain');
     expect(plain.nextSettings).toMatchObject({ t: 'plain', v: { opaque: rawSettings.opaque,
@@ -356,25 +362,61 @@ describe('Saved Secret catalog hydration', () => {
     expect(plain.storedContent).toMatchObject({ t: 'plain', v: { value: 'private-fixture' } });
     expect(plain.keyEnvelopes).toEqual([]);
     const secret = new Uint8Array(32).fill(4);
-    const encrypted = prepare({ ...base, credentials: { token, encryption: { type: 'legacy', secret } }, accountMode: 'e2ee',
+    const credentials = { token, encryption: { type: 'legacy' as const, secret } };
+    const serverHttpBaseUrl = 'https://saved-secret-promotion.example';
+    if (pqcWriterActivationEnabled) {
+      const homeId = 'srv_saved_secret_promotion';
+      const ed25519Pk = encodeBase64(tweetnacl.sign.keyPair.fromSeed(secret).publicKey, 'base64url');
+      const facts = { homeId, accountId: base.accountId, ed25519Pk, predecessorInstallations: [] };
+      const proof: { value?: AccountPqEnrollmentV1 } = {};
+      await enrollAccountFromRecoverySecretV1({ ...facts, recoverySecret: secret, randomBytes: base.randomBytes,
+        credentialIsCurrent: async () => true,
+        mutate: async request => {
+          if (request.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
+          const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
+          proof.value = { binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
+          return { status: 'enrolled', enrollment: proof.value };
+        },
+      });
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => {
+        expect(String(url)).toBe(`${serverHttpBaseUrl}/v1/features/authenticated`);
+        return Response.json({ ...serverFeatures(true), capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+      }));
+      vi.mocked(axios.post).mockImplementation(async (url, body) => {
+        expect(url).toBe(`${serverHttpBaseUrl}/v1/account/private-labels/recipient-census`);
+        expect(body).toEqual({ owner: { kind: 'account', accountId: base.accountId } });
+        return { status: 200, data: { contentEncryptionMode: 'e2ee', recipients: [{
+          account: { kind: 'account', accountId: base.accountId, firstName: null, lastName: null, username: null, avatarUrl: null },
+          readiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+          envelopeStatus: 'missing', recipientEd25519Pk: ed25519Pk, signedXWingRecipient: proof.value,
+        }] } };
+      });
+    }
+    const encrypted = await prepare({ ...base, credentials, serverHttpBaseUrl, accountMode: 'e2ee',
       referenceCensus: { accountMode: 'e2ee', profiles: { referenceGuardRevision: 'absent', rows: [] } } });
     expect(encrypted.resourceId).toBe(plain.resourceId);
     expect(encrypted.nextSettings?.t).toBe('encrypted');
     const envelope = encrypted.keyEnvelopes?.[0];
     expect(envelope?.recipientAccountId).toBe('account-a');
     if (!envelope) throw new Error('missing_owner_envelope');
-    const resourceDataKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope.encryptedDataKey),
+    if (pqcWriterActivationEnabled) {
+      expect(readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(envelope.encryptedDataKey)))
+        .toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+    }
+    const resourceDataKey = pqcWriterActivationEnabled ? await openResourceDataKeyEnvelope({
+      credentials, dataEncryptionKey: envelope.encryptedDataKey, purpose: 'saved-secret',
+    }) : openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope.encryptedDataKey),
       recipientSecretKeyOrSeed: deriveAccountMachineKeyFromRecoverySecret(secret) });
     if (!resourceDataKey) throw new Error('unreadable_owner_envelope');
     expect(openSavedSecretResourceStoredContentV1({ resourceId: encrypted.resourceId, mode: 'e2ee',
       storedContent: encrypted.storedContent, resourceDataKey })).toMatchObject({ v: 1, value: 'private-fixture' });
-    expect(() => prepare({ ...base, credentials: { token, encryption: null }, accountMode: 'e2ee',
-      referenceCensus: { accountMode: 'e2ee', profiles: { referenceGuardRevision: 'absent', rows: [] } } })).toThrow();
-    expect(() => prepare({ ...base, credentials: { token, encryption: null }, accountMode: 'plain', accountId: 'other-account',
-      referenceCensus: { accountMode: 'plain', profiles: { referenceGuardRevision: 'absent', rows: [] } } })).toThrow();
+    await expect(prepare({ ...base, credentials: { token, encryption: null }, accountMode: 'e2ee',
+      referenceCensus: { accountMode: 'e2ee', profiles: { referenceGuardRevision: 'absent', rows: [] } } })).rejects.toThrow();
+    await expect(prepare({ ...base, credentials: { token, encryption: null }, accountMode: 'plain', accountId: 'other-account',
+      referenceCensus: { accountMode: 'plain', profiles: { referenceGuardRevision: 'absent', rows: [] } } })).rejects.toThrow();
   });
 
-  it('seals an exact staged classified carrier in the same prepared composite with its captured row revision', () => {
+  it('seals an exact staged classified carrier in the same prepared composite with its captured row revision', async () => {
     const prepare = savedSecretOperationOwner.prepareProfileEnvironmentVariableSavedSecretPromotionForOperation;
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-a' })).toString('base64url')}.signature`;
     const profile = { id: 'p', name: 'Imported', environmentVariables: [
@@ -391,14 +433,14 @@ describe('Saved Secret catalog hydration', () => {
       displayName: 'Imported credential', kind: 'apiKey' as const, profileRows: captured.records, profileCatalog: captured,
       referenceCensus: { accountMode: 'plain' as const, profileTransferRevision: 'absent' as const,
         profiles: { referenceGuardRevision: 3, rows: [{ id: 'p', revision: 6 }] } } };
-    const result = prepare(sourceInput);
+    const result = await prepare(sourceInput);
     const ref = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: result.resourceId });
     expect(result.profileMutations).toMatchObject([{ id: 'p', operation: 'import', expectedRevision: 6,
       content: { t: 'plain', v: { enabled: false, secretBindings: { OTHER: 'unrelated-personal', API_KEY: ref } } },
       referencedSavedSecretIds: ['unrelated-personal', ref], savedSecretRevisions: [{ resourceId: result.resourceId, expectedRevision: 1 }], artifactRevision: null }]);
     expect(record.secretBindings).toEqual({ OTHER: 'unrelated-personal' });
     const destinationInput = { ...sourceInput, profileCatalog: { ...captured, source: 'destination' as const } };
-    expect(() => prepare(destinationInput)).toThrow();
+    await expect(prepare(destinationInput)).rejects.toThrow();
   });
 
   it('commits one fully prepared source CAS and row census, preserving outcome uncertainty without replay', async () => {

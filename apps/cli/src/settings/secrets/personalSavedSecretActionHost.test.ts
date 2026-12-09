@@ -58,7 +58,7 @@ vi.mock('axios', async importOriginal => {
 afterEach(() => { vi.mocked(axios.get).mockReset(); vi.mocked(axios.post).mockReset(); vi.mocked(axios.request).mockReset(); vi.unstubAllGlobals(); });
 
 describe('personal Saved Secret key rotation', () => {
-    function finiteFixture(mode: 'plain' | 'e2ee' = 'plain') {
+    async function finiteFixture(mode: 'plain' | 'e2ee' = 'plain') {
         const accountId = 'secret-owner';
         const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
         const keys = tweetnacl.box.keyPair();
@@ -82,7 +82,7 @@ describe('personal Saved Secret key rotation', () => {
         if (mode === 'e2ee') {
             for (const resource of resources) {
                 if (!('resourceId' in resource)) continue;
-                const created = prepareSavedSecretResourceCreateForOperation({ credentials, accountId, accountMode: mode,
+                const created = await prepareSavedSecretResourceCreateForOperation({ credentials, accountId, accountMode: mode,
                     resourceId: resource.resourceId, displayName: 'Fixture', kind: 'apiKey', value: 'synthetic-fixture' });
                 const envelope = created.keyEnvelopes[0]!;
                 Object.assign(resource, { encryptionMode: mode, storedContent: created.storedContent,
@@ -137,7 +137,7 @@ describe('personal Saved Secret key rotation', () => {
         };
     }
     it('reads each selected export resource at acquisition and settlement and preserves per-item refusals', async () => {
-        const fixture = finiteFixture();
+        const fixture = await finiteFixture();
         const foreign = fixture.resources[3]!;
         if ('resourceId' in foreign) foreign.entry = { ...foreign.entry, ownerAccountId: 'another-person', relationship: 'recipient' };
         let writes = 0;
@@ -172,7 +172,7 @@ describe('personal Saved Secret key rotation', () => {
         } finally { await source.dispose(); }
     });
     it('exports both E2EE items when native store refreshes and zeroes the operation catalog keys (K1)', async () => {
-        const fixture = finiteFixture('e2ee');
+        const fixture = await finiteFixture('e2ee');
         let writes = 0;
         let retiredKey: Uint8Array | undefined;
         const source = await createSecretSourceHostFixture({ runtime: {
@@ -207,7 +207,7 @@ describe('personal Saved Secret key rotation', () => {
         } finally { await source.dispose(); }
     });
     it('writes once and refuses the repeated revision before a second native write (K2)', async () => {
-        const fixture = finiteFixture();
+        const fixture = await finiteFixture();
         let writes = 0;
         const source = await createSecretSourceHostFixture({ runtime: {
             async store(input) { writes += 1; return { ok: true, account: input.account, reference: 'fixture://stored' }; },
@@ -231,7 +231,7 @@ describe('personal Saved Secret key rotation', () => {
         } finally { await source.dispose(); }
     });
     it('reads only one selected resource for update and refuses a stale expected revision before mutation', async () => {
-        const fixture = finiteFixture();
+        const fixture = await finiteFixture();
         const home = vi.fn(async () => ({ resourceId: 'item-1', revision: 8 }));
         const execute = createCliPersonalSavedSecretActionExecute({ ...fixture, home });
         await expect(execute({ actionId: 'secrets.update', input: { secretId: 'item-1', expectedUpdatedAt: 6, name: 'Renamed' },
@@ -243,7 +243,7 @@ describe('personal Saved Secret key rotation', () => {
         expect(fixture.reads).toEqual([['item-1'], ['item-1']]);
     });
     it('starts profile and presentation reads while source capture is pending', async () => {
-        const fixture = finiteFixture();
+        const fixture = await finiteFixture();
         fixture.holdSource();
         const execute = createCliPersonalSavedSecretActionExecute({ ...fixture, home: async () => { throw new Error('No mutation'); } });
         const pending = execute({ actionId: 'secrets.usedBy', input: { ref: formatSharedSavedSecretRefV1('item-1') }, context: { surface: 'cli' } });
@@ -254,7 +254,7 @@ describe('personal Saved Secret key rotation', () => {
         } finally { fixture.releaseSource(); await pending; }
     });
     it('lists an exact Saved Secret after Profile deletion advances the retained Settings revision', async () => {
-        const fixture = finiteFixture();
+        const fixture = await finiteFixture();
         fixture.observeDeletedProfile();
         const execute = createCliPersonalSavedSecretActionExecute({ ...fixture,
             home: async () => { throw new Error('List must not mutate'); } });
@@ -264,7 +264,7 @@ describe('personal Saved Secret key rotation', () => {
         expect(settingsReads).toHaveLength(2);
     });
     it.each(['account', 'encryption'] as const)('refuses reference capture on %s mismatch without mutation', async kind => {
-        const fixture = finiteFixture();
+        const fixture = await finiteFixture();
         if (kind === 'account') fixture.mismatchProfile(); else fixture.invalidatePresentation();
         const home = vi.fn(async () => ({}));
         const execute = createCliPersonalSavedSecretActionExecute({ ...fixture, home });

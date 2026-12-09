@@ -27,9 +27,9 @@ export async function promoteConnectedAccountCredentialSecrets(input: Readonly<{
 }>): Promise<PromotionResult> {
   const accountId = readAccountIdFromToken(input.credentials.token);
   if (!accountId) return { status: 'unavailable' };
-  const [first, ...additional] = input.secrets.map(secret => prepareSavedSecretResourceCreateForOperation({ credentials: input.credentials,
+  const [first, ...additional] = await Promise.all(input.secrets.map(secret => prepareSavedSecretResourceCreateForOperation({ credentials: input.credentials,
     accountId, accountMode: input.accountMode, resourceId: secret.resourceId, displayName: secret.displayName, kind: secret.kind,
-    value: secret.value }));
+    value: secret.value, serverHttpBaseUrl: input.operationContext?.serverHttpBaseUrl, signal: input.signal })));
   if (!first) return { status: 'invalid' };
   const result = await promoteSavedSecretResourceForOperation({
     expectedScopeKey: resolveAccountSettingsScopeKey(input.credentials),

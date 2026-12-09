@@ -148,22 +148,25 @@ function createCapturedStore(input: Readonly<{
     const custody = admitted.mode === 'plain' ? { settingsSecretsReadKeys: [] } : readAccountSettingsSecretReadCustody(input.credentials);
     try {
       const resources: SharedSavedSecretCreateInputV1[] = [];
-      const record = { v: 1 as const, hosts: hosts.map(host => {
+      const preparedHosts: RemoteHostRecordV1[] = [];
+      for (const host of hosts) {
         const { passwordEnc, identityPrivateKeyEnc, ...ssh } = host.ssh;
-        const credential = (slot: 'password' | 'identityPrivateKey', material: typeof passwordEnc) => {
+        const credential = async (slot: 'password' | 'identityPrivateKey', material: typeof passwordEnc) => {
           if (material == null) return null;
           const value = readAccountSettingsSecretValue(material, custody);
           if (value === null) throw new Error('remote_host_secret_unavailable');
           const resourceId = deriveSavedSecretImportResourceIdV1({ accountId, source: { kind: 'remote-host-ssh-credential', hostId: host.id, slot } });
-          resources.push(prepareSavedSecretResourceCreateForOperation({ credentials: input.credentials, accountId,
-            accountMode: admitted.mode, resourceId, displayName: `${host.name}: ${slot === 'password' ? 'SSH password' : 'SSH private key'}`.slice(0, 100),
+          resources.push(await prepareSavedSecretResourceCreateForOperation({ credentials: input.credentials, accountId,
+            serverHttpBaseUrl: base, signal: input.signal, accountMode: admitted.mode, resourceId, displayName: `${host.name}: ${slot === 'password' ? 'SSH password' : 'SSH private key'}`.slice(0, 100),
             kind: slot === 'password' ? 'password' : 'other', value }));
           return formatSharedSavedSecretRefV1(resourceId);
         };
-        return RemoteHostRecordV1Schema.parse({ ...host, ssh: { ...ssh,
-          passwordSecretRef: credential('password', passwordEnc), identityPrivateKeySecretRef: credential('identityPrivateKey', identityPrivateKeyEnc),
-        } });
-      }) };
+        preparedHosts.push(RemoteHostRecordV1Schema.parse({ ...host, ssh: { ...ssh,
+          passwordSecretRef: await credential('password', passwordEnc),
+          identityPrivateKeySecretRef: await credential('identityPrivateKey', identityPrivateKeyEnc),
+        } }));
+      }
+      const record = { v: 1 as const, hosts: preparedHosts };
       return { record, resources, referencedSavedSecretRevisions: resources.map(resource => ({ resourceId: resource.resourceId, revision: 1 })), dispose() {} };
     } finally { custody.settingsSecretsReadKeys.forEach(key => key.fill(0)); }
   };

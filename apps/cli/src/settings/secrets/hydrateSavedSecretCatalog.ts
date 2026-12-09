@@ -1,3 +1,9 @@
+import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { sealSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { requestCliPrivateLabelRecipientCensus } from '@/api/privateLabels';
+import { fetchServerFeaturesSnapshot, readAuthenticatedServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { SavedSecretOperationContextV1 } from './savedSecretOperationContext';
 import {
   acquireSavedSecretMaterializerForOperation,
@@ -392,14 +398,16 @@ async function promotePreparedSavedSecretsWithCatalog(input: Readonly<{
       ...readAccountSettingsSecretReadCustody(input.credentials) };
     const materializer = createSavedSecretMaterializerFromSnapshotV1(staged);
     let catalogs = input.catalogs;
-    const resources = records.map(record => {
+    const resources = [];
+    for (const record of records) {
       const material = materializer.resolve(record.id);
       if (material.status !== 'ready' || material.source !== 'personal') throw new Error('saved_secret_prepared_material_unavailable');
       const resourceId = deriveSavedSecretImportResourceIdV1({ accountId, source: { kind: 'personal-saved-secret', secretId: record.id } });
       catalogs = rewriteSavedSecretReferenceCatalogsV1(catalogs, record.id, formatSharedSavedSecretRefV1(resourceId));
-      return prepareSavedSecretResourceCreateForOperation({ credentials: input.credentials, accountId, accountMode: storage.mode,
-        resourceId, displayName: record.name, kind: record.kind, value: material.value });
-    });
+      resources.push(await prepareSavedSecretResourceCreateForOperation({ credentials: input.credentials, accountId, accountMode: storage.mode,
+        serverHttpBaseUrl: input.operationContext?.serverHttpBaseUrl, signal: input.signal,
+        resourceId, displayName: record.name, kind: record.kind, value: material.value }));
+    }
     const references = [...new Set(listSavedSecretReferenceCatalogRefsV1(catalogs).map(reference => reference.secretId))];
     assertSharedSavedSecretCatalogReferences(catalogs);
     if (resources.some(resource => !references.includes(formatSharedSavedSecretRefV1(resource.resourceId)))) return { status: 'invalid' };
@@ -435,6 +443,8 @@ async function promotePreparedSavedSecretsWithCatalog(input: Readonly<{
 /** Prepare privately; the incumbent composite transport owns currentness and the only dispatch. */
 type SavedSecretPromotionPreparationV1 = Readonly<{
   credentials: StoredCredentials;
+  serverHttpBaseUrl?: string;
+  signal?: AbortSignal;
   accountId: string;
   accountMode: 'plain' | 'e2ee';
   rawSettings: Readonly<Record<string, unknown>>;
@@ -546,9 +556,9 @@ export async function captureSavedSecretSourcePreparationForOperation(input: Rea
   });
 }
 
-export function prepareProfileEnvironmentVariableSavedSecretPromotionForOperation(input: SavedSecretPromotionPreparationV1 & Readonly<{
+export async function prepareProfileEnvironmentVariableSavedSecretPromotionForOperation(input: SavedSecretPromotionPreparationV1 & Readonly<{
   source: Extract<SavedSecretImportSourceV1, { kind: 'profile-environment-variable' }>;
-}>): SharedSavedSecretPromoteInputV1 {
+}>): Promise<SharedSavedSecretPromoteInputV1> {
   if (input.profileCatalog.source !== 'legacy' || input.profileCatalog.control?.record.phase === 'active') {
     throw new Error('saved_secret_profile_source_changed');
   }
@@ -563,14 +573,16 @@ export function prepareProfileEnvironmentVariableSavedSecretPromotionForOperatio
 }
 
 /** Resource preparation is shared by composite Settings and Remote host transactions. */
-export function prepareSavedSecretResourceCreateForOperation(input: Readonly<{
+export async function prepareSavedSecretResourceCreateForOperation(input: Readonly<{
   credentials: StoredCredentials; accountId: string; accountMode: 'plain' | 'e2ee';
   resourceId: string; displayName: string; kind: SharedSavedSecretCreateInputV1['kind']; value?: string;
   source?: SavedSecretResourceSourceV1;
   content?: SavedSecretResourceContentV1;
   createdByPlugin?: Readonly<{ pluginId: string; secretId: string }>;
   randomBytes?: (length: number) => Uint8Array;
-}>): SharedSavedSecretCreateInputV1 {
+  serverHttpBaseUrl?: string;
+  signal?: AbortSignal;
+}>): Promise<SharedSavedSecretCreateInputV1> {
   if (readAccountIdFromToken(input.credentials.token) !== input.accountId) throw new Error('saved_secret_account_mode_or_identity_changed');
   const content = input.content ?? SavedSecretResourceContentV1Schema.parse(input.source
     ? { v: 2 as const, name: input.displayName, kind: input.kind, source: input.source,
@@ -585,29 +597,54 @@ export function prepareSavedSecretResourceCreateForOperation(input: Readonly<{
   if (!hasUsableAccountSettingsEncryptionMaterial(input.credentials)) throw new Error('saved_secret_encryption_unavailable');
   const encryption = input.credentials.encryption;
   const randomBytes = input.randomBytes ?? getRandomBytes;
-  const recipientMachineKey = encryption.type === 'legacy' ? resolveAccountContentSecretKey(encryption) : null;
   const resourceDataKey = randomBytes(32);
   try {
-    const publicKey = encryption.type === 'dataKey' ? encryption.publicKey : tweetnacl.box.keyPair.fromSecretKey(recipientMachineKey!).publicKey;
+    const storedContent = sealSavedSecretResourceStoredContentV1({
+      resourceId: input.resourceId, mode: 'e2ee', content, resourceDataKey, randomBytes,
+    });
+    let keyEnvelopes;
+    if (pqcWriterActivationEnabled) {
+      const endpoint = input.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
+      const [census, features] = await Promise.all([
+        requestCliPrivateLabelRecipientCensus({
+          endpoint, token: input.credentials.token, owner: { kind: 'account', accountId: input.accountId },
+          recipientCensusPath: PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, signal: input.signal,
+        }),
+        fetchServerFeaturesSnapshot({ serverUrl: endpoint, token: input.credentials.token, signal: input.signal }),
+      ]);
+      if (census.contentEncryptionMode !== 'e2ee' || census.recipients.length !== 1
+        || census.recipients[0]?.account.accountId !== input.accountId) {
+        throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+      }
+      keyEnvelopes = await sealSavedSecretResourceRecipientEnvelopesV1({
+        recipients: census.recipients, resourceDataKey, purpose: 'saved-secret', randomBytes,
+        homeId: readAuthenticatedServerIdentityIdFromFeaturesSnapshot(features), freshKey: true,
+      });
+    } else {
+      const recipientMachineKey = encryption.type === 'legacy' ? resolveAccountContentSecretKey(encryption) : null;
+      try {
+        const publicKey = encryption.type === 'dataKey' ? encryption.publicKey
+          : recipientMachineKey ? tweetnacl.box.keyPair.fromSecretKey(recipientMachineKey).publicKey : null;
+        if (!publicKey) throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
+        keyEnvelopes = [{ recipientAccountId: input.accountId,
+          encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy',
+            dataKey: resourceDataKey, recipientPublicKey: publicKey, randomBytes })),
+          recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) }];
+      } finally { recipientMachineKey?.fill(0); }
+    }
+    input.signal?.throwIfAborted();
     return SharedSavedSecretCreateInputV1Schema.parse({
       resourceId: input.resourceId, displayName: input.displayName, kind: input.kind, encryptionMode: 'e2ee',
-      storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: input.resourceId, mode: 'e2ee', content, resourceDataKey, randomBytes }),
-      keyEnvelopes: [{ recipientAccountId: input.accountId,
-        encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceDataKey, recipientPublicKey: publicKey, randomBytes })),
-        recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) }],
-      accountGrants: [], teamGrants: [], groupGrants: [],
+      storedContent, keyEnvelopes, accountGrants: [], teamGrants: [], groupGrants: [],
     });
-  } finally {
-    resourceDataKey.fill(0);
-    recipientMachineKey?.fill(0);
-  }
+  } finally { resourceDataKey.fill(0); }
 }
 
-function prepareSavedSecretPromotion(input: SavedSecretPromotionPreparationV1, resourceId: string, promoted: Readonly<{
+async function prepareSavedSecretPromotion(input: SavedSecretPromotionPreparationV1, resourceId: string, promoted: Readonly<{
   settings: Readonly<Record<string, unknown>>;
   value: string;
   profileRows?: readonly ProfileCatalogRecordV1[];
-}> & SavedSecretSourceReferenceCatalogsV1): SharedSavedSecretPromoteInputV1 {
+}> & SavedSecretSourceReferenceCatalogsV1): Promise<SharedSavedSecretPromoteInputV1> {
   if (readAccountIdFromToken(input.credentials.token) !== input.accountId
     || input.referenceCensus.accountMode !== input.accountMode) {
     throw new Error('saved_secret_account_mode_or_identity_changed');
@@ -628,7 +665,8 @@ function prepareSavedSecretPromotion(input: SavedSecretPromotionPreparationV1, r
   const nextSettings = prepareAccountSettingsV2Content({ credentials: input.credentials,
     raw: promoted.settings, envelopeKind: input.accountMode === 'plain' ? 'plain' : 'encrypted', randomBytes });
   let profileMaterial: AccountScopedCryptoMaterial | null = null;
-  const preparedResource = prepareSavedSecretResourceCreateForOperation({
+  const preparedResource = await prepareSavedSecretResourceCreateForOperation({
+    serverHttpBaseUrl: input.serverHttpBaseUrl, signal: input.signal,
     credentials: input.credentials, accountId: input.accountId, accountMode: input.accountMode,
     displayName: input.displayName, kind: input.kind, randomBytes,
     resourceId, value: promoted.value,
@@ -885,7 +923,7 @@ async function importLegacySavedSecrets(input: SavedSecretCatalogRefreshInputV1,
       if (legacy && opaquePresetCapture?.kind !== 'ready') {
         return { status: 'pending', reason: 'source-unavailable' };
       }
-      const mutation = prepareSavedSecretPromotion({ ...preparation,
+      const mutation = await prepareSavedSecretPromotion({ ...preparation, serverHttpBaseUrl: baseUrl, signal: input.signal,
         displayName: legacy?.name ?? inline?.credential.displayName ?? inference!.displayName,
         kind: legacy?.kind ?? inline?.credential.kind ?? inference!.kind,
         ...(legacy && opaquePresetCapture?.kind === 'ready' ? { personalSecretId: legacy.id,

@@ -7,7 +7,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { SharedSecretAudience, SharedSecretSaveResult } from '@happier-dev/plugin-sdk/secrets';
 
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
-import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { runWithServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
@@ -41,7 +41,7 @@ export async function createSharedSavedSecretForOperation(input: Readonly<{
         if (!credentials || !accountId || resolveAccountSettingsScopeKeyForToken(credentials.token) !== input.expectedScopeKey) {
             throw new PluginError({ code: 'plugin_secret_custody_unavailable', message: 'Shared save Account custody is unavailable' });
         }
-        const storage = await resolveCliAccountStorageContext({ credentials, signal: input.signal }).catch(error => {
+        const storage = await resolveCliAccountContentStorageContext({ credentials, signal: input.signal }).catch(error => {
             if (!hasUsableAccountSettingsEncryptionMaterial(credentials) && error && typeof error === 'object'
                 && 'code' in error && error.code === 'account_storage_currentness_unavailable') {
                 throw new PluginError({ code: 'secret_save_client_required', message: 'Shared save requires authorized Account encryption custody' });
@@ -52,9 +52,10 @@ export async function createSharedSavedSecretForOperation(input: Readonly<{
         if (storage.mode === 'e2ee' && !hasUsableAccountSettingsEncryptionMaterial(credentials)) {
             throw new PluginError({ code: 'secret_save_client_required', message: 'Shared save requires authorized Account encryption custody' });
         }
-        const prepared = prepareSavedSecretResourceCreateForOperation({ credentials, accountId,
+        const prepared = await prepareSavedSecretResourceCreateForOperation({ credentials, accountId,
             ...(input.createdByPlugin ? { createdByPlugin: input.createdByPlugin } : {}),
-            accountMode: storage.mode, resourceId: randomUUID(), displayName: input.name, kind: 'other', value: input.value });
+            accountMode: storage.mode, resourceId: randomUUID(), displayName: input.name, kind: 'other', value: input.value,
+            serverHttpBaseUrl: input.operationContext?.serverHttpBaseUrl, signal: input.signal });
         const home = createAccountServerActionDeps({ credentials, token: credentials.token,
             isCredentialCurrent: async () => { await assertCurrent(); return true; } }).homeDomainAction;
         if (!home) throw new PluginError({ code: 'plugin_secret_custody_unavailable', message: 'Resource creation is unavailable' });

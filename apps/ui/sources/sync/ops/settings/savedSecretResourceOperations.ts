@@ -1,3 +1,4 @@
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { formatSavedSecretCatalogReferenceV1, formatSavedSecretCatalogFingerprintV1, SavedSecretCatalogEntryV1Schema, SavedSecretResourceEnvelopeCensusRequestV1Schema, SavedSecretResourceEnvelopeCensusResponseV1Schema, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema, type SavedSecretResourceEnvelopeCensusRecipientV1, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { listAccountSettingsSavedSecretReferences, listSavedSecretPersonalImportSourceReferencesV1, listSavedSecretReferenceCatalogRefsV1, promotePersonalSavedSecretReference,
     promoteLegacyInferenceSavedSecretReferenceV1, promoteLegacyVoiceSavedSecretReferenceV1,
@@ -5,7 +6,7 @@ import { listAccountSettingsSavedSecretReferences, listSavedSecretPersonalImport
     deriveSavedSecretImportResourceIdV1, readSavedSecretTransferSourceV1, type SavedSecretReferenceCatalogsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import type { AccountSettingsHistorySavedSecretTransferV1 } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, prepareSavedSecretResourceRecipientEnvelopesV1, prepareSavedSecretResourceUpdateContentV1, type HostedWorkerSecretConsentV1, type SavedSecretExternalSourceV1, type SavedSecretResourceSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, sealSavedSecretResourceRecipientEnvelopesV1, prepareSavedSecretResourceUpdateContentV1, type HostedWorkerSecretConsentV1, type SavedSecretExternalSourceV1, type SavedSecretResourceSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SavedSecretBackupRekeyRequiredV1Schema, type SavedSecretBackupRekeyRequiredV1, SavedSecretResourceActionErrorCodeV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretMutationOutputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SharedSavedSecretPromoteOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { SavedSecret } from '@happier-dev/protocol/profiles/backendProfileSchema';
@@ -321,8 +322,9 @@ async function writeSavedSecretResourceRecipientEnvelopes(params: Readonly<{
     recipients: readonly SavedSecretResourceEnvelopeCensusRecipientV1[];
     signal?: AbortSignal;
 }>): Promise<boolean> {
-    const keyEnvelopes = prepareSavedSecretResourceRecipientEnvelopesV1({
+    const keyEnvelopes = await sealSavedSecretResourceRecipientEnvelopesV1({
         recipients: params.recipients, resourceDataKey: params.resourceDataKey, randomBytes: getRandomBytes,
+        purpose: 'saved-secret', homeId: getServerProfileById(params.scope.serverId)?.serverIdentityId,
     });
     if (keyEnvelopes.length === 0) return true;
     const repaired = await requestHomeDomain({
@@ -390,7 +392,7 @@ export async function repairApprovedSavedSecretResourceEnvelopesBestEffort(param
             scope: params.scope,
             resource,
             expectedRevision: params.expectedRevision,
-            decryptDataKeyEnvelope: params.decryptDataKeyEnvelope ?? (encryptedDataKey => encryption.decryptEncryptionKey(encryptedDataKey, params.scope)),
+            decryptDataKeyEnvelope: params.decryptDataKeyEnvelope ?? (encryptedDataKey => encryption.decryptEncryptionKey(encryptedDataKey, { ...params.scope, dataKeyPurpose: 'saved-secret', workClass: 'interactive' })),
         });
     }).catch(() => false);
 }
@@ -473,7 +475,8 @@ async function sweepOwedSavedSecretResourceEnvelopes(params: Parameters<typeof r
  * the Home admits exactly that plain consented shape on either Account mode. No other secret is ever stored plain here.
  */
 export async function prepareSavedSecretResourceCreateInContext(
-    context: Pick<ProfileAccountContext, 'resolveAccountEncryption' | 'assertCurrent' | 'accountId'>,
+    context: Pick<ProfileAccountContext, 'resolveAccountEncryption' | 'assertCurrent' | 'accountId'>
+        & Partial<Pick<ProfileAccountContext, 'request' | 'serverIdentityId'>>,
     accountMode: 'plain' | 'e2ee',
     input: Readonly<{ resourceId: string; displayName: string; kind: SavedSecret['kind']; value?: string; source?: SavedSecretResourceSourceV1;
         accountGrants: readonly string[]; teamGrants: readonly string[]; groupGrants: readonly string[];
@@ -495,7 +498,7 @@ export async function prepareSavedSecretResourceCreateInContext(
             ? sealSavedSecretResourceStoredContentV1({ resourceId: input.resourceId, mode: 'e2ee', resourceDataKey, content, randomBytes: getRandomBytes })
             : sealSavedSecretResourceStoredContentV1({ resourceId: input.resourceId, mode: 'plain', content });
         const keyEnvelopes = encryption && resourceDataKey
-            ? [sealOwnerSavedSecretResourceEnvelope(context.accountId, resourceDataKey, encryption.contentDataKey)] : [];
+            ? [await sealOwnerSavedSecretResourceEnvelope(context, resourceDataKey, () => encryption.contentDataKey)] : [];
         const prepared = SharedSavedSecretCreateInputV1Schema.parse({ resourceId: input.resourceId, displayName: input.displayName,
             kind: input.kind, encryptionMode: mode, storedContent, accountGrants: [...input.accountGrants],
             teamGrants: [...input.teamGrants], groupGrants: [...input.groupGrants], ...(keyEnvelopes.length ? { keyEnvelopes } : {}) });
@@ -578,7 +581,8 @@ function catalogCreationOutcomeVerifier<TSuccess extends Extract<SavedSecretCata
             const currentContext = context;
             const opened = await materializeSavedSecretResources({ resources,
                 decryptDataKeyEnvelope: encryptedDataKey => encryption
-                    ? encryption.decryptEncryptionKey(encryptedDataKey, { serverId: currentContext.serverId, accountId: currentContext.accountId })
+                    ? encryption.decryptEncryptionKey(encryptedDataKey, { serverId: currentContext.serverId, accountId: currentContext.accountId,
+                        dataKeyPurpose: 'saved-secret', workClass: 'interactive' })
                     : Promise.resolve(null) });
             if (resources.some(resource => !opened.entries.some(entry => entry.ref === resource.entry.ref
                 && entry.materialStatus === 'ready' && entry.capabilities.use))) return unknown();
@@ -1406,10 +1410,10 @@ async function promoteSavedSecretSourceResourceInContext(context: ProfileAccount
                     return { status: 'rejected', error: new Error('saved_secret_encryption_unavailable') };
                 }
                 const keyEnvelopes = prepared.accountMode === 'e2ee' && encryption && preparedResourceDataKey
-                    ? [sealOwnerSavedSecretResourceEnvelope(
-                        params.scope.accountId,
+                    ? [await sealOwnerSavedSecretResourceEnvelope(
+                        context,
                         preparedResourceDataKey,
-                        encryption.contentDataKey,
+                        () => encryption.contentDataKey,
                     )]
                     : [];
                 const execute = (callbacks?: Required<SavedSecretApprovalHandlers<
@@ -1825,7 +1829,7 @@ export async function importLegacySavedSecretsInContext(context: ProfileAccountC
         if (!catalog.ok) return pending ?? { status: 'pending', reason: 'history-pending' };
         const { encryption } = await context.resolveAccountEncryption();
         const materialized = await materializeSavedSecretResources({ resources: catalog.resources,
-            decryptDataKeyEnvelope: encryptedDataKey => encryption ? encryption.decryptEncryptionKey(encryptedDataKey, scope) : Promise.resolve(null) });
+            decryptDataKeyEnvelope: encryptedDataKey => encryption ? encryption.decryptEncryptionKey(encryptedDataKey, { ...scope, dataKeyPurpose: 'saved-secret', workClass: 'interactive' }) : Promise.resolve(null) });
         context.assertCurrent();
         const usable = new Set(materialized.entries.filter(entry => entry.materialStatus === 'ready' && entry.capabilities.use).map(entry => entry.ref));
         const resources = catalog.resources.flatMap(resource => isHealthySavedSecretResourceMaterialV1(resource)
@@ -1898,7 +1902,7 @@ export async function updateSavedSecretResourceInContext(context: ProfileAccount
     const decryptDataKeyEnvelope = params.decryptDataKeyEnvelope ?? (async (encryptedDataKey: string) => {
         const { encryption } = await context.resolveAccountEncryption();
         context.assertCurrent();
-        return encryption ? encryption.decryptEncryptionKey(encryptedDataKey, scope) : null;
+        return encryption ? encryption.decryptEncryptionKey(encryptedDataKey, { ...scope, dataKeyPurpose: 'saved-secret', workClass: 'interactive' }) : null;
     });
     const executeAdmittedMutation: SavedSecretAdmittedMutationExecute = params.executeAdmittedMutation ?? (async mutation => {
         const result = await requestHomeDomain({ scope,
@@ -1963,10 +1967,10 @@ export async function updateSavedSecretResourceInContext(context: ProfileAccount
                     randomBytes: getRandomBytes,
                 });
             const keyEnvelopes = convertedResourceDataKey && encryption
-                ? [sealOwnerSavedSecretResourceEnvelope(
-                    scope.accountId,
+                ? [await sealOwnerSavedSecretResourceEnvelope(
+                    context,
                     convertedResourceDataKey,
-                    encryption.contentDataKey,
+                    () => encryption.contentDataKey,
                 )]
                 : [];
             // An approved-later conversion re-derives its data key from the

@@ -1,10 +1,12 @@
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { fetchServerFeaturesSnapshot, readAuthenticatedServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import axios from '@/api/client/credentialAxios';
 
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { SavedSecretResourceEnvelopeCensusRequestV1Schema, SavedSecretResourceEnvelopeCensusResponseV1Schema,
     type SavedSecretResourceEnvelopeCensusRecipientV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { SavedSecretResourceEnvelopeRepairInputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { prepareSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
 import { getRandomBytes } from '@/api/encryption';
@@ -49,7 +51,12 @@ export async function repairSavedSecretResourceEnvelopesForOperation(input: Read
             recipients.push(...census.recipients);
             cursor = census.nextCursor ?? undefined;
         } while (cursor);
-        const keyEnvelopes = prepareSavedSecretResourceRecipientEnvelopesV1({ recipients, resourceDataKey, randomBytes: getRandomBytes });
+        const homeId = pqcWriterActivationEnabled ? readAuthenticatedServerIdentityIdFromFeaturesSnapshot(await fetchServerFeaturesSnapshot({
+            serverUrl: base, token: input.credentials.token, signal: input.signal,
+        })) : undefined;
+        const keyEnvelopes = await sealSavedSecretResourceRecipientEnvelopesV1({
+            recipients, resourceDataKey, randomBytes: getRandomBytes, homeId, purpose: 'saved-secret',
+        });
         if (keyEnvelopes.length === 0) return;
         await input.assertCurrent();
         const repair = SavedSecretResourceEnvelopeRepairInputV1Schema.parse({ resourceId: input.resourceId,

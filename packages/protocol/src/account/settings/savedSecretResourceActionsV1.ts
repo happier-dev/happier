@@ -14,8 +14,6 @@ import {
   ManagedMachinePresetRecipientsV1Schema,
   ManagedMachinePresetStoredContentCarrierV1Schema,
 } from '../../machines/managed/managedMachinePresetContentCarrierV1.js';
-import { readCanonicalPaddedBase64DecodedLength } from '../../crypto/base64.js';
-import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { ProfileRecordIdV1Schema, ProfileReferenceGuardRevisionV1Schema, ProfileRowMutationV1Schema, ProfileRowRevisionV1Schema } from '../../profiles/profileRecordSchemaV1.js';
 import { ArtifactRevisionV1Schema } from '../../artifacts/artifactActionsV1.js';
 import { McpServerCatalogRowMutationV1Schema } from '../../mcp/servers/catalogSchemasV1.js';
@@ -207,8 +205,7 @@ export type SavedSecretCatalogMutationsV1 = z.infer<typeof SavedSecretCatalogMut
 
 export const SavedSecretResourceRecipientEnvelopeInputV1Schema = lazyZodSchema(() => z.strictObject({
   recipientAccountId: z.string().check(z.minLength(1)),
-  encryptedDataKey: z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES, 'Expected one canonical encrypted data-key envelope')),
-  recipientContentPublicKeyFingerprint: z.string().check(z.minLength(1)),
+  ...SavedSecretResourceRecipientEnvelopeV1Schema.shape,
 }));
 
 /**

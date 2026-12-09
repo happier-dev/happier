@@ -289,7 +289,8 @@ export async function readSavedSecretContentsInContext(
             resources,
             isCurrent: () => { try { assertDisclosureCurrent(); return true; } catch { return false; } },
             decryptDataKeyEnvelope: async encryptedDataKey => encryption
-                ? encryption.decryptEncryptionKey(encryptedDataKey, { serverId: context.serverId, accountId: context.accountId })
+                ? encryption.decryptEncryptionKey(encryptedDataKey, { serverId: context.serverId, accountId: context.accountId,
+                    dataKeyPurpose: 'saved-secret', workClass: 'interactive', signal })
                 : null,
         });
         assertDisclosureCurrent();

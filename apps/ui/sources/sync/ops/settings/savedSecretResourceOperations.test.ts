@@ -1,4 +1,12 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import tweetnacl from 'tweetnacl';
 import React from 'react';
 import { act } from 'react-test-renderer';
@@ -217,7 +225,7 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { ask?: bo
     let historyContent = options.historySnapshot ? AccountSettingsV2HistoryDetailResponseSchema.parse({ version: 4,
         createdAt: '2026-01-01T00:00:00.000Z', content: { t: 'plain', v: options.historySnapshot } }).content : null;
     const mutationPaths = new Set<string>([...Object.values(SHARED_SAVED_SECRET_ACTION_PATHS_V1),
-        '/v1/account/saved-secrets/resources/envelopes/repair']);
+        '/v1/account/saved-secrets/resources/envelopes/repair', PRIVATE_LABEL_RECIPIENT_CENSUS_PATH]);
     const features = createRootLayoutFeaturesResponse();
     expect(tryWriteServerEnabledBitInPlace(features, 'teams', options.teams ?? true)).toBe(true);
     expect(tryWriteServerEnabledBitInPlace(features, 'teams.credentialResources', true)).toBe(true);
@@ -425,7 +433,7 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { ask?: bo
         resources.set(resourceId, material);
         return material;
     }
-    return { scope, writes, settingsWriteStacks, sourceReads, censusReads, owedCensusReads, catalogReadPaths, materialReadPaths, metadataReadPaths, historyReadPaths, get artifacts() { return artifacts.list(); }, rows, catalogRows, resources, materialRow,
+    return { scope, homeId: `srv_secret_operations_${mode}${home}`, writes, settingsWriteStacks, sourceReads, censusReads, owedCensusReads, catalogReadPaths, materialReadPaths, metadataReadPaths, historyReadPaths, get artifacts() { return artifacts.list(); }, rows, catalogRows, resources, materialRow,
         get raw() { return raw; }, set raw(value: Record<string, unknown>) { raw = value; },
         get settingsVersion() { return settingsVersion; }, set settingsVersion(value: number) { settingsVersion = value; },
         get referenceGuardRevision() { return referenceGuardRevision; }, set referenceGuardRevision(value: number) { referenceGuardRevision = value; },
@@ -450,6 +458,22 @@ function createTeamSecretRecipient() {
         readiness: { status: 'available' as const, contentPublicKey: encodeBase64(pair.publicKey),
             contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(pair.publicKey) }, envelopeStatus: 'missing' as const,
     } };
+}
+
+async function enrollFixtureRecipient(homeId: string, accountId: string, recoverySecret: Uint8Array) {
+    const recipientEd25519Pk = encodeBase64(tweetnacl.sign.keyPair.fromSeed(recoverySecret).publicKey, 'base64url');
+    const facts = { homeId, accountId, ed25519Pk: recipientEd25519Pk, predecessorInstallations: [] };
+    const proof: { value?: AccountPqEnrollmentV1 } = {};
+    await enrollAccountFromRecoverySecretV1({ ...facts, recoverySecret, randomBytes: tweetnacl.randomBytes,
+        credentialIsCurrent: async () => true,
+        mutate: async request => {
+            if (request.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
+            const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
+            proof.value = { binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
+            return { status: 'enrolled', enrollment: proof.value };
+        },
+    });
+    return { recipientEd25519Pk, signedXWingRecipient: proof.value };
 }
 
 describe('Saved Secret operations through their real Account and Action owners', () => {
@@ -507,24 +531,48 @@ describe('Saved Secret operations through their real Account and Action owners',
         const recipient = createTeamSecretRecipient();
         let createdDataKey: Uint8Array | null = null;
         let repaired = 0;
+        let repairEnvelope: string | undefined;
+        let ownerEnvelope: string | undefined;
+        const protectedWrite = pqcWriterActivationEnabled && mode === 'e2ee';
+        const teamRecovery = new Uint8Array(32).fill(19);
+        const ownerProof = protectedWrite ? await enrollFixtureRecipient(account.homeId, account.scope.accountId, new Uint8Array(32).fill(24)) : null;
+        const teamProof = protectedWrite ? await enrollFixtureRecipient(account.homeId, recipient.recipient.account.accountId, teamRecovery) : null;
+        const teamXWing = protectedWrite ? await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(teamRecovery))) : null;
+        const kem = protectedWrite ? await loadXWingDraft11() : null;
         account.setEffect(async (path, body) => {
+            if (path === PRIVATE_LABEL_RECIPIENT_CENSUS_PATH) return Response.json({ contentEncryptionMode: mode,
+                recipients: [{ ...recipient.recipient, account: { ...recipient.recipient.account, accountId: account.scope.accountId },
+                    ...ownerProof }] });
             if (path.endsWith('/envelope-census')) return Response.json({ resourceId: [...account.resources.keys()].at(-1), revision: 1,
-                recipients: [recipient.recipient], nextCursor: null });
+                recipients: [{ ...recipient.recipient, ...teamProof }], nextCursor: null });
             if (path.endsWith('/envelopes/repair')) {
                 const input = SavedSecretResourceEnvelopeRepairInputV1Schema.parse(body);
                 expect(input.keyEnvelopes).toHaveLength(1);
                 expect(input.keyEnvelopes[0]!.recipientAccountId).toBe(recipient.recipient.account.accountId);
-                expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(input.keyEnvelopes[0]!.encryptedDataKey),
-                    recipientSecretKeyOrSeed: recipient.secretKey })).toEqual(createdDataKey);
+                const envelope = decodeBase64(input.keyEnvelopes[0]!.encryptedDataKey);
+                const opened = teamXWing && kem
+                    ? openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'saved-secret', recipient: teamXWing, kem })
+                    : openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: recipient.secretKey });
+                expect(opened).toEqual(createdDataKey);
+                opened?.fill(0);
+                repairEnvelope = input.keyEnvelopes[0]!.encryptedDataKey;
                 repaired++;
                 return Response.json({ resourceId: input.resourceId, revision: input.expectedRevision });
             }
             const input = SharedSavedSecretCreateInputV1Schema.parse(body);
             expect(input).toMatchObject({ teamGrants: [reviewedTeamId], accountGrants: [], groupGrants: [], encryptionMode: mode });
+            ownerEnvelope = input.keyEnvelopes?.[0]?.encryptedDataKey;
             const createdKey = mode === 'e2ee'
-                ? await getSyncSingleton().encryption!.decryptEncryptionKey(input.keyEnvelopes![0]!.encryptedDataKey, account.scope) : null;
+                ? await getSyncSingleton().encryption!.decryptEncryptionKey(input.keyEnvelopes![0]!.encryptedDataKey, {
+                    ...account.scope, dataKeyPurpose: 'saved-secret', workClass: 'interactive',
+                }) : null;
             createdDataKey = createdKey;
-            account.materialRow(input.resourceId, mode, input.storedContent, 1, createdKey ?? undefined);
+            account.materialRow(input.resourceId, mode, input.storedContent, 1, createdKey ?? undefined, 'owner', protectedWrite ? {
+                name: input.displayName, kind: input.kind, recipientEnvelope: {
+                    encryptedDataKey: input.keyEnvelopes![0]!.encryptedDataKey,
+                    recipientContentPublicKeyFingerprint: input.keyEnvelopes![0]!.recipientContentPublicKeyFingerprint,
+                },
+            } : undefined);
             return Response.json({ resourceId: input.resourceId, revision: 1 });
         });
         const result = await copyUsedSavedSecretResourcesToTeam({ scope: account.scope, teamId: 'reviewed-team',
@@ -536,6 +584,12 @@ describe('Saved Secret operations through their real Account and Action owners',
         expect(account.writes.filter(write => write.path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create'])).toHaveLength(1);
         expect(account.resources.get(resourceId)).toBe(original);
         expect(repaired).toBe(mode === 'e2ee' ? 1 : 0);
+        if (pqcWriterActivationEnabled && mode === 'e2ee') {
+            expect({
+                owner: readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(ownerEnvelope ?? '')),
+                repair: readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(repairEnvelope ?? '')),
+            }).toEqual({ owner: ENCRYPTED_DATA_KEY_OTHER_TAG, repair: ENCRYPTED_DATA_KEY_OTHER_TAG });
+        }
         expect(JSON.stringify(result)).not.toContain(content.value);
         if (!result.ok) throw new Error('Expected a settled copy');
         await withProfileAccount(account.scope, undefined, async context => {

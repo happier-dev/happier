@@ -1,7 +1,8 @@
 import axios from '@/api/client/credentialAxios';
 
 import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
-import { openEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
+import { openResourceDataKeyEnvelope } from "@/api/encryption/resourceDataKey";
+import { PairingContentRelinkRequiredError } from "@happier-dev/protocol/crypto/pairingProvisioning";
 
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1, type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -11,8 +12,6 @@ import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/proto
 import type { SavedSecretResourceContentV1, SavedSecretResourceMaterialV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
 import type { SavedSecretExternalSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 
-import { decodeBase64 } from "@/api/encryption";
-
 import { resolveServerHttpBaseUrl } from "@/api/client/serverHttpBaseUrl";
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -20,7 +19,6 @@ import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 
 import { beginActiveSavedSecretCatalogRefresh, commitActiveSavedSecretCatalog, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, resolveActiveSavedSecretCatalogCollisionState, withdrawActiveSavedSecretCatalog, type ActiveAccountSettingsSnapshot } from "@/settings/accountSettings/activeAccountSettingsSnapshot";
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createSavedSecretMaterializerFromSnapshotV1, savedSecretOperationAdmissionReason, type SavedSecretOperationAdmissionFailureReason, type SavedSecretCatalogResourceInputV1, type SavedSecretCatalogState } from "./savedSecretCatalog";
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
@@ -73,12 +71,6 @@ function isHealthySavedSecretResourceMaterialV1(
   row: SavedSecretResourceMaterialV1,
 ): row is HealthySavedSecretResourceMaterialV1 {
   return 'resourceId' in row;
-}
-
-async function accountContentPrivateKey(token: string, suppliedCredentials?: StoredCredentials): Promise<Uint8Array | null> {
-  const credentials = suppliedCredentials ?? await readStoredCredentials().catch(() => null);
-  if (!credentials || credentials.token !== token || !credentials.encryption) return null;
-  return resolveAccountContentSecretKey(credentials.encryption);
 }
 
 /** Hydrates through the admitted Account publication owner, active or invocation-local. */
@@ -164,17 +156,20 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
     // participate in the CLI's materialization snapshot.
     const materialRows = parsed.resources.filter(isHealthySavedSecretResourceMaterialV1)
       .filter(row => !selected || selected.includes(row.resourceId));
-    const privateKey = materialRows.some((row) => row.encryptionMode === 'e2ee')
-      ? await accountContentPrivateKey(input.token, context?.credentials ?? input.credentials)
+    const credentials = materialRows.some(row => row.encryptionMode === 'e2ee')
+      ? context?.credentials ?? input.credentials ?? await readStoredCredentials().catch(() => null)
       : null;
-    const resources: SavedSecretCatalogResourceInputV1[] = materialRows.map((row) => {
-      const resourceDataKey = row.encryptionMode === 'e2ee' && row.recipientEnvelope && privateKey
-        ? openEncryptedDataKeyEnvelopeV1({
-          envelope: decodeBase64(row.recipientEnvelope.encryptedDataKey),
-          recipientSecretKeyOrSeed: privateKey,
+    const resources: SavedSecretCatalogResourceInputV1[] = [];
+    for (const row of materialRows) {
+      const resourceDataKey = row.encryptionMode === 'e2ee' && row.recipientEnvelope && credentials?.token === input.token
+        ? await openResourceDataKeyEnvelope({
+          dataEncryptionKey: row.recipientEnvelope.encryptedDataKey, credentials, purpose: 'saved-secret',
+        }).catch(error => {
+          if (error instanceof PairingContentRelinkRequiredError) return null;
+          throw error;
         })
         : null;
-      return {
+      resources.push({
         resourceId: row.resourceId,
         ownerAccountId: row.entry.ownerAccountId ?? '',
         relationship: row.entry.relationship,
@@ -188,8 +183,8 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
         materialStatus: row.entry.materialStatus,
         ...(row.entry.deploymentReferenceState ? { deploymentReferenceState: row.entry.deploymentReferenceState } : {}),
         ...(resourceDataKey ? { resourceDataKey } : {}),
-      };
-    });
+      });
+    }
     const catalogResources = withUnselectedRows(resources);
     if (!await commitCatalog({ resources: catalogResources, state: 'ready' })) {
       for (const resource of resources) resource.resourceDataKey?.fill(0);

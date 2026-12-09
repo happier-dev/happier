@@ -149,7 +149,7 @@ export function createCliNotificationChannelStore(input: Readonly<{
               throw new Error('Notification signing source changed during capture');
             }
             const materializer = createSavedSecretMaterializerFromSnapshotV1(preparation.resources, { operationContext: operation });
-            const resources = value.signingSecrets.flatMap(secret => {
+            const resources = (await Promise.all(value.signingSecrets.map(async secret => {
               const existing = preparation.resources.savedSecretResources?.find(resource => resource.resourceId === secret.resourceId);
               if (existing) {
                 const opened = materializer.resolve(formatSharedSavedSecretRefV1(secret.resourceId));
@@ -159,9 +159,9 @@ export function createCliNotificationChannelStore(input: Readonly<{
                 }
                 return [];
               }
-              return [prepareSavedSecretResourceCreateForOperation({ credentials: preparation.credentials,
-                accountId, accountMode: preparation.accountMode, ...secret })];
-            });
+              return [await prepareSavedSecretResourceCreateForOperation({ credentials: preparation.credentials,
+                accountId, accountMode: preparation.accountMode, serverHttpBaseUrl: base, signal: input.signal, ...secret })];
+            }))).flat();
             const mutation = NotificationChannelCatalogMutationV1Schema.parse({ expectedRevision: value.expectedRevision,
               sourceSettingsVersion: value.sourceSettingsVersion,
               content: sealNotificationChannelCatalogContentV1({ ...context, record: value.record }),

@@ -40,6 +40,13 @@ export function readServerIdentityIdFromFeaturesSnapshot(snapshot: CliServerFeat
     : undefined;
 }
 
+/** The authenticated projection independently binds the Home for recipient verification. */
+export function readAuthenticatedServerIdentityIdFromFeaturesSnapshot(snapshot: CliServerFeaturesSnapshot | null | undefined): string | null {
+  return snapshot?.status === 'ready' && snapshot.provenance === 'authenticated'
+    ? readServerIdentityIdFromFeaturesSnapshot(snapshot) ?? null
+    : null;
+}
+
 export type FetchServerFeaturesSnapshotParams = Readonly<{
   serverUrl: string;
   /** Home credential requests the exact authenticated descriptor projection. */

@@ -142,9 +142,9 @@ async function prepareCapturedLegacyProfileMigrationSource(params: Readonly<{
     let promoted = false;
     for (const candidate of candidates) {
       const selected = { kind: 'profile-environment-variable' as const, profileId: candidate.profileId, envName: candidate.envName };
-      let mutation: ReturnType<typeof prepareProfileEnvironmentVariableSavedSecretPromotionForOperation>;
+      let mutation: Awaited<ReturnType<typeof prepareProfileEnvironmentVariableSavedSecretPromotionForOperation>>;
       try {
-        mutation = prepareProfileEnvironmentVariableSavedSecretPromotionForOperation({ credentials: params.credentials, accountId,
+        mutation = await prepareProfileEnvironmentVariableSavedSecretPromotionForOperation({ credentials: params.credentials, accountId,
           accountMode: source.mode, rawSettings: source.raw, expectedSettingsVersion: source.version, source: selected,
           profileCatalog: capturedCatalog, artifactsById,
           referenceCatalogs: referenceCatalogs.catalogs,
