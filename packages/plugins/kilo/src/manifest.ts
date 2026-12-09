@@ -2,6 +2,7 @@ import { createAcpSessionLoadResumeReachabilityProbe } from '@happier-dev/plugin
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/plugin-sdk';
 import { OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
+import { OPENAI_RESPONSES_BEARER_TRANSPORT_V1 } from '@happier-dev/plugin-sdk/providers';
 
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { KILO_ACP_COMMAND } from './agent/acp/command.js';
@@ -87,6 +88,7 @@ export const KILO_PLUGIN = definePlugin({
             supportsNoAuth: true,
             supportsAdditionalCredentials: true,
             noAuthProtocols: ['openai-chat'],
+            requiredApiKeyTransports: [OPENAI_RESPONSES_BEARER_TRANSPORT_V1],
             apiKeyTransports: [
               { protocol: 'openai-chat', destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['raw', 'bearer'] } },
               { protocol: 'openai-responses', destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['raw', 'bearer'] } },

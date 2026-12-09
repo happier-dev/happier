@@ -103,6 +103,16 @@ function matchesCredentialDestination(
   return nameMatches && support.destination.formats.includes(providerCredentialFormatKind(destination.format));
 }
 
+/** Native OpenAI Responses drivers require a standard bearer key. */
+export const OPENAI_RESPONSES_BEARER_TRANSPORT_V1 = {
+  protocol: 'openai-responses',
+  destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] },
+} satisfies AgentCredentialTransportSupportV1;
+
+export function isOpenAIResponsesBearerDestinationV1(destination: ProviderCredentialTransportV1['destination']): boolean {
+  return matchesCredentialDestination(destination, OPENAI_RESPONSES_BEARER_TRANSPORT_V1, 'openai-responses');
+}
+
 function matchesTransport(
   transport: ProviderCredentialTransportV1,
   agent: AgentProviderRequirementsV1,

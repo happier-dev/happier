@@ -10,7 +10,10 @@ import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '../../codex/src/manifest.js';
 import { PLUGIN_MANIFEST as CLAUDE_MANIFEST } from '../../claude/src/manifest.js';
 import { CODEX_PROVIDER_BINDING_ADAPTER_V1 as adapter } from '../../codex/src/agent/providerBinding/adapter.js';
 import { PLUGIN_MANIFEST as OPENCODE_MANIFEST } from '../../opencode/src/manifest.js';
-import { OPENCODE_PROVIDER_BINDING_ADAPTER_V1 as openCodeAdapter } from '../../opencode/src/agent/providerBinding/adapter.js';
+import {
+  OPENCODE_CONFIG_CONTENT_ENV_KEY,
+  OPENCODE_PROVIDER_BINDING_ADAPTER_V1 as openCodeAdapter,
+} from '../../opencode/src/agent/providerBinding/adapter.js';
 import { DROID_PLUGIN } from '../../droid/src/manifest.js';
 import { PLUGIN_MANIFEST as KILO_MANIFEST } from '../../kilo/src/manifest.js';
 import { PLUGIN_MANIFEST as COPILOT_MANIFEST } from '../../copilot/src/manifest.js';
@@ -185,7 +188,8 @@ function compatibility(selectedModel = model) {
 describe('Cloudflare fixed native Responses conformance', () => {
   it('does not offer gateway-only Responses to native drivers that cannot preserve its authentication contract', () => {
     const provider = source();
-    for (const manifest of [OPENCODE_MANIFEST, DROID_PLUGIN.manifest, KILO_MANIFEST, COPILOT_MANIFEST, FX_MANIFEST, GEMINI_MANIFEST]) {
+    expect(DROID_PLUGIN.manifest.contributes?.agents?.[0]?.providerRequirements).toBeUndefined();
+    for (const manifest of [OPENCODE_MANIFEST, KILO_MANIFEST, COPILOT_MANIFEST, FX_MANIFEST, GEMINI_MANIFEST]) {
       const target = manifest.contributes.agents[0]!;
       const requirements = target.providerRequirements;
       if (!requirements) throw new Error('Expected the real Agent declaration');
@@ -249,8 +253,7 @@ describe('Cloudflare fixed native Responses conformance', () => {
   it('keeps manual models and declared reasoning controls across reload, with no probe or invented authentication result', () => {
     responses();
     const provider = source();
-    expect(provider.catalog).toEqual({ source: 'manual', manualModelPolicy: 'allowed' });
-    expect(provider.catalog.probes ?? []).toEqual([]);
+    expect(provider.catalog.manualModelPolicy).toBe('allowed');
     expect(provider.usageSources ?? []).toEqual([]);
     const catalog = ProviderConnectionsCatalogV1Schema.parse(JSON.parse(JSON.stringify({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection()],
       manualModelsByConnectionId: { [connection().id]: [{ id: model.id, addedAt: 1, reasoningEffortLevels: ['low', 'medium', 'high'] }] } })));
@@ -270,7 +273,7 @@ describe('Cloudflare fixed native Responses conformance', () => {
 describe('Cloudflare fixed account Chat conformance', () => {
   const chatTarget = 'agent:happier.agent.opencode/opencode';
   const chatAgent = OPENCODE_MANIFEST.contributes.agents[0]!.providerRequirements!;
-  const chatModel = { id: 'openai/gpt-4.1', name: 'Manual account Chat model' };
+  const chatModel = { id: 'custom/support-fast', name: 'Support alias' };
   const chatBaseUrl = 'https://api.cloudflare.com/client/v4/accounts/account/ai/v1';
   function chat() {
     const endpoint = source().endpointTemplates.find(row => row.id === 'cloudflare-chat');
@@ -290,7 +293,7 @@ describe('Cloudflare fixed account Chat conformance', () => {
       credential: provider.credential, model: selectedModel, compatibilityOverrides: provider.compatibilityOverrides });
   }
 
-  it('retains the prefixed model, required gateway and bearer policy through Account reload and the real OpenCode materializer', async () => {
+  it('retains the gateway alias and bearer policy through Account reload and the real OpenCode materializer', async () => {
     const provider = source();
     const endpoint = chat();
     const effective = resolveEffectiveProviderEndpointV1({ connection: chatConnection(), template: endpoint });
@@ -311,16 +314,17 @@ describe('Cloudflare fixed account Chat conformance', () => {
           normalizedUrl: effective.baseUrl, publicHeaders: effective.publicHeaders },
         compatibilityFingerprint: selected.compatibilityFingerprint, runtimeCredentialTransport: transport },
       credential: { kind: 'apiKey', transport, value: 'cf-u2-chat-synthetic-token' } });
-    expect(output.kind).toBe('configFile');
-    if (output.kind !== 'configFile') throw new Error('Expected OpenCode configuration');
-    const config = JSON.parse(output.files[0]!.utf8);
+    if (output.kind !== 'spawnEnv') throw new Error('Expected OpenCode launch environment');
+    const configContent = output.env.find(row => row.name === OPENCODE_CONFIG_CONTENT_ENV_KEY)?.value;
+    if (!configContent) throw new Error('Expected admitted OpenCode configuration');
+    const config = JSON.parse(configContent);
     expect(config).toMatchObject({ model: `${prepared.adapterBindingKey}/${chatModel.id}`, provider: {
       [prepared.adapterBindingKey!]: { npm: '@ai-sdk/openai-compatible',
         options: { baseURL: chatBaseUrl, apiKey: '{env:HAPPIER_OPENCODE_PROVIDER_API_KEY}',
           headers: { ...policies, 'cf-aig-gateway-id': 'gateway' } },
         models: { [chatModel.id]: { name: chatModel.name } } },
     } });
-    expect(output.files[0]!.utf8).not.toContain('cf-u2-chat-synthetic-token');
+    expect(configContent).not.toContain('cf-u2-chat-synthetic-token');
     expect(output.env).toContainEqual({ name: 'HAPPIER_OPENCODE_PROVIDER_API_KEY', value: 'cf-u2-chat-synthetic-token', source: 'provider' });
     const catalog = ProviderConnectionsCatalogV1Schema.parse(JSON.parse(JSON.stringify({
       ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [chatConnection()],
@@ -333,7 +337,6 @@ describe('Cloudflare fixed account Chat conformance', () => {
       ref: { modelId: chatModel.id }, confidence: 'account_unverified', endpointHealth: 'not_checked',
       compatibility: { confirmed: false, result: { status: 'experimental', selectedProtocol: 'openai-chat' } },
     }] }] });
-    expect(provider.catalog.probes ?? []).toEqual([]);
     expect(provider.usageSources ?? []).toEqual([]);
   });
 

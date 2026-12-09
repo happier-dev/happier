@@ -7,7 +7,7 @@ import type {
   AgentProviderBindingPrepareInput,
   AgentProviderBindingPrepared,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { readProviderReasoningEffortOption } from '@happier-dev/plugin-sdk/providers';
+import { isOpenAIResponsesBearerDestinationV1, readProviderReasoningEffortOption } from '@happier-dev/plugin-sdk/providers';
 
 type ProviderBindingMaterialization = Awaited<ReturnType<AgentProviderBindingAdapter['materialize']>>;
 type ProviderBindingEnvOverlay = Extract<ProviderBindingMaterialization, { kind: 'spawnEnv' }>['env'];
@@ -130,8 +130,7 @@ function resolveCredentialOptions(input: AgentProviderBindingMaterializeInput): 
   }
 
   const envReference = `{env:${OPENCODE_PROVIDER_SECRET_ENV_KEY}}`;
-  const bearer = transport.destination.name.toLowerCase() === 'authorization'
-    && transport.destination.format === 'bearer';
+  const bearer = isOpenAIResponsesBearerDestinationV1(transport.destination);
   if (input.binding.endpoint.protocol === 'openai-responses' && !bearer) {
     throw new Error('OpenCode Responses requires Authorization bearer authentication');
   }

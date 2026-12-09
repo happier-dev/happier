@@ -3171,6 +3171,7 @@
 | `./providers` | `ManagedProviderRuntime` | type | daemon |
 | `./providers` | `ManagedProviderRuntimeContext` | type | daemon |
 | `./providers` | `ManagedProviderStartRequest` | type | daemon |
+| `./providers` | `OPENAI_RESPONSES_BEARER_TRANSPORT_V1` | value | any |
 | `./providers` | `PROVIDER_REASONING_EFFORT_LEVELS_V1` | value | any |
 | `./providers` | `PROVIDER_REASONING_EFFORT_OPTION_ID` | value | any |
 | `./providers` | `ProviderApiKeyCredentialRequirementV1` | type | any |
@@ -3254,6 +3255,7 @@
 | `./providers` | `createProviderErrorV1` | value | any |
 | `./providers` | `formatProviderReasoningEffortLevelLabel` | value | any |
 | `./providers` | `formatReasoningEffortTierLabel` | value | any |
+| `./providers` | `isOpenAIResponsesBearerDestinationV1` | value | any |
 | `./providers` | `normalizeProviderCredentialHeaderName` | value | any |
 | `./providers` | `providerCatalogFields` | value | any |
 | `./providers` | `readProviderReasoningEffortOption` | value | any |

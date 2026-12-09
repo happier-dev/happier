@@ -51,7 +51,7 @@ export function prepareKiloConnectedAccountKey(environment: AgentLaunchEnvironme
   const owned = new Set<string>([...KILO_PROVIDER_OWNED_ENV_KEYS, ...sourceKeys].map(name => name.toUpperCase()));
   const env = { [KILO_PROVIDER_SECRET_ENV_KEY]: secret, KILO_AUTH_CONTENT: '{}',
     KILO_CONFIG_CONTENT: buildKiloNativeUpstreamConfig({ key, npm: row.npm,
-      ...(model ? { model: { id: model, name: model } } : {}), baseURL, hasCredential: true }) };
+      ...(model ? { model: { id: model, name: model } } : {}), baseURL, apiKeyEnvironmentKey: KILO_PROVIDER_SECRET_ENV_KEY }) };
   const values = { ...Object.fromEntries(Object.entries(environment.values).filter(([name]) => !owned.has(name.toUpperCase()))), ...env };
   return { env, launchEnvironment: { values,
     unset: [...new Set([...environment.unset, ...KILO_PROVIDER_OWNED_ENV_KEYS, ...sourceKeys])].filter(name => !(name in values)) },

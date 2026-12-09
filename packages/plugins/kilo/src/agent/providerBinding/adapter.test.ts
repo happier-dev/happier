@@ -14,6 +14,7 @@ import type {
 import {
   AgentProviderBindingMaterializationV1Schema,
   resolveProviderBindingCompatibilityWithFingerprintV1,
+  selectProviderRuntimeCredentialTransportV1,
 } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -106,6 +107,44 @@ describe('registered Kilo Provider binding', () => {
       expect(env.KILO_AUTH_CONTENT).toBe('{}');
       expect(Object.entries(env).filter(([name]) => !['KILO_CONFIG_CONTENT', 'KILO_AUTH_CONTENT', 'HAPPIER_KILO_PROVIDER_API_KEY'].includes(name))
         .every(([, value]) => value === null)).toBe(true);
+    } finally { await activation.dispose(); }
+  });
+
+  it('uses the admitted companion bearer as the Responses SDK key', async () => {
+    const { activation, adapter } = await registeredAgent();
+    try {
+      const input = materializeInput(adapter, 'openai-responses');
+      if (input.credential.kind !== 'apiKey') throw new Error('Expected the Responses credential fixture');
+      const transport = {
+        ...input.credential.transport,
+        destination: { kind: 'httpHeader', name: 'cf-aig-authorization', format: 'bearer' },
+        additionalCredentials: [{
+          slotId: 'nativeKey',
+          destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
+        }],
+      } as const;
+      const admitted = selectProviderRuntimeCredentialTransportV1({
+        agent: PLUGIN_MANIFEST.contributes.agents[0]!.providerRequirements!,
+        protocol: 'openai-responses',
+        transports: [transport],
+      });
+      expect(admitted).toEqual(transport);
+      if (!admitted) throw new Error('Expected the core to admit the companion bearer key');
+      const result = await adapter.materialize({ ...input,
+        binding: { ...input.binding, runtimeCredentialTransport: admitted },
+        credential: { kind: 'apiKey', transport: admitted, value: 'gateway-token', additionalCredentials: [{ slotId: 'nativeKey', value: 'upstream-token' }] },
+      });
+      if (result.kind !== 'spawnEnv') throw new Error('Expected Kilo environment materialization');
+      const env = Object.fromEntries(result.env.map(entry => [entry.name, entry.value]));
+      const options = JSON.parse(env.KILO_CONFIG_CONTENT!).provider[input.prepared.adapterBindingKey!].options;
+      expect(options).toEqual({
+        baseURL: 'https://provider.example/v1',
+        apiKey: '{env:HAPPIER_KILO_PROVIDER_ANTHROPIC_API_KEY}',
+        headers: { 'X-App-Title': 'Happier', 'cf-aig-authorization': 'Bearer {env:HAPPIER_KILO_PROVIDER_API_KEY}' },
+      });
+      expect(env.HAPPIER_KILO_PROVIDER_API_KEY).toBe('gateway-token');
+      expect(env.HAPPIER_KILO_PROVIDER_ANTHROPIC_API_KEY).toBe('upstream-token');
+      expect(env.OPENAI_API_KEY).toBeNull();
     } finally { await activation.dispose(); }
   });
 

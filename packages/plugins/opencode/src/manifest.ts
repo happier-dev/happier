@@ -1,5 +1,6 @@
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
+import { OPENAI_RESPONSES_BEARER_TRANSPORT_V1 } from '@happier-dev/plugin-sdk/providers';
 import type {
   AgentProviderCliAttachDeclarationV1,
   AgentProviderCliAttachTargetV1,
@@ -185,10 +186,7 @@ export const OPENCODE_PLUGIN = definePlugin({
             // (`@ai-sdk/openai-compatible`, which omits the header entirely).
             noAuthProtocols: ['openai-chat'],
             apiKeyTransports: [
-              {
-                protocol: 'openai-responses',
-                destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] },
-              },
+              OPENAI_RESPONSES_BEARER_TRANSPORT_V1,
               {
                 protocol: 'openai-chat',
                 destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['raw', 'bearer'] },

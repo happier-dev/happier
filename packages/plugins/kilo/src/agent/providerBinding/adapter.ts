@@ -5,6 +5,7 @@ import type {
   AgentProviderBindingMaterializeInput,
   AgentProviderBindingPrepareInput,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { isOpenAIResponsesBearerDestinationV1 } from '@happier-dev/plugin-sdk/providers';
 
 export const KILO_PROVIDER_SECRET_ENV_KEY = 'HAPPIER_KILO_PROVIDER_API_KEY';
 // Keep the existing host-declared variable name for the companion slot.
@@ -41,7 +42,7 @@ function credentialValue(input: AgentProviderBindingMaterializeInput): Readonly<
   secret: string | null;
   companionSecret: string | null;
   credentialHeaders: Readonly<Record<string, string>>;
-  primaryNative: boolean;
+  apiKeyEnvironmentKey: string | null;
 }> {
   const protocol = input.binding.endpoint.protocol;
   if (input.credential.kind === 'none') {
@@ -50,7 +51,7 @@ function credentialValue(input: AgentProviderBindingMaterializeInput): Readonly<
     }
     // Responses and Anthropic SDKs require a key; the compatible Chat SDK can omit it.
     if (protocol !== 'openai-chat') throw new Error('Kilo cannot drive this wire protocol without a credential');
-    return { secret: null, companionSecret: null, credentialHeaders: {}, primaryNative: false };
+    return { secret: null, companionSecret: null, credentialHeaders: {}, apiKeyEnvironmentKey: null };
   }
   const { transport, value } = input.credential;
   const destination = transport.destination;
@@ -66,10 +67,15 @@ function credentialValue(input: AgentProviderBindingMaterializeInput): Readonly<
     throw new Error('Kilo provider binding companion credentials do not match the selected transport');
   }
   const credentialHeaders: Record<string, string> = {};
-  const primaryHeader = destination.name.toLowerCase();
-  const primaryNative = (protocol === 'anthropic' && primaryHeader === 'x-api-key' && destination.format === 'raw')
-    || (protocol !== 'anthropic' && primaryHeader === 'authorization' && destination.format === 'bearer');
-  if (!primaryNative) credentialHeaders[destination.name] = credentialHeaderReference(destination.format, KILO_PROVIDER_SECRET_ENV_KEY);
+  const primaryNative = protocol === 'anthropic'
+    ? destination.name.toLowerCase() === 'x-api-key' && destination.format === 'raw'
+    : isOpenAIResponsesBearerDestinationV1(destination);
+  let apiKeyEnvironmentKey: string | null = null;
+  if (primaryNative) {
+    apiKeyEnvironmentKey = KILO_PROVIDER_SECRET_ENV_KEY;
+  } else {
+    credentialHeaders[destination.name] = credentialHeaderReference(destination.format, KILO_PROVIDER_SECRET_ENV_KEY);
+  }
   const companion = declared[0];
   let companionSecret = null;
   if (companion) {
@@ -79,18 +85,22 @@ function credentialValue(input: AgentProviderBindingMaterializeInput): Readonly<
       throw new Error('Kilo provider binding companion credential is unsupported');
     }
     companionSecret = supplied.value;
-    credentialHeaders[companion.destination.name] = credentialHeaderReference(companion.destination.format, KILO_PROVIDER_COMPANION_SECRET_ENV_KEY);
+    if (protocol === 'openai-responses' && isOpenAIResponsesBearerDestinationV1(companion.destination)) {
+      apiKeyEnvironmentKey = KILO_PROVIDER_COMPANION_SECRET_ENV_KEY;
+    } else {
+      credentialHeaders[companion.destination.name] = credentialHeaderReference(companion.destination.format, KILO_PROVIDER_COMPANION_SECRET_ENV_KEY);
+    }
   }
-  return { secret: value, companionSecret, credentialHeaders, primaryNative };
+  return { secret: value, companionSecret, credentialHeaders, apiKeyEnvironmentKey };
 }
 
 function credentialHeaderReference(format: 'raw' | 'bearer', environmentKey: string): string {
   return `${format === 'bearer' ? 'Bearer ' : ''}{env:${environmentKey}}`;
 }
 
-export function buildKiloNativeUpstreamConfig({ key, npm, model, baseURL, headers = {}, hasCredential, credentialHeaderNames = [] }: Readonly<{
+export function buildKiloNativeUpstreamConfig({ key, npm, model, baseURL, headers = {}, apiKeyEnvironmentKey, credentialHeaderNames = [] }: Readonly<{
   key: string; npm: string; model?: Readonly<{ id: string; name: string }>; baseURL: string;
-  headers?: Readonly<Record<string, string>>; hasCredential: boolean;
+  headers?: Readonly<Record<string, string>>; apiKeyEnvironmentKey: string | null;
   credentialHeaderNames?: readonly string[];
 }>): string {
     // Trusted Kilo config expands these tokens before JSON parsing, including
@@ -113,7 +123,7 @@ export function buildKiloNativeUpstreamConfig({ key, npm, model, baseURL, header
       provider: { [key]: {
         npm, name: 'Happier provider',
         options: { baseURL: baseURL,
-          ...(hasCredential ? { apiKey: `{env:${KILO_PROVIDER_SECRET_ENV_KEY}}` } : {}),
+          ...(apiKeyEnvironmentKey ? { apiKey: `{env:${apiKeyEnvironmentKey}}` } : {}),
           ...(Object.keys(headers).length ? { headers } : {}) },
         ...(model ? { models: { [model.id]: { name: model.name } } } : {}),
       } },
@@ -140,7 +150,7 @@ export const KILO_PROVIDER_BINDING_ADAPTER_V1 = Object.freeze({
     }
     const config = buildKiloNativeUpstreamConfig({ key, npm, model: input.binding.selection.model,
       baseURL: input.binding.endpoint.normalizedUrl, headers,
-      hasCredential: credential.primaryNative,
+      apiKeyEnvironmentKey: credential.apiKeyEnvironmentKey,
       credentialHeaderNames: Object.keys(credential.credentialHeaders) });
     return { v: 1, kind: 'spawnEnv', env: KILO_PROVIDER_OWNED_ENV_KEYS.map(name => ({
       name, source: 'provider' as const,
