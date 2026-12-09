@@ -439,6 +439,14 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
                 } });
             expect(saved.statusCode, saved.body).toBe(200);
         } finally { await app.close(); }
+        if (scenario === 'terms-consented') {
+            await db.accountLegalAcceptance.create({ data: {
+                accountId: account.id,
+                termsVersion: HAPPIER_CLOUD_TERMS_VERSION,
+                context: 'provider_key_attachment',
+                acceptedAt: new Date(),
+            } });
+        }
         const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
             v: 2, templateVersion: 2, triggerEvidence: null,
             workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
