@@ -1,5 +1,6 @@
 import { inTx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/prisma";
+import { log } from "@/utils/logging/log";
 
 import { PolarRequestError, type PolarRefundClient } from "./polarClient";
 
@@ -50,7 +51,7 @@ export async function refundLastVerifiedPolarOrder(accountId: string, deps: Read
     const refundableNet = providerOrder.refundable_amount;
     const refundableTax = providerOrder.refundable_tax_amount;
     if (refundableNet === undefined || refundableTax === undefined || refundableNet > order.grossCents
-        || !Number.isSafeInteger(refundableNet + refundableTax) || refundableNet + refundableTax <= 0) {
+        || refundableNet <= 0 || !Number.isSafeInteger(refundableNet + refundableTax)) {
         return { status: "refused", reason: "provider_mismatch" };
     }
     const amountCents = refundableNet + refundableTax;
@@ -63,16 +64,23 @@ export async function refundLastVerifiedPolarOrder(accountId: string, deps: Read
     }
 
     try {
-        const refund = await deps.polar.createRefund({ orderId: order.externalId, amountCents });
-        if (refund.order_id !== order.externalId || refund.amount !== amountCents
+        // Polar computes tax from the requested subtotal. The Home result includes that tax.
+        const refund = await deps.polar.createRefund({ orderId: order.externalId, amountCents: refundableNet });
+        if (refund.order_id !== order.externalId || refund.amount !== refundableNet
             || refund.currency.toLowerCase() !== order.currency.toLowerCase()
             || (refund.status !== "pending" && refund.status !== "succeeded")) {
             return { status: "outcome_unknown", orderId: order.externalId };
         }
         return { status: "submitted", orderId: order.externalId, refundId: refund.id,
-            amountCents: refund.amount, providerStatus: refund.status };
+            amountCents, providerStatus: refund.status };
     } catch (error) {
         if (error instanceof PolarRequestError && error.status !== null && error.status >= 400 && error.status < 500 && error.status !== 408) {
+            if (error.status === 422) {
+                // A validation rejection happens before submission and allows another explicit request.
+                await inTx(tx => tx.simpleCache.deleteMany({ where: { key: attemptKey } })).catch(() => {
+                    log({ module: "billing", level: "warn" }, "Could not release a rejected Polar refund attempt");
+                });
+            }
             return { status: "refused", reason: "provider_rejected", providerStatus: error.status };
         }
         return { status: "outcome_unknown", orderId: order.externalId };

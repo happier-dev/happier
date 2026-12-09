@@ -299,8 +299,13 @@ describe("Home billing mutations", () => {
                 metadata: { reference_id: target.id }, customer: { external_id: target.id },
             });
             if (path === "/v1/refunds/" && init?.method !== "POST") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
-            if (path === "/v1/refunds" && init?.method === "POST") return Response.json({ id: "polar-refund-last", order_id: orderId,
-                status: "pending", amount: 1400, currency: "usd", created_at: "2026-12-06T00:00:00Z" }, { status: 201 });
+            if (path === "/v1/refunds" && init?.method === "POST") {
+                if (JSON.parse(String(init.body)).amount !== 1200) {
+                    return Response.json({ detail: "Invalid refundable subtotal" }, { status: 422 });
+                }
+                return Response.json({ id: "polar-refund-last", order_id: orderId, status: "pending",
+                    amount: 1200, tax_amount: 200, currency: "usd", created_at: "2026-12-06T00:00:00Z" }, { status: 201 });
+            }
             if (path === "/v1/orders/") return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
             throw new Error(`unexpected Polar call: ${path}`);
         });
@@ -362,7 +367,7 @@ describe("Home billing mutations", () => {
                 .toEqual({ revokedAt: null });
             expect(fetchImpl.mock.calls.filter(([input, init]) => new URL(String(input)).pathname === "/v1/refunds" && init?.method === "POST")).toHaveLength(1);
             expect(fetchImpl.mock.calls.find(([input, init]) => new URL(String(input)).pathname === "/v1/refunds" && init?.method === "POST")?.[1]?.body)
-                .toContain('"amount":1400');
+                .toContain('"amount":1200');
             for (const providerStatus of [402, 409]) {
                 rejectNextPatch = providerStatus;
                 const rejected = await app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
