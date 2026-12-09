@@ -6270,3 +6270,34 @@ describe('WorkflowRunContent Debug in editor (Plan D UD4)', () => {
     await screen.unmount();
   });
 });
+
+describe('WorkflowRunContent quiet skipped summary fallback (Plan D.1 FD1-4)', () => {
+  it('reads E2EE root invocation reasonMessage when run.skippedSummary is undefined', async () => {
+    const rootInvocation = createWorkflowInvocationIndexFixture({
+      id: 'inv-root',
+      sequence: '0',
+      parentRecordId: null,
+      lifecycle: 'skipped',
+    });
+    const rootProgress = WorkflowProgressEnvelopeV1Schema.parse({
+      kind: 'happier.workflow-progress.v1',
+      invocationPath: { blockId: '$root', scope: [] },
+      blockKind: 'root',
+      attempt: '0',
+      logicalInvocationRecordId: rootInvocation.id,
+      reason: { code: 'no_work', message: 'No new PRs since last check' },
+    });
+    const screen = await renderContent({
+      run: createWorkflowRunSummaryFixture({
+        state: 'skipped',
+        skippedReason: 'no_work',
+        errorCode: 'no_work',
+      }),
+      invocations: [rootInvocation],
+      invocationProgressById: new Map([[rootInvocation.id, rootProgress]]),
+    });
+    const summaryText = screen.findByTestId('workflow-run-quiet-skipped-summary')?.props.children;
+    expect(String(summaryText)).toContain('No new PRs since last check');
+    await screen.unmount();
+  });
+});

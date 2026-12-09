@@ -222,6 +222,27 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
     })))).flat();
     const triggerById = new Map(triggerRows.map((row) => [row.id, row] as const));
 
+    type TriggerRow = (typeof triggerRows)[number];
+    const onceTriggersToTombstone: Array<TriggerRow & Readonly<{ nextRunAt: Date }>> = [];
+    const recurringTriggersToAdvance: Array<TriggerRow & Readonly<{
+        scheduleKind: Exclude<AutomationScheduleKind, "once">;
+        nextRunAt: Date;
+    }>> = [];
+    let shouldEmitScheduleWake = false;
+    const queueTriggerCursorAdvance = (trigger: TriggerRow): void => {
+        if (trigger.nextRunAt === null || !isCanonicalScheduleKind(trigger.scheduleKind)) return;
+        shouldEmitScheduleWake = true;
+        if (trigger.scheduleKind === "once") {
+            onceTriggersToTombstone.push({ ...trigger, nextRunAt: trigger.nextRunAt });
+        } else {
+            recurringTriggersToAdvance.push({
+                ...trigger,
+                scheduleKind: trigger.scheduleKind,
+                nextRunAt: trigger.nextRunAt,
+            });
+        }
+    };
+
     const matched = params.candidates.flatMap((candidate) => {
         const trigger = triggerById.get(candidate.triggerId);
         if (
@@ -252,7 +273,12 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                     scheduledFor,
                 },
             });
-            if (!preflight.admit) return [];
+            if (!preflight.admit) {
+                // Advance the due schedule cursor on preflight rejection so the
+                // schedule worker does not re-fetch and re-evaluate the same due tick.
+                queueTriggerCursorAdvance(trigger);
+                return [];
+            }
         }
         return [{
             trigger,
@@ -263,124 +289,112 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
             overlapPolicy: effectiveOverlapPolicy,
         }];
     });
-    if (matched.length === 0) return [];
-    const accountId = params.accountId ?? matched[0]!.trigger.automation.accountId;
-
-    const overlapCheckTriggerIds = [...new Set(matched.flatMap((item) => (
-        item.oneOpen || item.overlapPolicy !== undefined ? [item.trigger.id] : []
-    )))];
-    const openRuns = overlapCheckTriggerIds.length === 0
-        ? []
-        : (await Promise.all(portableQueryChunks({
-            values: overlapCheckTriggerIds,
-            bindingsPerValue: 1,
-            fixedBindings: 1 + AUTOMATION_RUN_TERMINAL_STATES.length,
-        }).map((ids) => params.tx.automationRun.findMany({
-            where: openScheduleOccurrencesWhere({ in: [...ids] }),
-            select: { id: true, triggerId: true, automationId: true, occurrenceKey: true, subjectKey: true },
-        })))).flat();
-    const openRunsByKey = new Map<string, Array<{ id: string; occurrenceKey: string | null; subjectKey: string | null }>>();
-    for (const run of openRuns) {
-        if (run.triggerId === null || run.automationId === null) continue;
-        const key = `${run.triggerId}\u0000${run.automationId}`;
-        const list = openRunsByKey.get(key) ?? [];
-        list.push({ id: run.id, occurrenceKey: run.occurrenceKey, subjectKey: run.subjectKey });
-        openRunsByKey.set(key, list);
-    }
-
-    const eligible = matched.filter((item) => {
-        if (!item.oneOpen && item.overlapPolicy === undefined) return true;
-        const openForTrigger = openRunsByKey.get(`${item.trigger.id}\u0000${item.trigger.automationId}`);
-        if (!openForTrigger || openForTrigger.length === 0) return true;
-        const activeRuns: WorkflowActiveRunSnapshotV1[] = [];
-        for (const run of openForTrigger) {
-            if (run.occurrenceKey !== item.occurrenceKey) {
-                activeRuns.push({ runId: run.id, subjectKey: run.subjectKey });
-            }
-        }
-        if (activeRuns.length === 0) return true;
-        const overlap = resolveWorkflowOverlapAdmissionV1({
-            triggerKind: "schedule",
-            overlapPolicy: item.overlapPolicy,
-            activeRuns,
-        });
-        return overlap.action === "admit";
-    });
-    if (eligible.length === 0) return [];
-
-    const admissions: AutomationRunAdmissionRequest[] = eligible.map((item) => ({
-        automationId: item.trigger.automationId,
-        now: params.now,
-        cause: {
-            kind: "trigger",
-            triggerId: item.triggerId,
-            triggerRevision: item.trigger.revision,
-            triggerKind: "schedule",
-            occurrenceKey: item.occurrenceKey,
-            occurredAt: item.scheduledFor,
-            evidence: { scheduledFor: item.scheduledFor },
-        },
-    }));
-    const preloadedTriggers = new Map<string, PreloadedAutomationAdmissionTrigger>(
-        eligible.map((item) => [item.trigger.id, {
-            id: item.trigger.id,
-            automationId: item.trigger.automationId,
-            enabled: true,
-            revision: item.trigger.revision,
-            kind: "schedule",
-            scheduleKind: item.trigger.scheduleKind,
-            scopeSessionId: item.trigger.automation.scopeSessionId,
-        }] as const),
-    );
-    const results = await admitAutomationRunsTx({
-        tx: params.tx,
-        accountId,
-        admissions,
-        ...(params.presetPoolSelections ? { presetPoolSelections: params.presetPoolSelections } : {}),
-        preloadedTriggers,
-        ...(params.shouldStop ? { shouldStop: params.shouldStop } : {}),
-    });
 
     const admitted: Array<Readonly<{ kind: "admitted" | "rejoined"; run: AutomationRunItem }>> = [];
-    const onceTriggersToTombstone: Array<(typeof eligible)[number]["trigger"] & Readonly<{ nextRunAt: Date }>> = [];
-    const recurringTriggersToAdvance: Array<(typeof eligible)[number]["trigger"] & Readonly<{
-        scheduleKind: Exclude<AutomationScheduleKind, "once">;
-        nextRunAt: Date;
-    }>> = [];
-    let shouldEmitScheduleWake = false;
-    for (let index = 0; index < eligible.length; index += 1) {
-        const result = results[index];
-        if (!result || result.kind === "ineligible") continue;
-        const item = eligible[index]!;
-        if (item.trigger.scheduleKind === "once" || !item.oneOpen || isTerminalAutomationRunState(result.run.state)) {
-            if (
-                result.run.triggerId !== null
-                && result.run.causeTriggerKind === "schedule"
-                && result.run.causeTriggerRevision !== null
-                && result.run.causeScheduledFor !== null
-            ) {
-                shouldEmitScheduleWake = true;
-                const trigger = item.trigger;
-                if (
-                    result.run.triggerId === trigger.id
-                    && result.run.causeTriggerRevision === trigger.revision
-                    && trigger.nextRunAt !== null
-                    && result.run.causeScheduledFor.getTime() === trigger.nextRunAt.getTime()
-                    && isCanonicalScheduleKind(trigger.scheduleKind)
-                ) {
-                    if (trigger.scheduleKind === "once") {
-                        onceTriggersToTombstone.push({ ...trigger, nextRunAt: trigger.nextRunAt });
-                    } else {
-                        recurringTriggersToAdvance.push({
-                            ...trigger,
-                            scheduleKind: trigger.scheduleKind,
-                            nextRunAt: trigger.nextRunAt,
-                        });
-                    }
+    if (matched.length > 0) {
+        const accountId = params.accountId ?? matched[0]!.trigger.automation.accountId;
+
+        const overlapCheckTriggerIds = [...new Set(matched.flatMap((item) => (
+            item.oneOpen || item.overlapPolicy !== undefined ? [item.trigger.id] : []
+        )))];
+        const openRuns = overlapCheckTriggerIds.length === 0
+            ? []
+            : (await Promise.all(portableQueryChunks({
+                values: overlapCheckTriggerIds,
+                bindingsPerValue: 1,
+                fixedBindings: 1 + AUTOMATION_RUN_TERMINAL_STATES.length,
+            }).map((ids) => params.tx.automationRun.findMany({
+                where: openScheduleOccurrencesWhere({ in: [...ids] }),
+                select: { id: true, triggerId: true, automationId: true, occurrenceKey: true, subjectKey: true },
+            })))).flat();
+        const openRunsByKey = new Map<string, Array<{ id: string; occurrenceKey: string | null; subjectKey: string | null }>>();
+        for (const run of openRuns) {
+            if (run.triggerId === null || run.automationId === null) continue;
+            const key = `${run.triggerId}\u0000${run.automationId}`;
+            const list = openRunsByKey.get(key) ?? [];
+            list.push({ id: run.id, occurrenceKey: run.occurrenceKey, subjectKey: run.subjectKey });
+            openRunsByKey.set(key, list);
+        }
+
+        const eligible = matched.filter((item) => {
+            if (!item.oneOpen && item.overlapPolicy === undefined) return true;
+            const openForTrigger = openRunsByKey.get(`${item.trigger.id}\u0000${item.trigger.automationId}`);
+            if (!openForTrigger || openForTrigger.length === 0) return true;
+            const activeRuns: WorkflowActiveRunSnapshotV1[] = [];
+            for (const run of openForTrigger) {
+                if (run.occurrenceKey !== item.occurrenceKey) {
+                    activeRuns.push({ runId: run.id, subjectKey: run.subjectKey });
                 }
             }
+            if (activeRuns.length === 0) return true;
+            const overlap = resolveWorkflowOverlapAdmissionV1({
+                triggerKind: "schedule",
+                overlapPolicy: item.overlapPolicy,
+                activeRuns,
+            });
+            return overlap.action === "admit";
+        });
+
+        if (eligible.length > 0) {
+            const admissions: AutomationRunAdmissionRequest[] = eligible.map((item) => ({
+                automationId: item.trigger.automationId,
+                now: params.now,
+                cause: {
+                    kind: "trigger",
+                    triggerId: item.triggerId,
+                    triggerRevision: item.trigger.revision,
+                    triggerKind: "schedule",
+                    occurrenceKey: item.occurrenceKey,
+                    occurredAt: item.scheduledFor,
+                    evidence: { scheduledFor: item.scheduledFor },
+                },
+            }));
+            const preloadedTriggers = new Map<string, PreloadedAutomationAdmissionTrigger>(
+                eligible.map((item) => [item.trigger.id, {
+                    id: item.trigger.id,
+                    automationId: item.trigger.automationId,
+                    enabled: true,
+                    revision: item.trigger.revision,
+                    kind: "schedule",
+                    scheduleKind: item.trigger.scheduleKind,
+                    scopeSessionId: item.trigger.automation.scopeSessionId,
+                }] as const),
+            );
+            const results = await admitAutomationRunsTx({
+                tx: params.tx,
+                accountId,
+                admissions,
+                ...(params.presetPoolSelections ? { presetPoolSelections: params.presetPoolSelections } : {}),
+                preloadedTriggers,
+                ...(params.shouldStop ? { shouldStop: params.shouldStop } : {}),
+            });
+
+            for (let index = 0; index < eligible.length; index += 1) {
+                const result = results[index];
+                if (!result || result.kind === "ineligible") continue;
+                const item = eligible[index]!;
+                if (item.trigger.scheduleKind === "once" || !item.oneOpen || isTerminalAutomationRunState(result.run.state)) {
+                    if (
+                        result.run.triggerId !== null
+                        && result.run.causeTriggerKind === "schedule"
+                        && result.run.causeTriggerRevision !== null
+                        && result.run.causeScheduledFor !== null
+                    ) {
+                        shouldEmitScheduleWake = true;
+                        const trigger = item.trigger;
+                        if (
+                            result.run.triggerId === trigger.id
+                            && result.run.causeTriggerRevision === trigger.revision
+                            && trigger.nextRunAt !== null
+                            && result.run.causeScheduledFor.getTime() === trigger.nextRunAt.getTime()
+                        ) {
+                            queueTriggerCursorAdvance(trigger);
+                        }
+                    }
+                }
+                admitted.push({ kind: result.kind, run: result.run });
+            }
         }
-        admitted.push({ kind: result.kind, run: result.run });
     }
     if (shouldEmitScheduleWake) afterTx(params.tx, emitAutomationScheduleWake);
     const advancedAutomationIds: string[] = [];

@@ -28,13 +28,14 @@ function supportsOnFailure(
     block.kind === 'step' ||
     block.kind === 'action' ||
     block.kind === 'workflow' ||
-    block.kind === 'wait'
+    block.kind === 'wait' ||
+    block.kind === 'code'
   );
 }
 function supportsRetry(
   block: WorkflowBlock,
-): block is Extract<WorkflowBlock, { kind: 'step' | 'action' }> {
-  return block.kind === 'step' || block.kind === 'action';
+): block is Extract<WorkflowBlock, { kind: 'step' | 'action' | 'code' }> {
+  return block.kind === 'step' || block.kind === 'action' || block.kind === 'code';
 }
 
 /** "Stop the run" with no handler steps is the default: no field of its own. */

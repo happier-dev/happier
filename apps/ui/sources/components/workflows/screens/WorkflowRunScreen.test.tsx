@@ -32,6 +32,7 @@ import { parseToken } from '@/utils/auth/parseToken';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 import { AccountNoticeInvestigationBoundary } from '@/hooks/inbox/AccountNoticeInvestigationProvider';
+import { SideChatContext } from '@/components/sessions/sideChat/SideChatProvider';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createWorkflowAccountRunActionOwner, getActionSpec, actionSpecToActionDefinitionV1, type WorkflowAccountRunActionDeps } from '@happier-dev/protocol/actions';
 import { WorkflowRunGetResultV1Schema, type WorkflowInvocationGetResultV1, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -5745,5 +5746,71 @@ describe('WorkflowRunScreen', () => {
         expect(detailActions.listRuns).toHaveBeenCalledTimes(0);
         expect(detailActions.getRun).toHaveBeenCalled();
         await screen.unmount();
+    });
+
+    it('wires onRunAgainAnyway for skipped runs (Plan D.1 P1 #5)', async () => {
+        const runId = '11111111-1111-4111-8111-111111111111';
+        const skippedRoot = createWorkflowInvocationIndexFixture({
+            id: '77777777-7777-4777-8777-777777777777', runId, parentRecordId: null, sequence: '0', lifecycle: 'skipped', contentRevision: '1',
+        });
+        const skippedRun = createWorkflowRunSummaryFixture({
+            id: runId,
+            state: 'skipped',
+            skippedReason: 'no_work',
+            errorCode: 'no_work',
+            revision: 2,
+            origin: { kind: 'direct' },
+        });
+        const skippedScreen = await renderRunScreen({
+            run: skippedRun,
+            invocations: [skippedRoot],
+        });
+        await vi.waitFor(() => expect(readContentProps()?.run.state).toBe('skipped'));
+        expect(typeof readContentProps()?.onRunAgainAnyway).toBe('function');
+        await skippedScreen.unmount();
+    });
+
+    it('wires onOpenFailureInSideChat for failed runs (Plan D.1 P1 #5)', async () => {
+        const runId = '11111111-1111-4111-8111-111111111111';
+        const openDraft = vi.fn(() => true);
+        const wrap = (element: React.ReactElement) => (
+            <SideChatContext.Provider value={{
+                serverId: 'server-a',
+                openDraft,
+                open: async () => ({ status: 'applied' }),
+                toggleSwitcher() {},
+            }}>
+                {element}
+            </SideChatContext.Provider>
+        );
+        const failedRoot = createWorkflowInvocationIndexFixture({
+            id: '77777777-7777-4777-8777-777777777778', runId, parentRecordId: null, sequence: '0', lifecycle: 'failed', contentRevision: '1',
+        });
+        const failedRun = createWorkflowRunSummaryFixture({
+            id: runId,
+            state: 'failed',
+            errorCode: 'reported_failure',
+            revision: 2,
+            origin: { kind: 'direct' },
+        });
+        const failedScreen = await renderRunScreen({
+            run: failedRun,
+            invocations: [failedRoot],
+            wrap,
+        });
+        await vi.waitFor(() => expect(readContentProps()?.run.state).toBe('failed'));
+        const openFailure = readContentProps()?.onOpenFailureInSideChat;
+        expect(typeof openFailure).toBe('function');
+        await act(async () => {
+            openFailure?.({ runId: failedRun.id, errorCode: 'reported_failure', summary: 'Lint failed' });
+        });
+        expect(openDraft).toHaveBeenCalledWith(
+            expect.objectContaining({ serverId: expect.any(String) }),
+            expect.objectContaining({
+                recordRef: { kind: 'workflowRun', id: failedRun.id },
+                params: expect.objectContaining({ prompt: expect.stringContaining(failedRun.id) }),
+            }),
+        );
+        await failedScreen.unmount();
     });
 });

@@ -200,6 +200,7 @@ export type ActionCompletionStateV1 = z.infer<typeof ActionCompletionStateV1Sche
 
 export type ActionCompletionResult =
   | Readonly<{ kind: 'completed'; value: JsonValue }>
+  | Readonly<{ kind: 'skipped'; errorCode: string; value?: JsonValue }>
   | Readonly<{ kind: 'failed'; errorCode: string; error?: string; value?: JsonValue; failureCause?: ActionFailureCauseV1 }>
   | Readonly<{ kind: 'cancelled'; errorCode: 'cancelled'; value?: JsonValue }>
   | Readonly<{ kind: 'outcome_uncertain'; errorCode: 'outcome_uncertain' }>;
@@ -326,10 +327,17 @@ export async function resumeActionCompletionV1(params: Readonly<{
         }
         return { ...target, workflow };
       }));
-      const failed = observed.find(({ workflow }) => workflow.run.state !== 'succeeded' && workflow.run.state !== 'cancelled');
+      const failed = observed.find(({ workflow }) => workflow.run.state !== 'succeeded' && workflow.run.state !== 'cancelled' && workflow.run.state !== 'skipped');
       if (failed) return failed.workflow.run.state === 'outcome_uncertain' ? uncertain
         : { kind: 'failed', errorCode: failed.workflow.run.errorCode ?? 'action_failed' };
       if (observed.some(({ workflow }) => workflow.run.state === 'cancelled')) return { kind: 'cancelled', errorCode: 'cancelled' };
+      const skipped = observed.find(({ workflow }) => workflow.run.state === 'skipped');
+      if (skipped) {
+        return {
+          kind: 'skipped',
+          errorCode: skipped.workflow.run.skippedReason ?? skipped.workflow.run.errorCode ?? 'no_work',
+        };
+      }
       const value = StrictJsonValueSchema.safeParse(declaration.terminal(state.data.output, observed));
       if (!value.success) return { kind: 'failed', errorCode: 'invalid_action_output' };
       const validated = validateExecutionRunProfileResult(value.data, { kind: 'json', schema: contract.data.terminalOutputSchema });

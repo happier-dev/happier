@@ -651,8 +651,8 @@ export function renameWorkflowResultField<TDraft extends WorkflowDefinitionDraft
 ): TDraft {
   const name = to.trim();
   const producerBlock = findWorkflowBlock(draft, producerBlockId);
-  if (producerBlock === null || (producerBlock.kind !== 'step' && producerBlock.kind !== 'wait')) return draft;
-  const projection = projectWorkflowResultFields(producerBlock.result);
+  if (producerBlock === null || (producerBlock.kind !== 'step' && producerBlock.kind !== 'wait' && producerBlock.kind !== 'code')) return draft;
+  const projection = projectWorkflowResultFields(producerBlock.kind === 'code' ? producerBlock.output : producerBlock.result);
   if (projection.kind !== 'fields' || !isWorkflowResultFieldNameValid(name) || name === from
     || !projection.fields.some((field) => field.name === from)
     || projection.fields.some((field) => field.name === name)) return draft;
@@ -668,7 +668,9 @@ export function renameWorkflowResultField<TDraft extends WorkflowDefinitionDraft
   };
   const consumers = listWorkflowResultFieldConsumers(draft, producerBlockId, from);
   let next = updateWorkflowBlock(draft, producerBlockId, (block) => (
-    block.kind === 'step' || block.kind === 'wait' ? { ...block, result } : block
+    block.kind === 'code' ? { ...block, output: result }
+      : (block.kind === 'step' || block.kind === 'wait') ? { ...block, result }
+        : block
   ));
   for (const consumer of consumers) {
     if ('blockId' in consumer) {
@@ -1120,7 +1122,7 @@ export function setWorkflowStepTimeout<TDraft extends WorkflowDefinitionDraftV1>
   timeoutMs: number | undefined,
 ): TDraft {
   return updateWorkflowBlock(draft, blockId, (block) => {
-    if (block.kind !== 'step' && block.kind !== 'action') return block;
+    if (block.kind !== 'step' && block.kind !== 'action' && block.kind !== 'code') return block;
     if (timeoutMs === undefined) {
       if (!Object.hasOwn(block, 'timeoutMs')) return block;
       const { timeoutMs: _dropped, ...rest } = block;
@@ -1158,7 +1160,7 @@ export function setWorkflowLeafPauseForReview<TDraft extends WorkflowDefinitionD
   pauseForReview: boolean,
 ): TDraft {
   return updateWorkflowBlock(draft, blockId, (block) => {
-    if (block.kind !== 'step' && block.kind !== 'action') return block;
+    if (block.kind !== 'step' && block.kind !== 'action' && block.kind !== 'code') return block;
     if (!pauseForReview) {
       if (!Object.hasOwn(block, 'pauseForReview')) return block;
       const { pauseForReview: _dropped, ...rest } = block;

@@ -90,7 +90,9 @@ function resultContractOf(
   blockId: string,
 ): WorkflowResultContract | undefined | null {
   const block = findWorkflowBlock(draft, blockId);
-  return block !== null && (block.kind === 'step' || block.kind === 'wait')
+  if (block === null) return null;
+  if (block.kind === 'code') return block.output;
+  return block.kind === 'step' || block.kind === 'wait'
     ? block.result
     : null;
 }
@@ -293,9 +295,13 @@ export function listWorkflowConditionValueOptions(
     }
     const block = producer.isBranch ? undefined : blocksById.get(producer.blockId);
     const contract: WorkflowResultContract | undefined | null =
-      block !== undefined && (block.kind === 'step' || block.kind === 'wait')
-        ? block.result
-        : null;
+      block === undefined
+        ? null
+        : block.kind === 'code'
+          ? block.output
+          : (block.kind === 'step' || block.kind === 'wait')
+            ? block.result
+            : null;
     const projection =
       contract === null ? null : projectWorkflowResultFields(contract);
     const declaresFields = projection?.kind === 'fields' && projection.fields.length > 0;

@@ -84,7 +84,7 @@ export function WorkflowStepIoOutputPane(
         : undefined;
   return (
     <View style={styles.root} testID={`${testIDPrefix}-output`}>
-      {block !== null && (block.kind === 'step' || block.kind === 'wait') ? (
+      {block !== null && (block.kind === 'step' || block.kind === 'wait' || block.kind === 'code') ? (
         <ItemGroup title={t('workflows.run.stepIo.result')}>
           <WorkflowResultFieldsEditor
             draft={draft}

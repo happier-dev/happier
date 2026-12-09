@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowCodeLeafV1, WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
+import { buildWorkflowResultFieldsContract } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { WorkflowValueReferenceSchema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { createWorkflowActionTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -111,5 +112,44 @@ describe('workflow prompt reference scope', () => {
             'find · workflows.input.workspaceFolder',
             'find · workflows.workspace.projectCheckout',
         ]);
+    });
+
+    it('exposes declared JSON output fields from upstream code blocks in value options and facts', () => {
+        const codeBlock: WorkflowCodeLeafV1 = {
+            kind: 'code',
+            id: 'check',
+            name: 'Check',
+            code: 'return { outcome: "no_work", fingerprint: "abc" };',
+            input: [],
+            output: buildWorkflowResultFieldsContract([
+                { name: 'outcome', type: 'choice', choices: ['no_work', 'continue'], required: true },
+                { name: 'fingerprint', type: 'text', required: false },
+            ]),
+        };
+        const draft = createWorkflowEditorDraft({
+            draftId: 'code-output',
+            name: 'Check First',
+            blocks: [codeBlock, step('act')],
+        });
+        const options = listWorkflowConditionValueOptions(draft, 'act');
+        const outcomeOption = options.find((o) =>
+            o.reference.kind === 'result'
+            && o.reference.producer.blockId === 'check'
+            && o.reference.path.length === 1
+            && o.reference.path[0] === 'outcome',
+        );
+        const fingerprintOption = options.find((o) =>
+            o.reference.kind === 'result'
+            && o.reference.producer.blockId === 'check'
+            && o.reference.path.length === 1
+            && o.reference.path[0] === 'fingerprint',
+        );
+        expect(outcomeOption?.facts).toEqual({ type: 'choice', choices: ['no_work', 'continue'] });
+        expect(fingerprintOption?.facts).toEqual({ type: 'text' });
+        expect(resolveWorkflowConditionValueFacts(draft, {
+            kind: 'result',
+            producer: { blockId: 'check', scope: { kind: 'current' } },
+            path: ['outcome'],
+        })).toEqual({ type: 'choice', choices: ['no_work', 'continue'] });
     });
 });

@@ -15,6 +15,7 @@ import { inTx, type ResolvedTransactionResult, type Tx } from "@/storage/inTx";
 
 import {
     admitDueAutomationScheduleTriggerTx as admitDueAutomationScheduleTriggerOwner,
+    admitDueAutomationScheduleTriggersTx as admitDueAutomationScheduleTriggersOwner,
     ensureAutomationScheduleCursorsTx as ensureAutomationScheduleCursorsOwner,
     resolveScheduledRunDueAt,
 } from "./automationRunQueueService";
@@ -26,6 +27,10 @@ async function inFixtureTransaction<T>(tx: Tx, operation: (tx: Tx) => Promise<T>
 
 function admitDueAutomationScheduleTriggerTx(params: Parameters<typeof admitDueAutomationScheduleTriggerOwner>[0]) {
     return inFixtureTransaction(params.tx, (tx) => admitDueAutomationScheduleTriggerOwner({ ...params, tx }));
+}
+
+function admitDueAutomationScheduleTriggersTx(params: Parameters<typeof admitDueAutomationScheduleTriggersOwner>[0]) {
+    return inFixtureTransaction(params.tx, (tx) => admitDueAutomationScheduleTriggersOwner({ ...params, tx }));
 }
 
 function ensureAutomationScheduleCursorsTx(params: Parameters<typeof ensureAutomationScheduleCursorsOwner>[0]) {
@@ -116,6 +121,7 @@ function txFixture(params: Readonly<{
                 templateVersion,
                 templateCiphertext: recipe,
                 assignments,
+                triggers: [],
             }]),
             findFirst: vi.fn(async () => ({
                 enabled: true,
@@ -518,6 +524,87 @@ describe("Automation Run queue admission", () => {
 
         expect(suppressed).toBeNull();
         expect(fixture.created).toHaveLength(1);
+    });
+
+    it("advances nextRunAt cleanly when a scheduled trigger is rejected by preflightFilter", async () => {
+        const dueAt = new Date("2026-08-27T12:00:00.000Z");
+        const fixture = txFixture({
+            triggers: [{
+                id: "schedule-preflight-recurring",
+                revision: 2,
+                scheduleKind: "interval",
+                scheduleExpr: null,
+                everyMs: 60_000,
+                timezone: null,
+                nextRunAt: dueAt,
+            }],
+        });
+
+        const admitted = await admitDueAutomationScheduleTriggersTx({
+            tx: fixture.tx,
+            accountId: "account",
+            candidates: [{
+                triggerId: "schedule-preflight-recurring",
+                expectedRevision: 2,
+                expectedNextRunAt: dueAt,
+                preflightFilter: {
+                    v: 1,
+                    op: "eq",
+                    path: "ready",
+                    value: true,
+                },
+                eventFacts: { ready: false },
+            }],
+            now: dueAt,
+        });
+
+        expect(admitted).toEqual([]);
+        expect(fixture.created).toHaveLength(0);
+        expect(fixture.triggerUpdates).toHaveLength(1);
+        expect(fixture.triggerUpdates[0]?.data).toEqual({
+            nextRunAt: new Date("2026-08-27T12:01:00.000Z"),
+        });
+    });
+
+    it("tombstones a once schedule trigger when rejected by preflightFilter", async () => {
+        const dueAt = new Date("2026-08-27T12:00:00.000Z");
+        const fixture = txFixture({
+            triggers: [{
+                id: "schedule-preflight-once",
+                revision: 3,
+                scheduleKind: "once",
+                scheduleExpr: null,
+                everyMs: null,
+                timezone: null,
+                nextRunAt: dueAt,
+            }],
+        });
+
+        const admitted = await admitDueAutomationScheduleTriggersTx({
+            tx: fixture.tx,
+            accountId: "account",
+            candidates: [{
+                triggerId: "schedule-preflight-once",
+                expectedRevision: 3,
+                expectedNextRunAt: dueAt,
+                preflightFilter: {
+                    v: 1,
+                    op: "eq",
+                    path: "ready",
+                    value: true,
+                },
+                eventFacts: { ready: false },
+            }],
+            now: dueAt,
+        });
+
+        expect(admitted).toEqual([]);
+        expect(fixture.created).toHaveLength(0);
+        expect(fixture.triggerUpdates).toHaveLength(1);
+        expect(fixture.triggerUpdates[0]?.data).toEqual({
+            nextRunAt: null,
+            remainingOccurrences: 0,
+        });
     });
 
 });

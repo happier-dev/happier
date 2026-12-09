@@ -854,7 +854,7 @@ export function classifyWorkflowReviewEntryV1(params: Readonly<{
   isGeneration: boolean;
   inputCompleted: boolean;
   observation: Readonly<{
-    kind: 'completed' | 'failed' | 'cancelled' | 'needs_attention' | 'outcome_uncertain' | 'unresolved';
+    kind: 'completed' | 'skipped' | 'failed' | 'cancelled' | 'needs_attention' | 'outcome_uncertain' | 'unresolved';
     code?: string;
   }>;
   continuationRefusedBeforeAdmission?: boolean;

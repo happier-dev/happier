@@ -116,6 +116,35 @@ it.each(['foreign', 'running', 'failed', 'cancelled'] as const)('does not report
     : scenario === 'cancelled' ? { kind: 'cancelled' } : { kind: 'outcome_uncertain' });
 });
 
+it('maps awaited workflows settling as skipped to a typed skipped outcome rather than failed', async () => {
+  const state = { output: {}, awaitedWorkflows: [{ key: 'review', runId: 'inner' }] };
+  const skippedNoWork = await resumeActionCompletionV1({
+    actionId: 'fixture.start',
+    completion: freezeActionCompletionContractV1(declaration),
+    state,
+    resolveDeclaration: () => declaration,
+    observeWorkflow: async () => ({
+      observation: 'terminal',
+      matchedCondition: 'terminal',
+      run: { ...run, state: 'skipped', skippedReason: 'no_work', errorCode: 'no_work' },
+    }),
+  });
+  expect(skippedNoWork).toEqual({ kind: 'skipped', errorCode: 'no_work' });
+
+  const skippedCoalesced = await resumeActionCompletionV1({
+    actionId: 'fixture.start',
+    completion: freezeActionCompletionContractV1(declaration),
+    state,
+    resolveDeclaration: () => declaration,
+    observeWorkflow: async () => ({
+      observation: 'terminal',
+      matchedCondition: 'terminal',
+      run: { ...run, state: 'skipped', skippedReason: 'overlap_coalesced', errorCode: null },
+    }),
+  });
+  expect(skippedCoalesced).toEqual({ kind: 'skipped', errorCode: 'overlap_coalesced' });
+});
+
 it('retains exactly one observation owner and preserves the native execution fallback', async () => {
   expect(ActionCompletionStateV1Schema.safeParse({ output: {}, awaitedWorkflows: [{ key: 'review', runId: 'inner' }],
     awaitedRuns: [{ key: 'native', runId: 'native' }] }).success).toBe(false);

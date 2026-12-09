@@ -43,6 +43,10 @@ import type {
 } from '@happier-dev/protocol/workflows/workflowV1';
 import { WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
+import {
+    WORKFLOW_SKIPPED_REASONS_V1,
+    type WorkflowSkippedReasonV1,
+} from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { SessionAuthoringControls } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
 
@@ -446,8 +450,8 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
         {block.kind === 'loop' || block.kind === 'parallel' ? <SectionContentRow>
             <Text style={workflowEditorStyles.metaText}>{block.kind === 'loop' ? formatWorkflowLoopSentence(draft, block) : formatWorkflowGroupSentence(block)}</Text>
         </SectionContentRow> : null}
-        {(block.kind === 'wait' || block.kind === 'action' || block.kind === 'workflow') ? <Item
-            title={t('workflows.page.inspector.resultTitle')} subtitle={'result' in block ? formatWorkflowResultSummary(block.result) : t('workflows.page.inspector.resultFromWorkflow', { workflow: workflowBlockReferenceLabel(block) })}
+        {(block.kind === 'wait' || block.kind === 'action' || block.kind === 'workflow' || block.kind === 'code') ? <Item
+            title={t('workflows.page.inspector.resultTitle')} subtitle={block.kind === 'code' ? formatWorkflowResultSummary(block.output) : 'result' in block ? formatWorkflowResultSummary(block.result) : t('workflows.page.inspector.resultFromWorkflow', { workflow: workflowBlockReferenceLabel(block) })}
             mode="info" /> : null}
         <SectionContentRow><WorkflowConditionEditor editable={false}
             label={block.kind === 'if' ? t('workflows.condition.ifWhen') : t('workflows.condition.onlyWhen')}
@@ -520,6 +524,52 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
                     {onlyRunWhen}
                 </>
             );
+        case 'group':
+            return onlyRunWhen;
+        case 'code':
+            return (
+                <>
+                    {onlyRunWhen}
+                    <ItemGroup>
+                        <Item
+                            testID={`${testIDPrefix}-result`}
+                            title={t('workflows.page.inspector.resultTitle')}
+                            subtitle={formatWorkflowResultSummary(block.output)}
+                            onPress={() => props.onOpenPage('result')}
+                        />
+                    </ItemGroup>
+                    <AdvancedGroup {...props} />
+                </>
+            );
+        case 'finish': {
+            const finishOutcomeOptions: ReadonlyArray<{ id: WorkflowSkippedReasonV1; label: string }> = [
+                { id: 'no_work', label: 'No work' },
+                { id: 'unchanged', label: 'Unchanged' },
+                { id: 'abstain', label: 'Abstain' },
+                { id: 'stale', label: 'Stale' },
+            ];
+            const selectedOutcome = WORKFLOW_SKIPPED_REASONS_V1.includes(block.outcome) ? block.outcome : 'no_work';
+            return (
+                <>
+                    <ItemGroup>
+                        <SectionContentRow testID={`${testIDPrefix}-finish-outcome`}>
+                            <SegmentedTabBar
+                                tabs={finishOutcomeOptions}
+                                activeTabId={selectedOutcome}
+                                onSelectTab={(nextId) => {
+                                    const outcome = nextId as WorkflowSkippedReasonV1;
+                                    onChange(updateWorkflowBlock(draft, block.id, (current) => (
+                                        current.kind === 'finish' ? { ...current, outcome } : current
+                                    )));
+                                }}
+                                testIDPrefix={`${testIDPrefix}-finish-outcome`}
+                            />
+                        </SectionContentRow>
+                    </ItemGroup>
+                    {onlyRunWhen}
+                </>
+            );
+        }
         case 'if':
             return (
                 <ItemGroup>
@@ -544,10 +594,10 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
     }
 }
 
-/** The Result destination: a step's or Wait's result shape, pushed into the same surface (04 §6.1). */
+/** The Result destination: a step's, Wait's, or Code step's result shape, pushed into the same surface (04 §6.1). */
 function ResultPage(props: WorkflowInspectorProps & Readonly<{ block: WorkflowBlock }>): React.ReactElement | null {
     const { block } = props;
-    if (block.kind !== 'step' && block.kind !== 'wait') return null;
+    if (block.kind !== 'step' && block.kind !== 'wait' && block.kind !== 'code') return null;
     return (
         <WorkflowResultFieldsEditor
             draft={props.draft}
@@ -562,7 +612,7 @@ function ResultPage(props: WorkflowInspectorProps & Readonly<{ block: WorkflowBl
 /** Advanced: the result-wait deadline, a quiet summary until set or opened. */
 function AdvancedGroup(props: WorkflowInspectorProps & Readonly<{ block: WorkflowBlock }>): React.ReactElement | null {
     const { block, draft, onChange, testIDPrefix } = props;
-    if (block.kind !== 'step' && block.kind !== 'action') return null;
+    if (block.kind !== 'step' && block.kind !== 'action' && block.kind !== 'code') return null;
     const issues = (props.validation?.issues ?? []).filter((issue) => resolveWorkflowIssueBlockId(draft, issue) === block.id);
     return (
         <WorkflowInspectorGroup

@@ -1,5 +1,6 @@
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
+import { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
 import * as React from 'react';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolveWorkStatusTone';
@@ -677,6 +678,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
 
     // The Run's one invocation fact map and the windows over it (03 §6.2); this
     // screen holds no fact copies, only route paging state.
+    const sideChat = useSideChat();
     const contentBelongsToActiveScope = accountLifetime?.isCurrent() === true && contentScopeKey === contentIdentity;
     const visibleInvocations = contentBelongsToActiveScope ? storedInvocations : null;
     const invocationWindow = visibleInvocations?.history ?? null;
@@ -2058,15 +2060,17 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
         // Another round (C4 Y9): the same accepted inputs and participants, with the owner adding the
         // prior round's results as context. It is a new Run, never a retry of this one.
         intent?: 'another_round',
+        ignoreAgentOverride = false,
     ) => {
         if (visibleDefinition === null || visibleAcceptedContext === null || summary === null) return;
-        if (intent === undefined && runAgainAgentOverride !== null && runAgainAgentOverride.engine === undefined) return;
+        const activeAgentOverride = ignoreAgentOverride ? null : runAgainAgentOverride;
+        if (intent === undefined && activeAgentOverride !== null && activeAgentOverride.engine === undefined) return;
         const requestIdentity = contentIdentity;
         const prepared = prepareWorkflowRunStartV1({ definition: visibleDefinition,
             acceptedContext: visibleAcceptedContext, ...(inputs === undefined ? {} : { inputs }),
-            replay: { runId: summary.id, ...(intent !== undefined ? { intent } : runAgainAgentOverride?.engine ? { agentOverride: {
-                sourceKey: runAgainAgentOverride.sourceKey, blockId: runAgainAgentOverride.blockId,
-                ...runAgainAgentOverride.engine,
+            replay: { runId: summary.id, ...(intent !== undefined ? { intent } : activeAgentOverride?.engine ? { agentOverride: {
+                sourceKey: activeAgentOverride.sourceKey, blockId: activeAgentOverride.blockId,
+                ...activeAgentOverride.engine,
             } } : {}) } });
         const admitted = await (intent === 'another_round' ? anotherRoundStart : runNow).runNow({
             refusal: 'inline',
@@ -2095,6 +2099,17 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
         setRunAgainAgentOverride(null);
         setRunAgainInputOpen(true);
     }, [runNow, visibleAcceptedContext, visibleDefinition]);
+
+    const requestRunAgainAnyway = React.useCallback(() => {
+        if (visibleDefinition === null || visibleAcceptedContext === null) return;
+        if (runNow.hasUnsettledAdmission(runNow.pendingRunId ?? '')) {
+            setRunAgainInputOpen(true);
+            return;
+        }
+        runNow.clearRefusal();
+        setRunAgainAgentOverride(null);
+        void admitRunAgain(undefined, undefined, true);
+    }, [admitRunAgain, runNow, visibleAcceptedContext, visibleDefinition]);
 
     const requestAnotherRound = React.useCallback(() => {
         // A pending start (including a lost reply) rejoins its own Run id rather than minting another.
@@ -2617,6 +2632,23 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                 onRunAgain={canStartWorkflowRunAgain({ run: summary, canEdit, cancelRequested,
                     hasAcceptedContext: visibleAcceptedContext !== null, machineReachable: runMachineReachable })
                     ? () => { void requestRunAgain(); }
+                    : undefined}
+                onRunAgainAnyway={summary.state === 'skipped' && canStartWorkflowRunAgain({ run: summary, canEdit, cancelRequested,
+                    hasAcceptedContext: visibleAcceptedContext !== null, machineReachable: runMachineReachable })
+                    ? requestRunAgainAnyway
+                    : undefined}
+                onOpenFailureInSideChat={summary.state === 'failed' && sideChat && accountLifetime
+                    ? (failureContext) => {
+                        if (!accountLifetime.isCurrent()) return;
+                        const prompt = [
+                            `Debug failed workflow run ${failureContext.runId}${failureContext.errorCode ? ` (${failureContext.errorCode})` : ''}.`,
+                            failureContext.summary,
+                        ].filter(Boolean).join('\n\n');
+                        sideChat.openDraft(accountLifetime.scope, {
+                            params: { prompt },
+                            recordRef: { kind: 'workflowRun', id: failureContext.runId },
+                        });
+                    }
                     : undefined}
                 runAgainAnchorRef={runAgainAnchorRef}
                 onDebugInEditor={canDebugInEditor ? debugInEditor : undefined}

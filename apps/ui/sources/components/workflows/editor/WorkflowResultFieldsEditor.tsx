@@ -443,7 +443,7 @@ function TypeGlyph(
 export function WorkflowResultFieldsEditor(
   props: Readonly<{
     draft: WorkflowEditorDraft;
-    block: Extract<WorkflowBlock, { kind: 'step' | 'wait' }>;
+    block: Extract<WorkflowBlock, { kind: 'step' | 'wait' | 'code' }>;
     onChange: (next: WorkflowEditorDraft) => void;
     editable?: boolean;
     testIDPrefix: string;
@@ -451,16 +451,18 @@ export function WorkflowResultFieldsEditor(
 ): React.ReactElement {
   const { draft, block, onChange, testIDPrefix } = props;
   const editable = props.editable !== false;
-  const projection = projectWorkflowResultFields(block.result);
+  const projection = projectWorkflowResultFields(block.kind === 'code' ? block.output : block.result);
   const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(
     () => new Set(),
   );
   const setResult = (result: WorkflowResultContract) =>
     onChange(
       updateWorkflowBlock(draft, block.id, (current) =>
-        current.kind === 'step' || current.kind === 'wait'
-          ? { ...current, result }
-          : current,
+        current.kind === 'code'
+          ? { ...current, output: result }
+          : current.kind === 'step' || current.kind === 'wait'
+            ? { ...current, result }
+            : current,
       ),
     );
   const fields = projection.kind === 'fields' ? projection.fields : [];
