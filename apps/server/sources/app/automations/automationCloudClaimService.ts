@@ -196,11 +196,13 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                 recoveryOnly = retainedScheduledPublication(outcome) !== undefined;
                 const settledState = status === 'published' ? 'succeeded'
                     : status === 'failed' && errorCode ? 'failed'
-                        : run.state === 'running' && !recoveryOnly ? 'outcome_uncertain' : null;
+                        : (status === 'partial' || (run.state === 'running' && !recoveryOnly))
+                            ? 'outcome_uncertain' : null;
                 if (settledState !== null) {
                     await settleCloudRunInTx({ tx, runId: run.id, accountId: run.accountId,
                         previousState, state: settledState,
-                        errorCode: settledState === 'outcome_uncertain' ? 'cloud_effect_outcome_unknown' : errorCode,
+                        errorCode: status === 'partial' ? 'social_partial'
+                            : settledState === 'outcome_uncertain' ? 'cloud_effect_outcome_unknown' : errorCode,
                         now, revision: run.revision, run });
                     return { kind: 'skip' as const };
                 }
