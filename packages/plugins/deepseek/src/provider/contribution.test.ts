@@ -33,6 +33,19 @@ describe('DEEPSEEK_PROVIDER_CONTRIBUTION', () => {
     } finally { await kit.dispose(); }
   });
 
+  it('ignores context and effort metadata outside the decoded model row', async () => {
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: plugin });
+    try {
+      const parse = kit.registration('providers', 'deepseek')?.catalogParsers?.['deepseek-models'];
+      if (!parse) throw new Error('Missing DeepSeek model parser');
+      const model = Object.defineProperties({ id: 'deepseek-flash' }, {
+        context_window: { value: 1048576 },
+        effort: { value: { supported_levels: ['max'], default_level: 'max' } },
+      });
+      expect(parse({ data: [model] }).models).toEqual([{ id: 'deepseek-flash' }]);
+    } finally { await kit.dispose(); }
+  });
+
   it('registers the balance reader and admits separate denominated balances without a cap or conversion', async () => {
     expect(PLUGIN_MANIFEST.contributes.providers[0]?.usageSources).toEqual([
       { id: 'balance', endpointTemplateId: 'deepseek-openai-chat', path: '/user/balance', parser: 'deepseek-balance' },
