@@ -32,6 +32,7 @@ import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixtu
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createCommittedContributedActionDefinitionLister, createCommittedContributedActionInvoker } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { SessionGoalControlFailureV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { compileActionCliCommands } from '@/cli/actions/compiledCommands';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -1469,6 +1470,44 @@ describe('actions root command', () => {
     expect(actionId).toBe('session.list');
     expect(input).toMatchObject({ limit: 5, archivedOnly: true });
     expect(process.exitCode ?? 0).toBe(0);
+  });
+
+  it('reads a native transcript delta through a separate linked Session target', async () => {
+    let output = '';
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
+      output += String(chunk);
+      const callback = args.find(argument => typeof argument === 'function');
+      if (typeof callback === 'function') callback();
+      return true;
+    });
+    const actionId = EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID;
+    const request = {
+      machineId: 'native-machine',
+      agentId: 'claude',
+      remoteSessionId: 'native-id',
+      source: { kind: 'claudeConfig', configDir: '/fixture/claude' },
+      cursor: 'native-cursor',
+    };
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ['cli'] } }),
+      // The receiver is remote. Keep CLI parsing, dispatch and Action schema validation real.
+      hostExternalSessionAction: async ({ input, context }) => {
+        expect(input).toEqual(request);
+        if (context.externalActionTarget?.kind !== 'session' || context.externalActionTarget.sessionId !== 'linked-exact') {
+          return { ok: false, errorCode: 'target_required', error: 'target_required' };
+        }
+        return { ok: true, result: { ok: true, items: [], nextCursor: 'advanced-cursor', truncated: false } };
+      },
+    });
+    await handleActionsCommand(['invoke', actionId, '--session-id', 'linked-prefix', '--input-json', JSON.stringify(request), '--json'], {
+      readCredentialsFn: async () => credentials('stored_session'),
+      createExecutorFn: () => ({ ...executor, resolveSessionTarget: async selector => {
+        expect(selector).toBe('linked-prefix');
+        return { ok: true, sessionId: 'linked-exact' };
+      } }),
+    });
+    expect(JSON.parse(output)).toMatchObject({ ok: true, data: { nextCursor: 'advanced-cursor' } });
   });
 
   it('resolves a built-in invoke Session selector exactly once before execution', async () => {

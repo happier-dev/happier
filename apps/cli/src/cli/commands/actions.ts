@@ -57,7 +57,12 @@ function invokeUsage(supportsWait = false): string {
 }
 const INVOKE_WAIT_FLAG = '--wait' as const;
 const INVOKE_YES_FLAG = '--yes' as const;
-const SECRET_REQUEST_SESSION_FLAG = '--session-id' as const;
+const ACTION_CLI_SESSION_TARGET_FLAG = '--session-id' as const;
+
+function usesSeparateSessionTarget(spec: ActionSpec): boolean {
+  return spec.id === SECRET_REQUEST_ACTION_ID_V1
+    || spec.originalExecution?.sessionReceiver === 'linked_source_machine';
+}
 
 /** CLI-owned transport flags; they never become Action input. */
 const INVOKE_TRANSPORT_VALUE_FLAGS = [
@@ -130,8 +135,8 @@ export function resolveInvokeActionInput(
   const flags = describeActionCliCommandFlags(target);
   const supportsWait = compiled.kind === 'local' && supportsFiniteActionOutcome(compiled.spec);
   const finiteFlags = supportsWait ? [INVOKE_WAIT_FLAG] : [];
-  const secretRequestFlags = compiled.kind === 'local' && compiled.actionId === SECRET_REQUEST_ACTION_ID_V1 ? [SECRET_REQUEST_SESSION_FLAG] : [];
-  const valueFlags = [...INVOKE_TRANSPORT_VALUE_FLAGS, ...secretRequestFlags];
+  const sessionTargetFlags = compiled.kind === 'local' && usesSeparateSessionTarget(compiled.spec) ? [ACTION_CLI_SESSION_TARGET_FLAG] : [];
+  const valueFlags = [...INVOKE_TRANSPORT_VALUE_FLAGS, ...sessionTargetFlags];
   const stripped = stripCliOwnedFlags(args.slice(1), { booleanFlags: [INVOKE_YES_FLAG, ...finiteFlags], valueFlags });
   const tokens = stripped.slice(1);
   const secretError = compiled.kind === 'local' ? secretCliArgumentError(compiled.spec, target, tokens) : null;
@@ -410,7 +415,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   if ((isUpload || isDownload) && !readFlagValue(args, ACTION_CLI_MACHINE_ID_FLAG)) invalidInvokeArguments(`${ACTION_CLI_MACHINE_ID_FLAG} is required for filesystem transfer.`, supportsWait);
 
   const requestedServerId = readActionCliServerId(args, true);
-  if (sessionMcp && (requestedServerId !== null || readRawFlagValue(args, SECRET_REQUEST_SESSION_FLAG) !== null || INVOKE_TRANSPORT_VALUE_FLAGS.some(flag =>
+  if (sessionMcp && (requestedServerId !== null || readRawFlagValue(args, ACTION_CLI_SESSION_TARGET_FLAG) !== null || INVOKE_TRANSPORT_VALUE_FLAGS.some(flag =>
     flag !== ACTION_CLI_REQUEST_ID_FLAG && readRawFlagValue(args, flag) !== null))) {
     invalidInvokeArguments('Session MCP selects the Home and execution context. Supply resource targets in the Action input.');
   }
@@ -456,6 +461,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   }
   const machineId = readFlagValue(args, ACTION_CLI_MACHINE_ID_FLAG) ?? undefined;
   const isSecretRequest = localInvocation?.actionId === SECRET_REQUEST_ACTION_ID_V1;
+  const separateSessionTarget = localInvocation && usesSeparateSessionTarget(localInvocation.spec);
   const executionTarget = readActionCliExecutionTarget(args, machineId);
   const invocationInput = wait && localInvocation?.actionId === 'action.operations.get'
     ? { ...(localInput as Readonly<Record<string, unknown>>), waitForTerminal: true } : localInput;
@@ -572,7 +578,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   }
   let defaultSessionId: string | null = null;
   if (executor && !contributed && resolvedInput && typeof resolvedInput === 'object' && !Array.isArray(resolvedInput)) {
-    const candidateSessionId = isSecretRequest ? readFlagValue(args, SECRET_REQUEST_SESSION_FLAG)
+    const candidateSessionId = separateSessionTarget ? readFlagValue(argvBeforeOptionTerminator(args), ACTION_CLI_SESSION_TARGET_FLAG)
       : (resolvedInput as Readonly<Record<string, unknown>>).sessionId;
     if (typeof candidateSessionId === 'string') {
       const resolved = await executor.resolveSessionTarget(candidateSessionId);
@@ -584,14 +590,14 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
         });
       }
       defaultSessionId = resolved.sessionId;
-      if (!isSecretRequest) resolvedInput = Object.freeze({ ...resolvedInput, sessionId: resolved.sessionId });
+      if (!separateSessionTarget) resolvedInput = Object.freeze({ ...resolvedInput, sessionId: resolved.sessionId });
     }
   }
   const invocationOptions = {
     ...context,
     actionRequestId: invocation.requestId,
     ...(defaultSessionId ? { defaultSessionId } : {}),
-    ...(isSecretRequest && defaultSessionId ? { externalActionTarget: { kind: 'session' as const, sessionId: defaultSessionId } }
+    ...(separateSessionTarget && defaultSessionId ? { externalActionTarget: { kind: 'session' as const, sessionId: defaultSessionId } }
       : executionTarget ? { externalActionTarget: executionTarget } : {}),
   };
   approvalInput = resolvedInput;
