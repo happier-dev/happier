@@ -422,11 +422,19 @@ export async function migrateNewSessionDraftsForAccountModeInTx(
     );
     if (!application.success) return { status: "source_mismatch" };
 
-    const updatedRows = await tx.userKVStore.findMany({
-        where: { accountId: params.accountId, key: { in: rows.map((row) => row.key) } },
-        orderBy: { key: "asc" },
-        select: SESSION_DRAFT_ROW_SELECT,
-    });
+    const updatedKeys = rows.map((row) => row.key);
+    const keyChunks = portableQueryChunks({ values: updatedKeys, bindingsPerValue: 1, fixedBindings: 2 });
+    const updatedRows: SessionDraftKvRow[] = [];
+    for (const chunk of keyChunks) {
+        updatedRows.push(...await tx.userKVStore.findMany({
+            where: { accountId: params.accountId, key: { in: [...chunk] } },
+            orderBy: { key: "asc" },
+            select: SESSION_DRAFT_ROW_SELECT,
+        }));
+    }
+    if (keyChunks.length > 1) {
+        updatedRows.sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
+    }
     if (updatedRows.length !== rows.length) {
         throw new Error("Session draft migration rows disappeared after atomic CAS");
     }

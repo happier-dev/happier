@@ -1,6 +1,7 @@
 import { ACTION_ID_FAMILIES_V1, type ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
 import { DECISION_ACTION_IDS, TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS } from '@happier-dev/protocol/actions/decisionAuthority';
 import { listActionSpecsForSurface, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { memoizeActionSpecValue } from '@happier-dev/protocol/actions/lazyActionSpecValue';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import { isNativeAutomaticModelSelectionInputV1 } from '@happier-dev/protocol/providers/model-selection';
 import type {
@@ -51,36 +52,60 @@ const NOT_CHOSEN_AS_ACTIONS: ReadonlySet<string> = new Set<string>([
     ...ACTION_ID_FAMILIES_V1.discovery,
 ]);
 
+const CONVERSATIONAL_INPUT_ACTION_IDS: ReadonlySet<string> = new Set<string>(TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS);
+
 function isGrantableSpec(spec: ActionSpec): boolean {
     if (NOT_CHOSEN_AS_ACTIONS.has(spec.id)) return false;
     return spec.requiredAuthority === 'account_automation'
-        || (TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS as readonly string[]).includes(spec.id);
+        || CONVERSATIONAL_INPUT_ACTION_IDS.has(spec.id);
 }
 
-/**
- * The Action choices for a token grant, grouped the way Action settings groups them. Only Actions the
- * External API & SDK surface exposes are offered (the spec's own `surfaces.api`, never a UI
- * re-derivation), and a protocol family is offered only when it contains at least one of them.
- */
-export function buildApiTokenGrantActionGroups(specs: readonly ActionSpec[] = listActionSpecsForSurface('api')): readonly ApiTokenGrantActionGroup[] {
+function buildApiTokenGrantActionGroupsFromSpecs(specs: readonly ActionSpec[]): readonly ApiTokenGrantActionGroup[] {
     const actionsByGroup = new Map<ActionSettingsFamily, ApiTokenGrantableAction[]>();
     const familyCounts = new Map<ActionIdFamilyV1, number>();
     for (const spec of specs) {
         if (!isGrantableSpec(spec)) continue;
         const family = FAMILY_BY_ACTION_ID.get(spec.id) ?? null;
         const group = family ? resolveActionIdFamilySettingsFamily(family) : 'general';
-        const list = actionsByGroup.get(group) ?? [];
+        let list = actionsByGroup.get(group);
+        if (!list) {
+            list = [];
+            actionsByGroup.set(group, list);
+        }
         list.push({ id: spec.id, title: spec.title, description: spec.description ?? null, family });
-        actionsByGroup.set(group, list);
         if (family) familyCounts.set(family, (familyCounts.get(family) ?? 0) + 1);
     }
-    return ACTION_SETTINGS_FAMILY_ORDER.flatMap((settingsFamily) => {
-        const actions = (actionsByGroup.get(settingsFamily) ?? []).sort((left, right) => left.title.localeCompare(right.title));
-        if (actions.length === 0) return [];
-        const families = [...new Set(actions.flatMap((action) => (action.family ? [action.family] : [])))]
-            .map((family) => ({ family, actionCount: familyCounts.get(family) ?? 0 }));
-        return [{ settingsFamily, families, actions }];
-    });
+    const groups: ApiTokenGrantActionGroup[] = [];
+    for (const settingsFamily of ACTION_SETTINGS_FAMILY_ORDER) {
+        const actions = actionsByGroup.get(settingsFamily);
+        if (!actions || actions.length === 0) continue;
+        actions.sort((left, right) => left.title.localeCompare(right.title));
+        const seenFamilies = new Set<ActionIdFamilyV1>();
+        const families: ApiTokenGrantableFamily[] = [];
+        for (const action of actions) {
+            if (action.family && !seenFamilies.has(action.family)) {
+                seenFamilies.add(action.family);
+                families.push({ family: action.family, actionCount: familyCounts.get(action.family) ?? 0 });
+            }
+        }
+        groups.push({ settingsFamily, families, actions });
+    }
+    return groups;
+}
+
+const readDefaultApiTokenGrantActionGroups = memoizeActionSpecValue(
+    () => Object.freeze(buildApiTokenGrantActionGroupsFromSpecs(listActionSpecsForSurface('api'))),
+);
+
+/**
+ * The Action choices for a token grant, grouped the way Action settings groups them. Only Actions the
+ * External API & SDK surface exposes are offered (the spec's own `surfaces.api`, never a UI
+ * re-derivation), and a protocol family is offered only when it contains at least one of them.
+ */
+export function buildApiTokenGrantActionGroups(specs?: readonly ActionSpec[]): readonly ApiTokenGrantActionGroup[] {
+    return specs === undefined
+        ? readDefaultApiTokenGrantActionGroups()
+        : buildApiTokenGrantActionGroupsFromSpecs(specs);
 }
 
 /** The title of a granted Action id (a spec title), or null for an id this client does not know. */

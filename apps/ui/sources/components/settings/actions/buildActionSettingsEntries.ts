@@ -102,12 +102,24 @@ function normalizeQuery(query: string): string {
     return query.trim().toLowerCase();
 }
 
-function matchesSearchText(searchText: string, normalizedQuery: string): boolean {
+function splitNormalizedQueryTokens(normalizedQuery: string): readonly string[] {
+    if (normalizedQuery.length === 0) return [];
+    return normalizedQuery.split(/\s+/).filter((token) => token.length > 0);
+}
+
+function matchesSearchText(
+    searchText: string,
+    normalizedQuery: string,
+    queryTokens?: readonly string[],
+): boolean {
     if (normalizedQuery.length === 0) return true;
     if (searchText.includes(normalizedQuery)) return true;
 
-    const queryTokens = normalizedQuery.split(/\s+/).filter((token) => token.length > 0);
-    return queryTokens.every((token) => searchText.includes(token));
+    const tokens = queryTokens ?? splitNormalizedQueryTokens(normalizedQuery);
+    for (let index = 0; index < tokens.length; index += 1) {
+        if (!searchText.includes(tokens[index]!)) return false;
+    }
+    return true;
 }
 
 function buildSearchText(params: Readonly<{
@@ -325,9 +337,53 @@ function retainedDescriptorFromId(
     };
 }
 
-const readHostDescriptors = memoizeActionSpecValue(() => Object.freeze(listActionSpecs().map(hostDescriptorFromSpec)));
+type HostActionSettingsDescriptor = ActionSettingsDescriptor & Readonly<{
+    kind: 'host';
+    targetDefinitions: readonly ActionSettingsTargetDefinition[];
+}>;
 
-function buildHostDescriptors(): readonly ActionSettingsDescriptor[] {
+const readHostDescriptors = memoizeActionSpecValue((): readonly HostActionSettingsDescriptor[] => {
+    const descriptors: HostActionSettingsDescriptor[] = [];
+    for (const spec of listActionSpecs()) {
+        const targetDefinitions = listActionSettingsTargetDefinitions(spec);
+        if (targetDefinitions.length === 0) continue;
+        descriptors.push({
+            ...hostDescriptorFromSpec(spec),
+            kind: 'host',
+            targetDefinitions,
+        });
+    }
+    descriptors.sort((left, right) => left.title.localeCompare(right.title));
+    return Object.freeze(descriptors);
+});
+
+const DEFAULT_TRANSLATE = (key: TranslationKey): string => key;
+const hostSearchTextsByTranslator = new WeakMap<
+    (key: TranslationKey) => string,
+    Readonly<{ hostRef: readonly HostActionSettingsDescriptor[]; searchTexts: readonly string[] }>
+>();
+
+function readHostSearchTexts(
+    hostDescriptors: readonly HostActionSettingsDescriptor[],
+    translate: ((key: TranslationKey) => string) | undefined,
+): readonly string[] {
+    const translator = translate ?? DEFAULT_TRANSLATE;
+    const cached = hostSearchTextsByTranslator.get(translator);
+    if (cached && cached.hostRef === hostDescriptors) {
+        return cached.searchTexts;
+    }
+    const searchTexts = Object.freeze(hostDescriptors.map((descriptor) => buildSearchText({
+        actionId: descriptor.actionId,
+        title: descriptor.title,
+        description: descriptor.description,
+        targetDefinitions: descriptor.targetDefinitions,
+        translate: translator,
+    })));
+    hostSearchTextsByTranslator.set(translator, { hostRef: hostDescriptors, searchTexts });
+    return searchTexts;
+}
+
+function buildHostDescriptors(): readonly HostActionSettingsDescriptor[] {
     return readHostDescriptors();
 }
 
@@ -360,24 +416,27 @@ function buildActionSettingsEntryFromDescriptor(params: Readonly<{
     settings: ActionsSettingsV1;
     availability: ActionSettingsAvailability;
     normalizedQuery?: string;
+    queryTokens?: readonly string[];
+    precomputedTargetDefinitions?: readonly ActionSettingsTargetDefinition[];
+    precomputedSearchText?: string;
     translate?: ((key: TranslationKey) => string) | undefined;
 }>): ActionSettingsEntry | null {
     const { descriptor, settings } = params;
-    const targetDefinitions = descriptor.source
+    const targetDefinitions = params.precomputedTargetDefinitions ?? (descriptor.source
         ? listActionSettingsTargetDefinitions(descriptor.source)
         : settings.callerSurfacePolicies?.foreign_session_html?.[descriptor.actionId] !== undefined
-            ? [resolveActionSettingsTargetDefinition({ actionId: descriptor.actionId, targetId: 'foreign_session_html' })] : [];
+            ? [resolveActionSettingsTargetDefinition({ actionId: descriptor.actionId, targetId: 'foreign_session_html' })] : []);
     if (descriptor.kind !== 'retained' && targetDefinitions.length === 0) return null;
 
     if (params.normalizedQuery) {
-        const searchText = buildSearchText({
+        const searchText = params.precomputedSearchText ?? buildSearchText({
             actionId: descriptor.actionId,
             title: descriptor.title,
             description: descriptor.description,
             targetDefinitions,
             translate: params.translate,
         });
-        if (!matchesSearchText(searchText, params.normalizedQuery)) return null;
+        if (!matchesSearchText(searchText, params.normalizedQuery, params.queryTokens)) return null;
     }
 
     return {
@@ -428,29 +487,68 @@ export function buildActionSettingsEntry(params: BuildActionSettingsEntryParams)
 
 export function buildActionSettingsEntries(params: BuildActionSettingsEntriesParams): readonly ActionSettingsEntry[] {
     const normalizedQuery = normalizeQuery(params.query);
-    const currentDescriptors = [
-        ...buildHostDescriptors(),
-        ...buildContributedDescriptors(params.contributedActions ?? []),
-    ];
-    const descriptors = [
-        ...currentDescriptors,
-        ...buildRetainedDescriptors({
-            settings: params.settings,
-            currentDescriptors,
-            translate: params.translate,
-        }),
-    ];
+    const queryTokens = splitNormalizedQueryTokens(normalizedQuery);
+    const hostDescriptors = buildHostDescriptors();
+    const contributedDescriptors = params.contributedActions?.length
+        ? buildContributedDescriptors(params.contributedActions)
+        : [];
+    const currentDescriptors = contributedDescriptors.length > 0
+        ? [...hostDescriptors, ...contributedDescriptors]
+        : hostDescriptors;
+    const retainedDescriptors = buildRetainedDescriptors({
+        settings: params.settings,
+        currentDescriptors,
+        translate: params.translate,
+    });
+    const hostSearchTexts = normalizedQuery.length > 0
+        ? readHostSearchTexts(hostDescriptors, params.translate)
+        : null;
 
-    return descriptors.flatMap((descriptor) => {
+    const entries: ActionSettingsEntry[] = [];
+    for (let index = 0; index < hostDescriptors.length; index += 1) {
+        const descriptor = hostDescriptors[index]!;
         const entry = buildActionSettingsEntryFromDescriptor({
             descriptor,
             settings: params.settings,
             availability: params.availability,
             normalizedQuery,
+            queryTokens,
+            precomputedTargetDefinitions: descriptor.targetDefinitions,
+            precomputedSearchText: hostSearchTexts ? hostSearchTexts[index] : undefined,
             translate: params.translate,
         });
-        return entry === null ? [] : [entry];
-    }).sort((left, right) => left.title.localeCompare(right.title));
+        if (entry !== null) entries.push(entry);
+    }
+
+    if (contributedDescriptors.length === 0 && retainedDescriptors.length === 0) {
+        // Host descriptors are already ordered by title.localeCompare once per ActionSpec snapshot.
+        return entries;
+    }
+
+    for (const descriptor of contributedDescriptors) {
+        const entry = buildActionSettingsEntryFromDescriptor({
+            descriptor,
+            settings: params.settings,
+            availability: params.availability,
+            normalizedQuery,
+            queryTokens,
+            translate: params.translate,
+        });
+        if (entry !== null) entries.push(entry);
+    }
+    for (const descriptor of retainedDescriptors) {
+        const entry = buildActionSettingsEntryFromDescriptor({
+            descriptor,
+            settings: params.settings,
+            availability: params.availability,
+            normalizedQuery,
+            queryTokens,
+            translate: params.translate,
+        });
+        if (entry !== null) entries.push(entry);
+    }
+
+    return entries.sort((left, right) => left.title.localeCompare(right.title));
 }
 
 export function resolveActionSettingsTargetSelections(targets: readonly ActionSettingsTargetEntry[]): Record<ActionSettingsTargetCategory, ActionSettingsTargetId[]> {

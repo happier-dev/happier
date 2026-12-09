@@ -378,6 +378,13 @@ export type ExternalSessionOperationTerminalReceiptV1 = z.infer<
   typeof ExternalSessionOperationTerminalReceiptV1Schema
 >;
 
+const STORED_EXTERNAL_SESSION_OPERATION_TERMINAL_RECEIPT_SCHEMA = createStoredReadSchema(
+  ExternalSessionOperationTerminalReceiptV1Schema,
+);
+const STORED_EXTERNAL_SESSION_OPERATION_RECORD_SCHEMA = createStoredReadSchema(
+  ExternalSessionOperationRecordV1Schema,
+);
+
 /** Project only the public status of a receipt already read in its Account partition. */
 export function projectExternalSessionTerminalReceiptStatus(
   receipt: ExternalSessionOperationTerminalReceiptV1,
@@ -537,10 +544,24 @@ function parseExternalSessionOperationStoredEntry(
     }
   }
 
-  const receipt = createStoredReadSchema(ExternalSessionOperationTerminalReceiptV1Schema).safeParse(
-    decoded,
+  const isTerminalReceipt = Boolean(
+    decoded
+    && typeof decoded === 'object'
+    && !Array.isArray(decoded)
+    && 'recordKind' in decoded
+    && decoded.recordKind === 'terminal_receipt',
   );
-  if (receipt.success) {
+
+  if (isTerminalReceipt) {
+    const receipt = STORED_EXTERNAL_SESSION_OPERATION_TERMINAL_RECEIPT_SCHEMA.safeParse(
+      decoded,
+    );
+    if (!receipt.success) {
+      throw new ExternalSessionOperationRecordReadError(
+        'invalid_record',
+        errorOperationId,
+      );
+    }
     if (
       expectedOperationId !== undefined
       && receipt.data.reference.operationId !== expectedOperationId
@@ -553,7 +574,7 @@ function parseExternalSessionOperationStoredEntry(
     return { kind: 'terminal_receipt', receipt: receipt.data };
   }
 
-  const parsed = createStoredReadSchema(ExternalSessionOperationRecordV1Schema).safeParse(decoded);
+  const parsed = STORED_EXTERNAL_SESSION_OPERATION_RECORD_SCHEMA.safeParse(decoded);
   if (!parsed.success) {
     throw new ExternalSessionOperationRecordReadError(
       'invalid_record',
@@ -725,27 +746,32 @@ async function hasMatchingLegacyOperationIdentity(
     // be proven. Exact direct operation-id reads still fail closed.
     return false;
   }
+  const paths: string[] = [];
   try {
     for await (const entry of directory) {
       if (!entry.name.endsWith('.json') || !entry.isFile()) continue;
-      // Each legacy row is parsed independently: a malformed unrelated row
-      // loses only its own evidence and must not hide a valid exact match.
-      let storedEntry: ExternalSessionOperationStoredEntry;
-      try {
-        storedEntry = parseExternalSessionOperationStoredEntry(
-          await readFile(join(directoryPath, entry.name), 'utf8'),
-          'legacy-operation-identity',
-        );
-      } catch {
-        continue;
-      }
-      const matches = storedEntry.kind === 'terminal_receipt'
-        ? storedEntry.receipt.durableIdempotencyKey === durableIdempotencyKey
-        : storedEntry.record.request.idempotencyKey === durableIdempotencyKey;
-      if (matches) return true;
+      paths.push(join(directoryPath, entry.name));
     }
   } catch {
     return false;
+  }
+  const batchSize = 16;
+  for (let offset = 0; offset < paths.length; offset += batchSize) {
+    const batch = paths.slice(offset, offset + batchSize);
+    const results = await Promise.all(batch.map(async (path) => {
+      try {
+        const storedEntry = parseExternalSessionOperationStoredEntry(
+          await readFile(path, 'utf8'),
+          'legacy-operation-identity',
+        );
+        return storedEntry.kind === 'terminal_receipt'
+          ? storedEntry.receipt.durableIdempotencyKey === durableIdempotencyKey
+          : storedEntry.record.request.idempotencyKey === durableIdempotencyKey;
+      } catch {
+        return false;
+      }
+    }));
+    if (results.some(Boolean)) return true;
   }
   return false;
 }

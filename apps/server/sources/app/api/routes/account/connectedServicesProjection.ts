@@ -157,12 +157,20 @@ export async function buildAccountConnectedServicesProjection(params: Readonly<{
             connectedAccountGroupsV4: [],
         };
     }
-    const accountProjections = hasTokens
-        ? await listAllQualifiedConnectedAccountsForLegacyProjectionInTx(
-            params.tx,
-            { accountId: params.accountId },
-        )
-        : [];
+    const [accountProjections, rawGroups] = await Promise.all([
+        hasTokens
+            ? listAllQualifiedConnectedAccountsForLegacyProjectionInTx(
+                params.tx,
+                { accountId: params.accountId },
+            )
+            : Promise.resolve([]),
+        hasGroups
+            ? listAllQualifiedConnectedAccountGroupsInTx(
+                params.tx,
+                { accountId: params.accountId },
+            )
+            : Promise.resolve([]),
+    ]);
     const servicesById = new Map<ConnectedServiceId, ConnectedServiceServiceProjection>();
     addAccountProfilesToServices({
         accounts: accountProjections,
@@ -171,14 +179,7 @@ export async function buildAccountConnectedServicesProjection(params: Readonly<{
     const connectedAccountsV4 = accountProjections.map(
         (projection) => projection.account,
     );
-    const connectedAccountGroupsV4 = hasGroups
-        ? (await listAllQualifiedConnectedAccountGroupsInTx(
-            params.tx,
-            {
-                accountId: params.accountId,
-            },
-        )).map(projectGroupPolicyForFeature(params.env))
-        : [];
+    const connectedAccountGroupsV4 = rawGroups.map(projectGroupPolicyForFeature(params.env));
     if (params.includeGroups) {
         addAuthGroupsToServices({
             groups: connectedAccountGroupsV4,

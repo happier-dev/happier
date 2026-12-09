@@ -13,6 +13,7 @@ import { validateSavedSecretResourceReferencesInTx } from '@/app/account/savedSe
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { db } from '@/storage/db';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 /** Isolation preflight only: authorization/revision/ownership are rechecked behind the Account fence. */
 export async function providerConnectionsHaveCrossAccountSecretReferences(accountId: string, references: readonly string[]): Promise<boolean> {
@@ -23,9 +24,14 @@ export async function providerConnectionsHaveCrossAccountSecretReferences(accoun
     } catch { return []; } // The transactional validator refuses malformed references.
   });
   if (resourceIds.length === 0) return false;
-  return await db.savedSecretResource.findFirst({
-    where: { id: { in: resourceIds }, ownerAccountId: { not: accountId } }, select: { id: true },
-  }) !== null;
+  const uniqueResourceIds = [...new Set(resourceIds)];
+  for (const chunk of portableQueryChunks({ values: uniqueResourceIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+    const match = await db.savedSecretResource.findFirst({
+      where: { id: { in: [...chunk] }, ownerAccountId: { not: accountId } }, select: { id: true },
+    });
+    if (match !== null) return true;
+  }
+  return false;
 }
 
 export const providerConnectionsRowDomain: ReservedAccountScopedKvRowDomain<StoredProviderConnectionsContentV1> = {

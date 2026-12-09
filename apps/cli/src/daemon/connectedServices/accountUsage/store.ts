@@ -74,20 +74,100 @@ export type ProviderAccountUsageStore = Readonly<{
     prepareAdoption(adoption: ProviderAccountUsageAdoptionV1): PreparedProviderAccountUsageAdoption;
 }>;
 
+const CONNECTED_SERVICE_PROFILE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,63}$/;
+const MAX_CANONICAL_SERVICE_KEY_CACHE = 256;
+const canonicalServiceKeyCache = new Map<string, ConnectedServiceUsageSourceV1['serviceId']>();
+
+function resolveCanonicalServiceKeyFast(raw: unknown): ConnectedServiceUsageSourceV1['serviceId'] | null {
+    if (typeof raw !== 'string' || raw.length === 0) return null;
+    const cached = canonicalServiceKeyCache.get(raw);
+    if (cached !== undefined) return cached;
+    const parsed = ConnectedAccountServiceKeyIngressSchema.safeParse(raw);
+    if (!parsed.success) return null;
+    if (canonicalServiceKeyCache.size >= MAX_CANONICAL_SERVICE_KEY_CACHE) {
+        canonicalServiceKeyCache.clear();
+    }
+    canonicalServiceKeyCache.set(raw, parsed.data);
+    return parsed.data;
+}
+
+function parseUsageSourceFast(source: ConnectedServiceUsageSourceV1): ConnectedServiceUsageSourceV1 {
+    if (typeof source !== 'object' || source === null || Array.isArray(source)) {
+        return ConnectedServiceUsageSourceV1Schema.parse(source);
+    }
+    const record = source as Record<string, unknown>;
+    const bindingKind = record.bindingKind;
+    if (bindingKind !== 'profile' && bindingKind !== 'group_member') {
+        return ConnectedServiceUsageSourceV1Schema.parse(source);
+    }
+    const profileId = record.profileId;
+    if (typeof profileId !== 'string' || !CONNECTED_SERVICE_PROFILE_ID_RE.test(profileId)) {
+        return ConnectedServiceUsageSourceV1Schema.parse(source);
+    }
+    const serviceId = resolveCanonicalServiceKeyFast(record.serviceId);
+    if (serviceId === null) {
+        return ConnectedServiceUsageSourceV1Schema.parse(source);
+    }
+    let keyCount = 0;
+    if (bindingKind === 'profile') {
+        for (const key in record) {
+            if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+            keyCount += 1;
+            if (key !== 'serviceId' && key !== 'profileId' && key !== 'bindingKind') {
+                return ConnectedServiceUsageSourceV1Schema.parse(source);
+            }
+        }
+        if (keyCount !== 3) return ConnectedServiceUsageSourceV1Schema.parse(source);
+        return serviceId === record.serviceId
+            ? source
+            : { serviceId, profileId, bindingKind: 'profile' };
+    }
+    const groupId = record.groupId;
+    if (typeof groupId !== 'string' || groupId.length === 0 || groupId !== groupId.trim()) {
+        return ConnectedServiceUsageSourceV1Schema.parse(source);
+    }
+    const groupGeneration = record.groupGeneration;
+    const hasGroupGeneration = Object.prototype.hasOwnProperty.call(record, 'groupGeneration');
+    if (
+        groupGeneration !== undefined
+        && (typeof groupGeneration !== 'number' || !Number.isInteger(groupGeneration) || groupGeneration < 0)
+    ) {
+        return ConnectedServiceUsageSourceV1Schema.parse(source);
+    }
+    for (const key in record) {
+        if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+        keyCount += 1;
+        if (
+            key !== 'serviceId'
+            && key !== 'profileId'
+            && key !== 'bindingKind'
+            && key !== 'groupId'
+            && key !== 'groupGeneration'
+        ) {
+            return ConnectedServiceUsageSourceV1Schema.parse(source);
+        }
+    }
+    const expectedKeys = hasGroupGeneration ? 5 : 4;
+    if (keyCount !== expectedKeys) return ConnectedServiceUsageSourceV1Schema.parse(source);
+    return serviceId === record.serviceId
+        ? source
+        : {
+            serviceId,
+            profileId,
+            bindingKind: 'group_member',
+            groupId,
+            ...(groupGeneration !== undefined ? { groupGeneration } : {}),
+        };
+}
+
 function sourceKeyOfParsed(parsed: ConnectedServiceUsageSourceV1): string {
     return parsed.bindingKind === 'profile'
-        ? JSON.stringify([parsed.serviceId, parsed.profileId, 'profile'])
-        : JSON.stringify([
-            parsed.serviceId,
-            parsed.profileId,
-            'group_member',
-            parsed.groupId,
-            parsed.groupGeneration ?? '',
-        ]);
+        ? `p:${parsed.serviceId.length}:${parsed.serviceId}:${parsed.profileId}`
+        : `g:${parsed.serviceId.length}:${parsed.serviceId}:${parsed.profileId.length}:${parsed.profileId}:${parsed.groupId.length}:${parsed.groupId}:${parsed.groupGeneration ?? ''}`;
 }
 
 function sourceKey(source: ConnectedServiceUsageSourceV1): string {
-    return sourceKeyOfParsed(ConnectedServiceUsageSourceV1Schema.parse(source));
+    return sourceKeyOfParsed(parseUsageSourceFast(source));
 }
 
 function normalizeObservation(
@@ -100,7 +180,7 @@ function normalizeObservation(
 }> {
     const sourceMap = new Map<string, ConnectedServiceUsageSourceV1>();
     for (const source of observation?.sources ?? []) {
-        const parsed = ConnectedServiceUsageSourceV1Schema.parse(source);
+        const parsed = parseUsageSourceFast(source);
         sourceMap.set(sourceKeyOfParsed(parsed), parsed);
     }
     return {
@@ -236,7 +316,7 @@ export function createProviderAccountUsageStore(): ProviderAccountUsageStore {
         const snapshotAdvanced = !existing
             || recency === 'incoming_newer'
             // Facet freshness is latest state, but not a new material history sample.
-            || JSON.stringify(subscription) !== JSON.stringify(existing.subscription)
+            || (subscription !== existing.subscription && JSON.stringify(subscription) !== JSON.stringify(existing.subscription))
             || (
                 recency !== 'incoming_future'
                 && computeProviderAccountUsageSnapshotMaterialRevision(next)

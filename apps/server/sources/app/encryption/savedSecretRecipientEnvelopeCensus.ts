@@ -73,21 +73,39 @@ function groupAudienceMembershipWhere(groupIds: readonly string[]) {
 }
 
 async function readTeamAudienceAccountIdsInTx(tx: Tx, teamIds: readonly string[]) {
-    const members = teamIds.length === 0 ? [] : await tx.teamMembership.findMany({
-        where: teamAudienceMembershipWhere(teamIds),
-        select: { teamId: true, accountId: true },
-    });
-    const byTeam = new Map(teamIds.map(teamId => [teamId, [] as string[]]));
-    for (const member of members) byTeam.get(member.teamId)?.push(member.accountId);
+    const uniqueTeamIds = [...new Set(teamIds)];
+    const byTeam = new Map(uniqueTeamIds.map(teamId => [teamId, [] as string[]]));
+    if (uniqueTeamIds.length === 0) return byTeam;
+    for (const chunk of portableQueryChunks({ values: uniqueTeamIds, bindingsPerValue: 1, fixedBindings: 16 })) {
+        const members = await tx.teamMembership.findMany({
+            where: teamAudienceMembershipWhere(chunk),
+            select: { teamId: true, accountId: true },
+        });
+        for (const member of members) byTeam.get(member.teamId)?.push(member.accountId);
+    }
     return byTeam;
 }
 
 async function readTeamAudienceAccountsInTx(tx: Tx, teamIds: readonly string[]) {
-    return teamIds.length === 0 ? [] : tx.account.findMany({
-        where: { teamMemberships: { some: teamAudienceMembershipWhere(teamIds) } },
-        select: RESOURCE_RECIPIENT_ACCOUNT_SELECT,
-        orderBy: { id: "asc" },
-    });
+    const uniqueTeamIds = [...new Set(teamIds)];
+    if (uniqueTeamIds.length === 0) return [];
+    const chunks = portableQueryChunks({ values: uniqueTeamIds, bindingsPerValue: 1, fixedBindings: 16 });
+    if (chunks.length === 1) {
+        return tx.account.findMany({
+            where: { teamMemberships: { some: teamAudienceMembershipWhere(chunks[0]!) } },
+            select: RESOURCE_RECIPIENT_ACCOUNT_SELECT,
+            orderBy: { id: "asc" },
+        });
+    }
+    const byId = new Map<string, ResourceRecipientAccountRow>();
+    for (const chunk of chunks) {
+        const rows = await tx.account.findMany({
+            where: { teamMemberships: { some: teamAudienceMembershipWhere(chunk) } },
+            select: RESOURCE_RECIPIENT_ACCOUNT_SELECT,
+        });
+        for (const row of rows) byId.set(row.id, row);
+    }
+    return [...byId.values()].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
 }
 
 /** Explicit Account grants and submitted envelope IDs have no membership relation to query. */
@@ -114,9 +132,25 @@ export async function readTeamResourceRecipientAccountsInTx(
     memberIdsByTeam: ReadonlyMap<string, readonly string[]>;
     accountsById: ReadonlyMap<string, ResourceRecipientAccountRow>;
 }>> {
-    const memberIdsByTeam = await readTeamAudienceAccountIdsInTx(tx, teamIds);
-    const accounts = await readTeamAudienceAccountsInTx(tx, teamIds);
-    const accountsById = new Map(accounts.map(account => [account.id, account]));
+    const uniqueTeamIds = [...new Set(teamIds)];
+    const memberIdsByTeam = new Map(uniqueTeamIds.map(teamId => [teamId, [] as string[]]));
+    const accountsById = new Map<string, ResourceRecipientAccountRow>();
+    for (const chunk of portableQueryChunks({ values: uniqueTeamIds, bindingsPerValue: 1, fixedBindings: 16 })) {
+        const memberships = await tx.teamMembership.findMany({
+            where: teamAudienceMembershipWhere(chunk),
+            select: {
+                teamId: true,
+                accountId: true,
+                account: { select: RESOURCE_RECIPIENT_ACCOUNT_SELECT },
+            },
+        });
+        for (const membership of memberships) {
+            memberIdsByTeam.get(membership.teamId)?.push(membership.accountId);
+            if (!accountsById.has(membership.account.id)) {
+                accountsById.set(membership.account.id, membership.account);
+            }
+        }
+    }
     const additionalAccounts = await readExplicitResourceRecipientAccountsInTx(
         tx, additionalAccountIds.filter(id => !accountsById.has(id)),
     );
@@ -140,38 +174,61 @@ function explicitAudienceAccountIds(input: SavedSecretAudience) {
 }
 
 /** Resolve authoritative grants for callers that only need Account identities. */
+async function readGroupAudienceAccountIdsInTx(tx: Tx, groupIds: readonly string[]): Promise<readonly string[]> {
+    const uniqueGroupIds = [...new Set(groupIds)];
+    if (uniqueGroupIds.length === 0) return [];
+    const accountIds: string[] = [];
+    for (const chunk of portableQueryChunks({ values: uniqueGroupIds, bindingsPerValue: 1, fixedBindings: 16 })) {
+        const groupMembers = await tx.teamGroupMembership.findMany({
+            where: {
+                ...groupAudienceMembershipWhere(chunk),
+                teamMembership: ACTIVE_SAVED_SECRET_MEMBERSHIP_WHERE,
+            },
+            select: { teamMembership: { select: { accountId: true } } },
+        });
+        for (const member of groupMembers) accountIds.push(member.teamMembership.accountId);
+    }
+    return accountIds;
+}
+
+async function readGroupAudienceAccountsInTx(tx: Tx, groupIds: readonly string[]): Promise<readonly ResourceRecipientAccountRow[]> {
+    const uniqueGroupIds = [...new Set(groupIds)];
+    if (uniqueGroupIds.length === 0) return [];
+    const accounts: ResourceRecipientAccountRow[] = [];
+    for (const chunk of portableQueryChunks({ values: uniqueGroupIds, bindingsPerValue: 1, fixedBindings: 16 })) {
+        accounts.push(...await tx.account.findMany({
+            where: { teamMemberships: { some: {
+                ...ACTIVE_SAVED_SECRET_MEMBERSHIP_WHERE,
+                groupMemberships: { some: groupAudienceMembershipWhere(chunk) },
+            } } },
+            select: RESOURCE_RECIPIENT_ACCOUNT_SELECT,
+        }));
+    }
+    return accounts;
+}
+
 export async function resolveSavedSecretAudienceAccountIdsInTx(
     tx: Tx,
     input: SavedSecretAudience,
 ): Promise<readonly string[]> {
-    const groupIds = input.groupIds ?? [];
-    const teamMembers = await readTeamAudienceAccountIdsInTx(tx, input.teamIds ?? []);
-    const groupMembers = groupIds.length === 0 ? [] : await tx.teamGroupMembership.findMany({
-        where: {
-            ...groupAudienceMembershipWhere(groupIds),
-            teamMembership: ACTIVE_SAVED_SECRET_MEMBERSHIP_WHERE,
-        },
-        select: { teamMembership: { select: { accountId: true } } },
-    });
+    const [teamMembers, groupAccountIds] = await Promise.all([
+        readTeamAudienceAccountIdsInTx(tx, input.teamIds ?? []),
+        readGroupAudienceAccountIdsInTx(tx, input.groupIds ?? []),
+    ]);
     return [...new Set([
         ...explicitAudienceAccountIds(input),
         ...[...teamMembers.values()].flat(),
-        ...groupMembers.map(member => member.teamMembership.accountId),
+        ...groupAccountIds,
     ])];
 }
 
 /** Read the exact current audience and its Account keys through the grant relations. */
 export async function readSavedSecretAudienceRecipientAccountsInTx(tx: Tx, input: SavedSecretAudience) {
     const explicitIds = explicitAudienceAccountIds(input);
-    const groupIds = input.groupIds ?? [];
-    const teamAccounts = await readTeamAudienceAccountsInTx(tx, input.teamIds ?? []);
-    const groupAccounts = groupIds.length === 0 ? [] : await tx.account.findMany({
-        where: { teamMemberships: { some: {
-            ...ACTIVE_SAVED_SECRET_MEMBERSHIP_WHERE,
-            groupMemberships: { some: groupAudienceMembershipWhere(groupIds) },
-        } } },
-        select: RESOURCE_RECIPIENT_ACCOUNT_SELECT,
-    });
+    const [teamAccounts, groupAccounts] = await Promise.all([
+        readTeamAudienceAccountsInTx(tx, input.teamIds ?? []),
+        readGroupAudienceAccountsInTx(tx, input.groupIds ?? []),
+    ]);
     const accountsById = new Map([...teamAccounts, ...groupAccounts].map(account => [account.id, account]));
     const explicitAccounts = await readExplicitResourceRecipientAccountsInTx(
         tx, explicitIds.filter(id => !accountsById.has(id)),

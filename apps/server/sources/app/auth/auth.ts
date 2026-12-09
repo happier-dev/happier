@@ -60,6 +60,9 @@ import {
 import { verifyCurrentMaterializedRunnerPrincipal } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
 import { effectiveCredentialAuthority } from "./effectiveCredentialAuthority";
 import { hasCurrentSessionScopedMachineAccessInTx, hasCurrentSessionActionRpcSourceBinding } from "@/app/api/socket/sessionScopedBinding";
+import { buildMachineAdmissionFactsSelect } from "@/app/machines/machineAccess";
+import { decodeMachineStoredContent, withMachineContentSelect } from "@/storage/sessionMachineStoredContent";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { DECISION_ACTION_IDS } from '@happier-dev/protocol/actions/decisionAuthority';
 import type { AccountApiTokenDeploymentInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
@@ -420,7 +423,77 @@ const API_TOKEN_CURRENT_FIELDS = {
     Account: { select: { status: true } },
 } as const;
 
+function readCanonicalFullApiTokenGrantFast(value: unknown): ApiTokenGrantV1 | null {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+    const record = value as Record<string, unknown>;
+    if (
+        record.v !== 1
+        || record.actions !== null
+        || record.targets !== null
+        || typeof record.approve !== "boolean"
+        || !Array.isArray(record.origins)
+        || record.origins.length !== 0
+        || record.models !== null
+        || record.permissionModes !== null
+        || record.create !== null
+        || record.deployApproval !== undefined
+        || (record.automationIds !== undefined && record.automationIds !== null)
+    ) {
+        return null;
+    }
+    let keyCount = 0;
+    let hasAutomationIds = false;
+    for (const key in record) {
+        if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+        keyCount += 1;
+        switch (key) {
+            case "v":
+            case "actions":
+            case "targets":
+            case "approve":
+            case "origins":
+            case "models":
+            case "permissionModes":
+            case "create":
+                break;
+            case "automationIds":
+                hasAutomationIds = true;
+                break;
+            case "deployApproval":
+                break;
+            default:
+                return null;
+        }
+    }
+    const expectedKeys = 8 + (hasAutomationIds ? 1 : 0) + (Object.prototype.hasOwnProperty.call(record, "deployApproval") ? 1 : 0);
+    if (keyCount !== expectedKeys) return null;
+    return hasAutomationIds && record.automationIds === null
+        ? {
+            v: 1,
+            actions: null,
+            targets: null,
+            approve: record.approve,
+            origins: [],
+            models: null,
+            permissionModes: null,
+            create: null,
+            automationIds: null,
+        }
+        : {
+            v: 1,
+            actions: null,
+            targets: null,
+            approve: record.approve,
+            origins: [],
+            models: null,
+            permissionModes: null,
+            create: null,
+        };
+}
+
 function readApiTokenGrant(value: unknown): ApiTokenGrantV1 {
+    const fast = readCanonicalFullApiTokenGrantFast(value);
+    if (fast !== null) return fast;
     const parsed = StoredApiTokenGrantV1Schema.safeParse(value);
     if (!parsed.success) throw new ApiTokenOperationError("invalid_token");
     return parsed.data;
@@ -1736,15 +1809,63 @@ class AuthModule {
                 // Pure set attenuation cannot infer Session→Machine membership. Resolve only
                 // added Sessions through the same current-publisher owner as live admission.
                 if (parentGrant.targets && grant.targets) {
+                    const verifiedSessionSet = new Set(parentGrant.targets.sessions);
                     const verifiedSessions = [...parentGrant.targets.sessions];
+                    const parentMachineSet = new Set(parentGrant.targets.machines);
+                    const candidateBindings: Array<Readonly<{ sessionId: string; machineId: string }>> = [];
+                    const seenCandidateSessions = new Set<string>();
                     for (const sessionId of grant.targets.sessions) {
-                        if (verifiedSessions.includes(sessionId)) continue;
+                        if (verifiedSessionSet.has(sessionId) || seenCandidateSessions.has(sessionId)) continue;
                         const machineId = resolvedSessionMachines.get(sessionId);
-                        if (!machineId || !parentGrant.targets.machines.includes(machineId)
-                            || !await hasCurrentSessionScopedMachineAccessInTx({ tx, accountId, machineId, sessionId })) {
+                        if (!machineId || !parentMachineSet.has(machineId)) {
                             throw new ApiTokenOperationError("api_token_child_invalid");
                         }
-                        verifiedSessions.push(sessionId);
+                        seenCandidateSessions.add(sessionId);
+                        candidateBindings.push({ sessionId, machineId });
+                    }
+                    if (candidateBindings.length > 0) {
+                        const factsByKey = new Map<string, {
+                            machine: ReturnType<typeof decodeMachineStoredContent>;
+                            session: { accountId: string; originKind: string | null; originRunId: string | null };
+                        }>();
+                        if (typeof tx.accessKey?.findMany === "function") {
+                            for (const chunk of portableQueryChunks({ values: candidateBindings, bindingsPerValue: 2, fixedBindings: 2 })) {
+                                const rows = await tx.accessKey.findMany({
+                                    where: {
+                                        accountId,
+                                        OR: chunk.map(({ sessionId, machineId }) => ({ sessionId, machineId })),
+                                    },
+                                    select: {
+                                        sessionId: true,
+                                        machineId: true,
+                                        machine: { select: withMachineContentSelect(buildMachineAdmissionFactsSelect(accountId)) },
+                                        session: { select: { accountId: true, originKind: true, originRunId: true } },
+                                    },
+                                });
+                                for (const row of rows) {
+                                    factsByKey.set(`${row.machineId}\u0000${row.sessionId}`, {
+                                        machine: decodeMachineStoredContent(row.machine),
+                                        session: row.session,
+                                    });
+                                }
+                            }
+                            for (const { sessionId, machineId } of candidateBindings) {
+                                const currentFacts = factsByKey.get(`${machineId}\u0000${sessionId}`) ?? null;
+                                if (!await hasCurrentSessionScopedMachineAccessInTx({ tx, accountId, machineId, sessionId, currentFacts: currentFacts as any })) {
+                                    throw new ApiTokenOperationError("api_token_child_invalid");
+                                }
+                                verifiedSessionSet.add(sessionId);
+                                verifiedSessions.push(sessionId);
+                            }
+                        } else {
+                            for (const { sessionId, machineId } of candidateBindings) {
+                                if (!await hasCurrentSessionScopedMachineAccessInTx({ tx, accountId, machineId, sessionId })) {
+                                    throw new ApiTokenOperationError("api_token_child_invalid");
+                                }
+                                verifiedSessionSet.add(sessionId);
+                                verifiedSessions.push(sessionId);
+                            }
+                        }
                     }
                     attenuationParent = { ...parentGrant, targets: { ...parentGrant.targets, sessions: verifiedSessions } };
                 }
@@ -1756,9 +1877,13 @@ class AuthModule {
                     if (!creator || !grant.targets || grant.targets.machines.length || !grant.targets.sessions.length) {
                         throw new ApiTokenOperationError("api_token_child_invalid");
                     }
-                    const count = await tx.session.count({ where: { accountId, id: { in: grant.targets.sessions },
-                        createdByApiTokenId: creator.id } });
-                    if (count !== grant.targets.sessions.length) throw new ApiTokenOperationError("api_token_child_invalid");
+                    const uniqueTargetSessions = [...new Set(grant.targets.sessions)];
+                    let count = 0;
+                    for (const chunk of portableQueryChunks({ values: uniqueTargetSessions, bindingsPerValue: 1, fixedBindings: 4 })) {
+                        count += await tx.session.count({ where: { accountId, id: { in: [...chunk] },
+                            createdByApiTokenId: creator.id } });
+                    }
+                    if (count !== uniqueTargetSessions.length) throw new ApiTokenOperationError("api_token_child_invalid");
                 }
                 embedConfig = readApiTokenEmbedConfig(parent.embedConfig);
             }

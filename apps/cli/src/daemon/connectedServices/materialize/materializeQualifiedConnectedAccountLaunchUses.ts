@@ -14,6 +14,7 @@ import type {
 } from '../requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { normalizeUnsetEnvKeys } from '@/utils/processEnv/buildScopedProcessEnv';
 import { join } from 'node:path';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import type { AgentLaunchMaterialization, AgentLaunchMaterializationTarget } from '@/daemon/agentIsolation/agentLaunchMaterials';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { appendGitConfigEnvironment } from '@/scm/gitConfigEnvironment';
@@ -78,11 +79,11 @@ export async function materializeQualifiedConnectedAccountLaunchUses(input: Read
   const expectedAccountsByPurposeKey = new Map(
     input.expectedAccountsByPurposeKey ?? [],
   );
-  const isPurposeBound = input.isPurposeBound ?? ((purpose) => (
-    input.snapshot.bindings.some((binding) => (
-      qualifiedPurposeKey(binding.purpose) === qualifiedPurposeKey(purpose)
-    ))
-  ));
+  const expectedAccountPromisesByPurposeKey = new Map<string, Promise<QualifiedConnectedAccountRef>>();
+  const boundPurposeKeys = input.isPurposeBound
+    ? null
+    : new Set(input.snapshot.bindings.map((binding) => qualifiedPurposeKey(binding.purpose)));
+  const isPurposeBound = input.isPurposeBound ?? ((purpose) => boundPurposeKeys!.has(qualifiedPurposeKey(purpose)));
 
   const resolveExpectedAccount = async (
     purpose: QualifiedConnectedAccountPurposeV1,
@@ -91,48 +92,86 @@ export async function materializeQualifiedConnectedAccountLaunchUses(input: Read
     const purposeKey = qualifiedPurposeKey(purpose);
     const retained = expectedAccountsByPurposeKey.get(purposeKey);
     if (retained) return retained;
-    const binding = await input.connectedAccountsOwner.getBinding({
-      purpose,
-      serviceRefs,
-      requireSelected: true,
-      ...(input.exactPurposeBindingSubjectId
-        ? { exactPurposeBindingSubjectId: input.exactPurposeBindingSubjectId }
-        : {}),
-      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-      signal: input.signal,
-    });
-    if (!binding) {
-      throw new Error('Connected Account launch binding is unavailable');
+    const inFlight = expectedAccountPromisesByPurposeKey.get(purposeKey);
+    if (inFlight) return inFlight;
+    const pending = (async () => {
+      const binding = await input.connectedAccountsOwner.getBinding({
+        purpose,
+        serviceRefs,
+        requireSelected: true,
+        ...(input.exactPurposeBindingSubjectId
+          ? { exactPurposeBindingSubjectId: input.exactPurposeBindingSubjectId }
+          : {}),
+        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+        signal: input.signal,
+      });
+      if (!binding) {
+        throw new Error('Connected Account launch binding is unavailable');
+      }
+      const expected = Object.freeze({
+        service: Object.freeze({ ...binding.account.service }),
+        accountId: binding.account.accountId,
+      });
+      expectedAccountsByPurposeKey.set(purposeKey, expected);
+      return expected;
+    })();
+    expectedAccountPromisesByPurposeKey.set(purposeKey, pending);
+    try {
+      return await pending;
+    } catch (error) {
+      expectedAccountPromisesByPurposeKey.delete(purposeKey);
+      throw error;
     }
-    const expected = Object.freeze({
-      service: Object.freeze({ ...binding.account.service }),
-      accountId: binding.account.accountId,
-    });
-    expectedAccountsByPurposeKey.set(purposeKey, expected);
-    return expected;
   };
 
-  for (const use of input.snapshot.environmentUses ?? []) {
-    if (!isPurposeBound(use.purpose)) continue;
-    const expectedAccount = await resolveExpectedAccount(
-      use.purpose,
-      use.serviceRefs,
-    );
-    const materialization = await input.connectedAccountsOwner.materialize({
-      purpose: use.purpose,
-      serviceRefs: use.serviceRefs,
-      ...(input.exactPurposeBindingSubjectId
-        ? { exactPurposeBindingSubjectId: input.exactPurposeBindingSubjectId }
-        : {}),
-      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-      expectedAccount,
-      request: Object.freeze({
-        kind: 'environment' as const,
-        keys: Object.freeze([use.environmentKey]),
-      }),
-      signal: input.signal,
-    });
-    input.signal.throwIfAborted();
+  const MATERIALIZE_USE_CONCURRENCY = 8;
+  const boundEnvironmentUses = (input.snapshot.environmentUses ?? []).filter((use) => isPurposeBound(use.purpose));
+  const boundFileUses = (input.snapshot.fileEnvironmentUses ?? [])
+    .map((use, index) => ({ index, use }))
+    .filter(({ use }) => isPurposeBound(use.purpose));
+
+  const [envMaterializations, fileMaterializations] = await Promise.all([
+    mapWithConcurrency(boundEnvironmentUses, MATERIALIZE_USE_CONCURRENCY, async (use) => {
+      const expectedAccount = await resolveExpectedAccount(use.purpose, use.serviceRefs);
+      const materialization = await input.connectedAccountsOwner.materialize({
+        purpose: use.purpose,
+        serviceRefs: use.serviceRefs,
+        ...(input.exactPurposeBindingSubjectId
+          ? { exactPurposeBindingSubjectId: input.exactPurposeBindingSubjectId }
+          : {}),
+        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+        expectedAccount,
+        request: Object.freeze({
+          kind: 'environment' as const,
+          keys: Object.freeze([use.environmentKey]),
+        }),
+        signal: input.signal,
+      });
+      input.signal.throwIfAborted();
+      return { use, materialization };
+    }),
+    mapWithConcurrency(boundFileUses, MATERIALIZE_USE_CONCURRENCY, async ({ index, use }) => {
+      const expectedAccount = await resolveExpectedAccount(use.purpose, use.serviceRefs);
+      const materialization = await input.connectedAccountsOwner.materialize({
+        purpose: use.purpose,
+        serviceRefs: use.serviceRefs,
+        ...(input.exactPurposeBindingSubjectId
+          ? { exactPurposeBindingSubjectId: input.exactPurposeBindingSubjectId }
+          : {}),
+        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+        expectedAccount,
+        request: Object.freeze({
+          kind: 'files' as const,
+          fileIds: Object.freeze([use.fileId]),
+        }),
+        signal: input.signal,
+      });
+      input.signal.throwIfAborted();
+      return { index, use, materialization };
+    }),
+  ]);
+
+  for (const { use, materialization } of envMaterializations) {
     if (materialization.kind !== 'environment') {
       throw new Error(
         `Connected Account launch environment '${use.environmentKey}' returned the wrong materialization kind`,
@@ -157,27 +196,7 @@ export async function materializeQualifiedConnectedAccountLaunchUses(input: Read
 
   const files: Record<string, Uint8Array> = Object.create(null);
   const environmentKeysByMaterializedId = new Map<string, string>();
-  for (const [index, use] of (input.snapshot.fileEnvironmentUses ?? []).entries()) {
-    if (!isPurposeBound(use.purpose)) continue;
-    const expectedAccount = await resolveExpectedAccount(
-      use.purpose,
-      use.serviceRefs,
-    );
-    const materialization = await input.connectedAccountsOwner.materialize({
-      purpose: use.purpose,
-      serviceRefs: use.serviceRefs,
-      ...(input.exactPurposeBindingSubjectId
-        ? { exactPurposeBindingSubjectId: input.exactPurposeBindingSubjectId }
-        : {}),
-      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-      expectedAccount,
-      request: Object.freeze({
-        kind: 'files' as const,
-        fileIds: Object.freeze([use.fileId]),
-      }),
-      signal: input.signal,
-    });
-    input.signal.throwIfAborted();
+  for (const { index, use, materialization } of fileMaterializations) {
     if (materialization.kind !== 'files') {
       throw new Error(
         `Connected Account launch file '${use.fileId}' returned the wrong materialization kind`,
