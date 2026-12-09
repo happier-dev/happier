@@ -40,7 +40,10 @@ export function SeoSiteMoveSurface(props: Readonly<{ site: Site; machineName: st
     } catch (error) {
       if (typeof error === 'object' && error !== null && 'code' in error
         && error.code === 'terms_acceptance_declined') return;
-      setFailure(error instanceof Error ? error.message : 'The site could not be moved.');
+      setFailure(typeof error === 'object' && error !== null && 'code' in error
+        && error.code === 'scheduled_posts_pending'
+        ? 'Cancel the scheduled Social posts for this site in Social, then try moving it again.'
+        : error instanceof Error ? error.message : 'The site could not be moved.');
     } finally {
       setBusy(false);
     }

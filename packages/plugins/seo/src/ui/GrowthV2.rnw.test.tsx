@@ -535,4 +535,18 @@ describe('Learning and Always-On', () => {
     expect(mounted.byTestId('seo-site-move')?.textContent).toContain('Now on dev-box-2');
     expect(mounted.text()).not.toContain('The site could not be moved');
   });
+
+  it('explains how to unblock a Cloud-to-Machine move with pending Social posts', async () => {
+    const site = { id: 'site-1', displayName: 'fathom.dev', homeMachineId: 'machine-1' } as Site;
+    mounted = await mountSeo(() => <SeoSiteMoveSurface site={site} machineName="dev-box-2"
+      onClose={() => undefined} />, { executeAction: ({ action }) => {
+      if (action.localId === 'sites/placement') return { placement: { revision: 3,
+        placement: { kind: 'cloud' } } };
+      throw new PluginError({ code: 'scheduled_posts_pending' });
+    } });
+    await act(async () => {});
+    await mounted.pressByName('Move to dev-box-2');
+    expect(mounted.byTestId('seo-site-move')?.textContent).toContain('Now on Happier Cloud');
+    expect(mounted.text()).toContain('Cancel the scheduled Social posts for this site');
+  });
 });

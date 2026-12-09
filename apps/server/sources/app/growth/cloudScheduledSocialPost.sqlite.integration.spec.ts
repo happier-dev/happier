@@ -10,6 +10,32 @@ beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix
     initEncrypt: true }); }, 120_000);
 afterAll(async () => { await harness?.close(); });
 
+it('cannot reactivate a failed Cloud post after its site moves to a Machine', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const store = createHostedGrowthStore(owner.id);
+    const siteId = randomUUID();
+    const value = { id: randomUUID(), siteId,
+        account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'sender' },
+        parts: [{ text: 'Scheduled post' }], scheduledAt: Date.now() + 60_000,
+        automationId: null, outcome: null, cloudCredential: { resourceId: 'fixture-secret', revision: 1 },
+    };
+    expect(await store.createPlacement(siteId, { kind: 'cloud' })).toMatchObject({ ok: true });
+    expect(await store.createScheduledSocialPost(value)).toMatchObject({ ok: true, revision: 1 });
+    const failed = { ...value, outcome: { status: 'failed', code: 'media_file_missing' } };
+    expect(await store.putScheduledSocialPost(failed, 1)).toMatchObject({ ok: true, revision: 2 });
+    expect(await store.putAuthoringScheduledSocialPost(value, 2)).toMatchObject({ ok: true, revision: 3 });
+    expect(await store.putScheduledSocialPost(failed, 3)).toMatchObject({ ok: true, revision: 4 });
+
+    const request = { siteId, revision: 1, destination: { kind: 'machine', machineId: 'target' } } as const;
+    expect(await store.moveSitePlacement(request)).toMatchObject({ ok: true, revision: 2,
+        placement: { kind: 'moving' } });
+    expect(await store.moveSitePlacement({ ...request, transfer: { kind: 'machine', revision: 2 } }))
+        .toMatchObject({ ok: true, revision: 3, placement: request.destination });
+    expect(await store.putAuthoringScheduledSocialPost(value, 4))
+        .toEqual({ ok: false, error: 'placement_conflict' });
+    expect(await store.readScheduledSocialPost(value.id)).toMatchObject({ value: failed, revision: 4 });
+});
+
 it('keeps one sealed Account row with immutable site and Team scope and CAS receipts', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
     const stranger = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
@@ -56,15 +82,22 @@ it('keeps one sealed Account row with immutable site and Team scope and CAS rece
     expect(await store.putScheduledSocialPost({ ...value, automationId: 'automation-2' }, 1))
         .toEqual({ ok: false, error: 'plugin_collection_conflict' });
     expect(await store.moveSitePlacement({ siteId, revision: 1,
+        destination: { kind: 'machine', machineId: 'destination' } }))
+        .toEqual({ ok: false, error: 'scheduled_posts_pending' });
+    const settled = { ...value, automationId: 'automation-1',
+        outcome: { status: 'failed', code: 'verified_unsent', posts: [], failedIndex: 0 } };
+    expect(await store.putScheduledSocialPost(settled, 2)).toMatchObject({ ok: true, revision: 3 });
+    expect(await store.putScheduledSocialPost({ ...teamPost, outcome: settled.outcome }, 1))
+        .toMatchObject({ ok: true, revision: 2 });
+    expect(await store.moveSitePlacement({ siteId, revision: 1,
         destination: { kind: 'machine', machineId: 'destination' } })).toMatchObject({ ok: true,
             placement: { kind: 'moving' } });
     expect(await store.moveSitePlacement({ siteId, revision: 1,
         destination: { kind: 'machine', machineId: 'destination' },
         transfer: { kind: 'machine', revision: 2 } })).toMatchObject({ ok: true,
             placement: { kind: 'machine' } });
-    expect(await store.readScheduledSocialPost(postId)).toMatchObject({ revision: 2,
-        value: { ...value, automationId: 'automation-1' } });
-    expect(await store.deleteScheduledSocialPost(postId, 1)).toEqual({ ok: false, error: 'plugin_collection_conflict' });
-    expect(await store.deleteScheduledSocialPost(postId, 2)).toEqual({ ok: true });
+    expect(await store.readScheduledSocialPost(postId)).toMatchObject({ revision: 3, value: settled });
+    expect(await store.deleteScheduledSocialPost(postId, 2)).toEqual({ ok: false, error: 'plugin_collection_conflict' });
+    expect(await store.deleteScheduledSocialPost(postId, 3)).toEqual({ ok: true });
     expect(await store.readScheduledSocialPost(postId)).toBeNull();
 });

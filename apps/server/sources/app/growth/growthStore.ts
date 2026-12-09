@@ -141,6 +141,15 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         return { key, value: encryptString(keyPath(accountId, key), JSON.stringify(parsed)) };
     };
     const readScheduledSocialInTx = (tx: Tx, id: string) => readScheduledSocialPostInTx(tx, accountId, id);
+    const siteScheduledSocialRowsInTx = async (tx: Tx, siteId: string) => {
+        const rows = await tx.userKVStore.findMany({ where: { accountId, key: { startsWith: scheduledSocialPrefix } },
+            select: { key: true, value: true } });
+        return rows.flatMap(({ key, value }) => {
+            if (!value) throw new Error('Cloud scheduled Social row is missing content');
+            const post = decodeScheduledSocial(key, new Uint8Array(value));
+            return post.siteId === siteId ? [{ key, post }] : [];
+        });
+    };
     const activeScheduledSocialRunInTx = (tx: Tx, id: string) => tx.automationRun.findFirst({
         where: { accountId, cloudJobKind: 'social_publish', cloudScheduledPostId: id,
             state: { in: ['queued', 'claimed', 'running'] } }, select: { id: true },
@@ -181,6 +190,10 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                         && !!disabledAutomation || reconciliation
                     : canEditFailedScheduledPost(prior) && next === null || reconciliation;
                 if (!valid) return { ok: false, error: 'scheduled_post_outcome_forbidden' } as const;
+                if (prior !== null && next === null && (!parsed.siteId
+                    || (await lockGrowthPlacementInTx(tx, accountId, parsed.siteId))?.placement.kind !== 'cloud')) {
+                    return { ok: false, error: 'placement_conflict' } as const;
+                }
             }
             const encoded = encodeScheduledSocial(parsed);
             const updated = await tx.userKVStore.updateMany({ where: { accountId, key: encoded.key,
@@ -237,14 +250,15 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
 
     async function move(
         siteId: string, revision: number,
-        next: (placement: GrowthPlacement) => GrowthPlacement | PlacementRefusal,
+        next: (placement: GrowthPlacement, tx: Tx) => GrowthPlacement | PlacementRefusal
+            | Promise<GrowthPlacement | PlacementRefusal>,
         afterTransition?: (tx: Tx, previous: GrowthPlacement) => Promise<void>,
     ): Promise<PlacementResult> {
         return inTx(async tx => {
             const key = placementKey(siteId);
             const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
             if (!current || current.revision !== revision) return conflict;
-            const placement = next(current.placement);
+            const placement = await next(current.placement, tx);
             if ('error' in placement) return placement;
             const updated = await tx.userKVStore.updateMany({
                 where: { accountId, key, version: revision },
@@ -273,8 +287,12 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
     function beginMove(siteId: string, revision: number, requested: GrowthPlacementDestination,
         termsAcceptance?: HostedTermsAcceptance) {
         const to = growthPlacementDestinationSchema.parse(requested);
-        return move(siteId, revision, from => {
+        return move(siteId, revision, async (from, tx) => {
             if (from.kind === 'moving' || from.kind === to.kind) return conflict;
+            if (from.kind === 'cloud' && to.kind === 'machine'
+                && (await siteScheduledSocialRowsInTx(tx, siteId)).some(({ post }) => post.outcome === null)) {
+                return { ok: false, error: 'scheduled_posts_pending' } as const;
+            }
             return { kind: 'moving', from, to, imported: false };
         }, to.kind === 'cloud' ? async tx => {
             await requireHostedGrowthPlacementPlanInTx(tx, accountId, process.env);
@@ -384,15 +402,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             if (active) return { ok: false, error: 'growth_site_busy' };
 
             // Scheduled posts predate site-scoped keys and seal the site ID with their payload.
-            const posts = await tx.userKVStore.findMany({ where: { accountId, key: { startsWith: scheduledSocialPrefix } },
-                select: { key: true, value: true } });
-            const matchingKeys: string[] = [];
-            for (const { key, value } of posts) {
-                if (!value) throw new Error('Cloud scheduled Social row is missing content');
-                if (decodeScheduledSocial(key, new Uint8Array(value)).siteId === siteId) {
-                    matchingKeys.push(key);
-                }
-            }
+            const matchingKeys = (await siteScheduledSocialRowsInTx(tx, siteId)).map(({ key }) => key);
             await runBatches(portableQueryChunks({ values: matchingKeys, bindingsPerValue: 1, fixedBindings: 1 }),
                 keys => tx.userKVStore.deleteMany({ where: { accountId, key: { in: [...keys] } } }));
             await tx.userKVStore.deleteMany({ where: { accountId,

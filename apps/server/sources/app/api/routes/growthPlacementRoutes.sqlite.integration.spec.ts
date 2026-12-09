@@ -334,6 +334,18 @@ it('authenticates and completes revision-bound moves in both directions for the 
     expect((await read(ownerToken)).json()).toEqual({ placement: { revision: 3, placement: cloud } });
     expect(await store.listSiteRows(siteId, 'finding', { take: 10 })).toEqual(rows);
 
+    const scheduled = (id: string, scheduledSiteId: string) => ({ id, siteId: scheduledSiteId,
+        account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'sender' },
+        parts: [{ text: 'Scheduled post' }], scheduledAt: Date.now() + 60_000,
+        automationId: null, outcome: null, cloudCredential: { resourceId: 'fixture-secret', revision: 1 },
+    });
+    const pending = scheduled(randomUUID(), siteId);
+    const otherSiteId = randomUUID();
+    const otherPending = scheduled(randomUUID(), otherSiteId);
+    expect(await store.createPlacement(otherSiteId, cloud)).toMatchObject({ ok: true });
+    expect(await store.createScheduledSocialPost(pending)).toMatchObject({ ok: true });
+    expect(await store.createScheduledSocialPost(otherPending)).toMatchObject({ ok: true });
+
     const toMachine = { revision: 3, destination: machine };
     for (const kind of ['machine', 'cloud']) {
         const refused = await post({ ...toMachine, destination: { kind, machineId: foreign.id } }, ownerToken);
@@ -342,9 +354,15 @@ it('authenticates and completes revision-bound moves in both directions for the 
     }
     expect(await store.readPlacement(siteId)).toEqual({ revision: 3, placement: cloud });
     expect((await post({ ...toMachine, revision: 2 }, ownerToken)).statusCode).toBe(409);
+    const blocked = await post(toMachine, ownerToken);
+    expect(blocked.statusCode, blocked.body).toBe(409);
+    expect(blocked.json()).toEqual({ ok: false, error: 'scheduled_posts_pending' });
+    expect(await store.readPlacement(siteId)).toEqual({ revision: 3, placement: cloud });
+    expect(await store.deleteScheduledSocialPost(pending.id, 1)).toEqual({ ok: true });
     expect((await post(toMachine, ownerToken)).json()).toMatchObject({
         ok: true, revision: 4, placement: { kind: 'moving', imported: false },
     });
+    expect(await store.readScheduledSocialPost(otherPending.id)).toMatchObject({ value: otherPending });
     expect((await post({ ...toMachine, transfer: { kind: 'machine', revision: 2 } }, ownerToken)).statusCode).toBe(409);
     const machineImport = { ...toMachine, transfer: { kind: 'machine', revision: 4 } };
     const complete = await post(machineImport, ownerToken);
