@@ -7,7 +7,7 @@ const gzipAsync = promisify(gzip);
 export type TestTarEntry = Readonly<{
   name: string;
   body?: string | Uint8Array;
-  type?: 'file' | 'directory' | 'symlink' | 'link' | 'character-device' | 'block-device' | 'fifo' | 'extended-header';
+  type?: 'file' | 'directory' | 'symlink' | 'link' | 'character-device' | 'block-device' | 'fifo' | 'extended-header' | 'global-extended-header';
   linkname?: string;
 }>;
 
@@ -15,7 +15,7 @@ export async function createTestNpmTarball(entries: readonly TestTarEntry[]): Pr
   const chunks: Buffer[] = [];
   for (const entry of entries) {
     const body = typeof entry.body === 'string' ? Buffer.from(entry.body) : Buffer.from(entry.body ?? []);
-    const hasBody = entry.type === undefined || entry.type === 'file' || entry.type === 'extended-header';
+    const hasBody = entry.type === undefined || entry.type === 'file' || entry.type === 'extended-header' || entry.type === 'global-extended-header';
     const fileBody = hasBody ? body : Buffer.alloc(0);
     const header = Buffer.alloc(512);
     writeString(header, 0, 100, entry.name);
@@ -64,6 +64,7 @@ function typeFlag(type: NonNullable<TestTarEntry['type']>): string {
     case 'directory': return '5';
     case 'fifo': return '6';
     case 'extended-header': return 'x';
+    case 'global-extended-header': return 'g';
   }
 }
 

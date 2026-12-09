@@ -1,11 +1,13 @@
-import { constants, type Stats } from 'node:fs';
+import { constants } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { createGunzip } from 'node:zlib';
 
-import { t as listTar, type ReadEntry } from 'tar';
+import { ArchiveExpandedByteLimitError, consumeTarInput } from '@happier-dev/release-runtime/archiveExtraction';
+import { list as listTar, type ReadEntry } from 'tar';
 
 import { createStreamingIntegrityVerifier } from '../integrity';
 import { createPortablePathRegistry, readPortableArchiveEntryPath } from './path';
@@ -20,7 +22,6 @@ import {
 
 type OwnedExtractionState = { cleanupPromise: Promise<void> | null };
 const ownedExtractions = new WeakMap<ExtractedPortableArchive, OwnedExtractionState>();
-const MAX_METADATA_ENTRY_BYTES = 1024 * 1024;
 
 export type ExtractPortableTarGzipArchiveParams = Readonly<{
   archivePath: string;
@@ -48,6 +49,9 @@ function mergeLimits(overrides: Partial<PortableArchiveLimits> | undefined): Por
 
 function classifyUnexpectedFailure(cause: unknown): PortableArchiveError {
   if (cause instanceof PortableArchiveError) return cause;
+  if (cause instanceof ArchiveExpandedByteLimitError) {
+    return error('archive_limit_expanded_bytes', 'Archive exceeds expanded-byte limit', cause);
+  }
   const code = (cause as NodeJS.ErrnoException | null)?.code;
   if (code === 'ABORT_ERR') return error('archive_aborted', 'Archive extraction was aborted', cause);
   return error('archive_format_invalid', 'Archive could not be extracted safely', cause);
@@ -99,91 +103,50 @@ export async function extractPortableTarGzipArchive(
 
   const pathRegistry = createPortablePathRegistry();
   const inventory: PortableArchiveFile[] = [];
-  let entryOperation = Promise.resolve();
-  const activeEntries = new Set<ReadEntry>();
   let entryCount = 0;
   let fileCount = 0;
   let expandedBytes = 0;
   const fileMetadata = new WeakMap<ReadEntry, Readonly<{ path: string; size: number; kind: 'file' | 'directory' }>>();
 
-  const abortWith = (failure: PortableArchiveError): void => {
-    if (!abortController.signal.aborted) abortController.abort(failure);
-  };
-  const stopEntries = (): void => {
-    const reason = abortController.signal.reason;
-    for (const entry of activeEntries) entry.destroy(reason instanceof Error ? reason : error('archive_aborted', 'Archive extraction was aborted'));
-  };
-  abortController.signal.addEventListener('abort', stopEntries);
-
-  const accountMetadataEntry = (byteLength: number): void => {
+  const filter = (rawPath: string, entry: ReadEntry): boolean => {
+    abortController.signal.throwIfAborted();
     entryCount += 1;
-    if (limits.maxEntries !== null && entryCount > limits.maxEntries) {
-      abortWith(error('archive_limit_entries', 'Archive contains too many entries'));
-      return;
+    if (limits.maxEntries !== null && entryCount > limits.maxEntries) throw error('archive_limit_entries', 'Archive contains too many entries');
+    if (entry.type !== 'File' && entry.type !== 'OldFile' && entry.type !== 'Directory') {
+      throw error('archive_entry_type_unsupported', `Archive entry type is unsupported: ${entry.type}`);
     }
-    if (!Number.isSafeInteger(byteLength) || byteLength < 0 || (limits.maxFileBytes !== null && byteLength > limits.maxFileBytes)) {
-      abortWith(error('archive_limit_file_bytes', 'Archive metadata entry exceeds its byte limit'));
-      return;
-    }
-    expandedBytes += byteLength;
-    if (limits.maxExpandedBytes !== null && expandedBytes > limits.maxExpandedBytes) {
-      abortWith(error('archive_limit_expanded_bytes', 'Archive exceeds expanded-byte limit'));
-      return;
-    }
-    if (limits.maxCompressionRatio !== null && expandedBytes / params.expectedArchiveBytes > limits.maxCompressionRatio) {
-      abortWith(error('archive_limit_compression_ratio', 'Archive exceeds compression-ratio limit'));
-    }
-  };
-
-  const filter = (rawPath: string, candidateEntry: ReadEntry | Stats): boolean => {
-    if (abortController.signal.aborted) return false;
-    try {
-      if (!('type' in candidateEntry)) throw error('archive_format_invalid', 'Extraction received a non-archive entry');
-      const entry = candidateEntry as ReadEntry;
-      entryCount += 1;
-      if (limits.maxEntries !== null && entryCount > limits.maxEntries) throw error('archive_limit_entries', 'Archive contains too many entries');
-      if (entry.type !== 'File' && entry.type !== 'OldFile' && entry.type !== 'Directory') {
-        throw error('archive_entry_type_unsupported', `Archive entry type is unsupported: ${entry.type}`);
-      }
-      const portable = readPortableArchiveEntryPath({
-        rawPath,
-        expectedRootDirectory: params.stripRootDirectory,
-        entry,
-        maxPathBytes: limits.maxPathBytes,
-        maxPathDepth: limits.maxPathDepth,
-      });
-      if (portable.isRootDirectory) return false;
-      pathRegistry.add(portable.relativePath, portable.kind);
-      if (portable.kind === 'directory') {
-        fileMetadata.set(entry, { path: portable.relativePath, size: 0, kind: 'directory' });
-        return true;
-      }
-
-      fileCount += 1;
-      if (limits.maxFiles !== null && fileCount > limits.maxFiles) throw error('archive_limit_files', 'Archive contains too many files');
-      if (!Number.isSafeInteger(entry.size) || entry.size < 0 || (limits.maxFileBytes !== null && entry.size > limits.maxFileBytes)) {
-        throw error('archive_limit_file_bytes', `Archive file exceeds its byte limit: ${portable.relativePath}`);
-      }
-      expandedBytes += entry.size;
-      if (limits.maxExpandedBytes !== null && expandedBytes > limits.maxExpandedBytes) throw error('archive_limit_expanded_bytes', 'Archive exceeds expanded-byte limit');
-      if (limits.maxCompressionRatio !== null && expandedBytes / params.expectedArchiveBytes > limits.maxCompressionRatio) {
-        throw error('archive_limit_compression_ratio', 'Archive exceeds compression-ratio limit');
-      }
-
-      fileMetadata.set(entry, { path: portable.relativePath, size: entry.size, kind: 'file' });
+    const portable = readPortableArchiveEntryPath({
+      rawPath,
+      expectedRootDirectory: params.stripRootDirectory,
+      entry,
+      maxPathBytes: limits.maxPathBytes,
+      maxPathDepth: limits.maxPathDepth,
+    });
+    if (portable.isRootDirectory) return false;
+    pathRegistry.add(portable.relativePath, portable.kind);
+    if (portable.kind === 'directory') {
+      fileMetadata.set(entry, { path: portable.relativePath, size: 0, kind: 'directory' });
       return true;
-    } catch (cause) {
-      const failure = cause instanceof PortableArchiveError
-        ? cause
-        : error('archive_format_invalid', 'Archive entry could not be validated safely', cause);
-      abortWith(failure);
-      return false;
     }
+
+    fileCount += 1;
+    if (limits.maxFiles !== null && fileCount > limits.maxFiles) throw error('archive_limit_files', 'Archive contains too many files');
+    if (!Number.isSafeInteger(entry.size) || entry.size < 0 || (limits.maxFileBytes !== null && entry.size > limits.maxFileBytes)) {
+      throw error('archive_limit_file_bytes', `Archive file exceeds its byte limit: ${portable.relativePath}`);
+    }
+    expandedBytes += entry.size;
+    if (limits.maxExpandedBytes !== null && expandedBytes > limits.maxExpandedBytes) throw error('archive_limit_expanded_bytes', 'Archive exceeds expanded-byte limit');
+    if (limits.maxCompressionRatio !== null && expandedBytes / params.expectedArchiveBytes > limits.maxCompressionRatio) {
+      throw error('archive_limit_compression_ratio', 'Archive exceeds compression-ratio limit');
+    }
+
+    fileMetadata.set(entry, { path: portable.relativePath, size: entry.size, kind: 'file' });
+    return true;
   };
 
   const extractEntry = async (entry: ReadEntry): Promise<void> => {
     const metadata = fileMetadata.get(entry);
-    if (!metadata) { entry.resume(); return; }
+    if (!metadata) return;
     const destinationPath = join(extractedRoot, metadata.path);
     if (metadata.kind === 'directory') {
       await mkdir(destinationPath, { recursive: true, mode: typeof entry.mode === 'number' ? (entry.mode | 0o700) & 0o7777 : 0o777 });
@@ -191,7 +154,7 @@ export async function extractPortableTarGzipArchive(
       await mkdir(dirname(destinationPath), { recursive: true });
     }
     abortController.signal.throwIfAborted();
-    if (metadata.kind === 'directory') { entry.resume(); return; }
+    if (metadata.kind === 'directory') return;
     const digest = createHash('sha256');
     let seenBytes = 0;
     const stream = new Transform({
@@ -216,7 +179,7 @@ export async function extractPortableTarGzipArchive(
     });
     const file = await open(destinationPath, 'wx', typeof entry.mode === 'number' ? entry.mode & 0o7777 : 0o666);
     try {
-      await pipeline(entry, stream, file.createWriteStream(), { signal: abortController.signal });
+      await pipeline(entry.body, stream, file.createWriteStream(), { signal: abortController.signal });
     } finally {
       await file.close();
     }
@@ -230,59 +193,23 @@ export async function extractPortableTarGzipArchive(
   });
 
   try {
-    // tar's parser does no filesystem work. Own and join every write here:
-    // Unpack's parser abort does not join its private pending filesystem work.
-    const unpack = listTar({
-      gzip: true,
-      strict: true,
-      maxMetaEntrySize: MAX_METADATA_ENTRY_BYTES,
-      // Payloads stream to disk; only an explicit caller quota may reject them.
-      // tar otherwise adds its own implicit 1000:1 decompression cutoff.
-      maxDecompressionRatio: Number.POSITIVE_INFINITY,
-      noResume: true,
-      filter,
-      onentry(entry) {
-        activeEntries.add(entry);
-        entry.on('error', (cause: unknown) => abortWith(classifyUnexpectedFailure(cause)));
-        // An empty entry can finish parsing before its file has closed. Join
-        // that file lifetime before opening the next entry, rather than impose
-        // an archive-count ceiling based on available process descriptors.
-        entryOperation = entryOperation.then(() => {
-          abortController.signal.throwIfAborted();
-          return extractEntry(entry);
-        })
-          .catch((cause: unknown) => { abortWith(classifyUnexpectedFailure(cause)); })
-          .finally(() => { activeEntries.delete(entry); });
-      },
-    });
-    unpack.on('meta', (metadata: string) => accountMetadataEntry(Buffer.byteLength(metadata, 'utf8')));
-    unpack.on('ignoredEntry', (entry: ReadEntry) => {
-      if (entry.meta) accountMetadataEntry(entry.size);
-    });
-    const abortParser = () => unpack.abort(abortController.signal.reason instanceof Error
-      ? abortController.signal.reason : error('archive_aborted', 'Archive extraction was aborted'));
-    // Parser.abort closes its decompressor; the entry pipelines above own and
-    // join the filesystem work independently of the parser's error/close event.
-    unpack.on('error', (cause: unknown) => abortWith(classifyUnexpectedFailure(cause)));
-    abortController.signal.addEventListener('abort', abortParser, { once: true });
     const noFollow = typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
-    let sourceHandle: Awaited<ReturnType<typeof open>> | undefined;
+    const sourceHandle = await open(params.archivePath, constants.O_RDONLY | noFollow);
     try {
-      sourceHandle = await open(params.archivePath, constants.O_RDONLY | noFollow);
-      abortController.signal.throwIfAborted();
       await pipeline(
         sourceHandle.createReadStream({ autoClose: false }),
         integrityTransform,
-        unpack,
+        createGunzip(),
+        (source: AsyncIterable<Uint8Array>) => consumeTarInput(source, limits, (tarOptions) => listTar({
+          ...tarOptions,
+          strict: true,
+          filter,
+          onEntry: extractEntry,
+        })),
         { signal: abortController.signal },
       );
-    } catch (cause) {
-      abortWith(classifyUnexpectedFailure(cause));
-      throw cause;
     } finally {
-      abortController.signal.removeEventListener('abort', abortParser);
-      await sourceHandle?.close();
-      await entryOperation;
+      await sourceHandle.close();
     }
     abortController.signal.throwIfAborted();
     if (!verifier.verify()) throw error('archive_integrity_mismatch', 'Archive integrity did not match downloaded candidate');
@@ -303,7 +230,6 @@ export async function extractPortableTarGzipArchive(
     await rm(operationRoot, { recursive: true, force: true });
     throw failure;
   } finally {
-    abortController.signal.removeEventListener('abort', stopEntries);
     params.signal?.removeEventListener('abort', onExternalAbort);
   }
 }

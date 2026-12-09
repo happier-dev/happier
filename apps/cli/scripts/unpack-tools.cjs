@@ -269,33 +269,22 @@ function verifyArchiveChecksum(archivePath, manifestPath) {
  * Unpack a tar.gz archive to a destination directory.
  */
 async function unpackArchive(archivePath, destDir) {
-    return new Promise((resolve, reject) => {
-        if (!fs.existsSync(destDir)) {
-            fs.mkdirSync(destDir, { recursive: true });
-        }
-
-        fs.createReadStream(archivePath)
-            .pipe(zlib.createGunzip())
-            .pipe(tar.extract({
-                cwd: destDir,
-                preserveMode: true,
-                preserveOwner: false,
-            }))
-            .on('finish', () => {
-                if (os.platform() !== 'win32') {
-                    const files = fs.readdirSync(destDir);
-                    files.forEach((file) => {
-                        const filePath = path.join(destDir, file);
-                        const stats = fs.statSync(filePath);
-                        if (stats.isFile() && !file.endsWith('.node')) {
-                            fs.chmodSync(filePath, 0o755);
-                        }
-                    });
-                }
-                resolve();
-            })
-            .on('error', reject);
+    fs.mkdirSync(destDir, { recursive: true });
+    await tar.extract({
+        file: archivePath,
+        cwd: destDir,
+        preserveOwner: false,
     });
+
+    if (os.platform() !== 'win32') {
+        for (const file of fs.readdirSync(destDir)) {
+            const filePath = path.join(destDir, file);
+            const stats = fs.statSync(filePath);
+            if (stats.isFile() && !file.endsWith('.node')) {
+                fs.chmodSync(filePath, 0o755);
+            }
+        }
+    }
 }
 
 function findEndOfCentralDirectory(buffer) {

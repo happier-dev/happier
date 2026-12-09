@@ -6,8 +6,8 @@ import { join, posix } from 'node:path';
 import { Readable } from 'node:stream';
 import { text as readStreamText } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
-import { Header, Pack, ReadEntry, create as createTar } from 'tar';
-import { withPinnedDirectory } from '@/utils/fs/unixPinnedPath';
+import { WriteEntry, create as createTar } from 'tar';
+import { withPinnedDirectory, type PinnedUnixDirectory } from '@/utils/fs/unixPinnedPath';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
@@ -34,22 +34,6 @@ import { resolveWorkspaceSyncSeedTransfer, workspaceSyncSeedCopyProgress } from 
 
 export type ManagedWorkspaceSyncSeedTarget = Pick<ManagedSessionTarget, 'exec' | 'openChannel'>
   & Partial<Pick<ManagedSessionTarget, 'transportKind'>>;
-
-async function waitForReadEntryDrain(readEntry: ReadEntry, signal: AbortSignal): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const onDrain = () => { cleanup(); resolve(); };
-    const onError = (err: unknown) => { cleanup(); reject(err); };
-    const onAbort = () => { cleanup(); reject(signal.reason ?? new Error('Aborted')); };
-    const cleanup = () => {
-      readEntry.off('drain', onDrain);
-      readEntry.off('error', onError);
-      signal.removeEventListener('abort', onAbort);
-    };
-    readEntry.once('drain', onDrain);
-    readEntry.once('error', onError);
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
-}
 
 async function readExactVerifiedFileBytes(
   handle: FileHandle,
@@ -98,114 +82,63 @@ async function readExactVerifiedFileBytes(
  */
 function createManifestBoundTarStream(input: Readonly<{
   hostRoot: string;
+  pinnedRoot: PinnedUnixDirectory;
   manifest: WorkspaceManifest;
   useGzip: boolean;
   completionSentinel: string;
   signal: AbortSignal;
   beforeEntryOpen?: (relativePath: string) => Promise<void> | void;
 }>): Readable {
-  const pack = new Pack({
+  async function* entries() {
+    for (const entry of input.manifest.entries) {
+      input.signal.throwIfAborted();
+      const entryPath = resolveContainedWorkspaceMaterializationPath({
+        workspaceRoot: input.hostRoot,
+        candidatePath: entry.relativePath,
+        errorMessage: `Workspace transfer path escapes target: ${entry.relativePath}`,
+      });
+      if (entry.kind === 'directory') {
+        yield new WriteEntry({ path: entry.relativePath, type: 'Directory', mode: 0o755 });
+        continue;
+      }
+      if (entry.kind === 'symlink') {
+        assertWorkspaceMaterializationSymlinkTarget({
+          workspaceRoot: input.hostRoot,
+          linkPath: entryPath,
+          target: entry.target,
+          installed: true,
+        });
+        yield new WriteEntry({ path: entry.relativePath, type: 'SymbolicLink', linkpath: entry.target, mode: 0o777 });
+        continue;
+      }
+
+      await input.beforeEntryOpen?.(entry.relativePath);
+      const verifiedBytes = await input.pinnedRoot.withEntry(entry.relativePath, false, false, async (entryHandle, pinnedPath) => {
+        const stat = await entryHandle.stat();
+        if (!stat.isFile()) {
+          throw new Error(`Workspace transfer entry is no longer a regular file: ${entry.relativePath}`);
+        }
+        const readable = await open(pinnedPath, constants.O_RDONLY | constants.O_NONBLOCK);
+        try {
+          return await readExactVerifiedFileBytes(readable, entry, input.signal);
+        } finally {
+          await readable.close();
+        }
+      });
+      input.signal.throwIfAborted();
+      yield new WriteEntry({ path: entry.relativePath, mode: entry.executable ? 0o755 : 0o644 }, verifiedBytes);
+    }
+
+    // The guest publishes only after this entry follows every verified file.
+    input.signal.throwIfAborted();
+    yield new WriteEntry({ path: input.completionSentinel, mode: 0o600 });
+  }
+
+  return Readable.from(createTar({
     portable: true,
     strict: true,
     ...(input.useGzip ? { gzip: { level: 1 } } : {}),
-  });
-
-  const produce = async () => {
-    const canonicalHostRoot = await realpath(input.hostRoot);
-    await withPinnedDirectory(canonicalHostRoot, async (pinnedRoot) => {
-      for (const entry of input.manifest.entries) {
-        input.signal.throwIfAborted();
-        const entryPath = resolveContainedWorkspaceMaterializationPath({
-          workspaceRoot: input.hostRoot,
-          candidatePath: entry.relativePath,
-          errorMessage: `Workspace transfer path escapes target: ${entry.relativePath}`,
-        });
-        if (entry.kind === 'directory') {
-          const readEntry = new ReadEntry(new Header({
-            path: entry.relativePath,
-            type: 'Directory',
-            mode: 0o755,
-            size: 0,
-          }));
-          pack.add(readEntry);
-          readEntry.end();
-          continue;
-        }
-        if (entry.kind === 'symlink') {
-          assertWorkspaceMaterializationSymlinkTarget({
-            workspaceRoot: input.hostRoot,
-            linkPath: entryPath,
-            target: entry.target,
-            installed: true,
-          });
-          const readEntry = new ReadEntry(new Header({
-            path: entry.relativePath,
-            type: 'SymbolicLink',
-            linkpath: entry.target,
-            mode: 0o777,
-            size: 0,
-          }));
-          pack.add(readEntry);
-          readEntry.end();
-          continue;
-        }
-
-        await input.beforeEntryOpen?.(entry.relativePath);
-        const verifiedBytes = await pinnedRoot.withEntry(entry.relativePath, false, false, async (entryHandle, pinnedPath) => {
-          const stat = await entryHandle.stat();
-          if (!stat.isFile()) {
-            throw new Error(`Workspace transfer entry is no longer a regular file: ${entry.relativePath}`);
-          }
-          const readable = await open(pinnedPath, constants.O_RDONLY | constants.O_NONBLOCK);
-          try {
-            return await readExactVerifiedFileBytes(readable, entry, input.signal);
-          } finally {
-            await readable.close();
-          }
-        });
-        input.signal.throwIfAborted();
-        const readEntry = new ReadEntry(new Header({
-          path: entry.relativePath,
-          type: 'File',
-          mode: entry.executable ? 0o755 : 0o644,
-          size: verifiedBytes.length,
-        }));
-        pack.add(readEntry);
-        for (let offset = 0; offset < verifiedBytes.length; offset += 64 * 1024) {
-          input.signal.throwIfAborted();
-          const slice = verifiedBytes.subarray(offset, Math.min(offset + 64 * 1024, verifiedBytes.length));
-          if (!readEntry.write(slice)) {
-            await waitForReadEntryDrain(readEntry, input.signal);
-          }
-        }
-        readEntry.end();
-      }
-
-      // Emit the completion sentinel ONLY after every manifest entry has been
-      // verified and queued. The guest refuses to publish without this sentinel.
-      const sentinelEntry = new ReadEntry(new Header({
-        path: input.completionSentinel,
-        type: 'File',
-        mode: 0o600,
-        size: 0,
-      }));
-      pack.add(sentinelEntry);
-      sentinelEntry.end();
-      pack.end();
-    });
-  };
-
-  void produce().catch(error => {
-    if (input.signal.aborted) {
-      if (!pack.destroyed) pack.destroy();
-      return;
-    }
-    if (!pack.destroyed) {
-      pack.destroy(error instanceof Error ? error : new Error(String(error)));
-    }
-  });
-
-  return Readable.from(pack);
+  }, [entries()]));
 }
 
 /** Shared-kept targets keep their own work; source transport runs only for an empty target. */
@@ -345,23 +278,27 @@ export async function materializeManagedWorkspaceSyncSeed(input: Readonly<{
       ].join('\n');
       const channel = input.target.openChannel(['sh', '-c', unpack], input.signal);
       try {
-        const archive = stagedSource
-          ? Readable.from(createTar({
+        const sendArchive = (archive: Readable) => Promise.all([
+          readStreamText(channel),
+          pipeline(archive, channel, { signal: input.signal }),
+        ]);
+        const [reply] = stagedSource
+          ? await sendArchive(Readable.from(createTar({
               cwd: stagedSource,
               follow: false,
               portable: true,
               strict: true,
               ...(useGzip ? { gzip: { level: 1 } } : {}),
-            }, ['.']))
-          : createManifestBoundTarStream({
+            }, ['.'])))
+          : await withPinnedDirectory(await realpath(hostRoot), pinnedRoot => sendArchive(createManifestBoundTarStream({
               hostRoot,
+              pinnedRoot,
               manifest,
               useGzip,
               completionSentinel: completionSentinel!,
               signal: input.signal,
               ...(input.beforeEntryOpen ? { beforeEntryOpen: input.beforeEntryOpen } : {}),
-            });
-        const [reply] = await Promise.all([readStreamText(channel), pipeline(archive, channel, { signal: input.signal })]);
+            })));
         if (reply !== 'published\n') throw new Error('Managed workspace archive did not finish unpacking');
       } finally {
         channel.destroy();

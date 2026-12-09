@@ -14388,10 +14388,12 @@ These JSON reads still materialize their values in memory; this policy is not a
 streaming JSON or hostile-input memory-isolation guarantee.
 Archive staging reads complete `package.json` and `ui-artifacts.json` documents
 without a separate 1 MiB ceiling, while retaining strict JSON and semantic
-validation. The tar parser's bounded PAX metadata buffer remains: oversized
-metadata is ignored by that parser, not treated as a staging JSON quota. npm
-resolution retains all blocked newer versions needed to explain its selected
-version, without a 32-version evidence ceiling.
+validation. The tar parser rejects PAX and GNU metadata records larger than
+1 MiB. Configured entry and file limits cover real entries and file bodies.
+When both the entry and expanded-byte limits are configured, extraction also
+bounds the decompressed tar stream by the expanded-byte limit plus 1 MiB and
+1,024 bytes per allowed entry. npm resolution retains all blocked newer versions
+needed to explain its selected version, without a 32-version evidence ceiling.
 Accepted daemon installation changes retain their existing drain/status recovery
 contract; ending a caller's observation does not cancel an accepted effect.
 

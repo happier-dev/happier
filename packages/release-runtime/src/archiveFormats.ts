@@ -1,6 +1,6 @@
 /// <reference path="./unbzip2-stream.d.ts" />
 
-import { Readable } from 'node:stream';
+import { Readable, type Transform } from 'node:stream';
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import { createGunzip } from 'node:zlib';
 
@@ -44,7 +44,9 @@ async function resolveXzReadableStreamConstructor(): Promise<XzReadableStreamCon
   return await xzReadableStreamConstructorPromise;
 }
 
-export async function createTarDecompressionStreams(source: Readable, compression: TarArchiveCompression): Promise<Readable[]> {
+export type TarDecompressionStreams = [Readable] | [Readable, Transform];
+
+export async function createTarDecompressionStreams(source: Readable, compression: TarArchiveCompression): Promise<TarDecompressionStreams> {
   switch (compression) {
     case 'gzip':
       // Keep gzip teardown inside pipeline rather than node-tar's internal gunzip.

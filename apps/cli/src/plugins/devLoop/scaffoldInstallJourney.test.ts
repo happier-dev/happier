@@ -54,7 +54,7 @@ describe('scaffold → install authoring journey', () => {
       const packed = await executePluginDevLoopAction({ actionId: 'plugins.pack', input: { locator: targetDir, outPath }, workspaceRoot });
       expect(packed, JSON.stringify(packed)).toMatchObject({ ok: true, package: { archivePath: outPath, archiveDigest: expect.any(String) } });
       const contents: string[] = [];
-      await tar.t({ file: outPath, onReadEntry: entry => { contents.push(entry.path); } });
+      await tar.t({ file: outPath, onEntry: entry => { contents.push(entry.path); } });
       expect(contents).toContain('package/.happier-plugin/plugin.json');
       const extracted = join(workspaceRoot, 'extracted');
       await mkdir(extracted);

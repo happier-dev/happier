@@ -40,7 +40,7 @@ test('cli-common owns tar as a runtime dependency for its exported Personal Home
   );
   assert.equal(
     packageJson.dependencies?.tar,
-    '7.5.22',
+    '8.1.5',
     'an exported production archive owner must own tar in dependencies',
   );
   assert.equal(

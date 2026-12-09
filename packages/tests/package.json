@@ -158,7 +158,7 @@
     "@playwright/test": "^1.56.0",
     "@types/node": ">=20",
     "socket.io-parser": "4.2.7",
-    "tar": "7.5.22",
+    "tar": "8.1.5",
     "tsx": "^4.20.6",
     "typescript": "5.9.3",
     "vitest": "^3.2.4",

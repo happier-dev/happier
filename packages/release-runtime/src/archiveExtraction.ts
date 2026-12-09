@@ -1,5 +1,4 @@
 import { constants, createWriteStream } from 'node:fs';
-import type { EventEmitter } from 'node:events';
 import { chmod, lstat, mkdir, mkdtemp, open, readdir, rename, rm, rmdir, symlink } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -8,11 +7,10 @@ import { pipeline } from 'node:stream/promises';
 import { createInflateRaw } from 'node:zlib';
 
 import * as tar from 'tar';
-import type { TarOptionsWithAliasesAsyncNoFile } from 'tar';
 import * as yauzl from 'yauzl';
 
 import { assertArchiveSymlinkTargetsAreContained } from './archiveSymlinkContainment.js';
-import { createTarDecompressionStreams, resolveReleaseArchiveFormat, type TarArchiveCompression } from './archiveFormats.js';
+import { createTarDecompressionStreams, resolveReleaseArchiveFormat, type TarArchiveCompression, type TarDecompressionStreams } from './archiveFormats.js';
 
 export { resolveReleaseArchiveFormat } from './archiveFormats.js';
 
@@ -74,7 +72,6 @@ type ArchiveEntryKind = 'directory' | 'file';
  * NON-DIRECTORY: nothing in the archive may be declared beneath one.
  */
 type ArchiveEntryPathKind = ArchiveEntryKind | 'symlink';
-type ArchiveBudgetEntryKind = ArchiveEntryKind | 'metadata';
 
 function mergeArchiveExtractionLimits(
   overrides: Partial<ArchiveExtractionLimits> | undefined,
@@ -89,7 +86,7 @@ function mergeArchiveExtractionLimits(
 }
 
 type ArchiveBudget = Readonly<{
-  account: (kind: ArchiveBudgetEntryKind, byteLength: number) => void;
+  account: (kind: ArchiveEntryKind, byteLength: number) => void;
 }>;
 
 function createOpenArchiveRangeStream(
@@ -150,31 +147,61 @@ function createArchiveBudget(params: Readonly<{
   };
 }
 
-type TarMetadataEmitter = Pick<EventEmitter, 'on'>;
+const tarCompressionCodecs = [...tar.zlibCodecs(), tar.gzip];
+const rejectNestedTarCompression: tar.Codec = {
+  name: 'decompressed tar',
+  headLength: Math.max(...tarCompressionCodecs.map((codec) => codec.headLength)),
+  detect: (head) => tarCompressionCodecs.some((codec) => codec.detect(head)),
+  decompress() {
+    throw new Error('[release-runtime] tar input contains nested compression');
+  },
+};
 
-function attachTarMetadataBudget(params: Readonly<{
-  parser: TarMetadataEmitter;
-  budget: ArchiveBudget;
-  abort: (error: Error) => void;
-}>): void {
-  const accountMetadata = (byteLength: number) => {
-    try {
-      params.budget.account('metadata', byteLength);
-    } catch (error) {
-      params.abort(error instanceof Error ? error : new Error(String(error)));
+export async function consumeTarInput(
+  source: AsyncIterable<Uint8Array>,
+  limits: Readonly<{ maxExpandedBytes: number | null; maxEntries: number | null }>,
+  consume: (options: Readonly<{
+    input: AsyncIterable<Uint8Array>;
+    codecs: tar.Codec[];
+    maxMetaEntrySize: number;
+  }>) => Promise<void>,
+): Promise<void> {
+  // Each admitted entry allows its file body, one bounded metadata record,
+  // and a tar header plus body padding. The parser bounds individual metadata.
+  const maxTarBytes = (limits.maxExpandedBytes ?? Infinity)
+    + (limits.maxEntries ?? Infinity) * (MAX_TAR_METADATA_ENTRY_BYTES + 1024);
+  const chunks = source[Symbol.asyncIterator]();
+  let tarBytes = 0;
+  const next = async () => {
+    const chunk = await chunks.next();
+    if (!chunk.done) {
+      tarBytes += chunk.value.byteLength;
+      if (tarBytes > maxTarBytes) throw new ArchiveExpandedByteLimitError();
     }
+    return chunk;
   };
-  params.parser.on('meta', (metadata: string) => {
-    accountMetadata(Buffer.byteLength(metadata, 'utf8'));
+  // The parser can stop at the end marker. The pipeline retains ownership
+  // so it can also verify the compression trailer and whole input.
+  await consume({
+    input: { [Symbol.asyncIterator]: () => ({ next }) },
+    codecs: [rejectNestedTarCompression],
+    maxMetaEntrySize: MAX_TAR_METADATA_ENTRY_BYTES,
   });
-  params.parser.on('ignoredEntry', (entry: TarArchiveEntry) => {
-    if (entry.meta) accountMetadata(entry.size ?? Number.NaN);
-  });
+  while (!(await next()).done) {
+    // Drain any bytes remaining after the tar end marker.
+  }
 }
 
-type BoundedTarOptions = TarOptionsWithAliasesAsyncNoFile & Readonly<{
-  maxDecompressionRatio: number;
-}>;
+function pipelineTarInput(
+  streams: TarDecompressionStreams,
+  consume: (chunks: AsyncIterable<Uint8Array>) => Promise<void>,
+  signal: AbortSignal,
+): Promise<void> {
+  const options = { signal };
+  return streams.length === 2
+    ? pipeline(streams[0], streams[1], consume, options)
+    : pipeline(streams[0], consume, options);
+}
 
 type ArchiveAbortContext = Readonly<{
   abort: (error: unknown) => void;
@@ -361,7 +388,6 @@ function createArchiveEntryValidator(
 type TarArchiveEntry = Readonly<{
   gid?: number | null;
   linkpath?: string;
-  meta: boolean;
   mode?: number | null;
   path: string;
   size?: number;
@@ -374,7 +400,7 @@ type TarEntryValidator = Readonly<{
   assertValid: () => void;
 }>;
 
-type TarLinkPolicy = 'reject' | 'skip' | 'allow-symlinks';
+type TarLinkPolicy = 'reject' | 'skip' | 'allow-hard-links' | 'allow-symlinks';
 
 function assertArchiveSymlinkSupported(path: string, byteLength: number): void {
   // Windows needs privilege and an explicit file/directory link type. Refuse
@@ -392,26 +418,26 @@ function createTarEntryValidator(
   budget: ArchiveBudget,
   allowedEntryRoots?: readonly string[],
   onFailure?: (error: Error) => void,
-  onEntry?: (entry: InspectedTarArchiveEntry) => void,
+  filterEntry?: (entry: InspectedTarArchiveEntry) => boolean,
   symlinkTargetsByPath?: Map<string, string>,
 ): TarEntryValidator {
   const validatePath = createArchiveEntryValidator(allowedEntryRoots);
+  const acceptedFilePaths = new Set<string>();
   let firstError: Error | null = null;
   return {
     accept: (entry) => {
       try {
-        if (entry.meta) return true;
         if (entry.type === 'Directory') {
           budget.account('directory', 0);
           const path = validatePath(entry.path, 'directory');
           if (path !== null) {
-            onEntry?.({
+            return filterEntry?.({
               path,
               kind: 'directory',
               mode: entry.mode ?? null,
               uid: entry.uid ?? null,
               gid: entry.gid ?? null,
-            });
+            }) ?? true;
           }
           return true;
         }
@@ -419,15 +445,41 @@ function createTarEntryValidator(
           budget.account('file', entry.size ?? Number.NaN);
           const path = validatePath(entry.path, 'file');
           if (path !== null) {
-            onEntry?.({
+            acceptedFilePaths.add(path);
+            return filterEntry?.({
               path,
               kind: 'file',
               mode: entry.mode ?? null,
               uid: entry.uid ?? null,
               gid: entry.gid ?? null,
-            });
+            }) ?? true;
           }
           return true;
+        }
+        if (linkPolicy === 'allow-hard-links' && entry.type === 'Link') {
+          // Some published archives (pnpm's Linux tarball) store identical files as
+          // hardlinks, and the linked files are load-bearing. Extraction runs with
+          // preservePaths, so the target is validated here: it must be a regular file
+          // this archive already extracted, which keeps the link inside the staging tree.
+          const target = normalizeArchiveEntryPath(entry.linkpath ?? '', 'file');
+          if (target === null || !acceptedFilePaths.has(target)) {
+            throw new Error(
+              `[release-runtime] archive hardlink target is not an earlier regular file: ${entry.path} -> ${entry.linkpath ?? ''}`,
+            );
+          }
+          budget.account('file', 0);
+          const path = validatePath(entry.path, 'file');
+          if (path === null) {
+            throw new Error(`[release-runtime] archive hardlink has an empty path: ${entry.path}`);
+          }
+          acceptedFilePaths.add(path);
+          return filterEntry?.({
+            path,
+            kind: 'file',
+            mode: entry.mode ?? null,
+            uid: entry.uid ?? null,
+            gid: entry.gid ?? null,
+          }) ?? true;
         }
         if (symlinkTargetsByPath && entry.type === 'SymbolicLink') {
           const target = entry.linkpath ?? '';
@@ -481,21 +533,29 @@ export async function inspectTarArchiveEntries(params: Readonly<{
     budget,
     undefined,
     abortContext.abort,
-    (entry) => entries.push(entry),
+    (entry) => {
+      entries.push(entry);
+      return true;
+    },
   );
   try {
-    const parserOptions: BoundedTarOptions = {
-      filter: (_path, entry) => 'meta' in entry ? validateEntry.accept(entry) : true,
-      maxDecompressionRatio: limits.maxCompressionRatio,
-      maxMetaEntrySize: MAX_TAR_METADATA_ENTRY_BYTES,
-      strict: true,
-    };
-    const parser = tar.t(parserOptions);
-    attachTarMetadataBudget({ parser, budget, abort: abortContext.abort });
-    await pipeline(
-      createOpenArchiveRangeStream(archiveFile, 0, archiveBytes),
-      parser,
-      { signal: abortContext.signal },
+    const signature = Buffer.alloc(2);
+    const { bytesRead } = await archiveFile.read(signature, 0, signature.length, 0);
+    const source = createOpenArchiveRangeStream(archiveFile, 0, archiveBytes);
+    const inputStreams: TarDecompressionStreams = bytesRead === 2 && signature[0] === 0x1f && signature[1] === 0x8b
+      ? await createTarDecompressionStreams(source, 'gzip')
+      : [source];
+    await pipelineTarInput(
+      inputStreams,
+      (chunks) => consumeTarInput(chunks, limits, (tarOptions) => tar.list({
+        ...tarOptions,
+        filter: (_path, entry) => {
+          abortContext.throwIfAborted();
+          return validateEntry.accept(entry);
+        },
+        strict: true,
+      })),
+      abortContext.signal,
     );
     abortContext.throwIfAborted();
     validateEntry.assertValid();
@@ -808,29 +868,6 @@ async function publishStagedExtraction(params: Readonly<{
   await rename(params.stagingDir, params.extractDir);
 }
 
-function createDecompressionRatioGuard(params: Readonly<{
-  abortContext: ArchiveAbortContext;
-  archiveBytes: number;
-  limits: ArchiveExtractionLimits;
-}>): Transform {
-  let decompressedBytes = 0;
-  return new Transform({
-    transform(chunk: Buffer, _encoding, callback) {
-      decompressedBytes += chunk.byteLength;
-      if (
-        decompressedBytes / Math.max(1, params.archiveBytes)
-        > params.limits.maxCompressionRatio
-      ) {
-        const error = new Error('[release-runtime] archive exceeds compression ratio limit');
-        params.abortContext.abort(error);
-        callback(error);
-        return;
-      }
-      callback(null, chunk);
-    },
-  });
-}
-
 async function extractTarArchiveToDirectory(params: Readonly<{
   abortContext: ArchiveAbortContext;
   allowedEntryRoots?: readonly string[];
@@ -840,96 +877,52 @@ async function extractTarArchiveToDirectory(params: Readonly<{
   compression: TarArchiveCompression;
   limits: ArchiveExtractionLimits;
   linkPolicy: TarLinkPolicy;
+  selectedFiles?: ReadonlySet<string>;
 }>): Promise<void> {
   const budget = createArchiveBudget({
     archiveBytes: params.archiveBytes,
     limits: params.limits,
   });
   const symlinkTargetsByPath = params.linkPolicy === 'allow-symlinks' ? new Map<string, string>() : undefined;
+  const { selectedFiles } = params;
   const validateEntry = createTarEntryValidator(
     params.linkPolicy,
     budget,
     params.allowedEntryRoots,
     params.abortContext.abort,
-    undefined,
+    selectedFiles && ((entry) => entry.kind === 'file' && selectedFiles.has(entry.path)),
     symlinkTargetsByPath,
   );
-  const pendingEntries = new Set<tar.ReadEntry>();
-  const acceptedRoots = new Set<string>();
-  const unpackOptions: BoundedTarOptions = {
-    cwd: params.extractDir,
-    filter: (_path, entry) => {
-      if (params.abortContext.signal.aborted) return false;
-      if (!('meta' in entry)) return true;
-      if (!validateEntry.accept(entry)) return false;
-      if (!entry.meta) {
-        // Unpack reserves relative entry paths, including their parent paths.
-        // A reservation on each accepted root drains the whole staging tree.
-        acceptedRoots.add(entry.path.split('/').find((segment) => segment && segment !== '.') ?? '.');
-        pendingEntries.add(entry);
-        entry.once('end', () => pendingEntries.delete(entry));
-      }
-      return true;
-    },
-    maxDecompressionRatio: params.limits.maxCompressionRatio,
-    maxMetaEntrySize: MAX_TAR_METADATA_ENTRY_BYTES,
-    // Every accepted path and entry type has already passed the canonical
-    // archive validator, and extraction targets a fresh private staging tree.
-    // Let node-tar use recursive mkdir instead of re-statting every parent for
-    // every file. Symbolic links are written only after the tar parser drains.
-    preservePaths: true,
-    preserveOwner: false,
-    strict: true,
-  };
-  const unpack = tar.x(unpackOptions);
-  let extractionFailed = false;
-  const unpackFinished = new Promise<void>((resolveFinished) => {
-    unpack.once('finish', resolveFinished);
-  });
-  attachTarMetadataBudget({ parser: unpack, budget, abort: params.abortContext.abort });
-
   const source = createOpenArchiveRangeStream(params.archiveFile, 0, params.archiveBytes);
   try {
     const decompressionStreams = await createTarDecompressionStreams(source, params.compression);
-    await pipeline(
-      [...decompressionStreams, createDecompressionRatioGuard(params), unpack],
-      { signal: params.abortContext.signal },
+    await pipelineTarInput(
+      decompressionStreams,
+      (chunks) => consumeTarInput(chunks, params.limits, (tarOptions) => tar.extract({
+        ...tarOptions,
+        cwd: params.extractDir,
+        filter: (_path, entry) => {
+          params.abortContext.throwIfAborted();
+          return validateEntry.accept(entry);
+        },
+        // Every accepted entry passed the validator above and extraction
+        // targets a fresh staging tree. Symlinks are written separately.
+        preservePaths: true,
+        preserveOwner: false,
+        strict: true,
+      })),
+      params.abortContext.signal,
     );
     params.abortContext.throwIfAborted();
     validateEntry.assertValid();
   } catch (error) {
-    extractionFailed = true;
     params.abortContext.throwIfAborted();
     validateEntry.assertValid();
     throw error;
   } finally {
-    // Web-stream decompressors do not necessarily cancel their compressed input.
+    // tar.extract joins pending filesystem work before settling. Stop the
+    // original compressed source even when a Web decoder keeps it open.
     source.destroy();
-    // Pipeline synthesizes close for node-tar's legacy stream on failure;
-    // that does not drain its pending filesystem callbacks. Successful unpack
-    // emits finish after those callbacks, but parser abort and CwdError do not.
-    unpack.end();
-    if (extractionFailed) {
-      // End and consume every accepted entry, including queued entries, before
-      // taking the reservation barrier so no later entry can start a staging
-      // write. Failed extraction discards these bodies; CwdError otherwise
-      // leaves its entry paused forever.
-      await Promise.all([...pendingEntries].map((entry) => new Promise<void>((resolveEntry) => {
-        entry.once('end', resolveEntry);
-        entry.end();
-        entry.resume();
-      })));
-      if (acceptedRoots.size > 0) {
-        await new Promise<void>((resolveDrained) => {
-          unpack.reservations.reserve([...acceptedRoots], (release) => {
-            release();
-            resolveDrained();
-          });
-        });
-      }
-    } else {
-      await unpackFinished;
-    }
   }
   if (!symlinkTargetsByPath) return;
   assertArchiveSymlinkTargetsAreContained(symlinkTargetsByPath);
@@ -1766,6 +1759,8 @@ export type ArchiveExtractionParams = Readonly<{
   extractDir: string;
   limits?: Partial<ArchiveExtractionLimits>;
   signal?: AbortSignal;
+  /** Stage only these regular tar files. Every archive entry is still validated and counted. */
+  tarFilePaths?: readonly string[];
   tarLinkPolicy?: TarLinkPolicy;
   /** Some package contracts, including browser extensions, forbid every ZIP link. */
   zipLinkPolicy?: 'reject';
@@ -1784,6 +1779,13 @@ export async function extractArchivePayloadToDirectory(params: ArchiveExtraction
   if (!archiveType) {
     throw new Error(`[release-runtime] unsupported archive type: ${params.archiveName}`);
   }
+  const tarLinkPolicy = params.tarLinkPolicy ?? 'reject';
+  if (params.tarFilePaths && (archiveType === 'zip' || (tarLinkPolicy !== 'reject' && tarLinkPolicy !== 'skip'))) {
+    throw new Error('[release-runtime] file selection requires a tar archive with links rejected or skipped');
+  }
+  const selectedFiles = params.tarFilePaths && new Set(
+    params.tarFilePaths.map((path) => normalizeArchiveEntryPath(path, 'file')!),
+  );
 
   if (params.closedZipLayout && archiveType !== 'zip') {
     throw new Error('[release-runtime] closed ZIP layout is only valid for ZIP archives');
@@ -1840,7 +1842,8 @@ export async function extractArchivePayloadToDirectory(params: ArchiveExtraction
         extractDir: stagingDir,
         compression: archiveType,
         limits,
-        linkPolicy: params.tarLinkPolicy ?? 'reject',
+        linkPolicy: tarLinkPolicy,
+        selectedFiles,
       });
     }
 

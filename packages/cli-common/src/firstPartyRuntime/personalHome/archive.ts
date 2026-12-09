@@ -244,70 +244,56 @@ export async function inspectPersonalHomeArchiveSnapshot(path: string, suppliedC
   const entries: ArchiveEntry[] = [];
   const filesystemEntries = new Set<string>();
   let extractedBytes = 0;
-  let validationError: Error | null = null;
   await tar.list({
     file: path,
     strict: true,
-    preservePaths: true,
-    onReadEntry: (entry: tar.ReadEntry) => {
-      if (validationError) return;
-      let entryPath: string;
-      try {
-        if (entry.type !== 'File' && entry.type !== 'OldFile' && entry.type !== 'Directory') throw new Error(`Unsupported archive entry type: ${entry.path}`);
-        entryPath = entry.path;
-        if (entry.type === 'Directory') {
-          entryPath = normalizePersonalHomeBackupDirectoryPath(entryPath);
-          assertAllowedPersonalHomeBackupDirectoryPath(entryPath);
-        } else {
-          assertAllowedPersonalHomeBackupPath(entryPath);
+    async onEntry(entry) {
+      if (entry.type !== 'File' && entry.type !== 'OldFile' && entry.type !== 'Directory') throw new Error(`Unsupported archive entry type: ${entry.path}`);
+      let entryPath = entry.path;
+      if (entry.type === 'Directory') {
+        entryPath = normalizePersonalHomeBackupDirectoryPath(entryPath);
+        assertAllowedPersonalHomeBackupDirectoryPath(entryPath);
+      } else {
+        assertAllowedPersonalHomeBackupPath(entryPath);
+      }
+      if (entry.linkpath) throw new Error(`Archive links are not supported: ${entryPath}`);
+      if (!Number.isSafeInteger(entry.size) || entry.size < 0) throw new PersonalHomeArchiveError('invalid_archive', `Invalid archive entry size: ${entryPath}`);
+      if (entry.size > capacity.availableBytes) throw new PersonalHomeArchiveError('resource_limit', `Personal Home backup entry exceeds destination byte capacity: ${entryPath}`);
+      parserMemory.charge(512 + Buffer.byteLength(entryPath, 'utf8') * 4, 'entry metadata');
+      if (entryPath === 'manifest.json') {
+        if (entry.size > bufferConstants.MAX_LENGTH) throw new PersonalHomeArchiveError('resource_limit', 'Personal Home backup manifest exceeds the runtime buffer contract');
+        parserMemory.charge(manifestWorkingSetBytes(entry.size), 'manifest working set');
+      }
+      const components = entryPath.split('/');
+      for (let length = 1; length <= components.length; length += 1) {
+        const ancestor = components.slice(0, length).join('/');
+        if (!filesystemEntries.has(ancestor)) {
+          filesystemEntries.add(ancestor);
+          parserMemory.charge(64 + ancestor.length * 2, 'path-index working set');
         }
-        if (entry.linkpath) throw new Error(`Archive links are not supported: ${entryPath}`);
-        if (!Number.isSafeInteger(entry.size) || entry.size < 0) throw new PersonalHomeArchiveError('invalid_archive', `Invalid archive entry size: ${entryPath}`);
-        if (entry.size > capacity.availableBytes) throw new PersonalHomeArchiveError('resource_limit', `Personal Home backup entry exceeds destination byte capacity: ${entryPath}`);
-        parserMemory.charge(512 + Buffer.byteLength(entryPath, 'utf8') * 4, 'entry metadata');
-        if (entryPath === 'manifest.json') {
-          if (entry.size > bufferConstants.MAX_LENGTH) throw new PersonalHomeArchiveError('resource_limit', 'Personal Home backup manifest exceeds the runtime buffer contract');
-          parserMemory.charge(manifestWorkingSetBytes(entry.size), 'manifest working set');
+        if (capacity.availableEntries !== undefined && filesystemEntries.size > capacity.availableEntries) {
+          throw new PersonalHomeArchiveError('resource_limit', 'Personal Home backup needs more filesystem entries than the destination can stage');
         }
-        const components = entryPath.split('/');
-        for (let length = 1; length <= components.length; length += 1) {
-          const ancestor = components.slice(0, length).join('/');
-          if (!filesystemEntries.has(ancestor)) {
-            filesystemEntries.add(ancestor);
-            parserMemory.charge(64 + ancestor.length * 2, 'path-index working set');
-          }
-          if (capacity.availableEntries !== undefined && filesystemEntries.size > capacity.availableEntries) {
-            throw new PersonalHomeArchiveError('resource_limit', 'Personal Home backup needs more filesystem entries than the destination can stage');
-          }
-        }
-      } catch (error) {
-        validationError = error instanceof Error ? error : new Error(String(error));
-        return;
       }
       const inspected: ArchiveEntry = { path: entryPath, type: entry.type, declaredSize: entry.size, actualSize: 0 };
       if (entryPath === 'manifest.json') inspected.manifestBytes = Buffer.allocUnsafe(entry.size);
       entries.push(inspected);
       const hash = createHash('sha256');
-      entry.on('data', (chunk: Buffer) => {
-        if (validationError) return;
-        if (inspected.manifestBytes) chunk.copy(inspected.manifestBytes, inspected.actualSize);
+      for await (const chunk of entry.body) {
+        if (inspected.manifestBytes) inspected.manifestBytes.set(chunk, inspected.actualSize);
         inspected.actualSize += chunk.length;
         extractedBytes += chunk.length;
         if (!Number.isSafeInteger(inspected.actualSize) || !Number.isSafeInteger(extractedBytes)) {
-          validationError = new PersonalHomeArchiveError('resource_limit', 'Personal Home backup byte accounting overflowed');
-          return;
+          throw new PersonalHomeArchiveError('resource_limit', 'Personal Home backup byte accounting overflowed');
         }
         if (extractedBytes > capacity.availableBytes) {
-          validationError = new PersonalHomeArchiveError('resource_limit', 'Personal Home backup exceeds destination byte capacity');
-          return;
+          throw new PersonalHomeArchiveError('resource_limit', 'Personal Home backup exceeds destination byte capacity');
         }
         hash.update(chunk);
-      });
-      entry.on('error', (error) => { validationError ??= error instanceof Error ? error : new Error(String(error)); });
-      entry.on('end', () => { if (!validationError) inspected.sha256 = hash.digest('hex'); });
+      }
+      inspected.sha256 = hash.digest('hex');
     },
   });
-  if (validationError) throw validationError;
   for (const entry of entries) if (entry.actualSize !== entry.declaredSize) throw new PersonalHomeArchiveError('hash_mismatch', `Personal Home backup entry size does not match its header: ${entry.path}`);
   assertNonCollidingPersonalHomeBackupPaths(entries.map((entry) => ({ path: entry.path, kind: entry.type === 'Directory' ? 'directory' : 'file' })));
   const manifestEntry = entries.find((entry) => entry.path === 'manifest.json' && entry.type !== 'Directory');
@@ -366,9 +352,9 @@ export async function extractVerifiedPersonalHomeArchiveSnapshot(archivePath: st
   const inspection = await inspectPersonalHomeArchiveSnapshot(archivePath, capacity);
   const protect = createPersonalHomePathProtection();
   const destination = resolve(destinationDir); await mkdir(destination, { recursive: true, mode: 0o700 }); await protect(destination, 'directory');
-  await tar.extract({ file: archivePath, cwd: destination, strict: true, preservePaths: false, follow: false });
+  await tar.extract({ file: archivePath, cwd: destination, strict: true, preservePaths: false });
   const entries: ArchiveEntry[] = [];
-  await tar.list({ file: archivePath, strict: true, preservePaths: true, onReadEntry: (entry) => { entries.push({ path: entry.type === 'Directory' ? normalizePersonalHomeBackupDirectoryPath(entry.path) : entry.path, type: entry.type as ArchiveEntry['type'], declaredSize: entry.size, actualSize: entry.size }); } });
+  await tar.list({ file: archivePath, strict: true, onEntry: (entry) => { entries.push({ path: entry.type === 'Directory' ? normalizePersonalHomeBackupDirectoryPath(entry.path) : entry.path, type: entry.type as ArchiveEntry['type'], declaredSize: entry.size, actualSize: entry.size }); } });
   for (const entry of entries) {
     const file = resolve(destination, entry.path); const info = await lstat(file);
     if (entry.type === 'Directory') {

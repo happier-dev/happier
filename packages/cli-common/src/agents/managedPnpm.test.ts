@@ -323,7 +323,7 @@ describe('managedPnpm bootstrap race protection', () => {
     await expect(readFile(join(dirname(managedPnpmBinPath(testEnv)), 'dist', 'index.js'), 'utf8')).resolves.toBe('managed-pnpm-support');
   });
 
-  it('skips vendor hard-link entries while preserving regular pnpm archive files', async () => {
+  it('materializes vendor hard-link entries while preserving regular pnpm archive files', async () => {
     if (process.platform === 'win32') return;
     const deps = createManagedPnpmBoundaryDeps();
     const command = await ensureManagedPnpmCommand(testEnv, {
@@ -338,7 +338,7 @@ describe('managedPnpm bootstrap race protection', () => {
     await expect(readFile(join(dirname(managedPnpmBinPath(testEnv)), 'dist', 'index.js'), 'utf8'))
       .resolves.toBe('managed-pnpm-support');
     await expect(readFile(join(dirname(managedPnpmBinPath(testEnv)), 'dist', 'linked-package.json'), 'utf8'))
-      .rejects.toMatchObject({ code: 'ENOENT' });
+      .resolves.toBe('managed-pnpm-support');
   });
 
   it('extracts Windows zip assets in-process without requiring tar', async () => {

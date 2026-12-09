@@ -159,18 +159,10 @@ function readNativeImageJson(text: string): unknown {
 
 async function readArchiveEntries(file: string, paths: ReadonlySet<string>) {
     const found = new Map<string, Buffer>();
-    const pending: Promise<void>[] = [];
-    await listTar({ file, onReadEntry(entry) {
+    await listTar({ file, async onEntry(entry) {
         const path = entry.path.replace(/^\.\//u, '');
-        if (!paths.has(path)) { entry.resume(); return; }
-        pending.push(new Promise<void>((resolveEntry, rejectEntry) => {
-            const chunks: Buffer[] = [];
-            entry.on('data', (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
-            entry.on('error', rejectEntry);
-            entry.on('end', () => { found.set(path, Buffer.concat(chunks)); resolveEntry(); });
-        }));
+        if (paths.has(path)) found.set(path, Buffer.from(await entry.arrayBuffer()));
     } });
-    await Promise.all(pending);
     return found;
 }
 

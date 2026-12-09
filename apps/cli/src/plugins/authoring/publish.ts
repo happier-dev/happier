@@ -133,25 +133,22 @@ async function withCandidate<T>(input: PluginPublishPrepareActionInput, options:
     options.signal?.throwIfAborted();
     if (!packed.ok) return { status: 'failed', diagnostics: [...packed.diagnostics] };
     const files: PluginPublicationPrepared['files'] = [];
-    const contents = new Map<string, Buffer[]>();
+    const contents = new Map<string, string>();
     // Project the actual package sent to npm, including the pack owner's generated metadata.
-    await tar.t({ file: packed.archivePath, onentry(entry) {
+    await tar.list({ file: packed.archivePath, async onEntry(entry) {
       if (entry.type !== 'File') return;
       const path = entry.path.replace(/^package\//, '');
       files.push({ path, sizeBytes: entry.size });
       if (path === 'package.json' || path === 'README.md' || path === 'CHANGELOG.md') {
-        const chunks: Buffer[] = [];
-        contents.set(path, chunks);
-        entry.on('data', (chunk: Buffer) => chunks.push(chunk));
+        contents.set(path, Buffer.from(await entry.arrayBuffer()).toString('utf8'));
       }
     } });
-    const text = (path: string) => contents.has(path) ? Buffer.concat(contents.get(path)!).toString('utf8') : undefined;
     // Internal pack output already satisfies the package contract; this read supplies the npm document, not a second validator.
-    const manifest = JSON.parse(text('package.json')!) as PublicationCandidate['manifest'];
+    const manifest = JSON.parse(contents.get('package.json')!) as PublicationCandidate['manifest'];
     const publication: PluginPublicationMetadata = { packageName: manifest.name, version: packed.manifest.version,
       title: resolvePluginLocalizedStringV2Text(packed.manifest.displayName),
       description: packed.manifest.description === undefined ? undefined : resolvePluginLocalizedStringV2Text(packed.manifest.description),
-      keywords: manifest.keywords as string[] | undefined, readme: text('README.md'), changelog: text('CHANGELOG.md'), icon: packed.manifest.brand,
+      keywords: manifest.keywords as string[] | undefined, readme: contents.get('README.md'), changelog: contents.get('CHANGELOG.md'), icon: packed.manifest.brand,
       ...(input.publication?.iconSource ? { iconSource: input.publication.iconSource } : {}) };
     const archive = await readFile(packed.archivePath);
     const projectRoot = input.botTemplate ? input.projectRoot : packed.packageRootPath;

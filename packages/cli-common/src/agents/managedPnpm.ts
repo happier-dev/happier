@@ -88,11 +88,8 @@ async function extractManagedPnpmArchive(params: Readonly<{
       archiveName: params.archiveName,
       archivePath: params.archivePath,
       extractDir: binDir,
-      // Current pnpm release archives use hard links for duplicate package
-      // metadata. The managed executable and its support files are regular
-      // entries; ignore link entries rather than weakening the shared archive
-      // extractor's fail-closed default.
-      tarLinkPolicy: 'skip',
+      // pnpm stores load-bearing module-type package.json files as hardlinks.
+      tarLinkPolicy: 'allow-hard-links',
       signal: params.signal,
     });
 

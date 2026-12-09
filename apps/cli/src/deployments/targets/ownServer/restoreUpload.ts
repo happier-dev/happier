@@ -1,5 +1,8 @@
 import { posix } from 'node:path';
-import { Parser, type ReadEntry } from 'tar';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { createGunzip } from 'node:zlib';
+import { Parser } from 'tar';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { DeploymentRestoreDestinationV1, DeploymentRestoreNativeRequestV1, DeploymentRestoreNativeResultV1 } from '@happier-dev/deployments';
 import type { DeploymentRestoreUploadFormatV1 } from '@happier-dev/deployments/contracts/v1';
@@ -33,33 +36,62 @@ const escapesRoot = (path: string) => posix.isAbsolute(path) || path.split('/').
  * unknown type or an oversized extension header) fails too: the native tar
  * might apply it. */
 async function admitVolumeArchiveMembers(upload: AdmittedDeploymentRestoreUpload, signal: AbortSignal): Promise<void> {
-    let refused = false;
+    const refusal = () => new PluginError({ code: 'backup_integrity_failed',
+        message: 'The archive has a member that cannot be restored inside its volume' });
     const parser = new Parser({ strict: true });
-    const settled = new Promise<void>((resolve, reject) => {
-        const check = (entry: ReadEntry) => {
-            entry.resume();
-            const path = entry.path.replace(/\/+$/u, '');
-            const link = entry.linkpath;
-            if (entry.ignore || escapesRoot(path)
-                || entry.type === 'Link' && (!link || escapesRoot(link))
-                || entry.type === 'SymbolicLink' && (!link || escapesRoot(posix.join(posix.dirname(path), link))
-                    || posix.isAbsolute(link))) refused = true;
-            if (refused) reject(new Error('archive member refused'));
-        };
-        parser.on('entry', check);
-        parser.on('ignoredEntry', check);
-        parser.on('error', reject);
-        parser.on('end', () => resolve());
-    });
-    settled.catch(() => { refused = true; });
-    for await (const chunk of readUploadChunks(upload, signal)) {
-        if (refused) break;
-        parser.write(chunk);
+    const inspect = () => {
+        try {
+            for (let event = parser.next(); event; event = parser.next()) {
+                if (event.type !== 'entry') continue;
+                const { entry } = event;
+                const path = entry.path.replace(/\/+$/u, '');
+                const link = entry.linkpath;
+                if (entry.ignore || escapesRoot(path)
+                    || entry.type === 'Link' && (!link || escapesRoot(link))
+                    || entry.type === 'SymbolicLink' && (!link || escapesRoot(posix.join(posix.dirname(path), link))
+                        || posix.isAbsolute(link))) throw refusal();
+            }
+        } catch {
+            throw refusal();
+        }
+    };
+    const consume = async (archive: AsyncIterable<Uint8Array>) => {
+        for await (const chunk of archive) {
+            signal.throwIfAborted();
+            parser.push(chunk);
+            inspect();
+        }
+        parser.end();
+        inspect();
+    };
+
+    // Detect gzip before the raw parser with the same admitted bytes used for inspection.
+    const source = readUploadChunks(upload, signal);
+    const head: Buffer[] = [];
+    let headBytes = 0;
+    try {
+        while (headBytes < 2) {
+            const chunk = await source.next();
+            if (chunk.done) break;
+            head.push(chunk.value);
+            headBytes += chunk.value.length;
+        }
+        const prefix = Buffer.concat(head, headBytes);
+        async function* archive() {
+            yield prefix;
+            yield* source;
+        }
+        if (prefix[0] === 0x1f && prefix[1] === 0x8b) {
+            await pipeline(Readable.from(archive()), createGunzip(), consume, { signal }).catch(error => {
+                if (typeof error?.code === 'string' && error.code.startsWith('Z_')) throw refusal();
+                throw error;
+            });
+        } else {
+            await consume(archive());
+        }
+    } finally {
+        await source.return(undefined);
     }
-    if (!refused) parser.end();
-    await settled.catch(() => {
-        throw new PluginError({ code: 'backup_integrity_failed', message: 'The archive has a member that cannot be restored inside its volume' });
-    });
 }
 
 /** Finite transfer owns bytes and scope. The destination's actual tool/grammar

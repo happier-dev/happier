@@ -21,9 +21,9 @@ test('root release archive helper owns its exact tar dependency', async () => {
   const workspaceConfig = parseYaml(await readFile(join(repoRoot, 'pnpm-workspace.yaml'), 'utf8'));
 
   assert.match(helperSource, /from ['"]tar['"]/u);
-  assert.equal(rootManifest.devDependencies?.tar, '7.5.22');
+  assert.equal(rootManifest.devDependencies?.tar, '8.1.5');
   // pnpm owns the workspace-wide pin (the Yarn `resolutions` field moved here in 674b903c96).
-  assert.equal(workspaceConfig.overrides?.tar, '7.5.22');
+  assert.equal(workspaceConfig.overrides?.tar, '8.1.5');
 });
 
 test('packed-candidate harness owns its exact tar dependency', async () => {
@@ -44,14 +44,14 @@ test('packed-candidate harness owns its exact tar dependency', async () => {
   );
 
   assert.match(harnessSource, /from ['"]tar['"]/u);
-  assert.equal(testsManifest.devDependencies?.tar, '7.5.22');
+  assert.equal(testsManifest.devDependencies?.tar, '8.1.5');
 });
 
 async function readArchiveEntries(artifactPath) {
   const entries = [];
-  await tar.t({
+  await tar.list({
     file: artifactPath,
-    onentry: (entry) => {
+    onEntry: (entry) => {
       entries.push({
         path: entry.path,
         type: entry.type,
@@ -60,7 +60,6 @@ async function readArchiveEntries(artifactPath) {
         gid: entry.gid,
         linkpath: entry.linkpath,
       });
-      entry.resume();
     },
   });
   return entries;

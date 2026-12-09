@@ -15,11 +15,10 @@ const archivePath = process.argv[2];
 if (!archivePath) throw new Error('Usage: node registry.mjs <plugin.tgz> [port] [existing-tls-dir]');
 const archive = await readFile(resolve(archivePath));
 let packageJson;
-await tar.t({ file: resolve(archivePath), onReadEntry(entry) {
-  if (entry.path !== 'package/package.json') { entry.resume(); return; }
-  const chunks = [];
-  entry.on('data', chunk => chunks.push(chunk));
-  entry.on('end', () => { packageJson = JSON.parse(Buffer.concat(chunks).toString('utf8')); });
+await tar.list({ file: resolve(archivePath), async onEntry(entry) {
+  if (entry.path === 'package/package.json') {
+    packageJson = JSON.parse(Buffer.from(await entry.arrayBuffer()).toString('utf8'));
+  }
 } });
 if (!packageJson?.happier?.marketplaceDiscovery) throw new Error('Packed marketplace discovery projection is required');
 const discovery = packageJson.happier.marketplaceDiscovery;

@@ -113,7 +113,8 @@ export async function extractGitHubReleaseAsset(params: Readonly<{
   skipTarLinks?: boolean;
 }>): Promise<void> {
   params.signal?.throwIfAborted();
-  if (resolveReleaseArchiveFormat(params.archiveName)) {
+  const format = resolveReleaseArchiveFormat(params.archiveName);
+  if (format) {
     await mkdir(params.extractDir, { recursive: true });
     await extractArchivePayloadToDirectory({
       signal: params.signal,
@@ -123,6 +124,7 @@ export async function extractGitHubReleaseAsset(params: Readonly<{
       ...(params.archiveExtractionLimits !== undefined
         ? { limits: params.archiveExtractionLimits }
         : {}),
+      tarFilePaths: format.compression === 'zip' ? undefined : params.archiveEntries?.map((entry) => entry.archivePath),
       tarLinkPolicy: params.skipTarLinks ? 'skip' : 'reject',
     });
     if (params.archiveEntries) {

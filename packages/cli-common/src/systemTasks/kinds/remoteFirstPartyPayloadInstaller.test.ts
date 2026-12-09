@@ -310,7 +310,7 @@ describe('installRemoteFirstPartyComponent', () => {
         copyLocalDirectoryToRemote: async ({ localPath }) => {
           const { list } = await import('tar');
           let deliveredSize = 0;
-          await list({ file: join(localPath, 'payload-root.tar.gz'), onReadEntry: entry => {
+          await list({ file: join(localPath, 'payload-root.tar.gz'), onEntry: entry => {
             if (entry.path === 'payload-root/runtime-data') deliveredSize = entry.size;
           } });
           expect(deliveredSize).toBe(payloadBytes);

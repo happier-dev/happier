@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import fs from 'node:fs';
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmod, lstat, mkdtemp, mkdir, readFile, realpath, writeFile, readdir, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -101,33 +102,42 @@ describe('Personal Home backup and restore owner', () => {
     const previousUmask = process.umask(0o022);
     const observedModes: number[] = [];
     const writtenSizes: number[] = [];
-    const originalWrite = fs.write;
-    // Observe the real filesystem boundary while tar and the complete backup owner run unchanged.
-    const write = vi.spyOn(fs, 'write').mockImplementation((...args: unknown[]) => {
-      const fd = args[0];
-      const callback = args[args.length - 1];
-      if (typeof fd !== 'number' || typeof callback !== 'function') throw new Error('Unexpected filesystem write');
-      observedModes.push(fs.fstatSync(fd).mode & 0o777);
-      args[args.length - 1] = (...result: unknown[]) => {
-        writtenSizes.push(fs.fstatSync(fd).size);
-        if (interrupt && writtenSizes.length === 1) callback(Object.assign(new Error('Interrupted archive write'), { code: 'EIO' }), 0);
-        else Reflect.apply(callback, undefined, result);
-      };
-      Reflect.apply(originalWrite, fs, args);
+    const originalOpen = fs.open;
+    // Observe and interrupt the real file handle used to write the private archive.
+    const open = vi.spyOn(fs, 'open').mockImplementation(async (path, flags, mode) => {
+      const handle = await originalOpen(path, flags, mode);
+      if (flags !== 'w' || typeof path !== 'string' || dirname(dirname(path)) !== outputParent) return handle;
+      const originalWrite = handle.write;
+      vi.spyOn(handle, 'write').mockImplementation(async (...args) => {
+        observedModes.push((await handle.stat()).mode & 0o777);
+        const result = await Reflect.apply(originalWrite, handle, args);
+        writtenSizes.push((await handle.stat()).size);
+        if (interrupt && writtenSizes.length === 1) {
+          throw Object.assign(new Error('Interrupted archive write'), { code: 'EIO' });
+        }
+        return result;
+      });
+      return handle;
     });
+    syncBuiltinESMExports();
     try {
       const operation = createPersonalHomeBackup({
         layout, outputPath: join(outputParent, 'home.tar'), stagingDir: join(root, 'stage'),
         homeServerIdentityId: 'home-identity', schemaVersion: '1', happierVersion: '0',
         configuration: {}, sqlite: sqliteOk,
       });
-      if (interrupt) await expect(operation).rejects.toThrow('Interrupted archive write');
-      else await operation;
+      if (interrupt) {
+        await expect(operation).rejects.toThrow('Interrupted archive write');
+        expect(await readdir(outputParent)).toEqual([]);
+      } else {
+        await operation;
+      }
       expect(writtenSizes.some((size) => size > 0)).toBe(true);
       expect(observedModes.length).toBeGreaterThan(0);
       expect(observedModes.every((mode) => mode === 0o600)).toBe(true);
     } finally {
-      write.mockRestore();
+      open.mockRestore();
+      syncBuiltinESMExports();
       process.umask(previousUmask);
       await rm(root, { recursive: true, force: true });
     }

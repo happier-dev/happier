@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { gzipSync } from 'node:zlib';
 import { Header } from 'tar';
 import { describe, expect, it } from 'vitest';
 import { admitOwnServerRestoreUpload } from './restoreUpload';
@@ -64,11 +65,12 @@ describe('volume archive member admission', () => {
         { path: 'data/nested/sibling', type: 'SymbolicLink', linkpath: '../nested/./fixture.db' },
         { path: 'data/hard.db', type: 'Link', linkpath: 'data/nested/fixture.db' },
     ];
-    const admitArchive = async (members: readonly Member[]) => {
+    const admitArchive = async (members: readonly Member[], gzip = false) => {
         const root = await mkdtemp(join(tmpdir(), 'happier-upload-archive-'));
         try {
             const filePath = join(root, 'upload.tar');
-            await writeFile(filePath, archive(members));
+            const input = archive(members);
+            await writeFile(filePath, gzip ? gzipSync(input) : input);
             const bytes = await readFile(filePath);
             const requests: string[] = [];
             const result = await admitOwnServerRestoreUpload({ operationId: 'volume-upload-prepare',
@@ -89,8 +91,8 @@ describe('volume archive member admission', () => {
         } finally { await rm(root, { recursive: true, force: true }); }
     };
 
-    it('admits a nested archive whose links stay inside the restore root', async () => {
-        await expect(admitArchive(legitimate)).resolves.toEqual({ result: { format: 'volumeTar' }, requests: ['list'] });
+    it.each([false, true])('admits confined nested archive links (gzip: %s)', async (gzip) => {
+        await expect(admitArchive(legitimate, gzip)).resolves.toEqual({ result: { format: 'volumeTar' }, requests: ['list'] });
     });
 
     it.each<[string, Member]>([

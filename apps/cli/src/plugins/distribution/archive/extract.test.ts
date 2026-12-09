@@ -404,46 +404,46 @@ describe('extractPortableTarGzipArchive', () => {
     expect(result.inventory).toHaveLength(2);
   });
 
-  it('counts extended metadata entries against entry and per-entry byte limits', async () => {
+  it('rejects a flood of individually valid PAX records at the derived stream limit', async () => {
+    const metadata = paxRecord(`comment=${'x'.repeat(768 * 1024)}`);
     const input = await writeArchive([
-      { name: 'PaxHeader/a.txt', type: 'extended-header', body: '17 comment=value\n' },
+      { name: 'GlobalHeader/one', type: 'global-extended-header', body: metadata },
+      { name: 'GlobalHeader/two', type: 'global-extended-header', body: metadata },
       { name: 'package/a.txt', body: 'a' },
     ]);
+    const stagingParentPath = join(input.root, 'staging');
 
     await expect(extractPortableTarGzipArchive({
       archivePath: input.archivePath,
       expectedArchiveBytes: input.bytes.byteLength,
       expectedIntegrity: sriSha512(input.bytes),
-      stagingParentPath: join(input.root, 'entry-limit'),
+      stagingParentPath,
       stripRootDirectory: 'package',
-      limits: { maxEntries: 1 },
-    })).rejects.toMatchObject({ code: 'archive_limit_entries' });
-
-    await expect(extractPortableTarGzipArchive({
-      archivePath: input.archivePath,
-      expectedArchiveBytes: input.bytes.byteLength,
-      expectedIntegrity: sriSha512(input.bytes),
-      stagingParentPath: join(input.root, 'metadata-byte-limit'),
-      stripRootDirectory: 'package',
-      limits: { maxFileBytes: 16 },
-    })).rejects.toMatchObject({ code: 'archive_limit_file_bytes' });
+      limits: { maxEntries: 1, maxExpandedBytes: 1 },
+    })).rejects.toMatchObject({ code: 'archive_limit_expanded_bytes' });
+    expect(await readdir(stagingParentPath)).toEqual([]);
   });
 
-  it.each([false, true])('applies only PAX metadata within the parser buffer contract (oversized: %s)', async (oversized) => {
+  it.each([false, true])('rejects PAX metadata exceeding the parser buffer contract (oversized: %s)', async (oversized) => {
     const metadata = paxRecord('path=package/replaced.txt')
       + paxRecord(`comment=${'x'.repeat(oversized ? 1024 * 1024 : 1)}`);
     const input = await writeArchive([
       { name: 'PaxHeader/a.txt', type: 'extended-header', body: metadata },
       { name: 'package/a.txt', body: 'a' },
     ]);
-    const archive = await extractPortableTarGzipArchive({
+    const extraction = extractPortableTarGzipArchive({
       archivePath: input.archivePath,
       expectedArchiveBytes: input.bytes.byteLength,
       expectedIntegrity: sriSha512(input.bytes),
       stagingParentPath: join(input.root, 'pax-buffer-limit'),
       stripRootDirectory: 'package',
     });
-    expect(archive.inventory.map((file) => file.path)).toEqual([oversized ? 'a.txt' : 'replaced.txt']);
+    if (oversized) {
+      await expect(extraction).rejects.toMatchObject({ code: 'archive_format_invalid' });
+      return;
+    }
+    const archive = await extraction;
+    expect(archive.inventory.map((file) => file.path)).toEqual(['replaced.txt']);
     await cleanupExtractedPortableArchive(archive);
   });
 

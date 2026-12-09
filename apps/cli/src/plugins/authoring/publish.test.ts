@@ -115,8 +115,9 @@ describe('generic plugin publication', () => {
     const archive = join(fixtureInput.projectRoot, 'uploaded.tgz');
     await writeFile(archive, Buffer.from(Object.values(document._attachments as Record<string, { data: string }>)[0]!.data, 'base64'));
     const files = new Map<string, string>();
-    await tar.t({ file: archive, onentry(entry) { const chunks: Buffer[] = []; entry.on('data', (chunk: Buffer) => chunks.push(chunk));
-      entry.on('end', () => files.set(entry.path, Buffer.concat(chunks).toString('utf8'))); } });
+    await tar.list({ file: archive, async onEntry(entry) {
+      files.set(entry.path, Buffer.from(await entry.arrayBuffer()).toString('utf8'));
+    } });
     const release = JSON.parse(files.get('package/.happier-plugin/bot-template.json')!);
     expect(release).toEqual({ ...botTemplate.release, version: publication.version, changelog: publication.changelog });
     expect(JSON.parse(files.get('package/.happier-plugin/plugin.json')!)).toMatchObject({ version: publication.version,

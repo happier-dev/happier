@@ -45,7 +45,7 @@
     "@happier-dev/plugin-sdk": "0.0.0"
   },
   "devDependencies": {
-    "tar": "7.5.22",
+    "tar": "8.1.5",
     "typescript": "^5.9.2",
     "vitest": "^3.2.4"
   }
