@@ -1,13 +1,19 @@
+import {
+    AutomationSessionLifecycleEventSchema,
+    type AutomationSessionLifecycleEvent,
+} from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import type { AutomationRunLifecycleOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationRunLifecycle';
-import type { AutomationSessionLifecycleEvent } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import type { AutomationSessionLifecycleOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 
 import type { Prisma } from "@prisma/client";
 import { parseStoredSessionTurnFacts } from "@/app/session/turns/parseSessionTurnState";
+import { workflowRunSqlIdentifier } from "@/app/workflows/workflowRunAttention";
 import { resolveWorkflowRunAccessInTx } from "@/app/workflows/workflowRunAccess";
+import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import type { Tx } from "@/storage/inTx";
+import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 import { automationRunCauseSelect } from "./automationPersistenceSelect";
@@ -98,10 +104,216 @@ type CauseGraph = Readonly<{
 export type PreloadedAutomationRunCauseRow = Readonly<{ id: string }>
     & Prisma.AutomationRunGetPayload<{ select: typeof automationRunCauseSelect }>;
 
+const automationRunCauseGraphSelect = {
+    id: true,
+    originKind: true,
+    triggerId: true,
+    causeKind: true,
+    causeTriggerKind: true,
+    causeSessionLifecycleEvent: true,
+    causeSourceSessionId: true,
+    causeSourceTurnId: true,
+    causeOriginRunId: true,
+    causeRunLifecycleEvidenceJson: true,
+    causeActionEvidenceJson: true,
+} satisfies Prisma.AutomationRunSelect;
+
+type CauseGraphRow = Readonly<{
+    id: string;
+    originKind: string;
+    triggerId: string | null;
+    causeKind: string | null;
+    causeTriggerKind: string | null;
+    causeSessionLifecycleEvent: string | null;
+    causeSourceSessionId: string | null;
+    causeSourceTurnId: string | null;
+    causeOriginRunId: string | null;
+    causeRunLifecycleEvidenceJson: string | null;
+    causeActionEvidenceJson: string | null;
+    resolvedByCte?: true;
+    resolvedSessionOriginRunId?: string | null;
+    resolvedTurnInitiator?: string | null;
+    resolvedTurnWorkDepth?: number | null;
+    resolvedTurnWorkflowInvocationJson?: string | null;
+}>;
+
+let validSessionLifecycleEvents: ReadonlySet<string> | undefined;
+
+function readValidSessionLifecycleEvent(value: string | null): AutomationSessionLifecycleEvent {
+    if (value === null) throw new Error("Automation Run cause has no causeSessionLifecycleEvent");
+    validSessionLifecycleEvents ??= new Set<string>(AutomationSessionLifecycleEventSchema.options);
+    if (!validSessionLifecycleEvents.has(value)) {
+        throw new Error(`Automation Run cause has invalid causeSessionLifecycleEvent: ${value}`);
+    }
+    return value as AutomationSessionLifecycleEvent;
+}
+
+function parseRunLifecycleParentRunId(rawJson: string | null): string | null {
+    if (rawJson === null) throw new Error("Automation Run cause has no causeRunLifecycleEvidenceJson");
+    const parsed = JSON.parse(rawJson) as {
+        originRunId?: unknown;
+        source?: { kind?: unknown; runId?: unknown };
+    };
+    if (typeof parsed?.originRunId === "string" && parsed.originRunId.length > 0) {
+        return parsed.originRunId;
+    }
+    if (
+        parsed?.source?.kind === "workflow_run"
+        && typeof parsed.source.runId === "string"
+        && parsed.source.runId.length > 0
+    ) {
+        return parsed.source.runId;
+    }
+    return null;
+}
+
+function parseActionParentRunId(rawJson: string | null): string | null {
+    if (rawJson === null) throw new Error("Automation Run cause has no causeActionEvidenceJson");
+    const parsed = JSON.parse(rawJson) as { originRunId?: unknown };
+    return typeof parsed?.originRunId === "string" && parsed.originRunId.length > 0
+        ? parsed.originRunId
+        : null;
+}
+
+function causeChainDialect() {
+    return resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
+}
+
+function causeSqlEnum(
+    enumType: "AutomationRunCauseKind" | "AutomationTriggerKind" | "AutomationSessionLifecycleEvent",
+    value: string,
+): Prisma.Sql {
+    return causeChainDialect() === "postgres"
+        ? prismaRuntime.sql`CAST(${value} AS ${workflowRunSqlIdentifier(enumType)})`
+        : prismaRuntime.sql`${value}`;
+}
+
+function causeJsonText(column: Prisma.Sql, path: readonly string[]): Prisma.Sql {
+    const dialect = causeChainDialect();
+    if (dialect === "sqlite") {
+        const jsonPath = `$.${path.join(".")}`;
+        return prismaRuntime.sql`CASE WHEN json_valid(${column}) AND json_type(${column}, ${jsonPath}) = 'text' THEN json_extract(${column}, ${jsonPath}) ELSE NULL END`;
+    }
+    if (dialect === "mysql") {
+        const jsonPath = `$.${path.join(".")}`;
+        return prismaRuntime.sql`CASE WHEN JSON_VALID(${column}) AND JSON_TYPE(JSON_EXTRACT(${column}, ${jsonPath})) = 'STRING' THEN JSON_UNQUOTE(JSON_EXTRACT(${column}, ${jsonPath})) ELSE NULL END`;
+    }
+    const pgPath = `{${path.join(",")}}`;
+    return prismaRuntime.sql`CASE WHEN jsonb_typeof(${column}::jsonb #> ${pgPath}::text[]) = 'string' THEN (${column}::jsonb #>> ${pgPath}::text[]) ELSE NULL END`;
+}
+
+async function fetchCauseGraphSubtreeCteTx(
+    tx: Tx,
+    seedRunIds: readonly string[],
+): Promise<Map<string, CauseGraphRow>> {
+    const fetchedById = new Map<string, CauseGraphRow>();
+    const id = workflowRunSqlIdentifier;
+    const triggerKind = causeSqlEnum("AutomationRunCauseKind", "trigger");
+    const sessionLifecycleKind = causeSqlEnum("AutomationTriggerKind", "sessionLifecycle");
+    const runLifecycleKind = causeSqlEnum("AutomationTriggerKind", "runLifecycle");
+    const actionKind = causeSqlEnum("AutomationTriggerKind", "action");
+    const sessionArchivedEvent = causeSqlEnum("AutomationSessionLifecycleEvent", "sessionArchived");
+    const sessionStartedEvent = causeSqlEnum("AutomationSessionLifecycleEvent", "sessionStarted");
+
+    for (const chunk of portableQueryChunks({ values: seedRunIds, bindingsPerValue: 1, fixedBindings: 64 })) {
+        const rows = await tx.$queryRaw<Array<Omit<CauseGraphRow, "resolvedByCte">>>(prismaRuntime.sql`
+            WITH RECURSIVE ancestors(id) AS (
+                SELECT r.${id("id")}
+                FROM ${id("AutomationRun")} r
+                WHERE r.${id("id")} IN (${prismaRuntime.join([...chunk])})
+                UNION
+                SELECT
+                    CASE
+                        WHEN r.${id("originKind")} = 'automation'
+                            AND r.${id("causeKind")} = ${triggerKind}
+                            AND r.${id("causeTriggerKind")} = ${sessionLifecycleKind}
+                            AND r.${id("causeSessionLifecycleEvent")} = ${sessionArchivedEvent}
+                            THEN r.${id("causeOriginRunId")}
+                        WHEN r.${id("originKind")} = 'automation'
+                            AND r.${id("causeKind")} = ${triggerKind}
+                            AND r.${id("causeTriggerKind")} = ${sessionLifecycleKind}
+                            AND r.${id("causeSessionLifecycleEvent")} = ${sessionStartedEvent}
+                            THEN s.${id("originRunId")}
+                        WHEN r.${id("originKind")} = 'automation'
+                            AND r.${id("causeKind")} = ${triggerKind}
+                            AND r.${id("causeTriggerKind")} = ${sessionLifecycleKind}
+                            AND r.${id("causeSourceTurnId")} IS NOT NULL
+                            AND t.${id("initiator")} = 'workflow'
+                            AND t.${id("workflowInvocationJson")} IS NOT NULL
+                            THEN NULLIF(${causeJsonText(prismaRuntime.sql`t.${id("workflowInvocationJson")}`, ["runId"])}, '')
+                        WHEN r.${id("originKind")} = 'automation'
+                            AND r.${id("causeKind")} = ${triggerKind}
+                            AND r.${id("causeTriggerKind")} = ${runLifecycleKind}
+                            AND r.${id("causeRunLifecycleEvidenceJson")} IS NOT NULL
+                            THEN COALESCE(
+                                NULLIF(${causeJsonText(prismaRuntime.sql`r.${id("causeRunLifecycleEvidenceJson")}`, ["originRunId"])}, ''),
+                                CASE
+                                    WHEN ${causeJsonText(prismaRuntime.sql`r.${id("causeRunLifecycleEvidenceJson")}`, ["source", "kind"])} = 'workflow_run'
+                                        THEN NULLIF(${causeJsonText(prismaRuntime.sql`r.${id("causeRunLifecycleEvidenceJson")}`, ["source", "runId"])}, '')
+                                    ELSE NULL
+                                END
+                            )
+                        WHEN r.${id("originKind")} = 'automation'
+                            AND r.${id("causeKind")} = ${triggerKind}
+                            AND r.${id("causeTriggerKind")} = ${actionKind}
+                            AND r.${id("causeActionEvidenceJson")} IS NOT NULL
+                            THEN NULLIF(${causeJsonText(prismaRuntime.sql`r.${id("causeActionEvidenceJson")}`, ["originRunId"])}, '')
+                        ELSE NULL
+                    END AS id
+                FROM ancestors a
+                JOIN ${id("AutomationRun")} r ON r.${id("id")} = a.id
+                LEFT JOIN ${id("Session")} s
+                    ON r.${id("causeTriggerKind")} = ${sessionLifecycleKind}
+                    AND r.${id("causeSessionLifecycleEvent")} = ${sessionStartedEvent}
+                    AND s.${id("id")} = r.${id("causeSourceSessionId")}
+                LEFT JOIN ${id("SessionTurn")} t
+                    ON r.${id("causeTriggerKind")} = ${sessionLifecycleKind}
+                    AND r.${id("causeSessionLifecycleEvent")} NOT IN (${sessionArchivedEvent}, ${sessionStartedEvent})
+                    AND r.${id("causeSourceTurnId")} IS NOT NULL
+                    AND t.${id("sessionId")} = r.${id("causeSourceSessionId")}
+                    AND t.${id("turnId")} = r.${id("causeSourceTurnId")}
+                WHERE a.id IS NOT NULL
+            )
+            SELECT
+                r.${id("id")} AS ${id("id")},
+                r.${id("originKind")} AS ${id("originKind")},
+                r.${id("triggerId")} AS ${id("triggerId")},
+                r.${id("causeKind")} AS ${id("causeKind")},
+                r.${id("causeTriggerKind")} AS ${id("causeTriggerKind")},
+                r.${id("causeSessionLifecycleEvent")} AS ${id("causeSessionLifecycleEvent")},
+                r.${id("causeSourceSessionId")} AS ${id("causeSourceSessionId")},
+                r.${id("causeSourceTurnId")} AS ${id("causeSourceTurnId")},
+                r.${id("causeOriginRunId")} AS ${id("causeOriginRunId")},
+                r.${id("causeRunLifecycleEvidenceJson")} AS ${id("causeRunLifecycleEvidenceJson")},
+                r.${id("causeActionEvidenceJson")} AS ${id("causeActionEvidenceJson")},
+                s.${id("originRunId")} AS ${id("resolvedSessionOriginRunId")},
+                t.${id("initiator")} AS ${id("resolvedTurnInitiator")},
+                t.${id("workDepth")} AS ${id("resolvedTurnWorkDepth")},
+                t.${id("workflowInvocationJson")} AS ${id("resolvedTurnWorkflowInvocationJson")}
+            FROM ancestors a
+            JOIN ${id("AutomationRun")} r ON r.${id("id")} = a.id
+            LEFT JOIN ${id("Session")} s
+                ON r.${id("causeTriggerKind")} = ${sessionLifecycleKind}
+                AND r.${id("causeSessionLifecycleEvent")} = ${sessionStartedEvent}
+                AND s.${id("id")} = r.${id("causeSourceSessionId")}
+            LEFT JOIN ${id("SessionTurn")} t
+                ON r.${id("causeTriggerKind")} = ${sessionLifecycleKind}
+                AND r.${id("causeSessionLifecycleEvent")} NOT IN (${sessionArchivedEvent}, ${sessionStartedEvent})
+                AND r.${id("causeSourceTurnId")} IS NOT NULL
+                AND t.${id("sessionId")} = r.${id("causeSourceSessionId")}
+                AND t.${id("turnId")} = r.${id("causeSourceTurnId")}
+        `);
+        for (const row of rows) {
+            fetchedById.set(row.id, { ...row, resolvedByCte: true });
+        }
+    }
+    return fetchedById;
+}
+
 /**
- * Walks immutable Run cause links level-by-level in O(D) batched queries across
- * all supplied root IDs, keeping cycle protection and exact host-stamped turn
- * causality semantics.
+ * Walks immutable Run cause links via a single dialect-neutral recursive CTE
+ * (with zero giant action-union Zod parsing), keeping exact cycle protection
+ * and host-stamped turn causality semantics.
  */
 async function readAutomationRunCauseGraphTx(
     tx: Tx,
@@ -112,33 +324,45 @@ async function readAutomationRunCauseGraphTx(
     const triggerIdByRunId = new Map<string, string>();
     const parentByRunId = new Map<string, string | null>();
     const sessionLifecycleEvents = new Set<AutomationSessionLifecycleEvent>();
-    const preloadedById = new Map(preloadedRuns.map(run => [run.id, run] as const));
+    const knownRowsById = new Map<string, CauseGraphRow>(
+        preloadedRuns.map((run) => [run.id, run] as const),
+    );
+    const queriedMissingIds = new Set<string>();
+    const supportsRecursiveCte = typeof tx.$queryRaw === "function";
     let frontier = [...new Set(initialRunIds)];
 
     while (frontier.length > 0) {
-        const batch = frontier.filter(id => !visitedRunIds.has(id));
+        const batch = frontier.filter((id) => !visitedRunIds.has(id));
         if (batch.length === 0) break;
         for (const id of batch) visitedRunIds.add(id);
 
-        const runs: PreloadedAutomationRunCauseRow[] = [];
         const missingIds: string[] = [];
         for (const id of batch) {
-            const preloaded = preloadedById.get(id);
-            if (preloaded) runs.push(preloaded);
-            else missingIds.push(id);
+            if (!knownRowsById.has(id) && !queriedMissingIds.has(id)) {
+                missingIds.push(id);
+            }
         }
-        if (missingIds.length === 1) {
-            const single = await tx.automationRun.findUnique({
-                where: { id: missingIds[0]! },
-                select: { id: true, ...automationRunCauseSelect },
-            });
-            if (single) runs.push(single);
-        } else if (missingIds.length > 1) {
-            for (const chunk of portableQueryChunks({ values: missingIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-                runs.push(...await tx.automationRun.findMany({
-                    where: { id: { in: [...chunk] } },
-                    select: { id: true, ...automationRunCauseSelect },
-                }));
+        if (missingIds.length > 0) {
+            for (const id of missingIds) queriedMissingIds.add(id);
+            if (supportsRecursiveCte) {
+                const fetched = await fetchCauseGraphSubtreeCteTx(tx, missingIds);
+                for (const [id, row] of fetched) {
+                    if (!knownRowsById.has(id)) knownRowsById.set(id, row);
+                }
+            } else if (missingIds.length === 1) {
+                const single = await tx.automationRun.findUnique({
+                    where: { id: missingIds[0]! },
+                    select: automationRunCauseGraphSelect,
+                });
+                if (single) knownRowsById.set(single.id, single);
+            } else {
+                for (const chunk of portableQueryChunks({ values: missingIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                    const found = await tx.automationRun.findMany({
+                        where: { id: { in: [...chunk] } },
+                        select: automationRunCauseGraphSelect,
+                    });
+                    for (const row of found) knownRowsById.set(row.id, row);
+                }
             }
         }
 
@@ -146,52 +370,91 @@ async function readAutomationRunCauseGraphTx(
         const pendingTurnLookups: Array<Readonly<{ runId: string; sessionId: string; turnId: string }>> = [];
         const pendingSessionLookups: Array<Readonly<{ runId: string; sessionId: string }>> = [];
 
-        for (const run of runs) {
-            const cause = decodeAutomationRunCause(run);
-            if (cause !== null && cause.kind !== "manual" && cause.triggerId !== undefined) {
-                triggerIdByRunId.set(run.id, cause.triggerId);
+        for (const id of batch) {
+            const run = knownRowsById.get(id);
+            if (!run) continue;
+            if (run.originKind === "direct") {
+                parentByRunId.set(run.id, null);
+                continue;
             }
-            if (cause?.kind === "trigger" && cause.triggerKind === "sessionLifecycle") {
-                const evidence = cause.evidence;
-                sessionLifecycleEvents.add(evidence.event);
-                if (evidence.event === "sessionArchived") {
-                    const nextId = evidence.originRunId ?? null;
+            if (run.originKind !== "automation" || run.causeKind === null) {
+                throw new Error("Automation Run has invalid origin correspondence");
+            }
+            if (run.causeKind === "manual") {
+                parentByRunId.set(run.id, null);
+                continue;
+            }
+            if (run.causeKind === "conversation") {
+                if (run.triggerId !== null) triggerIdByRunId.set(run.id, run.triggerId);
+                parentByRunId.set(run.id, null);
+                continue;
+            }
+            if (run.triggerId === null) throw new Error("Automation Run cause has no triggerId");
+            triggerIdByRunId.set(run.id, run.triggerId);
+
+            if (run.causeTriggerKind === "sessionLifecycle") {
+                const event = readValidSessionLifecycleEvent(run.causeSessionLifecycleEvent);
+                if (run.causeSourceSessionId === null) {
+                    throw new Error("Automation Run cause has no causeSourceSessionId");
+                }
+                sessionLifecycleEvents.add(event);
+                if (event === "sessionArchived") {
+                    const nextId = run.causeOriginRunId ?? null;
                     parentByRunId.set(run.id, nextId);
                     if (nextId !== null && !visitedRunIds.has(nextId)) nextFrontier.add(nextId);
-                } else if ("sourceTurnId" in evidence && evidence.sourceTurnId !== undefined) {
-                    pendingTurnLookups.push({
-                        runId: run.id,
-                        sessionId: evidence.sourceSessionId,
-                        turnId: evidence.sourceTurnId,
-                    });
-                } else if (evidence.event === "sessionStarted") {
-                    pendingSessionLookups.push({ runId: run.id, sessionId: evidence.sourceSessionId });
+                } else if (event === "sessionStarted") {
+                    if (run.resolvedByCte) {
+                        const nextId = run.resolvedSessionOriginRunId ?? null;
+                        parentByRunId.set(run.id, nextId);
+                        if (nextId !== null && !visitedRunIds.has(nextId)) nextFrontier.add(nextId);
+                    } else {
+                        pendingSessionLookups.push({ runId: run.id, sessionId: run.causeSourceSessionId });
+                    }
+                } else if (run.causeSourceTurnId !== null) {
+                    if (run.resolvedByCte) {
+                        const nextId = run.resolvedTurnInitiator === "workflow"
+                            ? (parseStoredSessionTurnFacts({
+                                initiator: run.resolvedTurnInitiator,
+                                workDepth: Number(run.resolvedTurnWorkDepth ?? 0),
+                                workflowInvocationJson: run.resolvedTurnWorkflowInvocationJson ?? null,
+                            }).workflowInvocation?.runId ?? null)
+                            : null;
+                        parentByRunId.set(run.id, nextId);
+                        if (nextId !== null && !visitedRunIds.has(nextId)) nextFrontier.add(nextId);
+                    } else {
+                        pendingTurnLookups.push({
+                            runId: run.id,
+                            sessionId: run.causeSourceSessionId,
+                            turnId: run.causeSourceTurnId,
+                        });
+                    }
                 } else {
                     parentByRunId.set(run.id, null);
                 }
-            } else if (cause?.kind === "trigger" && cause.triggerKind === "runLifecycle") {
-                const nextId = cause.evidence.originRunId
-                    ?? (cause.evidence.source.kind === "workflow_run" ? cause.evidence.source.runId : null);
+            } else if (run.causeTriggerKind === "runLifecycle") {
+                const nextId = parseRunLifecycleParentRunId(run.causeRunLifecycleEvidenceJson);
                 parentByRunId.set(run.id, nextId);
                 if (nextId !== null && !visitedRunIds.has(nextId)) nextFrontier.add(nextId);
-            } else if (cause?.kind === "trigger" && cause.triggerKind === "action") {
-                const nextId = cause.evidence.originRunId ?? null;
+            } else if (run.causeTriggerKind === "action") {
+                const nextId = parseActionParentRunId(run.causeActionEvidenceJson);
                 parentByRunId.set(run.id, nextId);
                 if (nextId !== null && !visitedRunIds.has(nextId)) nextFrontier.add(nextId);
-            } else {
+            } else if (run.causeTriggerKind === "schedule" || run.causeTriggerKind === "pluginEvent") {
                 parentByRunId.set(run.id, null);
+            } else {
+                throw new Error("Automation trigger cause has no valid trigger kind");
             }
         }
 
         if (pendingTurnLookups.length > 0) {
-            const uniqueTurnKeys = [...new Map(pendingTurnLookups.map(item => [
+            const uniqueTurnKeys = [...new Map(pendingTurnLookups.map((item) => [
                 JSON.stringify([item.sessionId, item.turnId]),
                 { sessionId: item.sessionId, turnId: item.turnId },
             ] as const)).values()];
             const originByTurnKey = new Map<string, string | null>();
             for (const chunk of portableQueryChunks({ values: uniqueTurnKeys, bindingsPerValue: 2, fixedBindings: 1 })) {
                 const turns = await tx.sessionTurn.findMany({
-                    where: { OR: chunk.map(key => ({ sessionId: key.sessionId, turnId: key.turnId })) },
+                    where: { OR: chunk.map((key) => ({ sessionId: key.sessionId, turnId: key.turnId })) },
                     select: { sessionId: true, turnId: true, initiator: true, workDepth: true, workflowInvocationJson: true },
                 });
                 for (const turn of turns) {
@@ -210,7 +473,7 @@ async function readAutomationRunCauseGraphTx(
         }
 
         if (pendingSessionLookups.length > 0) {
-            const uniqueSessionIds = [...new Set(pendingSessionLookups.map(item => item.sessionId))];
+            const uniqueSessionIds = [...new Set(pendingSessionLookups.map((item) => item.sessionId))];
             const originBySessionId = new Map<string, string | null>();
             for (const chunk of portableQueryChunks({ values: uniqueSessionIds, bindingsPerValue: 1, fixedBindings: 1 })) {
                 const sessions = await tx.session.findMany({

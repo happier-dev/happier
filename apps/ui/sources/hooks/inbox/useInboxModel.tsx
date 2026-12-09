@@ -67,6 +67,8 @@ import { projectExpectedHealthNotice } from '@/sync/domains/artifacts/projectExp
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { openInboxMachineSignInTarget, useInboxMachineSignInItems } from './useInboxMachineSignInItems';
 import { retainManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
+import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { isActionApprovalRequiredForAccount } from '@/sync/domains/settings/actionsSettings';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { readManagedLaunchName } from '@/components/approvals/approvalReferenceReading';
 import type { InboxMachineSignInItem, InboxMachineSignInTarget } from '@/components/inbox/inboxItems';
@@ -160,34 +162,114 @@ const executeInboxTriage = (actionId: Parameters<typeof executeInboxAction>[0], 
     });
 
 const NO_SIGN_IN_ROWS: readonly Readonly<{ item: InboxMachineSignInItem; name: string | null }>[] = Object.freeze([]);
+const NO_MANAGED_IDS: readonly string[] = Object.freeze([]);
 
-/** Sign-in occurrences carry an exact address. The inventory owner can reuse an already admitted row. */
-function useInboxMachineSignInRows(items: readonly InboxMachineSignInItem[], lifetime: ServerAccountScopeLifetime | null) {
+/** Sign-in occurrences carry an exact address. Reuse one shared inventory subscription before exact reads. */
+export function useInboxMachineSignInRows(items: readonly InboxMachineSignInItem[], lifetime: ServerAccountScopeLifetime | null) {
     const presented = useLayoutPresentationActive();
     const serverId = lifetime?.scope.serverId;
     const scopeServerId = serverId && (resolveServerProfileScopeIdForIdentifier(serverId) || serverId);
     const homeId = scopeServerId ? getServerProfileById(scopeServerId)?.serverIdentityId : undefined;
-    const managedIdsKey = JSON.stringify([...new Set(items.flatMap(item =>
-        item.machine.homeId === homeId ? [item.machine.id] : []))].sort());
+    const managedIdsKey = React.useMemo(() => {
+        if (!homeId || items.length === 0) return '';
+        const ids = [...new Set(items.flatMap(item =>
+            item.machine.homeId === homeId ? [item.machine.id] : []))].sort();
+        return ids.length === 0 ? '' : ids.join('\0');
+    }, [items, homeId]);
     const [names, setNames] = React.useState<Readonly<{
         lifetime: ServerAccountScopeLifetime;
         homeId: string;
         byManagedId: ReadonlyMap<string, string | null>;
     }> | null>(null);
     React.useEffect(() => {
-        if (!presented || !homeId || !lifetime?.isCurrent()) return;
-        const managedIds: string[] = JSON.parse(managedIdsKey);
-        const reads = managedIds.map(managedId => retainManagedMachineInventory(lifetime, entry => {
-            const machine = entry.machines.find(row => row.id === managedId && row.homeId === homeId);
-            const name = readManagedLaunchName(machine) ?? null;
+        if (!presented || !homeId || !scopeServerId || !lifetime?.isCurrent() || managedIdsKey === '') return;
+        const managedIds = managedIdsKey ? managedIdsKey.split('\0') : NO_MANAGED_IDS;
+        const managedIdSet = new Set(managedIds);
+        let disposed = false;
+        let batching = false;
+        const exactReads = new Map<string, ReturnType<typeof retainManagedMachineInventory>>();
+        const exactNames = new Map<string, string | null>();
+        let sharedMachinesById = new Map<string, ManagedMachineV1>();
+
+        const publishNames = () => {
+            if (disposed || batching) return;
             setNames(previous => {
                 const priorNames = previous?.lifetime === lifetime && previous.homeId === homeId ? previous.byManagedId : undefined;
-                if (priorNames?.get(managedId) === name) return previous;
-                return { lifetime, homeId, byManagedId: new Map(priorNames).set(managedId, name) };
+                let changed = !priorNames || priorNames.size !== managedIds.length;
+                const nextNames = new Map<string, string | null>();
+                for (const managedId of managedIds) {
+                    const sharedMachine = sharedMachinesById.get(managedId);
+                    const name = sharedMachine !== undefined
+                        ? readManagedLaunchName(sharedMachine) ?? null
+                        : (exactNames.get(managedId) ?? null);
+                    nextNames.set(managedId, name);
+                    if (!changed && priorNames?.get(managedId) !== name) changed = true;
+                }
+                if (!changed) return previous;
+                return { lifetime, homeId, byManagedId: nextNames };
             });
-        }, { managedId }));
-        return () => { for (const read of reads) read.dispose(); };
-    }, [presented, lifetime, homeId, managedIdsKey]);
+        };
+
+        const openExactRead = (managedId: string) => {
+            if (exactReads.has(managedId) || !lifetime.isCurrent()) return;
+            exactReads.set(managedId, retainManagedMachineInventory(lifetime, exactEntry => {
+                if (disposed) return;
+                const machine = exactEntry.machines.find(row => row.id === managedId && row.homeId === homeId);
+                const nextName = readManagedLaunchName(machine) ?? null;
+                if (exactNames.get(managedId) === nextName) return;
+                exactNames.set(managedId, nextName);
+                publishNames();
+            }, { managedId }));
+        };
+
+        // Respect explicit approval policy for exact managed-machine reads; otherwise
+        // satisfy all own-fleet sign-ins through one shared inventory subscription.
+        if (isActionApprovalRequiredForAccount('machines.managed.get', { surface: 'ui' }, {
+            serverId: scopeServerId,
+            accountId: lifetime.scope.accountId,
+        })) {
+            batching = true;
+            for (const managedId of managedIds) openExactRead(managedId);
+            batching = false;
+            publishNames();
+            return () => {
+                disposed = true;
+                for (const exactRead of exactReads.values()) exactRead.dispose();
+                exactReads.clear();
+            };
+        }
+
+        const sharedRead = retainManagedMachineInventory(lifetime, entry => {
+            if (disposed) return;
+            const matched = new Map<string, ManagedMachineV1>();
+            for (const row of entry.machines) {
+                if (row.homeId === homeId && managedIdSet.has(row.id)) matched.set(row.id, row);
+            }
+            sharedMachinesById = matched;
+            for (const [managedId, exactRead] of exactReads) {
+                if (matched.has(managedId)) {
+                    exactRead.dispose();
+                    exactReads.delete(managedId);
+                    exactNames.delete(managedId);
+                }
+            }
+            batching = true;
+            if (entry.status !== 'loading') {
+                for (const managedId of managedIds) {
+                    if (!matched.has(managedId)) openExactRead(managedId);
+                }
+            }
+            batching = false;
+            publishNames();
+        });
+
+        return () => {
+            disposed = true;
+            sharedRead.dispose();
+            for (const exactRead of exactReads.values()) exactRead.dispose();
+            exactReads.clear();
+        };
+    }, [presented, lifetime, homeId, scopeServerId, managedIdsKey]);
     const previous = React.useRef(NO_SIGN_IN_ROWS);
     return React.useMemo(() => {
         if (items.length === 0) return previous.current = NO_SIGN_IN_ROWS;

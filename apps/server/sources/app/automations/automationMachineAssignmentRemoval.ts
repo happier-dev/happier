@@ -1,29 +1,61 @@
-import type { Tx } from "@/storage/inTx";
-import { TransactionReplayRequiredError } from "@/storage/inTx";
-import { assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication } from "@/app/changes/markAccountChanged";
+import { afterTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import {
+    assertAccountChangePublicationAudienceInTx,
+    beforeAccountChangePublication,
+    markAccountProjectionChanges,
+    markAccountsChanged,
+    type AccountChangePublication,
+} from "@/app/changes/markAccountChanged";
 
 import {
     emitAutomationAssignmentMutationAfterTx,
     ensureAutomationEventCatalogStateTx,
-    markAutomationChangedTx,
 } from "./automationCrudService";
-import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { acquireAccountSessionOwnerMetadataFencesInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { getWorkflowPublicationAudienceInTx, type WorkflowPublicationScope, type WorkflowPublicationAudience } from "@/app/workflows/workflowPublicationAudience";
-import type { AccountEncryptionInconsistencyReason } from "@/app/encryption/accountContentKeyAdmission";
+import {
+    deriveAccountEncryptionCurrentnessFromRow,
+    type AccountEncryptionInconsistencyReason,
+} from "@/app/encryption/accountContentKeyAdmission";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { readManagedWakeControllerPublicationAccountIdsInTx } from "@/app/machines/managed/managedWakeAvailability";
 import { cancelWorkflowRunTx, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
+import { publishQueuedAutomationRuleMachineWakesInTx } from "@/app/workflows/workflowRunMachineRouting";
+import { resolveArtifactAudienceInTx } from "@/app/artifacts/artifactAccessService";
+import { isHomeMonitorTrigger } from "@/app/workers/homeMonitorStorage";
+import { publishHomeMonitorWake } from "@/app/workers/homeMonitorWake";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/portableQueryChunks";
+import { AUTOMATION_RUN_CANCELLED_AFTER_DISPATCH_PERMITTED_CAUSE_V1 } from "@happier-dev/protocol/plugins/events/hostReferencesV1";
+import {
+    projectAutomationActionIndexRows,
+    readAutomationActionWorkflowRevisionsInTx,
+    type AutomationActionIndexDefinition,
+} from "./automationActionIndex";
+import {
+    emitAutomationRunTransition,
+    emitAutomationUpsert,
+    markAutomationRunSummariesChangedTx,
+} from "./automationChangePublisher";
 import { automationListItemSelect, automationRunItemSelect } from "./automationPersistenceSelect";
 import { projectAutomationPullRequestWatches } from "./automationPullRequestWatch";
+import { isAutomationCauseRow, projectAutomationOriginRun } from "./automationRunCauseCodec";
+import { occupiesAutomationRuleSlot } from "./automationRunClaimEligibility";
+import { advanceAutomationScheduleCursorAfterTerminalRunTx } from "./automationRunQueueService";
+import { markSharedWorkflowTriggerSummariesChangedInTx } from "./automationSharedWorkflowSummaries";
 import {
     AUTOMATION_RUN_TERMINAL_STATES,
+    projectAutomationRunState,
     type AutomationListItem,
+    type AutomationRunItem,
 } from "./automationTypes";
 import { settleAutomationReplyHandoffsForRevokedMachineTx } from "./automationReplyHandoffService";
+import {
+    getSessionReviewProjectionIdForRun,
+    invalidateSessionReviewProjectionForRunInTx,
+} from "./sessionReviewProjectionInvalidation";
 
 export type AutomationMachineAssignmentRemovalResult = Readonly<{
     /** Live definitions whose ordinary assignment was removed or derived controller became unavailable. */
@@ -60,6 +92,9 @@ async function machineAssignmentRemovalPublicationScope(tx: Tx,
     return { contentAccountIds, scope: { accountId: params.accountId, additionalAccountIds,
         automationIds: definitions.map(row => row.id), runIds: runs.map(row => row.id),
         machineTargets: contentAccountIds.map(accountId => ({ accountId, machineId: params.machineId })),
+        // Permanent machine revocation settles stranded Runs with `cause: "permanent_target_loss"`,
+        // which never retires legacy pending-input target Sessions.
+        includeLegacyPendingInputSessions: false,
     } };
 }
 
@@ -117,6 +152,7 @@ export async function readAutomationMachinesAssignmentRemovalPublicationAudience
         automationIds: [...new Set(definitions.map(row => row.id))],
         runIds: [...new Set(runs.map(row => row.id))],
         machineTargets,
+        includeLegacyPendingInputSessions: false,
     });
 }
 
@@ -225,16 +261,7 @@ export async function removeAutomationMachineAssignmentsTx(
     // unconditionally — including when no current definition assignment
     // remains — because stranded-Run settlement below is independent of
     // definition-assignment presence and is not optional.
-    const accountModes = new Map<string, "plain" | "e2ee">();
-    for (const accountId of census.contentAccountIds) {
-        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(params.tx, accountId, "content");
-        if (accountFence.status !== "ready") {
-            throw new AutomationMachineAssignmentRemovalFenceUnavailableError(
-                accountFence.status === "account_not_found" ? "account_not_found" : accountFence.reason,
-            );
-        }
-        accountModes.set(accountId, accountFence.account.currentness.encryptionMode);
-    }
+    const accountModes = await acquireAccountEncryptionModesBatchInTx(params.tx, census.contentAccountIds);
 
     // The canonical machine writer is deliberately invoked here rather than
     // by the caller before this composition. That preserves the required lock
@@ -407,47 +434,240 @@ export async function removeAutomationMachineAssignmentsTx(
         }
     }
 
-    for (const item of liveAffected) {
-        const disabled = disabledIdSet.has(item.automationId);
-        // Derive the committed definition state from the pre-mutation row plus
-        // our exact in-tx updates, preserving PR watch deadline projection.
-        const publishedRow = projectAutomationPullRequestWatches({
-            ...item.raw,
-            enabled: disabled ? false : item.raw.enabled,
-            updatedAt: now,
-            triggers: disabled
-                ? item.raw.triggers.map((trigger) => (
-                    trigger.kind === "schedule" && trigger.deletedAt === null
-                        ? { ...trigger, nextRunAt: null }
-                        : trigger
-                ))
-                : item.raw.triggers,
+    if (liveAffected.length > 0) {
+        const publishedEntries = liveAffected.map((item) => {
+            const disabled = disabledIdSet.has(item.automationId);
+            // Derive the committed definition state from the pre-mutation row plus
+            // our exact in-tx updates, preserving PR watch deadline projection.
+            const publishedRow = projectAutomationPullRequestWatches({
+                ...item.raw,
+                enabled: disabled ? false : item.raw.enabled,
+                updatedAt: now,
+                triggers: disabled
+                    ? item.raw.triggers.map((trigger) => (
+                        trigger.kind === "schedule" && trigger.deletedAt === null
+                            ? { ...trigger, nextRunAt: null }
+                            : trigger
+                    ))
+                    : item.raw.triggers,
+            });
+            return { item, publishedRow };
         });
-        const cursor = await markAutomationChangedTx(params.tx, {
-            accountId: item.accountId,
-            automationId: item.automationId,
-            publication: {
-                previous: item.previous as Parameters<typeof markAutomationChangedTx>[1]["publication"] extends { previous?: infer P } ? P : never,
-                current: publishedRow as Parameters<typeof markAutomationChangedTx>[1]["publication"] extends { current?: infer C } ? C : never,
-            },
-        });
-        emitAutomationAssignmentMutationAfterTx({
-            tx: params.tx,
-            accountId: item.accountId,
-            automation: publishedRow as unknown as AutomationListItem,
-            cursor,
-            previousAssignments: item.removed,
-        });
+
+        // Batch shared workflow trigger summary invalidations across all affected definitions.
+        const sharedWorkflowAutomationIds = publishedEntries
+            .filter(({ item, publishedRow }) =>
+                item.previous.workflowDefinitionId != null || publishedRow.workflowDefinitionId != null)
+            .map(({ item }) => item.automationId);
+        if (sharedWorkflowAutomationIds.length > 0) {
+            await markSharedWorkflowTriggerSummariesChangedInTx(params.tx, sharedWorkflowAutomationIds);
+        }
+
+        // Coalesce AccountChange writes by deploymentEnvironmentId so N affected
+        // definitions perform O(1) batched Account/AccountChange mutations.
+        const cursorByAutomationKey = new Map<string, AccountChangePublication>();
+        const entriesByEnvironment = new Map<string | null, typeof publishedEntries>();
+        for (const entry of publishedEntries) {
+            const environmentId = (entry.publishedRow ?? entry.item.previous).deploymentEnvironmentId ?? null;
+            const group = entriesByEnvironment.get(environmentId);
+            if (group) group.push(entry);
+            else entriesByEnvironment.set(environmentId, [entry]);
+        }
+        for (const [environmentId, group] of entriesByEnvironment) {
+            const recipientsByEntity = new Map<string, string[]>();
+            for (const { item } of group) {
+                const list = recipientsByEntity.get(item.automationId);
+                if (list) {
+                    if (!list.includes(item.accountId)) list.push(item.accountId);
+                } else {
+                    recipientsByEntity.set(item.automationId, [item.accountId]);
+                }
+            }
+            const publications = await markAccountProjectionChanges(
+                params.tx,
+                "automation",
+                recipientsByEntity,
+                { deploymentSavedCheckEnvironmentId: environmentId },
+            );
+            // `markAccountProjectionChanges` resolves publications sorted by (accountId ASC, cursor ASC),
+            // where each Account's cursors are allocated in entityId ASC order.
+            const sortedPairs: Array<Readonly<{ accountId: string; entityId: string }>> = [];
+            for (const entityId of [...recipientsByEntity.keys()].sort()) {
+                for (const accountId of [...new Set(recipientsByEntity.get(entityId)!)].sort()) {
+                    sortedPairs.push({ accountId, entityId });
+                }
+            }
+            sortedPairs.sort((left, right) => left.accountId < right.accountId ? -1
+                : left.accountId > right.accountId ? 1
+                    : left.entityId < right.entityId ? -1
+                        : left.entityId > right.entityId ? 1 : 0);
+            for (let i = 0; i < sortedPairs.length; i += 1) {
+                const pair = sortedPairs[i]!;
+                cursorByAutomationKey.set(`${pair.accountId}\0${pair.entityId}`, publications[i]!);
+            }
+        }
+
+        // Batch action-index workflow revision reads across all affected definitions once.
+        const actionIndexDefs: AutomationActionIndexDefinition[] = [];
+        for (const { item, publishedRow } of publishedEntries) {
+            actionIndexDefs.push(
+                item.previous as unknown as AutomationActionIndexDefinition,
+                publishedRow as unknown as AutomationActionIndexDefinition,
+            );
+        }
+        const actionRevisions = await readAutomationActionWorkflowRevisionsInTx(params.tx, actionIndexDefs);
+        const audienceByWorkflowId = new Map<string, readonly string[]>();
+        const resolveAudienceCached = async (workflowId: string) => {
+            let audience = audienceByWorkflowId.get(workflowId);
+            if (!audience) {
+                audience = await resolveArtifactAudienceInTx(params.tx, workflowId);
+                audienceByWorkflowId.set(workflowId, audience);
+            }
+            return audience;
+        };
+
+        let homeMonitorChanged = false;
+        const homeTriggersSignature = (item: Pick<AutomationListItemRow, "enabled" | "triggers">) =>
+            item.enabled
+                ? item.triggers.filter(isHomeMonitorTrigger).map((trigger) => `${trigger.id}:${trigger.revision}`).join(",")
+                : "";
+
+        for (const { item, publishedRow } of publishedEntries) {
+            const ownerCursor = cursorByAutomationKey.get(`${item.accountId}\0${item.automationId}`)!;
+            const prevDef = item.previous as unknown as AutomationActionIndexDefinition;
+            const currDef = publishedRow as unknown as AutomationActionIndexDefinition;
+            const oldOwn = projectAutomationActionIndexRows(prevDef, actionRevisions);
+            const newOwn = projectAutomationActionIndexRows(currDef, actionRevisions);
+            const ownIndexChanged = JSON.stringify(oldOwn) !== JSON.stringify(newOwn);
+
+            afterTx(params.tx, () => emitAutomationUpsert({
+                accountId: item.accountId,
+                automation: currDef,
+                cursor: ownerCursor.resolveCursor(),
+                ...(ownIndexChanged ? { actionIndex: { automationId: item.automationId, rows: newOwn } } : {}),
+            }));
+
+            const oldShared = projectAutomationActionIndexRows(prevDef, actionRevisions, true);
+            const newShared = projectAutomationActionIndexRows(currDef, actionRevisions, true);
+            if (JSON.stringify(oldShared) !== JSON.stringify(newShared)) {
+                const oldWorkflowId = oldShared.length ? prevDef.workflowDefinitionId : null;
+                const newWorkflowId = newShared.length ? currDef.workflowDefinitionId : null;
+                const oldAudience = oldWorkflowId ? await resolveAudienceCached(oldWorkflowId) : [];
+                const newAudience = newWorkflowId === oldWorkflowId
+                    ? oldAudience
+                    : newWorkflowId ? await resolveAudienceCached(newWorkflowId) : [];
+                const previousSet = new Set(oldAudience);
+                const currentSet = new Set(newAudience);
+                const recipients = [...new Set([...oldAudience, ...newAudience])].filter((id) => id !== item.accountId);
+                const changes = recipients.flatMap((recipientAccountId) => {
+                    const before = previousSet.has(recipientAccountId) ? oldShared : [];
+                    const rows = currentSet.has(recipientAccountId) ? newShared : [];
+                    return JSON.stringify(before) === JSON.stringify(rows) ? [] : [{ accountId: recipientAccountId, rows }];
+                });
+                if (changes.length > 0) {
+                    const sharedCursors = await markAccountsChanged(params.tx, {
+                        accountIds: changes.map((change) => change.accountId),
+                        kind: "artifact",
+                        entityId: newWorkflowId ?? oldWorkflowId!,
+                    });
+                    const sharedCursorByAccountId = new Map(sharedCursors.map((cursor) => [cursor.accountId, cursor]));
+                    for (const change of changes) {
+                        const sharedCursor = sharedCursorByAccountId.get(change.accountId)!;
+                        afterTx(params.tx, () => emitAutomationUpsert({
+                            accountId: change.accountId,
+                            automation: currDef,
+                            cursor: sharedCursor.resolveCursor(),
+                            actionIndex: { automationId: item.automationId, rows: change.rows },
+                        }));
+                    }
+                }
+            }
+
+            if (!homeMonitorChanged && homeTriggersSignature(item.raw) !== homeTriggersSignature({
+                enabled: disabledIdSet.has(item.automationId) ? false : item.raw.enabled,
+                triggers: item.raw.triggers,
+            })) {
+                homeMonitorChanged = true;
+            }
+
+            emitAutomationAssignmentMutationAfterTx({
+                tx: params.tx,
+                accountId: item.accountId,
+                automation: publishedRow as unknown as AutomationListItem,
+                cursor: ownerCursor,
+                previousAssignments: item.removed,
+            });
+        }
+
+        if (homeMonitorChanged) afterTx(params.tx, publishHomeMonitorWake);
     }
 
-    for (const [accountId, accountEncryptionMode] of accountModes) {
-        await settleRunsStrandedByDurableMachineLossTx({ tx: params.tx, accountId,
-            machineId: params.machineId, accountEncryptionMode });
-        await settleAutomationReplyHandoffsForRevokedMachineTx({ tx: params.tx, accountId,
-            machineId: params.machineId, now });
+    const knownMaxConcurrentRunsByAutomationId = new Map<string, number | null>();
+    for (const [automationId, raw] of rawAutomationsById) {
+        knownMaxConcurrentRunsByAutomationId.set(automationId, raw.maxConcurrentRuns);
+    }
+    await settleRunsStrandedByDurableMachineLossTx({
+        tx: params.tx,
+        accountModes,
+        machineId: params.machineId,
+        now,
+        knownMaxConcurrentRunsByAutomationId,
+    });
+    for (const accountId of accountModes.keys()) {
+        await settleAutomationReplyHandoffsForRevokedMachineTx({
+            tx: params.tx,
+            accountId,
+            machineId: params.machineId,
+            now,
+        });
     }
 
     return { affectedAutomationIds, disabledAutomationIds };
+}
+
+async function acquireAccountEncryptionModesBatchInTx(
+    tx: Tx,
+    accountIds: readonly string[],
+): Promise<Map<string, "plain" | "e2ee">> {
+    const sortedIds = [...new Set(accountIds)].sort();
+    const accountModes = new Map<string, "plain" | "e2ee">();
+    if (sortedIds.length === 0) return accountModes;
+    const present = await acquireAccountSessionOwnerMetadataFencesInTx(tx, sortedIds, "content");
+    if (present.length !== sortedIds.length) {
+        throw new AutomationMachineAssignmentRemovalFenceUnavailableError("account_not_found");
+    }
+    const accountById = new Map<string, {
+        id: string;
+        publicKey: string | null;
+        encryptionMode: string | null;
+        contentPublicKey: Uint8Array | null;
+        contentPublicKeySig: Uint8Array | null;
+    }>();
+    for (const chunk of automationPortableQueryChunks({ values: sortedIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.account.findMany({
+            where: { id: { in: [...chunk] } },
+            select: {
+                id: true,
+                publicKey: true,
+                encryptionMode: true,
+                contentPublicKey: true,
+                contentPublicKeySig: true,
+            },
+        });
+        for (const row of rows) accountById.set(row.id, row);
+    }
+    for (const accountId of sortedIds) {
+        const account = accountById.get(accountId);
+        if (!account) {
+            throw new AutomationMachineAssignmentRemovalFenceUnavailableError("account_not_found");
+        }
+        const currentness = deriveAccountEncryptionCurrentnessFromRow(account);
+        if (currentness.status === "inconsistent") {
+            throw new AutomationMachineAssignmentRemovalFenceUnavailableError(currentness.reason);
+        }
+        accountModes.set(accountId, currentness.currentness.encryptionMode);
+    }
+    return accountModes;
 }
 
 /**
@@ -468,15 +688,28 @@ export async function removeAutomationMachineAssignmentsTx(
  */
 async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
     tx: Tx;
-    accountId: string;
+    accountModes: ReadonlyMap<string, "plain" | "e2ee">;
     machineId: string;
-    accountEncryptionMode: "plain" | "e2ee";
+    now: Date;
+    knownMaxConcurrentRunsByAutomationId: ReadonlyMap<string, number | null>;
 }>): Promise<void> {
-    const strandedRefs = await params.tx.automationRunAssignment.findMany({
-        where: { machineId: params.machineId,
-            run: { accountId: params.accountId, state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } } },
-        select: { runId: true },
-    });
+    const accountIds = [...params.accountModes.keys()];
+    if (accountIds.length === 0) return;
+
+    const strandedRefs: Array<{ runId: string }> = [];
+    for (const accountChunk of automationPortableQueryChunks({
+        values: accountIds,
+        bindingsPerValue: 1,
+        fixedBindings: 1 + AUTOMATION_RUN_TERMINAL_STATES.length,
+    })) {
+        strandedRefs.push(...await params.tx.automationRunAssignment.findMany({
+            where: {
+                machineId: params.machineId,
+                run: { accountId: { in: [...accountChunk] }, state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } },
+            },
+            select: { runId: true },
+        }));
+    }
     if (strandedRefs.length === 0) return;
 
     const candidateRunIds = [...new Set(strandedRefs.map((ref) => ref.runId))];
@@ -533,11 +766,11 @@ async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
     const strandedRuns = (await Promise.all(automationPortableQueryChunks({
         values: strandedRunIds,
         bindingsPerValue: 1,
-        fixedBindings: 1 + AUTOMATION_RUN_TERMINAL_STATES.length,
+        fixedBindings: accountIds.length + AUTOMATION_RUN_TERMINAL_STATES.length,
     }).map((chunk) => params.tx.automationRun.findMany({
         where: {
             id: { in: [...chunk] },
-            accountId: params.accountId,
+            accountId: { in: accountIds },
             state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
         },
         select: automationRunItemSelect,
@@ -545,13 +778,327 @@ async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
     })))).flat();
     if (strandedRuns.length === 0) return;
 
-    for (const previousRun of strandedRuns) {
+    type StrandedRunRow = (typeof strandedRuns)[number];
+    const workflowCustodyRuns: StrandedRunRow[] = [];
+    const ordinaryRuns: StrandedRunRow[] = [];
+    for (const run of strandedRuns) {
+        if (run.cloudJobKind !== null) throw new WorkflowRunServiceError("target_unavailable");
+        if (run.workflowCustodyState !== null) {
+            workflowCustodyRuns.push(run);
+        } else if (
+            isAutomationCauseRow(run)
+            && (run.state === "queued" || run.state === "claimed" || run.state === "running")
+        ) {
+            ordinaryRuns.push(run);
+        }
+    }
+
+    // Batch-settle ordinary pre-Workflow-custody Automation Runs directly from
+    // the already-loaded rows using dialect-neutral updateMany + createMany +
+    // coalesced AccountChange publications (eliminating O(R) per-run rereads,
+    // updates, events, and Account seq bumps).
+    if (ordinaryRuns.length > 0) {
+        type ExecutionDispatchState = StrandedRunRow["executionDispatchState"];
+        type OrdinarySettlement = Readonly<{
+            previousRun: StrandedRunRow;
+            previousState: "queued" | "claimed" | "running";
+            terminalState: "cancelled" | "outcome_uncertain";
+            dispatchPermitted: boolean;
+            outcomeUncertain: boolean;
+            nextExecutionDispatchState: ExecutionDispatchState | undefined;
+            nextErrorCode: string | undefined;
+            blockReplyHandoff: boolean;
+        }>;
+        const buckets = new Map<string, {
+            accountId: string;
+            previousState: "queued" | "claimed" | "running";
+            previousExecutionDispatchState: ExecutionDispatchState;
+            terminalState: "cancelled" | "outcome_uncertain";
+            outcomeUncertain: boolean;
+            nextExecutionDispatchState: ExecutionDispatchState | undefined;
+            nextErrorCode: string | undefined;
+            blockReplyHandoff: boolean;
+            items: OrdinarySettlement[];
+        }>();
+
+        for (const previousRun of ordinaryRuns) {
+            const previousState = previousRun.state as "queued" | "claimed" | "running";
+            const dispatchPermitted = previousRun.executionDispatchState === "dispatchPermitted";
+            const outcomeUncertain = dispatchPermitted || previousState === "running";
+            const terminalState = outcomeUncertain ? "outcome_uncertain" : "cancelled";
+            const nextExecutionDispatchState: ExecutionDispatchState | undefined = outcomeUncertain
+                ? (previousRun.executionDispatchState === null ? null : "outcomeUnknown")
+                : undefined;
+            const nextErrorCode = outcomeUncertain
+                ? (dispatchPermitted ? "execution_run_cancelled_outcome_unknown" : "execution_run_outcome_unknown")
+                : undefined;
+            const blockReplyHandoff = previousRun.causeKind === "conversation"
+                && previousRun.replyHandoffState === "awaitingResult";
+            const bucketKey = [
+                previousRun.accountId,
+                previousState,
+                previousRun.executionDispatchState ?? "\0null",
+                blockReplyHandoff ? "1" : "0",
+            ].join("|");
+            let bucket = buckets.get(bucketKey);
+            if (!bucket) {
+                bucket = {
+                    accountId: previousRun.accountId,
+                    previousState,
+                    previousExecutionDispatchState: previousRun.executionDispatchState,
+                    terminalState,
+                    outcomeUncertain,
+                    nextExecutionDispatchState,
+                    nextErrorCode,
+                    blockReplyHandoff,
+                    items: [],
+                };
+                buckets.set(bucketKey, bucket);
+            }
+            bucket.items.push({
+                previousRun,
+                previousState,
+                terminalState,
+                dispatchPermitted,
+                outcomeUncertain,
+                nextExecutionDispatchState,
+                nextErrorCode,
+                blockReplyHandoff,
+            });
+        }
+
+        const settledItems: Array<Readonly<{
+            settlement: OrdinarySettlement;
+            settledRun: AutomationRunItem;
+        }>> = [];
+        const fallbackRuns: StrandedRunRow[] = [];
+
+        for (const bucket of buckets.values()) {
+            for (const chunk of automationPortableQueryChunks({
+                values: bucket.items,
+                bindingsPerValue: 1,
+                fixedBindings: 12,
+            })) {
+                const updated = await params.tx.automationRun.updateMany({
+                    where: {
+                        id: { in: chunk.map((entry) => entry.previousRun.id) },
+                        accountId: bucket.accountId,
+                        state: bucket.previousState,
+                        executionDispatchState: bucket.previousExecutionDispatchState,
+                        workflowCustodyState: null,
+                    },
+                    data: {
+                        state: bucket.terminalState,
+                        ...(bucket.outcomeUncertain ? {
+                            executionDispatchState: bucket.nextExecutionDispatchState,
+                            executionDispatchDueAt: null,
+                            errorCode: bucket.nextErrorCode,
+                        } : {}),
+                        ...(bucket.blockReplyHandoff ? {
+                            replyHandoffState: "blocked",
+                            replyHandoffDueAt: null,
+                        } : {}),
+                        finishedAt: params.now,
+                        revision: { increment: 1 },
+                        updatedAt: params.now,
+                    },
+                });
+                if (updated.count !== chunk.length) {
+                    // Concurrent revision conflict on a subset of the chunk:
+                    // fall back to exact per-run CAS for this chunk.
+                    for (const entry of chunk) fallbackRuns.push(entry.previousRun);
+                    continue;
+                }
+                for (const entry of chunk) {
+                    const projected = projectAutomationOriginRun(entry.previousRun);
+                    if (!projected) continue;
+                    const settledRun: AutomationRunItem = {
+                        ...projected,
+                        state: entry.terminalState,
+                        ...(entry.outcomeUncertain ? {
+                            executionDispatchState: entry.nextExecutionDispatchState ?? null,
+                            executionDispatchDueAt: null,
+                            errorCode: entry.nextErrorCode ?? projected.errorCode,
+                        } : {}),
+                        ...(entry.blockReplyHandoff ? {
+                            replyHandoffState: "blocked" as const,
+                            replyHandoffDueAt: null,
+                        } : {}),
+                        finishedAt: params.now,
+                        revision: projected.revision + 1,
+                        updatedAt: params.now,
+                    };
+                    settledItems.push({ settlement: entry, settledRun });
+                }
+            }
+        }
+
+        if (settledItems.length > 0) {
+            const events = settledItems.map(({ settlement, settledRun }) => ({
+                runId: settledRun.id,
+                ts: params.now,
+                type: settlement.terminalState === "outcome_uncertain" ? "run_outcome_uncertain" : "run_cancelled",
+                ...(settlement.dispatchPermitted
+                    ? { payload: { reason: "cancelled_after_dispatch_permitted" } }
+                    : settlement.outcomeUncertain
+                        ? { payload: { reason: "cancelled_while_running" } }
+                        : {}),
+            }));
+            for (const chunk of automationPortableQueryChunks({ values: events, bindingsPerValue: 4 })) {
+                await params.tx.automationRunEvent.createMany({ data: [...chunk] });
+            }
+
+            const seenScheduleCursors = new Set<string>();
+            const seenReviewSessionIds = new Set<string>();
+            const workflowRunEntityRecipients = new Map<string, string[]>();
+            const runsByAccount = new Map<string, Array<{ automationId: string; runId: string }>>();
+            const wakeCandidatesByKey = new Map<string, { accountId: string; automationId: string; runId: string }>();
+
+            for (const { settlement, settledRun } of settledItems) {
+                if (
+                    settledRun.causeTriggerKind === "schedule"
+                    && settledRun.causeTriggerRevision !== null
+                    && settledRun.causeScheduledFor !== null
+                ) {
+                    const scheduleKey = `${settledRun.triggerId}:${settledRun.causeTriggerRevision}:${settledRun.causeScheduledFor.getTime()}`;
+                    if (!seenScheduleCursors.has(scheduleKey)) {
+                        seenScheduleCursors.add(scheduleKey);
+                        await advanceAutomationScheduleCursorAfterTerminalRunTx({
+                            tx: params.tx,
+                            run: settledRun,
+                            now: params.now,
+                        });
+                    }
+                }
+                const reviewSessionId = getSessionReviewProjectionIdForRun(settledRun);
+                if (reviewSessionId !== null && !seenReviewSessionIds.has(reviewSessionId)) {
+                    seenReviewSessionIds.add(reviewSessionId);
+                    await invalidateSessionReviewProjectionForRunInTx(params.tx, settledRun);
+                }
+                if (settledRun.workflowAcceptedSnapshotEnvelope === null) {
+                    const entityId = `workflow-run:${settledRun.id}`;
+                    const list = workflowRunEntityRecipients.get(entityId);
+                    if (list) {
+                        if (!list.includes(settledRun.accountId)) list.push(settledRun.accountId);
+                    } else {
+                        workflowRunEntityRecipients.set(entityId, [settledRun.accountId]);
+                    }
+                }
+                const accountRuns = runsByAccount.get(settledRun.accountId);
+                if (accountRuns) accountRuns.push({ automationId: settledRun.automationId, runId: settledRun.id });
+                else runsByAccount.set(settledRun.accountId, [{ automationId: settledRun.automationId, runId: settledRun.id }]);
+
+                if (occupiesAutomationRuleSlot(settlement.previousState, "pending")) {
+                    const wakeKey = `${settledRun.accountId}\0${settledRun.automationId}`;
+                    if (!wakeCandidatesByKey.has(wakeKey)) {
+                        wakeCandidatesByKey.set(wakeKey, {
+                            accountId: settledRun.accountId,
+                            automationId: settledRun.automationId,
+                            runId: settledRun.id,
+                        });
+                    }
+                }
+            }
+
+            if (workflowRunEntityRecipients.size > 0) {
+                await markAccountProjectionChanges(params.tx, "account", workflowRunEntityRecipients);
+            }
+
+            const summaryCursorByRunId = new Map<string, AccountChangePublication>();
+            for (const [accountId, runs] of runsByAccount) {
+                const cursors = await markAutomationRunSummariesChangedTx(params.tx, { accountId, runs });
+                for (const [runId, cursor] of cursors) summaryCursorByRunId.set(runId, cursor);
+            }
+
+            if (wakeCandidatesByKey.size > 0) {
+                const unknownAutomationIds: string[] = [];
+                const cappedAutomationIds = new Set<string>();
+                for (const candidate of wakeCandidatesByKey.values()) {
+                    const knownCap = params.knownMaxConcurrentRunsByAutomationId.get(candidate.automationId);
+                    if (knownCap === undefined) unknownAutomationIds.push(candidate.automationId);
+                    else if (knownCap !== null) cappedAutomationIds.add(candidate.automationId);
+                }
+                if (unknownAutomationIds.length > 0) {
+                    for (const chunk of automationPortableQueryChunks({ values: [...new Set(unknownAutomationIds)], bindingsPerValue: 1, fixedBindings: 1 })) {
+                        const rows = await params.tx.automation.findMany({
+                            where: { id: { in: [...chunk] }, maxConcurrentRuns: { not: null } },
+                            select: { id: true },
+                        });
+                        for (const row of rows) cappedAutomationIds.add(row.id);
+                    }
+                }
+                if (cappedAutomationIds.size > 0) {
+                    const automationsWithQueuedRuns = new Set<string>();
+                    const cappedIds = [...cappedAutomationIds];
+                    for (const chunk of automationPortableQueryChunks({ values: cappedIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                        const queuedRows = await params.tx.automationRun.findMany({
+                            where: {
+                                automationId: { in: [...chunk] },
+                                state: "queued",
+                            },
+                            select: { accountId: true, automationId: true },
+                            distinct: ["accountId", "automationId"],
+                        });
+                        for (const row of queuedRows) {
+                            if (row.automationId) automationsWithQueuedRuns.add(`${row.accountId}\0${row.automationId}`);
+                        }
+                    }
+                    for (const [wakeKey, candidate] of wakeCandidatesByKey) {
+                        if (!cappedAutomationIds.has(candidate.automationId)) continue;
+                        if (!automationsWithQueuedRuns.has(wakeKey)) continue;
+                        const cursor = summaryCursorByRunId.get(candidate.runId)!;
+                        await publishQueuedAutomationRuleMachineWakesInTx(params.tx, {
+                            accountId: candidate.accountId,
+                            automationId: candidate.automationId,
+                            cursor,
+                        });
+                    }
+                }
+            }
+
+            afterTx(params.tx, () => {
+                for (const { settlement, settledRun } of settledItems) {
+                    const previousState = projectAutomationRunState(settlement.previousState);
+                    if (previousState === null) throw new Error("Automation Run state is unavailable");
+                    const cursor = summaryCursorByRunId.get(settledRun.id)!;
+                    emitAutomationRunTransition({
+                        accountId: settledRun.accountId,
+                        run: settledRun,
+                        previousState,
+                        cursor: cursor.resolveCursor(),
+                        ...(settlement.dispatchPermitted
+                            ? { transitionCause: AUTOMATION_RUN_CANCELLED_AFTER_DISPATCH_PERMITTED_CAUSE_V1 }
+                            : {}),
+                    });
+                }
+            });
+        }
+
+        for (const previousRun of fallbackRuns) {
+            const accountEncryptionMode = params.accountModes.get(previousRun.accountId)!;
+            try {
+                await cancelWorkflowRunTx(params.tx, {
+                    accountId: previousRun.accountId,
+                    runId: previousRun.id,
+                    expectedRevision: previousRun.revision,
+                    accountEncryptionMode,
+                    cause: "permanent_target_loss",
+                });
+            } catch (error) {
+                if (error instanceof WorkflowRunServiceError && error.code === "currentness_conflict") continue;
+                throw error;
+            }
+        }
+    }
+
+    for (const previousRun of workflowCustodyRuns) {
+        const accountEncryptionMode = params.accountModes.get(previousRun.accountId)!;
         try {
             await cancelWorkflowRunTx(params.tx, {
-                accountId: params.accountId,
+                accountId: previousRun.accountId,
                 runId: previousRun.id,
                 expectedRevision: previousRun.revision,
-                accountEncryptionMode: params.accountEncryptionMode,
+                accountEncryptionMode,
                 cause: "permanent_target_loss",
             });
         } catch (error) {
