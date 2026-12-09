@@ -40,7 +40,7 @@ import { readAccountQuotaSnapshotInTx, resolveAccountQuotaOwner } from "@/app/pl
 import { adjustPrepaidCreditsInTx, readPrepaidBalanceInTx, type PrepaidCreditMeter } from "@/app/plans/creditLedgerFacade";
 import { reconcileLocalBillingInTx } from "@/app/billing/reconcileBilling";
 import { readProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
-import { readBillingQueueFactsInTx, readBillingQueueIssueAccountIdsInTx } from "@/app/billing/billingQueueFacts";
+import { readBillingQueueFactsInTx, readBillingQueueIssueFactsInTx } from "@/app/billing/billingQueueFacts";
 import { readPlansConfig } from "@/app/plans/plansConfig";
 import { resolveLimitTable } from "@/app/plans/accountLimits";
 
@@ -201,22 +201,20 @@ export async function listHomeBillingQueueInTx(tx: Tx, input: Readonly<{
     if (input.cursor && !afterId) return { status: "rejected", code: "invalid_home_cursor" } as const;
     const pageInput = { env: input.env, now: input.now, take: limit + 1,
         ...(afterId ? { afterAccountId: afterId } : {}) };
-    const billingQueueIssueAccountIds = input.issuesOnly
-        ? await readBillingQueueIssueAccountIdsInTx(tx, pageInput) : undefined;
-    const page = await readAccountEntitlementPageInTx(tx, { ...pageInput, billingQueueIssueAccountIds });
+    const issueFacts = input.issuesOnly ? await readBillingQueueIssueFactsInTx(tx, pageInput) : undefined;
+    const page = await readAccountEntitlementPageInTx(tx, {
+        ...pageInput, includeNearLimit: true, billingQueueIssueAccountIds: issueFacts?.map(fact => fact.accountId),
+    });
     const items = page.slice(0, limit);
     const accountIds = items.map(item => item.accountId);
     if (accountIds.length === 0) return { status: "ok" as const, result: { items: [], nextCursor: null } };
 
-    const nearLimit = await readEffectiveAccountPlanPageInTx(tx, {
-        env: input.env, now: input.now, nearLimit: true, take: items.length, accountIds,
-    });
-    if (!nearLimit.ok) return { status: "rejected", code: "home_billing_quota_unavailable" } as const;
-    const nearLimitIds = new Set(nearLimit.rows.map(row => row.accountId));
-    const facts = await readBillingQueueFactsInTx(tx, { accountIds });
-    const factsById = new Map(facts.map(row => [row.accountId, row]));
-    const accounts = await tx.account.findMany({ where: { id: { in: accountIds } },
-        select: HOME_BILLING_PERSON_ROW_SELECT });
+    const factsById = new Map(issueFacts?.map(fact => [fact.accountId, fact]));
+    const [remainingFacts, accounts] = await Promise.all([
+        readBillingQueueFactsInTx(tx, { accountIds: accountIds.filter(id => !factsById.has(id)) }),
+        tx.account.findMany({ where: { id: { in: accountIds } }, select: HOME_BILLING_PERSON_ROW_SELECT }),
+    ]);
+    for (const fact of remainingFacts) factsById.set(fact.accountId, fact);
     const byId = new Map(accounts.map(row => [row.id, row]));
     const last = items.at(-1);
     return { status: "ok", result: {
@@ -232,7 +230,7 @@ export async function listHomeBillingQueueInTx(tx: Tx, input: Readonly<{
                 issueReasons: [
                     ...fact.issueReasons,
                     ...(item.inGrace ? ["grace" as const] : []),
-                    ...(nearLimitIds.has(item.accountId) ? ["near_limit" as const] : []),
+                    ...(item.nearLimit ? ["near_limit" as const] : []),
                     ...(!item.planConfigAvailable ? ["quota_unavailable" as const] : []),
                 ],
                 planId: item.effectivePlanId,

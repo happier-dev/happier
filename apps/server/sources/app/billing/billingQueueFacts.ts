@@ -98,26 +98,27 @@ export async function readBillingQueueFactsInTx(tx: Tx, input: Readonly<{
 }
 
 /** Identify the first billing issues from payer and lifecycle evidence, in Queue cursor order. */
-export async function readBillingQueueIssueAccountIdsInTx(tx: Tx, input: Readonly<{
+export async function readBillingQueueIssueFactsInTx(tx: Tx, input: Readonly<{
     afterAccountId?: string;
     take: number;
-}>): Promise<string[]> {
+}>): Promise<BillingQueueFacts[]> {
     if (input.take <= 0) return [];
     // Bound each keyset page so requesting one Queue page never materializes the
     // entire payer and cache population in memory.
     const batchSize = Math.min(Math.max(input.take * 4, 64), 500);
-    const ids: string[] = [];
+    const issues: BillingQueueFacts[] = [];
     let afterAccountId = input.afterAccountId;
-    while (ids.length < input.take) {
+    while (issues.length < input.take) {
         const rows = await readBillingEvidenceInTx(tx, { afterAccountId, take: batchSize });
         if (rows.length === 0) break;
         for (const row of rows) {
-            if (projectBillingEvidence(row).issueReasons.length === 0) continue;
-            ids.push(row.accountId);
-            if (ids.length === input.take) return ids;
+            const facts = projectBillingEvidence(row);
+            if (facts.issueReasons.length === 0) continue;
+            issues.push(facts);
+            if (issues.length === input.take) return issues;
         }
         if (rows.length < batchSize) break;
         afterAccountId = rows[rows.length - 1]!.accountId;
     }
-    return ids;
+    return issues;
 }

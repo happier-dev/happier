@@ -9,7 +9,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import type { PolarClient } from "./polarClient";
 import type { RevenueCatClient } from "./revenueCatClient";
 import { reconcileBillingForRef } from "./reconcileBilling";
-import { readBillingQueueFactsInTx, readBillingQueueIssueAccountIdsInTx } from "./billingQueueFacts";
+import { readBillingQueueFactsInTx, readBillingQueueIssueFactsInTx } from "./billingQueueFacts";
 
 describe("Billing queue facts", () => {
     let harness: LightSqliteHarness;
@@ -92,7 +92,7 @@ describe("Billing queue facts", () => {
         expect(doubleBilled?.issueReasons).toContain("duplicate_subscriptions");
     });
 
-    it("pages readBillingQueueIssueAccountIdsInTx with bounded reads and chunks readBillingQueueFactsInTx above 1,000 IDs", async () => {
+    it("pages readBillingQueueIssueFactsInTx with bounded reads and chunks readBillingQueueFactsInTx above 1,000 IDs", async () => {
         const now = new Date("2026-12-08T12:00:00Z");
         const prefix = `bq-scale-${randomUUID().slice(0, 8)}`;
         const accountIds: string[] = [];
@@ -148,19 +148,19 @@ describe("Billing queue facts", () => {
 
         const issuesRead = await inReadSnapshot(async (tx) => {
             const obs = observeRaw(tx);
-            const ids = await readBillingQueueIssueAccountIdsInTx(obs.tx, { afterAccountId: `${prefix}-`, take: 20 });
-            return { ids, queryCount: obs.queryCount, rawRows: obs.rawRows };
+            const ids = await readBillingQueueIssueFactsInTx(obs.tx, { afterAccountId: `${prefix}-`, take: 20 });
+            return { ids: ids.map(row => row.accountId), queryCount: obs.queryCount, rawRows: obs.rawRows };
         });
         expect(issuesRead.ids).toEqual(accountIds.slice(10, 30));
         expect(issuesRead.queryCount).toBe(1);
         expect(issuesRead.rawRows).toBeLessThanOrEqual(80);
 
-        const nextPage = await inReadSnapshot((tx) => readBillingQueueIssueAccountIdsInTx(tx, {
+        const nextPage = await inReadSnapshot((tx) => readBillingQueueIssueFactsInTx(tx, {
             afterAccountId: issuesRead.ids.at(-1),
             take: 20,
         }));
-        expect(nextPage).toEqual(accountIds.slice(30, 50));
-        expect(await inReadSnapshot((tx) => readBillingQueueIssueAccountIdsInTx(tx, { take: 0 }))).toEqual([]);
+        expect(nextPage.map(row => row.accountId)).toEqual(accountIds.slice(30, 50));
+        expect(await inReadSnapshot((tx) => readBillingQueueIssueFactsInTx(tx, { take: 0 }))).toEqual([]);
 
         const factsRead = await inReadSnapshot(async (tx) => {
             const obs = observeRaw(tx);

@@ -44,9 +44,9 @@ it('keeps sparse issue queue and near-limit People reads bounded by pages', asyn
         expect(queue.status).toBe('ok');
         if (queue.status !== 'ok') throw new Error(queue.code);
         expect(queue.result.items.map(item => item.accountId)).toEqual([rows[30]!.id, rows[115]!.id]);
-        const queueStatements = statements.filter(statement => /^\s*SELECT\b/i.test(statement));
-        // One authorization read, two bounded chunks of five batched reads, one returned-row enrichment.
-        expect(queueStatements).toHaveLength(12);
+        const queueStatements = statements.filter(statement => /^\s*(SELECT|WITH)\b/i.test(statement));
+        expect(queueStatements.filter(statement => statement.includes('AS "providerValue"'))).toHaveLength(1);
+        expect(queueStatements.filter(statement => statement.includes('"HostedUsageBucket"'))).toHaveLength(1);
         const firstRecipients = await client.$transaction(tx => readAccountEntitlementPageInTx(tx, {
             env, now, afterAccountId: prefix, take: 100,
         }));

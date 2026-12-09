@@ -172,9 +172,11 @@ export async function readAccountEntitlementPageInTx(tx: Tx, input: Readonly<{
     source?: string;
     nearLimit?: boolean;
     billingQueueIssueAccountIds?: readonly string[];
+    includeNearLimit?: boolean;
 }>): Promise<Array<{ accountId: string; ownerKind: 'account' | 'team'; ownerId: string;
     inGrace: boolean; graceEndsAt: Date | null; planConfigAvailable: boolean;
-    effectivePlanId: string | null; effectivePlanSource: string | null; effectivePlanEndsAt: Date | null }>> {
+    effectivePlanId: string | null; effectivePlanSource: string | null; effectivePlanEndsAt: Date | null;
+    nearLimit: boolean }>> {
     const table = resolveLimitTable(input.env, input.now);
     if (!table.ok) throw new Error(table.error);
     const rows = await readAccountEntitlementSqlRowsInTx(tx, { table, ...input });
@@ -188,7 +190,7 @@ export async function readAccountEntitlementPageInTx(tx: Tx, input: Readonly<{
             inGrace: winner.graceEndsAt !== null, graceEndsAt: winner.graceEndsAt,
             planConfigAvailable: table.plans.size === 0 || row.plan === null || table.plans.has(row.plan),
             effectivePlanId: row.effectivePlanId, effectivePlanSource: row.effectivePlanSource,
-            effectivePlanEndsAt: row.effectivePlanEndsAt };
+            effectivePlanEndsAt: row.effectivePlanEndsAt, nearLimit: row.nearLimit };
     });
 }
 

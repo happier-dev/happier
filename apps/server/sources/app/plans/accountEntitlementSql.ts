@@ -109,12 +109,14 @@ export type AccountEntitlementSqlRow = Readonly<{
     effectivePlanId: string | null;
     effectivePlanSource: string | null;
     effectivePlanEndsAt: Date | null;
+    nearLimit: boolean;
 }>;
 
 type AccountEntitlementSelection = Readonly<{
     now: Date; accountId?: string; afterAccountId?: string;
     planId?: string; source?: string; accountIds?: readonly string[]; nearLimit?: boolean;
     billingQueueIssueAccountIds?: readonly string[];
+    includeNearLimit?: boolean;
 }>;
 
 function billingQueueSelectionSql(
@@ -125,7 +127,7 @@ function billingQueueSelectionSql(
     const accountId = sql.sql`account.${id('id')}`;
     const ordinaryBillingIssue = billingIds.length
         ? sql.sql`${accountId} IN (${sql.join(billingIds)})` : sql.sql`FALSE`;
-    if (table.plans.size === 0) return ordinaryBillingIssue;
+    if (table.plans.size === 0) return { candidate: ordinaryBillingIssue, issue: ordinaryBillingIssue };
 
     const current = storedInstant(now);
     const planUnavailable = sql.sql`(account.${id('plan')} NOT IN (${sql.join([...table.plans.keys()])}))`;
@@ -144,10 +146,10 @@ function billingQueueSelectionSql(
         ` : sql.sql``}
     `;
     // An effective plan with a past deadline is still inside the owner's grace window.
-    return sql.sql`${accountId} IN (${candidates}) AND (
-        ${ordinaryBillingIssue} OR ${planUnavailable} OR ${effective.endsAt} <= ${current}
-        OR ${nearLimitPredicateSql(table, now, hasTeam)}
-    )`;
+    return {
+        candidate: sql.sql`${accountId} IN (${candidates})`,
+        issue: sql.sql`(${ordinaryBillingIssue} OR ${planUnavailable} OR ${effective.endsAt} <= ${current})`,
+    };
 }
 
 function accountEntitlementSelectionSql(table: LimitTable, input: AccountEntitlementSelection) {
@@ -158,7 +160,9 @@ function accountEntitlementSelectionSql(table: LimitTable, input: AccountEntitle
         : input.planId === HAPPIER_CLOUD_PLANS_CATALOG_V1.free.id && !table.plans.has(input.planId)
             ? sql.sql`${effective.planId} IS NULL`
             : sql.sql`${effective.planId} = ${input.planId}`;
-    return { hasTeam, effective, matchingAccounts: sql.sql`
+    const queue = table.ok && effective && input.billingQueueIssueAccountIds !== undefined
+        ? billingQueueSelectionSql(table, input.now, effective, input.billingQueueIssueAccountIds, hasTeam) : null;
+    return { hasTeam, effective, queue, matchingAccounts: sql.sql`
         FROM ${id('Account')} account ${winningTeamJoinSql(table, input.now)}
         WHERE 1 = 1
           ${input.accountId === undefined ? sql.sql`` : sql.sql`AND account.${id('id')} = ${input.accountId}`}
@@ -167,8 +171,7 @@ function accountEntitlementSelectionSql(table: LimitTable, input: AccountEntitle
           ${input.planId === undefined ? sql.sql`` : sql.sql`AND ${planMatch}`}
           ${input.source === undefined ? sql.sql`` : sql.sql`AND ${effective?.source ?? sql.sql`NULL`} = ${input.source}`}
           ${input.nearLimit ? sql.sql`AND ${table.ok ? nearLimitPredicateSql(table, input.now, hasTeam) : sql.sql`FALSE`}` : sql.sql``}
-          ${table.ok && effective && input.billingQueueIssueAccountIds !== undefined
-                ? sql.sql`AND ${billingQueueSelectionSql(table, input.now, effective, input.billingQueueIssueAccountIds, hasTeam)}` : sql.sql``}
+          ${queue ? sql.sql`AND ${queue.candidate}` : sql.sql``}
     ` };
 }
 
@@ -178,18 +181,10 @@ export async function readAccountEntitlementSqlRowsInTx(tx: Tx, input: AccountEn
 }>): Promise<AccountEntitlementSqlRow[]> {
     if (input.accountIds?.length === 0) return [];
     const { sql, identifier: id } = storageSql();
-    const { hasTeam, effective, matchingAccounts } = accountEntitlementSelectionSql(input.table, input);
-    const rows = await tx.$queryRaw<Array<{
-        accountId: string; plan: string | null; planSource: string | null;
-        planEndsAt: Date | bigint | number | string | null;
-        planRenews: boolean | number | bigint; supporterRing: boolean | number | bigint;
-        planVoiceBillingBlocked: boolean | number | bigint;
-        teamId: string | null; teamPaidSeats: number | bigint | null;
-        teamPlanEndsAt: Date | bigint | number | string | null;
-        teamPlanVoiceBillingBlocked: boolean | number | bigint | null;
-        effectivePlanId: string | null; effectivePlanSource: string | null;
-        effectivePlanEndsAt: Date | bigint | number | string | null;
-    }>>(sql.sql`
+    const { hasTeam, effective, queue, matchingAccounts } = accountEntitlementSelectionSql(input.table, input);
+    const nearLimit = input.table.ok && (input.includeNearLimit || queue)
+        ? nearLimitPredicateSql(input.table, input.now, hasTeam) : sql.sql`FALSE`;
+    const projection = sql.sql`
         SELECT account.${id('id')} AS ${id('accountId')}, account.${id('plan')},
             account.${id('planSource')}, account.${id('planEndsAt')}, account.${id('planRenews')},
             account.${id('supporterRing')}, account.${id('planVoiceBillingBlocked')},
@@ -200,9 +195,26 @@ export async function readAccountEntitlementSqlRowsInTx(tx: Tx, input: AccountEn
                 AS ${id('teamPlanVoiceBillingBlocked')},
             ${effective?.planId ?? sql.sql`NULL`} AS ${id('effectivePlanId')},
             ${effective?.source ?? sql.sql`NULL`} AS ${id('effectivePlanSource')},
-            ${effective?.endsAt ?? sql.sql`NULL`} AS ${id('effectivePlanEndsAt')}
+            ${effective?.endsAt ?? sql.sql`NULL`} AS ${id('effectivePlanEndsAt')},
+            ${nearLimit} AS ${id('nearLimit')}
+            ${queue ? sql.sql`, ${queue.issue} AS ${id('billingIssue')}` : sql.sql``}
         ${matchingAccounts}
-        ORDER BY account.${id('id')} ASC LIMIT ${input.take}
+    `;
+    const rows = await tx.$queryRaw<Array<{
+        accountId: string; plan: string | null; planSource: string | null;
+        planEndsAt: Date | bigint | number | string | null;
+        planRenews: boolean | number | bigint; supporterRing: boolean | number | bigint;
+        planVoiceBillingBlocked: boolean | number | bigint;
+        teamId: string | null; teamPaidSeats: number | bigint | null;
+        teamPlanEndsAt: Date | bigint | number | string | null;
+        teamPlanVoiceBillingBlocked: boolean | number | bigint | null;
+        effectivePlanId: string | null; effectivePlanSource: string | null;
+        effectivePlanEndsAt: Date | bigint | number | string | null;
+        nearLimit: boolean | number | bigint | null;
+    }>>(sql.sql`
+        ${queue ? sql.sql`SELECT * FROM (${projection}) qualified
+            WHERE ${id('billingIssue')} OR ${id('nearLimit')}` : projection}
+        ORDER BY ${id('accountId')} ASC LIMIT ${input.take}
     `);
     return rows.map(row => ({
         accountId: row.accountId, plan: row.plan, planSource: row.planSource,
@@ -215,6 +227,7 @@ export async function readAccountEntitlementSqlRowsInTx(tx: Tx, input: AccountEn
             ? null : Boolean(row.teamPlanVoiceBillingBlocked),
         effectivePlanId: row.effectivePlanId,
         effectivePlanSource: row.effectivePlanSource,
+        nearLimit: Boolean(row.nearLimit),
         effectivePlanEndsAt: row.effectivePlanEndsAt === null
             ? null : new Date(storedDateTimestamp(row.effectivePlanEndsAt)),
     }));
