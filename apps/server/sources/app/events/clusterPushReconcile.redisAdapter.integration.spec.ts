@@ -39,3 +39,30 @@ describe('cluster push reconcile after the sender loses its own Redis link', () 
         }
     }, 120_000);
 });
+
+it('reconciles once on a recipient whose Pub/Sub link missed the access-loss push', async () => {
+    const cluster = await startRedisAdapterRecoveryCluster();
+    const [sender, recipient] = cluster.nodes;
+    const missedPush = vi.fn();
+    const reconciled = vi.fn();
+    const releaseReconcile = registerClusterPushReconcile({ io: recipient.io, redis: recipient.owner, reconcile: reconciled });
+    const releasePush = registerMachineAccessLossHandler(recipient.io, missedPush);
+    try {
+        await cluster.refuseNode(1);
+        await vi.waitFor(() => {
+            expect([...recipient.adapterConnections.values()].every(connection => connection.status !== 'ready')).toBe(true);
+        });
+        sender.io.serverSideEmit(MACHINE_ACCESS_LOSS_EVENT, { accountId: 'account-1', machineId: 'machine-1' });
+        // A PING on the same connection confirms Redis processed the preceding PUBLISH.
+        await sender.redis.ping();
+        expect(reconciled).not.toHaveBeenCalled();
+        await cluster.acceptNode(1);
+        await cluster.waitForRecovery();
+        expect(missedPush).not.toHaveBeenCalled();
+        expect(reconciled).toHaveBeenCalledTimes(1);
+    } finally {
+        releasePush();
+        releaseReconcile();
+        await cluster.close();
+    }
+}, 120_000);

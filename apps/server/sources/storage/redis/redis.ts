@@ -320,10 +320,10 @@ export function onSocketClusterAdapterResubscribed(listener: () => void): () => 
 
 function watchAdapterSubscriberResubscription(redis: Redis): void {
     let subscriptionLost = false;
-    // `close` is emitted before ioredis replaces the connection condition, so `mode` still
-    // tells whether the lost connection was the Pub/Sub subscriber (not the Stream reader).
+    // At `close`, ioredis still exposes the subscriptions it will restore on reconnect.
+    // `mode` only reports subscriber mode under RESP2, where it restricts commands.
     const onClose = (): void => {
-        if (redis.mode === "subscriber") subscriptionLost = true;
+        if (redis.condition?.subscriber) subscriptionLost = true;
     };
     // ioredis has already written SUBSCRIBE when it emits `ready` (not yet acknowledged), so a
     // listener's reads start after the resubscription is on the wire.
