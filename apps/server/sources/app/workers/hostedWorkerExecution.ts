@@ -15,7 +15,7 @@ import { PluginError } from "@happier-dev/cli-common/plugins/errors";
 import { createFetchPluginHttpRuntime, type HttpService } from "@happier-dev/cli-common/plugins/http";
 import type { TelegramHostedStatusNotice } from "@happier-dev/plugins-channel-telegram/hosted";
 import type { PluginWebhookTelegramStatusNoticeBindingV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
-import { inReadSnapshot, type Tx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
 
 type ConnectionWorkerSecretPurpose = "webhook_ingress" | "channel_status_notice";
 type AlwaysOnSecretResult = HostedWorkerSavedSecretResult
@@ -63,7 +63,7 @@ type HostedTelegramStatusNoticeGrant = Readonly<{
 async function readHostedTelegramStatusNoticeGrant(input: HostedTelegramStatusNoticeGrant) {
     const { resourceId, resourceRevision } = input.binding;
     const now = new Date();
-    return await inReadSnapshot(async (tx) => {
+    return await inTx(async (tx) => {
         const minted = await mintPluginWebhookSecretUseInTx(tx, {
             endpointId: input.bindingId,
             requesterAccountId: input.requesterAccountId,
@@ -86,7 +86,7 @@ export async function validateHostedTelegramStatusNoticeBinding(input: Readonly<
     binding: PluginWebhookTelegramStatusNoticeBindingV1;
     signal?: AbortSignal;
 }>) {
-    const grant = await inReadSnapshot(tx => readTelegramStatusNoticeSetupSecretInTx(tx, {
+    const grant = await inTx(tx => readTelegramStatusNoticeSetupSecretInTx(tx, {
         requesterAccountId: input.requesterAccountId,
         resourceId: input.binding.resourceId,
         expectedRevision: input.binding.resourceRevision,
@@ -129,7 +129,7 @@ export async function runHostedApiDeployment(job: HostedDeploymentExecution, sig
     const target = hostedApiDeploymentTargets[job.receipt.target];
     const { run } = await target.load();
     signal.throwIfAborted();
-    const grant = await inReadSnapshot(tx => readHostedWorkerSavedSecretInTx(tx, job));
+    const grant = await inTx(tx => readHostedWorkerSavedSecretInTx(tx, job));
     if (!grant.ok) return grant;
     signal.throwIfAborted();
 
