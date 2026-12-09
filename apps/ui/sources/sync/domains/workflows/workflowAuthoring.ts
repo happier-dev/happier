@@ -43,6 +43,8 @@ export function buildWorkflowDefinitionCandidate(draft: WorkflowEditorDraft): un
     inputs: draft.inputs,
     defaults: draft.defaults,
     blocks: draft.blocks,
+    ...(draft.onRunFailure === undefined ? {} : { onRunFailure: draft.onRunFailure }),
+    ...(draft.alwaysAtEnd === undefined ? {} : { alwaysAtEnd: draft.alwaysAtEnd }),
     ...(draft.roles === undefined ? {} : { roles: draft.roles }),
     ...(draft.finalOutput === undefined ? {} : { finalOutput: draft.finalOutput }),
   };
@@ -150,6 +152,8 @@ export function buildWorkflowEditorDraftFromDefinition(params: Readonly<{
     blocks: params.definition.blocks,
   });
   const withInputs: WorkflowEditorDraft = { ...base, inputs: params.definition.inputs,
+    ...(params.definition.onRunFailure === undefined ? {} : { onRunFailure: params.definition.onRunFailure }),
+    ...(params.definition.alwaysAtEnd === undefined ? {} : { alwaysAtEnd: params.definition.alwaysAtEnd }),
     ...(params.captureProvenance === undefined ? {} : { captureProvenance: params.captureProvenance }),
     ...(params.definition.roles === undefined ? {} : { roles: params.definition.roles }),
   };

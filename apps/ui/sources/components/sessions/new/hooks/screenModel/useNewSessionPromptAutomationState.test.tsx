@@ -4,6 +4,7 @@ import { array } from 'zod/mini';
 import { flushHookEffects, renderHook } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
 import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { AutomationTriggerDefinitionInputSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 
 // Live source-turn truth for the injected exact-turn reader.
 const liveCurrentTurn = vi.hoisted(() => ({ value: 'turn-7' }));
@@ -313,13 +314,13 @@ describe('useNewSessionPromptAutomationState', () => {
                 },
                 {
                     clientId: 'turn-row',
-                    definition: {
+                    definition: AutomationTriggerDefinitionInputSchema.parse({
                         kind: 'sessionLifecycle',
                         enabled: true,
-                        sourceSessionId: 'source-session',
+                        subject: { kind: 'session', serverId: 'server-1', sessionId: 'source-session' },
                         events: ['parentTurnCompleted'],
                         policy: { kind: 'currentTurn', sourceTurnId: 'turn-7' },
-                    },
+                    }),
                 },
             ],
         } as const;
@@ -369,7 +370,7 @@ describe('useNewSessionPromptAutomationState', () => {
         const draft = hook.getCurrent().automationDraft;
         expect(draft.triggers[1]).toMatchObject({
             definition: {
-                sourceSessionId: 'source-session',
+                subject: { kind: 'session', serverId: 'server-1', sessionId: 'source-session' },
                 policy: { kind: 'currentTurn', sourceTurnId: 'turn-8' },
             },
         });

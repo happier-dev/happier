@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import { WorkflowDefinitionV1Schema, type WorkflowBlock, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowDefinitionV1Schema, workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { createWorkflowEditorDraft, resolveSelectionAfterRemoval, type WorkflowEditorDraft } from './workflowEditorDraft';
 import * as draftOwner from './workflowEditorDraft';
 import { materializeWorkflowStarterExample } from '@happier-dev/protocol/workflows/builtins/examples';
 import { WORKFLOW_STARTER_EXAMPLES_V1} from '@happier-dev/protocol/workflows/builtins/examples';
 import { AutomationTriggerDefinitionInputSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { act, renderHook } from '@/dev/testkit';
+import { useWorkflowEditorHistory } from '@/components/workflows/editor/useWorkflowEditorHistory';
 import { validateWorkflowEditorDraft } from './workflowAuthoring';
 import { collectWorkflowBlockIds, createWorkflowBlock, findWorkflowBlock, findWorkflowBlockListRef, insertWorkflowBlock, moveWorkflowBlock, resolvePreviousResultInputForInsertion, removeWorkflowBlock, setWorkflowDefaultField, setWorkflowFinalOutput, setWorkflowStepExecutionField, setWorkflowStepText, setWorkflowStepTimeout, updateWorkflowBlock, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
@@ -41,14 +43,74 @@ describe('workflow block creation', () => {
     const before = structuredClone(example.definition);
     const selected = materializeWorkflowStarterExample(example, { session: { serverId: 'portable-home', sessionId: 'session-a', machineId: 'machine-a' }, timezone: 'Europe/Zurich' });
     if (selected.status !== 'ready') throw new Error('Expected materialized example');
+    const emptyInsertion = draftOwner.insertWorkflowStarterExample(draftWith([]), selected.example);
+    expect(workflowDefinitionInvocationBlocksV1(emptyInsertion.draft)).toEqual(workflowDefinitionInvocationBlocksV1(selected.example.definition));
     const first = draftOwner.insertWorkflowStarterExample(existing, selected.example);
     const second = draftOwner.insertWorkflowStarterExample(first.draft, selected.example);
     expect(second.draft.blocks[0]).toBe(existing.blocks[0]);
     expect(collectWorkflowBlockIds(second.draft).size).toBe(collectWorkflowBlockIds(existing).size
-      + 2 * collectWorkflowBlockIds({ ...existing, blocks: example.definition.blocks }).size);
+      + 2 * collectWorkflowBlockIds({ ...example.definition, name: '' }).size);
     expect(validateWorkflowEditorDraft(second.draft).issues.filter((issue) => issue.severity === 'error')).toEqual([]);
     expect(second.before).toEqual(first.draft);
     expect(example.definition).toEqual(before);
+  });
+  it('refuses a standalone block insertion that could change a positional cleanup relationship', () => {
+    const draft = draftWith([step('work'), { ...step('cleanup'), runWhen: 'always' }]);
+    expect(insertWorkflowBlock(draft, { list: { kind: 'root' }, index: 1, block: step('extra') })).toBe(draft);
+  });
+  it('retains a blank-looking root when existing workflow handlers reference it', () => {
+    const blank = createWorkflowEditorDraft({ draftId: 'handlers' });
+    const input: WorkflowStep['input'] = [{ kind: 'result', producer: { blockId: blank.blocks[0]!.id, scope: { kind: 'current' } }, path: [] }];
+    const existing = { ...blank, onRunFailure: [{ ...step('recover'), input }], alwaysAtEnd: [{ ...step('cleanup'), input }] };
+    const example = WORKFLOW_STARTER_EXAMPLES_V1.find(entry => entry.key === 'ask-once')!;
+    const inserted = draftOwner.insertWorkflowStarterExample(existing, example);
+    expect(inserted.replacedPlaceholder).toBe(false);
+    expect(inserted.draft.blocks[0]).toBe(existing.blocks[0]);
+    expect(inserted.draft.onRunFailure).toBe(existing.onRunFailure);
+    expect(inserted.draft.alwaysAtEnd).toBe(existing.alwaysAtEnd);
+    expect(findWorkflowBlock(inserted.draft, blank.blocks[0]!.id)).toBe(existing.blocks[0]);
+  });
+  it('appends a complete recipe after positional cleanup and undoes the entire append in one command', async () => {
+    const example = WORKFLOW_STARTER_EXAMPLES_V1.find(entry => entry.key === 'restore-drill')!;
+    const selected = materializeWorkflowStarterExample(example);
+    if (selected.status !== 'ready') throw new Error('Expected materialized example');
+    const existing = draftWith([step('work'), { ...step('cleanup'), runWhen: 'always' }]);
+    const insertion = draftOwner.insertWorkflowStarterExample(existing, selected.example);
+    expect(insertion.draft.blocks).toEqual([...existing.blocks, ...selected.example.definition.blocks]);
+    for (const [index, block] of existing.blocks.entries()) expect(insertion.draft.blocks[index]).toBe(block);
+
+    let restored = insertion.draft;
+    const hook = await renderHook(() => useWorkflowEditorHistory<WorkflowEditorDraft>('recipe', snapshot => { restored = snapshot; }));
+    await act(async () => { hook.getCurrent().record(insertion.before, insertion.draft, 'Insert example'); });
+    await act(async () => { hook.getCurrent().controls.undo(); });
+    expect(restored).toBe(existing);
+    expect(hook.getCurrent().controls.undoLabel).toBeNull();
+    await act(async () => { hook.getCurrent().controls.redo(); });
+    expect(restored).toBe(insertion.draft);
+  });
+  it('appends deployment recovery with the recipe and restores every invocation list through Undo and Redo', async () => {
+    const example = WORKFLOW_STARTER_EXAMPLES_V1.find(entry => entry.key === 'deployment-data-move')!;
+    const selected = materializeWorkflowStarterExample(example);
+    if (selected.status !== 'ready') throw new Error('Expected materialized deployment recipe');
+    expect(selected.example.definition.onRunFailure?.length).toBeGreaterThan(0);
+    const existing = { ...draftWith([step('work')]), onRunFailure: [step('recover')], alwaysAtEnd: [step('cleanup')] };
+    const first = draftOwner.insertWorkflowStarterExample(existing, selected.example);
+    const insertion = draftOwner.insertWorkflowStarterExample(first.draft, selected.example);
+    expect(insertion.draft.onRunFailure).toHaveLength(1 + 2 * selected.example.definition.onRunFailure!.length);
+    expect(insertion.draft.onRunFailure?.[0]).toBe(existing.onRunFailure[0]);
+    expect(insertion.draft.alwaysAtEnd?.[0]).toBe(existing.alwaysAtEnd[0]);
+    expect(collectWorkflowBlockIds(insertion.draft).size).toBe(collectWorkflowBlockIds(existing).size
+      + 2 * collectWorkflowBlockIds({ ...selected.example.definition, name: '' }).size);
+
+    let restored = insertion.draft;
+    const hook = await renderHook(() => useWorkflowEditorHistory<WorkflowEditorDraft>('deployment', snapshot => { restored = snapshot; }));
+    await act(async () => { hook.getCurrent().record(insertion.before, insertion.draft, 'Insert example'); });
+    await act(async () => { hook.getCurrent().controls.undo(); });
+    expect(restored).toBe(first.draft);
+    expect(workflowDefinitionInvocationBlocksV1(restored)).toEqual(workflowDefinitionInvocationBlocksV1(first.draft));
+    expect(hook.getCurrent().controls.undoLabel).toBeNull();
+    await act(async () => { hook.getCurrent().controls.redo(); });
+    expect(restored).toBe(insertion.draft);
   });
   it('requires a chosen session before materializing session habits, and preserves their trigger with insertion', () => {
     const example = WORKFLOW_STARTER_EXAMPLES_V1.find((entry) => entry.key === 'notify-when-agent-waits')!;
@@ -86,7 +148,7 @@ describe('workflow block creation', () => {
       conversation: { kind: 'existing_session', sessionId: 'prior-session', machineId: 'prior-machine' },
     } }]), selected.example);
     expect(inserted.trigger).toMatchObject({ kind: 'schedule', enabled: true, schedule: { timezone: 'Europe/Zurich' } });
-    expect(inserted.sessionTarget).toEqual({ sessionId: 'bot-session', machineId: 'bot-machine' });
+    expect(inserted.sessionTarget).toEqual({ serverId: 'portable-home', sessionId: 'bot-session', machineId: 'bot-machine' });
     const upkeep = inserted.draft.blocks[1];
     expect(upkeep).toMatchObject({ kind: 'step', execution: {
       conversation: { kind: 'existing_session', sessionId: 'bot-session', machineId: 'bot-machine' },

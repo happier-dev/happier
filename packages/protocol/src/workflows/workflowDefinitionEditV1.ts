@@ -444,38 +444,38 @@ export function rewriteWorkflowBlockReferences(block: WorkflowBlock, rewrite: Wo
     const rewritten = rewrite.child(evaluator);
     return rewritten.kind === 'step' || rewritten.kind === 'action' ? rewritten : evaluator;
   };
+  const selection = 'execution' in block ? block.execution : undefined;
+  const execution = selection === undefined ? {} : { execution: {
+    ...selection,
+    ...(selection.engine && 'kind' in selection.engine && selection.engine.kind === 'input'
+      ? { engine: { ...selection.engine, name: rewrite.inputName(selection.engine.name) } } : {}),
+    ...(selection.participant?.kind === 'input'
+      ? { participant: { ...selection.participant, name: rewrite.inputName(selection.participant.name) } } : {}),
+    ...(selection.conversation?.kind === 'from_step' ? { conversation: {
+      ...selection.conversation, producer: producer(selection.conversation.producer),
+    } } : {}),
+    ...(selection.conversation?.kind === 'input' ? { conversation: {
+      ...selection.conversation, name: rewrite.inputName(selection.conversation.name),
+    } } : {}),
+    ...(selection.workspace?.kind === 'from_step' ? { workspace: {
+      ...selection.workspace, producer: producer(selection.workspace.producer),
+    } } : {}),
+  } };
   switch (block.kind) {
     case 'step': return {
-      ...block, ...guarded, ...failure,
+      ...block, ...guarded, ...failure, ...execution,
       input: block.input.map(reference),
       ...(block.discussionReplyTo ? { discussionReplyTo: producer(block.discussionReplyTo) } : {}),
-      ...(block.execution === undefined ? {} : { execution: {
-        ...block.execution,
-        ...(block.execution.engine && 'kind' in block.execution.engine && block.execution.engine.kind === 'input'
-          ? { engine: { ...block.execution.engine, name: rewrite.inputName(block.execution.engine.name) } } : {}),
-        ...(block.execution.participant?.kind === 'input'
-          ? { participant: { ...block.execution.participant,
-            name: rewrite.inputName(block.execution.participant.name) } } : {}),
-        ...(block.execution.conversation?.kind === 'from_step' ? { conversation: {
-          ...block.execution.conversation, producer: producer(block.execution.conversation.producer),
-        } } : {}),
-        ...(block.execution.conversation?.kind === 'input' ? { conversation: {
-          ...block.execution.conversation, name: rewrite.inputName(block.execution.conversation.name),
-        } } : {}),
-        ...(block.execution.workspace?.kind === 'from_step' ? { workspace: {
-          ...block.execution.workspace, producer: producer(block.execution.workspace.producer),
-        } } : {}),
-      } }),
     };
     case 'action': return {
-      ...block, ...guarded, ...failure,
+      ...block, ...guarded, ...failure, ...execution,
       input: Object.fromEntries(Object.entries(block.input).map(([key, value]) => [key,
         mapWorkflowActionFieldReferencesV1(value, (item) => item.kind === 'origin_session_id' ? item : reference(item))])),
     };
-    case 'workflow': return { ...block, ...guarded, ...failure, input: Object.fromEntries(Object.entries(block.input).map(([key, value]) => [key, reference(value)])) };
-    case 'wait': return { ...block, ...guarded, ...failure,
+    case 'workflow': return { ...block, ...guarded, ...failure, ...execution, input: Object.fromEntries(Object.entries(block.input).map(([key, value]) => [key, reference(value)])) };
+    case 'wait': return { ...block, ...guarded, ...failure, ...execution,
       ...(block.input === undefined ? {} : { input: block.input.map(reference) }) };
-    case 'code': return { ...block, ...guarded, ...failure, input: block.input.map(reference) };
+    case 'code': return { ...block, ...guarded, ...failure, ...execution, input: block.input.map(reference) };
     case 'finish': return { ...block, ...guarded,
       ...(block.summary === undefined ? {} : { summary: reference(block.summary) }) };
     case 'parallel': return { ...block, ...guarded, branches: block.branches.map((branch) => ({ ...branch, blocks: branch.blocks.map(rewrite.child) })) };

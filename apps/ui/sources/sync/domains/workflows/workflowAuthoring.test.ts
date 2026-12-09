@@ -5,6 +5,7 @@ import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/bu
 
 import {
   buildWorkflowEditorDraftFromDefinition,
+  buildWorkflowDefinitionCandidate,
   buildWorkflowRunStartInputs,
   firstBlockingWorkflowIssue,
   listWorkflowFinalOutputOptions,
@@ -48,6 +49,20 @@ function draftWith(blocks: readonly WorkflowBlock[]): WorkflowEditorDraft {
 }
 
 describe('draft validation through the canonical validator', () => {
+  it('preserves both workflow handler lists when loading and saving an unchanged definition', () => {
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+      blocks: [step('work')], onRunFailure: [step('recover')], alwaysAtEnd: [step('cleanup')],
+    });
+    const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'handlers', name: 'Handlers', definition });
+    expect(draft.onRunFailure).toEqual(definition.onRunFailure);
+    expect(draft.alwaysAtEnd).toEqual(definition.alwaysAtEnd);
+    expect(buildWorkflowDefinitionCandidate({ ...draft, onRunFailure: definition.onRunFailure,
+      alwaysAtEnd: definition.alwaysAtEnd })).toEqual(definition);
+    const saved = validateWorkflowEditorDraft(draft);
+    expect(saved.issues.filter(issue => issue.severity === 'error')).toEqual([]);
+    expect(saved.normalizedDefinition).toEqual(definition);
+  });
+
   it('publishes the first prompt result as the final output of a new blank workflow', () => {
     const blank = createWorkflowEditorDraft({ draftId: 'first-workflow', defaults: { agentTarget: CLAUDE_AGENT_TARGET } });
     const firstStep = blank.blocks[0]!;

@@ -1,5 +1,5 @@
 import { collectWorkflowBlockIds, copyWorkflowBlocks, createWorkflowBlock, createWorkflowLeafBlock, findWorkflowBlockListRef, getWorkflowBlockList, insertWorkflowBlock, resolvePreviousResultInputForInsertion, setWorkflowFinalOutput, type WorkflowBlockKind, type WorkflowBlockListRef, type WorkflowLeafBlockSeed, type WorkflowDefinitionDraftV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import type { WorkflowBlock, WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
+import { workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { WorkflowStarterExampleSelection, WorkflowStarterSessionTarget } from '@happier-dev/protocol/workflows/builtins/examples';
 import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
@@ -93,14 +93,22 @@ export function insertWorkflowStarterExample(
     return next;
   };
   const inputs = new Map(definition.inputs.map((input) => [input.name, unique(input.name, takenInputs, '_')]));
-  const { blocks, remapResult } = copyWorkflowBlocks(definition.blocks, takenIds, inputs);
+  const { blocks: invocationBlocks, remapResult } = copyWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition), takenIds, inputs);
+  const blocks = invocationBlocks.slice(0, definition.blocks.length);
+  const failureEnd = definition.blocks.length + (definition.onRunFailure?.length ?? 0);
+  const onRunFailure = invocationBlocks.slice(definition.blocks.length, failureEnd);
+  const alwaysAtEnd = invocationBlocks.slice(failureEnd);
   const blankDraft = createWorkflowEditorDraft({ draftId: draft.draftId });
   const replacedPlaceholder = draft.blocks.length === 1 && pluginJsonValuesEqual(draft.blocks[0], blankDraft.blocks[0])
+    && !draft.onRunFailure?.length && !draft.alwaysAtEnd?.length
     && (draft.finalOutput === undefined || pluginJsonValuesEqual(draft.finalOutput, blankDraft.finalOutput));
   const base = replacedPlaceholder ? setWorkflowFinalOutput(draft, null) : draft;
-  let next = { ...base, blocks: replacedPlaceholder ? [] : draft.blocks,
+  // A recipe is one structural command: preserve its positional cleanup siblings
+  // together rather than admitting each root through the single-block edit guard.
+  const next = { ...base, blocks: [...(replacedPlaceholder ? [] : draft.blocks), ...blocks],
+    ...(definition.onRunFailure === undefined ? {} : { onRunFailure: [...(draft.onRunFailure ?? []), ...onRunFailure] }),
+    ...(definition.alwaysAtEnd === undefined ? {} : { alwaysAtEnd: [...(draft.alwaysAtEnd ?? []), ...alwaysAtEnd] }),
     inputs: [...draft.inputs, ...definition.inputs.map((input) => ({ ...input, name: inputs.get(input.name)! }))] };
-  for (const block of blocks) next = insertWorkflowBlock(next, { list: { kind: 'root' }, block });
   const projected: WorkflowEditorDraft = { ...next,
     ...(draft.name.length === 0 && title !== undefined ? { name: title } : {}),
     ...(base.finalOutput === undefined && definition.finalOutput !== undefined ? { finalOutput: remapResult(definition.finalOutput) } : {}),

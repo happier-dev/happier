@@ -54,7 +54,7 @@ function taskWork(address: TaskAddress, steps: WorkflowBlock[], sentryIssueId?: 
   return [
     { kind: 'action', id: 'read-task', name: 'Read the Task', actionId: 'tasks.internal.read', input: address },
     { ...agent(acquiredWorkSession.blockId, 'Start a work Session', 'builder', ''), inputMode: 'none', onlyWhen: taskWasRead,
-      execution: { roleId: 'builder', workspace: { kind: 'new_worktree', source: { kind: 'original' } } } },
+      execution: { roleId: 'builder', conversation: { kind: 'fresh' }, workspace: { kind: 'new_worktree', source: { kind: 'original' } } } },
     { kind: 'action', id: 'take-task', name: 'Claim the Task', actionId: 'tasks.internal.transition', onlyWhen: taskWasRead,
       execution: { conversation: { kind: 'from_step', producer: acquiredWorkSession } },
       input: { ...address, expectedVersion: readVersion, state: literal('started'), claim: literal({ kind: 'take' }) } },

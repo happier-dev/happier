@@ -131,6 +131,19 @@ describe('typed workflow definition edits', () => {
     expect(copied.blocks[0]).toMatchObject({ id: 'verify-2', execution: { conversation: { kind: 'input', name: 'reviewSession2' } },
       input: [{ kind: 'input', name: 'reviewSession2', path: ['sessionId'] }] });
   });
+  it('keeps copied Action execution bound to its copied Session and workspace producers', () => {
+    const producer = createWorkflowBlock('step', new Set());
+    const ref = { blockId: producer.id, scope: { kind: 'current' } } as const;
+    const action = WorkflowBlockSchema.parse({ kind: 'action', id: 'publish', actionId: 'notifications.notify_me',
+      input: {}, execution: { conversation: { kind: 'from_step', producer: ref },
+        workspace: { kind: 'from_step', producer: ref } } });
+    const copied = copyWorkflowBlocks([producer, action], new Set([producer.id, action.id]));
+    expect(copied.blocks[1]).toMatchObject({ execution: {
+      conversation: { producer: { blockId: copied.blocks[0]!.id } },
+      workspace: { producer: { blockId: copied.blocks[0]!.id } },
+    } });
+    expect(action).toMatchObject({ execution: { conversation: { producer: ref }, workspace: { producer: ref } } });
+  });
   it('remaps a copied engine input binding without rewriting its JSON value path', () => {
     const block = WorkflowBlockSchema.parse({ kind: 'step', id: 'answer', document: { text: 'Answer', references: [], attachments: [] },
       execution: { engine: { kind: 'input', name: 'participant', path: ['participant'] } } });
