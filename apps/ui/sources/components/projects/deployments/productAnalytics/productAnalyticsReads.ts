@@ -197,6 +197,25 @@ const BREAKDOWN_DIMENSION = {
   os: { kind: 'os' },
 } as const satisfies Record<ProductBreakdownSegment, Dimension | null>;
 
+const EVENT_NAMES_LIMIT = Math.min(50, PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows - 1);
+
+export async function readProductEventNames(
+  reads: TelemetryCaptureReads,
+  selection: Pick<ProductSelection, 'now' | 'windowMs'>,
+  signal?: AbortSignal,
+): Promise<readonly string[]> {
+  const result = await reads.analytics(
+    'names',
+    {
+      since: selection.now - selection.windowMs,
+      until: selection.now,
+      limit: EVENT_NAMES_LIMIT,
+    },
+    signal,
+  );
+  return result.events.map((entry) => entry.name);
+}
+
 export async function readProductBreakdown(
   reads: TelemetryCaptureReads,
   input: ProductSelection,
@@ -204,6 +223,27 @@ export async function readProductBreakdown(
   visitors: number | null,
   signal: AbortSignal,
 ): Promise<ProductBreakdownList> {
+  if (segment === 'properties') {
+    const eventFilter = input.filters.find((filter) => filter.dimension === 'event' && filter.operator === 'is');
+    const result = await reads.analytics(
+      'properties',
+      {
+        since: input.now - input.windowMs,
+        until: input.now,
+        limit: ROWS + 1,
+        ...(eventFilter ? { event: eventFilter.value } : {}),
+      },
+      signal,
+    );
+    const rows = result.propertyKeys.slice(0, ROWS).map((key) => ({
+      key,
+      value: null,
+      share: null,
+      change: null,
+    }));
+    const hasMore = result.hasMore || result.propertyKeys.length > ROWS;
+    return { rows, total: hasMore ? null : rows.length };
+  }
   const dimension = BREAKDOWN_DIMENSION[segment];
   if (!dimension) return EMPTY_BREAKDOWN;
   const result = await reads.analytics('breakdown', { ...analyticsSelection(input), dimension, limit: ROWS + 1 }, signal);
@@ -214,7 +254,7 @@ export async function readProductBreakdown(
     rows: list.rows.map((row) => ({
       ...row,
       share: null,
-      conversion: visitors ? row.value / visitors : null,
+      conversion: visitors && row.value !== null ? row.value / visitors : null,
     })),
   };
 }

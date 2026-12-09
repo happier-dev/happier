@@ -30,7 +30,11 @@ function optionsOf(
   for (const list of lists)
     for (const row of list.rows) {
       if (!seen.has(row.key))
-        seen.set(row.key, { value: row.key, label: row.key, count: row.value });
+        seen.set(row.key, {
+          value: row.key,
+          label: row.key,
+          ...(row.value === null ? {} : { count: row.value }),
+        });
     }
   return [...seen.values()];
 }

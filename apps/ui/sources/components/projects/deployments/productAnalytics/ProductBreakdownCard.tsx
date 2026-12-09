@@ -164,7 +164,7 @@ export function ProductBreakdownCard(
   const active = dimension
     ? (props.filters.find((filter) => filter.dimension === dimension) ?? null)
     : null;
-  const max = Math.max(1, ...list.rows.map((row) => row.value));
+  const max = Math.max(1, ...list.rows.map((row) => row.value ?? 0));
   const segmentTabs = React.useMemo(
     () =>
       card.segments.map((id) => ({
@@ -337,19 +337,21 @@ const BreakdownRow = React.memo(function BreakdownRow(
   const { theme } = useUnistyles();
   const { row, locale } = props;
   const tone = productRowDeltaTone(row.change);
-  const fraction = Math.max(0.02, row.value / props.max);
+  const fraction = row.value === null ? null : Math.max(0.02, row.value / props.max);
   const label = (
     <View style={styles.rowLine}>
       <View style={styles.labelCell}>
-        <View
-          pointerEvents="none"
-          style={[
-            styles.whisper,
-            props.state === 'chosen' ? styles.whisperChosen : null,
-            props.state === 'excluded' ? styles.whisperExcluded : null,
-            { width: `${fraction * 100}%` },
-          ]}
-        />
+        {fraction !== null ? (
+          <View
+            pointerEvents="none"
+            style={[
+              styles.whisper,
+              props.state === 'chosen' ? styles.whisperChosen : null,
+              props.state === 'excluded' ? styles.whisperExcluded : null,
+              { width: `${fraction * 100}%` },
+            ]}
+          />
+        ) : null}
         {props.state === 'chosen' ? (
           <Icon
             name="check"
@@ -389,7 +391,7 @@ const BreakdownRow = React.memo(function BreakdownRow(
           props.state === 'sibling' ? styles.quiet : styles.ink,
         ]}
       >
-        {formatProductCount(row.value, locale)}
+        {row.value === null ? '—' : formatProductCount(row.value, locale)}
       </Text>
       <Text variant="meta" style={[styles.quiet, styles.shareColumn]}>
         {formatProductShare(
@@ -405,7 +407,7 @@ const BreakdownRow = React.memo(function BreakdownRow(
       testID={props.testID}
       accessibilityRole="button"
       aria-pressed={props.state === 'chosen'}
-      accessibilityLabel={`${row.key}: ${formatProductCount(row.value, locale)}`}
+      accessibilityLabel={row.value === null ? row.key : `${row.key}: ${formatProductCount(row.value, locale)}`}
       onPress={props.onPress}
       style={({ hovered }: Readonly<{ hovered?: boolean }>) => [
         styles.rowPress,
@@ -583,7 +585,7 @@ function ProductBreakdownDrawer(
           ),
     [needle, props.list.rows],
   );
-  const max = Math.max(1, ...props.list.rows.map((row) => row.value));
+  const max = Math.max(1, ...props.list.rows.map((row) => row.value ?? 0));
   const { dimension, onFilter, onClose } = props;
   return (
     <View style={styles.drawer} testID={props.testID}>

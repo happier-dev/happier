@@ -54,8 +54,8 @@ export type ProductDeployMarker = Readonly<{
 
 export type ProductBreakdownRow = Readonly<{
   key: string;
-  /** Visitors (pages, sources, devices) or actors (events). */
-  value: number;
+  /** Visitors (pages, sources, devices), actors (events), or null for catalog-only rows (properties). */
+  value: number | null;
   /** Share of the window's visitors, 0..1. */
   share: number | null;
   /** Change against the previous window, as a fraction (−0.14 = −14%); null when the row is new. */

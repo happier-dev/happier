@@ -192,6 +192,14 @@ function productReads(options: Readonly<{
         ? { format: 'json', events: [{ id: 'evt_1', at: PRODUCT_ANALYTICS_NOW - 1_000, name: '$pageview' }], hasMore: false, nextOffset: null }
         : { format: 'ndjson', ndjson: '{"id":"evt_1","name":"$pageview"}\n{"id":"evt_2","name":"signup"}', hasMore: false, nextOffset: null };
     }
+    if (actionId === database.TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1) {
+      schemas.names.input.parse(input);
+      return { events: [{ name: '$pageview', count: 20 }, { name: 'signup', count: 8 }, { name: 'trial_started', count: 5 }], hasMore: false };
+    }
+    if (actionId === database.TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1) {
+      schemas.properties.input.parse(input);
+      return { propertyKeys: ['plan', 'billing'], hasMore: false };
+    }
     if (actionId === database.TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1) {
       schemas.deleteActor.input.parse(input);
       return { deleted: 7 };
@@ -292,6 +300,14 @@ describe('ProductAnalyticsView', () => {
           { dayOffset: 7, actors: null, rate: null }, { dayOffset: 30, actors: null, rate: null },
         ] }], stickiness: { dau: 2, wau: 2, mau: 2, dauOverWau: 1, dauOverMau: 1, wauOverMau: 1 } };
       }
+      if (actionId === database.TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1) {
+        database.TELEMETRY_ANALYTICS_SCHEMAS_V1.names.input.parse(input);
+        return { events: [{ name: 'view', count: 10 }, { name: 'buy', count: 4 }], hasMore: false };
+      }
+      if (actionId === database.TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1) {
+        database.TELEMETRY_ANALYTICS_SCHEMAS_V1.properties.input.parse(input);
+        return { propertyKeys: ['plan', 'billing'], hasMore: false };
+      }
       if (actionId === database.TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1) {
         return { status: 'inconclusive', reasons: ['previous_deployment_required'] };
       }
@@ -335,7 +351,9 @@ describe('ProductAnalyticsView', () => {
       await act(async () => screen.pressByTestId(`${funnel}.editor.save`));
       await vi.waitFor(() => expect(calls.map(call => call.actionId)).toContain(database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1));
       expect.soft(calls.map(call => call.actionId)).toEqual([
-        database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1, database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+        database.TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1,
+        database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
+        database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
       ]);
       calls.length = 0;
       await act(async () => screen.pressByTestId('project-deployments.telemetry.product.pages.segment:entry'));
@@ -408,6 +426,7 @@ describe('ProductAnalyticsView', () => {
       await act(async () => screen.pressByTestId(`${funnel}.editor.save`));
       await vi.waitFor(() => expect(screen.findByTestId(`${funnel}.funnels:trial`)).toBeTruthy());
       expect(calls.map(call => [call.actionId, (call.input as { funnelId?: string }).funnelId])).toEqual([
+        [database.TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1, undefined],
         [database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1, 'trial'],
         [database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1, 'trial'],
       ]);
@@ -419,6 +438,7 @@ describe('ProductAnalyticsView', () => {
       await act(async () => screen.pressByTestId(`${funnel}.editor.delete`));
       await vi.waitFor(() => expect(screen.findByTestId(`${funnel}.funnels:trial`)).toBeNull());
       expect(calls.map(call => call.input)).toEqual([
+        expect.objectContaining({ limit: 50 }),
         expect.objectContaining({ funnelId: 'trial', delete: true }),
         expect.not.objectContaining({ funnelId: expect.anything() }),
       ]);
@@ -782,6 +802,57 @@ describe('ProductAnalyticsView', () => {
       });
       expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull();
       expect(screen.findByTestId(`${root}.more.deleteActor`)).toBeNull();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('reads properties on demand when the Properties segment is selected and renders returned property rows', async () => {
+    const { reads, calls } = productReads();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
+    try {
+      const screen = await renderScreen(productTab(reads));
+      const root = 'project-deployments.telemetry.product';
+      await vi.waitFor(() => expect(screen.findByTestId(`${root}.events.segment:properties`)).not.toBeNull());
+      expect(calls.filter((call) => call.actionId === database.TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1)).toHaveLength(0);
+
+      calls.length = 0;
+      await act(async () => screen.pressByTestId(`${root}.events.segment:properties`));
+      await vi.waitFor(() => {
+        expect(calls.filter((call) => call.actionId === database.TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1)).toHaveLength(1);
+        expect(screen.findByTestId(`${root}.events.row.plan`)).not.toBeNull();
+        expect(screen.findByTestId(`${root}.events.row.billing`)).not.toBeNull();
+      });
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('reads event names on demand when the Funnel editor opens and lets the user pick a returned event name', async () => {
+    const { reads, calls, funnels } = productReads();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
+    try {
+      const screen = await renderScreen(productTab(reads));
+      const funnel = 'project-deployments.telemetry.product.funnel';
+      await vi.waitFor(() => expect(screen.findByTestId(`${funnel}.new`)).not.toBeNull());
+      expect(calls.filter((call) => call.actionId === database.TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1)).toHaveLength(0);
+
+      calls.length = 0;
+      await act(async () => screen.pressByTestId(`${funnel}.new`));
+      await vi.waitFor(() => {
+        expect(calls.filter((call) => call.actionId === database.TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1)).toHaveLength(1);
+        expect(screen.findByTestId(`${funnel}.editor.eventName.trial_started`)).not.toBeNull();
+      });
+
+      // Default new funnel has step 0 = `$pageview` and step 1 = ''; pressing a chip fills the empty step.
+      await act(async () => screen.pressByTestId(`${funnel}.editor.eventName.trial_started`));
+      await act(async () => screen.changeTextByTestId(`${funnel}.editor.name`, 'Picked'));
+      await act(async () => screen.pressByTestId(`${funnel}.editor.save`));
+      await vi.waitFor(() => expect(screen.findByTestId(`${funnel}.funnels:picked`)).not.toBeNull());
+      expect(funnels().find((entry) => entry.id === 'picked')?.steps).toEqual([
+        { event: '$pageview' },
+        { event: 'trial_started' },
+      ]);
     } finally {
       now.mockRestore();
     }

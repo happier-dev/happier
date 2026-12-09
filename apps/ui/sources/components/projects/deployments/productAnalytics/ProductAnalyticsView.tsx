@@ -87,6 +87,8 @@ export type ProductAnalyticsViewProps = Readonly<{
   filters: readonly ProductFilter[];
   onFiltersChange: (filters: readonly ProductFilter[]) => void;
   readBreakdown?: ReadProductBreakdown;
+  /** `telemetry.events.names.list`, read on demand only when the Funnel editor opens. */
+  readEventNames?: (signal: AbortSignal) => Promise<readonly string[]>;
   onLiveOpenChange?: (open: boolean) => void;
   liveFailure?: string | null;
   onLiveRetry?: () => void;
@@ -719,6 +721,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
           onSelectFunnel={props.onSelectFunnel}
           onSaveFunnel={props.onSaveFunnel}
           onDeleteFunnel={props.onDeleteFunnel ?? null}
+          readEventNames={props.readEventNames}
           testID={`${testID}.funnel`}
         />
       </TelemetryCard>

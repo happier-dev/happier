@@ -25,6 +25,7 @@ import {
   exportProductEvents,
   readProductAnalytics,
   readProductBreakdown,
+  readProductEventNames,
   readProductFunnel,
   readProductImpact,
   readProductLiveSnapshot,
@@ -236,6 +237,9 @@ export function ProductAnalyticsTab(
   const readBreakdown = React.useCallback((segment: ProductBreakdownSegment, signal: AbortSignal) =>
     read ? readProductBreakdown(reads, read.selection, segment, read.visitors, signal) : null,
   [reads, read]);
+  const readEventNames = React.useCallback((signal: AbortSignal) =>
+    readProductEventNames(reads, { now: read?.selection.now ?? Date.now(), windowMs }, signal),
+  [reads, read, windowMs]);
   // The chosen funnel reads as active at once; its bars follow when its read lands.
   const activeFunnelId = funnelId ?? funnel?.activeFunnelId ?? null;
   const readImpact = React.useCallback((marker: ProductDeployMarker) =>
@@ -312,6 +316,7 @@ export function ProductAnalyticsTab(
       onFiltersChange={setFilters}
       readImpact={readImpact}
       readBreakdown={active ? readBreakdown : undefined}
+      readEventNames={active ? readEventNames : undefined}
       onLiveOpenChange={liveReference ? setLiveOpen : undefined}
       liveFailure={live?.error ? live.error.code ?? 'telemetry_unavailable' : null}
       onLiveRetry={live?.refresh}

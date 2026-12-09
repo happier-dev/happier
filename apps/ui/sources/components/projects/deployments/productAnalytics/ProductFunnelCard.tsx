@@ -33,6 +33,7 @@ import type {
 } from './productAnalyticsModel';
 
 const PAGEVIEW = '$pageview';
+const NO_EVENT_NAMES: readonly string[] = Object.freeze([]);
 /** The step name column and the figures column; the drop ribbon between two steps spans exactly their track. */
 const STEP_NAME_WIDTH_PX = 220;
 const FIGURES_WIDTH_PX = 184;
@@ -75,6 +76,7 @@ export function ProductFunnelCard(
     onSelectFunnel?: (funnelId: string) => void;
     onSaveFunnel: ((edit: ProductFunnelEdit) => Promise<void>) | null;
     onDeleteFunnel: ((funnelId: string) => Promise<void>) | null;
+    readEventNames?: (signal: AbortSignal) => Promise<readonly string[]>;
     testID: string;
   }>,
 ) {
@@ -94,6 +96,7 @@ export function ProductFunnelCard(
             onSave,
             // The owner keeps the Environment's last funnel; deleting is offered only while another remains.
             onDelete: target?.id && onDelete && funnels.length > 1 ? () => onDelete(target.id) : null,
+            readEventNames: props.readEventNames,
             testID: `${props.testID}.editor`,
           },
           title: target
@@ -520,20 +523,43 @@ function ProductFunnelEditor(
     onSave: (edit: ProductFunnelEdit) => Promise<void>;
     /** Absent for a new funnel and for the Environment's last one. */
     onDelete: (() => Promise<void>) | null;
+    readEventNames?: (signal: AbortSignal) => Promise<readonly string[]>;
     testID: string;
     onClose: () => void;
   }>,
 ) {
-  const [name, setName] = React.useState(props.initialName);
-  const [steps, setSteps] = React.useState<readonly ProductFunnelStepDraft[]>(
-    props.initial.length > 0
-      ? props.initial
-      : [
-          { event: PAGEVIEW, path: '' },
-          { event: '', path: '' },
-        ],
+  const initialSteps = React.useMemo<readonly ProductFunnelStepDraft[]>(
+    () =>
+      props.initial.length > 0
+        ? props.initial
+        : [
+            { event: PAGEVIEW, path: '' },
+            { event: '', path: '' },
+          ],
+    [props.initial],
   );
+  const [name, setName] = React.useState(props.initialName);
+  const [steps, setSteps] = React.useState<readonly ProductFunnelStepDraft[]>(initialSteps);
+  const [activeStepIndex, setActiveStepIndex] = React.useState(() => {
+    const empty = initialSteps.findIndex((step) => step.event.trim() === '');
+    return empty >= 0 ? empty : 0;
+  });
+  const [eventNames, setEventNames] = React.useState<readonly string[]>(NO_EVENT_NAMES);
   const [saving, setSaving] = React.useState(false);
+  const { readEventNames } = props;
+  React.useEffect(() => {
+    if (!readEventNames) return;
+    const controller = new AbortController();
+    readEventNames(controller.signal).then(
+      (names) => {
+        if (!controller.signal.aborted) setEventNames(names);
+      },
+      () => {
+        // Catalog suggestions are best-effort; free-typed event names remain available on error.
+      },
+    );
+    return () => controller.abort();
+  }, [readEventNames]);
   const complete = steps.filter((step) => step.event.trim() !== '');
   const canSave = complete.length >= 2 && !saving;
   const { onDelete, onClose } = props;
@@ -592,6 +618,7 @@ function ProductFunnelEditor(
                 'deploymentTelemetry.product.funnel.stepEvent',
               )}
               placeholder={t('deploymentTelemetry.product.funnel.stepEvent')}
+              onFocus={() => setActiveStepIndex(index)}
               onChangeText={(event) => update(index, { event })}
             />
             {step.event === PAGEVIEW ? (
@@ -636,15 +663,44 @@ function ProductFunnelEditor(
           />
         </View>
       ))}
+      {eventNames.length > 0 ? (
+        <View style={styles.eventNameChips} testID={`${props.testID}.eventNames`}>
+          {eventNames.map((eventName) => {
+            const targetIndex = Math.min(activeStepIndex, Math.max(0, steps.length - 1));
+            const selected = steps[targetIndex]?.event === eventName;
+            return (
+              <Pressable
+                key={eventName}
+                testID={`${props.testID}.eventName.${eventName}`}
+                accessibilityRole="button"
+                accessibilityLabel={eventName}
+                onPress={() => {
+                  if (steps.length > 0) update(targetIndex, { event: eventName });
+                }}
+                style={({ hovered }: Readonly<{ hovered?: boolean }>) => [
+                  styles.eventNameChip,
+                  selected ? styles.eventNameChipSelected : null,
+                  hovered ? styles.eventNameChipHover : null,
+                ]}
+              >
+                <Text variant="micro" numberOfLines={1} style={styles.mono}>
+                  {eventName}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
       <View style={styles.editorActions}>
         <RoundButton
           size="small"
           display="secondary"
           testID={`${props.testID}.add`}
           title={t('deploymentTelemetry.product.funnel.addStep')}
-          onPress={() =>
-            setSteps((current) => [...current, { event: '', path: '' }])
-          }
+          onPress={() => {
+            setActiveStepIndex(steps.length);
+            setSteps((current) => [...current, { event: '', path: '' }]);
+          }}
         />
         <View style={styles.saveLine}>
           {complete.length < 2 ? (
@@ -816,6 +872,25 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s8,
   },
   editorFields: { flexGrow: 1, flexShrink: 1, gap: theme.space.s6 },
+  eventNameChips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: theme.space.s6,
+  },
+  eventNameChip: {
+    paddingHorizontal: theme.space.s8,
+    paddingVertical: theme.space.s4,
+    borderRadius: theme.borderRadius.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.colors.border.divider,
+    backgroundColor: theme.colors.surface.base,
+  },
+  eventNameChipSelected: {
+    borderColor: theme.colors.text.link,
+  },
+  eventNameChipHover: {
+    backgroundColor: theme.colors.surface.hover,
+  },
   editorActions: {
     flexDirection: 'row',
     alignItems: 'center',

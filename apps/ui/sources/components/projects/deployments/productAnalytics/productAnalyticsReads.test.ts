@@ -5,6 +5,8 @@ import { createTelemetryCaptureReads } from '../telemetryCaptureReads';
 import {
   deleteProductFunnel,
   readProductAnalytics,
+  readProductBreakdown,
+  readProductEventNames,
   readProductFunnel,
   readProductImpact,
   saveProductFunnel,
@@ -252,5 +254,71 @@ describe('named funnels', () => {
       },
       { ...ADDRESS, windowMs: 86_400_000, measure: { kind: 'product' } },
     ]);
+  });
+});
+
+describe('catalog reads', () => {
+  it('reads property keys through telemetry.events.properties.list when the properties segment is selected', async () => {
+    const { reads, calls } = readsFor(({ actionId, input }) => {
+      expect(actionId).toBe(database.TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1);
+      const parsed = database.TELEMETRY_ANALYTICS_SCHEMAS_V1.properties.input.parse(input);
+      expect(parsed).toEqual({
+        ...ADDRESS,
+        since: NOW - 86_400_000,
+        until: NOW,
+        limit: 9,
+        event: 'signup',
+      });
+      return { propertyKeys: ['plan', 'billing'], hasMore: false };
+    });
+    const list = await readProductBreakdown(
+      reads,
+      {
+        now: NOW,
+        windowMs: 86_400_000,
+        filters: [
+          { dimension: 'event', operator: 'is', value: 'signup' },
+          { dimension: 'page', operator: 'is', value: '/pricing' },
+        ],
+      },
+      'properties',
+      10,
+      new AbortController().signal,
+    );
+    expect(calls).toHaveLength(1);
+    expect(list).toEqual({
+      rows: [
+        { key: 'plan', value: null, share: null, change: null },
+        { key: 'billing', value: null, share: null, change: null },
+      ],
+      total: 2,
+    });
+  });
+
+  it('reads event names through telemetry.events.names.list on demand', async () => {
+    const { reads, calls } = readsFor(({ actionId, input }) => {
+      expect(actionId).toBe(database.TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1);
+      const parsed = database.TELEMETRY_ANALYTICS_SCHEMAS_V1.names.input.parse(input);
+      expect(parsed).toEqual({
+        ...ADDRESS,
+        since: NOW - 86_400_000,
+        until: NOW,
+        limit: 50,
+      });
+      return {
+        events: [
+          { name: '$pageview', count: 42 },
+          { name: 'signup', count: 12 },
+        ],
+        hasMore: false,
+      };
+    });
+    const names = await readProductEventNames(
+      reads,
+      { now: NOW, windowMs: 86_400_000 },
+      new AbortController().signal,
+    );
+    expect(calls).toHaveLength(1);
+    expect(names).toEqual(['$pageview', 'signup']);
   });
 });
