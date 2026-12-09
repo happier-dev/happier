@@ -15,6 +15,7 @@ import { showPlanUpgradeSheet } from '@/components/plans/offer/PlanUpgradeSheet'
 import { CompanyPassGroup, PlanAddOns } from './PlanAddOns';
 import { GoldChip } from './GoldChip';
 import { PlanQuotaSection } from './PlanQuotaSection';
+import { PlanReferralsSection } from './PlanReferralsSection';
 import { PlanFootnote, PlanFootnotes } from './PlanFootnote';
 import { PlanFundingEntry } from './PlanFundingScreen';
 import { PurchaseLegalFinePrint } from '@/components/plans/offer/PurchaseLegalFinePrint';
@@ -79,6 +80,7 @@ export type PlanSupporterScreenProps = Readonly<{
     /** From `?github=…`: GitHub sent the person back here after a claim, so the page checks again once. */
     githubReturned?: boolean;
     vaultCheckoutId?: string;
+    friendReferral?: string;
 }>;
 
 /**
@@ -458,6 +460,9 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     }}
                 />
             ) : null}
+
+            {cloudPlans && data.customerReferralsAvailable
+                ? <PlanReferralsSection referralCode={props.friendReferral} /> : null}
 
             {isMember && data.plan ? (
                 <ItemGroup title={t('planSurface.memberTitle')}>

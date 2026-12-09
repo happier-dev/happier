@@ -1,0 +1,220 @@
+import { createHash } from 'node:crypto';
+import type { NativeReferralOfferV1, PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import { z } from 'zod/mini';
+
+import { db, isPrismaErrorCode } from '@/storage/db';
+import { inTx, type Tx } from '@/storage/inTx';
+import { log } from '@/utils/logging/log';
+
+import { readCustomerReferral } from './accountReferralAttribution';
+import { BILLING_SERVER_CONFIG } from './billingServerConfig';
+import { readNewPayingCustomerStatus } from './customerReferralEligibility';
+import { customerReferralRewardValue } from './customerReferralRewards';
+import type { PolarClient } from './polarClient';
+import type { RevenueCatClient, RevenueCatWebhookEvent } from './revenueCatClient';
+
+const token = z.string().check(z.minLength(1));
+const appleCode = z.string().check(z.regex(/^[A-Z0-9]+$/));
+const applePool = z.strictObject({ offerId: token, codes: z.array(appleCode) });
+const nativeOffersConfig = z.strictObject({
+    v: z.literal(1),
+    apple: z.optional(z.strictObject({
+        appId: z.string().check(z.regex(/^\d+$/)),
+        lowStock: z.int().check(z.nonnegative()),
+        products: z.record(token, applePool),
+        rewards: z.optional(z.record(token, z.strictObject({
+            ...applePool.shape, discountMinor: z.optional(z.int().check(z.positive())),
+        }))),
+    })),
+    play: z.optional(z.record(token, z.strictObject({ basePlanId: token, offerId: token }))),
+});
+
+export function readNativeReferralOffers(env: NodeJS.ProcessEnv) {
+    const raw = readServerConfig(env, BILLING_SERVER_CONFIG.HAPPIER_BILLING__NATIVE_REFERRAL_OFFERS);
+    if (!raw) return null;
+    try {
+        const catalog = nativeOffersConfig.parse(JSON.parse(raw));
+        const firstOffers = Object.values(catalog.apple?.products ?? {});
+        const rewardOffers = Object.values(catalog.apple?.rewards ?? {});
+        const firstCodes = new Set(firstOffers.flatMap(pool => pool.codes));
+        const firstOfferIds = new Set(firstOffers.map(pool => pool.offerId));
+        if (rewardOffers.some(pool => firstOfferIds.has(pool.offerId) || pool.codes.some(code => firstCodes.has(code)))) {
+            throw new Error('Apple referral pools must be distinct');
+        }
+        return catalog;
+    } catch {
+        log({ module: 'billing', level: 'error' }, 'Invalid native referral offer configuration');
+        return null;
+    }
+}
+
+export async function resolveNativeReferralOffer(input: Readonly<{
+    accountId: string;
+    planId: string;
+    store: 'app_store' | 'play_store';
+    plans: PlansConfigV1;
+    catalog: z.infer<typeof nativeOffersConfig>;
+    polar: Pick<PolarClient, 'listOrdersForRef'>;
+    revenueCat: RevenueCatClient;
+}>): Promise<NativeReferralOfferV1> {
+    const price = input.plans.plans.find(plan => plan.id === input.planId)?.prices.find(candidate =>
+        candidate.interval === 'month' && candidate.currency.toLowerCase() === 'usd' && candidate.amountMinor > 1);
+    if (!price?.storeProductId || !await readCustomerReferral(input.accountId)) return { kind: 'none' };
+    const productId = price.storeProductId;
+    const [status, subscriber] = await Promise.all([
+        readNewPayingCustomerStatus(input.polar, input.accountId, input.plans),
+        input.revenueCat.readSubscriber(input.accountId),
+    ]);
+    const configuredProducts = new Set(input.plans.plans.flatMap(plan => plan.prices.map(price => price.storeProductId)));
+    if (status !== 'new' || Object.entries(subscriber?.subscriptions ?? {}).some(([id, entry]) =>
+        !entry.is_sandbox && (configuredProducts.has(id) || configuredProducts.has(id.split(':')[0])))) return { kind: 'none' };
+    if (input.store === 'play_store') {
+        const offer = input.catalog.play?.[productId];
+        return offer ? { kind: 'play_offer', productId, ...offer } : { kind: 'none' };
+    }
+    const apple = input.catalog.apple;
+    const pool = apple?.products[productId];
+    if (!apple || !pool) return { kind: 'none' };
+    const code = await allocateAppleCode(input.accountId, productId, pool, apple.lowStock);
+    if (code) return { kind: 'apple_offer_code', appId: apple.appId, code };
+    return price.polarProductId ? { kind: 'web_discount' } : { kind: 'none' };
+}
+
+type ApplePool = z.infer<typeof applePool>;
+
+function codeByDigest(codes: readonly string[]) {
+    return new Map(codes.map(code => [createHash('sha256').update(code).digest('hex'), code] as const));
+}
+
+async function availableAppleCodes(store: Pick<Tx, 'appleReferralCodeAllocation'>, pool: Map<string, string>) {
+    const claimed = new Set((await store.appleReferralCodeAllocation.findMany({
+        where: { digest: { in: [...pool.keys()] } }, select: { digest: true },
+    })).map(row => row.digest));
+    return [...pool].filter(([digest]) => !claimed.has(digest));
+}
+
+function reportCodeStock(remaining: number, lowStock: number) {
+    if (remaining < 0) log({ module: 'billing', level: 'warn' }, 'Apple referral offer stock depleted');
+    else if (remaining <= lowStock) log({ module: 'billing', level: 'warn' }, 'Apple referral offer stock reached its replenishment threshold');
+}
+
+async function allocateAppleCode(accountId: string, productId: string, pool: ApplePool, lowStock: number): Promise<string | null> {
+    const byDigest = codeByDigest(pool.codes);
+    const findAssigned = () => db.appleReferralCodeAllocation.findUnique({ where: { accountId }, select: { digest: true } });
+    const assigned = await findAssigned();
+    if (assigned) return byDigest.get(assigned.digest) ?? null;
+    const available = await availableAppleCodes(db, byDigest);
+    for (const [digest, code] of available) {
+        try {
+            await db.appleReferralCodeAllocation.create({ data: { digest, accountId, productId, offerId: pool.offerId } });
+        } catch (error) {
+            if (!isPrismaErrorCode(error, 'P2002')) throw error;
+            const winner = await findAssigned();
+            if (winner) return byDigest.get(winner.digest) ?? null;
+            continue;
+        }
+        reportCodeStock(available.length - 1, lowStock);
+        return code;
+    }
+    reportCodeStock(-1, lowStock);
+    return null;
+}
+
+export async function resolveAppleReferralReward(input: Readonly<{
+    accountId: string;
+    plans: PlansConfigV1;
+    catalog: z.infer<typeof nativeOffersConfig>;
+    revenueCat: RevenueCatClient;
+}>): Promise<NativeReferralOfferV1> {
+    const apple = input.catalog.apple;
+    if (!apple?.rewards) return { kind: 'none' };
+    const scope = { referrerId: input.accountId, state: 'qualified', polarDiscountId: null, playDeferralEndsAt: null };
+    if (!await db.customerReferralReward.findFirst({ where: scope, select: { firstOrderId: true } })) return { kind: 'none' };
+    const subscriber = await input.revenueCat.readSubscriber(input.accountId);
+    const prices = new Map(input.plans.plans.flatMap(plan => plan.prices).flatMap(price =>
+        price.interval === 'month' && price.currency.toLowerCase() === 'usd' && price.storeProductId
+            ? [[price.storeProductId, price.amountMinor] as const] : []));
+    const subscriptions = Object.entries(subscriber?.subscriptions ?? {}).filter(([productId, entry]) =>
+        prices.has(productId) && entry.store === 'app_store' && !entry.is_sandbox && !entry.refunded_at
+        && entry.ownership_type !== 'FAMILY_SHARED');
+    subscriptions.sort(([, a], [, b]) => Date.parse(b.purchase_date ?? '') - Date.parse(a.purchase_date ?? ''));
+    const productId = subscriptions[0]?.[0];
+    const planAmountMinor = productId === undefined ? undefined : prices.get(productId);
+    if (!productId || !planAmountMinor) return { kind: 'none' };
+    const pool = apple.rewards[productId];
+    if (!pool) return { kind: 'none' };
+    const byDigest = codeByDigest(pool.codes);
+    try {
+        const code = await inTx(async tx => {
+            const reward = await tx.customerReferralReward.findFirst({
+                where: scope, orderBy: [{ earnedAt: 'asc' }, { firstOrderId: 'asc' }],
+                select: { firstOrderId: true, friendAmountMinor: true, appleCode: { select: { digest: true } } },
+            });
+            if (!reward) return null;
+            if (reward.appleCode) return byDigest.get(reward.appleCode.digest) ?? null;
+            const amount = pool.discountMinor ?? planAmountMinor;
+            if (amount > customerReferralRewardValue(planAmountMinor, reward.friendAmountMinor)) return null;
+            const available = await availableAppleCodes(tx, byDigest);
+            const first = available[0];
+            if (!first) {
+                reportCodeStock(-1, apple.lowStock);
+                return null;
+            }
+            const [digest, code] = first;
+            await tx.customerReferralReward.update({
+                where: { firstOrderId: reward.firstOrderId, AND: [scope, { appleCodeDigest: null }] },
+                data: { appleCode: { create: { digest, productId, offerId: pool.offerId } } },
+            });
+            reportCodeStock(available.length - 1, apple.lowStock);
+            return code;
+        }, { isolationLevel: 'Serializable' });
+        return code ? { kind: 'apple_offer_code', appId: apple.appId, code } : { kind: 'none' };
+    } catch (error) {
+        if (!isPrismaErrorCode(error, 'P2002') && !isPrismaErrorCode(error, 'P2025')) throw error;
+        return { kind: 'none' };
+    }
+}
+
+type AppleOfferReceipt = Readonly<{ productId: string; offerId: string; transactionId: string }>;
+
+export function getNativeReferralReceipt(event: RevenueCatWebhookEvent, env: NodeJS.ProcessEnv, plans: PlansConfigV1) {
+    if (event.environment !== 'PRODUCTION' || event.is_family_share !== false
+        || (event.type !== 'INITIAL_PURCHASE' && event.type !== 'RENEWAL')
+        || (event.store !== 'APP_STORE' && event.store !== 'PLAY_STORE')
+        || !event.product_id || !event.original_transaction_id || !event.transaction_id) return null;
+
+    const catalog = event.store === 'PLAY_STORE' ? readNativeReferralOffers(env)?.play : undefined;
+    const monthlyProducts = plans.plans.flatMap(plan => plan.prices.flatMap(price =>
+        price.interval === 'month' && price.storeProductId ? [price.storeProductId] : []));
+    const productId = monthlyProducts.find(id => id === event.product_id) ?? monthlyProducts.find(id =>
+        catalog?.[id]?.basePlanId && event.product_id === `${id}:${catalog[id].basePlanId}`);
+    if (!productId) return null;
+    const play = catalog?.[productId];
+    return {
+        chain: `${event.store}:${event.original_transaction_id}`,
+        appleOffer: event.store === 'APP_STORE' && event.offer_code
+            ? { productId, offerId: event.offer_code, transactionId: event.transaction_id } : null,
+        playFriendOffer: Boolean(play && play.offerId === event.offer_code),
+        productId,
+    };
+}
+
+export async function settleAppleReferralCreditInTx(
+    tx: Tx, referrerId: string, receipt: AppleOfferReceipt, purchasedAt: Date,
+): Promise<void> {
+    const transactionId = receipt.transactionId;
+    if (await tx.customerReferralReward.findUnique({ where: { appleRedemptionTransactionId: transactionId },
+        select: { firstOrderId: true } })) return;
+    const match = await tx.customerReferralReward.findFirst({
+        where: { referrerId, state: 'qualified', appleCode: {
+            productId: receipt.productId, offerId: receipt.offerId, issuedAt: { lte: purchasedAt },
+        } },
+        orderBy: [{ earnedAt: 'asc' }, { firstOrderId: 'asc' }],
+        select: { firstOrderId: true },
+    });
+    if (match) await tx.customerReferralReward.updateMany({
+        where: { firstOrderId: match.firstOrderId, state: 'qualified' },
+        data: { state: 'applied', deliveredAt: purchasedAt, appleRedemptionTransactionId: transactionId },
+    });
+}

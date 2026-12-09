@@ -1,5 +1,6 @@
 import { writeTeamPlanStateInTx } from "@/app/plans/accountPlanState";
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
+import { readPlansConfig } from '@/app/plans/plansConfig';
 import { readHostedTeamOffer } from "@/app/teams/memberships/teamGrowth";
 import { isSeatedTeamRole } from "@/app/teams/memberships/effectiveMembership";
 import { finalizeConfirmedTeamSeatRequestInTx } from "@/app/teams/memberships/membershipService";
@@ -10,7 +11,9 @@ import { acquireTeamMutationAccountAdmissionInTx } from "@/app/teams/memberships
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 
 import { isPolarSubscriptionPastDue } from "./billingFacts";
-import { PolarRequestError, type PolarTeamClient, type PolarUnitSubscription } from "./polarClient";
+import { PolarRequestError, type PolarClient, type PolarReferralDiscountClient, type PolarTeamClient, type PolarUnitSubscription } from "./polarClient";
+import { schedulePlayReferralCredits, schedulePolarReferralCreditsForRenewal } from './customerReferralRewards';
+import type { RevenueCatClient } from './revenueCatClient';
 import { syncPolarSubscriptionUnits } from "./polarSubscriptionQuantity";
 import { countActiveTeamSeats, resolveTeamSubscriptionUnits, schedulePendingTeamSeatConfirmationInTx } from "./teamSeats";
 import { recordVerifiedPolarTeamOrders } from './revenueLedger';
@@ -128,7 +131,12 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
 /** A verified event identifies the Team. Re-read Polar before granting any paid state. */
 export async function reconcileTeamBilling(
     teamId: string,
-    input: Readonly<{ env: NodeJS.ProcessEnv; polar: Omit<PolarTeamClient, "createTeamCheckout" | "createTeamCustomerSession">; membershipChanged?: boolean }>,
+    input: Readonly<{
+        env: NodeJS.ProcessEnv;
+        polar: Omit<PolarTeamClient, "createTeamCheckout" | "createTeamCustomerSession"> & Partial<Pick<PolarClient, 'listSubscriptionsForRef' | keyof PolarReferralDiscountClient>>;
+        revenueCat?: RevenueCatClient | null;
+        membershipChanged?: boolean;
+    }>,
 ): Promise<void> {
     const team = await db.team.findUnique({
         where: { id: teamId }, select: TEAM_BILLING_LIFECYCLE_SELECT,
@@ -148,7 +156,7 @@ export async function reconcileTeamBilling(
         input.polar.listSubscriptionsForTeam(teamId),
         isServerFeatureEnabledForRequest('plans', input.env) ? input.polar.listOrdersForTeam?.(teamId) ?? [] : [],
     ]);
-    await recordVerifiedPolarTeamOrders(teamId, orders, input.env);
+    const referrers = await recordVerifiedPolarTeamOrders(teamId, orders, input.env, ended ? undefined : offer?.polarProductId);
     if (ended) {
         if (!subscriptions.some(subscription => isLivePolarTeamSubscription(subscription, teamId))) return;
         // A checkout opened before the lifecycle ended can still settle at Polar.
@@ -173,6 +181,17 @@ export async function reconcileTeamBilling(
             && currentCancellation?.completedAt?.getTime() === previousCancellation?.completedAt?.getTime()) await apply(tx);
     }, { transactionClass: "billing.team-reconcile", isolationLevel: "ReadCommitted" });
 
+    if (referrers?.length) {
+        const plans = readPlansConfig(input.env);
+        if (plans.ok && plans.config) {
+            const polarReferrers = new Map(referrers.filter(({ source }) => source === 'polar').map(({ id }) => [id, null]));
+            await schedulePolarReferralCreditsForRenewal(input.polar, plans.config, polarReferrers);
+            if (input.revenueCat) {
+                const playReferrers = new Map(referrers.filter(({ source }) => source === 'play').map(({ id }) => [id, null]));
+                await schedulePlayReferralCredits(input.revenueCat, plans.config, playReferrers, new Date());
+            }
+        }
+    }
     const subscription = findTeamSubscription(subscriptions, teamId, offer.polarProductId);
     if (!subscription) {
         if (team.paidSeats === 0) return;

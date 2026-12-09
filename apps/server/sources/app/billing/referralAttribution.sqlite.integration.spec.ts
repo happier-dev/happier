@@ -30,7 +30,7 @@ describe('first-touch web subscription referral attribution', () => {
     beforeEach(() => harness.resetEnv());
     afterAll(async () => harness?.close());
 
-    it('claims once per Account, keeps the first code, and sends it only on a web plan subscription', async () => {
+    it('keeps one verified code and sends it only on a web plan subscription within 90 days', async () => {
         const checkouts: Array<Record<string, unknown>> = [];
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const path = new URL(String(input)).pathname;
@@ -52,18 +52,23 @@ describe('first-touch web subscription referral attribution', () => {
                 headers: { 'x-test-user-id': accountId, 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
                 body: JSON.stringify(payload),
             });
-            expect((await post(other.id, '/v1/account/referral-attribution', { referralCode: 'other-code' })).status).toBe(404);
+            expect((await post(other.id, '/v1/account/referral-attribution', { referralCode: randomUUID() })).status).toBe(404);
+            await expect(db.accountReferralAttribution.findUnique({ where: { accountId: other.id } })).resolves.toBeNull();
+
+            expect((await post(other.id, '/v1/billing/checkout', {
+                product: 'plan:pro:month', returnUrl: 'https://app.happier.dev/settings/plan',
+            }, 'affonso_referral=unverified-click')).status).toBe(200);
+            expect(checkouts.shift()?.metadata).toEqual({ reference_id: other.id });
             await expect(db.accountReferralAttribution.findUnique({ where: { accountId: other.id } })).resolves.toBeNull();
 
             const checkout = (product: string, returnUrl = 'https://app.happier.dev/settings/plan', cookie?: string) =>
                 post(account.id, '/v1/billing/checkout', { product, returnUrl }, cookie);
-            expect((await checkout('plan:pro:month', undefined, 'affonso_referral=first-cookie-id')).status).toBe(200);
-            expect(checkouts.shift()?.metadata).toEqual({ reference_id: account.id, affonso_referral: 'first-cookie-id' });
-            expect((await db.accountReferralAttribution.findUnique({ where: { accountId: account.id } }))?.referralCode)
-                .toBe('first-cookie-id');
+            await db.accountReferralAttribution.create({
+                data: { accountId: account.id, source: 'affiliate', referralCode: 'verified-first-touch-id' },
+            });
 
             expect((await checkout('plan:pro:month', undefined, 'affonso_referral=later-cookie-id')).status).toBe(200);
-            expect(checkouts[0]?.metadata).toEqual({ reference_id: account.id, affonso_referral: 'first-cookie-id' });
+            expect(checkouts[0]?.metadata).toEqual({ reference_id: account.id, affonso_referral: 'verified-first-touch-id' });
             expect((await checkout('plan:pro:month', 'happier://settings/plan')).status).toBe(200);
             expect(checkouts[1]?.metadata).toEqual({ reference_id: account.id });
             expect((await post(account.id, '/v1/billing/checkout', { product: 'supporter:once', amountCents: 500,
@@ -77,7 +82,7 @@ describe('first-touch web subscription referral attribution', () => {
             });
             await setClaimAge(89);
             expect((await checkout('plan:pro:month')).status).toBe(200);
-            expect(checkouts[3]?.metadata).toEqual({ reference_id: account.id, affonso_referral: 'first-cookie-id' });
+            expect(checkouts[3]?.metadata).toEqual({ reference_id: account.id, affonso_referral: 'verified-first-touch-id' });
             await setClaimAge(91);
             expect((await checkout('plan:pro:month')).status).toBe(200);
             expect(checkouts[4]?.metadata).toEqual({ reference_id: account.id });

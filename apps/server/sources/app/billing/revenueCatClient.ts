@@ -18,6 +18,7 @@ const responseSchema = z.object({
             expires_date: z.nullable(date),
             grace_period_expires_date: z.nullish(date),
             unsubscribe_detected_at: z.nullish(date),
+            ownership_type: z.optional(z.string()),
         })),
         non_subscriptions: z.record(z.string(), z.array(purchase)),
     }),
@@ -67,9 +68,14 @@ export const RevenueCatWebhookEventSchema = z.object({
     environment: z.optional(z.string()),
     store: z.optional(z.string()),
     product_id: z.optional(z.string()),
+    offer_code: z.nullish(z.string()),
+    is_family_share: z.optional(z.boolean()),
 });
 export type RevenueCatWebhookEvent = z.infer<typeof RevenueCatWebhookEventSchema>;
-export type RevenueCatClient = Readonly<{ readSubscriber(ref: string): Promise<RevenueCatSubscriber | null> }>;
+export type RevenueCatClient = Readonly<{
+    readSubscriber(ref: string): Promise<RevenueCatSubscriber | null>;
+    deferPlaySubscription?(ref: string, productId: string, expiryMs: number): Promise<RevenueCatSubscriber>;
+}>;
 export class RevenueCatRequestError extends Error {
     override name = "RevenueCatRequestError";
 }
@@ -81,20 +87,28 @@ export function readRevenueCatConfig(env: NodeJS.ProcessEnv) {
 
 /** A missing subscriber is empty. Every other failure must stop reconciliation. */
 export function createRevenueCatClient(secret: string, fetchImpl: typeof fetch = fetch): RevenueCatClient {
+    async function readResponse(path: string, expiryMs?: number): Promise<RevenueCatSubscriber | null> {
+        const headers = { authorization: `Bearer ${secret}`, accept: "application/json" };
+        try {
+            const result = await fetchImpl(`https://api.revenuecat.com/v1/subscribers/${path}`, {
+                headers: expiryMs === undefined ? headers : { ...headers, "content-type": "application/json" },
+                ...(expiryMs === undefined ? {} : { method: "POST", body: JSON.stringify({ expiry_time_ms: expiryMs }) }),
+                signal: AbortSignal.timeout(10_000),
+            });
+            if (expiryMs === undefined && result.status === 404) return null;
+            if (!result.ok) throw new RevenueCatRequestError(`RevenueCat answered ${result.status}`);
+            return responseSchema.parse(await result.json()).subscriber;
+        } catch (error) {
+            if (error instanceof RevenueCatRequestError) throw error;
+            throw new RevenueCatRequestError("RevenueCat subscriber request failed");
+        }
+    }
     return {
-        async readSubscriber(ref) {
-            try {
-                const result = await fetchImpl(`https://api.revenuecat.com/v1/subscribers/${encodeURIComponent(ref)}`, {
-                    headers: { authorization: `Bearer ${secret}`, accept: "application/json" },
-                    signal: AbortSignal.timeout(10_000),
-                });
-                if (result.status === 404) return null;
-                if (!result.ok) throw new RevenueCatRequestError(`RevenueCat answered ${result.status}`);
-                return responseSchema.parse(await result.json()).subscriber;
-            } catch (error) {
-                if (error instanceof RevenueCatRequestError) throw error;
-                throw new RevenueCatRequestError("RevenueCat subscriber read failed");
-            }
+        readSubscriber: (ref) => readResponse(encodeURIComponent(ref)),
+        async deferPlaySubscription(ref, productId, expiryMs) {
+            const subscriber = await readResponse(`${encodeURIComponent(ref)}/subscriptions/${encodeURIComponent(productId)}/defer`, expiryMs);
+            if (!subscriber) throw new RevenueCatRequestError("RevenueCat did not return the deferred subscription");
+            return subscriber;
         },
     };
 }

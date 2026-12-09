@@ -28,9 +28,12 @@ model Account {
     legalAcceptances AccountLegalAcceptance[]
     signIns AccountSignIn[]
     referralAttribution AccountReferralAttribution?
+    appleReferralCodeAllocation AppleReferralCodeAllocation?
+    customerReferralCode String? @unique
     billingRevenueEntries BillingRevenueEntry[]
     alwaysOnAddOnChanges AlwaysOnAddOnChange[]
     planGrants PlanGrant[]
+    customerReferralRewards CustomerReferralReward[]
     usageGrants UsageGrant[]
     hostedUsageAttributions HostedUsageAttribution[]
     usageAccountingProjections UsageAccountingProjection[]
@@ -1196,7 +1199,33 @@ model AccountReferralAttribution {
     accountId String @id
     account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
     referralCode String
+    source String @default("legacy")
+    polarDiscounts PolarCustomerReferralDiscount[]
     createdAt DateTime @default(now())
+}
+
+/// A discounted checkout keeps the original price even if another checkout opens.
+model PolarCustomerReferralDiscount {
+    discountId String @id
+    accountId String
+    productId String
+    amountMinor Int
+    scope String
+    settledOrderId String? @unique
+    attribution AccountReferralAttribution @relation(fields: [accountId], references: [accountId], onDelete: Cascade)
+
+    @@unique([accountId, productId, amountMinor, scope], map: "PolarCustomerReferralDiscount_checkout_key")
+}
+
+/// Issued Apple codes stay spent after the Account that received them is erased.
+model AppleReferralCodeAllocation {
+    digest String @id
+    accountId String? @unique
+    account Account? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+    productId String
+    offerId String
+    issuedAt DateTime @default(now())
+    reward CustomerReferralReward?
 }
 
 model AccountSignIn {
@@ -1548,6 +1577,26 @@ model HostedUsageBucket {
 }
 
 
+/// Customer reward lifecycle derived from settled and reversed provider invoices.
+model CustomerReferralReward {
+    firstOrderId String   @id
+    referrerId   String
+    referrer     Account  @relation(fields: [referrerId], references: [id], onDelete: Cascade)
+    state        String   @default("pending")
+    friendAmountMinor Int @default(0)
+    polarDiscountId String? @unique
+    appleCodeDigest String? @unique
+    appleCode AppleReferralCodeAllocation? @relation(fields: [appleCodeDigest], references: [digest], onDelete: Restrict)
+    appleRedemptionTransactionId String? @unique
+    playDeferralProductId String?
+    playDeferralEndsAt DateTime?
+    renewalOrderId String?
+    earnedAt     DateTime?
+    deliveredAt  DateTime?
+
+    @@index([referrerId, earnedAt])
+}
+
 /// Time-bounded Home plan award, selected beside verified provider candidates.
 model AlwaysOnAddOnChange {
     id              String   @id
@@ -1666,6 +1715,8 @@ model BillingRevenueEntry {
     externalId     String
     relatedEntryId String?
     providerTransactionId String?
+    nativeReferralChain String?
+    nativeReferralMilestone String?
     disputeId      String?
     relatedEntry   BillingRevenueEntry?  @relation("BillingRevenueCorrection", fields: [relatedEntryId], references: [id], onDelete: SetNull)
     corrections    BillingRevenueEntry[] @relation("BillingRevenueCorrection")
@@ -1683,6 +1734,7 @@ model BillingRevenueEntry {
     @@index([occurredAt, currency])
     @@index([relatedEntryId])
     @@index([provider, providerTransactionId])
+    @@index([accountId, nativeReferralChain], map: "BillingRevenueEntry_native_referral_chain_idx")
     @@index([provider, disputeId])
 }
 

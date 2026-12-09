@@ -3,6 +3,7 @@ import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountP
 
 import { config } from '@/config';
 import type { RevenueCatInterface } from '@/sync/domains/purchases';
+import type { PlayOfferSelection } from '@/sync/domains/purchases/types';
 
 type PurchaseScope = Readonly<{ appUserId: string; shouldContinue?: () => boolean }>;
 let configuredUser: string | null = null;
@@ -60,13 +61,16 @@ export async function ensurePurchasesConfiguredAtLaunch(params: {
 export async function purchaseProduct(params: PurchaseScope & {
     productId?: string;
     offeringId?: string;
+    playOffer?: PlayOfferSelection;
 }): Promise<{ success: boolean; error?: string }> {
-    const { offeringId, productId, shouldContinue } = params;
+    const { offeringId, productId, playOffer, shouldContinue } = params;
     if (!offeringId && !productId) return { success: false };
     try {
-        const purchased = await runStoreOperation(params, (sdk) => offeringId
-            ? sdk.purchasePackage(offeringId, productId, shouldContinue)
-            : sdk.purchaseStoreProduct(productId!, shouldContinue));
+        const purchased = await runStoreOperation(params, (sdk) => {
+            if (playOffer) return productId ? sdk.purchasePlayOffer(productId, playOffer, shouldContinue) : Promise.resolve(null);
+            if (offeringId) return sdk.purchasePackage(offeringId, productId, shouldContinue);
+            return productId ? sdk.purchaseStoreProduct(productId, shouldContinue) : Promise.resolve(null);
+        });
         return { success: purchased !== null && shouldContinue?.() !== false };
     } catch {
         return { success: false };

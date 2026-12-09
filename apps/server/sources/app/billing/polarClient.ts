@@ -68,6 +68,8 @@ const PolarSubscriptionSchema = z.object({
     units: z.nullish(z.int().check(z.minimum(1))),
     pending_update: z.nullish(z.object({ units: z.nullish(z.int().check(z.minimum(1))) })),
     current_period_end: z.nullish(z.string()),
+    discount_id: z.nullish(z.string()),
+    currency: z.optional(z.string()),
     cancel_at_period_end: z.nullish(z.boolean()),
     started_at: z.nullish(z.string()),
     ended_at: z.nullish(z.string()),
@@ -114,6 +116,7 @@ const PolarOrderSchema = z.object({
     created_at: z.string(),
     subscription_id: z.nullish(z.string()),
     billing_reason: z.nullish(z.string()),
+    discount_id: z.nullish(z.string()),
     metadata: MetadataSchema,
     product: ProductMetadataSchema,
 });
@@ -157,13 +160,18 @@ function listPageSchema<T extends z.ZodMiniType>(item: T) {
     });
 }
 
+export type PolarReferralDiscountClient = Readonly<{
+    createReferralDiscount(productIds: readonly string[], amountCents: number, kind: 'first_month' | 'reward'): Promise<string>;
+    setReferralDiscount(subscriptionId: string, discountId: string | null): Promise<void>;
+}>;
+
 export type PolarClient = Readonly<{
     listSubscriptionsForRef(ref: string, version?: "units"): Promise<PolarSubscription[]>;
     listOrdersForRef(ref: string): Promise<PolarOrder[]>;
     listOrderPaidEventsForRef?(ref: string): Promise<PolarOrderPaidEvent[]>;
     listDisputesForOrders?(orderIds: readonly string[]): Promise<PolarDispute[]>;
     revokeSubscription?(subscriptionId: string): Promise<void>;
-}>;
+}> & Partial<PolarReferralDiscountClient>;
 
 export type PolarRefundClient = Readonly<{
     getOrder(orderId: string): Promise<PolarOrder>;
@@ -179,7 +187,7 @@ export type PolarTeamClient = Readonly<{
     createTeamCustomerSession(teamId: string): Promise<string>;
     revokeSubscription(subscriptionId: string): Promise<void>;
     cancelSubscriptionAtPeriodEnd(subscriptionId: string): Promise<void>;
-    createTeamCheckout(input: Readonly<{ teamId: string; productId: string; units: number; customerIp: string; affonsoReferral?: string }>): Promise<{ url: string }>;
+    createTeamCheckout(input: Readonly<{ teamId: string; productId: string; units: number; customerIp: string; affonsoReferral?: string; discountId?: string }>): Promise<{ url: string }>;
     changeTeamSubscriptionUnits(subscriptionId: string, units: number, proration?: PolarUnitProration): Promise<{ units: number }>;
 }>;
 
@@ -187,7 +195,10 @@ type PolarAccountSessionClient = Readonly<{
     getProduct(productId: string): Promise<PolarCatalogProduct>;
     getOrder(orderId: string): Promise<PolarOrder>;
     getCheckoutReceipt(checkoutId: string): Promise<z.infer<typeof PolarCheckoutReceiptSchema>>;
-    createCheckout(input: Readonly<{ accountId: string; productId: string; successUrl: string; amountCents?: number; units?: number; affonsoReferral?: string }>): Promise<string>;
+    createCheckout(input: Readonly<{
+        accountId: string; productId: string; successUrl: string; amountCents?: number; units?: number;
+        affonsoReferral?: string; discountId?: string;
+    }>): Promise<string>;
     createCustomerSession(accountId: string): Promise<string>;
     changeSubscriptionProduct(subscriptionId: string, productId: string, effectiveAt?: 'now' | 'renewal'): Promise<void>;
     changeSubscriptionUnits(subscriptionId: string, units: number, proration?: PolarUnitProration): Promise<{ units: number }>;
@@ -196,7 +207,7 @@ type PolarAccountSessionClient = Readonly<{
 }>;
 
 export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch = fetch):
-    PolarClient & PolarTeamClient & PolarAccountSessionClient & PolarRefundClient & Readonly<{
+    PolarClient & PolarTeamClient & PolarAccountSessionClient & PolarRefundClient & PolarReferralDiscountClient & Readonly<{
         listSubscriptionOwnerIdsForProducts(
             productIds: readonly string[], ownerKey: "reference_id" | "team_id",
             statuses: ReadonlySet<string>, shouldStop: () => boolean,
@@ -331,25 +342,43 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
             }
             return [...ownerIds];
         },
-        async createCheckout({ accountId, productId, successUrl, amountCents, units, affonsoReferral }) {
+        async createReferralDiscount(productIds, amountCents, kind) {
+            const parsed = z.object({ id: z.uuid() }).safeParse(await request('/v1/discounts/', {
+                method: 'POST', version: POLAR_API_VERSION,
+                body: { name: kind === 'first_month' ? 'Happier first-month referral' : 'Happier referral credit', type: 'fixed', duration: 'once',
+                    amounts: { usd: amountCents }, products: productIds, max_redemptions: 1 },
+            }));
+            if (!parsed.success) throw new PolarRequestError('Invalid Polar referral discount response', null);
+            return parsed.data.id;
+        },
+        async setReferralDiscount(subscriptionId, discountId) {
+            await request(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
+                method: 'PATCH', version: POLAR_API_VERSION, body: { discount_id: discountId },
+            });
+        },
+        async createCheckout({ accountId, productId, successUrl, amountCents, units, affonsoReferral, discountId }) {
             const parsed = PolarCheckoutSchema.safeParse(await request("/v1/checkouts/", {
                 method: "POST",
-                ...(units === undefined ? {} : { version: POLAR_API_VERSION }),
+                ...(units === undefined && !discountId ? {} : { version: POLAR_API_VERSION }),
                 body: { products: [productId], external_customer_id: accountId,
                     metadata: { reference_id: accountId, ...(affonsoReferral ? { affonso_referral: affonsoReferral } : {}) },
-                    success_url: successUrl, amount: amountCents, units },
+                    success_url: successUrl, amount: amountCents, units,
+                    ...(discountId ? { discount_id: discountId } : {}),
+                    ...(discountId || affonsoReferral ? { allow_discount_codes: false } : {}) },
             }));
             if (!parsed.success) throw new PolarRequestError("Invalid Polar checkout response", null);
             return parsed.data.url;
         },
         createCustomerSession,
         createTeamCustomerSession: teamId => createCustomerSession(teamCustomerId(teamId)),
-        async createTeamCheckout({ teamId, productId, units, customerIp, affonsoReferral }) {
+        async createTeamCheckout({ teamId, productId, units, customerIp, affonsoReferral, discountId }) {
             const parsed = PolarCheckoutSchema.safeParse(await request("/v1/checkouts/", {
                 version: POLAR_API_VERSION, method: "POST",
                 body: { products: [productId], units, external_customer_id: teamCustomerId(teamId),
                     metadata: { team_id: teamId, ...(affonsoReferral ? { affonso_referral: affonsoReferral } : {}) },
-                    customer_ip_address: customerIp },
+                    customer_ip_address: customerIp,
+                    ...(discountId ? { discount_id: discountId } : {}),
+                    ...(discountId || affonsoReferral ? { allow_discount_codes: false } : {}) },
             }));
             if (!parsed.success) throw new PolarRequestError("Invalid Polar Team checkout response", null);
             return parsed.data;

@@ -1,0 +1,258 @@
+import { createHmac, randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { db } from '@/storage/db';
+import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+
+import { billingRoutes } from './registerBillingRoutes';
+
+const productId = '11111111-1111-4111-8111-111111111102';
+const plusProductId = '11111111-1111-4111-8111-111111111103';
+const playProductId = 'max:monthly';
+const dayMs = 86_400_000;
+const webhookKey = Buffer.from('customer-referral-reward-test');
+const env = {
+    POLAR_ACCESS_TOKEN: 'polar_oat_referral_test',
+    POLAR_WEBHOOK_SECRET: `whsec_${webhookKey.toString('base64')}`,
+    HAPPIER_PLANS__CONFIG: JSON.stringify({
+        v: 1, graceDays: 0, teams: null, supporter: null,
+        plans: [{ id: 'max', name: 'Max', limits: {
+            sessionRetentionDays: 90, subagentRetentionDays: 30, toolOutputRetentionDays: 30,
+            pinnedSessions: 100, artifactStorageBytes: 1_000_000_000,
+        }, prices: [{ interval: 'month', amountMinor: 4_900, currency: 'usd', polarProductId: productId, storeProductId: playProductId }] }, {
+            id: 'plus', name: 'Plus', limits: {
+                sessionRetentionDays: 90, subagentRetentionDays: 30, toolOutputRetentionDays: 30,
+                pinnedSessions: 100, artifactStorageBytes: 1_000_000_000,
+            }, prices: [{ interval: 'month', amountMinor: 599, currency: 'usd', polarProductId: plusProductId }],
+        }],
+    }),
+};
+
+describe('settled customer referral rewards', () => {
+    let harness: LightSqliteHarness;
+    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-referral-reward-' }); }, 120_000);
+    beforeEach(() => harness.resetEnv());
+    afterAll(async () => harness?.close());
+
+    it.each([
+        { source: 'app_store', scenario: 'revokes an unused reward on a full refund', dispute: false },
+        { source: 'app_store', scenario: 'revokes an unused reward on a lost dispute', dispute: true },
+        { source: 'polar', scenario: 'keeps a Polar credit until an invoice is eligible', dispute: false },
+        { source: 'polar', scenario: 'removes its unused Polar credit after a lost dispute', dispute: true },
+        { source: 'play', scenario: 'defers Play once when RevenueCat loses the response', dispute: false },
+        { source: null, scenario: 'keeps a credit until the referrer starts a paid subscription', dispute: false },
+        { source: null, scenario: 'allows the twelfth reward across calendar years', dispute: false, priorRewards: 11 },
+        { source: null, scenario: 'expires the thirteenth reward within the calendar year', dispute: false, priorRewards: 12 },
+    ])('$scenario after the second settled month', async ({ source, dispute, priorRewards }) => {
+        const paidEndsAt = new Date(Date.now() + 10 * dayMs);
+        const [referrer, friend] = await Promise.all([
+            db.account.create({ data: { id: randomUUID(), encryptionMode: 'plain', plan: source ? 'max' : null, planSource: source, planEndsAt: source ? paidEndsAt : null, planRenews: source === 'polar' } }),
+            db.account.create({ data: { id: randomUUID(), encryptionMode: 'plain' } }),
+        ]);
+        const subscriptionId = randomUUID();
+        const discountId = randomUUID();
+        const creditId = randomUUID();
+        const orders: Array<Record<string, unknown>> = [];
+        let subscription: Record<string, unknown> | null = null;
+        const referrerOrders: Array<Record<string, unknown>> = [];
+        const referrerSubscriptionId = randomUUID();
+        const scheduledCredits: unknown[] = [];
+        const newCheckouts: unknown[] = [];
+        const discounts: unknown[] = [];
+        const playDeferrals: unknown[] = [];
+        let playExpiry = paidEndsAt;
+        let referrerSubscription: Record<string, unknown> | null = null;
+        const fetchImpl: typeof fetch = async (input, init) => {
+            const url = new URL(String(input));
+            if (url.hostname === 'api.revenuecat.com') {
+                if (url.pathname === `/v1/subscribers/${referrer.id}/subscriptions/${encodeURIComponent(playProductId)}/defer`) {
+                    const body = JSON.parse(String(init?.body));
+                    playDeferrals.push(body);
+                    playExpiry = new Date(body.expiry_time_ms);
+                    return new Response(null, { status: 503 });
+                }
+                if (url.pathname !== `/v1/subscribers/${referrer.id}`) return new Response(null, { status: 404 });
+                return Response.json({ subscriber: {
+                    entitlements: { max: { product_identifier: playProductId } },
+                    subscriptions: { [playProductId]: {
+                        purchase_date: new Date(paidEndsAt.getTime() - 30 * dayMs).toISOString(),
+                        expires_date: playExpiry.toISOString(), store: 'play_store', is_sandbox: false,
+                    } },
+                    non_subscriptions: {},
+                } });
+            }
+            if (url.pathname === '/v1/discounts/') {
+                discounts.push(JSON.parse(String(init?.body)));
+                return Response.json({ id: discounts.length === 1 ? discountId : creditId });
+            }
+            if (url.pathname.startsWith('/v1/discounts/') && init?.method === 'PATCH') {
+                return new Response(null, { status: 409 });
+            }
+            if (url.pathname === '/v1/checkouts/') {
+                newCheckouts.push(JSON.parse(String(init?.body)));
+                return Response.json({ url: 'https://buy.polar.sh/customer-referral' });
+            }
+            if (url.pathname === `/v1/subscriptions/${referrerSubscriptionId}` && init?.method === 'PATCH') {
+                const body = JSON.parse(String(init.body));
+                scheduledCredits.push(body);
+                referrerSubscription = { ...referrerSubscription, ...body };
+                return Response.json(referrerSubscription);
+            }
+            const exactOrder = orders.find(({ id }) => url.pathname === `/v1/orders/${id}`);
+            if (exactOrder) return Response.json(exactOrder);
+            const items = url.searchParams.get('metadata[reference_id]') === friend.id
+                ? url.pathname === '/v1/orders/' ? orders : subscription ? [subscription] : []
+                : url.pathname === '/v1/orders/' ? referrerOrders : referrerSubscription ? [referrerSubscription] : [];
+            return Response.json({ items, pagination: { total_count: items.length, max_page: 1 } });
+        };
+        const app = createAuthenticatedTestApp();
+        const billingEnv = source === 'play' ? { ...env, REVENUECAT_SECRET_KEY: 'test-secret' } : env;
+        billingRoutes(app, { env: billingEnv, fetchImpl });
+        if (source === 'app_store') {
+            for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+            registerAccountPlanRoute(app);
+        }
+        const post = (accountId: string, url: string, payload: object = {}) => app.inject({
+            method: 'POST', url, payload, headers: { 'x-test-user-id': accountId },
+        });
+        const rewards = () => db.customerReferralReward.findMany({ where: { referrerId: referrer.id } });
+        const grants = () => db.planGrant.findMany({ where: { accountId: referrer.id } });
+        const paidOrder = (billing_reason: string, elapsedDays: number, overrides = {}) => ({
+            id: randomUUID(), created_at: new Date(Date.now() - elapsedDays * dayMs).toISOString(),
+            product_id: productId, subscription_id: subscriptionId, billing_reason,
+            status: 'paid', paid: true, net_amount: 3_900, currency: 'usd',
+            refunded_amount: 0, metadata: { reference_id: friend.id }, customer: { external_id: friend.id },
+            product: { metadata: { happier_kind: 'max' } }, ...overrides,
+        });
+        const refreshAsFriend = async () => {
+            const result = await post(friend.id, '/v1/billing/refresh');
+            expect(result.statusCode, result.body).toBe(200);
+        };
+        const loseDispute = async (order: ReturnType<typeof paidOrder>) => {
+            const id = randomUUID();
+            const body = JSON.stringify({ type: 'dispute.updated', data: {
+                id, order_id: order.id, status: 'lost', currency: 'usd', amount: order.net_amount,
+                modified_at: new Date().toISOString(),
+            } });
+            const timestamp = String(Math.floor(Date.now() / 1000));
+            const signature = createHmac('sha256', webhookKey).update(`${id}.${timestamp}.${body}`).digest('base64');
+            const request = { method: 'POST', url: '/v1/billing/polar', payload: body, headers: {
+                'content-type': 'application/json', 'webhook-id': id, 'webhook-timestamp': timestamp,
+                'webhook-signature': `v1,${signature}`,
+            } } as const;
+            const first = await app.inject(request);
+            expect(first.statusCode, first.body).toBe(200);
+            const replay = await app.inject(request);
+            expect(replay.statusCode, replay.body).toBe(200);
+        };
+        try {
+            const code = (await post(referrer.id, '/v1/account/referral-link')).json().code;
+            expect((await post(friend.id, '/v1/account/referral-code', { referralCode: code })).statusCode).toBe(200);
+            expect((await post(friend.id, '/v1/billing/checkout', { product: 'plan:max:month', returnUrl: 'https://app.happier.dev/settings/plan' })).statusCode).toBe(200);
+            subscription = {
+                id: subscriptionId, status: 'active', recurring_interval: 'month', product_id: productId, currency: 'usd',
+                current_period_end: new Date(Date.now() + 20 * dayMs).toISOString(), cancel_at_period_end: false,
+                metadata: { reference_id: friend.id }, product: { metadata: { happier_kind: 'max' } },
+            };
+            const initialOrder = paidOrder('subscription_create', 33, { discount_id: discountId });
+            orders.push(initialOrder);
+            await refreshAsFriend();
+            await expect(rewards()).resolves.toEqual([expect.objectContaining({ state: 'pending', deliveredAt: null })]);
+            orders.push(paidOrder('subscription_update', 20));
+            orders.push(paidOrder('subscription_cycle', 3, { status: 'refunded', refunded_amount: 3_900 }));
+            await refreshAsFriend();
+            await expect(rewards()).resolves.toEqual([expect.objectContaining({ state: 'pending', deliveredAt: null })]);
+            const renewal = paidOrder('subscription_cycle', 2);
+            if (priorRewards !== undefined) {
+                const year = new Date(renewal.created_at).getUTCFullYear();
+                await db.customerReferralReward.createMany({ data: [
+                    ...Array.from({ length: priorRewards }, () => ({
+                        firstOrderId: randomUUID(), referrerId: referrer.id, state: 'applied', earnedAt: new Date(Date.UTC(year, 0, 1)),
+                    })),
+                    { firstOrderId: randomUUID(), referrerId: referrer.id, state: 'applied', earnedAt: new Date(Date.UTC(year - 1, 0, 1)) },
+                    { firstOrderId: randomUUID(), referrerId: referrer.id, state: 'revoked', earnedAt: new Date(Date.UTC(year, 0, 1)) },
+                ] });
+            }
+            orders.push(renewal);
+            await refreshAsFriend();
+            await refreshAsFriend();
+            if (priorRewards !== undefined) {
+                await expect(db.customerReferralReward.findUnique({ where: { firstOrderId: initialOrder.id } }))
+                    .resolves.toMatchObject({ state: priorRewards === 12 ? 'expired' : 'qualified', renewalOrderId: renewal.id });
+                return;
+            }
+            if (source === 'app_store') {
+                await expect(grants()).resolves.toEqual([]);
+                await expect(rewards()).resolves.toEqual([expect.objectContaining({
+                    state: 'qualified', deliveredAt: null, polarDiscountId: null,
+                })]);
+                const notice = await app.inject({
+                    method: 'GET', url: '/v1/account/plan?includeQuota=1',
+                    headers: { 'x-test-user-id': referrer.id },
+                });
+                expect(notice.statusCode, notice.body).toBe(200);
+                expect(notice.json()).not.toHaveProperty('referralExtension');
+                if (dispute) {
+                    await loseDispute(renewal);
+                } else {
+                    orders[orders.length - 1] = { ...renewal, status: 'refunded', refunded_amount: renewal.net_amount };
+                    await refreshAsFriend();
+                }
+                await refreshAsFriend();
+                await expect(rewards()).resolves.toEqual([expect.objectContaining({ state: 'revoked', deliveredAt: null })]);
+                return;
+            }
+            const refreshReferrer = async () => {
+                const result = await post(referrer.id, '/v1/billing/refresh');
+                expect(result.statusCode, result.body).toBe(200);
+            };
+            if (source === 'play') {
+                expect(playDeferrals).toEqual([{ expiry_time_ms: paidEndsAt.getTime() + 11 * dayMs }]);
+                await expect(rewards()).resolves.toEqual([expect.objectContaining({ state: 'qualified', deliveredAt: null })]);
+                await refreshReferrer();
+                await refreshReferrer();
+                expect(playDeferrals).toHaveLength(1);
+                await expect(rewards()).resolves.toEqual([expect.objectContaining({ state: 'applied', deliveredAt: expect.any(Date) })]);
+                return;
+            }
+            await expect(rewards()).resolves.toEqual([expect.objectContaining({ deliveredAt: null })]);
+            if (source === 'polar') {
+                referrerSubscription = { ...subscription, id: referrerSubscriptionId, discount_id: randomUUID(), metadata: { reference_id: referrer.id } };
+                await refreshReferrer();
+                expect(scheduledCredits).toEqual([]);
+                referrerSubscription.discount_id = null;
+                await refreshReferrer();
+                await refreshReferrer();
+                expect(scheduledCredits).toEqual([{ discount_id: creditId }]);
+            } else {
+                const firstCheckout = await post(referrer.id, '/v1/billing/checkout', { product: 'plan:max:month', returnUrl: 'https://app.happier.dev/settings/plan' });
+                expect(firstCheckout.statusCode, firstCheckout.body).toBe(200);
+                expect(newCheckouts.at(-1)).toMatchObject({ discount_id: creditId, products: [productId] });
+                const alternate = await post(referrer.id, '/v1/billing/checkout', {
+                    product: 'plan:plus:month', returnUrl: 'https://app.happier.dev/settings/plan',
+                });
+                expect(alternate.statusCode, alternate.body).toBe(200);
+                expect(newCheckouts.at(-1)).toMatchObject({ discount_id: creditId, products: [plusProductId] });
+            }
+            expect(discounts.at(-1)).toMatchObject({ amounts: { usd: 1_900 }, type: 'fixed', duration: 'once', max_redemptions: 1 });
+            await expect(rewards()).resolves.toEqual([expect.objectContaining({ deliveredAt: null })]);
+            if (source === 'polar' && dispute) {
+                await loseDispute(renewal);
+                await expect(rewards()).resolves.toEqual([expect.objectContaining({ state: 'revoked', deliveredAt: null })]);
+                expect(scheduledCredits).toEqual([{ discount_id: creditId }, { discount_id: null }]);
+                return;
+            }
+            referrerOrders.push(paidOrder(source === 'polar' ? 'subscription_cycle' : 'subscription_create', 0, {
+                subscription_id: referrerSubscriptionId, discount_id: creditId,
+                customer: { external_id: referrer.id }, metadata: { reference_id: referrer.id },
+            }));
+            await refreshReferrer();
+            await expect(rewards()).resolves.toEqual([expect.objectContaining({ state: 'applied', deliveredAt: expect.any(Date) })]);
+        } finally {
+            vi.unstubAllEnvs();
+            await app.close();
+        }
+    });
+});

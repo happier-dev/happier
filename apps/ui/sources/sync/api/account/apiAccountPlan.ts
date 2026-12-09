@@ -1,6 +1,10 @@
 import {
     AccountPlanResponseV1Schema,
     BACKUP_VAULT_CHECKOUT_EMAIL_PATH,
+    NATIVE_REFERRAL_OFFER_PATH,
+    NativeReferralOfferV1Schema,
+    type NativeReferralOfferV1,
+    type NativeReferralOfferInputV1,
     BackupVaultCheckoutEmailV1Schema,
     type AccountPlanResponseV1,
 } from '@happier-dev/protocol/plans/accountPlanV1';
@@ -86,6 +90,16 @@ export async function postBillingCheckout(request: Readonly<{ product: string; a
     if (!response.ok) return null;
     const body = z.object({ url: z.url({ protocol: /^https$/ }) }).safeParse(await response.json());
     return body.success ? body.data : null;
+}
+
+export async function postNativeReferralOffer(input: NativeReferralOfferInputV1): Promise<NativeReferralOfferV1> {
+    const path = NATIVE_REFERRAL_OFFER_PATH;
+    const response = await serverFetch(path, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+    });
+    if (response.status === 404) return { kind: 'none' };
+    if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
+    return NativeReferralOfferV1Schema.parse(await response.json());
 }
 
 /**

@@ -25832,6 +25832,19 @@ const enSupporterAsk = {
     };
 
 const enPlanSurface = {
+        referrals: {
+            title: "Referrals",
+            copy: "Copy referral link",
+            haveCode: "Have a code?",
+            apply: "Apply code",
+            redeemReward: "Redeem an Apple referral reward",
+            rewardUnavailable: "No Apple referral reward is available for this plan.",
+            shareDescription: "Earn up to one month of your plan after a friend pays for their second month.",
+            applied: "Code applied.",
+            claimed: "This account already has an attribution.",
+            unavailable: "This referral link is unavailable.",
+            failed: "Something went wrong. Try again.",
+        },
         factHistory: "history",
         factSubagents: "subagents",
         factToolOutputs: "tool outputs",

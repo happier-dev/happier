@@ -7,6 +7,7 @@ const sdk = vi.hoisted(() => ({
     getCustomerInfo: vi.fn(),
     getProducts: vi.fn(),
     purchaseStoreProduct: vi.fn(),
+    purchaseSubscriptionOption: vi.fn(),
 }));
 
 vi.mock('react-native', async () => {
@@ -75,6 +76,23 @@ describe('native purchases scope guards', () => {
         await expect(purchaseProduct({ ...scope, productId: 'product-pro', shouldContinue: () => current }))
             .resolves.toEqual({ success: false });
         expect(sdk.purchaseStoreProduct).not.toHaveBeenCalled();
+    });
+
+    it.each(['fixture-pro', 'fixture-pro:monthly'])('uses the exact discounted Play option for %s and preserves the price promise if it is missing', async (productId) => {
+        const { purchaseProduct } = await import('./syncPurchases');
+        const base = { id: 'monthly', isBasePlan: true, productId: 'fixture-pro' };
+        const unrelated = { id: 'annual:referral', isBasePlan: false, productId: 'fixture-pro' };
+        const discount = { id: 'monthly:referral', isBasePlan: false, productId: 'fixture-pro' };
+        sdk.getProducts
+            .mockResolvedValueOnce([{ subscriptionOptions: [base, unrelated] }])
+            .mockResolvedValueOnce([{ subscriptionOptions: [base, unrelated, discount] }]);
+        sdk.purchaseSubscriptionOption.mockResolvedValueOnce({ customerInfo });
+        const purchase = { ...scope, productId, playOffer: { basePlanId: 'monthly', offerId: 'referral' } };
+        await expect(purchaseProduct(purchase)).resolves.toEqual({ success: false });
+        await expect(purchaseProduct(purchase)).resolves.toEqual({ success: true });
+        expect(sdk.purchaseStoreProduct).not.toHaveBeenCalled();
+        expect(sdk.getProducts.mock.calls).toEqual([[['fixture-pro']], [['fixture-pro']]]);
+        expect(sdk.purchaseSubscriptionOption).toHaveBeenCalledExactlyOnceWith(discount);
     });
 
     it('returns an unsuccessful purchase without revealing raw SDK error text', async () => {

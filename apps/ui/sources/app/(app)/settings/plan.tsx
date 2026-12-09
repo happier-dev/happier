@@ -1,4 +1,4 @@
-import { BACKUP_VAULT_CHECKOUT_RETURN_PARAM } from '@happier-dev/protocol/plans/accountPlanV1';
+import { BACKUP_VAULT_CHECKOUT_RETURN_PARAM, CUSTOMER_REFERRAL_LINK_PARAM } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
 import { Redirect, useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
@@ -7,10 +7,12 @@ import { PlanSupporterScreen } from '@/components/settings/plans/PlanSupporterSc
 import { usePlanSurfaceVisibility } from '@/components/settings/plans/usePlanSurfaceVisibility';
 
 export function WorkspaceRouteBody() {
-    const { offer, supporterCode, github, [BACKUP_VAULT_CHECKOUT_RETURN_PARAM]: vaultCheckoutId } = useLocalSearchParams<{
+    const { offer, supporterCode, github, [BACKUP_VAULT_CHECKOUT_RETURN_PARAM]: vaultCheckoutId,
+        [CUSTOMER_REFERRAL_LINK_PARAM]: friendReferral } = useLocalSearchParams<{
         offer?: string;
         supporterCode?: string;
         github?: string;
+        [CUSTOMER_REFERRAL_LINK_PARAM]?: string;
         [BACKUP_VAULT_CHECKOUT_RETURN_PARAM]?: string;
     }>();
     const visibility = usePlanSurfaceVisibility();
@@ -23,6 +25,7 @@ export function WorkspaceRouteBody() {
             prefilledSupporterCode={visibility.supporter && typeof supporterCode === 'string' ? supporterCode : null}
             githubReturned={visibility.supporter && typeof github === 'string'}
             vaultCheckoutId={vaultCheckoutId}
+            friendReferral={typeof friendReferral === 'string' ? friendReferral : undefined}
         />
     );
 }

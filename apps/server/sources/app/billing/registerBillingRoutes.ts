@@ -2,8 +2,15 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod/mini";
 
+import {
+    NATIVE_REFERRAL_OFFER_PATH, NativeReferralOfferInputV1Schema, NativeReferralOfferV1Schema,
+    CUSTOMER_REFERRAL_CLAIM_PATH, CUSTOMER_REFERRAL_LINK_PARAM, CUSTOMER_REFERRAL_LINK_PATH,
+    CustomerReferralClaimInputV1Schema, CustomerReferralClaimResultV1Schema, CustomerReferralLinkV1Schema,
+    CustomerReferralAlreadyAttributedV1Schema, CustomerReferralProviderUnavailableV1Schema, CustomerReferralUnavailableV1Schema,
+} from '@happier-dev/protocol/plans/accountPlanV1';
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { registerSupporterDiscordLinks, registerSupporterGitHubStart } from "@/app/supporter/supporterLinks";
 import { registerSupporterPerkRoutes } from "@/app/supporter/supporterPerks";
@@ -21,6 +28,14 @@ import { registerTeamBillingRoutes } from "./registerTeamBillingRoutes";
 import { registerPolarSessions } from "./registerPolarSessions";
 import { registerAlwaysOnAddOnRoutes } from "./registerAlwaysOnAddOnRoutes";
 import { recordRevenueCatEvent, recordVerifiedPolarDispute, recordVerifiedPolarRefund } from './revenueLedger';
+import { claimReferralCode, issueCustomerReferralCode } from './accountReferralAttribution';
+import { AffonsoReferralUnavailableError, createAffonsoReferralValidator } from './affonsoReferral';
+import { readNativeReferralOffers, resolveAppleReferralReward, resolveNativeReferralOffer } from './nativeReferralOffers';
+import { hasCustomerReferralPrice, readNewPayingCustomerStatus } from './customerReferralEligibility';
+import { removeRevokedPolarReferralCredits } from './customerReferralRewards';
+import { resolveLimitTable } from '@/app/plans/accountLimits';
+import { PresentUserRequiredResponseSchema, requirePresentUser } from '@/app/api/utils/requirePresentUser';
+import { DEFAULT_PLAN_RETURN_URL } from '@/app/plans/planReturnUrl';
 
 const PolarWebhookEnvelopeSchema = z.object({
     type: z.string(),
@@ -47,10 +62,79 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
     const config = readBillingConfig(env);
     const polar = config.polar ? createPolarClient(config.polar, deps.fetchImpl) : null;
     const revenueCat = config.revenueCat ? createRevenueCatClient(config.revenueCat.secret, deps.fetchImpl) : null;
+    const verifyAffiliate = config.affonsoApiKey ? createAffonsoReferralValidator(config.affonsoApiKey, deps.fetchImpl) : undefined;
     registerStarAskRoutes(app, env);
     registerSupporterRoutes(app, { billingConfigured: config.billingReference === "account" });
     registerSupporterDiscordLinks(app, env);
     if (config.billingReference !== "account") return;
+    const referralPlans = async (request: Parameters<typeof readRequestHomeEnv>[0]) => {
+        const homeEnv = deps.env ?? await readRequestHomeEnv(request);
+        if (!isServerFeatureEnabledForRequest('plans', homeEnv)) return null;
+        const table = resolveLimitTable(homeEnv);
+        return table.ok ? table.config : null;
+    };
+    const nativeReferralOffers = readNativeReferralOffers(env);
+    app.post(NATIVE_REFERRAL_OFFER_PATH, {
+        preHandler: [app.authenticate, requirePresentUser],
+        schema: {
+            body: NativeReferralOfferInputV1Schema,
+            response: { 200: NativeReferralOfferV1Schema, 403: PresentUserRequiredResponseSchema, 503: CustomerReferralProviderUnavailableV1Schema },
+        },
+    }, async (request, reply) => {
+        reply.header('cache-control', 'no-store');
+        const plans = await referralPlans(request);
+        if (!plans || !nativeReferralOffers || !revenueCat) return reply.send({ kind: 'none' });
+        const input = { accountId: request.userId, plans, catalog: nativeReferralOffers, revenueCat };
+        try {
+            if ('purpose' in request.body) return reply.send(await resolveAppleReferralReward(input));
+            if (!polar) return reply.send({ kind: 'none' });
+            return reply.send(await resolveNativeReferralOffer({ ...request.body, ...input, polar }));
+        } catch (error) {
+            if (isProviderError(error)) return reply.code(503).send({ error: 'provider_unavailable' });
+            throw error;
+        }
+    });
+    app.post(CUSTOMER_REFERRAL_LINK_PATH, {
+        preHandler: [app.authenticate, requirePresentUser],
+        schema: { response: { 200: CustomerReferralLinkV1Schema, 403: PresentUserRequiredResponseSchema, 404: CustomerReferralUnavailableV1Schema } },
+    }, async (request, reply) => {
+        if (!polar || !hasCustomerReferralPrice(await referralPlans(request))) return reply.code(404).send({ error: 'referral_unavailable' });
+        const code = await issueCustomerReferralCode(request.userId);
+        if (!code) return reply.code(404).send({ error: 'referral_unavailable' });
+        const url = new URL(DEFAULT_PLAN_RETURN_URL);
+        url.searchParams.set(CUSTOMER_REFERRAL_LINK_PARAM, code);
+        return reply.header('cache-control', 'no-store').send({ code, url: url.href });
+    });
+    app.post(CUSTOMER_REFERRAL_CLAIM_PATH, {
+        preHandler: [app.authenticate, requirePresentUser],
+        schema: {
+            body: CustomerReferralClaimInputV1Schema,
+            response: {
+                200: CustomerReferralClaimResultV1Schema,
+                403: PresentUserRequiredResponseSchema,
+                404: CustomerReferralUnavailableV1Schema,
+                409: CustomerReferralAlreadyAttributedV1Schema,
+                503: CustomerReferralProviderUnavailableV1Schema,
+            },
+        },
+    }, async (request, reply) => {
+        const plans = await referralPlans(request);
+        if (!polar || !plans) return reply.code(404).send({ error: 'referral_unavailable' });
+        try {
+            if (await readNewPayingCustomerStatus(polar, request.userId, plans) !== 'new') {
+                return reply.code(404).send({ error: 'referral_unavailable' });
+            }
+            const result = await claimReferralCode(request.userId, request.body.referralCode, verifyAffiliate);
+            if (result === 'unavailable') return reply.code(404).send({ error: 'referral_unavailable' });
+            if (result === 'already_attributed') return reply.code(409).send({ error: 'referral_already_attributed' });
+            return reply.send({ ok: true });
+        } catch (error) {
+            if (error instanceof AffonsoReferralUnavailableError || error instanceof PolarRequestError) {
+                return reply.code(503).send({ error: 'provider_unavailable' });
+            }
+            throw error;
+        }
+    });
     registerSupporterPerkRoutes(app, env);
     registerSupporterGitHubStart(app, env);
 
@@ -58,16 +142,19 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
         await reconcileBillingForRef(ref, { polar, revenueCat, env: deps.env ?? await readRequestHomeEnv(request) }, transferFrom);
 
     registerPolarSessions(app, deps.env, polar);
-    if (polar) registerTeamBillingRoutes(app, { env: deps.env, polar, canVerifyCheckout: Boolean(config.polar?.webhookSecret) });
+    if (polar) registerTeamBillingRoutes(app, {
+        env: deps.env, polar, customerReferralPolar: polar, canVerifyCheckout: Boolean(config.polar?.webhookSecret),
+    });
     if (polar && config.polar?.webhookSecret) {
         registerAlwaysOnAddOnRoutes(app, { env: deps.env, polar });
         registerPolarWebhookRoute(app as unknown as FastifyInstance, {
             env: deps.env,
             secret: config.polar.webhookSecret,
             readOrder: polar.getOrder,
+            removeRevokedReferralCredits: (orderId) => removeRevokedPolarReferralCredits(polar, orderId),
             reconcile,
             reconcileTeam: async (teamId, request) =>
-                await reconcileTeamBilling(teamId, { polar, env: deps.env ?? await readRequestHomeEnv(request) }),
+                await reconcileTeamBilling(teamId, { polar, revenueCat, env: deps.env ?? await readRequestHomeEnv(request) }),
         });
     }
     if (config.revenueCat?.webhookAuth) {
@@ -143,6 +230,7 @@ function registerPolarWebhookRoute(app: FastifyInstance, deps: Readonly<{
     reconcile: BillingReconcile;
     reconcileTeam: BillingReconcile;
     readOrder: (id: string) => Promise<PolarOrder>;
+    removeRevokedReferralCredits: (orderId: string) => Promise<void>;
 }>): void {
     app.register(async (scope) => {
         scope.removeContentTypeParser("application/json");
@@ -191,11 +279,13 @@ function registerPolarWebhookRoute(app: FastifyInstance, deps: Readonly<{
                 }
                 if (typeof ref !== "string") return reply.code(202).send({ ok: true });
                 await (typeof teamId === 'string' ? deps.reconcileTeam : deps.reconcile)(ref, request);
-                if (refund?.success && order) await recordVerifiedPolarRefund(order, refund.data,
-                    envelope.type as 'refund.created' | 'refund.updated',
-                    deps.env ?? await readRequestHomeEnv(request));
-                if (dispute?.success && order) await recordVerifiedPolarDispute(order, dispute.data,
-                    deps.env ?? await readRequestHomeEnv(request));
+                if (order) {
+                    const env = deps.env ?? await readRequestHomeEnv(request);
+                    const revokedOrderId = refund?.success ? await recordVerifiedPolarRefund(order, refund.data,
+                        envelope.type as 'refund.created' | 'refund.updated', env)
+                        : dispute?.success ? await recordVerifiedPolarDispute(order, dispute.data, env) : undefined;
+                    if (revokedOrderId) await deps.removeRevokedReferralCredits(revokedOrderId);
+                }
             } catch (error) {
                 if (isProviderError(error)) {
                     log({ module: "billing", level: "warn" }, `Polar webhook reconcile deferred: ${error.message}`);

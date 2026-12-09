@@ -1,45 +1,71 @@
-import { z } from 'zod/mini';
+import { randomUUID } from 'node:crypto';
 
 import { db, isPrismaErrorCode } from '@/storage/db';
 
-/** Affonso's script stores an opaque referral ID in this browser cookie. */
-const accountReferralCodeSchema = z.string().check(z.minLength(1), z.maxLength(191));
 const AFFILIATE_ATTRIBUTION_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
-
-export function readAffonsoReferralCookie(headers: Readonly<{ cookie?: unknown }>): string | null {
-    if (typeof headers.cookie !== 'string') return null;
-    for (const part of headers.cookie.split(';')) {
-        const [name, ...valueParts] = part.trim().split('=');
-        if (name !== 'affonso_referral') continue;
-        try {
-            const value = decodeURIComponent(valueParts.join('='));
-            return accountReferralCodeSchema.safeParse(value).success ? value : null;
-        } catch {
-            return null;
-        }
-    }
-    return null;
-}
-
-/** The Account owns one immutable first touch; a concurrent later claim cannot replace it. */
-async function claimAccountReferral(accountId: string, referralCode: string): Promise<void> {
-    try {
-        await db.accountReferralAttribution.create({ data: { accountId, referralCode } });
-    } catch (error) {
-        if (!isPrismaErrorCode(error, 'P2002')) throw error;
-    }
-}
 
 export async function readAccountReferral(accountId: string): Promise<string | null> {
     const attribution = await db.accountReferralAttribution.findUnique({
-        where: { accountId, createdAt: { gt: new Date(Date.now() - AFFILIATE_ATTRIBUTION_WINDOW_MS) } },
+        where: { accountId, source: 'affiliate', createdAt: { gt: new Date(Date.now() - AFFILIATE_ATTRIBUTION_WINDOW_MS) } },
         select: { referralCode: true },
     });
     return attribution?.referralCode ?? null;
 }
 
-/** A checkout may be the first authenticated browser request after Affonso sets its cookie. */
-export async function claimAndReadAccountReferral(accountId: string, cookieReferral: string | null): Promise<string | null> {
-    if (cookieReferral) await claimAccountReferral(accountId, cookieReferral);
-    return readAccountReferral(accountId);
+/** Issued to the owner of the share link; repeat requests return the same opaque code. */
+export async function issueCustomerReferralCode(accountId: string): Promise<string | null> {
+    const code = randomUUID();
+    const { count } = await db.account.updateMany({
+        where: { id: accountId, customerReferralCode: null },
+        data: { customerReferralCode: code },
+    });
+    if (count === 1) return code;
+    const account = await db.account.findUnique({ where: { id: accountId }, select: { customerReferralCode: true } });
+    return account?.customerReferralCode ?? null;
+}
+
+/** A friend's link, an affiliate click and a provider offer share one first-touch row. */
+export async function claimReferralCode(
+    accountId: string,
+    code: string,
+    verifyAffiliate: ((accountId: string, code: string) => Promise<string | null>) | undefined,
+): Promise<'claimed' | 'unavailable' | 'already_attributed'> {
+    const [existing, owner] = await Promise.all([
+        db.accountReferralAttribution.findUnique({ where: { accountId }, select: { referralCode: true, source: true } }),
+        db.account.findUnique({ where: { customerReferralCode: code }, select: { id: true } }),
+    ]);
+    if (existing && existing.source !== 'legacy') {
+        return existing.source === 'customer' && existing.referralCode === code ? 'claimed' : 'already_attributed';
+    }
+    if (owner?.id === accountId) return 'unavailable';
+    const referralCode = owner ? code : await verifyAffiliate?.(accountId, code);
+    if (!referralCode) return 'unavailable';
+    const source = owner ? 'customer' : 'affiliate';
+    if (existing) {
+        const { count } = await db.accountReferralAttribution.updateMany({
+            where: { accountId, source: 'legacy' },
+            data: { referralCode, source, createdAt: new Date() },
+        });
+        if (count === 1) return 'claimed';
+    } else {
+        try {
+            await db.accountReferralAttribution.create({ data: { accountId, referralCode, source } });
+            return 'claimed';
+        } catch (error) {
+            if (!isPrismaErrorCode(error, 'P2002')) throw error;
+        }
+    }
+    const winner = await db.accountReferralAttribution.findUnique({
+        where: { accountId }, select: { referralCode: true, source: true },
+    });
+    return winner?.source === source && winner.referralCode === referralCode ? 'claimed' : 'already_attributed';
+}
+
+export async function readCustomerReferral(accountId: string) {
+    const attribution = await db.accountReferralAttribution.findUnique({
+        where: { accountId, source: 'customer' }, select: { referralCode: true },
+    });
+    if (!attribution) return null;
+    const owner = await db.account.findUnique({ where: { customerReferralCode: attribution.referralCode }, select: { id: true } });
+    return owner ? { referrerId: owner.id } : null;
 }

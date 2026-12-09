@@ -12,6 +12,7 @@ import {
     type Offering,
     type Offerings,
     type Product,
+    type PlayOfferSelection,
     type PurchaseResult,
     type RevenueCatConfig,
     type RevenueCatInterface,
@@ -84,6 +85,18 @@ class RevenueCatNative implements RevenueCatInterface {
         const [product] = await Purchases.getProducts([productId]);
         if (!product || shouldContinue?.() === false) return null;
         const { customerInfo } = await Purchases.purchaseStoreProduct(product);
+        return { customerInfo: toCustomerInfo(customerInfo) };
+    }
+
+    async purchasePlayOffer(productId: string, offer: PlayOfferSelection, shouldContinue?: () => boolean): Promise<PurchaseResult | null> {
+        const [subscriptionId, configuredBasePlanId, ...extra] = productId.split(':');
+        if (!subscriptionId || extra.length
+            || (configuredBasePlanId !== undefined && configuredBasePlanId !== offer.basePlanId)) return null;
+        const products = await Purchases.getProducts([subscriptionId]);
+        const selected = products.flatMap(product => product.subscriptionOptions ?? []).find(option =>
+            !option.isBasePlan && option.productId === subscriptionId && option.id === `${offer.basePlanId}:${offer.offerId}`);
+        if (!selected || shouldContinue?.() === false) return null;
+        const { customerInfo } = await Purchases.purchaseSubscriptionOption(selected);
         return { customerInfo: toCustomerInfo(customerInfo) };
     }
 

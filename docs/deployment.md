@@ -6251,6 +6251,34 @@ cannot edit this value.
   including legacy Vault IDs, must be distinct from the plan and add-on IDs.
 - Deployment-supplied `HAPPIER_PLANS__OVERRIDES` can set fields at or above the Cloud catalog. Schedule reductions through the Home Plans editor so affected Accounts get notice.
 
+### Referral provider configuration
+
+Plans use one Account attribution for customer and affiliate referrals. Configure
+`AFFONSO_API_KEY` for the Cloud program to validate affiliate codes. Only
+eligible web subscription checkouts send the verified click to Polar. The
+Affonso program owns the commission rate, duration, and payment. Before
+enabling commissions, compare the program configuration with the approved 20%
+for the first 12 months of core and Team subscriptions, the $8 fixed override
+for each Max or Ultra invoice, and the $0 pack and add-on exclusions.
+
+`HAPPIER_BILLING__NATIVE_REFERRAL_OFFERS` is a private restart-time JSON catalog.
+With `v: 1`, set these fields for the monthly product identifiers already
+configured in Plans.
+
+| Field | Contents |
+| --- | --- |
+| `apple.appId` and `apple.lowStock` | Numeric App Store app ID as a string and the remaining-code count that triggers a replenishment warning. |
+| `apple.products[productId]` | First-month `offerId` and one-time `codes` from App Store Connect. Keep unused batches and previously issued codes available through their redemption window. |
+| `apple.rewards[productId]` | A separate earned-reward `offerId` and one-time `codes`. Omit `discountMinor` for a free month, or set it to the USD cents delivered by the configured App Store price point. The billing owner issues a code only when an earned credit covers the discount. |
+| `play[productId]` | `basePlanId` and `offerId` for a developer-determined first-month offer. Use the RevenueCat `rc-ignore-offer` tag so default purchases leave eligibility to the billing owner. |
+
+Keep both Apple code pools private. RevenueCat delivers authenticated
+production purchase receipts to `/v1/billing/revenuecat`. Verify that the
+receipt's offer identifier matches the configured value before enabling either
+store. An empty Apple first-month pool can offer the web checkout where that
+price is configured. An empty reward pool leaves the credit available pending
+replenishment.
+
 Before rollout, run `happier-server --check-cloud-polar-products` with the Cloud
 deployment environment. The command checks the live prices and billing intervals
 for the configured Polar products. It exits with an error if Polar is unreachable

@@ -95,7 +95,7 @@ export function startBillingReconciliationWorker(input: Readonly<{
             });
             for (const { id } of teams) {
                 if (shouldStop()) return false;
-                await apply("team", id, () => reconcileTeamBilling(id, { env, polar }));
+                await apply("team", id, () => reconcileTeamBilling(id, { env, polar, revenueCat }));
             }
             teamAfterId = teams.length === BILLING_RECONCILE_PAGE_SIZE ? teams.at(-1)?.id : undefined;
         } while (teamAfterId && !shouldStop());

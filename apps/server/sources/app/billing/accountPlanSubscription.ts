@@ -9,10 +9,17 @@ export async function readPolarAccountPlanSubscription(
     polar: Pick<PolarClient, 'listSubscriptionsForRef'>,
     accountId: string,
     config: PlansConfigV1,
-): Promise<Readonly<{ status: 'none' }> | Readonly<{ status: 'single'; subscription: PolarSubscription }> | Readonly<{ status: 'ambiguous' }>> {
+) {
+    return selectPolarAccountPlanSubscription(await polar.listSubscriptionsForRef(accountId), config);
+}
+
+export function selectPolarAccountPlanSubscription(
+    subscriptions: readonly PolarSubscription[],
+    config: PlansConfigV1,
+): Readonly<{ status: 'none' }> | Readonly<{ status: 'single'; subscription: PolarSubscription }> | Readonly<{ status: 'ambiguous' }> {
     const planIds = new Set(config.plans.map((plan) => plan.id));
     const productIds = new Set(config.plans.flatMap((plan) => plan.prices.map((price) => price.polarProductId).filter(Boolean)));
-    const matches = (await polar.listSubscriptionsForRef(accountId)).filter((subscription) =>
+    const matches = subscriptions.filter((subscription) =>
         LIVE_SUBSCRIPTION_STATUSES.has(subscription.status)
         && isMonthlySubscription(subscription)
         && (planIds.has(String(subscription.product?.metadata?.happier_kind ?? ''))

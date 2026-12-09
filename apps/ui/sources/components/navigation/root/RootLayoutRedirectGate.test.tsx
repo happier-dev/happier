@@ -30,7 +30,8 @@ function NavigationRedirect() {
 // Controllable navigation store so that only components calling the navigation hooks
 // (via useSyncExternalStore) re-render when the route changes — faithfully modelling
 // how expo-router's usePathname/useSegments subscribe the calling component in the app.
-const navState: { pathname: string; segments: string[]; listeners: Set<() => void> } = {
+const navState: { pathname: string; segments: string[]; params: Record<string, string>; listeners: Set<() => void> } = {
+    params: {},
     pathname: '/',
     segments: [],
     listeners: new Set(),
@@ -41,8 +42,9 @@ function subscribeNav(callback: () => void): () => void {
     return () => navState.listeners.delete(callback);
 }
 
-function setNav(pathname: string, segments: string[]): void {
+function setNav(pathname: string, segments: string[], params: Record<string, string> = {}): void {
     navState.pathname = pathname;
+    navState.params = params;
     navState.segments = segments;
     navState.listeners.forEach((listener) => listener());
 }
@@ -53,6 +55,7 @@ vi.mock('expo-router', async () => ({
     }).module,
     useSegments: () => useSyncExternalStore(subscribeNav, () => navState.segments),
     usePathname: () => useSyncExternalStore(subscribeNav, () => navState.pathname),
+    useGlobalSearchParams: () => useSyncExternalStore(subscribeNav, () => navState.params),
     Redirect: (props: { href: string }) => dispatchRedirects ? <NavigationRedirect /> : React.createElement('Redirect', props),
 }));
 
@@ -128,6 +131,7 @@ describe('RootLayoutRedirectGate', () => {
         locks = installWebLockManagerMock();
         navState.listeners.clear();
         navState.pathname = '/';
+        navState.params = {};
         navState.segments = [];
     });
 
@@ -155,6 +159,25 @@ describe('RootLayoutRedirectGate', () => {
             expect(redirect.searchParams.get('server')).toBe(serverUrl);
         }
         finally { await screen.unmount(); }
+    });
+
+    it('resumes a signed-out referral at Plans after sign-in', async () => {
+        const code = '11111111-1111-4111-8111-111111111101';
+        authState.isAuthenticated = false;
+        setNav('/settings/plan', ['settings', 'plan'], { via: code, offer: 'unexpected' });
+        const shell = <RootLayoutRedirectGate><></></RootLayoutRedirectGate>;
+        const screen = await renderGateScreen(shell);
+        try {
+            const redirect = new URL(screen.findByType('Redirect').props.href, 'https://cloud.happier.dev');
+            const destination = redirect.searchParams.get('onboardingDestination');
+            expect(destination).not.toBeNull();
+            authState.isAuthenticated = true;
+            setNav('/', ['index'], { onboardingDestination: destination! });
+            await screen.update(<InjectedAuthProvider credentials={{ token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature' }}>{shell}</InjectedAuthProvider>);
+            await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith(`/settings/plan?via=${code}`));
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('settles a signed-out first machine deep link through the registered Home navigator without mounting protected content', async () => {

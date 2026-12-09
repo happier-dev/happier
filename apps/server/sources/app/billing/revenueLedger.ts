@@ -1,9 +1,12 @@
 import { isAccountIdForStorageKey } from '@happier-dev/protocol/auth/accountIdForStorageKey';
 
+import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
+import { earnTeamCustomerReferralRewardsInTx, isReversedPolarReferralOrder, recordVerifiedReferralMilestoneInTx, revokeUnusedReferralRewardsForOrderInTx, type ReferralCreditRecipient } from './customerReferralRewards';
+import { getNativeReferralReceipt, settleAppleReferralCreditInTx } from './nativeReferralOffers';
 import type { PolarDisputeWebhook, PolarOrder, PolarRefund } from './polarClient';
 import type { RevenueCatWebhookEvent } from './revenueCatClient';
 
@@ -93,7 +96,7 @@ async function recordVerifiedPolarOrderEntriesBatchInTx(
 
 /** A signed refund event carries the distinct movement identity and financial date. */
 export async function recordVerifiedPolarRefund(order: PolarOrder, refund: PolarRefund,
-    eventType: 'refund.created' | 'refund.updated', env: NodeJS.ProcessEnv): Promise<void> {
+    eventType: 'refund.created' | 'refund.updated', env: NodeJS.ProcessEnv): Promise<string | undefined> {
     if (!isServerFeatureEnabledForRequest('plans', env) || refund.status !== 'succeeded' || refund.order_id !== order.id) return;
     const currency = verifiedCurrency(refund.currency);
     const occurredAt = verifiedDate(eventType === 'refund.updated'
@@ -102,7 +105,7 @@ export async function recordVerifiedPolarRefund(order: PolarOrder, refund: Polar
     const candidateId = order.metadata?.reference_id;
     const accountId = typeof candidateId === 'string' && isAccountIdForStorageKey(candidateId)
         && order.customer?.external_id === candidateId ? candidateId : null;
-    await inTx(async tx => {
+    return inTx(async tx => {
         const presentAccountId = accountId && await tx.account.findUnique({ where: { id: accountId }, select: { id: true } }) ? accountId : null;
         if (!await recordVerifiedPolarOrderInTx(tx, order, env, presentAccountId)) return;
         const id = `polar:refund:${refund.id}`;
@@ -118,13 +121,17 @@ export async function recordVerifiedPolarRefund(order: PolarOrder, refund: Polar
             await tx.billingRevenueEntry.updateMany({ where: { provider: 'polar', disputeId: refund.dispute.id,
                 kind: 'dispute' }, data: { grossCents: 0, netCents: 0 } });
         }
+        if (isReversedPolarReferralOrder(order)) {
+            await revokeUnusedReferralRewardsForOrderInTx(tx, order.id);
+            return order.id;
+        }
     });
 }
 
 /** Record only financially settled dispute transitions, suppressing a linked refund's duplicate debit. */
 export async function recordVerifiedPolarDispute(
     order: PolarOrder, dispute: PolarDisputeWebhook, env: NodeJS.ProcessEnv,
-): Promise<void> {
+): Promise<string | undefined> {
     if (!isServerFeatureEnabledForRequest('plans', env) || dispute.order_id !== order.id
         || (dispute.status !== 'lost' && dispute.status !== 'won')) return;
     const currency = verifiedCurrency(dispute.currency);
@@ -133,10 +140,12 @@ export async function recordVerifiedPolarDispute(
     const candidateId = order.metadata?.reference_id;
     const accountId = typeof candidateId === 'string' && isAccountIdForStorageKey(candidateId)
         && order.customer?.external_id === candidateId ? candidateId : null;
-    await inTx(async tx => {
+    return inTx(async tx => {
         const presentAccountId = accountId && await tx.account.findUnique({ where: { id: accountId }, select: { id: true } }) ? accountId : null;
         if (!await recordVerifiedPolarOrderInTx(tx, order, env, presentAccountId)) return;
-        if (await tx.billingRevenueEntry.count({ where: { provider: 'polar', kind: 'refund', disputeId: dispute.id } })) return;
+        const revokedOrderId = dispute.status === 'lost' ? order.id : undefined;
+        if (revokedOrderId) await revokeUnusedReferralRewardsForOrderInTx(tx, revokedOrderId);
+        if (await tx.billingRevenueEntry.count({ where: { provider: 'polar', kind: 'refund', disputeId: dispute.id } })) return revokedOrderId;
         const lost = await tx.billingRevenueEntry.findUnique({ where: { id: `polar:dispute:${dispute.id}:lost` }, select: { grossCents: true } });
         if (dispute.status === 'won' && (!lost || lost.grossCents === 0)) return;
         const id = `polar:dispute:${dispute.id}:${dispute.status}`;
@@ -147,6 +156,7 @@ export async function recordVerifiedPolarDispute(
             grossCents, feeCents: 0, feeEstimated: true, netCents: grossCents,
             currency, featureKey: featureKey(order), occurredAt,
         }, update: {} });
+        return revokedOrderId;
     });
 }
 
@@ -164,7 +174,9 @@ export async function recordVerifiedPolarOrdersInTx(
 }
 
 /** Team orders are provider-verified and count in operator totals without a personal Account link. */
-export async function recordVerifiedPolarTeamOrders(teamId: string, orders: readonly PolarOrder[], env: NodeJS.ProcessEnv): Promise<void> {
+export async function recordVerifiedPolarTeamOrders(
+    teamId: string, orders: readonly PolarOrder[], env: NodeJS.ProcessEnv, referralProductId?: string,
+): Promise<readonly ReferralCreditRecipient[] | undefined> {
     if (!isServerFeatureEnabledForRequest('plans', env)) return;
     const entries: NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>[] = [];
     for (const order of orders) {
@@ -173,9 +185,11 @@ export async function recordVerifiedPolarTeamOrders(teamId: string, orders: read
         if (entry) entries.push(entry);
     }
     if (entries.length === 0) return;
-    await inTx(async tx => {
+    return inTx(async tx => {
         await recordVerifiedPolarOrderEntriesBatchInTx(tx, entries);
-    });
+        if (!referralProductId) return;
+        return earnTeamCustomerReferralRewardsInTx(tx, teamId, referralProductId, orders);
+    }, { isolationLevel: 'Serializable' });
 }
 
 /** RevenueCat's authenticated event ID distinguishes charged renewals sharing a transaction ID. */
@@ -194,11 +208,18 @@ export async function recordRevenueCatEvent(event: RevenueCatWebhookEvent, env: 
     const eventTime = verifiedMillis(event.event_timestamp_ms);
     const occurredAt = isPurchase ? purchaseTime : eventTime;
     const absoluteCents = Math.abs(Math.round(price * 100));
-    if (!occurredAt || absoluteCents === 0) return;
+    if (!occurredAt) return;
+    const plans = resolveLimitTable(env);
+    const nativeReferral = plans.ok ? getNativeReferralReceipt(event, env, plans.config) : null;
+    if (absoluteCents === 0 && !nativeReferral?.appleOffer) return;
     const candidateId = event.app_user_id;
     const accountId = candidateId && isAccountIdForStorageKey(candidateId) ? candidateId : null;
     await inTx(async tx => {
         const presentAccountId = accountId && await tx.account.findUnique({ where: { id: accountId }, select: { id: true } }) ? accountId : null;
+        if (presentAccountId && nativeReferral?.appleOffer && purchaseTime) {
+            await settleAppleReferralCreditInTx(tx, presentAccountId, nativeReferral.appleOffer, purchaseTime);
+        }
+        if (absoluteCents === 0) return;
         let relatedEntryId: string | null = null;
         if (!isPurchase) {
             const purchases = await tx.billingRevenueEntry.findMany({ where: {
@@ -208,12 +229,50 @@ export async function recordRevenueCatEvent(event: RevenueCatWebhookEvent, env: 
             if (purchases.length === 1) relatedEntryId = purchases[0]!.id;
         }
         const grossCents = isRefund ? -absoluteCents : absoluteCents;
-        await tx.billingRevenueEntry.upsert({ where: { id }, create: {
+        const chain = presentAccountId && price > 0 && isPurchase ? nativeReferral?.chain : undefined;
+        const assignedAppleOffer = Boolean(presentAccountId && nativeReferral?.appleOffer && purchaseTime
+            && await tx.appleReferralCodeAllocation.findFirst({ where: {
+                accountId: presentAccountId, productId: nativeReferral.appleOffer.productId,
+                offerId: nativeReferral.appleOffer.offerId, issuedAt: { lte: purchaseTime },
+            }, select: { digest: true } }));
+        const milestone = chain && event.type === 'INITIAL_PURCHASE' && (nativeReferral?.playFriendOffer || assignedAppleOffer)
+            ? 'first' : chain && event.type === 'RENEWAL' ? 'renewal' : null;
+        const entry = await tx.billingRevenueEntry.upsert({ where: { id }, create: {
             id, accountId: presentAccountId, provider: 'revenuecat',
             kind: isPurchase ? 'purchase' : isRefund ? 'refund' : 'refund_reversed', externalId: event.id!,
             providerTransactionId: event.transaction_id, relatedEntryId,
             grossCents, feeCents: 0, feeEstimated: true, netCents: grossCents,
-            currency, featureKey: event.product_id ?? null, occurredAt,
-        }, update: {} });
+            currency, featureKey: nativeReferral?.productId ?? event.product_id ?? null, occurredAt,
+            nativeReferralChain: milestone ? chain : null, nativeReferralMilestone: milestone,
+        }, update: {}, select: { accountId: true, nativeReferralChain: true, featureKey: true } });
+        if (isRefund && relatedEntryId) await revokeUnusedReferralRewardsForOrderInTx(tx, relatedEntryId);
+        if (entry.accountId && entry.nativeReferralChain && entry.featureKey) {
+            await earnNativeReferralRewardInTx(tx, entry.accountId, entry.nativeReferralChain, entry.featureKey);
+        }
+    }, { isolationLevel: nativeReferral || isRefund ? 'Serializable' : undefined });
+}
+
+async function earnNativeReferralRewardInTx(tx: Tx, accountId: string, chain: string, productId: string) {
+    const attribution = await tx.accountReferralAttribution.findUnique({
+        where: { accountId, source: 'customer' }, select: { referralCode: true, createdAt: true },
     });
+    if (!attribution) return;
+    const chainPurchases = {
+        provider: 'revenuecat', kind: 'purchase', accountId, nativeReferralChain: chain, featureKey: productId,
+        currency: 'usd', corrections: { none: { kind: 'refund' } },
+    };
+    const first = await tx.billingRevenueEntry.findFirst({
+        where: { ...chainPurchases, nativeReferralMilestone: 'first', occurredAt: { gte: attribution.createdAt } },
+        orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, occurredAt: true, providerTransactionId: true },
+    });
+    if (!first) return;
+    const renewal = await tx.billingRevenueEntry.findFirst({
+        where: { ...chainPurchases, nativeReferralMilestone: 'renewal',
+            occurredAt: { gt: first.occurredAt }, providerTransactionId: { not: first.providerTransactionId } },
+        orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, occurredAt: true, grossCents: true },
+    });
+    await recordVerifiedReferralMilestoneInTx(tx, first.id, attribution.referralCode,
+        renewal ? { id: renewal.id, at: renewal.occurredAt, amount: renewal.grossCents } : undefined);
 }

@@ -834,7 +834,7 @@ describe("Polar billing end to end on a real database", () => {
             ? Promise.resolve(checkout(init?.body)) : polar.fetchImpl(input, init));
         try {
             const { accountId } = await createAccountWithSessions(0);
-            await db.accountReferralAttribution.create({ data: { accountId, referralCode: "first-affiliate" } });
+            await db.accountReferralAttribution.create({ data: { accountId, referralCode: "first-affiliate", source: "affiliate" } });
             polar.state.subscriptions.push(subscription(accountId, "plus"));
             const webhook = JSON.stringify({ type: "subscription.updated", data: { metadata: { reference_id: accountId } } });
             expect((await app.inject({ method: "POST", url: "/v1/billing/polar", payload: webhook,

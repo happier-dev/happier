@@ -75,6 +75,8 @@ export const LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1 = 'localServices.p
 export const SESSION_SUBAGENTS_LIST_ACTION_ID = 'sessions.subagents.list' as const;
 export const ACCOUNT_PLAN_GET_ACTION_ID = 'account.plan.get' as const;
 export const PLANS_RESET_REDEEM_ACTION_ID = 'plans.reset.redeem' as const;
+export const CUSTOMER_REFERRAL_LINK_ACTION_ID = 'plans.referral.link' as const;
+export const CUSTOMER_REFERRAL_CLAIM_ACTION_ID = 'plans.referral.claim' as const;
 export const SIDE_QUESTION_PROMOTE_ACTION_ID = 'side_question.promote' as const;
 export const SIDE_QUESTION_START_ACTION_ID = 'subagents.side_question.start' as const;
 export const SESSION_SUBAGENTS_GET_ACTION_ID = 'sessions.subagents.get' as const;
@@ -540,6 +542,8 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   plans: [
     ACCOUNT_PLAN_GET_ACTION_ID,
     PLANS_RESET_REDEEM_ACTION_ID,
+    CUSTOMER_REFERRAL_LINK_ACTION_ID,
+    CUSTOMER_REFERRAL_CLAIM_ACTION_ID,
     ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1,
     ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
     MACHINE_MAINTENANCE_GET_ACTION_ID_V1,

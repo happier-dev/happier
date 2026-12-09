@@ -13,6 +13,7 @@ import type { Fastify } from "@/app/api/types";
 import { PresentUserRequiredResponseSchema, requirePresentUser } from "@/app/api/utils/requirePresentUser";
 import { readPlansFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { isServerFeatureEnabledForRequest, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
+import { readPlansConfig } from "@/app/plans/plansConfig";
 import {
     acquireTeamMutationLockInTx,
     qualifyTeamOperationAuthenticationInTx,
@@ -27,8 +28,9 @@ import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 
 import { PolarRequestError, type PolarTeamClient } from "./polarClient";
-import { claimAndReadAccountReferral, readAffonsoReferralCookie } from "./accountReferralAttribution";
 import { isWebPlanReturnUrl, parsePlanReturnUrl } from "@/app/plans/planReturnUrl";
+import { readAccountReferral } from "./accountReferralAttribution";
+import { preparePolarCustomerFirstMonthDiscount, type PolarCustomerFirstMonthClient } from './customerReferralEligibility';
 import { confirmPendingTeamSeatRequest } from "./reconcileTeamBilling";
 import { enqueueTeamBillingCancellationInTx, processTeamBillingCancellation, readPendingTeamBillingCancellation } from "./teamBillingCancellation";
 import { countActiveTeamSeats, isTeamOfferConfiguredForCheckout, resolveTeamSubscriptionUnits, scheduleTeamSeatSyncInTx } from "./teamSeats";
@@ -71,7 +73,12 @@ async function readTeamBillingOfferInTx(
 
 export function registerTeamBillingRoutes(
     app: Fastify,
-    input: Readonly<{ env?: NodeJS.ProcessEnv; polar: PolarTeamClient; canVerifyCheckout: boolean }>,
+    input: Readonly<{
+        env?: NodeJS.ProcessEnv;
+        polar: PolarTeamClient;
+        customerReferralPolar?: PolarCustomerFirstMonthClient;
+        canVerifyCheckout: boolean;
+    }>,
 ): void {
     const teams = createTeamRouteApp(app, { env: input.env });
     teams.post(homeDomainActionPathForMethod(TEAM_BILLING_CANCEL_ACTION_ID_V1, "POST"), {
@@ -258,7 +265,8 @@ export function registerTeamBillingRoutes(
             if (!billing?.checkoutAvailable) return null;
             if (await readPendingTeamBillingCancellation(tx, teamId)) return null;
             const activeSeats = await countActiveTeamSeats(tx, teamId);
-            return { productId: billing.offer.polarProductId, units: resolveTeamSubscriptionUnits(activeSeats) };
+            const price = billing.offer.seatPrices.find(price => price.interval === "month");
+            return { productId: billing.offer.polarProductId, units: resolveTeamSubscriptionUnits(activeSeats), price };
         });
         if (!admission) return reply.code(409).send({ error: "checkout_unavailable" });
         if ("error" in admission) {
@@ -267,11 +275,15 @@ export function registerTeamBillingRoutes(
         }
         try {
             const origin = parsePlanReturnUrl(request.headers.origin ?? "");
-            const affonsoReferral = origin && isWebPlanReturnUrl(origin)
-                ? await claimAndReadAccountReferral(request.userId, readAffonsoReferralCookie(request.headers))
-                : null;
-            const checkout = await input.polar.createTeamCheckout({ ...admission, teamId,
-                customerIp: request.ip, affonsoReferral: affonsoReferral ?? undefined });
+            const affonsoReferral = origin && isWebPlanReturnUrl(origin) ? await readAccountReferral(request.userId) : null;
+            const { productId, units, price } = admission;
+            const plans = readPlansConfig(env);
+            const discountId = !affonsoReferral && input.customerReferralPolar && plans.ok && plans.config && price
+                ? await preparePolarCustomerFirstMonthDiscount(input.customerReferralPolar, plans.config, {
+                    accountId: request.userId, teamId, productId, amountMinor: price.amountMinor * units, currency: price.currency,
+                }) : undefined;
+            const checkout = await input.polar.createTeamCheckout({ productId, units, teamId,
+                customerIp: request.ip, affonsoReferral: affonsoReferral ?? undefined, discountId });
             return reply.send(checkout);
         } catch (error) {
             if (error instanceof PolarRequestError) return reply.code(502).send({ error: "provider_unavailable" });

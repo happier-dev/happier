@@ -6,6 +6,7 @@ import { readArtifactStorageUsageInTx } from "@/app/artifacts/artifactStorageSer
 import { countAccountManagedServersInTx, countAccountServerMonitorsInTx, readAccountManagedServerEnrollmentsInTx, readAccountPlanEntitlementInTx, readAlwaysOnCapacityInTx, resolveHostedAccountLimits, withAlwaysOnLimits } from "./accountPlanEntitlement";
 import { readBillingConfig } from "@/app/billing/readBillingConfig";
 import { resolvePolarSupporterProduct } from "@/app/billing/supporterCheckout";
+import { hasCustomerReferralPrice } from "@/app/billing/customerReferralEligibility";
 import { isActiveSupporterRecord } from "@/app/billing/supporterRecords";
 import { countAccountPinsInTx } from "@/app/session/organization/sessionPinLimit";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
@@ -78,6 +79,8 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         ? await readBackupVaultReplacementInTx(tx, params.accountId, vault.config) : undefined;
     const plans = params.bits.plans ? config?.plans ?? [] : [];
     const supporter = params.bits.supporter ? config?.supporter ?? defaultSupporterOffer() : null;
+    const customerReferralsAvailable = params.bits.plans && billingReference === 'account' && Boolean(polar)
+        && hasCustomerReferralPrice(config);
     const quota = params.includeQuota && params.bits.plans
         ? await readAccountQuotaSnapshotInTx(tx, { accountId: params.accountId, env: params.env, now,
             ...(table.ok && { entitlement: resolveHostedAccountLimits(table, entitlement,
@@ -109,6 +112,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
             ...(managedServers !== undefined && { managedServers }),
             ...(serverMonitors !== undefined && { serverMonitors }) },
         ...(quota && { quota }),
+        ...(customerReferralsAvailable && { customerReferralsAvailable: true as const }),
         ...(params.bits.plans && { upcomingChange: readScheduledPlanLowering(params.env, now, resolved.plan?.id ?? null, team !== null) ?? undefined }),
         supporter: {
             active: supporterActive,

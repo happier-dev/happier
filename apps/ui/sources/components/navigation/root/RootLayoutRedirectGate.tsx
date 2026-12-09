@@ -1,4 +1,5 @@
 import { Redirect, router } from 'expo-router';
+import { CUSTOMER_REFERRAL_LINK_PARAM, CustomerReferralCodeV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
 import { useCurrentRouteParams, useCurrentRoutePathname, useCurrentRouteSegments } from '@/components/appShell/workspace/currentRouteLocation';
 import { AppLaunchState } from '@/components/appShell/workspace/AppLaunchState';
 import * as React from 'react';
@@ -33,6 +34,7 @@ import { admitOpaqueInternalReturnPath, tryAdmitInternalRouteHref, withInternalR
 import { parseToken } from '@/utils/auth/parseToken';
 import { SignedOutRecoveryWorkflow } from '@/components/onboarding/preAuth/SignedOutRecoveryWorkflow';
 import { firstRouteParam } from '@/components/settings/teams/teamRouteParams';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 
 const LazyKnownHomeGate = retryableLazy<React.ComponentProps<typeof import('@/components/sessions/access/KnownHomeGate')['KnownHomeGate']>>(
     () => import('@/components/sessions/access/KnownHomeGate').then((module) => ({ default: module.KnownHomeGate })),
@@ -60,22 +62,29 @@ function admitProtectedPath(value: unknown): string | null {
     return path;
 }
 
+function admitFriendReferral(path: string | null, value: unknown): string | undefined {
+    if (path !== SETTINGS_ROUTES.plan) return undefined;
+    const referral = CustomerReferralCodeV1Schema.safeParse(value);
+    return referral.success ? referral.data : undefined;
+}
+
 function readProtectedDestination(value: string): Readonly<{
     path: string;
     homeId: string | null;
     explicitHome: boolean;
     accountId: string | null;
+    friendReferral?: string;
 }> | null {
     try {
         const parsed: unknown = JSON.parse(value);
-        if (!Array.isArray(parsed) || parsed.length !== 4) return null;
-        const [rawPath, homeId, explicitHome, accountId]: unknown[] = parsed;
+        if (!Array.isArray(parsed) || (parsed.length !== 4 && parsed.length !== 5)) return null;
+        const [rawPath, homeId, explicitHome, accountId, rawReferral]: unknown[] = parsed;
         const path = admitProtectedPath(rawPath);
         if (!path || typeof explicitHome !== 'boolean') return null;
         if (homeId !== null && (typeof homeId !== 'string' || !homeId)) return null;
         if (explicitHome && homeId === null) return null;
         if (accountId !== null && (typeof accountId !== 'string' || !accountId)) return null;
-        return { path, homeId, explicitHome, accountId };
+        return { path, homeId, explicitHome, accountId, friendReferral: admitFriendReferral(path, rawReferral) };
     } catch {
         return null;
     }
@@ -168,9 +177,10 @@ export function RootLayoutRedirectGate({ children }: { children: React.ReactNode
             router.replace('/');
             return;
         }
-        const path = destination.explicitHome || destination.path.startsWith('/session/')
-            ? withInternalRouteQueryParams(destination.path, { serverId: activeHomeId })
-            : destination.path;
+        const path = withInternalRouteQueryParams(destination.path, {
+            ...(destination.explicitHome || destination.path.startsWith('/session/') ? { serverId: activeHomeId } : {}),
+            ...(destination.friendReferral ? { [CUSTOMER_REFERRAL_LINK_PARAM]: destination.friendReferral } : {}),
+        });
         const continuation = tryAdmitInternalRouteHref(path);
         if (!continuation) {
             router.replace('/');
@@ -200,10 +210,12 @@ export function RootLayoutRedirectGate({ children }: { children: React.ReactNode
         const path = admitProtectedPath(pathname);
         const homeId = queryHomeId ?? (homeIdInPath ? routeHomeId : null) ?? (activeServerSnapshot.serverId || null);
         const entry = resolveWebServerEntrySignInRoute();
+        const friendReferral = admitFriendReferral(path, firstRouteParam(globalSearchParams[CUSTOMER_REFERRAL_LINK_PARAM]));
+        const intent = [path, homeId, Boolean(queryHomeId), accountId];
         // A bare link on a fresh device awaits the Home chosen in this attempt.
         // The auth operation and the destination's own access policy still own access.
         const href = path
-            ? withInternalRouteQueryParams(entry, { [PROTECTED_DESTINATION_PARAM]: JSON.stringify([path, homeId, Boolean(queryHomeId), accountId]) })
+            ? withInternalRouteQueryParams(entry, { [PROTECTED_DESTINATION_PARAM]: JSON.stringify(friendReferral ? [...intent, friendReferral] : intent) })
             : entry;
         return queryHomeId
             ? <UnauthenticatedDestinationHome serverId={queryHomeId} href={href} />

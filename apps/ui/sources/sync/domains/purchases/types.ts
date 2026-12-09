@@ -54,11 +54,14 @@ export enum LogLevel {
     ERROR = 4
 }
 
+export type PlayOfferSelection = Readonly<{ basePlanId: string; offerId: string }>;
+
 export interface RevenueCatInterface {
     configure(config: RevenueCatConfig): void;
     getCustomerInfo(): Promise<CustomerInfo>;
     getOfferings(): Promise<Offerings>;
     purchaseStoreProduct(productId: string, shouldContinue?: () => boolean): Promise<PurchaseResult | null>;
+    purchasePlayOffer(productId: string, offer: PlayOfferSelection, shouldContinue?: () => boolean): Promise<PurchaseResult | null>;
     logIn(appUserId: string): Promise<void>;
     restore(): Promise<CustomerInfo>;
     purchasePackage(offeringId: string, productId?: string, shouldContinue?: () => boolean): Promise<PurchaseResult | null>;

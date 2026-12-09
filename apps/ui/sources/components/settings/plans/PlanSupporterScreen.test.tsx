@@ -9,12 +9,16 @@ import { DestinationInstanceContext } from '@/components/appShell/workspace/dest
 import { renderScreen } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
+import { createServedHomeAccountToken } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { storage } from '@/sync/domains/state/storage';
+import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
 import { formatPlanDate } from '@/components/plans/planSurfaceCopy';
 import { invalidateAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 import { resetLeavingSessionsResourceForTests } from '@/sync/domains/session/retention/leavingSessionsResource';
 import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
-import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { SUPPORTER_PASS_STYLE_IDS } from '@/sync/domains/settings/registry/local/supporterPassStyleSetting';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
 
@@ -172,6 +176,73 @@ describe('PlanSupporterScreen', () => {
         } finally {
             binding.dispose();
             await homes.reset();
+        }
+    });
+
+    it('copies a Home-issued link and applies an incoming referral only after a press', async () => {
+        const senderCode = '11111111-1111-4111-8111-111111111101';
+        const friendCode = '11111111-1111-4111-8111-111111111102';
+        const link = `https://cloud.happier.dev/settings/plan?via=${senderCode}`;
+        const copied: string[] = [];
+        const claimed: unknown[] = [];
+        const referred = {
+            ...freeOnCloud([{ id: 'plus', name: 'Plus', limits: limits(90, 30, 100), prices: [price(599)] }]),
+            customerReferralsAvailable: true as const,
+        };
+        let referralRequests = 0;
+        const { serverId, serverUrl, generation } = getActiveServerSnapshot();
+        const accountId = 'referral-screen-test';
+        const previousScope = storage.getState().profileScope;
+        const previousSettingsScope = storage.getState().settingsScope;
+        const previousCredentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId });
+        await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, { token: createServedHomeAccountToken(accountId, true) });
+        publishAppliedActiveServerSnapshot({ serverId, serverUrl, generation });
+        storage.setState({ profileScope: { serverId, accountId }, settingsScope: { serverId, accountId } });
+        installBrowserClipboardBoundary(async value => { copied.push(value); });
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/auth/ping' || url.pathname === '/health') return Response.json({ ok: true });
+            if (url.pathname === '/v1/account/plan') return Response.json(referred);
+            if (url.pathname === '/v1/account/referral-link' && init?.method === 'POST') {
+                referralRequests += 1;
+                return Response.json({ code: senderCode, url: link });
+            }
+            if (url.pathname === '/v1/account/referral-code' && init?.method === 'POST') {
+                const claim = JSON.parse(String(init.body));
+                claimed.push(claim);
+                if (claim.referralCode === 'not-approved') return Response.json({ error: 'referral_unavailable' }, { status: 404 });
+                return Response.json({ ok: true });
+            }
+            return Response.json({});
+        });
+        try {
+            const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} friendReferral={friendCode} />);
+            await flush();
+            expect(referralRequests).toBe(0);
+            expect(claimed).toEqual([]);
+            await screen.pressByTestIdAsync('plan-referral-copy-link');
+            await vi.waitFor(() => expect(referralRequests, texts(screen.root as never)).toBe(1));
+            await vi.waitFor(() => expect(copied).toEqual([link]));
+            await screen.pressByTestIdAsync('plan-referral-apply');
+            await vi.waitFor(() => expect(claimed).toEqual([{ referralCode: friendCode }]));
+            await screen.unmount();
+            const manual = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+            await flush();
+            await act(async () => manual.changeTextByTestId('plan-referral-code', 'not-approved'));
+            await manual.pressByTestIdAsync('plan-referral-apply');
+            await vi.waitFor(() => expect(texts(manual.root as never)).toContain('This referral link is unavailable.'));
+            await act(async () => manual.changeTextByTestId('plan-referral-code', ' approved-partner '));
+            expect(claimed).toEqual([{ referralCode: friendCode }, { referralCode: 'not-approved' }]);
+            await manual.pressByTestIdAsync('plan-referral-apply');
+            await vi.waitFor(() => expect(claimed).toEqual([
+                { referralCode: friendCode }, { referralCode: 'not-approved' }, { referralCode: 'approved-partner' },
+            ]));
+            await manual.unmount();
+        } finally {
+            storage.setState({ profileScope: previousScope, settingsScope: previousSettingsScope });
+            publishAppliedActiveServerRuntimeAvailability(false);
+            if (previousCredentials) await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, previousCredentials);
+            else await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId });
         }
     });
 

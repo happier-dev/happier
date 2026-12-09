@@ -3,10 +3,12 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { AccountPlanResponseV1Schema, AlwaysOnAddOnSetInputV1Schema, AlwaysOnAddOnSetResultV1Schema,
   AlwaysOnServerEnrollmentSetInputV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema,
-  PlanResetRedeemByGrantInputV1Schema, PlanResetRedeemResultV1Schema } from '../../plans/accountPlanV1.js';
+  PlanResetRedeemByGrantInputV1Schema, PlanResetRedeemResultV1Schema, CUSTOMER_REFERRAL_LINK_PATH,
+  CUSTOMER_REFERRAL_CLAIM_PATH, CustomerReferralLinkV1Schema, CustomerReferralClaimInputV1Schema,
+  CustomerReferralClaimResultV1Schema } from '../../plans/accountPlanV1.js';
 import { ACCOUNT_PLAN_GET_ACTION_ID, ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
   HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1, MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
-  MACHINE_MAINTENANCE_SET_ACTION_ID_V1, PLANS_RESET_REDEEM_ACTION_ID } from '../actionIds.js';
+  MACHINE_MAINTENANCE_SET_ACTION_ID_V1, PLANS_RESET_REDEEM_ACTION_ID, CUSTOMER_REFERRAL_LINK_ACTION_ID, CUSTOMER_REFERRAL_CLAIM_ACTION_ID } from '../actionIds.js';
 import {
   MachineMaintenanceGetInputV1Schema,
   MachineMaintenanceGetResultV1Schema,
@@ -210,6 +212,37 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     outputSchema: PlanResetRedeemResultV1Schema,
     inputHints: { fields: [{ path: 'grantId', title: 'Reset', widget: 'text', required: true }] },
   }),
+  {
+    id: CUSTOMER_REFERRAL_LINK_ACTION_ID,
+    title: 'Get your referral link',
+    description: 'Get the shareable link this Home issues for your Account.',
+    executionPlacement: 'account',
+    requiredAuthority: 'present_user',
+    approval: { result: 'required' },
+    safety: 'safe',
+    sideEffectClass: 'write',
+    placements: [],
+    surfaces: UI_SURFACES,
+    serverTransport: { method: 'POST', path: CUSTOMER_REFERRAL_LINK_PATH },
+    inputSchema: EmptyObjectSchema,
+    outputSchema: CustomerReferralLinkV1Schema,
+  },
+  {
+    id: CUSTOMER_REFERRAL_CLAIM_ACTION_ID,
+    title: 'Apply a referral code',
+    description: 'Apply a verified referral code for your first eligible purchase.',
+    executionPlacement: 'account',
+    requiredAuthority: 'present_user',
+    approval: { result: 'required' },
+    safety: 'safe',
+    sideEffectClass: 'write',
+    placements: [],
+    surfaces: UI_SURFACES,
+    serverTransport: { method: 'POST', path: CUSTOMER_REFERRAL_CLAIM_PATH },
+    inputSchema: CustomerReferralClaimInputV1Schema,
+    outputSchema: CustomerReferralClaimResultV1Schema,
+    inputHints: { fields: [{ path: 'referralCode', title: 'Referral code', widget: 'text', required: true }] },
+  },
   {
     id: BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
     title: 'Open checkout',

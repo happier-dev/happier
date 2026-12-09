@@ -8,6 +8,41 @@ import { SupporterKindV1Schema } from './supporterV1.js';
 /** Account change entity for the plan and supporter read model. */
 export const ACCOUNT_PLAN_CHANGE_ENTITY_ID = 'plan';
 
+export const CUSTOMER_REFERRAL_LINK_PATH = '/v1/account/referral-link';
+export const CUSTOMER_REFERRAL_CLAIM_PATH = '/v1/account/referral-code';
+export const CUSTOMER_REFERRAL_LINK_PARAM = 'via';
+export const NATIVE_REFERRAL_OFFER_PATH = '/v1/billing/referral-offer';
+export const NativeReferralOfferInputV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ planId: z.string().check(z.minLength(1)), store: z.enum(['app_store', 'play_store']) }),
+  z.strictObject({ purpose: z.literal('reward'), store: z.literal('app_store') }),
+]));
+export type NativeReferralOfferInputV1 = z.infer<typeof NativeReferralOfferInputV1Schema>;
+export const NativeReferralOfferV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('none') }),
+  z.strictObject({ kind: z.literal('web_discount') }),
+  z.strictObject({ kind: z.literal('apple_offer_code'), appId: z.string().check(z.regex(/^\d+$/)), code: z.string().check(z.minLength(1)) }),
+  z.strictObject({ kind: z.literal('play_offer'), productId: z.string(), basePlanId: z.string(), offerId: z.string() }),
+]));
+export type NativeReferralOfferV1 = z.infer<typeof NativeReferralOfferV1Schema>;
+
+export const CustomerReferralCodeV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(191)));
+export const CustomerReferralLinkV1Schema = lazyZodSchema(() => z.strictObject({
+  code: z.uuid(),
+  url: z.url({ protocol: /^https$/ }),
+}));
+export const CustomerReferralClaimInputV1Schema = lazyZodSchema(() => z.strictObject({
+  referralCode: CustomerReferralCodeV1Schema,
+}));
+export const CustomerReferralClaimResultV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true) }));
+export const CustomerReferralUnavailableV1Schema = lazyZodSchema(() => z.strictObject({ error: z.literal('referral_unavailable') }));
+export const CustomerReferralAlreadyAttributedV1Schema = lazyZodSchema(() => z.strictObject({ error: z.literal('referral_already_attributed') }));
+export const CustomerReferralProviderUnavailableV1Schema = lazyZodSchema(() => z.strictObject({ error: z.literal('provider_unavailable') }));
+export const CustomerReferralFailureV1Schema = lazyZodSchema(() => z.union([
+  CustomerReferralUnavailableV1Schema,
+  CustomerReferralAlreadyAttributedV1Schema,
+  CustomerReferralProviderUnavailableV1Schema,
+]));
+
 export const BACKUP_VAULT_CHECKOUT_EMAIL_PATH = '/v1/billing/backup-vault/checkout/:checkoutId';
 export const BACKUP_VAULT_CHECKOUT_RETURN_PARAM = 'vaultCheckoutId';
 export const BackupVaultCheckoutIdV1Schema = lazyZodSchema(() => z.uuid());
@@ -387,6 +422,7 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
   }),
   /** Present only for an explicit quota request, never on launch reads. */
   quota: z.optional(AccountPlanQuotaV1Schema),
+  customerReferralsAvailable: z.optional(z.literal(true)),
   /** A future reduction on this Account's current plan, for an inline Plans notice. */
   upcomingChange: z.optional(z.object({
     effectiveAt: z.iso.datetime(),

@@ -1,4 +1,4 @@
-import { type PlanDefinitionV1, type PlanPriceV1, type SupporterOfferV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { type NativeReferralOfferV1, type PlanDefinitionV1, type PlanPriceV1, type SupporterOfferV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SupporterCodeV1Schema } from '@happier-dev/protocol/plans/supporterV1';
 import { HAPPIER_CLOUD_ORIGIN, isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { Platform } from 'react-native';
@@ -9,6 +9,7 @@ import {
     postBillingCheckout,
     postBillingPortal,
     postBillingRefresh,
+    postNativeReferralOffer,
     postSupporterLookup,
     putAccountSupporter,
 } from '@/sync/api/account/apiAccountPlan';
@@ -55,6 +56,27 @@ export function showsHostedPrices(): boolean {
 
 export function supportsStoreCheckout(): boolean {
     return supportsNativeStorePurchases() && hasNativeStoreOffers(getAccountPlanEntry().data);
+}
+
+async function openAppleReferralCode(offer: Extract<NativeReferralOfferV1, { kind: 'apple_offer_code' }>): Promise<CheckoutOpenResult> {
+    const url = new URL('https://apps.apple.com/redeem');
+    url.searchParams.set('ctx', 'offercodes');
+    url.searchParams.set('id', offer.appId);
+    url.searchParams.set('code', offer.code);
+    return await openExternalUrl(url.href) ? 'opened' : 'failed';
+}
+
+export async function redeemAppleReferralReward(accountId: string): Promise<CheckoutOpenResult> {
+    if (Platform.OS !== 'ios') return 'unavailable';
+    const scope = storeScope(accountId);
+    if (!scope) return 'unavailable';
+    try {
+        const offer = await postNativeReferralOffer({ purpose: 'reward', store: 'app_store' });
+        if (!scope.shouldContinue() || offer.kind !== 'apple_offer_code') return 'unavailable';
+        return await openAppleReferralCode(offer);
+    } catch {
+        return 'failed';
+    }
 }
 
 function storeScope(accountId: string) {
@@ -175,6 +197,27 @@ export async function openPlanCheckout(params: Readonly<{
     if (!price) return 'unavailable';
     const scope = storeScope(params.accountId);
     if (!scope) return 'unavailable';
+    const store = Platform.OS === 'ios' ? 'app_store' : Platform.OS === 'android' ? 'play_store' : null;
+    if (store && params.interval === 'month' && price.storeProductId) {
+        try {
+            const offer = await postNativeReferralOffer({ planId: params.plan.id, store });
+            if (!scope.shouldContinue()) return 'unavailable';
+            if (offer.kind === 'apple_offer_code' && store === 'app_store') {
+                return await openAppleReferralCode(offer);
+            }
+            if (offer.kind === 'play_offer' && store === 'play_store' && offer.productId === price.storeProductId) {
+                return openStoreCheckout({ ...scope, productId: offer.productId,
+                    playOffer: { basePlanId: offer.basePlanId, offerId: offer.offerId } });
+            }
+            if (offer.kind === 'web_discount' && store === 'app_store') {
+                return openCheckout({ checkoutUrl: null, accountId: params.accountId,
+                    product: `plan:${params.plan.id}:month`, returnUrl: new URL(SETTINGS_ROUTES.plan, HAPPIER_APP_LINK_ORIGIN).href });
+            }
+            if (offer.kind !== 'none') return 'failed';
+        } catch {
+            return 'failed';
+        }
+    }
     return openStoreCheckout({ ...scope, productId: price.storeProductId, offeringId: price.storeOfferingId });
 }
 

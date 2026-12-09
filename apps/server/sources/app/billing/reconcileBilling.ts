@@ -25,6 +25,12 @@ import { isMonthlySubscription, isPossibleActiveBackupVaultSubscription, product
 import { applySupporterPurchaseFactsInTx, isSupporterCode, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
 import type { RevenueCatClient, RevenueCatSubscriber } from "./revenueCatClient";
 import { recordVerifiedPolarOrdersInTx } from './revenueLedger';
+import {
+    earnCustomerReferralRewardInTx,
+    schedulePlayReferralCredits,
+    schedulePolarReferralCreditsForRenewal,
+    settlePolarCustomerReferralCreditsInTx,
+} from './customerReferralRewards';
 import { combineBillingFacts, deriveRevenueCatFacts, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickBillingPlan } from "./billingFacts";
 import { providerPlanProjectionSelect, readProviderPlanCandidatesInTx, readTeamGraceInTx, rememberTeamGraceInTx, writeProviderPlanCandidatesInTx,
     type QueueProviderFacts, type QueueProviderHealth } from "./providerPlanCandidates";
@@ -365,7 +371,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         const queue = deriveQueueProviderFacts({ subscriptions, subscriber, hasPolar: !!deps.polar,
             hasRevenueCat: !!deps.revenueCat, planOrder: table.planOrder, now });
         return { id, revenueCat, facts: combineBillingFacts([polar, revenueCat], table.planOrder), providerPlans, queue,
-            addOns, backupVault, voicePackOrders, orders, subscriptions };
+            addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber };
     };
     const [first, ...rest] = refs;
     const capacityOwners = table.config?.alwaysOn && deps.polar ? refs.filter(isAccountIdForStorageKey) : [];
@@ -397,6 +403,8 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
 
     const apply = async () => {
         const lapsedAddOnSubscriptionIds: string[] = [];
+        const referralCreditReferrers = new Map<string, readonly PolarSubscription[] | null>();
+        const playCreditReferrers = new Map<string, RevenueCatSubscriber | null>();
         const canceledBackupVaultLapses = new Map<string, { lapsedAt: string; orders: PolarOrder[] }>();
         const lapsedBackupVaultAccountIds: string[] = [];
         const result = await inTx(async (tx) => {
@@ -428,7 +436,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             }
             let changed = movedFrom !== null;
             const alwaysOnPlanId = table.config?.alwaysOn?.planId ?? null;
-            for (const { id, facts, providerPlans, queue, addOns, backupVault, voicePackOrders, orders, subscriptions } of freshEntries) {
+            for (const { id, facts, providerPlans, queue, addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber } of freshEntries) {
                 const account = isAccountIdForStorageKey(id)
                     ? await tx.account.findUnique({ where: { id }, select: { id: true, plan: true, planSource: true, planEndsAt: true } })
                     : null;
@@ -447,6 +455,14 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 }
                 await writeProviderPlanCandidatesInTx(tx, account.id, providerPlans, true, queue);
                 await recordVerifiedPolarOrdersInTx(tx, orders, account.id, deps.env);
+                if (table.config) {
+                    await settlePolarCustomerReferralCreditsInTx(tx, account.id, orders, now);
+                    const referrer = await earnCustomerReferralRewardInTx(tx, { accountId: account.id, orders, config: table.config });
+                    if (referrer?.source === 'polar' && !referralCreditReferrers.has(referrer.id)) referralCreditReferrers.set(referrer.id, null);
+                    if (referrer?.source === 'play' && !playCreditReferrers.has(referrer.id)) playCreditReferrers.set(referrer.id, null);
+                    if (subscriptions.length) referralCreditReferrers.set(account.id, subscriptions);
+                    if (facts.plan?.source === 'play' && subscriber) playCreditReferrers.set(account.id, subscriber);
+                }
                 const voicePacksChanged = await reconcileVoicePackOrdersInTx(tx, account.id, voicePackOrders);
                 const previousVault = backupVault === null && backupVaultConfig
                     ? await readAccountBackupVaultInTx(tx, account.id, backupVaultConfig) : null;
@@ -496,6 +512,10 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             }
             return { changed, recovery };
         }, { isolationLevel: "Serializable" });
+        const polar = deps.polar;
+        const config = table.config;
+        if (config && polar) await schedulePolarReferralCreditsForRenewal(polar, config, referralCreditReferrers);
+        if (config && deps.revenueCat) await schedulePlayReferralCredits(deps.revenueCat, config, playCreditReferrers, now);
         if (deps.polar?.revokeSubscription) {
             for (const subscriptionId of new Set(lapsedAddOnSubscriptionIds)) {
                 await deps.polar.revokeSubscription(subscriptionId);

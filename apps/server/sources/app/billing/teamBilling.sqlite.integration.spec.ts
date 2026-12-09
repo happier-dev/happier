@@ -469,11 +469,15 @@ describe("Team seats and checkout (SQLite integration)", () => {
             const created = await checkout(owner.id, true);
             expect(created.statusCode).toBe(200);
             expect(created.json()).toEqual({ url: "https://buy.polar.sh/team-fixture" });
-            await expect(db.accountReferralAttribution.findUnique({ where: { accountId: owner.id } }))
-                .resolves.toMatchObject({ referralCode: "first-team-cookie" });
+            await expect(db.accountReferralAttribution.findUnique({ where: { accountId: owner.id } })).resolves.toBeNull();
+            await db.accountReferralAttribution.create({
+                data: { accountId: owner.id, source: "affiliate", referralCode: "verified-team-click" },
+            });
+            expect((await checkout(owner.id, true)).statusCode).toBe(200);
             expect((await checkout(owner.id, false)).statusCode).toBe(200);
             expect(checkoutMetadata).toEqual([
-                { team_id: team.id, affonso_referral: "first-team-cookie" },
+                { team_id: team.id },
+                { team_id: team.id, affonso_referral: "verified-team-click" },
                 { team_id: team.id },
             ]);
 

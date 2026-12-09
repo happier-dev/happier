@@ -53,7 +53,7 @@ it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat dr
     const overdue = await account("caaaaaaaaaaaaaaaaaaaaaaa2");
     const recovery = await account("caaaaaaaaaaaaaaaaaaaaaaa3");
     const fresh = await account("caaaaaaaaaaaaaaaaaaaaaaa4");
-    await account("caaaaaaaaaaaaaaaaaaaaaaa5");
+    const qualified = await account("caaaaaaaaaaaaaaaaaaaaaaa5");
     const vaultOnly = await account("caaaaaaaaaaaaaaaaaaaaaaa6");
     const deletedVault = await account("caaaaaaaaaaaaaaaaaaaaaaa7");
     const firstVault = await account("caaaaaaaaaaaaaaaaaaaaaaa8");
@@ -127,6 +127,12 @@ it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat dr
     const polar = createPolarClient({ accessToken: env.POLAR_ACCESS_TOKEN, baseUrl: "https://api.polar.sh", webhookSecret: null }, fetchImpl);
     await reconcileBillingForRef(overdue.id, { env, polar });
     await reconcileBillingForRef(fresh.id, { env, polar });
+    await reconcileBillingForRef(qualified.id, { env, polar });
+    await db.customerReferralReward.createMany({ data: [
+        { firstOrderId: randomUUID(), referrerId: fresh.id, state: "pending" },
+        { firstOrderId: randomUUID(), referrerId: fresh.id, state: "revoked" },
+        { firstOrderId: randomUUID(), referrerId: qualified.id, state: "qualified", earnedAt: now, friendAmountMinor: 699 },
+    ] });
     await reconcileBillingForRef(vaultOnly.id, { env, polar });
     await reconcileBillingForRef(deletedVault.id, { env, polar });
     await db.account.delete({ where: { id: deletedVault.id } });
@@ -163,7 +169,7 @@ it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat dr
             expect(await readFirstVault()).toMatchObject({ productId: vaultProductId, subscriptionId: "first-vault-subscription" });
         });
         expect(await db.account.findUniqueOrThrow({ where: { id: firstVault.id } })).toMatchObject({ plan: null });
-        expect(reads.slice().sort()).toEqual([failing.id, overdue.id, recovery.id, team.id, vaultOnly.id, firstVault.id].sort());
+        expect(reads.slice().sort()).toEqual([failing.id, overdue.id, recovery.id, qualified.id, team.id, vaultOnly.id, firstVault.id].sort());
 
         // Wait until both workers schedule the next UTC day before jumping the test clock.
         await vi.waitFor(() => expect(dailyWakes()).toBeGreaterThanOrEqual(1), { timeout: 5_000 });

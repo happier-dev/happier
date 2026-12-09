@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { HAPPIER_CLOUD_ORIGIN as HAPPIER_CLOUD_SERVER_URL } from '@happier-dev/cli-common/happierCloud';
@@ -7,7 +8,7 @@ import { refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/dom
 
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 
-import { applySupporterCode, buildCheckoutUrl, checkPurchaseAgain, claimGithubSponsorship, openBillingManage, openPlanCheckout, openSupporterCheckout, resolvePurchaseRef } from './purchaseFlow';
+import { applySupporterCode, buildCheckoutUrl, checkPurchaseAgain, claimGithubSponsorship, openBillingManage, openPlanCheckout, openSupporterCheckout, redeemAppleReferralReward, resolvePurchaseRef } from './purchaseFlow';
 
 const browserOpen = vi.hoisted(() => vi.fn(async (_url: string) => true));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -33,6 +34,7 @@ describe('purchaseFlow', () => {
     let billingReference: 'account' | 'supporter_code' | undefined;
     let checkout: () => Response;
     let portal: () => Response;
+    let referral: () => Response | Promise<Response>;
 
     beforeEach(() => {
         resetAccountPlanResourceForTests();
@@ -41,6 +43,7 @@ describe('purchaseFlow', () => {
         supporterRecord = null;
         billingReference = undefined;
         checkout = () => Response.json({ url: 'https://polar.sh/checkout/session-1' });
+        referral = () => Response.json({ kind: 'none' });
         portal = () => Response.json({ error: 'billing_customer_missing' }, { status: 404 });
         setRuntimeFetch(async (input, init) => {
             const url = String(input);
@@ -55,6 +58,7 @@ describe('purchaseFlow', () => {
             if (url.endsWith('/v1/supporter/lookup')) return Response.json(legacyLookup);
             if (url.endsWith('/v1/billing/refresh')) return new Response(JSON.stringify({ ok: true }), { status: 200 });
             if (url.endsWith('/v1/billing/checkout')) return checkout();
+            if (url.endsWith('/v1/billing/referral-offer')) return referral();
             if (url.endsWith('/v1/billing/portal')) return portal();
             if (url.endsWith('/v1/supporter/github/start')) return Response.json({ url: 'https://github.com/login/oauth/authorize?state=x' });
             if (url.endsWith('/v1/account/plan')) {
@@ -104,6 +108,37 @@ describe('purchaseFlow', () => {
             'POST https://billing-preview.example.test/v1/billing/refresh',
             'GET https://billing-preview.example.test/v1/account/plan',
         ]);
+    });
+
+    it('opens the Apple reward link only for the Account that requested it', async () => {
+        const originalPlatform = Platform.OS;
+        Platform.OS = 'ios';
+        const first = await activateStorageAccountScope({ serverId: 'billing-home', accountId: 'acct-1' });
+        let second: Awaited<ReturnType<typeof activateStorageAccountScope>> | null = null;
+        const offer = () => Response.json({ kind: 'apple_offer_code', appId: '123456789', code: 'FIXTURECODE' });
+        try {
+            await expect(redeemAppleReferralReward('acct-1')).resolves.toBe('unavailable');
+            expect(browserOpen).not.toHaveBeenCalled();
+            referral = offer;
+            await expect(redeemAppleReferralReward('acct-1')).resolves.toBe('opened');
+            expect(browserOpen).toHaveBeenCalledWith('https://apps.apple.com/redeem?ctx=offercodes&id=123456789&code=FIXTURECODE');
+            expect(calls.at(-1)?.body).toBe(JSON.stringify({ purpose: 'reward', store: 'app_store' }));
+
+            let resolveOffer: (response: Response) => void = () => {};
+            referral = () => new Promise(resolve => { resolveOffer = resolve; });
+            const previousCount = calls.length;
+            const pending = redeemAppleReferralReward('acct-1');
+            await vi.waitFor(() => expect(calls.length).toBeGreaterThan(previousCount));
+            first.dispose();
+            second = await activateStorageAccountScope({ serverId: 'billing-home', accountId: 'acct-2' });
+            resolveOffer(offer());
+            await expect(pending).resolves.toBe('unavailable');
+            expect(browserOpen).toHaveBeenCalledTimes(1);
+        } finally {
+            Platform.OS = originalPlatform;
+            first.dispose();
+            second?.dispose();
+        }
     });
 
     it('never opens a checkout or the signed-in portal for an Account the person switched away from while the server answered', async () => {

@@ -12,7 +12,7 @@ import { ACTION_ID_FAMILIES_V1, ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SER
 import { MachineMaintenanceFailureV1Schema } from '../machines/maintenanceWindowV1.js';
 import { HomeMonitorPlacementSetFailureV1Schema } from '../automations/automationApiV3.js';
 import { AlwaysOnAddOnSetFailureV1Schema, AlwaysOnServerEnrollmentSetFailureV1Schema,
-  PlanResetRedeemFailureV1Schema } from '../plans/accountPlanV1.js';
+  CustomerReferralFailureV1Schema, PlanResetRedeemFailureV1Schema } from '../plans/accountPlanV1.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1, type ReviewHumanActionIdV1 } from './actionIdsReviewHumanV1.js';
 import { FriendsMutationErrorSchema } from '../social/friends.js';
 
@@ -56,7 +56,7 @@ import { SHARED_SAVED_SECRET_ACTION_IDS_V1, isSharedSavedSecretHomeActionIdV1, t
 import { HOSTED_DATA_VIEW_ACTION_IDS_V1 } from '../dataViews/hostedDataViewActionIdsV1.js';
 import { HostedDataViewActionFailureV1Schema } from '../dataViews/hostedDataViewActionsV1.js';
 import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
-import { ACCOUNT_PLAN_GET_ACTION_ID, PLANS_RESET_REDEEM_ACTION_ID } from './actionIds.js';
+import { ACCOUNT_PLAN_GET_ACTION_ID, CUSTOMER_REFERRAL_CLAIM_ACTION_ID, CUSTOMER_REFERRAL_LINK_ACTION_ID, PLANS_RESET_REDEEM_ACTION_ID } from './actionIds.js';
 import { CommunityIndexActionErrorV1Schema } from '../registries/communityIndexV1.js';
 import { ArtifactQuotaExceededV1Schema } from '../artifacts/artifactActionsV1.js';
 import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID } from './pluginAccountAdministrationActionIds.js';
@@ -84,6 +84,8 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
   DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1,
   ACCOUNT_PLAN_GET_ACTION_ID,
   PLANS_RESET_REDEEM_ACTION_ID,
+  CUSTOMER_REFERRAL_LINK_ACTION_ID,
+  CUSTOMER_REFERRAL_CLAIM_ACTION_ID,
   ...ACTION_ID_FAMILIES_V1.account_profile.filter((id): id is AccountProfileHomeDomainActionIdV1 => id !== 'account.public_profile.preview'),
   ...ACTION_ID_FAMILIES_V1.friends,
   ...HOME_GOVERNANCE_ACTION_IDS_V1,
@@ -116,6 +118,8 @@ export type HomeDomainActionIdV1 =
   | typeof DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1
   | typeof ACCOUNT_PLAN_GET_ACTION_ID
   | typeof PLANS_RESET_REDEEM_ACTION_ID
+  | typeof CUSTOMER_REFERRAL_LINK_ACTION_ID
+  | typeof CUSTOMER_REFERRAL_CLAIM_ACTION_ID
   | AccountProfileHomeDomainActionIdV1
   | typeof ACTION_ID_FAMILIES_V1.friends[number]
   | HomeGovernanceActionIdV1
@@ -152,6 +156,7 @@ const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
   MachineMaintenanceFailureV1Schema,
   HomeMonitorPlacementSetFailureV1Schema,
   PlanResetRedeemFailureV1Schema,
+  CustomerReferralFailureV1Schema,
   ReviewHumanErrorV1Schema,
   lazyZodSchema(() => z.strictObject({ error: ReviewCommentOperationErrorCodeV1Schema })),
   AccountAvatarUpdateErrorV1Schema,

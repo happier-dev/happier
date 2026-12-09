@@ -1,0 +1,80 @@
+import type { PlansConfigV1 } from '@happier-dev/protocol';
+
+import { db, isPrismaErrorCode } from '@/storage/db';
+
+import { readCustomerReferral } from './accountReferralAttribution';
+import { PolarRequestError, type PolarClient, type PolarOrder, type PolarReferralDiscountClient, type PolarTeamClient } from './polarClient';
+import { productKind } from './polarProductFacts';
+
+export function hasCustomerReferralPrice(config: PlansConfigV1 | null): boolean {
+    return config?.plans.some(plan => plan.prices.some(price => price.interval === 'month'
+        && price.currency.toLowerCase() === 'usd' && price.amountMinor > 0 && Boolean(price.polarProductId))) === true;
+}
+
+export async function readNewPayingCustomerStatus(
+    polar: Pick<PolarClient, 'listOrdersForRef'>, accountId: string, config: PlansConfigV1,
+): Promise<'existing' | 'new'> {
+    const planIds = new Set(config.plans.map(({ id }) => id));
+    const planPrices = config.plans.flatMap(({ prices }) => prices);
+    const storeProducts = planPrices.flatMap(({ storeProductId }) => storeProductId ? [storeProductId] : []);
+    const [account, priorStorePurchase, teamDiscount, orders] = await Promise.all([
+        db.account.findUnique({ where: { id: accountId }, select: { plan: true, planSource: true } }),
+        storeProducts.length ? db.billingRevenueEntry.findFirst({
+            where: { accountId, provider: 'revenuecat', kind: 'purchase', grossCents: { gt: 0 }, featureKey: { in: storeProducts } },
+            select: { id: true },
+        }) : null,
+        db.polarCustomerReferralDiscount.findFirst({
+            where: { accountId, settledOrderId: { not: null }, scope: { startsWith: 'team:' } },
+            select: { discountId: true },
+        }),
+        polar.listOrdersForRef(accountId),
+    ]);
+    if (!account || priorStorePurchase || teamDiscount || (account.plan && ['polar', 'app_store', 'play'].includes(account.planSource ?? ''))) return 'existing';
+    const products = new Set(planPrices.map(({ polarProductId }) => polarProductId));
+    return orders.some(order => order.customer?.external_id === accountId && isPriorPaidOrder(order)
+        && (products.has(order.product_id ?? undefined) || planIds.has(productKind(order) ?? ''))) ? 'existing' : 'new';
+}
+
+function isPriorPaidOrder(order: PolarOrder): boolean {
+    return (order.paid === true || ['paid', 'partially_refunded', 'refunded'].includes(order.status))
+        && (order.net_amount ?? 0) > 0;
+}
+
+export type PolarCustomerFirstMonthClient = Pick<PolarClient, 'listOrdersForRef'>
+    & Pick<PolarReferralDiscountClient, 'createReferralDiscount'>
+    & Pick<PolarTeamClient, 'listOrdersForTeam'>;
+
+export async function preparePolarCustomerFirstMonthDiscount(
+    polar: PolarCustomerFirstMonthClient,
+    config: PlansConfigV1,
+    input: Readonly<{ accountId: string; productId: string; amountMinor: number; currency: string; teamId?: string }>,
+): Promise<string | undefined> {
+    if (input.currency.toLowerCase() !== 'usd' || input.amountMinor <= 1) return;
+    const referral = await readCustomerReferral(input.accountId);
+    if (!referral) return;
+    if (await readNewPayingCustomerStatus(polar, input.accountId, config) !== 'new') return;
+    if (input.teamId) {
+        if (!polar.listOrdersForTeam) throw new PolarRequestError('Cannot verify Team payment history', null);
+        const orders = await polar.listOrdersForTeam(input.teamId);
+        if (orders.some(isPriorPaidOrder)) return;
+    }
+
+    const amountMinor = Math.min(1_000, Math.floor(input.amountMinor / 2));
+    const key = { accountId: input.accountId, productId: input.productId, amountMinor,
+        scope: input.teamId ? `team:${input.teamId}` : 'personal' };
+    const find = () => db.polarCustomerReferralDiscount.findUnique({
+        where: { accountId_productId_amountMinor_scope: key }, select: { discountId: true },
+    });
+    const existing = await find();
+    if (existing) return existing.discountId;
+    const discountId = await polar.createReferralDiscount([input.productId], amountMinor, 'first_month');
+    try {
+        await db.polarCustomerReferralDiscount.create({ data: { discountId, ...key } });
+        return discountId;
+    } catch (error) {
+        if (!isPrismaErrorCode(error, 'P2002')) throw error;
+        const winner = await find();
+        if (!winner) throw error;
+        return winner.discountId;
+    }
+}

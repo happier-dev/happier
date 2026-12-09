@@ -19,6 +19,10 @@ export const BILLING_SERVER_CONFIG = defineServerConfigRegistry({
         type: 'string', sensitivity: 'plain', apply: 'live', editable: 'home', section: 'server', group: 'voice',
         description: 'Versioned Voice Pack catalog with minute sizes, fixed prices and Polar product ids. Omitted disables new pack checkout.',
     },
+    HAPPIER_BILLING__NATIVE_REFERRAL_OFFERS: {
+        ...restartBillingSetting, editable: 'internal', type: 'string', sensitivity: 'secret',
+        description: 'Native first-month referral offers and separate App Store code pools for friend and earned rewards.',
+    },
     REVENUECAT_WEBHOOK_AUTH: {
         ...restartBillingSetting, type: 'string', sensitivity: 'secret',
         description: 'Authorization header configured for incoming RevenueCat webhooks.',
@@ -26,6 +30,10 @@ export const BILLING_SERVER_CONFIG = defineServerConfigRegistry({
     POLAR_ACCESS_TOKEN: {
         ...restartBillingSetting, type: 'string', sensitivity: 'secret',
         description: 'Polar organization access token for reconciling purchases.',
+    },
+    AFFONSO_API_KEY: {
+        ...restartBillingSetting, type: 'string', sensitivity: 'secret',
+        description: 'Affonso program key for validating affiliate codes before checkout.',
     },
     POLAR_WEBHOOK_SECRET: {
         ...restartBillingSetting, type: 'string', sensitivity: 'secret',

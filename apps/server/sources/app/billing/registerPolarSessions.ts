@@ -1,4 +1,4 @@
-import type { PlansConfigV1 } from "@happier-dev/protocol";
+import type { PlanPriceV1, PlansConfigV1 } from "@happier-dev/protocol";
 import { z } from "zod/mini";
 import { normalizeVerifiedEmail } from "@happier-dev/protocol/auth/verifiedEmail";
 import {
@@ -24,9 +24,11 @@ import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverF
 import { type createPolarClient, PolarRequestError, readPolarConfig } from "./polarClient";
 import { changePolarAccountPlanSubscription } from "./accountPlanSubscription";
 import { readProviderPlanCandidatesInTx } from "./providerPlanCandidates";
-import { claimAndReadAccountReferral, readAffonsoReferralCookie } from './accountReferralAttribution';
 import { isIdentifiedLiveBackupVaultSubscription, isPossibleActiveBackupVaultSubscription, readLiveBackupVaultTier } from "./polarProductFacts";
 import { resolvePolarSupporterProduct } from "./supporterCheckout";
+import { readAccountReferral } from './accountReferralAttribution';
+import { preparePolarCustomerReferralCredit } from './customerReferralRewards';
+import { preparePolarCustomerFirstMonthDiscount } from './customerReferralEligibility';
 
 const checkoutRequest = z.strictObject({
     product: z.string().check(z.minLength(1)),
@@ -49,7 +51,8 @@ function resolveCheckoutProduct(config: PlansConfigV1, product: string) {
     // Monthly-only launch rule: reject yearly plan checkout until annual billing is enabled.
     const match = /^plan:(.+):month$/.exec(selector);
     const plan = match ? config.plans.find(({ id }) => id === match[1]) : undefined;
-    return { productId: plan?.prices.find(({ interval }) => interval === "month")?.polarProductId, isPlan: Boolean(plan) };
+    const price = plan?.prices.find(({ interval }) => interval === 'month');
+    return { productId: price?.polarProductId, isPlan: Boolean(plan), price };
 }
 
 /** Use the existing Vault subscription when Polar can identify one unambiguous contract. */
@@ -157,6 +160,7 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         let isPlan = false;
         let plansConfig: PlansConfigV1 | null = null;
         let vaultOffer: { config: BackupVaultConfig; tier: BackupVaultTier } | undefined;
+        let price: PlanPriceV1 | undefined;
         const isVoicePack = product.startsWith("voice_pack:");
         const isBackupVault = product.startsWith("backup_vault:");
         if (isVoicePack) {
@@ -175,7 +179,9 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
             const config = readPlansConfig(requestEnv);
             if (!config.ok || !config.config) return reply.code(503).send({ error: "provider_unavailable" });
             plansConfig = config.config;
-            ({ productId, minimumMinor, isPlan } = resolveCheckoutProduct(config.config, product));
+            const selected = resolveCheckoutProduct(config.config, product);
+            ({ productId, minimumMinor, isPlan } = selected);
+            if ('price' in selected) price = selected.price;
         }
         if (!productId) return reply.code(404).send({ error: "checkout_unavailable" });
         if (amountCents !== undefined && (minimumMinor === undefined || amountCents < minimumMinor)) {
@@ -205,16 +211,24 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
                     store: activeStore.source === "play" ? "play_store" : "app_store",
                 });
             }
-            const affonsoReferral = isPlan && returnUrl && isWebDestination
-                && isServerFeatureEnabledForRequest('plans', requestEnv)
-                ? await claimAndReadAccountReferral(request.userId, readAffonsoReferralCookie(request.headers))
-                : undefined;
+            let affonsoReferral: string | null = null;
+            let discountId: string | undefined;
             if (isPlan && plansConfig) {
                 const existing = await changePolarAccountPlanSubscription(polar, request.userId, plansConfig, productId);
                 if (existing.status === 'ambiguous') return reply.code(503).send({ error: 'provider_unavailable' });
                 if (existing.status === 'changed' || existing.status === 'unchanged') {
                     return reply.header("cache-control", "no-store").send({ url: successUrl });
                 }
+                if (returnUrl && isWebDestination && isServerFeatureEnabledForRequest('plans', requestEnv)) {
+                    affonsoReferral = await readAccountReferral(request.userId);
+                    if (!affonsoReferral && price) discountId = await preparePolarCustomerFirstMonthDiscount(polar, plansConfig, {
+                        accountId: request.userId, productId, amountMinor: price.amountMinor, currency: price.currency,
+                    });
+                }
+            }
+            if (isPlan && plansConfig && price && !discountId && !affonsoReferral
+                && isServerFeatureEnabledForRequest('plans', requestEnv)) {
+                discountId = await preparePolarCustomerReferralCredit(polar, request.userId, productId, plansConfig) ?? undefined;
             }
             if (vaultOffer) {
                 const existing = await changeBackupVaultSubscription(polar, request.userId, vaultOffer.config, vaultOffer.tier);
@@ -224,7 +238,7 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
                 destination.search += `${destination.search ? "&" : "?"}${BACKUP_VAULT_CHECKOUT_RETURN_PARAM}={CHECKOUT_ID}`;
             }
             const url = await polar.createCheckout({ accountId: request.userId, productId,
-                successUrl: vaultOffer ? destination.href : successUrl, amountCents, affonsoReferral: affonsoReferral ?? undefined });
+                successUrl: vaultOffer ? destination.href : successUrl, amountCents, affonsoReferral: affonsoReferral ?? undefined, discountId });
             return reply.header("cache-control", "no-store").send({ url });
         } catch (error) {
             if (!(error instanceof PolarRequestError)) throw error;
