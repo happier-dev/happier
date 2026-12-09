@@ -21,7 +21,7 @@ import { FeatureDecisionSchema } from '@happier-dev/protocol/features/decision';
 import { readTeamCreationPolicyRefusalV1 } from '@happier-dev/protocol/teams';
 import { teamsCreateRefusalText } from '@/components/settings/teams/collection/teamsCreateGuidanceText';
 
-import { t } from '@/text';
+import { t, tLoose } from '@/text';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { connectedServiceUxDiagnosticBodyKey } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
 import { describeManagedAcquisitionRefusal } from './managedAcquisitionFailureCopy';
@@ -367,7 +367,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         const titleKey = decision && resolveFeatureAvailabilityArm(decision) === 'policy_disabled' && decision.blockedBy === 'local_policy'
             ? getUiFeatureDefinition(decision.featureId).settingsToggle?.titleKey : undefined;
         return titleKey
-            ? t('settingsVoice.pages.conversations.agentFeatureRequired', { feature: t(titleKey) })
+            ? t('settingsVoice.pages.conversations.agentFeatureRequired', { feature: tLoose(titleKey) })
             : t('actionConfirmations.turnedOffUnnamedMessage');
     }
     const widgetRefusal = readWidgetRefusalMessage(code, record.details);

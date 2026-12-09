@@ -43,7 +43,7 @@ function GatedPage(props: Readonly<{ gate: SettingsPageGate; featureId: FeatureI
         ? resolveFeatureToggleHref(props.featureId, experimentsEnabled) : undefined;
     const featureTitleKey = getUiFeatureDefinition(props.featureId).settingsToggle?.titleKey;
     const reason = featuresHref && featureTitleKey
-        ? t('settingsVoice.pages.conversations.agentFeatureRequired', { feature: t(featureTitleKey) })
+        ? t('settingsVoice.pages.conversations.agentFeatureRequired', { feature: tLoose(featureTitleKey) })
         : arm === 'unknown' ? tLoose('voice.readiness.server_feature_unknown') : tLoose('voice.readiness.server_feature_disabled');
     return <SurfaceStateCard
         kind="unavailable"
