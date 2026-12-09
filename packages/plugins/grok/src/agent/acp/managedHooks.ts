@@ -1,8 +1,8 @@
-import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeDefinition } from '@happier-dev/plugin-sdk/agents/runtime';
 
-function vendorRecord(value: JsonValue): Readonly<Record<string, JsonValue>> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+function vendorRecord(value: JsonValue) {
+  if (!isRecord(value)) {
     throw new Error('Invalid Grok hook response');
   }
   return value;

@@ -3659,23 +3659,25 @@ export function createNativeAgentSessionOperations(
         sessionId: expectedSessionId,
         operations: session.managedSessionHooks,
     });
+    const manageSessionHooks: PluginRuntimeHookOperations['manageSessionHooks'] = manageHooks
+        ? async (request, options) => {
+            if (activeControlUnavailable()) return { ok: false, diagnostic: { code: 'session_unavailable', retryable: false } };
+            const signal = options?.signal
+                ? AbortSignal.any([options.signal, directFacets.context.signal])
+                : directFacets.context.signal;
+            return await manageHooks(request, { signal });
+        }
+        : undefined;
+    const controlNativeSubagent: PluginRuntimeHookOperations['controlNativeSubagent'] = session.controlNativeSubagent
+        ? async (request, options) => {
+            if (activeControlUnavailable()) return { status: 'unavailable' };
+            return await session.controlNativeSubagent!(request, options);
+        }
+        : undefined;
     const operations: PluginRuntimeHookOperations = Object.freeze({
         ...directHostControls,
-        ...(manageHooks ? {
-            manageSessionHooks: async (request, options) => {
-                if (activeControlUnavailable()) return { ok: false, diagnostic: { code: 'session_unavailable', retryable: false } } as const;
-                const signal = options?.signal
-                    ? AbortSignal.any([options.signal, directFacets.context.signal])
-                    : directFacets.context.signal;
-                return await manageHooks(request, { signal });
-            },
-        } : {}),
-        ...(session.controlNativeSubagent ? {
-            controlNativeSubagent: async (request, options) => {
-                if (activeControlUnavailable()) return { status: 'unavailable' as const };
-                return await session.controlNativeSubagent!(request, options);
-            },
-        } : {}),
+        ...(manageSessionHooks ? { manageSessionHooks } : {}),
+        ...(controlNativeSubagent ? { controlNativeSubagent } : {}),
         ...(session.runtimeAuth ? { runtimeAuth: session.runtimeAuth } : {}),
         admitAgentSessionRealtimeInput(input) {
             const caller = AgentStartSessionCallerV1Schema.safeParse(input.agentStartCaller);

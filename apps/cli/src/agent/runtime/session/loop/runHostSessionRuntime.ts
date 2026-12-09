@@ -558,6 +558,8 @@ export type HostSessionRuntimeHookRuntime = SessionProviderInputOutcomePort & Re
   >;
   getSessionId?: () => string | null;
   readExecutionRunRolePolicy?: SessionRuntimeControls['readExecutionRunRolePolicy'];
+  controlNativeSubagent?: SessionRuntimeControls['controlNativeSubagent'];
+  manageSessionHooks?: SessionRuntimeControls['manageSessionHooks'];
   refreshGoal?: SessionRuntimeControls['refreshGoal'];
   refreshSkills?: AgentSessionRuntime['refreshSkills'];
   setGoal?: SessionRuntimeControls['setGoal'];
