@@ -105,6 +105,7 @@ async function dispatchExternalSessionReadyNotification(
             reason: 'session-notification',
             ...home, sessionId, accessProjectionVersion: 1,
         }),
+        settledFinished: true,
         event: {
             topic: 'ready',
             sessionId: input.sessionId,

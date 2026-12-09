@@ -145,15 +145,16 @@ describe('publishExternalAgentObservationField', () => {
     });
 
     it.each([
-        ['plain', 'include_preview', true, true],
-        ['e2ee', 'include_preview', true, true],
-        ['e2ee', 'include_preview', false, true],
-        ['plain', 'include_preview', true, false],
-        ['plain', 'title_only', true, true],
-        ['e2ee', 'status_only', true, true],
+        ['plain', 'include_preview', true, true, false],
+        ['e2ee', 'include_preview', true, true, false],
+        ['e2ee', 'include_preview', true, true, true],
+        ['e2ee', 'include_preview', false, true, false],
+        ['plain', 'include_preview', true, false, false],
+        ['plain', 'title_only', true, true, false],
+        ['e2ee', 'status_only', true, true, false],
     ] as const)(
-      'uses hosted ready delivery for %s Accounts with %s privacy, channel preview %s and Account preview %s',
-      async (accountMode, previewBehavior, readyIncludeMessageText, accountIncludesReply) => {
+      'uses hosted ready delivery for %s Accounts with %s privacy, channel preview %s, Account preview %s and default Follow %s',
+      async (accountMode, previewBehavior, readyIncludeMessageText, accountIncludesReply, defaultFollow) => {
         const sessionId = 'c123456789012345678901234';
         const hostedSessionId = 'c123456789012345678901235';
         const reply = 'The review is complete.';
@@ -191,9 +192,9 @@ describe('publishExternalAgentObservationField', () => {
             const viewer = rawSession.viewer!;
             const requestedId = String(url).includes(hostedSessionId) ? hostedSessionId : sessionId;
             return { status: 200, data: V2SessionByIdResponseSchema.parse({ session: { ...rawSession, id: requestedId, viewer: {
-                ...viewer, follow: { ...viewer.follow,
-                // Ready delivery follows the Account Follow policy: no events while muted, everything once enabled.
-                policy: suppressed ? { preset: 'custom' as const, events: {} } : { preset: 'everything' as const } },
+                ...viewer, follow: suppressed
+                    ? { ...viewer.follow, policy: { preset: 'custom' as const, events: {} } }
+                    : defaultFollow ? viewer.follow : { ...viewer.follow, policy: { preset: 'everything' as const } },
             } } }) };
         });
         vi.spyOn(axios, 'patch').mockImplementation(async (_url, body: unknown) => {
@@ -253,13 +254,15 @@ describe('publishExternalAgentObservationField', () => {
             pushSender: {
                 readAccountSessionDeliveryMutedScopes: async () => [],
                 fetchSessionNotificationContext: async () => ({ ...rawHostedSession,
-                    viewer: { ...rawHostedSession.viewer!, follow: { follows: true, notificationLevel: 'all_messages', policy: { preset: 'everything' } } } }),
+                    viewer: { ...rawHostedSession.viewer!, follow: defaultFollow
+                        ? rawHostedSession.viewer!.follow
+                        : { follows: true, notificationLevel: 'all_messages', policy: { preset: 'everything' } } } }),
             },
             waitingForCommandLabel: 'External review',
             logPrefix: '[ready-parity-fixture]',
             includeAssistantPreviewText: accountIncludesReply,
         });
-        await hostedReady({ assistantPreviewText: reply });
+        await hostedReady({ assistantPreviewText: reply, completedTurn: { turnId: 'hosted-turn' } });
         await vi.waitFor(() => expect(requests).toHaveLength(1));
         const hostedPayload = JSON.parse(Buffer.from(requests[0]!.body!).toString('utf8'));
         expect(hostedPayload.content.body.includes(reply))
