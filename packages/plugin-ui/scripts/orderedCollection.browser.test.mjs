@@ -68,15 +68,23 @@ async function bundleFixture() {
           window.expand = () => setExpanded(true);
           window.resize = () => setWidth(200);
           window.position = position;
-          const renderItem = id => <div style={{ height: id === '0' && expanded ? 64 : 40 }}>
-            <button data-testid={id + '-open'}>Open</button>
-            <button data-testid={id + '-action'}>Processes</button>
-          </div>;
-          return <div style={{ width }}>{tree ? <Tree /> : null}{fleet ? <PageCollectionVirtualizer
+          const [action, setAction] = useState('Processes');
+          window.replaceAction = () => setAction('Inspect');
+          const renderItem = id => {
+            window.wrapperPreparations = (window.wrapperPreparations ?? 0) + 1;
+            return <div style={{ height: id === '0' && expanded ? 64 : 40 }}>
+              <button data-testid={id + '-open'}>Open</button>
+              <button data-testid={id + '-action'}>{action}</button>
+            </div>;
+          };
+          return <div style={{ width }}>{tree ? <Tree /> : null}
+            {flat ? <button id="before-machines">Previous control</button> : null}
+            {fleet ? <PageCollectionVirtualizer
             request={{ kind: 'flat', role: 'group', items: rows, keyForItem, renderItem, onHandle: noHandle }}
             geometry={{ width, rowHeight, defaultRowHeight: 40, headerHeight: 0,
               rowTabOrder: flat, orderedColumns: flat ? undefined : { gap: 10, minColumnWidth: 140, stackedGap: 10 } }}
-            tracker={tracker} retainedKeys={flat ? undefined : retainedKeys} tabStopKey={null} /> : null}
+            tracker={tracker} retainedKeys={flat ? undefined : retainedKeys} tabStopKey={null}
+            onWindowItemsChange={items => { window.nearItems = items; }} /> : null}
             {flat ? <button id="all-machines">All Machines</button> : null}
           </div>;
         }
@@ -187,20 +195,84 @@ test('a flat sheet preserves its extent and focus while revealing offscreen rows
     const page = await mount(t, browser, fixture, width);
     const scroller = page.locator('#scroller');
     const extent = await scroller.evaluate(node => node.scrollHeight);
-    const first = page.getByTestId('0-open');
+    const interior = page.getByTestId('1-open');
     const last = page.getByTestId('39-open');
-    await first.focus();
+    await interior.focus();
     await page.evaluate(() => window.position(1490));
-    await last.waitFor();
-    assert.equal(await first.evaluate(node => document.activeElement === node, null, { timeout: 500 }), true);
+    await page.getByTestId('37-open').waitFor();
+    assert.equal(await interior.evaluate(node => document.activeElement === node, null, { timeout: 500 }), true);
     assert.equal(await scroller.evaluate(node => node.scrollHeight), extent);
     await last.focus();
-    await first.waitFor({ state: 'detached' });
+    await interior.waitFor({ state: 'detached' });
     await page.keyboard.press('Tab');
     await page.keyboard.press('Tab');
     assert.equal(await page.locator('#all-machines').evaluate(node => document.activeElement === node), true);
   }
 });
+
+function activeControl(page) {
+  return page.evaluate(() => document.activeElement?.dataset.testid ?? document.activeElement?.id);
+}
+
+for (const width of [860, 390]) {
+  test(`flat Collection enters at both logical endpoints after an independent wheel at ${width}px`, async t => {
+    const fixture = await bundleFixture();
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await mount(t, browser, fixture, width);
+    const scroller = page.locator('#scroller');
+    const extent = await scroller.evaluate(node => node.scrollHeight);
+    await page.locator('#before-machines').focus();
+    await scroller.hover({ position: { x: 120, y: 80 } });
+    await page.mouse.wheel(0, 980);
+    await page.waitForFunction(() => document.querySelector('#scroller').scrollTop > 800
+      && window.nearItems?.includes('25'));
+    assert.equal(await activeControl(page), 'before-machines');
+    assert.equal(await page.evaluate(() => window.nearItems.includes('0') || window.nearItems.includes('39')), false);
+    await page.keyboard.press('Tab');
+    assert.equal(await activeControl(page), '0-open');
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await activeControl(page), 'before-machines');
+
+    await page.locator('#all-machines').focus();
+    await scroller.hover({ position: { x: 120, y: 80 } });
+    await page.mouse.wheel(0, -980);
+    await page.waitForFunction(() => document.querySelector('#scroller').scrollTop < 800
+      && !window.nearItems.includes('39'));
+    assert.equal(await activeControl(page), 'all-machines');
+    await page.evaluate(() => window.replaceAction());
+    await page.waitForFunction(() => document.querySelector('[data-testid="39-action"]')?.textContent === 'Inspect'
+      || !document.querySelector('[data-testid="39-action"]'));
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await activeControl(page), '39-action');
+    assert.equal(await page.getByTestId('39-action').textContent(), 'Inspect');
+    await page.keyboard.press('Tab');
+    assert.equal(await activeControl(page), 'all-machines');
+    assert.equal(await scroller.evaluate(node => node.scrollHeight), extent);
+  });
+}
+
+for (const layout of ['flat', 'ordered']) {
+  test(`adjacent Tab moves in a ${layout} Collection prepare no wrappers and keep a scrolled-out focus`, async t => {
+    const fixture = await bundleFixture();
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await mount(t, browser, fixture, layout === 'flat' ? 390 : undefined);
+    await page.getByTestId('1-action').focus();
+    const snapshot = () => page.evaluate(() => ({ wrappers: window.wrapperPreparations, near: window.nearItems }));
+    const before = await snapshot();
+    await page.keyboard.press('Tab');
+    assert.equal(await activeControl(page), '2-open');
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await activeControl(page), '1-action');
+    assert.deepEqual(await snapshot(), before);
+    await page.evaluate(() => window.position(640));
+    await page.waitForFunction(() => !window.nearItems.includes('1'));
+    assert.equal(await activeControl(page), '1-action');
+    await page.locator('#editor').focus();
+    await page.getByTestId('1-action').waitFor({ state: 'detached' });
+  });
+}
 
 test('Fleet and Tree share capture tracking in Chromium and release the last consumer', async t => {
   const fixture = await bundleFixture();
@@ -228,6 +300,8 @@ test('Fleet and Tree share capture tracking in Chromium and release the last con
   assert.equal(await page.getByTestId('1-open').evaluate(node => document.activeElement === node), true);
   await page.locator('#editor').click();
   assert.equal(await page.locator('#editor').evaluate(node => document.activeElement === node), true);
+  // The host move is independent of the preceding press's focus task.
+  await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
 
   await row.focus();
   await row.evaluate(node => {

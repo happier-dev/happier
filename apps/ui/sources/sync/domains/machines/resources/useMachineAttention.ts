@@ -29,7 +29,7 @@ type AttentionGroupTarget = Readonly<{
 
 /** Named attention for an open surface, with the same source facts as the closed summary. */
 export function useMachineAttention(groups: readonly ActiveSelectionMachineGroup[],
-    projection: 'named' | 'reasons' | 'ordered-reasons' = 'named'): MachineAttentionSnapshot {
+    projection: 'named' | 'reasons' = 'named'): MachineAttentionSnapshot {
     const named = projection === 'named';
     const language = usePreferredLanguage();
     const store = getStorage();
@@ -113,11 +113,8 @@ export function useMachineAttention(groups: readonly ActiveSelectionMachineGroup
             }
         }
         const rankedKeys = readRankedKeys(named ? [] : groups);
-        if (projection === 'ordered-reasons' && entriesByKey) {
-            for (const key of rankedKeys) entries.push(entriesByKey.get(key)!);
-        }
         return { entries, reportingCount, onlineCount, reportingMachineKeys, rankedKeys, entriesByKey: entriesByKey ?? noEntriesByKey };
-    }, [named, namedReports, projection, readRankedKeys]);
+    }, [named, namedReports, readRankedKeys]);
     const targets = React.useMemo(() => groupTargets.map(group => ({ serverId: group.serverId, machineIds: group.machineIds })), [groupTargets]);
     return useMachinePresenceSnapshot(readMachines, readSnapshot, targets, undefined, readDemandedInputs, undefined, inventorySelection);
 }

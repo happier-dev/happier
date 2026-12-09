@@ -229,18 +229,25 @@ function describeFleetLookTitle(look: readonly MachineAttentionSubject[]): strin
  * The sentence under the fleet title: only how the others online are. The title counts or names the machines
  * that need a look and the Needs-you rows beneath name each with its reason, so the sentence never names them again.
  */
-export function describeFleetDescription(input: FleetLookSource & Readonly<{
-    reportingCount: number; onlineCount: number; nowMs: number;
-    /** `false` when the surface shows no title above the sentence (its Needs-you list does): the sentence then leads with it. */
-    titleShown?: boolean;
-}>): string | null {
+export function describeFleetDescription(input: (
+    | (FleetLookSource & Readonly<{ titleShown?: boolean }>)
+    | Readonly<{ lookCount: number; titleShown?: true }>
+) & Readonly<{ reportingCount: number; onlineCount: number; nowMs: number }>): string | null {
     if (input.reportingCount === 0) return null;
-    const look = readFleetLook(input);
-    const calmOnline = Math.max(0, input.onlineCount - look.length);
-    // Without a title, "the other" would have nothing to refer to: the fleet's own title leads (TH MB-2).
-    const lead = input.titleShown === false && look.length > 0
-        ? t('machineAttention.fleet.sentenceOne', { phrase: describeFleetLookTitle(look) }) : null;
-    const calm = calmOnline === 0 ? null : look.length === 0
+    let lookCount: number;
+    let lead: string | null = null;
+    if ('lookCount' in input) {
+        lookCount = input.lookCount;
+    } else {
+        const look = readFleetLook(input);
+        lookCount = look.length;
+        // A surface without a title leads with the fleet title, which can name a single machine (TH MB-2).
+        if (input.titleShown === false && lookCount > 0) {
+            lead = t('machineAttention.fleet.sentenceOne', { phrase: describeFleetLookTitle(look) });
+        }
+    }
+    const calmOnline = Math.max(0, input.onlineCount - lookCount);
+    const calm = calmOnline === 0 ? null : lookCount === 0
         ? t('machineAttention.fleet.allOnlineCalm', { count: calmOnline })
         : t('machineAttention.fleet.otherOnlineCalm', { count: calmOnline });
     return [lead, calm].filter(Boolean).join(' ') || null;

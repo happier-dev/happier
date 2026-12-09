@@ -17,9 +17,16 @@ vi.mock('react-native', async () => {
     return createReactNativeWebMock({ AppState: createReactNativeAppStateEmitter('active').appState });
 });
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
-    translate: (key, params) => key === 'machineAttention.words.diskFull' ? `${key}(${params?.volume})` : key,
-}));
+vi.mock('@/text', async () => {
+    const { getPreferredLanguage } = await import('@/text/preferredLanguage');
+    return (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
+        translate: (key, params) => {
+            if (key === 'allMachines.offlineHidden') return `${getPreferredLanguage()}:${key}(${params?.count})`;
+            if (key === 'machineAttention.words.diskFull') return `${key}(${params?.volume})`;
+            return key;
+        },
+    });
+});
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 
 const account = createProviderSettingsAccountHarness();
@@ -155,14 +162,16 @@ describe('Machine fleet without managed inventory', () => {
             host: { logicalCores: 8, memoryTotalBytes: 32e9, bootedAt: 1 } };
         const ids = Array.from({ length: 400 }, (_, index) => `overview-${String(index).padStart(3, '0')}`);
         const machine = (id: string, index: number) => createMachineFixture({
-            id, active: true, activeAt: at, presenceProtocolVersion: 1, daemonStateVersion: 1,
+            id, active: index < 40, activeAt: at, presenceProtocolVersion: 1, daemonStateVersion: 1,
             metadata: { ...createMachineFixture().metadata!, displayName: id, host: id },
             daemonState: { status: 'running', resources: { ...resources, attention: index < 40
                 ? attention(at - 60_000 + index, 'Old disk') : { level: 'calm', reasons: [] } } },
         });
         await publishMachineInventoryForTest({ serverId, accountId: 'account-a' }, ids.map(machine));
-        const last = ids[39]!;
-        const rowId = `overview.machine.${last}`;
+        const farId = ids[38]!;
+        const rowId = `overview.machine.${farId}`;
+        const { commitPreferredLanguage, getPreferredLanguage } = await import('@/text/preferredLanguage');
+        const initialLanguage = getPreferredLanguage();
         const width = layout === 'rail' ? 860 : 390;
         const listTop = 0;
         const viewportHeight = 180;
@@ -182,13 +191,14 @@ describe('Machine fleet without managed inventory', () => {
         });
         const sentences = await import('@/components/machines/summary/machineResourceSentences');
         const readSummary = vi.spyOn(sentences, 'describeFleetDescription');
+        const visitsOffline = vi.spyOn(await import('@/components/machines/widgets/MachineFleetWidget'), 'describeRest');
         const prepareRow = vi.spyOn(sentences, 'describeMachineAttentionWord');
         const scroll = async (y: number) => act(async () => {
             offset = y;
             invokeTestInstanceHandler(screen.findHostByTestId(scrollerId), 'onScroll', { nativeEvent: { contentOffset: { x: 0, y } } });
         });
         const replace = (since: number, label: string) => act(async () => {
-            const row = storage.getState().machineRecordsByServerId[serverId]![last]!;
+            const row = storage.getState().machineRecordsByServerId[serverId]![farId]!;
             storage.getState().applyMachines([{ ...row, daemonStateVersion: row.daemonStateVersion + 1,
                 daemonState: { resources: { ...resources, attention: attention(since, label) } } }], false,
                 { sourceServerId: serverId, sourceAccountId: 'account-a' });
@@ -200,19 +210,33 @@ describe('Machine fleet without managed inventory', () => {
             await scroll(listTop);
             expect(screen.findByTestId(`overview.machine.${ids[0]}`), screen.getTextContent()).not.toBeNull();
             expect.soft(screen.findByTestId(rowId) !== null, 'far attention row mounted').toBe(false);
+            expect(screen.getTextContent()).toContain(`${initialLanguage}:allMachines.offlineHidden(360)`);
             readSummary.mockClear();
             prepareRow.mockClear();
-            await replace(at - 60_000 + 39, 'Current disk');
+            visitsOffline.mockClear();
+            await replace(at - 60_000 + 38, 'Current disk');
+            const orderedDetails = readSummary.mock.calls.reduce((count, [input]) => count
+                + ('lookSubjects' in input ? input.lookSubjects.length : 0), 0);
+            expect.soft(orderedDetails, 'ordered details materialized for the summary').toBe(0);
+            const offlineVisits = visitsOffline.mock.calls.reduce((count, [, rows]) => count + rows.length, 0);
+            expect.soft(offlineVisits, 'offline rows visited to rebuild the sentence').toBe(0);
             const reclassified = readSummary.mock.calls.reduce((count, [input]) => count + ('subjects' in input ? input.subjects.length : 0), 0);
             expect.soft(reclassified, 'summary subjects handed to the ranker').toBe(0);
             expect.soft(prepareRow.mock.calls.length, 'row descriptions prepared for an offscreen receipt').toBe(0);
-            await scroll(listTop + 39 * rowHeight);
+            await scroll(listTop + 38 * rowHeight);
             expect(screen.findHostByTestId(rowId)).not.toBeNull();
             expect(screen.getTextContent()).toContain('machineAttention.words.diskFull(Current disk)');
             await screen.pressByTestIdAsync(rowId);
             const { router } = await import('expo-router');
-            expect(router.push).toHaveBeenLastCalledWith(`/settings/machines/${last}?serverId=${encodeURIComponent(serverId)}`);
+            expect(router.push).toHaveBeenLastCalledWith(`/settings/machines/${farId}?serverId=${encodeURIComponent(serverId)}`);
             expect(screen.findHostByTestId('overview.all')).not.toBeNull();
+            await act(async () => storage.getState().applyMachineActivityUpdates([
+                { id: ids[40]!, active: true, activeAt: at + 1 },
+            ], { sourceServerId: serverId }));
+            expect(screen.getTextContent()).toContain(`${initialLanguage}:allMachines.offlineHidden(359)`);
+            const nextLanguage = initialLanguage === 'fr' ? 'en' : 'fr';
+            await act(async () => commitPreferredLanguage(nextLanguage));
+            expect(screen.getTextContent()).toContain(`${nextLanguage}:allMachines.offlineHidden(359)`);
             await scroll(listTop);
             await replace(at - 90_000, 'Current disk');
             const rows = screen.findAll(node => typeof node.type === 'string' && /^overview\.machine\./.test(String(node.props.testID)));
@@ -220,7 +244,9 @@ describe('Machine fleet without managed inventory', () => {
         } finally {
             readSummary.mockRestore();
             prepareRow.mockRestore();
+            visitsOffline.mockRestore();
             await screen.unmount();
+            commitPreferredLanguage(initialLanguage);
         }
     });
 

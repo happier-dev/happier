@@ -185,7 +185,7 @@ export function MachineFleetWidget(props: MachineWidgetBodyProps) {
  * them need the person, and whether the machine list has arrived. The widget and any page that
  * summarises the fleet (Settings › Overview) read this one model.
  */
-export function useMachineFleetModel(owningServerId?: string, attentionDetails: 'none' | 'reasons' | 'ordered-reasons' = 'reasons') {
+export function useMachineFleetModel(owningServerId?: string, attentionDetails: 'none' | 'reasons' = 'reasons') {
   const explicitServerId = owningServerId?.trim();
   const activeServer = useActiveServerSnapshot(!explicitServerId);
   const serverId = resolveServerProfileScopeIdForIdentifier(explicitServerId || activeServer.serverId);
@@ -234,11 +234,11 @@ export function useMachineFleetModel(owningServerId?: string, attentionDetails: 
   const readAttention = attentionDetails !== 'none';
   const attentionGroups = React.useMemo(() => readAttention ? [{ serverId, accountScope, serverName: '', status,
     machines: enrolled }] : NO_ATTENTION_GROUPS, [accountScope, enrolled, readAttention, serverId, status]);
-  const attention = useMachineAttention(attentionGroups, readAttention ? attentionDetails : 'reasons');
+  const attention = useMachineAttention(attentionGroups, 'reasons');
   const presence = React.useMemo(() => partitionMachineFleetPresence(fleet, entry => entry.fleetPresence), [fleet]);
   // How many machines report resources and are online: the Overview summary owner's inputs (`describeFleetDescription`).
   return { serverId, homeLabel, status, settled, refresh, fleet, machineCount: membership?.count ?? 0, presence, thisComputerMachineId,
-    needs: attention.entries, needsByKey: attention.entriesByKey, ranked: attention.rankedKeys, reportingCount: attention.reportingCount, onlineCount: attention.onlineCount };
+    needsByKey: attention.entriesByKey, ranked: attention.rankedKeys, reportingCount: attention.reportingCount, onlineCount: attention.onlineCount };
 }
 
 function FleetBody(props: MachineWidgetBodyProps) {

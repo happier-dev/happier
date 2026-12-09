@@ -508,27 +508,18 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
   }, [handle, request.onHandle]);
 
   // A group of authored row controls uses the page's Tab order, outside List's roving focus owner.
-  const rowTabs = orderedColumns !== undefined || (geometry.rowTabOrder === true && request.kind === 'flat'
-    && request.renderRows === undefined && geometry.directory === undefined);
+  const flatRowTabs = geometry.rowTabOrder === true && request.kind === 'flat'
+    && request.renderRows === undefined && geometry.directory === undefined;
+  const rowTabs = orderedColumns !== undefined || flatRowTabs;
   const orderedTab = useOrderedCollectionTab({
     active: rowTabs && cells.length > 0 && presented, root, index: cellIndex.cellOfKey,
     keyAt: at => cells[at]?.keys[0], reveal: positionRow,
   });
 
-  // The pinned rows (the tab stop, a live interaction's rows) by the key index: no per-cell key check on a window update.
-  const pinnedCells = useMemo(() => {
-    const pinned = new Set<number>();
-    const pin = (key: string) => { const at = cellIndex.cellOfKey.get(key); if (at !== undefined) pinned.add(at); };
-    if (tabStopKey !== null) pin(tabStopKey);
-    retainedKeys?.forEach(pin);
-    if (orderedTab.focused !== null) pin(orderedTab.focused);
-    if (orderedTab.requested !== null) pin(orderedTab.requested);
-    return [...pinned].sort((left, right) => left - right);
-  }, [cellIndex, orderedTab.focused, orderedTab.requested, retainedKeys, tabStopKey]);
   const flatDirectory = request.kind === 'flat' && request.renderRows === undefined && geometry.directory?.flatItems === true
     ? geometry.directory : undefined;
   const halfColumnGap = flatDirectory && flatDirectory.columns > 1 ? flatDirectory.columnGapPx / 2 : 0;
-  const recordHeight = (at: number, height: number, key?: string) => {
+  const recordHeight = useCallback((at: number, height: number, key?: string) => {
     if (!presented || height <= 0) return;
     if (!sameMeasuredGeometry(measurements.geometry, measurementGeometry)) {
       measurements.geometry = measurementGeometry;
@@ -544,27 +535,7 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     measurements.heights.set(cell.key, height);
     pendingMeasurements.current.set(at, height);
     setMeasurementRevision(revision => revision + 1);
-  };
-  const renderCell = (at: number) => {
-    const cell = cells[at]!;
-    return (
-    <View key={cell.key} {...(rowTabs ? { dataSet: { collectionRow: cell.key } } : undefined)}
-      style={cell.gap ? { paddingBottom: cell.gap } : undefined}
-      onLayout={(event: HappierLayoutChangeEvent) => recordHeight(at, event.nativeEvent.layout.height)}>
-      {cell.header && request.kind === 'sections'
-        ? cell.part ? request.renderPartHeading?.(cell.sectionIndex!) ?? null : request.renderSectionHeader(cell.sectionIndex!)
-        : geometry.directory === undefined ? (cell.items[0] === undefined ? null : request.renderItem(cell.items[0], cell.index, cell.sectionIndex))
-        : <CatalogDirectory columns={cell.columns}
-            columnGapPx={geometry.directory.columnGapPx} spanLoneRow={false}
-            {...(geometry.directory.lineTestID === undefined ? {} : { lineTestID: geometry.directory.lineTestID })}
-            rows={cell.items.map((item, inLine) => <Fragment key={cell.keys[inLine]}>{request.renderItem(item, cell.index + inLine, cell.sectionIndex)}</Fragment>)} />}
-    </View>
-    );
-  };
-  const spacer = (key: string, height: number) => (
-    <View key={key} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ height, ...(flatDirectory === undefined ? {} : { width: '100%' }) }} />
-  );
-
+  }, [cells, geometry, measurementGeometry, measurements, placement, presented]);
   // Publish a new snapshot when membership changes, even when the tracker reports exact pixel offsets.
   const lastViewport = useRef<ReturnType<PluginUiScrollActivityTracker['getWindow']>>(null);
   const heldRanges = useRef<readonly [number, number, number, number]>([0, -1, 0, -1]);
@@ -586,6 +557,38 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
   }, [cells.length, orderedOffsetAt, placement, presented, sideBySide, split, top, tracker]);
   const [first, last, firstTrailing, lastTrailing] =
     useSyncExternalStore(presented ? tracker.subscribe : subscribeWhileHidden, readRanges, readRanges);
+  const outsideWindow = useCallback((at: number) =>
+    (at < first || at > last) && (at < firstTrailing || at > lastTrailing),
+  [first, last, firstTrailing, lastTrailing]);
+  const retainedPins = useMemo(() => {
+    const pinned = new Set<number>();
+    const pin = (key: string) => {
+      const at = cellIndex.cellOfKey.get(key);
+      if (at !== undefined && outsideWindow(at)) pinned.add(at);
+    };
+    retainedKeys?.forEach(pin);
+    // Browser Tab enters a flat sheet at its logical endpoints, even after an independent scroll.
+    if (Platform.OS === 'web' && flatRowTabs && cells.length > 0) {
+      pin(cells[0]!.keys[0]!);
+      pin(cells[cells.length - 1]!.keys[0]!);
+    }
+    return pinned;
+  }, [cellIndex, cells, flatRowTabs, outsideWindow, retainedKeys]);
+  // Moving focus within the window does not change the physically drawn cells.
+  const readInteractionPin = (key: string | null) => {
+    const at = key === null ? undefined : cellIndex.cellOfKey.get(key);
+    return at !== undefined && outsideWindow(at) && !retainedPins.has(at) ? at : undefined;
+  };
+  const tabStopPin = readInteractionPin(tabStopKey);
+  const focusedPin = readInteractionPin(orderedTab.focused);
+  const requestedPin = readInteractionPin(orderedTab.requested);
+  const pinnedCells = useMemo(() => {
+    const pinned = new Set(retainedPins);
+    if (tabStopPin !== undefined) pinned.add(tabStopPin);
+    if (focusedPin !== undefined) pinned.add(focusedPin);
+    if (requestedPin !== undefined) pinned.add(requestedPin);
+    return [...pinned].sort((left, right) => left - right);
+  }, [focusedPin, requestedPin, retainedPins, tabStopPin]);
   const windowItems = useMemo(() => {
     if (onWindowItemsChange === undefined) return null;
     const items: Item[] = [];
@@ -596,96 +599,119 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
   useLayoutEffect(() => {
     if (presented && windowItems !== null) onWindowItemsChange?.(windowItems);
   }, [onWindowItemsChange, presented, windowItems]);
-  const content: ReactNode[] = [];
-  if (orderedColumns !== undefined) {
-    // All cells are siblings in reading order, even when a membership change moves one across the split.
-    const drawn = new Set(pinnedCells);
-    for (let at = first; at <= last; at += 1) drawn.add(at);
-    for (let at = firstTrailing; at <= lastTrailing; at += 1) drawn.add(at);
-    for (const at of [...drawn].sort((left, right) => left - right)) {
+  const content = useMemo(() => {
+    const renderCell = (at: number) => {
       const cell = cells[at]!;
-      const column: ViewStyle = !sideBySide ? { start: 0, end: 0 }
-        : at < split ? { start: 0, end: '50%', marginEnd: orderedColumns.gap / 2 }
-        : { start: '50%', end: 0, marginStart: orderedColumns.gap / 2 };
-      content.push(
-        <View key={cell.key} {...{ dataSet: { collectionRow: cell.key } }}
-          style={{ ...column, position: 'absolute', top: orderedOffsetAt(at) }}
-          onLayout={(event: HappierLayoutChangeEvent) => recordHeight(at, event.nativeEvent.layout.height)}>
-          {request.renderItem(cell.items[0]!, cell.index, null)}
-        </View>,
+      return (
+      <View key={cell.key} {...(rowTabs ? { dataSet: { collectionRow: cell.key } } : undefined)}
+        style={cell.gap ? { paddingBottom: cell.gap } : undefined}
+        onLayout={(event: HappierLayoutChangeEvent) => recordHeight(at, event.nativeEvent.layout.height)}>
+        {cell.header && request.kind === 'sections'
+          ? cell.part ? request.renderPartHeading?.(cell.sectionIndex!) ?? null : request.renderSectionHeader(cell.sectionIndex!)
+          : geometry.directory === undefined ? (cell.items[0] === undefined ? null : request.renderItem(cell.items[0], cell.index, cell.sectionIndex))
+          : <CatalogDirectory columns={cell.columns}
+              columnGapPx={geometry.directory.columnGapPx} spanLoneRow={false}
+              {...(geometry.directory.lineTestID === undefined ? {} : { lineTestID: geometry.directory.lineTestID })}
+              rows={cell.items.map((item, inLine) => <Fragment key={cell.keys[inLine]}>{request.renderItem(item, cell.index + inLine, cell.sectionIndex)}</Fragment>)} />}
+      </View>
       );
-    }
-    content.push(spacer('end', totalHeight));
-  } else {
-    const inRange = (at: number) => at >= first && at <= last;
-    const visit: number[] = [];
-    if (first <= last) for (let segment = cellIndex.segmentOf[first]!; segment <= cellIndex.segmentOf[last]!; segment += 1) visit.push(segment);
-    for (const at of pinnedCells) visit.push(cellIndex.segmentOf[at]!);
-    // The ungrouped list's one sheet stays drawn: its bar and footer are not cells, so dropping it would move the page.
-    if (request.kind === 'flat' && cellIndex.segments[0]?.unit != null) visit.push(0);
-    const segments = [...new Set(visit)].sort((left, right) => left - right);
-    let renderedEnd = 0;
-    const gapTo = (key: string, offset: number) => {
-      if (offset > renderedEnd) content.push(spacer(`gap:${key}`, offset - renderedEnd));
     };
-    for (const segmentIndex of segments) {
-      const segment = cellIndex.segments[segmentIndex]!;
-      const lead = segment.start;
-      if (segment.unit === null) {
-        gapTo(cells[lead]!.key, placementOffsetAt(placement, lead));
-        if (flatDirectory === undefined) {
-          content.push(renderCell(lead));
-        } else {
-          const cell = cells[lead]!;
-          cell.items.forEach((item, index) => {
-            const key = cell.keys[index]!;
-            content.push(
-              <View key={key} style={{ width: `${100 / cell.columns}%`, minWidth: 0,
-                paddingHorizontal: halfColumnGap, paddingBottom: cell.gap }}
-                onLayout={(event: HappierLayoutChangeEvent) => recordHeight(lead, event.nativeEvent.layout.height, key)}>
-                {request.renderItem(item, cell.index + index, null)}
-              </View>,
-            );
-          });
-        }
-        renderedEnd = placementOffsetAt(placement, lead) + placementHeightAt(placement, lead);
-        continue;
+    const spacer = (key: string, height: number) => (
+      <View key={key} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ height, ...(flatDirectory === undefined ? {} : { width: '100%' }) }} />
+    );
+
+    const content: ReactNode[] = [];
+    if (orderedColumns !== undefined) {
+      // All cells are siblings in reading order, even when a membership change moves one across the split.
+      const drawn = new Set(pinnedCells);
+      for (let at = first; at <= last; at += 1) drawn.add(at);
+      for (let at = firstTrailing; at <= lastTrailing; at += 1) drawn.add(at);
+      for (const at of [...drawn].sort((left, right) => left - right)) {
+        const cell = cells[at]!;
+        const column: ViewStyle = !sideBySide ? { start: 0, end: 0 }
+          : at < split ? { start: 0, end: '50%', marginEnd: orderedColumns.gap / 2 }
+          : { start: '50%', end: 0, marginStart: orderedColumns.gap / 2 };
+        content.push(
+          <View key={cell.key} {...{ dataSet: { collectionRow: cell.key } }}
+            style={{ ...column, position: 'absolute', top: orderedOffsetAt(at) }}
+            onLayout={(event: HappierLayoutChangeEvent) => recordHeight(at, event.nativeEvent.layout.height)}>
+            {request.renderItem(cell.items[0]!, cell.index, null)}
+          </View>,
+        );
       }
-      // A sheet is drawn whenever any of its cells is near: its heading before it, and inside it the windowed cells
-      // and their spacers, so the sheet's edges stay at its full extent.
-      gapTo(segment.unit, placementOffsetAt(placement, lead));
-      const sheetCells: ReactNode[] = [];
-      const from = segment.inSheetFrom;
-      if (from !== null) {
-        const drawnInSheet: number[] = [];
-        for (let at = Math.max(from, first); at <= Math.min(segment.end - 1, last); at += 1) drawnInSheet.push(at);
-        for (const at of pinnedCells) if (at >= from && at < segment.end && !inRange(at)) drawnInSheet.push(at);
-        drawnInSheet.sort((left, right) => left - right);
-        let cursor = placementOffsetAt(placement, from);
-        for (const at of drawnInSheet) {
-          const cell = cells[at]!;
-          if (!cell.inSheet) continue;
-          const cellOffset = placementOffsetAt(placement, at);
-          if (cellOffset > cursor) sheetCells.push(spacer(`gap:${cell.key}`, cellOffset - cursor));
-          sheetCells.push(renderCell(at));
-          cursor = cellOffset + placementHeightAt(placement, at);
+      content.push(spacer('end', totalHeight));
+    } else {
+      const visit: number[] = [];
+      if (first <= last) for (let segment = cellIndex.segmentOf[first]!; segment <= cellIndex.segmentOf[last]!; segment += 1) visit.push(segment);
+      for (const at of pinnedCells) visit.push(cellIndex.segmentOf[at]!);
+      // The ungrouped list's one sheet stays drawn: its bar and footer are not cells, so dropping it would move the page.
+      if (request.kind === 'flat' && cellIndex.segments[0]?.unit != null) visit.push(0);
+      const segments = [...new Set(visit)].sort((left, right) => left - right);
+      let renderedEnd = 0;
+      const gapTo = (key: string, offset: number) => {
+        if (offset > renderedEnd) content.push(spacer(`gap:${key}`, offset - renderedEnd));
+      };
+      for (const segmentIndex of segments) {
+        const segment = cellIndex.segments[segmentIndex]!;
+        const lead = segment.start;
+        if (segment.unit === null) {
+          gapTo(cells[lead]!.key, placementOffsetAt(placement, lead));
+          if (flatDirectory === undefined) {
+            content.push(renderCell(lead));
+          } else {
+            const cell = cells[lead]!;
+            cell.items.forEach((item, index) => {
+              const key = cell.keys[index]!;
+              content.push(
+                <View key={key} style={{ width: `${100 / cell.columns}%`, minWidth: 0,
+                  paddingHorizontal: halfColumnGap, paddingBottom: cell.gap }}
+                  onLayout={(event: HappierLayoutChangeEvent) => recordHeight(lead, event.nativeEvent.layout.height, key)}>
+                  {request.renderItem(item, cell.index + index, null)}
+                </View>,
+              );
+            });
+          }
+          renderedEnd = placementOffsetAt(placement, lead) + placementHeightAt(placement, lead);
+          continue;
         }
-        const unitEnd = placementOffsetAt(placement, segment.end - 1) + placementHeightAt(placement, segment.end - 1);
-        if (unitEnd > cursor) sheetCells.push(spacer('end', unitEnd - cursor));
+        // A sheet is drawn whenever any of its cells is near: its heading before it, and inside it the windowed cells
+        // and their spacers, so the sheet's edges stay at its full extent.
+        gapTo(segment.unit, placementOffsetAt(placement, lead));
+        const sheetCells: ReactNode[] = [];
+        const from = segment.inSheetFrom;
+        if (from !== null) {
+          const drawnInSheet: number[] = [];
+          for (let at = Math.max(from, first); at <= Math.min(segment.end - 1, last); at += 1) drawnInSheet.push(at);
+          for (const at of pinnedCells) if (at >= from && at < segment.end) drawnInSheet.push(at);
+          drawnInSheet.sort((left, right) => left - right);
+          let cursor = placementOffsetAt(placement, from);
+          for (const at of drawnInSheet) {
+            const cell = cells[at]!;
+            if (!cell.inSheet) continue;
+            const cellOffset = placementOffsetAt(placement, at);
+            if (cellOffset > cursor) sheetCells.push(spacer(`gap:${cell.key}`, cellOffset - cursor));
+            sheetCells.push(renderCell(at));
+            cursor = cellOffset + placementHeightAt(placement, at);
+          }
+          const unitEnd = placementOffsetAt(placement, segment.end - 1) + placementHeightAt(placement, segment.end - 1);
+          if (unitEnd > cursor) sheetCells.push(spacer('end', unitEnd - cursor));
+        }
+        const tail = segment.end - 1;
+        content.push(
+          <Fragment key={segment.unit}>
+            {segment.outside.map(renderCell)}
+            {from === null ? null
+              : request.kind === 'flat' ? request.renderRows?.(sheetCells)
+              : request.renderSectionRows?.(cells[from]!.sectionIndex!, sheetCells)}
+          </Fragment>,
+        );
+        renderedEnd = placementOffsetAt(placement, tail) + placementHeightAt(placement, tail);
       }
-      const tail = segment.end - 1;
-      content.push(
-        <Fragment key={segment.unit}>
-          {segment.outside.map(renderCell)}
-          {from === null ? null
-            : request.kind === 'flat' ? request.renderRows?.(sheetCells)
-            : request.renderSectionRows?.(cells[from]!.sectionIndex!, sheetCells)}
-        </Fragment>,
-      );
-      renderedEnd = placementOffsetAt(placement, tail) + placementHeightAt(placement, tail);
+      if (totalHeight > renderedEnd) content.push(spacer('end', totalHeight - renderedEnd));
     }
-    if (totalHeight > renderedEnd) content.push(spacer('end', totalHeight - renderedEnd));
-  }
+    return content;
+  }, [cellIndex, cells, first, last, firstTrailing, lastTrailing, flatDirectory, geometry.directory, halfColumnGap,
+    orderedColumns, orderedOffsetAt, pinnedCells, placement, recordHeight, request, rowTabs, sideBySide, split, totalHeight]);
   // A flat list's own sheet (`renderRows`) holds its rows' collection element, beside the sheet's totals.
   const semantics = request.kind === 'flat' && request.renderRows !== undefined ? null : request;
   return (

@@ -34,6 +34,7 @@ import { createNearViewportTracker } from '@/components/widgets/nearViewport';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { t } from '@/text';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -45,8 +46,8 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
  */
 export const OverviewMachinesSection = React.memo(
   function OverviewMachinesSection(props: Readonly<{ testID: string }>) {
-    const { homeLabel, status, settled, refresh, machineCount, presence, needs, needsByKey, ranked, reportingCount, onlineCount, thisComputerMachineId } =
-      useMachineFleetModel(undefined, 'ordered-reasons');
+    const { homeLabel, status, settled, refresh, machineCount, presence, needsByKey, ranked, reportingCount, onlineCount, thisComputerMachineId } =
+      useMachineFleetModel();
     const reader = useMachineAttentionRowReader(needsByKey);
     const door = useMachinesDoor();
     const router = useRouter();
@@ -59,6 +60,8 @@ export const OverviewMachinesSection = React.memo(
       [router],
     );
     const offline = presence.offline;
+    const language = usePreferredLanguage();
+    const offlineDescription = React.useMemo(() => describeRest([], offline, 0), [offline, language]);
     const failed = status === 'error' || status === 'signedOut';
     const reading = !failed && !settled && machineCount === 0;
     const summary = reading || (failed && machineCount === 0)
@@ -67,8 +70,8 @@ export const OverviewMachinesSection = React.memo(
           ? t('machines.widgets.body.fleet.noMachines')
           // The Overview's own sentence for the machines online ("Nothing on the 2 machines online needs you."), then
           // who is offline; never a count of "calm" machines (RU2).
-          : [describeFleetDescription({ lookSubjects: needs, reportingCount, onlineCount, nowMs: Date.now() }),
-              describeRest([], offline, 0)].filter(Boolean).join(' ') || null;
+          : [describeFleetDescription({ lookCount: ranked.length, reportingCount, onlineCount, nowMs: Date.now() }),
+              offlineDescription].filter(Boolean).join(' ') || null;
     const showFreshness = machineCount > 0 && (failed || status === 'loading');
     return (
       <ItemGroup title={t('machines.widgets.machine_fleet')} description={homeLabel}>
