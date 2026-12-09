@@ -228,7 +228,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
         expect(await db.teamMembership.count({ where: { teamId: team.id, accountId: guest.id } })).toBe(0);
     });
 
-    it("admits a paid seat only after Polar confirms its quantity, and retries a failed confirmation", async () => {
+    it.each(["retry", "decline"] as const)("reconciles an unacknowledged Team seat purchase on %s", async (decision) => {
         const periodEnd = new Date(Date.now() + 30 * 86_400_000);
         const team = await db.team.create({ data: { name: "Pending paid seat", paidSeats: 1, planEndsAt: periodEnd } });
         const [owner, guest] = await Promise.all([0, 1].map(() => db.account.create({
@@ -258,8 +258,9 @@ describe("Team seats and checkout (SQLite integration)", () => {
                 current_period_end: periodEnd.toISOString(), metadata: { team_id: team.id },
                 product: { metadata: { happier_kind: "team" } },
             }]),
-            changeTeamSubscriptionUnits: vi.fn(async (_id: string, units: number) => {
+            changeTeamSubscriptionUnits: vi.fn(async (_id: string, units: number, proration?: "next_period" | "prorate") => {
                 if (failPatch) throw new Error("Polar unavailable");
+                if (proration === "next_period") return { units: providerUnits };
                 providerUnits = units;
                 if (losePatchResponse) throw new Error("Polar response lost");
                 return { units };
@@ -285,6 +286,15 @@ describe("Team seats and checkout (SQLite integration)", () => {
         expect(providerUnits).toBe(2);
 
         losePatchResponse = false;
+        if (decision === "decline") {
+            await db.teamSeatRequest.update({ where: { id: request.id }, data: { status: "cancelled" } });
+            await reconcileTeamBilling(team.id, { env, polar, membershipChanged: true });
+
+            expect(providerUnits).toBe(1);
+            await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 1 });
+            await expect(db.teamMembership.findFirstOrThrow({ where: { teamId: team.id, accountId: guest.id } })).resolves.toMatchObject({ role: "guest" });
+            return;
+        }
         const guestMembership = await db.teamMembership.findFirstOrThrow({ where: { teamId: team.id, accountId: guest.id } });
         await db.teamMembership.update({ where: { id: guestMembership.id }, data: { status: "suspended" } });
         await expect(confirm()).resolves.toEqual({ ok: false, reason: "admission_unavailable" });

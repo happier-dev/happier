@@ -208,20 +208,28 @@ export async function reconcileTeamBilling(
     const pendingConfirmation = subscription.units === seated + 1
         ? await db.teamSeatRequest.findFirst({ where: { teamId, status: "pending_confirmation" }, select: { id: true } })
         : null;
-    // A PATCH may have committed at Polar before its response reached us. Keep
-    // that one confirmed but unpublished seat until the pending request retries.
-    const desired = pendingConfirmation ? subscription.units : seated;
-    const paidSeats = subscription.cancel_at_period_end ? subscription.units : await syncPolarSubscriptionUnits(
-        { changeSubscriptionUnits: input.polar.changeTeamSubscriptionUnits },
-        { ...subscription, units: subscription.units },
-        desired,
-        true,
-    );
+    const quantityClient = { changeSubscriptionUnits: input.polar.changeTeamSubscriptionUnits };
+    let paidSeats: number | undefined = subscription.units;
+    if (pendingConfirmation) {
+        // A lost response can leave the pending seat at Polar before membership admission.
+        // Keep the paid-seat projection at the last admitted quantity.
+        paidSeats = undefined;
+    } else if (!subscription.cancel_at_period_end) {
+        const admittedUnits = Math.max(seated, team.paidSeats);
+        const hasUnpublishedIncrease = team.paidSeats > 0 && subscription.units === admittedUnits + 1;
+        const current = hasUnpublishedIncrease
+            ? { ...subscription, units: await syncPolarSubscriptionUnits(
+                quantityClient, { ...subscription, units: subscription.units }, admittedUnits,
+            ), pending_update: null }
+            : { ...subscription, units: subscription.units };
+        // Reductions for seats the Team already admitted still take effect at renewal.
+        paidSeats = await syncPolarSubscriptionUnits(quantityClient, current, seated, true);
+    }
     // Never write `planEndsAt = null` on `past_due`: keep the period end (or `now` if absent)
     // so an unpaid Team cannot stay entitled forever and downgrades cleanly after grace.
     // An active Team that schedules cancellation keeps its paid Voice until that period ends.
     const pastDue = isPolarSubscriptionPastDue(subscription);
     const planEndsAt = periodEnd ?? (pastDue ? new Date() : null);
-    await applyProjection(tx => writeTeamPlanStateInTx(tx, teamId, { paidSeats, planEndsAt,
+    await applyProjection(tx => writeTeamPlanStateInTx(tx, teamId, { ...(paidSeats !== undefined && { paidSeats }), planEndsAt,
         planVoiceBillingBlocked: pastDue, planCancellationScheduled: subscription.cancel_at_period_end === true }));
 }
