@@ -13,7 +13,7 @@ import {
 import { AGENT_ROSTER, CUSTOM_ACP_AGENT, NAMED_AGENTS, agentHref, type RosterAgent } from '../agentRoster';
 import type { StoreKind } from '../storeKinds';
 import type { UseCaseRecord } from '../useCases';
-import { R11AlphaDialog, takeDiscordReturn, type DiscordReturn } from './R11AlphaDialog';
+import { R11AlphaDialog, takeAlphaReturn, type AlphaReturn } from './R11AlphaDialog';
 
 // GitHub's mark (simple-icons, CC0), in the text colour: the header shows it instead of the word to save width.
 const GITHUB_SVG = (
@@ -107,7 +107,7 @@ export function R11Nav({ activeSlug = '', litePrice, storeLinks, useCases }: R11
     const [sheetOpen, setSheetOpen] = useState(false);
     const [openGroup, setOpenGroup] = useState<string>('build');
     const [waitlistOpen, setWaitlistOpen] = useState(false);
-    const [discordReturn, setDiscordReturn] = useState<DiscordReturn | null>(null);
+    const [alphaReturn, setAlphaReturn] = useState<AlphaReturn | null>(null);
 
     const megaRef = useRef<HTMLDivElement>(null);
     const ucRef = useRef<HTMLDivElement>(null);
@@ -124,11 +124,11 @@ export function R11Nav({ activeSlug = '', litePrice, storeLinks, useCases }: R11
         return () => window.removeEventListener('scroll', onScroll);
     }, []);
 
-    // Back from the Worker's Discord callback: show its result in the alpha dialog (the URL is cleaned on read)
+    // Open the dialog on return from Discord or an email link.
     useEffect(() => {
-        const result = takeDiscordReturn();
+        const result = takeAlphaReturn();
         if (!result) return;
-        setDiscordReturn(result);
+        setAlphaReturn(result);
         setWaitlistOpen(true);
     }, []);
 
@@ -694,11 +694,11 @@ export function R11Nav({ activeSlug = '', litePrice, storeLinks, useCases }: R11
             {/* The one 0.3 Alpha dialog (R11AlphaDialog.tsx) */}
             {waitlistOpen ? (
                 <R11AlphaDialog
-                    discord={discordReturn}
+                    result={alphaReturn}
                     downloadLink={linkProps('/download')}
                     onClose={() => {
                         setWaitlistOpen(false);
-                        setDiscordReturn((result) => (result === 'joined' ? result : null));
+                        setAlphaReturn((result) => (result?.source === 'discord' && result.state === 'joined' ? result : null));
                     }}
                 />
             ) : null}

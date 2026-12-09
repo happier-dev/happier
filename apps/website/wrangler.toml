@@ -6,7 +6,7 @@
 # they never invoke the Worker script.
 #
 # The Worker handles /ingest/* for first-party analytics, /api/alpha/*
-# for the Kit waitlist and Discord join, and /api/github/stars for the nav.
+# for the alpha email list and Discord join, and /api/github/stars for the nav.
 #
 # Deployment is driven by .github/workflows/promote-website.yml, which builds
 # the candidate in a secret-free job and uploads dist/ across the trust
@@ -51,13 +51,13 @@ html_handling = "auto-trailing-slash"
 run_worker_first = ["/ingest/*", "/api/alpha/*", "/api/github/stars"]
 
 [vars]
-KIT_FORM_ID = "10275589"
+SES_REGION = "eu-north-1"
+ALPHA_FROM = "Happier <hello@happier.dev>"
 DISCORD_CLIENT_ID = "1576596715958575324"
 DISCORD_GUILD_ID = "1467127365317558402"
 DISCORD_ALPHA_ROLE_ID = "1577007488094441574"
 
-# Two Kit calls per valid signup. One IP at one location can consume roughly
-# one tenth of Kit's 120-request-per-minute API key budget.
+# Limit valid sign-up and confirmation resend attempts per IP at each edge location.
 [[ratelimits]]
 name = "ALPHA_EMAIL_RATE_LIMITER"
 namespace_id = "16001"
@@ -74,10 +74,19 @@ enabled = true
 preview_urls = false
 
 [env.next.vars]
-KIT_FORM_ID = "10275589"
+SES_REGION = "eu-north-1"
+ALPHA_FROM = "Happier <hello@happier.dev>"
 DISCORD_CLIENT_ID = "1576596715958575324"
 DISCORD_GUILD_ID = "1467127365317558402"
 DISCORD_ALPHA_ROLE_ID = "1577007488094441574"
+
+# Set AWS_SES_ACCESS_KEY_ID, AWS_SES_SECRET_ACCESS_KEY and ALPHA_LIST_SIGNING_KEY
+# as Worker secrets. Apply the migration before deploying the Worker.
+[[env.next.d1_databases]]
+binding = "ALPHA_DB"
+database_name = "happier-alpha-list"
+database_id = "a052481b-af29-4014-8d20-1f58b91965e7"
+migrations_dir = "migrations"
 
 [[env.next.ratelimits]]
 name = "ALPHA_EMAIL_RATE_LIMITER"

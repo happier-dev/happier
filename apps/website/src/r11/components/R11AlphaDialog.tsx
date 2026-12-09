@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
+import { UNSUBSCRIBE_PATH, type EmailLinkResult } from '../../../worker/email/links';
 import { DISCORD_INVITE_URL } from '../../data/community';
 
 /*
  * The one "Join 0.3 Alpha" dialog. Every entry point opens it through R11Nav (the header CTA, the phone sheet and any
  * [data-open-waitlist] button). Two independent ways in, neither required:
- *   - email: POST /api/alpha/email on this origin; the Worker adds the address to Kit, and Kit sends the confirmation.
+ *   - email: POST /api/alpha/email on this origin; the Worker records the sign-up and sends a confirmation email.
  *   - Discord: /api/alpha/discord starts Discord's consent; the Worker's callback adds the alpha role and sends the
  *     person back to /?alpha=discord-<result>#alpha, which R11Nav reads once on load.
+ * Email links return to the same dialog with their result. An unsubscribe link first opens a confirm step, so a
+ * link scanner's GET never opts anyone out; its button posts the one-click form to the Worker.
  * The page itself talks only to happier.dev; nothing is kept in the browser.
  */
 
@@ -25,13 +28,27 @@ const EMAIL_ERROR_COPY: Record<EmailError, string> = {
 
 // The Worker's Discord callback results (worker/alpha.ts). Anything else it might send reads as `unavailable`.
 type DiscordError = 'access_denied' | 'invalid_state' | 'unavailable';
-export type DiscordReturn = 'joined' | DiscordError;
+type DiscordReturn = 'joined' | DiscordError;
 const DISCORD_ERROR_COPY: Record<DiscordError, string> = {
   access_denied: 'Discord sign-in was cancelled, so nothing changed.',
   invalid_state: 'That Discord sign-in expired. Start it again from here.',
   unavailable:
     'Joining through Discord isn’t working right now. Try again later, or join by email.',
 };
+
+const EMAIL_LINK_COPY = {
+  unsubscribe: { heading: 'Leave the Alpha list?', sub: 'We’ll stop sending Happier 0.3 Alpha emails to this address. You can join again any time.' },
+  confirmed: { heading: 'Email confirmed.', sub: 'You’re on the Happier Alpha email list.' },
+  unsubscribed: { heading: 'Unsubscribed.', sub: 'You’ll no longer receive Happier Alpha emails.' },
+  expired: { heading: 'Confirmation link expired.', sub: 'Enter your email below to get a new link.' },
+  invalid: { heading: 'This email link is invalid.', sub: 'If you’re signing up, enter your email below to get a new link.' },
+  unavailable: { heading: 'Email links are unavailable.', sub: 'Try opening the link from your inbox again later.' },
+} satisfies Record<EmailLinkResult | 'unsubscribe', { heading: string; sub: string }>;
+
+export type AlphaReturn =
+  | { source: 'discord'; state: DiscordReturn }
+  | { source: 'email'; state: EmailLinkResult }
+  | { source: 'email'; state: 'unsubscribe'; token: string };
 
 type EmailState =
   | { kind: 'idle' }
@@ -67,27 +84,46 @@ async function postAlphaEmail(
   return { kind: 'error', error: 'unavailable' };
 }
 
-/**
- * Reads the Discord callback's result from the address bar once, then removes it (and the #alpha it lands on) so a
- * reload or a shared link never replays it. Returns null when the page was not opened by the callback.
- */
-export function takeDiscordReturn(): DiscordReturn | null {
+// The dialog's unsubscribe button sends the same RFC 8058 one-click form a mail provider does.
+async function postUnsubscribe(token: string): Promise<EmailLinkResult | 'offline'> {
+  try {
+    const response = await fetch(`${UNSUBSCRIBE_PATH}?t=${encodeURIComponent(token)}`, {
+      method: 'POST',
+      body: new URLSearchParams({ 'List-Unsubscribe': 'One-Click' }),
+    });
+    if (response.ok) return 'unsubscribed';
+    return response.status === 400 ? 'invalid' : 'unavailable';
+  } catch {
+    return 'offline';
+  }
+}
+
+// Consume the callback result once and keep any unrelated query parameters.
+// The unsubscribe step's token leaves the address bar with it.
+export function takeAlphaReturn(): AlphaReturn | null {
   const url = new URL(window.location.href);
   const raw = url.searchParams.get('alpha');
-  if (!raw?.startsWith('discord-')) return null;
+  const match = raw?.match(/^(discord|email)-(.*)$/);
+  if (!match) return null;
+  const [, source, result] = match;
   url.searchParams.delete('alpha');
+  const token = source === 'email' && result === 'unsubscribe' ? url.searchParams.get('t') : null;
+  if (token !== null) url.searchParams.delete('t');
   if (url.hash === '#alpha') url.hash = '';
   window.history.replaceState(
     window.history.state,
     '',
     `${url.pathname}${url.search}${url.hash}`,
   );
-  const result = raw.slice('discord-'.length);
-  return result === 'joined' ||
-    result === 'access_denied' ||
-    result === 'invalid_state'
+  if (source === 'email') {
+    if (result === 'unsubscribe') return token ? { source, state: 'unsubscribe', token } : { source, state: 'invalid' };
+    const state = Object.hasOwn(EMAIL_LINK_COPY, result) ? result as EmailLinkResult : 'invalid';
+    return { source, state };
+  }
+  const state = result === 'joined' || result === 'access_denied' || result === 'invalid_state'
     ? result
     : 'unavailable';
+  return { source: 'discord', state };
 }
 
 // Discord's mark (simple-icons, CC0), in the text colour.
@@ -125,23 +161,31 @@ const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]):not([tabindex="-1"])';
 
 export type R11AlphaDialogProps = {
-  discord: DiscordReturn | null;
+  result: AlphaReturn | null;
   downloadLink: { href: string; hrefLang?: string };
   onClose: () => void;
 };
 
 export function R11AlphaDialog({
-  discord,
+  result,
   downloadLink,
   onClose,
 }: R11AlphaDialogProps) {
   const [email, setEmail] = useState('');
   const [emailState, setEmailState] = useState<EmailState>({ kind: 'idle' });
+  // An email link's result. The unsubscribe step replaces it with the Worker's answer.
+  const [emailLink, setEmailLink] = useState(result?.source === 'email' ? result.state : null);
+  const [unsubscribe, setUnsubscribe] = useState<'idle' | 'sending' | 'offline'>('idle');
   const dialogRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const honeypotRef = useRef<HTMLInputElement>(null);
 
   const sent = emailState.kind === 'sent' ? emailState.email : null;
+  const discord = result?.source === 'discord' ? result.state : null;
+  const unsubscribeToken = result?.source === 'email' && result.state === 'unsubscribe' ? result.token : null;
+  const confirmingUnsubscribe = emailLink === 'unsubscribe';
+  const emailDone = emailLink === 'confirmed' || emailLink === 'unsubscribed' || confirmingUnsubscribe;
+  const emailLinkCopy = emailLink && !sent ? EMAIL_LINK_COPY[emailLink] : null;
   const joined = discord === 'joined';
   const discordError = discord && discord !== 'joined' ? discord : null;
   const emailError = emailState.kind === 'error' ? emailState.error : null;
@@ -153,7 +197,7 @@ export function R11AlphaDialog({
     const dialog = dialogRef.current;
     dialog
       ?.querySelector<HTMLElement>(
-        joined
+        joined || confirmingUnsubscribe
           ? '.wl-primary'
           : discordError
             ? '.wl-discord'
@@ -204,6 +248,19 @@ export function R11AlphaDialog({
     if (next.kind === 'sent') headingRef.current?.focus();
   };
 
+  const confirmUnsubscribe = async () => {
+    if (!unsubscribeToken || unsubscribe === 'sending') return;
+    setUnsubscribe('sending');
+    const next = await postUnsubscribe(unsubscribeToken);
+    if (next === 'offline') {
+      setUnsubscribe('offline');
+      return;
+    }
+    setUnsubscribe('idle');
+    setEmailLink(next);
+    headingRef.current?.focus();
+  };
+
   const heading = joined
     ? 'You’re in.'
     : sent
@@ -211,7 +268,7 @@ export function R11AlphaDialog({
       : 'Be first to try 0.3.';
   const confirmLine = sent ? (
     <>
-      Open the link we sent to <b>{sent}</b> to confirm your email.
+      If you still need to confirm, open the link sent to <b>{sent}</b>.
     </>
   ) : null;
   const sub = joined ? (
@@ -320,14 +377,36 @@ export function R11AlphaDialog({
 
         <div aria-live="polite">
           <h2 id="wl-title" ref={headingRef} tabIndex={-1}>
-            {heading}
+            {emailLinkCopy?.heading ?? heading}
           </h2>
           <p className="wl-sub" id="wl-sub">
-            {sub}
+            {emailLinkCopy?.sub ?? sub}
           </p>
         </div>
 
-        {joined ? (
+        {confirmingUnsubscribe ? (
+          <div className="wl-acts">
+            <div className="wl-path" aria-busy={unsubscribe === 'sending'}>
+              {unsubscribe === 'offline' ? (
+                <p className="wl-err" role="alert">
+                  {EMAIL_ERROR_COPY.offline}
+                </p>
+              ) : null}
+              <button
+                type="button"
+                className="btn btn--solid wl-primary"
+                disabled={unsubscribe === 'sending'}
+                onClick={confirmUnsubscribe}
+              >
+                {/* Both labels share one cell so the button keeps its width while sending. */}
+                <span className="wl-swap">
+                  <span aria-hidden={unsubscribe === 'sending'}>Unsubscribe</span>
+                  <span aria-hidden={unsubscribe !== 'sending'}>Unsubscribing…</span>
+                </span>
+              </button>
+            </div>
+          </div>
+        ) : emailDone ? null : joined ? (
           <>
             <div className="wl-acts">
               <a
@@ -361,27 +440,29 @@ export function R11AlphaDialog({
           </>
         )}
 
-        <p className="wl-foot">
-          {sent ? (
-            <button
-              type="button"
-              className="wl-reset"
-              onClick={() => {
-                setEmailState({ kind: 'idle' });
-                window.requestAnimationFrame(() =>
-                  dialogRef.current
-                    ?.querySelector<HTMLInputElement>('#wl-email')
-                    ?.focus(),
-                );
-              }}
-            >
-              Use a different email
-            </button>
-          ) : null}
-          <span>
-            Want Happier now? <a {...downloadLink}>Use 0.2 today</a>
-          </span>
-        </p>
+        {!emailDone && (
+          <p className="wl-foot">
+            {sent ? (
+              <button
+                type="button"
+                className="wl-reset"
+                onClick={() => {
+                  setEmailState({ kind: 'idle' });
+                  window.requestAnimationFrame(() =>
+                    dialogRef.current
+                      ?.querySelector<HTMLInputElement>('#wl-email')
+                      ?.focus(),
+                  );
+                }}
+              >
+                Use a different email
+              </button>
+            ) : null}
+            <span>
+              Want Happier now? <a {...downloadLink}>Use 0.2 today</a>
+            </span>
+          </p>
+        )}
       </div>
     </div>
   );

@@ -7,7 +7,7 @@
  * directs `/ingest/*`, `/api/alpha/*`, and `/api/github/stars` to this script.
  * The navigation fetches the public star count on its own origin. The Worker
  * looks it up on GitHub and caches it at the edge.
- * Alpha signup sends the submitted email to Kit from the Worker. Joining
+ * Alpha signup stores contact consent in D1 and sends confirmation through SES. Joining
  * through Discord opens a consent page on Discord, then the Worker assigns
  * the Alpha role using Discord's API.
  *
