@@ -1521,8 +1521,10 @@
 | `./agents/runtime` | `buildAgentAccountUsageRecordId` | value | any |
 | `./agents/runtime` | `buildAgentProviderLimitDiagnostic` | value | any |
 | `./agents/runtime` | `buildAgentResumeStateMissingDiagnostic` | value | any |
+| `./agents/runtime` | `buildAgentSessionAccountUsageSnapshot` | value | any |
 | `./agents/runtime` | `buildOpenCodeStyleMcpPermissionEntries` | value | any |
 | `./agents/runtime` | `buildShellCommand` | value | daemon |
+| `./agents/runtime` | `buildUsageLimitRecoveryWaitingResult` | value | any |
 | `./agents/runtime` | `buildUsageObservationEffect` | value | daemon |
 | `./agents/runtime` | `canPublishSessionResumeIdentity` | value | daemon |
 | `./agents/runtime` | `classifyManagedSessionHookRpcFailure` | value | any |

@@ -224,6 +224,32 @@ export type AgentAccountUsageSnapshot = Readonly<{
   diagnostics?: AgentAccountUsageDiagnostic[];
 }>;
 
+/** Build the provisional observation submitted by a Session-scoped native allowance reader. */
+export function buildAgentSessionAccountUsageSnapshot(input: Readonly<{
+  providerId: string;
+  sessionId: string;
+  observedAtMs: number;
+  fetchedAtMs: number;
+  meters: AgentAccountUsageMeter[];
+  planLabel?: string;
+}>): AgentAccountUsageSnapshot {
+  const { providerId, sessionId, observedAtMs, fetchedAtMs, meters, planLabel } = input;
+  return {
+    v: 1,
+    providerId,
+    recordKey: { providerId, accountSubjectId: sessionId, subjectKind: 'unknown', quotaScope: 'account' },
+    accountSubject: { kind: 'provisionalLocalSubject', id: sessionId },
+    observedAtMs,
+    fetchedAtMs,
+    staleAfterMs: DEFAULT_AGENT_RUNTIME_QUOTA_FRESHNESS_MS,
+    source: 'runtimeSignal',
+    confidence: 'confirmed',
+    state: meters.length > 0 ? 'loaded_data' : 'loaded_empty',
+    ...(planLabel === undefined ? {} : { planLabel }),
+    meters,
+  };
+}
+
 /** Builds the explicit record identity required only by provisional-to-stable adoption. */
 export function buildAgentAccountUsageRecordId(recordKey: AgentAccountUsageRecordKey): string {
   return buildProviderAccountUsageRecordId(recordKey);

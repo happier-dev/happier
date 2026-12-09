@@ -26,9 +26,7 @@ import {
   readCodexGoalPayload,
   type CodexGoalProjection,
 } from './appServer/work/goalProjection.js';
-import {
-  readCodexRateLimitReadiness,
-} from '../auth/services/quota/rateLimitSnapshot.js';
+import { readCodexUsageLimitRecoveryResult } from '../auth/services/quota/rateLimitSnapshot.js';
 import { readCodexRuntimeRateLimitsSnapshot } from '../auth/services/quota/runtimeRateLimits.js';
 
 function diagnostic(code: string, message = code) {
@@ -206,13 +204,7 @@ export function createCodexUsageLimitRecoveryControl(
       }
       try {
         const snapshot = await readSnapshot(context);
-        const readiness = readCodexRateLimitReadiness(snapshot);
-        if (readiness.status === 'ready') return readiness;
-        const { resetAtMs } = readiness;
-        return {
-          status: 'waiting',
-          ...(resetAtMs === null ? {} : { retryAfterMs: Math.max(0, resetAtMs - Date.now()) }),
-        };
+        return readCodexUsageLimitRecoveryResult(snapshot, Date.now());
       } catch {
         return { status: 'unavailable', retryable: true, diagnostic: diagnostic('codex_usage_limit_probe_failed') };
       }

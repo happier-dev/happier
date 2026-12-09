@@ -1,5 +1,5 @@
 import { buildQualifiedPluginContributionKey, isRecord } from '@happier-dev/plugin-sdk';
-import { DEFAULT_AGENT_RUNTIME_QUOTA_FRESHNESS_MS } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildAgentSessionAccountUsageSnapshot, buildUsageLimitRecoveryWaitingResult } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentAccountUsageMeter, AgentAcpRuntimeOptions, AgentSessionOpenRequest, AgentSessionRuntimeContext,
   AgentSessionUsageLimitRecoveryResult } from '@happier-dev/plugin-sdk/agents/runtime';
 import { parseProviderTimestampMs, QuotaFetchError } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -89,15 +89,10 @@ export function createCopilotSessionQuotaReader(request: AgentSessionOpenRequest
       const observedAtMs = Date.now();
       const meters = await readCopilotQuota(context, token, signal);
       const serviceId = buildQualifiedPluginContributionKey(selected.account.service);
-      const sessionId = context.session.id;
       const result = await context.session.services.accountUsage.recordSnapshot({
-        snapshot: { v: 1, providerId: serviceId,
-          recordKey: { providerId: serviceId, accountSubjectId: sessionId, subjectKind: 'unknown', quotaScope: 'account' },
-          accountSubject: { kind: 'provisionalLocalSubject', id: sessionId },
-          observedAtMs, fetchedAtMs: Date.now(), staleAfterMs: DEFAULT_AGENT_RUNTIME_QUOTA_FRESHNESS_MS,
-          source: 'runtimeSignal', confidence: 'confirmed',
-          state: meters.length > 0 ? 'loaded_data' : 'loaded_empty', meters,
-        },
+        snapshot: buildAgentSessionAccountUsageSnapshot({
+          providerId: serviceId, sessionId: context.session.id, observedAtMs, fetchedAtMs: Date.now(), meters,
+        }),
         source: { serviceId, env: request.launchEnvironment?.values, expectedProfileId: selected.account.accountId },
       }, { signal });
       if (result.status !== 'recorded') return { status: 'unavailable', retryable: result.status === 'unavailable',
@@ -108,9 +103,7 @@ export function createCopilotSessionQuotaReader(request: AgentSessionOpenRequest
       if (chatMeters.length === 0) return { status: 'noRecoveryNeeded' };
       const exhausted = chatMeters.filter(meter => meter.isExhausted);
       if (exhausted.length === 0) return { status: 'ready' };
-      const resetTimes = exhausted.flatMap(meter => meter.resetsAt === null ? [] : [meter.resetsAt]);
-      return { status: 'waiting', ...(resetTimes.length === exhausted.length
-        ? { retryAfterMs: Math.max(0, Math.max(...resetTimes) - Date.now()) } : {}) };
+      return buildUsageLimitRecoveryWaitingResult(exhausted, Date.now());
     } catch (error) {
       if (signal.aborted) return { status: 'cancelled' };
       const category = QuotaFetchError.readCode(error);

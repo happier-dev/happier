@@ -332,7 +332,7 @@ export type { AgentSessionRuntimeContext } from '../../agentRuntime/projections.
 export type { AgentSessionRuntimeEvent } from '../../agentRuntime/projections.js';
 export { AgentSessionRuntimeEventSchema } from '../../agentRuntime/projections.js';
 export type { AgentSessionRuntimeFactory } from '../../agentRuntime/projections.js';
-export { resolveProviderAttachStartingMode } from '../../agentRuntime/controls.js';
+export { buildUsageLimitRecoveryWaitingResult, resolveProviderAttachStartingMode } from '../../agentRuntime/controls.js';
 export type { AgentSessionSendRequest } from '../../agentRuntime/projections.js';
 export type { AgentSessionSendResult } from '../../agentRuntime/projections.js';
 export type { AgentSessionStartupInstructions } from '../../agentRuntime/projections.js';
@@ -471,7 +471,7 @@ export { UsageObservationTokensSchema } from '../../agentRuntime/projections.js'
 export type { VendorPluginCatalogItemV1 } from '../../agentRuntime/projections.js';
 export type { VendorPluginCatalogV1 } from '../../agentRuntime/projections.js';
 export { assertAgentSessionRealtimeRuntime } from '../../agentRuntime/projections.js';
-export { DEFAULT_AGENT_RUNTIME_QUOTA_FRESHNESS_MS, buildAgentAccountUsageRecordId } from '../../agentRuntime/projections.js';
+export { DEFAULT_AGENT_RUNTIME_QUOTA_FRESHNESS_MS, buildAgentAccountUsageRecordId, buildAgentSessionAccountUsageSnapshot } from '../../agentRuntime/projections.js';
 export { buildShellCommand } from '../../agentRuntime/projections.js';
 export { buildUsageObservationEffect } from '../../agentRuntime/projections.js';
 export { createAcpToolNameInferencePreset } from '../../agentRuntime/projections.js';

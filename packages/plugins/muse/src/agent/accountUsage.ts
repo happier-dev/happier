@@ -1,4 +1,4 @@
-import { DEFAULT_AGENT_RUNTIME_QUOTA_FRESHNESS_MS } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildAgentSessionAccountUsageSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentSessionHostServices, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { MUSE_ACCOUNT_SERVICE_ID, museAccountDescriptor } from '../connectedAccounts/declarations.js';
 import { mapMuseUsageObservationMeters, parseMuseUsageObservation } from '../connectedAccounts/observations.js';
@@ -22,14 +22,10 @@ export async function recordMuseUsageObservation(input: Readonly<{
   const providerId = museAccountDescriptor.usageIdentity.providerId;
   const observation = parsed.observation;
   const result = await input.accountUsage.recordSnapshot({
-    snapshot: { v: 1, providerId,
-      recordKey: { providerId, accountSubjectId: input.sessionId, subjectKind: 'unknown', quotaScope: 'account' },
-      accountSubject: { kind: 'provisionalLocalSubject', id: input.sessionId },
-      observedAtMs: observation.observedAtMs, fetchedAtMs: observation.observedAtMs,
-      staleAfterMs: DEFAULT_AGENT_RUNTIME_QUOTA_FRESHNESS_MS, source: 'runtimeSignal', confidence: 'confirmed', state: 'loaded_data',
-      ...(observation.planLabel ? { planLabel: observation.planLabel } : {}),
-      meters: mapMuseUsageObservationMeters(observation, 'provider_event'),
-    },
+    snapshot: buildAgentSessionAccountUsageSnapshot({
+      providerId, sessionId: input.sessionId, observedAtMs: observation.observedAtMs, fetchedAtMs: observation.observedAtMs,
+      planLabel: observation.planLabel, meters: mapMuseUsageObservationMeters(observation, 'provider_event'),
+    }),
     ...(source ? { source: { serviceId: source.serviceId, env: input.env } } : {}),
   }, { signal: input.signal });
   if (result.status === 'recorded') input.logger.debug('Muse usage observation recorded', {

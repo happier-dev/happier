@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { CodexUsageSubjectRef } from '../usage/identity.js';
 import { mapCodexRateLimitSnapshotToProviderAccountUsageSnapshot } from '../usage/snapshot.js';
 import {
-  readCodexRateLimitReadiness,
+  readCodexUsageLimitRecoveryResult,
   mapCodexRateLimitSnapshotToUsageMeters,
   readCodexRateLimitSnapshotPlanLabel,
 } from './rateLimitSnapshot.js';
@@ -55,9 +55,10 @@ describe('Codex public runtime usage snapshots', () => {
         providerLimitId: 'gateway', scope: 'monthly', unit: 'usd', used: 99.75, limit: 100,
         remainingPct: 0, isExhausted: false, resetsAt: resetsAt * 1000,
       }] });
-    expect(readCodexRateLimitReadiness(rawSnapshot)).toEqual({ status: 'ready' });
-    expect(readCodexRateLimitReadiness({ rateLimits: { ...rateLimits, spendControlReached: true } }))
-      .toEqual({ status: 'waiting', resetAtMs: resetsAt * 1000 });
+    const nowMs = resetsAt * 1000 - 42_000;
+    expect(readCodexUsageLimitRecoveryResult(rawSnapshot, nowMs)).toEqual({ status: 'ready' });
+    expect(readCodexUsageLimitRecoveryResult({ rateLimits: { ...rateLimits, spendControlReached: true } }, nowMs))
+      .toEqual({ status: 'waiting', retryAfterMs: 42_000 });
   });
 
   it('keeps uncapped legacy credit spend separate from the purchased credit balance', () => {
@@ -527,26 +528,26 @@ describe('Codex provider credits', () => {
       rate_limit: { primary_window: spentWindow },
       credits: { has_credits: false, unlimited: false, overage_limit_reached: false, balance: '0' },
     }))).toBeNull();
-    expect(readCodexRateLimitReadiness({
+    expect(readCodexUsageLimitRecoveryResult({
       rate_limit: { primary_window: { used_percent: 20 } },
       credits: { has_credits: true, unlimited: false, overage_limit_reached: true, balance: '0' },
-    })).toEqual({ status: 'ready' });
+    }, 1_800_000_000_000)).toEqual({ status: 'ready' });
   });
 
   // observed: upstream app-server-protocol/src/protocol/v2/account.rs:370-373 (`ordinaryUsageAllowed`:
   // "clients must not infer recovery from percentages or reset times") and wham/usage `rate_limit.allowed`
   // (codex-backend-openapi-models rate_limit_status_details.rs:17-18).
   it('takes the backend usage permission over window percentages', () => {
-    expect(readCodexRateLimitReadiness({
+    expect(readCodexUsageLimitRecoveryResult({
       ordinaryUsageAllowed: false,
       rateLimits: { primary: { usedPercent: 20 } },
-    })).toEqual({ status: 'waiting', resetAtMs: null });
-    expect(readCodexRateLimitReadiness({
+    }, 1_800_000_000_000)).toEqual({ status: 'waiting' });
+    expect(readCodexUsageLimitRecoveryResult({
       ordinaryUsageAllowed: true,
       rateLimits: { primary: spentWindow },
-    })).toEqual({ status: 'ready' });
-    expect(readCodexRateLimitReadiness({
+    }, 1_800_000_000_000)).toEqual({ status: 'ready' });
+    expect(readCodexUsageLimitRecoveryResult({
       rate_limit: { allowed: false, limit_reached: true, primary_window: { used_percent: 20 } },
-    })).toEqual({ status: 'waiting', resetAtMs: null });
+    }, 1_800_000_000_000)).toEqual({ status: 'waiting' });
   });
 });

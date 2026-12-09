@@ -70,7 +70,7 @@ export type {
 } from './session.js';
 
 /** @realm any */
-export { DEFAULT_AGENT_RUNTIME_QUOTA_FRESHNESS_MS, buildAgentAccountUsageRecordId } from './accountUsage.js';
+export { DEFAULT_AGENT_RUNTIME_QUOTA_FRESHNESS_MS, buildAgentAccountUsageRecordId, buildAgentSessionAccountUsageSnapshot } from './accountUsage.js';
 /**
  * The canonical public name stays stable while the declaration itself is the
  * SDK-owned structural projection, so an external author's emitted closure

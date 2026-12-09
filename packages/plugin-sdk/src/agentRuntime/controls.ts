@@ -11,6 +11,7 @@ import type {
   WorkStatePublisher,
 } from '../services/sessions.js';
 import type { JsonValue } from '../identity.js';
+import type { AgentAccountUsageMeter } from './accountUsage.js';
 import type { AgentNativeLaunchQualifier } from '../exec.js';
 import type { AgentRuntimeContext, AgentSessionHostServices, AgentSessionModel, AgentSessionRuntimeContext, AgentTranscriptIdentityCodec, TerminalHostKind, TerminalHostPreference } from './context.js';
 import type {
@@ -238,6 +239,22 @@ export type AgentSessionUsageLimitRecoveryResult =
       diagnostic?: PluginDiagnosticData;
     }>
   | AgentSessionControlFailure;
+
+/** Estimate recovery after all vendor-selected blockers reset. A missing reset leaves the delay unknown. */
+export function buildUsageLimitRecoveryWaitingResult(
+  blockingMeters: readonly Pick<AgentAccountUsageMeter, 'resetsAt'>[],
+  nowMs: number,
+): Readonly<{ status: 'waiting'; retryAfterMs?: number }> {
+  let latestResetAtMs: number | null = null;
+  for (const { resetsAt } of blockingMeters) {
+    if (resetsAt === null) return { status: 'waiting' };
+    latestResetAtMs = latestResetAtMs === null ? resetsAt : Math.max(latestResetAtMs, resetsAt);
+  }
+  return {
+    status: 'waiting',
+    ...(latestResetAtMs === null ? {} : { retryAfterMs: Math.max(0, latestResetAtMs - nowMs) }),
+  };
+}
 
 export interface AgentSessionUsageLimitRecoveryControl {
   execute(

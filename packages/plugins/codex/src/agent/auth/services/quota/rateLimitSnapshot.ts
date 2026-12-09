@@ -1,5 +1,5 @@
 import { parseTimestampMs } from '@happier-dev/plugin-sdk';
-import { DEFAULT_AGENT_RUNTIME_QUOTA_FRESHNESS_MS } from '@happier-dev/plugin-sdk/agents/runtime';
+import { DEFAULT_AGENT_RUNTIME_QUOTA_FRESHNESS_MS, buildUsageLimitRecoveryWaitingResult } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentAccountUsageMeter } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   isConnectedServiceQuotaCreditMeter,
@@ -382,20 +382,15 @@ function readCodexOrdinaryUsageAllowed(rawSnapshot: unknown): boolean | null {
  * permission when present, otherwise included windows only, because that provider verdict stays
  * authoritative over credit headroom.
  */
-export function readCodexRateLimitReadiness(rawSnapshot: unknown):
+export function readCodexUsageLimitRecoveryResult(rawSnapshot: unknown, nowMs: number):
   | Readonly<{ status: 'ready' }>
-  | Readonly<{ status: 'waiting'; resetAtMs: number | null }> {
+  | ReturnType<typeof buildUsageLimitRecoveryWaitingResult> {
   const allowed = readCodexOrdinaryUsageAllowed(rawSnapshot);
   if (allowed === true) return { status: 'ready' };
   const exhausted = mapCodexRateLimitSnapshotToUsageMeters(rawSnapshot).filter(meter =>
     !isConnectedServiceQuotaCreditMeter(meter) && readConnectedServiceQuotaMeterExhaustion(meter) === true);
-  if (exhausted.length === 0) return allowed === false ? { status: 'waiting', resetAtMs: null } : { status: 'ready' };
-  let resetAtMs = 0;
-  for (const meter of exhausted) {
-    if (meter.resetsAt === null) return { status: 'waiting', resetAtMs: null };
-    resetAtMs = Math.max(resetAtMs, meter.resetsAt);
-  }
-  return { status: 'waiting', resetAtMs };
+  if (exhausted.length === 0 && allowed !== false) return { status: 'ready' };
+  return buildUsageLimitRecoveryWaitingResult(exhausted, nowMs);
 }
 
 export function readCodexRateLimitPlanType(rawSnapshot: unknown): string | null {
