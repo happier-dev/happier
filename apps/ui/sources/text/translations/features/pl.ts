@@ -20000,6 +20000,7 @@ const pl: VoiceSettingsPagesCopy = {
       addonTitle: 'Dodatek Voice',
       leftNow: 'zostało teraz',
       thisPack: 'ten pakiet',
+      packExpires: ({ date, minutes }) => `${minutes} min z pakietu wygasa ${date}`,
       afterYouPay: 'po zapłacie',
       addon: 'dodatek',
       everyMonth: 'co miesiąc',

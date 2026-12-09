@@ -14,6 +14,7 @@ export type VoiceSettingsPagesCopy = Readonly<{
       monthLegend: (params: { left: number; total: number }) => string;
       packLegend: (params: { minutes: number }) => string;
       resets: (params: { date: string }) => string;
+      packExpires: (params: { minutes: number; date: string }) => string;
       noMinutesOnPlan: (params: { plan: string }) => string;
       noMinutesYourPlan: string;
       noMinutesMeta: string;
@@ -369,6 +370,7 @@ export const en: VoiceSettingsPagesCopy = {
       addonTitle: 'Voice add-on',
       leftNow: 'left now',
       thisPack: 'this pack',
+      packExpires: ({ date, minutes }) => `${minutes} pack min expire ${date}`,
       afterYouPay: 'after you pay',
       addon: 'add-on',
       everyMonth: 'every month',

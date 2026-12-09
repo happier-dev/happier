@@ -19848,6 +19848,7 @@ const zhHant: VoiceSettingsPagesCopy = {
       addonTitle: 'Voice 附加方案',
       leftNow: '目前剩餘',
       thisPack: '本加值包',
+      packExpires: ({ date, minutes }) => `${minutes} 分鐘加值時數將於 ${date} 到期`,
       afterYouPay: '付款後',
       addon: '附加方案',
       everyMonth: '每月',

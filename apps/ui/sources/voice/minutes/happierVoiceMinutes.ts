@@ -30,6 +30,7 @@ export type HappierVoiceMinutes = Readonly<{
   status: HostedVoiceBalance['status'];
   canPurchaseTopUp: boolean;
   packOffers: NonNullable<HostedVoiceBalance['packOffers']>;
+  packNextExpiry: Readonly<{ atMs: number; minutes: number }> | null;
   resetsAtMs: number;
   /** Daybreak progress for the planet: any minutes keep a crescent, none is night (lab v12 `lightLook`). */
   lightProgress: number;
@@ -57,6 +58,10 @@ export function projectHappierVoiceMinutes(
     status: balance.status,
     canPurchaseTopUp: balance.canPurchaseTopUp && supportsHappierVoicePackCheckout() && Boolean(balance.packOffers?.length),
     packOffers: balance.packOffers ?? NO_PACK_OFFERS,
+    packNextExpiry: balance.packNextExpiry ? {
+      atMs: Date.parse(balance.packNextExpiry.at),
+      minutes: toMinutes(balance.packNextExpiry.amount),
+    } : null,
     resetsAtMs: Date.parse(balance.resetsAt),
     lightProgress: fraction > 0 ? 0.18 + 0.82 * fraction : 0,
   };

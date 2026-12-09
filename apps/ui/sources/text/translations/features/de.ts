@@ -19474,6 +19474,7 @@ const de: VoiceSettingsPagesCopy = {
       addonTitle: 'Voice-Add-on',
       leftNow: 'jetzt übrig',
       thisPack: 'dieses Paket',
+      packExpires: ({ date, minutes }) => `${minutes} Paketminuten verfallen am ${date}`,
       afterYouPay: 'nach der Zahlung',
       addon: 'Add-on',
       everyMonth: 'jeden Monat',

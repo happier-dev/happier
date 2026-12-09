@@ -19908,6 +19908,7 @@ const ja: VoiceSettingsPagesCopy = {
       addonTitle: 'Voice アドオン',
       leftNow: '現在の残り',
       thisPack: 'このパック',
+      packExpires: ({ date, minutes }) => `パックの${minutes}分は${date}に失効`,
       afterYouPay: '支払い後',
       addon: 'アドオン',
       everyMonth: '毎月',

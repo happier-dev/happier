@@ -39,6 +39,7 @@ const { resetAccountPlanResourceForTests } =
   await import('@/sync/domains/plans/accountPlanResource');
 const { t } = await import('@/text');
 const { HappierVoiceMinutesSheet } = await import('./HappierVoiceMinutesSheet');
+const { formatHappierVoiceResetDate } = await import('./happierVoiceMinutes');
 
 function balance(remainingMinutes: number): HostedVoiceBalance {
   return {
@@ -108,7 +109,10 @@ describe('HappierVoiceMinutesSheet', () => {
     let left = 0;
     const checkouts: unknown[] = [];
     homes.answer(serverId, '/v1/voice/balance', {
-      select: () => ({ body: balance(left) }),
+      select: () => ({ body: {
+        ...balance(left),
+        ...(left > 0 ? { packNextExpiry: { at: '2027-03-19T12:00:00Z', amount: 7200 } } : {}),
+      } }),
     });
     homes.answer(serverId, '/v1/account/plan', { status: 503, body: {} });
     homes.answer(serverId, 'POST /v1/billing/checkout', {
@@ -164,6 +168,7 @@ describe('HappierVoiceMinutesSheet', () => {
     expect(screen.getTextContent()).toContain(
       t('settingsVoice.pages.minutes.addedTitle', { minutes: 240 }),
     );
+    expect(screen.getTextContent()).toContain(formatHappierVoiceResetDate(Date.parse('2027-03-19T12:00:00Z')));
 
     await press('voice-minutes-finish');
     expect(onClose).toHaveBeenCalledTimes(1);

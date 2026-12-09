@@ -278,6 +278,12 @@ function MinutesStage(
               date: formatHappierVoiceResetDate(minutes.resetsAtMs),
             })
           : null,
+        minutes.packNextExpiry && Number.isFinite(minutes.packNextExpiry.atMs)
+          ? t('settingsVoice.pages.minutes.packExpires', {
+              date: formatHappierVoiceResetDate(minutes.packNextExpiry.atMs),
+              minutes: minutes.packNextExpiry.minutes,
+            })
+          : null,
       ]
         .filter((part): part is string => part !== null)
         .join(' · ')

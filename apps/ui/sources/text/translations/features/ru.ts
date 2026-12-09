@@ -20004,6 +20004,7 @@ const ru: VoiceSettingsPagesCopy = {
       addonTitle: 'Дополнение Voice',
       leftNow: 'осталось сейчас',
       thisPack: 'этот пакет',
+      packExpires: ({ date, minutes }) => `${minutes} мин из пакета истекают ${date}`,
       afterYouPay: 'после оплаты',
       addon: 'дополнение',
       everyMonth: 'каждый месяц',

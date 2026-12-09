@@ -19908,6 +19908,7 @@ const es: VoiceSettingsPagesCopy = {
       addonTitle: 'Complemento de voz',
       leftNow: 'quedan ahora',
       thisPack: 'este paquete',
+      packExpires: ({ date, minutes }) => `${minutes} min del paquete vencen el ${date}`,
       afterYouPay: 'después de pagar',
       addon: 'complemento',
       everyMonth: 'cada mes',
