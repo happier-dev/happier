@@ -147,9 +147,10 @@ it('keeps Copilot child text in the launched task while the parent is still runn
       expect(launch).toMatchObject({ toolName: 'SubAgent', input: { sidechainId: expect.any(String) } });
       const sidechainId = launch?.kind === 'tool-call' && launch.input && typeof launch.input === 'object'
         && 'sidechainId' in launch.input ? launch.input.sidechainId : undefined;
-      expect(events.filter(event => event.kind === 'message-delta')).toEqual([
-        expect.objectContaining({ kind: 'message-delta', text: 'Child inspecting', sidechainId }),
-      ]);
+      if (typeof sidechainId !== 'string') throw new Error('Missing Copilot child transcript anchor');
+      const liveChildDeltas = events.filter(event => event.kind === 'message-delta')
+        .map(event => ({ text: event.text, sidechainId: event.sidechainId }));
+      expect(liveChildDeltas).toEqual([{ text: 'Child inspecting', sidechainId }]);
       expect(events.some(event => event.kind === 'turn-complete')).toBe(false);
       permission.resolve({ requestId: 'approval', kind: 'approval', status: 'approved' });
       await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete' })));
@@ -236,10 +237,13 @@ it('projects Qwen child text and tools live under the native launch while keepin
         expect(launch).toMatchObject({ toolName: 'SubAgent', input: { sidechainId: expect.any(String) } });
         const sidechainId = launch?.kind === 'tool-call' && launch.input && typeof launch.input === 'object'
           && 'sidechainId' in launch.input ? launch.input.sidechainId : undefined;
+        if (typeof sidechainId !== 'string') throw new Error('Missing Qwen child transcript anchor');
         expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call', toolCallId: 'child', sidechainId }));
-        expect(events.filter(event => event.kind === 'message-delta')).toEqual([
-          expect.objectContaining({ kind: 'message-delta', channel: 'reasoning', text: 'Child thinking', sidechainId }),
-          expect.objectContaining({ kind: 'message-delta', channel: 'assistant', text: 'Child inspecting', sidechainId }),
+        const liveChildDeltas = events.filter(event => event.kind === 'message-delta')
+          .map(event => ({ channel: event.channel, text: event.text, sidechainId: event.sidechainId }));
+        expect(liveChildDeltas).toEqual([
+          { channel: 'reasoning', text: 'Child thinking', sidechainId },
+          { channel: 'assistant', text: 'Child inspecting', sidechainId },
         ]);
         expect(events.some(event => event.kind === 'turn-complete')).toBe(false);
         permission.resolve({ requestId: 'approval', kind: 'approval', status: 'approved' });
