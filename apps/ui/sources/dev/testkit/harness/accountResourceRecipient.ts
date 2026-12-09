@@ -1,4 +1,6 @@
 import { ed25519 } from '@noble/curves/ed25519';
+import nacl from 'tweetnacl';
+import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -6,6 +8,15 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+
+export function makeClassicalAccountResourceRecipient(contentPublicKey: Uint8Array) {
+    const signing = nacl.sign.keyPair();
+    return {
+        publicKey: Buffer.from(signing.publicKey).toString('hex'),
+        contentPublicKey,
+        contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey }),
+    };
+}
 
 export async function makeSignedAccountResourceRecipient(input: Readonly<{
     homeId: string; accountId: string; recoverySecret: Uint8Array;

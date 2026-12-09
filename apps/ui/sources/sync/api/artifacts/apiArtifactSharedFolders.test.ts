@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { makeClassicalAccountResourceRecipient, makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import {
   openEncryptedDataKeyEnvelopeV1,
   sealEncryptedDataKeyEnvelopeV1,
 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { createSignedAccountContentBinding } from '../../../../../server/sources/testkit/accountEncryption';
 
 import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import {
@@ -99,6 +101,10 @@ describe('apiArtifactSharedFolders', () => {
   });
 
   it('seals and commits E2EE key envelopes ONLY for the changed pairs returned by server prepare', async () => {
+    const homeId = 'srv_artifact_shared_folder';
+    const bob = pqcWriterActivationEnabled ? await makeSignedAccountResourceRecipient({
+      homeId, accountId: 'acct-bob', recoverySecret: new Uint8Array(32).fill(63),
+    }) : null;
     const bobKeys = nacl.box.keyPair();
     const carolKeys = nacl.box.keyPair();
     const ownerKeys = nacl.box.keyPair();
@@ -117,7 +123,7 @@ describe('apiArtifactSharedFolders', () => {
     const censusReads: string[] = [];
 
     served = await serveActionHomes({
-      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId: ownerAccountId, currentAccount: true }],
+      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId: ownerAccountId, currentAccount: true, serverIdentityId: homeId }],
       route: (request) => {
         if (request.path === '/v1/artifact-folders/folder-1/access/grants' && request.method === 'PUT') {
           return Response.json({
@@ -135,8 +141,8 @@ describe('apiArtifactSharedFolders', () => {
         }
         if (request.path === '/v1/artifacts/art-e2ee/access/recipients' && request.method === 'GET') {
           censusReads.push(request.path);
-          const bobBinding = createSignedAccountContentBinding(bobKeys.publicKey);
-          const carolBinding = createSignedAccountContentBinding(carolKeys.publicKey);
+          const bobBinding = makeClassicalAccountResourceRecipient(bobKeys.publicKey);
+          const carolBinding = makeClassicalAccountResourceRecipient(carolKeys.publicKey);
           return Response.json({
             artifactId: 'art-e2ee',
             ownerAccountId,
@@ -154,7 +160,8 @@ describe('apiArtifactSharedFolders', () => {
                   contentPublicKey: encodeBase64(bobBinding.contentPublicKey, 'base64'),
                   contentPublicKeySignature: encodeBase64(bobBinding.contentPublicKeySig, 'base64'),
                 },
-                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(bobBinding.contentPublicKey),
+                ...bob?.projection,
+                contentPublicKeyFingerprint: bob?.verified.bindingFingerprint ?? computeContentPublicKeyFingerprint(bobBinding.contentPublicKey),
                 encryptedDataKey: null,
                 recipientContentPublicKeyFingerprint: null,
               },
@@ -213,10 +220,10 @@ describe('apiArtifactSharedFolders', () => {
     expect(body.expectedDataEncryptionKey).toBe(ownerEnvelope);
     // Only acct-bob (returned by server prepare) was sealed — acct-carol was untouched.
     expect(body.recipientKeyEnvelopes.map((r) => r.recipientAccountId)).toEqual(['acct-bob']);
-    const opened = openEncryptedDataKeyEnvelopeV1({
-      envelope: decodeBase64(body.recipientKeyEnvelopes[0]!.encryptedDataKey, 'base64'),
-      recipientSecretKeyOrSeed: bobKeys.secretKey,
-    });
+    const envelope = decodeBase64(body.recipientKeyEnvelopes[0]!.encryptedDataKey, 'base64');
+    const opened = bob ? openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'artifact',
+      recipient: await createXWingDraft11Recipient(bob.xWingSeed), kem: await loadXWingDraft11() })
+      : openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: bobKeys.secretKey });
     expect(opened).toEqual(dataKey);
 
     // Moving an artifact with empty prepare issues zero extra census or commit requests.

@@ -76,6 +76,8 @@ export async function runArtifactRecipientKeyPreparationV1(params: Readonly<{
   artifactId: string;
   dataKey: Uint8Array | null;
   openedDataEncryptionKey: string | null;
+  /** Folder mutations schedule only newly admitted pairs. The current census still owns authorization. */
+  recipientAccountIds?: readonly string[];
   provenanceDataKey?: Uint8Array | null;
   openedProvenanceDataEncryptionKey?: string | null;
   randomBytes: (length: number) => Uint8Array;
@@ -84,6 +86,7 @@ export async function runArtifactRecipientKeyPreparationV1(params: Readonly<{
   commit: (input: ArtifactRecipientKeyEnvelopeCommitInputV1) => Promise<ArtifactRecipientKeyEnvelopeCommitResponseV1>;
   signal?: AbortSignal;
 }>): Promise<ArtifactRecipientKeyEnvelopeCommitResponseV1> {
+  const selectedRecipients = params.recipientAccountIds === undefined ? undefined : new Set(params.recipientAccountIds);
   return runResourceRecipientKeyPreparationV1<ArtifactAccessRecipientCensusResponseV1>({ purpose: 'artifact', ...params,
     validateIdentity: census => {
       if (census.artifactId !== params.artifactId) throw Object.assign(new Error('artifact_not_found'), { code: 'artifact_not_found' });
@@ -94,7 +97,10 @@ export async function runArtifactRecipientKeyPreparationV1(params: Readonly<{
         || census.callerProvenanceDataEncryptionKey !== params.openedProvenanceDataEncryptionKey)) {
         throw Object.assign(new Error('artifact_data_key_changed'), { code: 'artifact_data_key_changed' });
       }
-      return sealArtifactRecipientKeyEnvelopesV1({ ...input, provenanceDataKey: params.provenanceDataKey, randomBytes: params.randomBytes, homeId: params.homeId });
+      const recipients = selectedRecipients === undefined ? input.recipients
+        : input.recipients.filter(recipient => selectedRecipients.has(recipient.recipientAccountId));
+      return sealArtifactRecipientKeyEnvelopesV1({ ...input, recipients,
+        provenanceDataKey: params.provenanceDataKey, randomBytes: params.randomBytes, homeId: params.homeId });
     },
     commit: (input, census) => params.commit({ artifactId: params.artifactId, ...input,
       ...(census.provenanceDataEncryptionKey ? { expectedProvenanceDataEncryptionKey: census.provenanceDataEncryptionKey } : {}) }),

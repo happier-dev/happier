@@ -33,7 +33,7 @@ import {
   type ArtifactDataKeyCache,
 } from '@/sync/engine/artifacts/syncArtifacts';
 import {
-  captureActionAccountContext,
+  captureLazyActionAccountContext,
   captureActionAccountTransport,
 } from '@/sync/ops/actions/actionAccountContext';
 
@@ -123,7 +123,7 @@ export async function prepareSharedFolderArtifactKeys(
 
   const accountContext = options.openDataKey
     ? null
-    : await captureActionAccountContext(scope.serverId, options.signal, undefined, scope);
+    : await captureLazyActionAccountContext(scope.serverId, options.signal, undefined, scope);
   const transport = accountContext
     ? null
     : await captureActionAccountTransport(scope, options.signal);
@@ -176,6 +176,7 @@ export async function prepareSharedFolderArtifactKeys(
           : undefined;
         const committed = await runArtifactRecipientKeyPreparationV1({
           artifactId,
+          homeId: accountContext?.serverIdentityId ?? transport?.serverIdentityId,
           dataKey,
           openedDataEncryptionKey: callerEnvelope,
           recipientAccountIds: [...recipientSet],

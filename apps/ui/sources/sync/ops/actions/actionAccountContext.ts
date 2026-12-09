@@ -166,7 +166,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         const embedAccountLifetime: ServerAccountScopeLifetime = {
             scope: { serverId: embed.serverId, accountId: embed.accountId }, isCurrent: embed.isCurrent, onRetire: embed.onRetire,
         };
-        if (kind === 'transport') return { kind, context: { accountLifetime: embedAccountLifetime, credentials: embed.credentials,
+        if (kind === 'transport') return { kind, context: { accountLifetime: embedAccountLifetime, serverIdentityId: undefined, credentials: embed.credentials,
             request: embed.request, dispose: () => {} } };
         const unavailable = async (): Promise<never> => { throw new Error('Account content is unavailable in an embed Session'); };
         const artifactUnavailable = async (): Promise<never> => { assertCurrent(); throw artifactContentUnavailable(); };
@@ -464,7 +464,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             }
         }
         const request: ServerFetch = bindCurrentAccountEncryptionObservation(requestAtHome, () => admittedRequestObservation);
-        if (kind === 'transport') return { kind, context: { accountLifetime, credentials, request, dispose } };
+        if (kind === 'transport') return { kind, context: { accountLifetime, serverIdentityId, credentials, request, dispose } };
         const readTransport = credentialAuthorityKind === 'api_token' ? undefined
             : createCapturedServerReadTransport({ serverId, profile, credentials, accountEncryptionObservation,
                 ...(requestAuthorization ? { prepareRequest } : {}) });

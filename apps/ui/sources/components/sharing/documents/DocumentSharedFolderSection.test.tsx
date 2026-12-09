@@ -4,7 +4,9 @@ import nacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { createSignedAccountContentBinding } from '../../../../../server/sources/testkit/accountEncryption';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { makeClassicalAccountResourceRecipient, makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -182,8 +184,12 @@ describe('DocumentSharedFolderSection', () => {
       await ownerEncryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }),
       'base64',
     );
+    const homeId = 'srv_artifact_shared_folder_placement';
+    const bob = pqcWriterActivationEnabled ? await makeSignedAccountResourceRecipient({
+      homeId, accountId: 'acct-bob', recoverySecret: new Uint8Array(32).fill(63),
+    }) : null;
     const bobKeys = nacl.box.keyPair();
-    const bobBinding = createSignedAccountContentBinding(bobKeys.publicKey);
+    const bobBinding = makeClassicalAccountResourceRecipient(bobKeys.publicKey);
 
     let failKeyCommit = false;
     const committed: ServedHomeRequest[] = [];
@@ -211,6 +217,7 @@ describe('DocumentSharedFolderSection', () => {
         serverUrl: 'https://home.example.test',
         accountId,
         currentAccount: true,
+        serverIdentityId: homeId,
         accountMode: 'e2ee',
         encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret: ownerSecret }),
         credentials: {
@@ -253,7 +260,8 @@ describe('DocumentSharedFolderSection', () => {
                 contentPublicKey: encodeBase64(bobBinding.contentPublicKey, 'base64'),
                 contentPublicKeySignature: encodeBase64(bobBinding.contentPublicKeySig, 'base64'),
               },
-              contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(bobBinding.contentPublicKey),
+              ...bob?.projection,
+              contentPublicKeyFingerprint: bob?.verified.bindingFingerprint ?? computeContentPublicKeyFingerprint(bobBinding.contentPublicKey),
               encryptedDataKey: null,
               recipientContentPublicKeyFingerprint: null,
             }],
@@ -287,12 +295,11 @@ describe('DocumentSharedFolderSection', () => {
       expect(body.artifactId).toBe('art-1');
       expect(body.recipientKeyEnvelopes.length).toBeGreaterThan(0);
       expect(body.recipientKeyEnvelopes.map((r) => r.recipientAccountId)).toEqual(['acct-bob']);
-      expect(
-        openEncryptedDataKeyEnvelopeV1({
-          envelope: decodeBase64(body.recipientKeyEnvelopes[0]!.encryptedDataKey, 'base64'),
-          recipientSecretKeyOrSeed: bobKeys.secretKey,
-        }),
-      ).toEqual(dataKey);
+      const envelope = decodeBase64(body.recipientKeyEnvelopes[0]!.encryptedDataKey, 'base64');
+      const opened = bob ? openEncryptedDataKeyEnvelopeV1({
+        envelope, purpose: 'artifact', recipient: await createXWingDraft11Recipient(bob.xWingSeed), kem: await loadXWingDraft11(),
+      }) : openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: bobKeys.secretKey });
+      expect(opened).toEqual(dataKey);
       await vi.waitFor(() =>
         expect(screen.findByTestId('document-shared-folder.undo')).not.toBeNull(),
       );
