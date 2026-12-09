@@ -3,11 +3,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import {
     AGENT_EXTERNAL_SESSION_HOOK_LIMITS,
-    validateAgentExternalSessionHookMapEventRequest,
-    validateAgentExternalSessionHookMapEventResult,
     type AgentExternalSessionLinkData,
     type AgentExternalSessionHookCompletedReply,
-    type AgentExternalSessionHookMapEventValue,
     type AgentExternalSessionHooksContribution,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import type {
@@ -586,9 +583,8 @@ export function createQualifiedExternalSessionHookIngress(
                     return { state: 'rejected' };
                 }
 
-                let mapperRequest;
-                try {
-                    mapperRequest = validateAgentExternalSessionHookMapEventRequest({
+                const mappedResult = await settleBeforeAbort(
+                    () => runtime.hooks.mapHookEvent({
                         installationIdentity: principal.installationIdentity,
                         variantId: principal.variantId,
                         eventId: principal.eventId,
@@ -597,30 +593,17 @@ export function createQualifiedExternalSessionHookIngress(
                         signal: composed.signal,
                         deadlineAtMs: totalDeadlineAtMs,
                         maxSerializedBytes: MAP_EVENT_MAX_SERIALIZED_BYTES,
-                    });
-                } catch {
-                    return { state: 'rejected' };
-                }
-                const rawMapped = await settleBeforeAbort(
-                    () => runtime.hooks.mapHookEvent(mapperRequest),
+                    }),
                     composed.terminal,
                 );
                 if (
-                    rawMapped === null
+                    !mappedResult?.ok
                     || composed.signal.aborted
                     || !isDeliveryCurrent(principal, runtime, ingressSignal)
                 ) {
                     return { state: 'rejected' };
                 }
-                let mapped: AgentExternalSessionHookMapEventValue;
-                try {
-                    const validated =
-                        validateAgentExternalSessionHookMapEventResult(rawMapped);
-                    if (!validated.ok) return { state: 'rejected' };
-                    mapped = validated.value;
-                } catch {
-                    return { state: 'rejected' };
-                }
+                const mapped = mappedResult.value;
                 if (mapped.kind === 'ignored') return { state: 'ignored' };
 
                 const resolvedSourceEnvelope = await settleBeforeAbort(

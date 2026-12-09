@@ -2486,6 +2486,41 @@ describe('target Agent runtime registry', () => {
         },
     );
 
+    it('rejects malformed hook callback input and output at the occurrence boundary', async () => {
+        const mapHookEvent = vi.fn<AgentExternalSessionHooksContribution['mapHookEvent']>();
+        const registry = await createTargetAgentRuntimeRegistry({
+            agents: [{ id: 'assistant', pluginId: 'acme.agent.fixture' }],
+            activationTargets: [target()],
+            targetRegistrations: [externalSessionHooksRegistration({
+                contribution: createExternalSessionHooksContribution({ mapHookEvent }),
+            })],
+            isOccurrenceCurrent: () => true,
+            retirementSignal: TEST_RETIREMENT_SIGNAL,
+            onDuplicate: vi.fn(),
+        });
+        const externalSessionHooks = registry.get('assistant')?.externalSessionHooks;
+        if (!externalSessionHooks) throw new Error('Expected hook lease');
+        const request = {
+            signal: new AbortController().signal,
+            deadlineAtMs: Date.now() + 15_000,
+            maxSerializedBytes: 65_536,
+            installationIdentity: 'installation-1',
+            variantId: 'fixture-variant',
+            eventId: 'session-start',
+            observedAtMs: Date.now(),
+            nativePayload: {},
+        };
+
+        // Simulate malformed native data before the SDK boundary, bypassing its TS type.
+        await expect(externalSessionHooks.mapHookEvent({ ...request, nativePayload: { invalid: undefined } as never }))
+            .rejects.toThrow(/nativePayload/u);
+        expect(mapHookEvent).not.toHaveBeenCalled();
+
+        // Simulate a vendor returning an undeclared mapper result.
+        mapHookEvent.mockResolvedValueOnce({ ok: true, value: { kind: 'malformed' } } as never);
+        await expect(externalSessionHooks.mapHookEvent(request)).rejects.toThrow(/mapHookEvent/u);
+    });
+
     it('enforces the caller serialized-result ceiling after callback validation', async () => {
         const resolveInstallation = vi.fn(async () => ({
             ok: true as const,

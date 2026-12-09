@@ -1017,12 +1017,12 @@ function createOccurrenceBoundExternalSessionHooks(params: Readonly<{
             if (terminalReason !== null) {
                 throw terminalError();
             }
-            const boundedRequest = input.validateRequest(Object.freeze({
+            const boundedRequest = Object.freeze({
                 ...request,
                 signal: controller.signal,
                 deadlineAtMs,
                 maxSerializedBytes,
-            }));
+            });
             const operation = Promise.resolve().then(() => input.operation(boundedRequest));
             const rawResult = await Promise.race([
                 operation,

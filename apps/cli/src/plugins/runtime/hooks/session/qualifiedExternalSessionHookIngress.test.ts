@@ -648,10 +648,6 @@ describe('qualified External Session hook ingress', () => {
             label: 'future observation timestamp',
             mutate: () => ({ observedAtMs: 1_101 }),
         },
-        {
-            label: 'non-JSON native payload',
-            mutate: () => ({ nativePayload: { invalid: undefined } as never }),
-        },
     ])('rejects $label without invoking the mapper', async ({ mutate }) => {
         const harness = createHarness();
 
@@ -1235,20 +1231,9 @@ describe('qualified External Session hook ingress', () => {
         expect(runtime.mapHookEvent).not.toHaveBeenCalled();
     });
 
-    it('uses the canonical result validator before resolving identity', async () => {
+    it('rejects a failed occurrence-bound mapper before resolving identity', async () => {
         const harness = createHarness();
-        harness.runtime.mapHookEvent.mockResolvedValueOnce({
-            ok: true,
-            value: {
-                kind: 'mapped',
-                sourceInput: source,
-                remoteSessionId: 'native-session-1',
-                facts: [{
-                    ...mappedFact,
-                    evidenceClass: 'observer',
-                }],
-            },
-        } as never);
+        harness.runtime.mapHookEvent.mockRejectedValueOnce(new TypeError('Invalid native hook result'));
 
         await expect(harness.ingress.handleAuthenticatedEvent(
             delivery(harness.principal.token),
