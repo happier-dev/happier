@@ -511,6 +511,12 @@ headers, and Gemini's protocol requirement remains. Copilot's current native con
 the required custom routing/privacy/billing headers; its Responses candidate
 is not offered.
 
+**Cloudflare AI Gateway (Account)** applies that account endpoint, routing
+header and Workers AI Read bearer contract to OpenAI Responses and Anthropic
+Messages. It preserves the vendor model ID and uses the existing manual
+catalog until the Cloudflare catalog can be read through the configured
+credential. Actual protocol and tool support depend on the tenant and model.
+
 The same plugin also contributes **Cloudflare AI Gateway (OpenRouter)**. Its
 native Chat endpoint uses `https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/openrouter`
 and preserves OpenRouter model IDs such as `author/model:free`. It binds the

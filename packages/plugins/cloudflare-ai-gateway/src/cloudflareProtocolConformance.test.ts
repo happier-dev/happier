@@ -27,6 +27,23 @@ const baseUrl = 'https://gateway.ai.cloudflare.com/v1/account/gateway/openai';
 const policies = { 'cf-aig-collect-log': 'false', 'cf-aig-no-wholesale': 'true', 'cf-aig-skip-cache': 'true' };
 const source = () => ProviderContributionV1Schema.parse(declaration);
 
+it.each(['openai-responses', 'anthropic'] as const)('uses the account bearer and exact Cloudflare URL for %s', protocol => {
+  const provider = ProviderContributionV1Schema.parse(CLOUDFLARE_MANIFEST.contributes.providers.find(row => row.id === 'cloudflare-ai-gateway-account'));
+  const endpoint = provider.endpointTemplates.find(row => row.protocol === protocol);
+  if (!endpoint) throw new Error('Expected the Cloudflare account wire family');
+  const accountUrl = 'https://api.cloudflare.com/client/v4/accounts/account/ai/v1';
+  const headers = { 'cf-aig-gateway-id': 'gateway' };
+  const accountConnection = ProviderConnectionV1Schema.parse({ ...connection(),
+    source: { kind: 'contribution', contributionKey: `${CLOUDFLARE_MANIFEST.id}/${provider.id}` },
+    endpointOverrides: [{ endpointTemplateId: endpoint.id, baseUrl: accountUrl, publicHeaders: headers }],
+  });
+  expect(resolveEffectiveProviderEndpointV1({ connection: accountConnection, template: endpoint }))
+    .toMatchObject({ baseUrl: accountUrl, ready: true, publicHeaders: { ...policies, ...headers } });
+  const transport = provider.credential?.transports.find(row => row.protocols.includes(protocol));
+  expect(transport).toMatchObject({ destination: { name: 'authorization', format: 'bearer' } });
+  expect(transport?.additionalCredentials ?? []).toEqual([]);
+});
+
 it('binds two independent keys for Cloudflare’s native OpenRouter Chat route', async () => {
   const provider = CLOUDFLARE_MANIFEST.contributes.providers.find(row => row.id === 'cloudflare-ai-gateway-openrouter');
   expect(provider, 'Cloudflare must offer its provider-native OpenRouter route').toBeDefined();

@@ -81,6 +81,16 @@ Unified Billing. Account Chat does not inherit the native endpoints' stored-BYOK
 contract. The default prepaid-billing restriction stays on until you explicitly
 review a different policy; a vendor refusal never triggers a billing fallback.
 
+## Configure account Responses and Messages
+
+The **Cloudflare AI Gateway (Account)** connection uses the same account base
+URL, explicit `cf-aig-gateway-id` and Workers AI Read bearer token. Select
+**OpenAI Responses** or **Anthropic**, then enter the exact model identifier
+documented by Cloudflare for that protocol. For example, third-party model
+identifiers use the `provider/model` prefix. Workers AI models require an
+endpoint that lists support for that model. Try a streaming turn through your
+selected Agent to verify its compatibility with your tenant and model.
+
 ## Connect Kilo through OpenRouter
 
 1. In **Settings → Providers**, choose **Cloudflare AI Gateway (OpenRouter)** and add a connection.

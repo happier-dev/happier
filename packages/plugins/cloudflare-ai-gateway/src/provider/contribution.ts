@@ -10,6 +10,20 @@ const publicHeaderHints = {
   'cf-aig-no-wholesale': 'True prevents third-party prepaid credit fallback.',
   'cf-aig-skip-cache': 'True bypasses response caching; upstream prompt caching is separate.',
 };
+const accountAddress = {
+  origin: 'https://api.cloudflare.com',
+  pathSegments: ['client', 'v4', 'accounts', null, 'ai', 'v1'],
+};
+const accountGatewayHeaders = {
+  requiredPublicHeaders: ['cf-aig-gateway-id'],
+  publicHeaders,
+  publicHeaderHints: {
+    ...publicHeaderHints,
+    'cf-aig-gateway-id': 'Select the Cloudflare gateway for account requests.',
+  },
+};
+const accountBearer = { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } as const;
+const quotaTelemetry = { headers: ['anthropic-ratelimit-*', 'anthropic-priority-*', 'x-ratelimit-*', 'retry-after'] };
 
 export const CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION = {
   v: 1,
@@ -17,7 +31,7 @@ export const CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION = {
   name: 'Cloudflare AI Gateway',
   websiteUrl: 'https://developers.cloudflare.com/ai-gateway/',
   kind: 'aggregator',
-  quotaTelemetry: { headers: ['anthropic-ratelimit-*', 'anthropic-priority-*', 'x-ratelimit-*', 'retry-after'] },
+  quotaTelemetry,
   endpointTemplates: [{
     id: 'cloudflare-anthropic',
     protocol: 'anthropic',
@@ -56,17 +70,9 @@ export const CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION = {
     id: 'cloudflare-chat',
     protocol: 'openai-chat',
     requiresEndpointOverride: true,
-    addressConstraint: {
-      origin: 'https://api.cloudflare.com',
-      pathSegments: ['client', 'v4', 'accounts', null, 'ai', 'v1'],
-    },
+    addressConstraint: accountAddress,
     modelIdPattern: '^[^/\\s]+/[^\\s]+$',
-    requiredPublicHeaders: ['cf-aig-gateway-id'],
-    publicHeaders,
-    publicHeaderHints: {
-      ...publicHeaderHints,
-      'cf-aig-gateway-id': 'The gateway id is required for account Chat routing; no default gateway is selected.',
-    },
+    ...accountGatewayHeaders,
     capabilities: {
       streaming: 'supported',
       toolRoundTrips: 'unknown',
@@ -99,7 +105,50 @@ export const CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION = {
       id: 'cloudflare-chat-account',
       protocols: ['openai-chat'],
       uses: ['probe', 'runtime'],
-      destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
+      destination: accountBearer,
+    }],
+  },
+  catalog: { source: 'manual', manualModelPolicy: 'allowed' },
+} satisfies ProviderContribution;
+
+const accountRoutingEndpoint = {
+  requiresEndpointOverride: true,
+  addressConstraint: accountAddress,
+  ...accountGatewayHeaders,
+  capabilities: {
+    streaming: 'supported', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown',
+  },
+} as const;
+
+export const CLOUDFLARE_AI_GATEWAY_ACCOUNT_PROVIDER_CONTRIBUTION = {
+  v: 1,
+  id: 'cloudflare-ai-gateway-account',
+  name: 'Cloudflare AI Gateway (Account)',
+  websiteUrl: 'https://developers.cloudflare.com/ai-gateway/usage/rest-api/',
+  kind: 'aggregator',
+  quotaTelemetry,
+  endpointTemplates: [{
+    ...accountRoutingEndpoint,
+    id: 'cloudflare-account-responses',
+    protocol: 'openai-responses',
+    modelIdPattern: '^[^/\\s]+/[^\\s]+$',
+  }, {
+    ...accountRoutingEndpoint,
+    id: 'cloudflare-account-messages',
+    protocol: 'anthropic',
+    modelIdPattern: '^(?!@cf/)[^/\\s]+/[^\\s]+$',
+  }],
+  credential: {
+    kind: 'apiKey',
+    slotId: 'apiKey',
+    required: true,
+    keyUrl: 'https://dash.cloudflare.com/profile/api-tokens',
+    authorityDescription: 'Uses an account API token with Workers AI Read permission. Third-party requests use Unified Billing.',
+    transports: [{
+      id: 'cloudflare-account-bearer',
+      protocols: ['openai-responses', 'anthropic'],
+      uses: ['runtime'],
+      destination: accountBearer,
     }],
   },
   catalog: { source: 'manual', manualModelPolicy: 'allowed' },

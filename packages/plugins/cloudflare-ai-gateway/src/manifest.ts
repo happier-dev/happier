@@ -1,5 +1,6 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import {
+  CLOUDFLARE_AI_GATEWAY_ACCOUNT_PROVIDER_CONTRIBUTION,
   CLOUDFLARE_AI_GATEWAY_OPENROUTER_PROVIDER_CONTRIBUTION,
   CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION,
 } from './provider/contribution.js';
@@ -17,6 +18,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   hostAccess: { required: [], optional: [] },
   providers: {
     'cloudflare-ai-gateway': { declaration: CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION },
+    'cloudflare-ai-gateway-account': { declaration: CLOUDFLARE_AI_GATEWAY_ACCOUNT_PROVIDER_CONTRIBUTION },
     'cloudflare-ai-gateway-openrouter': { declaration: CLOUDFLARE_AI_GATEWAY_OPENROUTER_PROVIDER_CONTRIBUTION },
   },
 });
