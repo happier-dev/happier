@@ -97,6 +97,7 @@ var managedStaticModels = map[Provider][]sourceModel{
 	},
 	"meta": {
 		{ID: "muse-ember-1.0", Name: "muse-ember-1.0"},
+		{ID: "muse-ember-1.1", Name: "muse-ember-1.1"},
 		{ID: "muse-spark-1.1", Name: "muse-spark-1.1"},
 		{ID: "muse-spark-1.2", Name: "muse-spark-1.2"},
 		{ID: "muse-spark-1.2-contributor", Name: "muse-spark-1.2-contributor"},

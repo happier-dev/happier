@@ -78,6 +78,8 @@ test('CLI publisher resolves the stable SDK once and rejects a different release
   const current = goMod.match(/github[.]com\/router-for-me\/CLIProxyAPI\/v8 (v\d+\.\d+\.\d+)/)[1];
   assert.equal(await resolveRelease(current), current);
   assert.deepEqual(versions, [current]);
+  const notices = await readFile(managedRuntimeNoticesPath, 'utf8');
+  assert.ok(notices.split('\n').includes(`github.com/router-for-me/CLIProxyAPI/v8 ${current}`));
   const different = `v8.999.${current.endsWith('.0') ? 1 : 0}`;
   await assert.rejects(resolveRelease(different), /authorized source uses/);
 });
@@ -283,7 +285,6 @@ test('managed wrapper notices and workflows use the Go version from go.mod', asy
     /^\s*golang\.org\/x\/vuln v1\.6\.0 \/\/ indirect$/m,
     'the managed module must pin the reviewed govulncheck tool dependency in tidy form',
   );
-  assert.match(goMod, /^\s*github\.com\/router-for-me\/CLIProxyAPI\/v8 v8\.1\.18$/m);
   const noticeLines = notices.split('\n');
   assert.ok(noticeLines.includes(`Go toolchain go${goVersion}`));
   assert.ok(noticeLines.includes(`source identity: go${goVersion}`));

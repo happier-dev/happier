@@ -14,7 +14,7 @@ require (
 	// upstream's internal/ packages, so no import or compile-time gate can
 	// catch drift: a header name the new pin derives but the strip-list omits
 	// reaches the upstream with the caller's value instead of the lease's.
-	github.com/router-for-me/CLIProxyAPI/v8 v8.1.18
+	github.com/router-for-me/CLIProxyAPI/v8 v8.1.19
 )
 
 require (

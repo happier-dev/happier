@@ -1675,9 +1675,9 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-github.com/router-for-me/CLIProxyAPI/v8 v8.1.18
-module checksum: h1:JVdHXoMs7hSU6lsAh4jq5dk0dT/uV11MqbgSMCVlfsY=
-module source: https://pkg.go.dev/github.com/router-for-me/CLIProxyAPI/v8@v8.1.18
+github.com/router-for-me/CLIProxyAPI/v8 v8.1.19
+module checksum: h1:iblmeFvPoEND32S7gSX8erjDieUP/QCeLPVyfi3Vlzk=
+module source: https://pkg.go.dev/github.com/router-for-me/CLIProxyAPI/v8@v8.1.19
 
 --------------------------------------------------------------------------------
 evidence file: LICENSE
