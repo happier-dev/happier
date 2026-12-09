@@ -2,12 +2,15 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
+import { openSessionDataEncryptionKey } from '../../../../apps/cli/src/api/client/openSessionDataEncryptionKey';
+
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 
 import { createTestAuth } from '../../src/testkit/auth';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import {
   replaceTestDaemonWithoutStoppingSessions,
+  readDaemonState,
   startTestDaemon,
   stopDaemonFromHomeDir,
   type StartedDaemon,
@@ -33,6 +36,7 @@ import {
 } from '../../src/testkit/providers/harness/daemonRunnerContinuity';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { sleep, waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -79,6 +83,92 @@ describe('core e2e: runner-owned Agent runtime survives daemon A to B to C', () 
     await daemonA?.stop().catch(() => {});
     await server?.stop().catch(() => {});
   });
+
+  it('keeps an active coding turn alive through the daemon self-restart lock handoff', async () => {
+    const testDir = run.testDir(`runner-self-restart-${randomUUID()}`);
+    server = await startServerLight({ testDir, dbProvider: 'sqlite' });
+    const auth = await createTestAuth(server.baseUrl);
+    daemonHomeDir = resolve(join(testDir, 'daemon-home'));
+    const workspaceDir = resolve(join(testDir, 'workspace'));
+    const releaseFilePath = resolve(join(testDir, 'release-active-turn'));
+    await Promise.all([
+      mkdir(daemonHomeDir, { recursive: true }),
+      mkdir(workspaceDir, { recursive: true }),
+      rm(releaseFilePath, { force: true }),
+    ]);
+    await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: server.baseUrl, auth, mode: 'legacy' });
+
+    const fakeLogPath = resolve(join(testDir, 'fake-claude.jsonl'));
+    const daemonEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      CI: '1',
+      HAPPIER_VARIANT: 'dev',
+      HAPPIER_DISABLE_CAFFEINATE: '1',
+      HAPPIER_HOME_DIR: daemonHomeDir,
+      HAPPIER_SERVER_URL: server.baseUrl,
+      HAPPIER_WEBAPP_URL: server.baseUrl,
+      HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(),
+      HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeLogPath,
+      HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: '1',
+      HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: 'daemon-runtime-continuity',
+      HAPPIER_E2E_FAKE_CLAUDE_RUNTIME_CONTINUITY_RELEASE_FILE: releaseFilePath,
+      HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
+      HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
+    };
+    daemonA = await startTestDaemon({ testDir, happyHomeDir: daemonHomeDir, env: daemonEnv,
+      cleanupDescendantsOnExit: false });
+    const spawn = await daemonControlPostJson<{ success?: boolean; sessionId?: string }>({
+      port: daemonA.state.httpPort, path: '/spawn-session', controlToken: daemonA.state.controlToken,
+      body: { directory: workspaceDir, spawnNonce: `daemon-self-restart:${randomUUID()}`,
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, terminal: { mode: 'plain' },
+        environmentVariables: daemonEnv }, timeoutMs: 180_000,
+    });
+    expect(spawn.status, JSON.stringify(spawn.data)).toBe(200);
+    const sessionId = spawn.data.sessionId;
+    if (!spawn.data.success || !sessionId) throw new Error('Daemon did not start the coding Session');
+    const { dataEncryptionKey } = await fetchSessionV2(server.baseUrl, auth.token, sessionId);
+    if (typeof dataEncryptionKey !== 'string') throw new Error('New Session did not publish its data key');
+    const secret = openSessionDataEncryptionKey({
+      credential: { token: auth.token, encryption: { type: 'legacy', secret: auth.accountSigningSeed } },
+      encryptedDataEncryptionKeyBase64: dataEncryptionKey,
+    });
+    if (!secret) throw new Error('Owning Account could not open the Session key');
+
+    await waitForFakeClaudeInvocation(fakeLogPath, invocation => invocation.mode === 'sdk', { timeoutMs: 120_000 });
+    const activePrompt = `DAEMON_RUNTIME_CONTINUITY_HOLD_${randomUUID()}`;
+    await enqueueSessionPromptForScenario({ baseUrl: server.baseUrl, token: auth.token, sessionId, secret, encryptionVariant: 'dataKey',
+      text: activePrompt });
+    const runnerPid = await readTrackedRunnerPid({ daemon: daemonA.state, sessionId });
+    await waitForFakeClaudeRuntimeContinuityEffect({ logPath: fakeLogPath, promptMarker: activePrompt,
+      timeoutMs: 60_000 });
+
+    const restart = await daemonControlPostJson<{ status?: string }>({
+      port: daemonA.state.httpPort, path: '/restart', controlToken: daemonA.state.controlToken,
+    });
+    expect(restart).toMatchObject({ status: 202, data: { status: 'restarting' } });
+    let successor = await readDaemonState(daemonHomeDir);
+    await waitFor(async () => {
+      successor = await readDaemonState(daemonHomeDir);
+      return successor !== null && successor.pid !== daemonA!.state.pid && successor.machineControlReady === true;
+    }, { timeoutMs: 120_000, context: 'self-restart successor owns the daemon state and machine control' });
+    if (!successor) throw new Error('Self-restart successor did not publish daemon state');
+    expect(await readTrackedRunnerPid({ daemon: successor, sessionId })).toBe(runnerPid);
+    assertPidAlive(runnerPid);
+    const beforeRelease = await readFakeClaudeRuntimeContinuityEvidence(fakeLogPath);
+    expect(beforeRelease.providerEffectEntries.filter((entry) => entry.userTextPreview.includes(activePrompt))).toHaveLength(1);
+
+    await releaseFakeClaudeRuntimeContinuityTurn(releaseFilePath);
+    await waitForAssistantMessageContaining({ baseUrl: server.baseUrl, token: auth.token, sessionId, secret, encryptionVariant: 'dataKey',
+      requiredSubstring: 'FAKE_CLAUDE_OK_1', timeoutMs: 120_000 });
+    expect(await readTrackedRunnerPid({ daemon: successor, sessionId })).toBe(runnerPid);
+    await waitFor(async () => (await fetchSessionV2(server!.baseUrl, auth.token, sessionId)).latestTurnStatus === 'completed',
+      { timeoutMs: 30_000, context: 'held coding turn settles through the successor daemon' });
+    await enqueueSessionPromptForScenario({ baseUrl: server.baseUrl, token: auth.token, sessionId, secret, encryptionVariant: 'dataKey',
+      text: `SELF_RESTART_AFTER_HANDOFF_${randomUUID()}` });
+    await waitForAssistantMessageContaining({ baseUrl: server.baseUrl, token: auth.token, sessionId, secret, encryptionVariant: 'dataKey',
+      requiredSubstring: 'FAKE_CLAUDE_OK_2', timeoutMs: 120_000 });
+    expect(await readTrackedRunnerPid({ daemon: successor, sessionId })).toBe(runnerPid);
+  }, 600_000);
 
   it('keeps one runner/runtime/provider child, admits a gap prompt once, and never replays an active provider effect', async () => {
     const testDir = run.testDir(`runner-runtime-continuity-${randomUUID()}`);
