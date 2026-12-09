@@ -29,7 +29,6 @@ import { readAccountE2eeCustody, type Credentials, type StoredCredentials } from
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { decryptAccountSettingsCiphertext } from '@/settings/accountSettingsClient';
 import { assertBackendEnabledByAccountSettings } from '@/settings/backendEnabled';
 import { applyAccountSettingsToProcessEnv } from '@/settings/applyAccountSettingsToProcessEnv';
 import { readAccountSettingsSecretReadCustody, type AccountSettingsSecretReadCustody } from '@/settings/secrets/settingsSecretsKey';
@@ -107,6 +106,11 @@ type ApplyAccountSettingsV2UpdateDeps = Readonly<{
   resolveCachePath: (credentials: StoredCredentials) => string;
   decryptCiphertext: (args: { credentials: Credentials; ciphertext: string }) => Promise<Record<string, unknown> | null>;
 }>;
+
+const decryptStoredAccountSettings: ApplyAccountSettingsV2UpdateDeps['decryptCiphertext'] = async (input) => {
+  const { decryptAccountSettingsCiphertext } = await import('@/settings/accountSettingsClient');
+  return await decryptAccountSettingsCiphertext({ ...input, source: 'trusted_stored_field' });
+};
 
 type AccountSettingsLiveApplyError = Error & Readonly<{
   code: 'ACCOUNT_SETTINGS_DECRYPT_FAILED' | 'ACCOUNT_SETTINGS_SCOPE_CHANGED' | 'ACCOUNT_SETTINGS_SOURCE_STALE';
@@ -283,9 +287,7 @@ export async function applyAccountSettingsV2Update(params: Readonly<{
 }>): Promise<AccountSettingsContext> {
   const nowMs = params.nowMs ?? Date.now();
   const resolveCachePath = params.deps?.resolveCachePath ?? resolveAccountSettingsCachePath;
-  const decryptCiphertext = params.deps?.decryptCiphertext ?? (async ({ credentials, ciphertext }) => (
-    decryptAccountSettingsCiphertext({ credentials, ciphertext, source: 'trusted_stored_field' })
-  ));
+  const decryptCiphertext = params.deps?.decryptCiphertext ?? decryptStoredAccountSettings;
   const cachePath = resolveCachePath(params.credentials);
   const scopeKey = createAccountSettingsScopeKey({ cachePath, token: params.credentials.token });
   const activeAtStart = getActiveAccountSettingsSnapshot();
@@ -664,9 +666,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
         return { settingsCiphertext, settingsVersion };
       }
     }),
-    decryptCiphertext: params.deps?.decryptCiphertext ?? (async ({ credentials, ciphertext }) => {
-      return decryptAccountSettingsCiphertext({ credentials, ciphertext, source: 'trusted_stored_field' });
-    }),
+    decryptCiphertext: params.deps?.decryptCiphertext ?? decryptStoredAccountSettings,
     applySideEffects: params.deps?.applySideEffects ?? (({ settings, agentId, backendTarget }) => {
       if (agentId || backendTarget) {
         assertBackendEnabledByAccountSettings({ agentId, backendTarget, settings });

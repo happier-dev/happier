@@ -10,7 +10,6 @@ import { configuration } from '@/configuration';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import { logger } from '@/ui/logger';
-import { decryptAccountSettingsCiphertext } from '@/settings/accountSettingsClient';
 import { applyAccountSettingMutationV1 } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateRequestSchema, AccountSettingsV2UpdateResponseSchema,
@@ -240,6 +239,7 @@ export async function parseSettingsFromContent(params: Readonly<{
 
   const ciphertext = params.content.c;
   const encryptionCredentials = requireAccountSettingsEncryptionCredentials(params.credentials);
+  const { decryptAccountSettingsCiphertext } = await import('@/settings/accountSettingsClient');
   const decrypted = await decryptAccountSettingsCiphertext({
     credentials: encryptionCredentials, ciphertext, source: 'trusted_stored_field',
   });

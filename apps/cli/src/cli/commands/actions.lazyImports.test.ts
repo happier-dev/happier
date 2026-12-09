@@ -111,7 +111,9 @@ describe('Action command loading', () => {
       let enrollmentLoads = 0;
       let externalActionApiLoads = 0;
       let preCredentialLoads;
+      let settingsDecryptorLoads = 0;
       const hooks = registerHooks({ load(url, context, next) {
+        if (url.endsWith('/cli/src/settings/accountSettingsClient.ts')) settingsDecryptorLoads++;
         if (url.endsWith('/cli/actions/compileSingleCommand.ts')) builtInCompilerLoads++;
         if (url.endsWith('/cli/src/machines/managed/installationResponse.ts')) managedInstallationLoads++;
         if (/\\/packages\\/protocol\\/(?:src|dist)\\/actions\\/index\\.(?:ts|js)$/.test(url)) protocolActionsBarrelLoads++;
@@ -135,7 +137,7 @@ describe('Action command loading', () => {
           },
         });
         process.exitCode = 0;
-        console.log(JSON.stringify({ requests, intentReads, unrelatedLoads, heavyModuleLoads, approvalPromptLoads, builtInCompilerLoads, managedInstallationLoads, protocolActionsBarrelLoads, preCredentialLoads }));
+        console.log(JSON.stringify({ requests, intentReads, unrelatedLoads, heavyModuleLoads, approvalPromptLoads, builtInCompilerLoads, managedInstallationLoads, protocolActionsBarrelLoads, preCredentialLoads, settingsDecryptorLoads }));
       } finally {
         hooks.deregister();
         server.closeAllConnections();
@@ -151,7 +153,60 @@ describe('Action command loading', () => {
     expect(JSON.parse(envelope!), census).toMatchObject({ ok: true });
     expect(JSON.parse(census!)).toEqual({ requests: ['action.spec.get', 'action.invoke'], intentReads: 1, unrelatedLoads: 0, heavyModuleLoads: 1, approvalPromptLoads: 0,
       builtInCompilerLoads: 0, managedInstallationLoads: 0, protocolActionsBarrelLoads: 0,
-      preCredentialLoads: { enrollmentLoads: 0, externalActionApiLoads: 0 } });
+      preCredentialLoads: { enrollmentLoads: 0, externalActionApiLoads: 0 },
+      settingsDecryptorLoads: 0 });
+  }, 120_000);
+
+  it('resolves a live daemon control target without loading service management', async () => {
+    const repo = resolve(import.meta.dirname, '../../../../..');
+    const entry = resolve(repo, 'apps/cli/src/daemon/multiDaemon.ts');
+    const script = `
+      import { once } from 'node:events';
+      import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+      import { createServer } from 'node:http';
+      import { registerHooks } from 'node:module';
+      import { tmpdir } from 'node:os';
+      import { join } from 'node:path';
+      import { pathToFileURL } from 'node:url';
+      const home = await mkdtemp(join(tmpdir(), 'actions-daemon-target-load-'));
+      process.env.HAPPIER_HOME_DIR = home;
+      const controlToken = 'target-load-control';
+      const server = createServer((request, response) => {
+        if (request.url === '/ping' && request.headers['x-happier-daemon-token'] === controlToken) {
+          return response.end(JSON.stringify({ status: 'ok' }));
+        }
+        response.writeHead(401).end();
+      });
+      await once(server.listen(0, '127.0.0.1'), 'listening');
+      const serverDir = join(home, 'servers', 'fixture-home');
+      await mkdir(serverDir, { recursive: true });
+      const state = { pid: process.pid, httpPort: server.address().port, controlToken,
+        startedAt: Date.now(), startedWithCliVersion: 'test-cli' };
+      await writeFile(join(serverDir, 'daemon.state.json'), JSON.stringify(state));
+      let serviceCommandLoads = 0;
+      const hooks = registerHooks({ load(url, context, next) {
+        if (url.endsWith('/cli/src/daemon/service/cli.ts')) serviceCommandLoads++;
+        return next(url, context);
+      } });
+      try {
+        const { resolveLiveDaemonControlTargetForServer } = await import(pathToFileURL(${JSON.stringify(entry)}).href);
+        const target = await resolveLiveDaemonControlTargetForServer('fixture-home');
+        console.log(JSON.stringify({ target, serviceCommandLoads }));
+      } finally {
+        hooks.deregister();
+        server.closeAllConnections();
+        await new Promise(resolve => server.close(resolve));
+        await rm(home, { recursive: true, force: true });
+      }
+    `;
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      '--conditions=happier-source', '--import', resolve(repo, 'packages/cli-common/registerSourceRuntime.mjs'),
+      '--input-type=module', '-e', script,
+    ], { cwd: repo, env: { ...process.env, TSX_TSCONFIG_PATH: resolve(repo, 'apps/cli/tsconfig.json') } });
+    expect(JSON.parse(stdout.trim())).toEqual({
+      target: { pid: expect.any(Number), httpPort: expect.any(Number), controlToken: 'target-load-control' },
+      serviceCommandLoads: 0,
+    });
   }, 120_000);
 
   it('does not load the Protocol root or execution kernel for a cancelled inbox.get', async () => {

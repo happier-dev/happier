@@ -5,16 +5,14 @@ import { join } from 'node:path';
 
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import {
-  resolveActiveServerAuthReadiness,
-  type CredentialReadinessState,
-  type MachineRegistrationState,
+import type {
+  CredentialReadinessState,
+  MachineRegistrationState,
 } from '@/auth/resolveActiveServerAuthReadiness';
 import { configuration } from '@/configuration';
 import { resolveDaemonStartupSourceServiceManagedState } from '@/daemon/ownership/daemonOwnershipMetadata';
 import { DaemonLocallyPersistedStateSchema, inspectDaemonLockOwner, readSettings, reclaimDeadDaemonPublication } from '@/persistence';
 import { logger } from '@/ui/logger';
-import { resolveDaemonServiceInstallationSnapshotFromEnv } from '@/daemon/service/cli';
 import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { resolveDaemonStateCandidatePaths } from '@/daemon/ownership/daemonOwnershipPaths';
 import { buildDaemonControlHttpHeaders, DAEMON_CONTROL_TOKEN_HEADER } from '@/daemon/controlHttp';
@@ -292,36 +290,32 @@ async function readAuthTokenForServerId(serverId: string): Promise<string | null
 
 type ServerServiceInstallation = Readonly<{ installed: boolean; platform?: string; installedPath?: string }>;
 
-function resolveServiceInstallationSnapshot(
-  params: Readonly<{ serverId: string; serverUrl: string; targetMode: 'pinned' | 'default-following' }>,
-): ServerServiceInstallation {
-  const snapshot = resolveDaemonServiceInstallationSnapshotFromEnv({
-    processEnv: {
-      ...process.env,
-      HAPPIER_DAEMON_SERVICE_INSTANCE_ID: params.serverId,
-      HAPPIER_DAEMON_SERVICE_SERVER_URL: params.serverUrl,
-      HAPPIER_DAEMON_SERVICE_TARGET_MODE: params.targetMode,
-    },
-  });
-  return { installed: snapshot.installed, platform: snapshot.platform, installedPath: snapshot.installedPath };
-}
-
 /**
  * The background service that serves `serverId` on this computer: its own pinned service, else —
  * for the server this home's persisted selection names — the default-following service, which
  * follows that selection. Any other server has no service unless it has a pinned one.
  */
-function resolveServiceInstallationForServer(
+async function resolveServiceInstallationForServer(
   params: Readonly<{ serverId: string; serverUrl: string; persistedActiveServerId: string }>,
-): ServerServiceInstallation {
-  const pinned = resolveServiceInstallationSnapshot({ ...params, targetMode: 'pinned' });
+): Promise<ServerServiceInstallation> {
+  const { resolveDaemonServiceInstallationSnapshotFromEnv } = await import('@/daemon/service/cli');
+  const readSnapshot = (targetMode: 'pinned' | 'default-following'): ServerServiceInstallation => {
+    const snapshot = resolveDaemonServiceInstallationSnapshotFromEnv({
+      processEnv: {
+        ...process.env,
+        HAPPIER_DAEMON_SERVICE_INSTANCE_ID: params.serverId,
+        HAPPIER_DAEMON_SERVICE_SERVER_URL: params.serverUrl,
+        HAPPIER_DAEMON_SERVICE_TARGET_MODE: targetMode,
+      },
+    });
+    return { installed: snapshot.installed, platform: snapshot.platform, installedPath: snapshot.installedPath };
+  };
+  const pinned = readSnapshot('pinned');
   const serving = selectServingDaemonService([
     ...(pinned.installed ? [{ targetMode: 'pinned' as const }] : []),
     ...(params.serverId === params.persistedActiveServerId ? [{ targetMode: 'default-following' as const }] : []),
   ]);
-  return serving?.targetMode === 'default-following'
-    ? resolveServiceInstallationSnapshot({ ...params, targetMode: 'default-following' })
-    : pinned;
+  return serving?.targetMode === 'default-following' ? readSnapshot('default-following') : pinned;
 }
 
 export async function listDaemonStatusesForAllKnownServers(): Promise<DaemonStatusEntry[]> {
@@ -340,7 +334,8 @@ export async function listDaemonStatusesForAllKnownServers(): Promise<DaemonStat
   // The default-following service follows the persisted selection, never this invocation's `--server`.
   const persistedActiveServerId = sanitizeServerIdForFilesystem(settings.activeServerId ?? 'cloud', 'cloud');
   const activeReadinessPromise = activeServerId
-    ? resolveActiveServerAuthReadiness().catch(() => null)
+    ? import('@/auth/resolveActiveServerAuthReadiness')
+      .then(({ resolveActiveServerAuthReadiness }) => resolveActiveServerAuthReadiness().catch(() => null))
     : Promise.resolve(null);
 
   return await Promise.all(serverIds.map(async (serverId): Promise<DaemonStatusEntry> => {
@@ -367,7 +362,7 @@ export async function listDaemonStatusesForAllKnownServers(): Promise<DaemonStat
       && resolveDaemonStartupSourceServiceManagedState(state?.startupSource) === true;
     const staleStateFile = Boolean(state && presence?.status === 'not_running');
     const comparableKey = resolveComparableKey(serverUrl);
-    const serviceInstallation = resolveServiceInstallationForServer({ serverId, serverUrl, persistedActiveServerId });
+    const serviceInstallation = await resolveServiceInstallationForServer({ serverId, serverUrl, persistedActiveServerId });
     const accountId = token ? readAccountIdFromToken(token) : null;
     const machineId = resolveRegisteredMachineId(registration, accountId);
     const credentialState: CredentialReadinessState = token == null
