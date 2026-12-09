@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { accountSettingsParse, buildBackendTargetKey } from '@happier-dev/protocol';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { AGENTS_CORE } from '../../manifest.js';
 
@@ -297,6 +298,22 @@ describe('vendorResumePolicy', () => {
     ).toEqual({ eligible: true, vendorResumeId: 'conversation-1' });
   });
 
+  it('resumes a linked bundled Agent with its qualified routing id while rejecting a different contribution', () => {
+    const resumeWithLinkAgent = (agentId: string) => evaluateVendorResumeEligibility({
+      agentId: 'antigravity',
+      metadata: {
+        antigravitySessionId: 'conversation-1',
+        externalSessionV1: { ...antigravityLinkedSession, agentId },
+      },
+      linkedSessionCurrentAgent: currentAntigravityAgent,
+    });
+
+    expect(resumeWithLinkAgent(buildQualifiedPluginContributionKey(currentAntigravityAgent.identity)))
+      .toEqual({ eligible: true, vendorResumeId: 'conversation-1' });
+    expect(resumeWithLinkAgent(buildQualifiedPluginContributionKey({ pluginId: 'replacement.agent', localId: 'antigravity' })))
+      .toEqual({ eligible: false, reasonCode: 'linked_session_identity_unverified' });
+  });
+
   it('uses Pi released resume identity without interpreting provider descriptor details', () => {
     expect(
       evaluateVendorResumeEligibility({
@@ -544,6 +561,16 @@ describe('resolveVendorResumeIdFromSessionMetadata — external Agent identity',
     expect(
       resolveVendorResumeIdFromSessionMetadata('acme', externalDescriptorMetadata('other-native-1', 'other')),
     ).toBeNull();
+  });
+
+  it('attributes generic native state to the bundled Agent named by a qualified runtime descriptor', () => {
+    const descriptorFor = (pluginId: string) => externalDescriptorMetadata(' conversation-1 ',
+      buildQualifiedPluginContributionKey({ pluginId, localId: 'antigravity' }));
+
+    expect(resolveVendorResumeIdFromSessionMetadata('antigravity', descriptorFor('happier.agent.antigravity')))
+      .toBe(' conversation-1 ');
+    expect(resolveVendorResumeIdFromSessionMetadata('antigravity', descriptorFor('replacement.agent')))
+      .toBeNull();
   });
 
   it('keeps Agent-owned resume details opaque without a generic provider-descriptor reader', () => {

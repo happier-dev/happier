@@ -7,6 +7,7 @@ import type {
   PluginContributionIdentity,
 } from '@happier-dev/protocol/plugins/manifest';
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import { areSameAgentRoutingIdentity } from '../../agentRoutingIdentity.js';
 import type { AgentId } from '../../types.js';
 import { getAgentResumeConfig, isRuntimeCheckedExperimentalVendorResume } from '../../manifest.js';
 import { resolveAgentRuntimeControlSurfaceForSession } from './runtimeControlSurface.js';
@@ -56,11 +57,11 @@ export function isLinkedVendorResumeIdentityCurrent(input: Readonly<{
   if (!metadata) return false;
 
   const link = resolution.linkedSession;
-  if (link.agentId !== input.agentId) return false;
+  if (!areSameAgentRoutingIdentity(link.agentId, input.agentId)) return false;
 
   const persistedVendorResumeId = input.vendorResumeIdField
     ? metadata[input.vendorResumeIdField]
-    : resolveCanonicalNativeResumeId(input.agentId as AgentId, metadata);
+    : resolveCanonicalNativeResumeId(input.agentId, metadata);
   if (
     typeof persistedVendorResumeId !== 'string'
     || persistedVendorResumeId.trim().length === 0
@@ -86,11 +87,11 @@ export function isLinkedVendorResumeIdentityCurrent(input: Readonly<{
  * Canonical generic Session identity. The descriptor envelope only attributes
  * it to the current Agent; its opaque `agent` payload is never interpreted.
  */
-function resolveCanonicalNativeResumeId(agentId: AgentId, metadata: unknown): string | null {
+function resolveCanonicalNativeResumeId(agentId: string, metadata: unknown): string | null {
   const record = asRecord(metadata);
   if (!record) return null;
   const descriptor = readRuntimeDescriptorV1FromMetadata(record);
-  if (descriptor?.agentId !== agentId) return null;
+  if (!descriptor || !areSameAgentRoutingIdentity(descriptor.agentId, agentId)) return null;
   const identity = AgentNativeResumeIdentityV1Schema.safeParse(record.nativeResumeIdentityV1);
   return identity.success ? identity.data.vendorResumeId : null;
 }
