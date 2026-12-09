@@ -1,5 +1,6 @@
+import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { describe, expect, it, vi } from 'vitest';
-import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginInvocationContext, type PluginServices } from '@happier-dev/plugin-sdk';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import * as database from '@happier-dev/database-protocol';
@@ -8,7 +9,7 @@ import { localCaptureBackground } from './background.js';
 import { captureMigrations } from './store/capture.js';
 import { createCaptureSqliteFixture } from './testing/sqlite.js';
 import type { NormalizedMetricPoint } from './otlp/types.js';
-import { readKeyFlowWindow } from './health.js';
+import { readKeyFlowWindow, readKeyFlowWindows } from './health.js';
 import { runTelemetryCollector } from './telemetry/runner.js';
 
 function histogram(status: number, counts: string[]): NormalizedMetricPoint {
@@ -110,7 +111,7 @@ describe('published selected key-flow reads', () => {
                 view: 'overview', serverId: 'home', environmentId: 'app', serviceName: 'metrics-only', serviceVersion: 'v2',
                 since: 1_000, until: 2_000,
             };
-            const actionId = database.databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1);
+            const actionId = databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1);
             const readAt = fixture.queryRows.length;
             const result = await host.invokeAction(actionId, selection);
             const selectedRows = fixture.queryRows.slice(readAt);
@@ -162,7 +163,7 @@ describe('published selected key-flow reads', () => {
                     metric: { ...metric, bucketCounts: ['0', '0', '0'], count: '0' } },
                 { worktree: 'environment:unselected', kind: 'metric', metric },
             ]);
-            const result = await host.invokeAction(database.databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
+            const result = await host.invokeAction(databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
                 serverId: 'home', environmentIds: ['app', 'quiet', 'empty'], since: 1000, until: 2000,
                 measure: { kind: 'http', statistic: 'requests' },
             });
@@ -185,7 +186,7 @@ describe('published selected key-flow reads', () => {
             const spanReadsAt = fixture.statements.length;
             const queryRowsAt = fixture.queryRows.length;
             const mixed = database.TelemetryEnvironmentMetricsReadResultV1Schema.parse(await host.invokeAction(
-                database.databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
+                databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
                     serverId: 'home', environmentIds: ['app'], since: 1000, until: 2000,
                     measure: { kind: 'http', statistic: 'requests' },
                 }));
@@ -230,9 +231,13 @@ describe('published selected key-flow reads', () => {
                 serviceName: 'checkout', spanKind: 2, endpointMethod: 'POST', endpointRoute: '/returns', durationMs: 23 },
                 { id: 'earlier', worktree: 'environment:env', kind: 'span', source: 'otlp', at: 1400,
                     serviceName: 'checkout', spanKind: 2, endpointMethod: 'POST', endpointRoute: '/returns', durationMs: 11 }]);
-            expect(await readKeyFlowWindow(lease.runtime, { environmentId: 'env', serviceName: 'checkout', since: 1000, until: 2000,
-                measure: { kind: 'route', routes: [{ method: 'POST', route: '/returns' }], statistic: 'p95' } }))
-                .toMatchObject({ trend: [{ since: 1400, value: 11 }, { since: 1500, value: 23 }] });
+            const input = { environmentId: 'env', serviceName: 'checkout', since: 1000, until: 2000,
+                measure: { kind: 'route', routes: [{ method: 'POST', route: '/returns' }], statistic: 'p95' } } as const;
+            const chart = await readKeyFlowWindow(lease.runtime, input);
+            expect(chart).toMatchObject({ trend: [{ since: 1400, value: 11 }, { since: 1500, value: 23 }] });
+            // This local traffic fixture cannot read host pricing, which is only used for Spend.
+            const windows = await readKeyFlowWindows(lease.runtime, [input], {} as PluginInvocationContext);
+            expect(windows).toEqual([{ measurements: chart.measurements, routes: [], trend: [] }]);
         } finally { await lease.release(); fixture.close(); }
     });
     it('reads only sampled spans for the selected service version and routes', async () => {
@@ -310,7 +315,7 @@ describe('published selected key-flow reads', () => {
                 { worktree: 'environment:other', kind: 'metric', metric: good },
             ]);
             fixture.statements.length = 0;
-            const result = await host.invokeAction(database.databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
+            const result = await host.invokeAction(databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
                 serverId: 'home', environmentId: 'env', serviceName: 'checkout', serviceVersion: 'v1', since: 1000, until: 2000,
                 measure: { kind: 'route', routes: [{ method: 'POST', route: '/checkout' }], statistic: 'errorRate' },
             });
@@ -328,7 +333,7 @@ describe('published selected key-flow reads', () => {
                     metric: { ...good, startTimeUnixNano: '3000000000', timeUnixNano: '4000000000' } },
             ]);
             const readHttp = (statistic: 'p95' | 'errorRate' | 'requests', serviceName = 'checkout') => host.invokeAction(
-                database.databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
+                databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
                     serverId: 'home', environmentId: 'env', serviceName, serviceVersion: 'v1', since: 1000, until: 2000,
                     measure: { kind: 'http', statistic },
                 });
@@ -343,11 +348,11 @@ describe('published selected key-flow reads', () => {
             expect(await readHttp('p95', 'quiet-service')).toMatchObject({ result: { status: 'unknown',
                 measurements: { completeness: 'unknown', reasons: ['no_traffic'] } }, trend: [] });
             const source = { kind: 'environment', serverId: 'home', environmentId: 'env' };
-            expect(await host.invokeAction(database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1), { source }))
+            expect(await host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1), { source }))
                 .toMatchObject({ ok: true, source, coverage: { lostObservations: 0 } });
             vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(2000);
             const check = (sourceInstanceId = 'health:environment:env') => host.invokeAction(
-                database.databaseActionLocalIdV1(database.TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1),
+                databaseActionLocalIdV1(database.TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1),
                 { sourceInstanceId, checkId: 'flow' }, { chosenMachine: { machineId: 'collector', installationId: 'installed' } });
             await expect(check('')).rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
             expect(readSource).not.toHaveBeenCalled();
@@ -367,7 +372,7 @@ describe('published selected key-flow reads', () => {
                 serviceName: 'checkout', serviceInstanceId: 'one', dimensions: {}, value: 2.5,
                 startTimeUnixNano: '0', timeUnixNano: '1500250000' };
             await lease.runtime.store.write([{ worktree: 'environment:env', kind: 'metric', metric: gauge }]);
-            expect(await host.invokeAction(database.databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
+            expect(await host.invokeAction(databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
                 serverId: 'home', environmentId: 'env', serviceName: 'checkout', since: 1000, until: 2000,
                 measure: { kind: 'runtime', metricName: gauge.name, statistic: 'latest' },
             })).toMatchObject({ result: { status: 'up', measurements: { value: 2.5 } }, trend: [{ since: 1500.25, until: 1500.25, value: 2.5 }] });
@@ -375,7 +380,7 @@ describe('published selected key-flow reads', () => {
                 serviceName: 'checkout', spanKind: 2, endpointMethod: 'POST', endpointRoute: '/returns', durationMs: 23 },
                 { id: 'returns-earlier', worktree: 'environment:env', kind: 'span', source: 'otlp', at: 1400,
                     serviceName: 'checkout', spanKind: 2, endpointMethod: 'POST', endpointRoute: '/returns', durationMs: 11 }]);
-            const readSample = () => host.invokeAction(database.databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
+            const readSample = () => host.invokeAction(databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
                 serverId: 'home', environmentId: 'env', serviceName: 'checkout', since: 1000, until: 2000,
                 measure: { kind: 'route', routes: [{ method: 'POST', route: '/returns' }], statistic: 'p95' },
             });
@@ -409,7 +414,7 @@ describe('published selected key-flow reads', () => {
             },
         });
         try {
-            const result = await host.invokeAction(database.databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
+            const result = await host.invokeAction(databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
                 serverId: 'home', environmentId: 'env', since: 1000, until: 2000,
                 measure: { kind: 'http', statistic: 'p95' },
             });

@@ -6,13 +6,12 @@ import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { DatabaseCaptureCostsReadResultV1Schema, TelemetryMetricsReadResultV1Schema, TELEMETRY_METRICS_READ_ACTION_ID_V1, TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1, TELEMETRY_KEY_FLOW_HEALTH_KIND_V1,
     type TelemetryEnvironmentMetricsReadInputV1, type TelemetryEnvironmentMetricsReadResultV1, type TelemetryMetricsReadResultV1 } from '@happier-dev/database-protocol';
-import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import {
     projectTelemetryMetricsActionReadResultV1,
     type TelemetryMetricsOverviewInputV1,
     type TelemetryMetricsOverviewResultV1,
 } from '@happier-dev/plugin-sdk/database';
-import { databaseActionMetadata } from '@happier-dev/plugin-sdk/actions';
+import { databaseActionLocalIdV1, databaseActionMetadata } from '@happier-dev/plugin-sdk/actions';
 import {
     APP_CALLS_SPEND_EVIDENCE_LABEL, appCallsPricingModelIds,
     projectAppCallsUsageV1 as projectDatabaseCaptureUsageV1,
@@ -33,7 +32,8 @@ type TrafficReadInput = Omit<KeyFlowReadInput, 'serverId' | 'measure' | 'service
     measure: Exclude<KeyFlowReadInput['measure'], { kind: 'spend' }> };
 export type TelemetryCapabilities = Awaited<ReturnType<PluginInvocationContext['services']['deploymentTelemetry']['readAssignments']>>[number]['capabilities'];
 export type KeyFlowWindow = Awaited<ReturnType<typeof readKeyFlowWindow>> & {
-    usage?: NonNullable<TelemetryMetricsReadResultV1['usage']> };
+    usage?: NonNullable<TelemetryMetricsReadResultV1['usage']>;
+};
 
 /** Consume the collector's admitted selection; spend does not require the Metrics capability. */
 export function keyFlowCapabilityDisabledReason(measure: KeyFlowReadInput['measure'], capabilities: TelemetryCapabilities) {
@@ -156,7 +156,7 @@ export async function readKeyFlowWindows(runtime: CaptureRuntime, inputs: readon
     const windows = costReads.filter(read => read !== undefined);
     const pricing = windows.length ? await loadCaptureCostPricingContext(context, appCallsPricingModelIds(windows)) : undefined;
     return Promise.all(inputs.map(async (input, index): Promise<KeyFlowWindow> => {
-        if (input.measure.kind !== 'spend') return readKeyFlowWindow(runtime, { ...input, measure: input.measure });
+        if (input.measure.kind !== 'spend') return readKeyFlowWindow(runtime, { ...input, measure: input.measure }, false);
         const read = costReads[index]!;
         return projectKeyFlowSpend(input, input.measure.costMode, read, pricing!);
     }));
