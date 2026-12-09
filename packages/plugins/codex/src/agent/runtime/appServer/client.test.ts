@@ -1,6 +1,7 @@
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -807,6 +808,53 @@ describe('createCodexAppServerClient', () => {
             if (configured) await expect(client.readRuntimeSqliteHome?.()).resolves.toBe(sqliteHome);
             else await expect(client.readRuntimeSqliteHome?.()).resolves.toBeUndefined();
         } finally { await client.dispose(); }
+    });
+
+    it.each(['thread/resume', 'thread/fork'])('repairs the daemon’s effective rollout index before dispatching %s', async threadMethod => {
+        const codexHome = join(osBoundary.home, 'materialized-home');
+        const sqliteHome = join(osBoundary.home, 'native-store');
+        const threadId = '019fea40-8040-7d00-9b7e-9b8f3b5cfca8';
+        const rolloutName = `rollout-2026-09-07T12-00-00-${threadId}.jsonl`;
+        const rolloutDirectory = join(codexHome, 'sessions', '2026', '09', '07');
+        const rolloutPath = join(rolloutDirectory, rolloutName);
+        const databasePath = join(sqliteHome, 'state_5.sqlite');
+        await mkdir(rolloutDirectory, { recursive: true });
+        await mkdir(sqliteHome);
+        await writeFile(rolloutPath, JSON.stringify({ type: 'session_meta', payload: { id: threadId } }) + '\n');
+        const database = new DatabaseSync(databasePath);
+        try {
+            database.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL)');
+            database.prepare('INSERT INTO threads (id, rollout_path) VALUES (?, ?)')
+                .run(threadId, join(osBoundary.home, 'removed-generation', rolloutName));
+        } finally {
+            database.close();
+        }
+
+        let pathAtDispatch: unknown;
+        const capture = createCapturingExec({ async request(method): Promise<JsonValue> {
+            if (method === 'configRequirements/read') return { requirements: null };
+            if (method === 'config/read') return { config: { sqlite_home: sqliteHome } };
+            if (method !== threadMethod) return {};
+            const index = new DatabaseSync(databasePath);
+            try {
+                pathAtDispatch = index.prepare('SELECT rollout_path FROM threads WHERE id = ?').get(threadId)?.rollout_path;
+                return { thread: { id: threadId } };
+            } finally {
+                index.close();
+            }
+        } });
+        const client = await createCodexNativeAppServerClient({
+            exec: capture.exec,
+            cwd: codexHome,
+            processEnv: { CODEX_HOME: codexHome, CODEX_SQLITE_HOME: join(osBoundary.home, 'decoy-store') },
+            transport: { kind: 'daemonProxy' },
+        });
+        try {
+            await expect(client.request(threadMethod, { threadId })).resolves.toEqual({ thread: { id: threadId } });
+            expect(pathAtDispatch).toBe(rolloutPath);
+        } finally {
+            await client.dispose();
+        }
     });
 
     it('connects an explicit native socket through the managed host without another native server launch', async () => {

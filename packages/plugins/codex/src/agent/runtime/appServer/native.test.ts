@@ -7,7 +7,6 @@ import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import {
   assertAgentSessionRealtimeRuntime as assertExperimentalAgentSessionRealtimeRuntime,
   type AgentSessionRealtimeConversation,
@@ -102,6 +101,12 @@ function createAppServerSession(): Readonly<{
   };
 }
 
+const nativeSessionWorkState: AgentSessionRuntimeContext['workState'] = {
+  publisher: () => ({
+    publish: async ({ sourceSequence }) => ({ status: 'applied', revision: 'fixture-plan', sourceSequence }),
+  }),
+};
+
 function createConnectedAccountsFixture() {
   let listener: (() => void | Promise<void>) | null = null;
   return {
@@ -157,7 +162,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
           connectedAccounts: createConnectedAccountsFixture(),
         },
         session: { id: 'session-1', services: {} },
-        workState: { publisher: () => ({ publish: async () => ({ status: 'applied', revision: 'fixture-plan' }) }) },
+        workState: nativeSessionWorkState,
         ui: { title: { set: vi.fn(async () => undefined) } },
       } as unknown as AgentSessionRuntimeContext;
 
@@ -193,6 +198,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
         connectedAccounts: createConnectedAccountsFixture(),
       },
       session: { id: 'session-1', services: {} },
+      workState: nativeSessionWorkState,
       ui: { title: { set: vi.fn(async () => undefined) } },
     } as unknown as AgentSessionRuntimeContext;
 
@@ -316,6 +322,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
         connectedAccounts: createConnectedAccountsFixture(),
       },
       session: { id: 'session-1', services: {} },
+      workState: nativeSessionWorkState,
       ui: { title: { set: vi.fn(async () => undefined) } },
     } as unknown as AgentSessionRuntimeContext;
 
@@ -340,6 +347,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
         connectedAccounts: createConnectedAccountsFixture(),
       },
       session: { id: 'session-1', services: {} },
+      workState: nativeSessionWorkState,
       ui: { title: { set: vi.fn(async () => undefined) } },
     } as unknown as AgentSessionRuntimeContext;
 
@@ -361,67 +369,6 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
     );
   });
 
-  it('reconciles the exact stale shared SQLite path before app-server resume', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'happier-codex-native-resume-'));
-    try {
-      const codexHome = join(root, 'materialized-home');
-      const sqliteHome = join(root, 'shared-state');
-      const providerSessionId = '019fea40-8040-7d00-9b7e-9b8f3b5cfca8';
-      const rolloutDirectory = join(codexHome, 'sessions', '2026', '09', '07');
-      const rolloutPath = join(
-        rolloutDirectory,
-        `rollout-2026-09-07T12-00-00-${providerSessionId}.jsonl`,
-      );
-      await mkdir(rolloutDirectory, { recursive: true });
-      await mkdir(sqliteHome, { recursive: true });
-      await writeFile(rolloutPath, '{}\n', 'utf8');
-      const databasePath = join(sqliteHome, 'state_5.sqlite');
-      const database = new DatabaseSync(databasePath);
-      database.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL)');
-      database
-        .prepare('INSERT INTO threads (id, rollout_path) VALUES (?, ?)')
-        .run(providerSessionId, join(root, 'removed-generation', 'rollout.jsonl'));
-      database.close();
-
-      const appServer = createAppServerSession();
-      runtimeModuleMocks.createCodexAppServerRuntime.mockReturnValueOnce(appServer.runtime);
-      runtimeModuleMocks.startCodexAppServerRuntime.mockImplementationOnce(async () => {
-        const verificationDatabase = new DatabaseSync(databasePath);
-        try {
-          const row = verificationDatabase
-            .prepare('SELECT rollout_path FROM threads WHERE id = ?')
-            .get(providerSessionId) as { rollout_path?: unknown } | undefined;
-          expect(row?.rollout_path).toBe(rolloutPath);
-        } finally {
-          verificationDatabase.close();
-        }
-      });
-      const context = {
-        signal: new AbortController().signal,
-        services: {
-          logger: { debug: vi.fn() },
-          sessions: { current: { media: { registerSourceRoot: vi.fn() } } },
-          connectedAccounts: createConnectedAccountsFixture(),
-        },
-        session: { id: 'session-1', services: {} },
-        ui: { title: { set: vi.fn(async () => undefined) } },
-      } as unknown as AgentSessionRuntimeContext;
-
-      await openCodexNativeAppServerSession({
-        kind: 'resume',
-        sessionId: 'session-1',
-        cwd: root,
-        providerSessionId,
-        launchEnvironment: {
-          values: { CODEX_HOME: codexHome, CODEX_SQLITE_HOME: sqliteHome },
-          unset: [],
-        },
-      }, context);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
   it('lets tracked native-fork initialization run until Codex settles or the operation is cancelled', async () => {
     const appServer = createAppServerSession();
     runtimeModuleMocks.createCodexAppServerRuntime.mockReturnValueOnce(appServer.runtime);
@@ -430,12 +377,13 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       signal: controller.signal,
       services: {
         exec: { readEnvironment: () => ({}) },
-        logger: { debug: vi.fn() },
+        logger: { debug: vi.fn(), warn: vi.fn() },
         sessions: { current: { media: { registerSourceRoot: vi.fn() } } },
         connectedAccounts: createConnectedAccountsFixture(),
       },
       session: { id: 'session-1', services: {} },
       ui: { title: { set: vi.fn(async () => undefined) } },
+      workState: nativeSessionWorkState,
     } as unknown as AgentSessionRuntimeContext;
 
     await openCodexNativeAppServerSession({
@@ -518,6 +466,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
         connectedAccounts: createConnectedAccountsFixture(),
       },
       session: { id: 'session-1', services: {} },
+      workState: nativeSessionWorkState,
       ui: { title: { set: vi.fn(async () => undefined) } },
     } as unknown as AgentSessionRuntimeContext;
 
@@ -574,6 +523,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
         connectedAccounts: createConnectedAccountsFixture(),
       },
       session: { id: 'session-1', services: {} },
+      workState: nativeSessionWorkState,
       ui: { title: { set: vi.fn(async () => undefined) } },
     } as unknown as AgentSessionRuntimeContext;
 
@@ -616,6 +566,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
         connectedAccounts: createConnectedAccountsFixture(),
       },
       session: { id: 'session-1', services: {} },
+      workState: nativeSessionWorkState,
       ui: { title: { set: vi.fn(async () => undefined) } },
     } as unknown as AgentSessionRuntimeContext;
 
