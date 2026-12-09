@@ -16,6 +16,7 @@ import {
   type ActionSpec,
   type ActionSurfaces,
 } from './actionSpecs.js';
+import { getCachedActionSpecDeclaration } from './actionSpecNormalization.js';
 import {
   actionInputOptionValueSearchText,
   type ActionInputOptionValue,
@@ -63,25 +64,7 @@ type SearchableActionDefinition = Readonly<{
 type SearchableActionInputOption = NonNullable<ActionInputFieldHint['options']>[number];
 
 export function actionSearchText(spec: SearchableActionDefinition): string {
-  const fieldText = Array.isArray(spec.inputHints?.fields)
-    ? spec.inputHints.fields
-        .flatMap((field) => [
-          field.path,
-          field.title,
-          field.description ?? '',
-          field.widget,
-          ...(Array.isArray(field.options)
-            ? field.options.flatMap((option: SearchableActionInputOption) => [
-              actionInputOptionValueSearchText(option.value),
-              option.label,
-              option.description ?? '',
-            ])
-            : []),
-        ])
-        .join(' ')
-    : '';
-
-  return [
+  const parts: string[] = [
     spec.id,
     spec.title,
     spec.description ?? '',
@@ -91,14 +74,75 @@ export function actionSearchText(spec: SearchableActionDefinition): string {
     spec.bindings?.mcpToolName ?? '',
     spec.bindings?.sdkMethod ?? '',
     spec.bindings?.rpcMethod ?? '',
-    ...(Array.isArray(spec.bindings?.rpcMethodAliases)
-      ? spec.bindings.rpcMethodAliases.filter((alias): alias is string => typeof alias === 'string')
-      : []),
-    ...(spec.slash?.tokens ?? []),
-    fieldText,
-  ]
-    .join(' ')
-    .toLowerCase();
+  ];
+  const rpcAliases = spec.bindings?.rpcMethodAliases;
+  if (Array.isArray(rpcAliases)) {
+    for (const alias of rpcAliases) {
+      if (typeof alias === 'string') parts.push(alias);
+    }
+  }
+  const slashTokens = spec.slash?.tokens;
+  if (Array.isArray(slashTokens)) {
+    for (const token of slashTokens) parts.push(token);
+  }
+  const fields = spec.inputHints?.fields;
+  if (Array.isArray(fields)) {
+    for (const field of fields) {
+      parts.push(field.path, field.title, field.description ?? '', field.widget);
+      if (Array.isArray(field.options)) {
+        for (const option of field.options as readonly SearchableActionInputOption[]) {
+          parts.push(
+            actionInputOptionValueSearchText(option.value),
+            option.label,
+            option.description ?? '',
+          );
+        }
+      }
+    }
+  }
+  return parts.join(' ').toLowerCase();
+}
+
+function readSearchInputHints(
+  spec: ActionSpec,
+  surface: ActionCatalogSurfaceParams['surface'],
+): ActionSpec['inputHints'] {
+  const bindingSurface = resolveActionCatalogBindingSurface(surface);
+  const apiBinding = bindingSurface === 'api' ? spec.surfaceBindings?.api : undefined;
+  const toolBinding = bindingSurface && bindingSurface !== 'api' ? spec.surfaceBindings?.[bindingSurface] : undefined;
+  for (const candidate of [toolBinding, apiBinding, spec]) {
+    if (!candidate) continue;
+    const descriptor = Object.getOwnPropertyDescriptor(candidate, 'inputHints');
+    if (!descriptor) continue;
+    if (!descriptor.get) {
+      if (descriptor.value !== undefined) return descriptor.value as ActionSpec['inputHints'];
+      continue;
+    }
+    // Avoid hydrating lazy inputHints/contextualDefaults getters (which compile
+    // Zod -> JSON Schema across the entire catalog) just to build search text.
+    const declaration = getCachedActionSpecDeclaration(spec.id);
+    if (declaration) {
+      const declApi = bindingSurface === 'api' ? declaration.surfaceBindings?.api : undefined;
+      const declTool = bindingSurface && bindingSurface !== 'api' ? declaration.surfaceBindings?.[bindingSurface] : undefined;
+      return declTool?.inputHints ?? declApi?.inputHints ?? declaration.inputHints;
+    }
+    return candidate.inputHints;
+  }
+  return undefined;
+}
+
+function readActionSpecSearchText(
+  spec: ActionSpec,
+  surface: ActionCatalogSurfaceParams['surface'],
+): string {
+  return actionSearchText({
+    id: spec.id,
+    title: spec.title,
+    description: spec.description,
+    bindings: spec.bindings,
+    slash: spec.slash,
+    inputHints: readSearchInputHints(spec, surface),
+  });
 }
 
 type ActionCatalogSurfaceParams = Readonly<{
@@ -447,10 +491,12 @@ export function searchSerializedActionSpecs(
   specs: readonly ActionSpec[],
   params?: Readonly<{ query?: string | null; limit?: number | null }>,
 ): readonly SerializedActionSpec[] {
-  return searchActionDefinitionSummaryCandidates(specs.map(spec => {
-    const definition = serializeActionSpecMetadata(spec);
-    return { definition, project: () => projectSerializedActionOutput(definition, spec) };
-  }), params);
+  return searchActionDefinitionSummaryCandidates(specs.map((spec) => ({
+    id: spec.id,
+    title: spec.title,
+    readSearchText: () => readActionSpecSearchText(spec, undefined),
+    project: () => serializeActionSpec(spec),
+  })), params);
 }
 
 function actionDefinitionToSummary(definition: ActionDefinitionSummaryV1, includeOutputSchema = true): ActionDefinitionSummaryV1 {
@@ -584,7 +630,7 @@ function getHostActionSearchSummary(
   const readFullDefinition = () => fullDefinition ??= Object.freeze(
     serializeActionSpecMetadata(spec, params),
   );
-  const readSearchText = () => searchText ??= actionSearchText(readFullDefinition());
+  const readSearchText = () => searchText ??= readActionSpecSearchText(spec, params.surface);
   const projectFull = () => projectedFull ??= Object.freeze(
     projectSerializedActionOutput(readFullDefinition(), spec, { ...params, includeOutputSchema: true }),
   );
