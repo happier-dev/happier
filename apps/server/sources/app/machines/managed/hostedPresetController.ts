@@ -722,6 +722,8 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
         if (hostedPresetFacts.funding.kind !== 'happierCredits' || !isSandboxPoolEnabled(process.env)) {
             throw new ManagedMachineError('acquisition_disabled');
         }
+        // Pool-billed sandboxes hold one HostedSandboxLease per ManagedMachine; never reuse a stopped Machine unbilled.
+        return null;
     }
     const account = await tx.account.findUnique({ where: { id: input.requesterAccountId }, select: { status: true } });
     if (account?.status !== 'active') throw new ManagedMachineError('permission_denied');

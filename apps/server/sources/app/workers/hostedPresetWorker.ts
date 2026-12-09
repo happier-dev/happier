@@ -14,8 +14,8 @@ import {
     beginHostedSandboxLeaseInTx,
     recordHostedSandboxResourceInTx,
     reserveHostedSandboxLease,
+    resolveSandboxResourceTier,
     SandboxCreditError,
-    type SandboxResourceTier,
 } from '@/app/sandboxes/sandboxLedger';
 import { AcquireResultV1Schema, SharedSavedSecretRefV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
@@ -60,34 +60,10 @@ export type HostedPresetSandboxProvisioner = (input: Readonly<{
 }>) => Promise<Omit<Parameters<typeof enrollHostedPresetSandboxInTx>[1], 'job' | 'managedId'>>;
 
 const hostedLifecyclePageSize = 32;
-
-const sandboxSizeAliasToTier: Readonly<Record<string, SandboxResourceTier>> = {
-    small: 'standard_2vcpu_4gb',
-    standard: 'large_4vcpu_8gb',
-    large: '8vcpu_16gb',
-    xlarge: '16vcpu_32gb',
-    standard_2vcpu_4gb: 'standard_2vcpu_4gb',
-    large_4vcpu_8gb: 'large_4vcpu_8gb',
-    '8vcpu_16gb': '8vcpu_16gb',
-    '16vcpu_32gb': '16vcpu_32gb',
-};
+const DEFAULT_HOSTED_SANDBOX_MAX_LEASE_SECONDS = 3600;
 
 function resolveHostedSandboxProviderId(pluginId: string): string {
     return pluginId.startsWith('happier.machine.') ? pluginId.slice('happier.machine.'.length) : pluginId;
-}
-
-function resolveHostedSandboxResourceTier(choices: Readonly<Record<string, unknown>>): SandboxResourceTier {
-    const candidate = typeof choices.resourceTier === 'string' ? choices.resourceTier
-        : typeof choices.size === 'string' ? choices.size : undefined;
-    if (candidate && Object.hasOwn(sandboxSizeAliasToTier, candidate)) {
-        return sandboxSizeAliasToTier[candidate]!;
-    }
-    return 'standard_2vcpu_4gb';
-}
-
-function resolveHostedSandboxMaxLeaseSeconds(choices: Readonly<Record<string, unknown>>, fallback = 3600): number {
-    const candidate = choices.timeoutSeconds;
-    return typeof candidate === 'number' && Number.isSafeInteger(candidate) && candidate > 0 ? candidate : fallback;
 }
 
 function extractHostedSandboxProviderResourceId(nativeResource: unknown, fallback: string): string {
@@ -126,7 +102,11 @@ function resolveHostedSandboxPoolPolicy(
             providerRates = {};
         }
     }
-    return { globalDailyLimitUsd, providerRates, maxLeaseSeconds: options?.maxLeaseSeconds ?? 3600 };
+    const maxLeaseSeconds = options?.maxLeaseSeconds ?? DEFAULT_HOSTED_SANDBOX_MAX_LEASE_SECONDS;
+    if (!Number.isSafeInteger(maxLeaseSeconds) || maxLeaseSeconds <= 0) {
+        throw new SandboxCreditError('lease_unavailable');
+    }
+    return { globalDailyLimitUsd, providerRates, maxLeaseSeconds };
 }
 
 function readHostedLifecyclePage(homeId: string, after?: string, machineIds?: readonly string[]) {
@@ -338,9 +318,23 @@ async function runHostedLifecycleSweep(input: Readonly<{
     do {
         const page = await readHostedLifecyclePage(input.homeId, after, input.machineIds);
         const now = Date.now();
+        const leaseNow = (input.now ?? (() => new Date()))().getTime();
+        const activeStartIds = page
+            .filter(row => row.desired === 'start' && row.enrolledMachine !== null)
+            .map(row => row.id);
+        const activeLeaseExpiryByManagedId = activeStartIds.length > 0
+            ? new Map((await db.hostedSandboxLease.findMany({
+                where: {
+                    managedMachineId: { in: activeStartIds },
+                    status: { in: ['reserved', 'running'] },
+                },
+                select: { managedMachineId: true, expiresAt: true },
+            })).map(lease => [lease.managedMachineId, lease.expiresAt.getTime()] as const))
+            : null;
         type RowPlan = {
             row: HostedLifecycleRow;
-            decision: { kind: 'delete' } | ReturnType<typeof decideHostedMachineLifecycle>;
+            decision: { kind: 'delete' } | { kind: 'stop' } | ReturnType<typeof decideHostedMachineLifecycle>;
+            leaseWakeAt?: number;
         };
         const plans: RowPlan[] = [];
         const deleteIds: string[] = [];
@@ -355,11 +349,22 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     ? { kind: 'idle' as const, since: machine.managedActivityIdleSince.getTime() }
                     : machine.managedActivityKind === 'busy' || machine.managedActivityKind === 'unknown'
                         ? { kind: machine.managedActivityKind } : null;
-                const decision = row.desired === 'delete' ? { kind: 'delete' as const }
+                let decision: RowPlan['decision'] = row.desired === 'delete' ? { kind: 'delete' as const }
                     : decideHostedMachineLifecycle({ now, createdAt: row.createdAt.getTime(),
                         active: machine.active, lastActiveAt: machine.lastActiveAt?.getTime() ?? null,
                         activity, retention, presenceTimeoutMs });
-                plans.push({ row, decision });
+                let leaseWakeAt: number | undefined;
+                if (row.desired === 'start' && decision.kind !== 'delete') {
+                    const leaseExpiresAt = activeLeaseExpiryByManagedId?.get(row.id);
+                    if (leaseExpiresAt !== undefined) {
+                        if (leaseNow >= leaseExpiresAt) {
+                            decision = { kind: 'stop' as const };
+                        } else {
+                            leaseWakeAt = now + (leaseExpiresAt - leaseNow);
+                        }
+                    }
+                }
+                plans.push({ row, decision, leaseWakeAt });
                 if (decision.kind === 'delete') deleteIds.push(row.id);
                 else if (row.desired === 'start' && row.presetId && decision.kind !== 'stop'
                     && isMachineReachableV1({ machine: serializeMachinePresence(machine) })) {
@@ -386,7 +391,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 select: { id: true },
             })).map(run => run.id))
             : null;
-        await Promise.all(plans.map(async ({ row, decision }) => {
+        await Promise.all(plans.map(async ({ row, decision, leaseWakeAt }) => {
             if (input.signal.aborted) return;
             try {
                 if (decision.kind === 'delete') {
@@ -448,6 +453,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     }
                 }
                 consider(decision.nextAt);
+                consider(leaseWakeAt);
                 const scheduledRenewal = input.nextRenewAt.get(row.id);
                 if (scheduledRenewal !== undefined && scheduledRenewal > now) {
                     if (Number.isFinite(scheduledRenewal)) consider(scheduledRenewal);
@@ -803,9 +809,9 @@ export function startHostedPresetWorker(options: Readonly<{
                                 accountId: job.requesterAccountId,
                                 managedMachineId: admitted.machine.id,
                                 provider: resolveHostedSandboxProviderId(launch.provider.pluginId),
-                                resourceTier: resolveHostedSandboxResourceTier(launch.choices),
+                                resourceTier: resolveSandboxResourceTier(launch.choices.resourceTier ?? launch.choices.size),
                                 now: clockNow(),
-                                maxLeaseSeconds: resolveHostedSandboxMaxLeaseSeconds(launch.choices, poolPolicy.maxLeaseSeconds),
+                                maxLeaseSeconds: poolPolicy.maxLeaseSeconds,
                                 globalDailyLimitUsd: poolPolicy.globalDailyLimitUsd,
                                 providerRates: poolPolicy.providerRates,
                             });
@@ -829,25 +835,26 @@ export function startHostedPresetWorker(options: Readonly<{
                     });
                     if (reservedLease) {
                         const currentLease = await tx.hostedSandboxLease.findUnique({ where: { id: reservedLease.id } });
-                        if (currentLease && currentLease.status === 'reserved') {
-                            const providerResourceId = currentLease.providerResourceId
-                                ?? extractHostedSandboxProviderResourceId(provisioned.nativeResource, admitted.machine.id);
-                            if (currentLease.providerResourceId === null) {
-                                await recordHostedSandboxResourceInTx(tx, {
-                                    leaseId: reservedLease.id,
-                                    fenceToken: reservedLease.fenceToken,
-                                    providerResourceId,
-                                    resource: provisioned.nativeResource,
-                                });
-                            }
-                            await beginHostedSandboxLeaseInTx(tx, {
+                        if (!currentLease || currentLease.status !== 'reserved' || currentLease.fenceToken !== reservedLease.fenceToken) {
+                            throw new SandboxCreditError('lease_unavailable');
+                        }
+                        const providerResourceId = currentLease.providerResourceId
+                            ?? extractHostedSandboxProviderResourceId(provisioned.nativeResource, admitted.machine.id);
+                        if (currentLease.providerResourceId === null) {
+                            await recordHostedSandboxResourceInTx(tx, {
                                 leaseId: reservedLease.id,
                                 fenceToken: reservedLease.fenceToken,
                                 providerResourceId,
                                 resource: provisioned.nativeResource,
-                                startedAt: clockNow(),
                             });
                         }
+                        await beginHostedSandboxLeaseInTx(tx, {
+                            leaseId: reservedLease.id,
+                            fenceToken: reservedLease.fenceToken,
+                            providerResourceId,
+                            resource: provisioned.nativeResource,
+                            startedAt: clockNow(),
+                        });
                     }
                 });
             } else if (admitted.replayed && admitted.machine.desired === 'start' && admitted.machine.observation?.power === 'stopped') {

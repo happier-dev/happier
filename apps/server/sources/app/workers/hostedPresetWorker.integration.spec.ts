@@ -433,7 +433,8 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
                         ...(scenario === 'pool-disabled' || scenario === 'pool-enabled-without-lease'
                             ? { funding: { kind: 'happierCredits', meter: 'awakeSeconds' } } : {}),
                         launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'sandbox' },
-                            schemaVersion: 1, name: 'E2B sandbox', choices: { templateId: 'base', timeoutSeconds: 300 } },
+                            schemaVersion: 1, name: 'E2B sandbox', choices: { templateId: 'base', timeoutSeconds: 300,
+                                ...(scenario === 'pool-enabled-without-lease' ? { size: 'small' } : {}) } },
                     } }, recipients: [],
                 } });
             expect(saved.statusCode, saved.body).toBe(200);

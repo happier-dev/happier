@@ -42,7 +42,15 @@ async function createCreditsHostedPreset(input: Readonly<{
     presetId: string;
     effect: 'stop' | 'delete';
     timeoutSeconds?: number;
+    size?: unknown;
+    resourceTier?: unknown;
+    omitSize?: boolean;
 }>) {
+    const sizeChoices = input.omitSize
+        ? {}
+        : input.resourceTier !== undefined
+            ? { resourceTier: input.resourceTier }
+            : { size: input.size ?? 'small' };
     const app = createAuthenticatedTestApp();
     machinesRoutes(app);
     await app.ready();
@@ -68,7 +76,7 @@ async function createCreditsHostedPreset(input: Readonly<{
                             provider: { pluginId: 'happier.machine.e2b', localId: 'sandbox' },
                             schemaVersion: 1,
                             name: 'Credits E2B Sandbox',
-                            choices: { templateId: 'base', timeoutSeconds: input.timeoutSeconds ?? 3600 },
+                            choices: { templateId: 'base', timeoutSeconds: input.timeoutSeconds ?? 3600, ...sizeChoices },
                         },
                     },
                 },
@@ -343,6 +351,249 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
                 .toMatchObject({ state: 'failed', errorCode: 'insufficient_credits' });
             expect(await db.automationRun.findUniqueOrThrow({ where: { id: breakerRun.id } }))
                 .toMatchObject({ state: 'failed', errorCode: 'spend_limit_reached' });
+        } finally {
+            await worker.stop();
+        }
+    });
+
+    it('H1: does not reuse a hibernated happierCredits Machine unbilled; next Run reserves a fresh lease or refuses', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        // Enough for two small 1h holds (500 each = 1000), not three
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant:${account.id}`,
+            accountId: account.id,
+            kind: 'included',
+            credits: 1_000,
+        }));
+
+        const presetId = randomUUID();
+        await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'stop' });
+        const { run: firstRun } = await admitRunForPreset(account.id, presetId);
+
+        let clockMs = Date.parse('2026-12-09T10:00:00Z');
+        const provisionSpy = vi.fn(async ({ managed }: { managed: { id: string } }) => ({
+            nativeResource: { sandboxId: `sbx-${managed.id}` },
+            installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+        }));
+        const wakeStoppedSpy = vi.fn(async () => undefined);
+        const stopSpy = vi.fn(async () => undefined);
+        const onError = vi.fn();
+
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            sandboxPool: {
+                globalDailyLimitUsd: 5,
+                providerRates: { e2b: 0.4 },
+                now: () => new Date(clockMs),
+            },
+            provisionSandbox: provisionSpy,
+            wakeStoppedMachine: wakeStoppedSpy,
+            stopHostedMachine: stopSpy,
+            onError,
+        });
+
+        try {
+            await worker.settled();
+            expect(provisionSpy).toHaveBeenCalledTimes(1);
+            const firstManaged = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+
+            // Hibernate the first Machine after 10 minutes idle
+            clockMs += 10 * 60_000;
+            const idleSince = new Date(Date.now() - 120_000);
+            await db.managedMachine.update({ where: { id: firstManaged.id }, data: { createdAt: idleSince } });
+            await db.machine.update({
+                where: { id: firstManaged.enrolledMachineId! },
+                data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: idleSince },
+            });
+            await db.automationRun.update({ where: { id: firstRun.id }, data: { state: 'succeeded', finishedAt: new Date() } });
+
+            worker.wake();
+            await worker.settled();
+            expect(stopSpy).toHaveBeenCalledTimes(1);
+            expect((await db.managedMachine.findUniqueOrThrow({ where: { id: firstManaged.id } })).desired).toBe('stop');
+            expect((await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: firstManaged.id } })).status).toBe('hibernated');
+
+            // Second Run must NOT wake/reuse the hibernated Machine unbilled; it must reserve a fresh lease & provision
+            const { run: secondRun } = await admitRunForPreset(account.id, presetId);
+            worker.wake();
+            await worker.settled();
+
+            expect(wakeStoppedSpy).not.toHaveBeenCalled();
+            expect(provisionSpy).toHaveBeenCalledTimes(2);
+            const allLeases = await db.hostedSandboxLease.findMany({ where: { accountId: account.id }, orderBy: { createdAt: 'asc' } });
+            expect(allLeases).toHaveLength(2);
+            expect(allLeases[1]!.status).toBe('running');
+            expect(allLeases[1]!.managedMachineId).not.toBe(firstManaged.id);
+            expect(onError).not.toHaveBeenCalled();
+
+            // Third Run with insufficient remaining credits must refuse cleanly (never wake hibernated Machine)
+            await db.automationRun.update({ where: { id: secondRun.id }, data: { state: 'succeeded', finishedAt: new Date() } });
+            const { run: thirdRun } = await admitRunForPreset(account.id, presetId);
+            worker.wake();
+            await worker.settled();
+
+            expect(wakeStoppedSpy).not.toHaveBeenCalled();
+            expect(provisionSpy).toHaveBeenCalledTimes(2);
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: thirdRun.id } }))
+                .toMatchObject({ state: 'failed', errorCode: 'insufficient_credits' });
+        } finally {
+            await worker.stop();
+        }
+    });
+
+    it('H2: ignores requester timeoutSeconds=1 for reservation and stops+settles running Machine when lease expires', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant:${account.id}`,
+            accountId: account.id,
+            kind: 'included',
+            credits: 2_000,
+        }));
+
+        const presetId = randomUUID();
+        // Requester maliciously specifies timeoutSeconds: 1
+        await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'stop', timeoutSeconds: 1 });
+        await admitRunForPreset(account.id, presetId);
+
+        let clockMs = Date.parse('2026-12-09T10:00:00Z');
+        const stopSpy = vi.fn(async () => undefined);
+
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            sandboxPool: {
+                globalDailyLimitUsd: 5,
+                providerRates: { e2b: 0.4 },
+                maxLeaseSeconds: 3600,
+                now: () => new Date(clockMs),
+            },
+            provisionSandbox: async ({ managed }) => ({
+                nativeResource: { sandboxId: `sbx-${managed.id}` },
+                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            }),
+            stopHostedMachine: stopSpy,
+            onError: error => { throw error; },
+        });
+
+        try {
+            await worker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            const lease = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } });
+
+            // Pool policy owns maxLeaseSeconds (3600s -> 500 millicredits for small), NOT requester timeoutSeconds=1
+            expect(lease.reservedCredits).toBe(500);
+            expect(lease.expiresAt).toEqual(new Date('2026-12-09T11:00:00Z'));
+
+            // Keep machine active & busy so idle retention would NOT stop it
+            await db.machine.update({
+                where: { id: managed.enrolledMachineId! },
+                data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'busy', managedActivityIdleSince: null },
+            });
+
+            // Advance clock past lease.expiresAt (1 hour + 1 second)
+            clockMs = Date.parse('2026-12-09T11:00:01Z');
+            worker.wake();
+            await worker.settled();
+
+            expect(stopSpy).toHaveBeenCalledTimes(1);
+            const settled = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } });
+            expect(settled).toMatchObject({
+                status: 'hibernated',
+                endedAt: new Date('2026-12-09T11:00:01Z'),
+            });
+            expect(settled.settledCredits).toBeGreaterThanOrEqual(500);
+            const debits = await db.sandboxCreditEntry.findMany({ where: { accountId: account.id, kind: 'adjustment' } });
+            expect(debits).toHaveLength(1);
+            expect(debits[0]!.credits).toBe(-500);
+        } finally {
+            await worker.stop();
+        }
+    });
+
+    it('M1: fails closed with lease_unavailable and zero provider allocations for unrecognized or missing size class', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant:${account.id}`,
+            accountId: account.id,
+            kind: 'included',
+            credits: 5_000,
+        }));
+
+        const unknownSizePresetId = randomUUID();
+        await createCreditsHostedPreset({ accountId: account.id, presetId: unknownSizePresetId, effect: 'delete', size: 'mega_99x' });
+        const { run: unknownRun } = await admitRunForPreset(account.id, unknownSizePresetId);
+
+        const missingSizePresetId = randomUUID();
+        await createCreditsHostedPreset({ accountId: account.id, presetId: missingSizePresetId, effect: 'delete', omitSize: true });
+        const { run: missingRun } = await admitRunForPreset(account.id, missingSizePresetId);
+
+        const provisionSpy = vi.fn();
+        const onError = vi.fn();
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            sandboxPool: {
+                globalDailyLimitUsd: 5,
+                providerRates: { e2b: 0.4 },
+            },
+            provisionSandbox: provisionSpy,
+            onError,
+        });
+
+        try {
+            await worker.settled();
+            expect(provisionSpy).not.toHaveBeenCalled();
+            expect(await db.hostedSandboxLease.count()).toBe(0);
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: unknownRun.id } }))
+                .toMatchObject({ state: 'failed', errorCode: 'lease_unavailable' });
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: missingRun.id } }))
+                .toMatchObject({ state: 'failed', errorCode: 'lease_unavailable' });
+        } finally {
+            await worker.stop();
+        }
+    });
+
+    it('L4: fails closed on enrollment and rolls back Machine if reserved lease is no longer reserved', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant:${account.id}`,
+            accountId: account.id,
+            kind: 'included',
+            credits: 2_000,
+        }));
+
+        const presetId = randomUUID();
+        await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'delete' });
+        const { run } = await admitRunForPreset(account.id, presetId);
+
+        const onError = vi.fn();
+        const destroySpy = vi.fn(async () => true);
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            sandboxPool: {
+                globalDailyLimitUsd: 5,
+                providerRates: { e2b: 0.4 },
+            },
+            provisionSandbox: async ({ managed }) => {
+                // Simulate concurrent lease settlement/failure before enrollment TX runs
+                await db.hostedSandboxLease.update({
+                    where: { managedMachineId: managed.id },
+                    data: { status: 'failed', endedAt: new Date() },
+                });
+                return {
+                    nativeResource: { sandboxId: `sbx-${managed.id}` },
+                    installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+                };
+            },
+            destroyHostedMachine: destroySpy,
+            onError,
+        });
+
+        try {
+            await worker.settled();
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } }))
+                .toMatchObject({ state: 'failed', errorCode: 'lease_unavailable' });
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            expect(managed.enrolledMachineId).toBeNull();
+            expect(await db.machine.count({ where: { accountId: account.id } })).toBe(0);
         } finally {
             await worker.stop();
         }

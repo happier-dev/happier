@@ -16,6 +16,21 @@ const resourceSizes = {
     '16vcpu_32gb': HOSTED_COMPUTE_SIZES.xlarge,
 } as const;
 export type SandboxResourceTier = keyof typeof resourceSizes;
+const hostedComputeSizeToTier = {
+    small: 'standard_2vcpu_4gb',
+    standard: 'large_4vcpu_8gb',
+    large: '8vcpu_16gb',
+    xlarge: '16vcpu_32gb',
+} as const satisfies Record<keyof typeof HOSTED_COMPUTE_SIZES, SandboxResourceTier>;
+
+export function resolveSandboxResourceTier(candidate: unknown): SandboxResourceTier {
+    if (typeof candidate !== 'string') throw new SandboxCreditError('lease_unavailable');
+    if (Object.hasOwn(resourceSizes, candidate)) return candidate as SandboxResourceTier;
+    if (Object.hasOwn(HOSTED_COMPUTE_SIZES, candidate)) {
+        return hostedComputeSizeToTier[candidate as keyof typeof HOSTED_COMPUTE_SIZES];
+    }
+    throw new SandboxCreditError('lease_unavailable');
+}
 export type SandboxFunding = NonNullable<ManagedMachinePresetContentV1['funding']>;
 export type SandboxCredentialSource = 'user_saved_secret' | 'happier_compute_pool';
 export function sandboxCredentialSource(funding: SandboxFunding): SandboxCredentialSource {
