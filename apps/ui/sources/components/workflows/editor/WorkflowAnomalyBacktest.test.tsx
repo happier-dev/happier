@@ -8,6 +8,7 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionInputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
+import type { WorkflowCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -78,7 +79,7 @@ it('backtests the selected exact View from the Workflow editor through its Machi
     const condition = {
         kind: 'anomaly', series: { kind: 'result', producer: { blockId: 'series', scope: { kind: 'current' } }, path: [] },
         robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none', cooldownMs: 0,
-    } as const;
+    } satisfies Extract<WorkflowCondition, { kind: 'anomaly' }>;
     const draft = buildWorkflowEditorDraftFromDefinition({
         draftId: 'backtest', name: 'Metric alert', definition: createWorkflowDefinitionFixture({ blocks: [{
             kind: 'action', id: 'series', actionId: formatQualifiedPluginActionId(action), input: {

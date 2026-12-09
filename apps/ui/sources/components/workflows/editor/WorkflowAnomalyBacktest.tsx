@@ -19,7 +19,7 @@ import { WorkflowStepPlaceContext } from './WorkflowProjectTargetControl';
 import { WorkflowQuietAction } from './WorkflowStepInspector';
 import { workflowEditorStyles } from './workflowEditorStyles';
 
-type BacktestInput = Omit<WorkflowAnomalyBacktestInputV1, 'previewTo'>;
+type BacktestInput = Omit<Extract<WorkflowAnomalyBacktestInputV1, { robustScoreThreshold: number }>, 'previewTo'>;
 type BacktestSummary = Readonly<{ anomalies: number; evaluated: number; skipped: number }>;
 type BacktestState = { kind: 'idle' | 'loading' | 'failed' }
     | { kind: 'refused'; refusal: string }
