@@ -1847,6 +1847,7 @@
 | `./connected-accounts` | `computeConnectedAccountAccessTokenFingerprint` | value | any |
 | `./connected-accounts` | `connectedAccountActionFormSelectionV1JsonSchema` | value | any |
 | `./connected-accounts` | `defineAuthMaterialization` | value | daemon |
+| `./connected-accounts` | `isConnectedServiceQuotaCreditMeter` | value | any |
 | `./connected-accounts` | `normalizeConnectedAccountAccessTokenFingerprint` | value | any |
 | `./connected-accounts` | `normalizeNonNegativeSafeMilliseconds` | value | any |
 | `./connected-accounts` | `parseCompactDurationMs` | value | any |
@@ -1858,6 +1859,7 @@
 | `./connected-accounts` | `parseRetryAfterValue` | value | any |
 | `./connected-accounts` | `publicOAuthClientUnavailable` | value | any |
 | `./connected-accounts` | `readConnectedAccountQuotaHttp` | value | daemon |
+| `./connected-accounts` | `readConnectedServiceQuotaMeterExhaustion` | value | any |
 | `./connected-accounts` | `requestDeviceGrantStep` | value | any |
 | `./connected-accounts` | `requestOAuthEndpoint` | value | any |
 | `./connected-accounts` | `requireOauthCredentialRecordWithExpiry` | value | daemon |

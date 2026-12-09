@@ -1,7 +1,11 @@
 import { parseTimestampMs } from '@happier-dev/plugin-sdk';
 import type { AgentAccountUsageMeter } from '@happier-dev/plugin-sdk/agents/runtime';
-import { resolveConnectedServiceQuotaMeterLabel } from '@happier-dev/plugin-sdk/connected-accounts';
-import { resolveConnectedAccountPlanLabel } from '@happier-dev/plugin-sdk/connected-accounts';
+import {
+  isConnectedServiceQuotaCreditMeter,
+  readConnectedServiceQuotaMeterExhaustion,
+  resolveConnectedAccountPlanLabel,
+  resolveConnectedServiceQuotaMeterLabel,
+} from '@happier-dev/plugin-sdk/connected-accounts';
 import { CODEX_ACCOUNT_USAGE_PLAN_METADATA } from '../../../../connectedAccounts/planLabels.js';
 
 export const CODEX_RATE_LIMIT_SNAPSHOT_STALE_AFTER_MS = 5 * 60 * 1000;
@@ -279,6 +283,49 @@ function buildCodexCreditMeter(
   };
 }
 
+/** Native individualLimit is a spend cap, separate from the purchased credit balance. */
+function buildCodexSpendMeter(
+  allowance: CodexRateLimitAllowance,
+  source: AgentAccountUsageMeter['source'] | undefined,
+): AgentAccountUsageMeter | null {
+  const spend = allowance.source.individualLimit ?? allowance.source.individual_limit;
+  if (!isRecord(spend)) return null;
+  const unit = spend.unit === 'usd' ? 'usd' : spend.unit === undefined || spend.unit === 'credit' ? 'credits' : null;
+  const used = readFiniteNumber(spend.used);
+  const limit = readFiniteNumber(spend.limit);
+  const unlimited = spend.limit === 'unlimited';
+  const resetsAt = parseProviderTimestampMs(spend.resetsAt ?? spend.resets_at);
+  if (!unit || used === null || used < 0 || (!unlimited && (limit === null || limit < 0)) || resetsAt === null) return null;
+  const reached = readBoolean(allowance.source.spendControlReached ?? allowance.source.spend_control_reached);
+  // A rounded zero percentage cannot establish exhaustion. Preserve a percentage
+  // for a capped meter when the backend also reports its explicit reached flag.
+  const remainingPct = !unlimited && reached !== null
+    ? readUtilizationPct(spend.remainingPercent ?? spend.remaining_percent)
+    : null;
+  const providerLimitId = allowance.providerLimitId ?? 'spend';
+  const label = resolveConnectedServiceQuotaMeterLabel('spend');
+  return {
+    meterId: allowance.providerLimitId ? `${allowance.providerLimitId}:spend` : 'spend',
+    providerLimitId,
+    label: allowance.label ? `${allowance.label} · ${label}` : label,
+    used,
+    limit,
+    remainingPct,
+    utilizationPct: remainingPct === null ? null : 100 - remainingPct,
+    resetAtMs: resetsAt,
+    resetsAt,
+    ...(reached === null ? {} : { isExhausted: reached }),
+    ...(allowance.modelId ? { modelId: allowance.modelId } : {}),
+    unit,
+    status: 'ok',
+    source: source ?? 'in_band_provider_snapshot',
+    scope: 'monthly',
+    limitScope: 'account',
+    confidence: 'exact',
+    details: { limitCategory: 'usage_limit' },
+  };
+}
+
 export function mapCodexRateLimitSnapshotToUsageMeters(
   rawSnapshot: unknown,
   options: Readonly<{
@@ -289,8 +336,8 @@ export function mapCodexRateLimitSnapshotToUsageMeters(
 ): readonly AgentAccountUsageMeter[] {
   const legacyPrimary = options.legacyPrimary ?? { meterId: 'primary', label: 'Primary' };
   const legacySecondary = options.legacySecondary ?? { meterId: 'secondary', label: 'Secondary' };
-  const allowanceMeters = collectCodexRateLimitAllowances(rawSnapshot).flatMap((allowance) => (
-    (['primary', 'secondary'] as const).flatMap((window) => {
+  const allowanceMeters = collectCodexRateLimitAllowances(rawSnapshot).flatMap((allowance) => {
+    const windows = (['primary', 'secondary'] as const).flatMap((window) => {
       const legacy = window === 'primary' ? legacyPrimary : legacySecondary;
       const meter = buildMeter({
         meterId: allowance.providerLimitId ? `${allowance.providerLimitId}:${window}` : legacy.meterId,
@@ -306,8 +353,10 @@ export function mapCodexRateLimitSnapshotToUsageMeters(
         ...(options.source ? { source: options.source } : {}),
       });
       return meter ? [meter] : [];
-    })
-  ));
+    });
+    const spend = buildCodexSpendMeter(allowance, options.source);
+    return spend ? [...windows, spend] : windows;
+  });
   const creditMeter = buildCodexCreditMeter(rawSnapshot, options.source);
   return creditMeter ? [...allowanceMeters, creditMeter] : allowanceMeters;
 }
@@ -337,9 +386,8 @@ export function readCodexRateLimitReadiness(rawSnapshot: unknown):
   | Readonly<{ status: 'waiting'; resetAtMs: number | null }> {
   const allowed = readCodexOrdinaryUsageAllowed(rawSnapshot);
   if (allowed === true) return { status: 'ready' };
-  const exhausted = mapCodexRateLimitSnapshotToUsageMeters(rawSnapshot).filter((meter) => meter.unit !== 'credits' && (
-    meter.isExhausted === true || (meter.utilizationPct !== null && meter.utilizationPct >= 100)
-  ));
+  const exhausted = mapCodexRateLimitSnapshotToUsageMeters(rawSnapshot).filter(meter =>
+    !isConnectedServiceQuotaCreditMeter(meter) && readConnectedServiceQuotaMeterExhaustion(meter) === true);
   if (exhausted.length === 0) return allowed === false ? { status: 'waiting', resetAtMs: null } : { status: 'ready' };
   let resetAtMs = 0;
   for (const meter of exhausted) {

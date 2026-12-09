@@ -42,6 +42,37 @@ function mapCodexRateLimitSnapshotToUsageSnapshot(params: Readonly<{
 }
 
 describe('Codex public runtime usage snapshots', () => {
+  it('uses the reported reached flag for a monthly spend cap rounded to zero percent', () => {
+    const resetsAt = 1_800_000_000;
+    const rateLimits = {
+      limitId: 'gateway', limitName: 'Gateway', primary: null, secondary: null,
+      individualLimit: { unit: 'usd', limit: '100.00', used: '99.75', remainingPercent: 0, resetsAt },
+      spendControlReached: false,
+    };
+    const rawSnapshot = { rateLimits, rateLimitsByLimitId: { gateway: rateLimits } };
+    expect(mapCodexRateLimitSnapshotToUsageSnapshot({ profileId: 'work', fetchedAt: 1_768_000_000_000, rawSnapshot }))
+      .toMatchObject({ state: 'loaded_data', meters: [{
+        providerLimitId: 'gateway', scope: 'monthly', unit: 'usd', used: 99.75, limit: 100,
+        remainingPct: 0, isExhausted: false, resetsAt: resetsAt * 1000,
+      }] });
+    expect(readCodexRateLimitReadiness(rawSnapshot)).toEqual({ status: 'ready' });
+    expect(readCodexRateLimitReadiness({ rateLimits: { ...rateLimits, spendControlReached: true } }))
+      .toEqual({ status: 'waiting', resetAtMs: resetsAt * 1000 });
+  });
+
+  it('keeps uncapped legacy credit spend separate from the purchased credit balance', () => {
+    const rawSnapshot = { rateLimits: {
+      individualLimit: { limit: 'unlimited', used: '12.25', remainingPercent: 100, resetsAt: 1_800_000_000 },
+      spendControlReached: false,
+      credits: { hasCredits: true, unlimited: false, balance: '14.00' },
+    } };
+    expect(mapCodexRateLimitSnapshotToUsageMeters(rawSnapshot)).toMatchObject([
+      { scope: 'monthly', unit: 'credits', used: 12.25, limit: null, remainingPct: null, utilizationPct: null,
+        details: { limitCategory: 'usage_limit' } },
+      { meterId: 'credits', unit: 'credits', remaining: 14 },
+    ]);
+  });
+
   it.each([null, false, ' '] as const)('keeps an unreported allowance unknown instead of inventing zero usage (%j)', missing => {
     const resetAt = 1_800_000_000;
     const snapshot = mapCodexRateLimitSnapshotToUsageSnapshot({ profileId: 'work', fetchedAt: 1_768_000_000_000,

@@ -185,6 +185,10 @@ export { requireOauthCredentialRecordWithExpiry } from '../connectedAccounts.js'
 export { requireTokenCredentialRecord } from '../connectedAccounts.js';
 export { unsupportedAccountUsage } from '../connectedAccounts.js';
 export { resolveConnectedServiceQuotaMeterLabel } from '../connectedAccounts.js';
+export {
+    isConnectedServiceQuotaCreditMeter,
+    readConnectedServiceQuotaMeterExhaustion,
+} from '../connectedAccounts.js';
 
 export {
   computeConnectedAccountAccessTokenFingerprint,
