@@ -133,7 +133,7 @@ type FrozenArmedWorkflowRunInputs = Readonly<{
 export async function readCurrentArmedWorkflowGrantForRunInTx(
     tx: Tx,
     pin: AutomationArmingRunPinV1,
-    replay?: Readonly<{ machineId: string; now: Date }>,
+    replay?: Readonly<{ machineId: string; now: Date; state?: "running" }>,
 ): Promise<typeof rearmRequired | Readonly<{
     status: 'available';
     grant: AccountArmedWorkflowGrantV1;
@@ -142,7 +142,7 @@ export async function readCurrentArmedWorkflowGrantForRunInTx(
     if (pin.templateVersion === undefined || pin.automationRunId !== pin.runId) return rearmRequired;
     const run = await tx.automationRun.findFirst({
         where: { id: pin.runId, accountId: pin.accountId, automationId: pin.automationId,
-            OR: [{ state: 'queued', attempt: 0 }, ...(replay ? [{ state: 'claimed' as const, attempt: 1,
+            OR: [{ state: 'queued', attempt: 0 }, ...(replay ? [{ state: replay.state ?? 'claimed' as const, attempt: 1,
                 claimedByMachineId: replay.machineId, leaseExpiresAt: { gt: replay.now } }] : [])] },
         select: {
             admittedPresetPlacement: true,
@@ -203,7 +203,7 @@ export async function verifyRestrictedWorkflowClaimGrantInTx(
     input: Readonly<{
         grant: MachineAutomationRunSecretGrantV1 & { originProof: unknown };
         now: Date;
-        requireClaimedAttempt?: true;
+        firstAttempt?: "snapshot" | "initialize";
     }>,
 ): Promise<boolean> {
     const { grant, now } = input;
@@ -212,15 +212,22 @@ export async function verifyRestrictedWorkflowClaimGrantInTx(
         where: {
             id: grant.runId, accountId: grant.accountId, automationId: grant.automationId,
             managedCreationId: grant.managedId, originKind: 'automation', workflowCustodyState: 'pending',
-            ...(input.requireClaimedAttempt ? { state: 'claimed', attempt: 1,
-                claimedByMachineId: grant.machineId, leaseExpiresAt: { gt: now } } : {}),
+            ...(input.firstAttempt ? {
+                attempt: 1, claimedByMachineId: grant.machineId, leaseExpiresAt: { gt: now },
+                OR: [
+                    { state: 'claimed' },
+                    ...(input.firstAttempt === "initialize"
+                        ? [{ state: 'running' as const, workflowCheckpointEnvelope: { not: null } }]
+                        : []),
+                ],
+            } : {}),
             assignments: { some: { machineId: grant.machineId, admittedMachineInstallationId: grant.installationId } },
             managedCreation: { is: {
                 homeId: grant.homeId, custodianAccountId: grant.accountId, admittedActionRequestId: grant.runId,
                 creationState: 'active', allocation: 'bound', archivedAt: null, enrolledMachineId: grant.machineId,
             } },
         },
-        select: { managedCreation: { select: { presetId: true, controllerMachineId: true, controllerInstallationId: true } } },
+        select: { state: true, managedCreation: { select: { presetId: true, controllerMachineId: true, controllerInstallationId: true } } },
     });
     const allocation = run?.managedCreation;
     if (!allocation?.presetId || !allocation.controllerMachineId || !allocation.controllerInstallationId) return false;
@@ -229,7 +236,8 @@ export async function verifyRestrictedWorkflowClaimGrantInTx(
         templateVersion: grant.templateVersion, runId: grant.runId, automationRunId: grant.automationRunId,
         presetId: allocation.presetId, controllerMachineId: allocation.controllerMachineId,
         controllerInstallationId: allocation.controllerInstallationId,
-    }, { machineId: grant.machineId, now });
+    }, { machineId: grant.machineId, now,
+        ...(input.firstAttempt === "initialize" && run?.state === 'running' ? { state: "running" } : {}) });
     if (arm.status !== 'available' || arm.grant.armingGrantId !== grant.armingGrantId) return false;
     const [guest, accountSigning] = await Promise.all([
         tx.machine.findFirst({

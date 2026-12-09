@@ -4469,11 +4469,13 @@ reads. The installed transport exposes neither the Account's AccessKey data
 nor grant writes. The daemon must present both authorities for all three calls.
 
 For a Run pinned by an armed Always-On Automation enrollment, the installation
-can sign a Workflow claim and resolve the accepted snapshot for attempt one.
-Both requests carry the same sealed Run grant. Home matches the grant to the
-registered Home, Machine, installation and managed enrollment, then verifies
-the installation signature over the request body. The Run transaction checks
-current arming, assignment and attempt. The installed transport admits only
+can sign a Workflow claim, resolve the accepted snapshot, and initialize that
+Run at attempt one. All three requests carry the same sealed Run grant. Home
+matches the grant to the registered Home, Machine, installation and managed
+enrollment, then verifies the installation signature over the request body.
+The queued notification reaches the Machine after the assignment commits. The
+Run transaction checks current arming, assignment and lease, and initializes
+only at the committed snapshot revision. The installed transport admits only
 the Account recipient envelope for that snapshot. Other operations receive
 `present_user_required`.
 

@@ -12,7 +12,8 @@ import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
-import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
+    sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1, projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -485,7 +486,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         recipient: projectVerifiedOtherResourceRecipientV1(accountBinding.binding),
                         dataKey: runDataKey, purpose: 'workflow-run', kem: await loadXWingDraft11(), randomBytes,
                     });
-                    runDataKey.fill(0);
                     const storage = {
                         operation: 'accepted-snapshot.resolve', publisherMachineId: guest.id,
                         runId: pending.id, automationId, expectedAttempt: 1, expectedRevision: pending.revision,
@@ -502,12 +502,72 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         expect(refused.statusCode, refused.body).toBe(403);
                         expect(refused.json()).toEqual({ error: 'present_user_required' });
                     }
+                    const rootId = randomUUID();
+                    const encryption = { mode: 'e2ee' as const, runDataKey, randomBytes };
+                    const binding = { v: 1 as const, accountId: account.accountId, runId: pending.id };
+                    const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+                        ...encryption, binding: { ...binding, purpose: 'checkpoint' },
+                        checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: rootId, nextSequence: '1',
+                            frontier: { nextBlockOrdinal: 0, paused: false } },
+                    }));
+                    const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                        ...encryption, binding: { ...binding, purpose: 'invocation_progress', recordId: rootId, sequence: '0',
+                            parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+                        progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
+                            blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootId },
+                    }));
+                    runDataKey.fill(0);
+                    const initialize = {
+                        operation: 'initialize', publisherMachineId: guest.id, runId: pending.id, parentAttempt: 1,
+                        expectedRevision: pending.revision + 1, accountCurrentness, restrictedRunGrant: grant,
+                        checkpointEnvelope, rootInvocation: { id: rootId, contentEnvelope }, rootLifecycle: 'running',
+                    };
+                    const beforeSnapshot = await post(storagePath, initialize, 'own');
                     const resolved = await post(storagePath, storage, 'own');
                     expect(resolved.statusCode, resolved.body).toBe(200);
                     expect(resolved.json()).toMatchObject({ disposition: 'created', run: { id: pending.id } });
                     expect(await db.automationRun.findUniqueOrThrow({ where: { id: pending.id },
                         select: { attempt: true, workflowAcceptedSnapshotEnvelope: true } }))
                         .toEqual({ attempt: 1, workflowAcceptedSnapshotEnvelope: acceptedEnvelope });
+                    const afterSnapshot = { ...initialize, expectedRevision: resolved.json().run.revision };
+                    const routeRefusals = [
+                        await post(storagePath, afterSnapshot, 'foreign'), await post(storagePath, afterSnapshot, 'unsigned'),
+                        await post(storagePath, { ...afterSnapshot, runId: run.run.id }, 'own'),
+                        await post(storagePath, { ...afterSnapshot, parentAttempt: 2 }, 'own'),
+                        await post(storagePath, { ...afterSnapshot, restrictedRunGrant: undefined }, 'own'),
+                    ];
+                    const stale = await post(storagePath, { ...afterSnapshot, expectedRevision: pending.revision }, 'own');
+                    const invalidGrant = await post(storagePath, {
+                        ...afterSnapshot, restrictedRunGrant: { ...grant, sealedContent: nextGrant.sealedContent },
+                    }, 'own');
+                    await db.automationRun.update({ where: { id: pending.id }, data: { leaseExpiresAt: new Date(0) } });
+                    const expired = await post(storagePath, afterSnapshot, 'own');
+                    await db.automationRun.update({ where: { id: pending.id }, data: { leaseExpiresAt: pending.leaseExpiresAt } });
+                    expect(await db.workflowRunInvocation.count({ where: { runId: pending.id } })).toBe(0);
+                    const initialized = await post(storagePath, afterSnapshot, 'own');
+                    expect(initialized.statusCode, initialized.body).toBe(200);
+                    expect(initialized.json()).toMatchObject({ initialization: 'created',
+                        run: { id: pending.id, state: 'running' },
+                        rootInvocation: { index: { id: rootId, lifecycle: 'running' } } });
+                    for (const refused of routeRefusals) {
+                        expect(refused.statusCode, refused.body).toBe(403);
+                        expect(refused.json()).toEqual({ error: 'present_user_required' });
+                    }
+                    expect(beforeSnapshot.statusCode, beforeSnapshot.body).toBe(409);
+                    expect(beforeSnapshot.json()).toEqual({ error: 'currentness_conflict' });
+                    expect(stale.statusCode, stale.body).toBe(409);
+                    expect(stale.json()).toEqual({ error: 'currentness_conflict' });
+                    expect(invalidGrant.statusCode, invalidGrant.body).toBe(403);
+                    expect(invalidGrant.json()).toEqual({ error: 'run_access_denied' });
+                    expect(expired.statusCode, expired.body).toBe(403);
+                    expect(expired.json()).toEqual({ error: 'run_access_denied' });
+                    const replay = await post(storagePath, afterSnapshot, 'own');
+                    expect(replay.statusCode, replay.body).toBe(200);
+                    expect(replay.json()).toMatchObject({ initialization: 'existing', run: { id: pending.id, state: 'running' } });
+                    expect(await db.automationRun.findUniqueOrThrow({ where: { id: pending.id },
+                        select: { state: true, attempt: true, workflowAcceptedSnapshotEnvelope: true } }))
+                        .toEqual({ state: 'running', attempt: 1, workflowAcceptedSnapshotEnvelope: acceptedEnvelope });
+                    expect(await db.workflowRunInvocation.count({ where: { runId: pending.id } })).toBe(1);
 
                 }, { authentication: 'real' });
             }

@@ -262,7 +262,7 @@ export function resolveEnrolledRestrictedMachineScope(
     return scope && registeredMachineId === scope.machineId ? scope : undefined;
 }
 
-type RestrictedMachineRunRoute = "claim" | "accepted-snapshot.resolve";
+type RestrictedMachineRunRoute = "claim" | "accepted-snapshot.resolve" | "initialize";
 
 export type RestrictedMachineRunAdmission = Readonly<{
     route: RestrictedMachineRunRoute;
@@ -272,9 +272,9 @@ export type RestrictedMachineRunAdmission = Readonly<{
 function readRestrictedMachineRunRoute(request: AuthenticatedRouteRequest): RestrictedMachineRunRoute | undefined {
     if (request.method !== "POST") return undefined;
     if (request.routeOptions?.url === AUTOMATION_WORKER_CLAIM_HTTP_PATH) return "claim";
-    if (request.routeOptions?.url === WORKFLOW_RUN_STORAGE_HTTP_PATH
-        && readRecord(request.body)?.operation === "accepted-snapshot.resolve") return "accepted-snapshot.resolve";
-    return undefined;
+    if (request.routeOptions?.url !== WORKFLOW_RUN_STORAGE_HTTP_PATH) return undefined;
+    const operation = readRecord(request.body)?.operation;
+    return operation === "accepted-snapshot.resolve" || operation === "initialize" ? operation : undefined;
 }
 
 /** Bind the signed request to the Run frozen in the managed enrollment. The Run owner rechecks its arm, assignment and lease in the transaction. */
@@ -293,10 +293,14 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
         || grant.runId !== enrollment.requestId || grant.automationRunId !== enrollment.requestId) return undefined;
     if (route === "claim") {
         if (body.scope !== "workflow" || body.machineId !== scope.machineId) return undefined;
+    } else if (body.publisherMachineId !== scope.machineId || body.runId !== grant.runId) {
+        return undefined;
+    } else if (route === "initialize") {
+        if (body.parentAttempt !== 1) return undefined;
     } else {
         const envelopes = body.recipientKeyEnvelopes;
-        if (body.publisherMachineId !== scope.machineId || body.runId !== grant.runId || body.automationId !== grant.automationId
-            || body.expectedAttempt !== 1 || body.originSessionId !== undefined || body.resultDelivery !== undefined
+        if (body.automationId !== grant.automationId || body.expectedAttempt !== 1
+            || body.originSessionId !== undefined || body.resultDelivery !== undefined
             || body.sourceArtifactId != null || body.visibleTeamId != null
             || (Array.isArray(envelopes) && envelopes.some(entry => readRecord(entry)?.recipientAccountId !== request.userId))) {
             return undefined;

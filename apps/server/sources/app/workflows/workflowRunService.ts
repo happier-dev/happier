@@ -867,7 +867,7 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
                 ...(params.visibleTeamId === undefined ? {} : { visibleTeamId: params.visibleTeamId }) },
         }));
         const now = new Date();
-        if (grant && !await verifyRestrictedWorkflowClaimGrantInTx(tx, { grant, now, requireClaimedAttempt: true })) {
+        if (grant && !await verifyRestrictedWorkflowClaimGrantInTx(tx, { grant, now, firstAttempt: "snapshot" })) {
             throw new WorkflowRunServiceError("run_access_denied");
         }
         const restriction = grant ? {
@@ -1035,25 +1035,39 @@ export async function initializeWorkflowRunExecution(params: Readonly<{
     /** A worker that starts at once opens its root running instead of following up with a running transition. */
     rootLifecycle?: "running";
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
+    restrictedRunGrant?: AutomationV3WorkerClaimRequest["restrictedRunGrant"];
 }>) {
+    const grant = params.restrictedRunGrant;
+    if (grant && (grant.accountId !== params.accountId || grant.runId !== params.runId
+        || grant.machineId !== params.machineId || params.parentAttempt !== 1)) {
+        throw new WorkflowRunServiceError("run_access_denied");
+    }
     return await inTx(async (tx) => {
         if (!WorkflowInvocationRecordIdSchema.safeParse(params.rootInvocation.id).success || !Number.isSafeInteger(params.parentAttempt) || params.parentAttempt < 0) throw new WorkflowRunServiceError("invalid_input");
         const mode = await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
+        if (grant && !await verifyRestrictedWorkflowClaimGrantInTx(tx, { grant, now: new Date(), firstAttempt: "initialize" })) {
+            throw new WorkflowRunServiceError("run_access_denied");
+        }
+        const assignment = { machineId: params.machineId,
+            ...(grant ? { admittedMachineInstallationId: grant.installationId } : {}) };
         assertWorkflowStoredEnvelopeOuterForMode({ raw: params.checkpointEnvelope, mode, binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: params.runId } });
         assertWorkflowStoredEnvelopeOuterForMode({ raw: params.rootInvocation.contentEnvelope, mode, binding: { v: 1, purpose: "invocation_progress", accountId: params.accountId, runId: params.runId, recordId: params.rootInvocation.id, sequence: "0", parentRecordId: null, memberOrdinal: "0", attempt: "0" } });
         const destinationWrites = params.rootInvocation.destinationWrites ?? [];
         validateWorkflowDestinationWrites({ ...params, mode, writes: destinationWrites });
         const existing = await tx.automationRun.findFirst({
-            where: { id: params.runId, accountId: params.accountId, claimedByMachineId: params.machineId, attempt: params.parentAttempt, assignments: { some: { machineId: params.machineId } }, workflowCustodyState: { not: null }, workflowAcceptedSnapshotEnvelope: { not: null } },
+            where: { id: params.runId, accountId: params.accountId, claimedByMachineId: params.machineId, attempt: params.parentAttempt,
+                assignments: { some: assignment }, workflowCustodyState: { not: null }, workflowAcceptedSnapshotEnvelope: { not: null } },
             select: { ...workflowRunSelect, workflowInvocations: { where: { parentRecordId: null }, take: 2, select: invocationSelect } },
         });
         if (existing && existing.workflowCheckpointEnvelope !== null) {
             const roots = existing.workflowInvocations as InvocationRow[];
-            if (roots.length === 1
+            if ((!grant || (existing.state === "running" && existing.revision === params.expectedRevision + 1
+                    && roots[0]?.lifecycle === (params.rootLifecycle ?? "pending")))
+                && roots.length === 1
                 && roots[0]!.id === params.rootInvocation.id
                 && roots[0]!.contentEnvelope === params.rootInvocation.contentEnvelope
                 && decodeStoredText(existing.workflowCheckpointEnvelope, existing.workflowCheckpointEnvelopeBytes) === params.checkpointEnvelope) {
-                if (destinationWrites.length) {
+                if (grant || destinationWrites.length) {
                     const storedRows = await tx.workflowRunDestination.findMany({
                         where: { rootRecordId: roots[0]!.id }, select: { ordinal: true, contentEnvelope: true },
                     });
@@ -1070,7 +1084,7 @@ export async function initializeWorkflowRunExecution(params: Readonly<{
         }
         if (!existing
             || existing.revision !== params.expectedRevision
-            || (existing.state !== "queued" && existing.state !== "claimed" && existing.state !== "running")
+            || (existing.state !== "claimed" && (grant || (existing.state !== "queued" && existing.state !== "running")))
             || existing.workflowCustodyState !== "pending"
             || existing.workflowInvocations.length !== 0) {
             throw new WorkflowRunServiceError("currentness_conflict");
@@ -1092,7 +1106,9 @@ export async function initializeWorkflowRunExecution(params: Readonly<{
                 claimedByMachineId: params.machineId,
                 attempt: params.parentAttempt,
                 revision: params.expectedRevision,
-                state: { in: ["queued", "claimed", "running"] },
+                ...(grant ? { state: "claimed", leaseExpiresAt: { gt: now },
+                    assignments: { some: assignment }, workflowAcceptedSnapshotEnvelope: { not: null } }
+                    : { state: { in: ["queued", "claimed", "running"] } }),
                 workflowCustodyState: "pending",
                 workflowCheckpointEnvelope: null,
             },
