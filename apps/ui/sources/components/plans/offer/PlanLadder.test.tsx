@@ -87,6 +87,26 @@ describe('PlanLadder', () => {
     expect(screen.findHostByTestId('plan-ladder-compare-files')).not.toBeNull();
   });
 
+  it('wraps a fact that outgrows its column side by side rather than clipping it (live 1440 px, owner 12-09)', async () => {
+    const { PlanLadder } = await import('./PlanLadder');
+    const screen = await renderScreen(
+      <PlanLadder
+        columns={ladder(null)}
+        team={null}
+        compact={false}
+        purchasable
+        busyPlanId={null}
+        onChoosePlan={() => {}}
+        onMovePlan={null}
+        onSetUpTeam={null}
+      />,
+    );
+    const row = screen.findHostByTestId('plan-ladder-fact-free-servers')!;
+    const values = row.findAll((node) => typeof node.type === 'string' && node.props.children === 'self-host');
+    expect(values.length).toBeGreaterThan(0);
+    for (const value of values) expect(value.props.numberOfLines ?? null).toBeNull();
+  });
+
   it('keys every plan with the short lowercase facts and says who each Cloud plan is for (plans-system r2)', async () => {
     const { PlanLadder } = await import('./PlanLadder');
     const screen = await renderScreen(

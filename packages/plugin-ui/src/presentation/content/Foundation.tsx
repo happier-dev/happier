@@ -268,8 +268,6 @@ export function HappierMetadata(
      * and price right with a quiet sub-line, a hairline only above `total`.
      */
     presentation?: 'plain' | 'leaders' | 'compare' | 'prices';
-    /** Keep leader values aligned across comparable cards. */
-    singleLineValues?: boolean;
     /** `leaders` and `prices`: the closing row (a sum, the total due). */
     total?: HappierMetadataTotal;
     /** `compare`: the two value columns' headings. */
@@ -279,14 +277,7 @@ export function HappierMetadata(
   }>,
 ) {
   if (props.presentation === 'leaders') {
-    return (
-      <HappierMetadataLeaders
-        entries={props.entries}
-        theme={props.theme}
-        singleLineValues={props.singleLineValues}
-        {...optionalMetadataProps(props)}
-      />
-    );
+    return <HappierMetadataLeaders entries={props.entries} theme={props.theme} {...optionalMetadataProps(props)} />;
   }
   if (props.presentation === 'compare' && props.columns) {
     return (

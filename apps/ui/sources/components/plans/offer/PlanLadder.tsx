@@ -170,7 +170,6 @@ export const PlanLadder = React.memo(function PlanLadder(
             <HappierMetadata
               presentation="leaders"
               theme={pluginTheme}
-              singleLineValues={!props.compact}
               title={column.name}
               entries={facts.map((fact) => ({
                 label: fact.key,
@@ -360,6 +359,9 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     flexBasis: 0,
     minWidth: 0,
+    // The lab print's cell inset (plans-system r2 `.pc2`): its facts keep one line at 1440 px beside the settings rail;
+    // a longer locale's value wraps under itself rather than clipping.
+    paddingHorizontal: theme.space.s14,
   },
   cellStacked: {
     alignSelf: 'stretch',

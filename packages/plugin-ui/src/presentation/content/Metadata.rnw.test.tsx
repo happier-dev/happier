@@ -183,17 +183,4 @@ describe('metadata presentations', () => {
     expect(row.style.height).toBe('');
     expect(Number.parseFloat(getComputedStyle(row).minHeight)).toBe(25);
   });
-
-  it('keeps comparable card values on one line while preserving their full text', () => {
-    const view = mountThroughReactNativeWeb(
-      <HappierMetadata presentation="leaders" theme={theme} singleLineValues
-        entries={[{ label: 'Servers', value: 'Self-host your own servers', testID: 'servers' }]} />,
-    );
-    onTestFinished(() => view.unmount());
-    const row = rowOf(view.container, 'servers');
-    const value = Array.from(row.querySelectorAll<HTMLElement>('div, span'))
-      .find(node => node.textContent === 'Self-host your own servers' && node.children.length === 0)!;
-    expect(getComputedStyle(value).whiteSpace).toBe('nowrap');
-    expect(value.textContent).toBe('Self-host your own servers');
-  });
 });

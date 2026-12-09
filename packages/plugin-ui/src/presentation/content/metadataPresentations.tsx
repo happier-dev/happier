@@ -142,7 +142,6 @@ function hasGlyphs(entries: readonly HappierMetadataFact[]): boolean {
 export function HappierMetadataLeaders(
   props: Readonly<{
     entries: readonly HappierMetadataFact[];
-    singleLineValues?: boolean;
     total?: HappierMetadataTotal;
     theme: HappierUiTheme;
     title?: string;
@@ -172,7 +171,6 @@ export function HappierMetadataLeaders(
           <Leader color={colors.text} testID={entry.testID === undefined ? undefined : `${entry.testID}:leader`} />
           <HappierText
             selectable
-            numberOfLines={props.singleLineValues ? 1 : undefined}
             tabularNumbers
             style={{ ...text, color: entry.tone ? resolveHappierToneTextColor(props.theme, entry.tone) : colors.text, textAlign: 'right', flexShrink: 1, minWidth: 0 }}
           >
