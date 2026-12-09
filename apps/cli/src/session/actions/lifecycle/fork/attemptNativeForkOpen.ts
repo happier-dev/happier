@@ -149,7 +149,8 @@ export async function attemptNativeForkOpen(params: Readonly<{
     }
 
     const launchProfile = params.inheritedForkOverrides.nativeLaunchProfile;
-    const birth = prepareForkSessionBirth(params, { directory: params.directory, profile: launchProfile });
+    const birth = prepareForkSessionBirth(params, { directory: params.directory, profile: launchProfile,
+        agentTarget: params.forkBackendResolution.agentTarget });
     const workspace = birth?.sessionCreationCorrespondence?.recipe.inPlaceWorkspace;
     const nativeForkSource: NativeForkSource = Object.freeze({
         sessionId: params.parentSessionId,

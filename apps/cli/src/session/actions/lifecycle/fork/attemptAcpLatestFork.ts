@@ -76,7 +76,8 @@ export async function attemptAcpLatestFork(params: Readonly<{
                 ...(forked.launch.environmentVariables ? { environmentVariables: { ...forked.launch.environmentVariables } } : {}),
                 ...inheritedForkOverrides.spawn,
                 ...launchProfile,
-                ...prepareForkSessionBirth(params, { directory, profile: launchProfile }),
+                ...prepareForkSessionBirth(params, { directory, profile: launchProfile,
+                    agentTarget: params.forkBackendResolution.agentTarget }),
             } satisfies SpawnSessionOptions);
 
             if (isAmbiguousSpawnSessionFailure(result)) {

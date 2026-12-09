@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { deriveSessionCreationTagV1, SessionCreationCorrespondenceV1Schema, SessionTurnProviderCheckpointV1Schema, type RuntimeDescriptorV1 } from '@happier-dev/protocol';
 import { projectCurrentAgentSessionView } from '@happier-dev/agents';
 import { buildInactiveSessionResumeSpawnOptions } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
+import { resolveSessionForkBackendTarget } from '@/session/fork/backendTarget';
 import { resolveForkInheritedOverridesFromMetadata } from '@/session/fork/resolveForkInheritedOverridesFromMetadata';
 
 const mocks = vi.hoisted(() => ({
@@ -44,6 +45,7 @@ const parentMetadata = projectCurrentAgentSessionView({ runtimeDescriptorV1: par
 const forkBackendResolution = {
     ok: true as const,
     catalogAgentId: 'grok' as const,
+    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.grok', localId: 'grok' } } as const,
     agentHintAgentId: 'grok',
     backendTargetV2: {
         kind: 'backend' as const,
@@ -84,24 +86,31 @@ describe('attemptNativeForkOpen', () => {
         const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag: sourceTag, recipe: {
             execution: { machineId: 'a', directory: kind === 'managed' ? { kind } : { kind, path: directory } },
             organization: { folderId: null, tagIds: [] },
-            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.grok', localId: 'grok' } },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.muse', localId: 'muse' } },
             modelSelection: null, profileId, secretReferenceOverlay, requestedPermissionMode: null, agentModeId: null,
             configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
             terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null,
         } });
         const metadata = { ...parentMetadata, sessionDirectoryV1: { v: 1, kind }, sessionCreationCorrespondenceV1: correspondence };
+        const admittedTarget = await resolveSessionForkBackendTarget({ credentials, parentMetadata: metadata });
+        if (!admittedTarget.ok) throw new Error(admittedTarget.errorMessage);
         const spawnSession = vi.fn<ForkSpawnSession>(async () => ({ type: 'error', errorCode: 'INVALID_REQUEST', errorMessage: 'Boundary rejection' }));
         await attemptNativeForkOpen({
             credentials, parentSessionId: 'host-parent',
             parentMetadata: metadata,
             directory, forkPoint: { type: 'latest' },
             effectiveCutoffSeqInclusive: 9, spawnNonce: 'fork:managed-native',
-            forkBackendResolution,
-            inheritedForkOverrides: resolveForkInheritedOverridesFromMetadata(metadata, forkBackendResolution.backendTargetV2),
+            forkBackendResolution: admittedTarget,
+            inheritedForkOverrides: resolveForkInheritedOverridesFromMetadata(metadata, admittedTarget.backendTargetV2),
             spawnSession, stopSession: vi.fn(),
         });
         const request = spawnSession.mock.calls[0]?.[0];
-        expect(request).toMatchObject({ profileId, secretReferenceOverlay });
+        expect(request).toMatchObject({
+            profileId, secretReferenceOverlay,
+            sessionCreationCorrespondence: { recipe: {
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.grok', localId: 'grok' } },
+            } },
+        });
         if (kind === 'managed') {
             expect(request).toMatchObject({
                 directoryKind: 'managed',

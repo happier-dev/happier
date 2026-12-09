@@ -4,7 +4,7 @@ import {
   readSessionCreationCorrespondence,
 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
-import type { SessionCreationTagV1 } from '@happier-dev/protocol';
+import type { AgentExecutionTargetV1, SessionCreationTagV1 } from '@happier-dev/protocol';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 
@@ -17,6 +17,7 @@ export function prepareForkSessionBirth(input: Readonly<{
 }>, nativeLaunch?: Readonly<{
   directory: string;
   profile: Pick<SpawnSessionOptions, 'profileId' | 'secretReferenceOverlay'> | undefined;
+  agentTarget: AgentExecutionTargetV1 | undefined;
 }>): Readonly<{ directory: string; directoryKind: 'managed' | 'path'; sessionCreationTag: SessionCreationTagV1 } & Pick<
   SpawnSessionOptions, 'sessionCreationCorrespondence' | 'managedTargetPlacement' | 'managedDirectorySeed'
 >> | null {
@@ -24,19 +25,20 @@ export function prepareForkSessionBirth(input: Readonly<{
   const parentRecipe = correspondence?.recipe;
   const inPlaceWorkspace = parentRecipe?.inPlaceWorkspace;
   const managed = inPlaceWorkspace !== undefined || readSessionDirectoryKind(input.parentMetadata) === 'managed';
-  if (!managed && (!parentRecipe || !nativeLaunch?.profile)) return null;
+  const agentTarget = nativeLaunch ? nativeLaunch.agentTarget : parentRecipe?.agentTarget;
+  if (!managed && (!parentRecipe || !nativeLaunch?.profile || !agentTarget)) return null;
 
   const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: `session.fork:${input.parentSessionId}`, creationKey: input.spawnNonce });
   const directory = nativeLaunch?.directory ?? input.directory;
   const parentMachineId = typeof input.parentMetadata.machineId === 'string' && input.parentMetadata.machineId.trim()
     ? input.parentMetadata.machineId.trim() : parentRecipe?.execution.machineId;
   const machineId = inPlaceWorkspace?.controller.machineId ?? parentMachineId;
-  const sessionCreationCorrespondence = parentRecipe && machineId ? buildSessionCreationCorrespondence({
+  const sessionCreationCorrespondence = parentRecipe && machineId && agentTarget ? buildSessionCreationCorrespondence({
     identity: { sessionCreationTag },
     recipe: {
       execution: { machineId, directory: managed ? { kind: 'managed' } : { kind: 'path', path: directory } },
       organization: { folderId: null, tagIds: [] },
-      agentTarget: parentRecipe.agentTarget,
+      agentTarget,
       ...nativeLaunch?.profile,
       ...(inPlaceWorkspace ? { inPlaceWorkspace } : {}),
     },

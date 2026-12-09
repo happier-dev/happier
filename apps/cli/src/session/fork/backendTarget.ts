@@ -3,11 +3,14 @@ import { isCatalogAgentId } from '@/agent/catalog/resolution';
 import { buildConfiguredAcpBackendSessionMetadata } from '@/agent/acp/catalog/configured/sessionMetadata';
 import type { StoredCredentials } from '@/persistence';
 import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
-import type { BackendTargetRefV1, BackendTargetRefV2 } from '@happier-dev/protocol';
+import type { AgentExecutionTargetV1, BackendTargetRefV1, BackendTargetRefV2 } from '@happier-dev/protocol';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import { isInvalidNestedLegacyCustomAcpPlaceholder, readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
-import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import {
+  resolveAgentExecutionTargetFromSessionMetadata,
+  resolveAgentIdFromSessionMetadata,
+} from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { resolveConfiguredAcpBackendFromAccountSettings } from '@/agent/acp/catalog/configured/resolveBackend';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -18,6 +21,7 @@ export type SessionForkBackendTargetResolution =
   | Readonly<{
       ok: true;
       catalogAgentId: CatalogAgentId;
+      agentTarget?: AgentExecutionTargetV1;
       agentHintAgentId: string;
       backendTargetV2: BackendTargetRefV2;
       backendTarget: BackendTargetRefV1;
@@ -27,6 +31,7 @@ export type SessionForkBackendTargetResolution =
   | Readonly<{
       ok: true;
       catalogAgentId: null;
+      agentTarget?: never;
       agentHintAgentId: string;
       backendTargetV2: BackendTargetRefV2;
       backendTarget: Readonly<{ kind: 'configuredAcpBackend'; backendId: string }>;
@@ -133,10 +138,8 @@ export async function resolveSessionForkBackendTarget(
     };
   }
 
-  const agentRaw = resolveAgentIdFromSessionMetadata(
-    params.parentMetadata,
-    linkedSessionResolution.ok ? linkedSessionResolution.linkedSession : null,
-  );
+  const linkedSession = linkedSessionResolution.ok ? linkedSessionResolution.linkedSession : null;
+  const agentRaw = resolveAgentIdFromSessionMetadata(params.parentMetadata, linkedSession);
   if (!agentRaw || !isCatalogAgentId(agentRaw)) {
     return {
       ok: false,
@@ -155,9 +158,11 @@ export async function resolveSessionForkBackendTarget(
     };
   }
 
+  const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(params.parentMetadata, agentRaw, linkedSession);
   return {
     ok: true,
     catalogAgentId: agentRaw,
+    ...(agentTarget ? { agentTarget } : {}),
     agentHintAgentId: agentRaw,
     backendTargetV2: backendTargetRefs.backendTargetV2,
     backendTarget: backendTargetRefs.backendTarget,

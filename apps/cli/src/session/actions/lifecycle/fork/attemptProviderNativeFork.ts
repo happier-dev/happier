@@ -114,7 +114,8 @@ export async function attemptProviderNativeFork(params: Readonly<{
             ...(nativeFork.launch.environmentVariables ? { environmentVariables: { ...nativeFork.launch.environmentVariables } } : {}),
             ...inheritedForkOverrides.spawn,
             ...launchProfile,
-            ...prepareForkSessionBirth(params, { directory, profile: launchProfile }),
+            ...prepareForkSessionBirth(params, { directory, profile: launchProfile,
+                agentTarget: params.forkBackendResolution.agentTarget }),
         } satisfies SpawnSessionOptions);
 
         if (isAmbiguousSpawnSessionFailure(result)) {
