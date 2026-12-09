@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
+import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { startSocket } from '@/app/api/socket';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
+import { stopLocalMachinePresenceTimeout } from '@/app/presence/timeout';
 import { db } from '@/storage/db';
 
 import { createLightSqliteHarness } from './lightSqliteHarness.ts';
@@ -16,8 +19,18 @@ async function startRestrictedMachineHome(homeId) {
     });
     try {
         const app = createAuthenticatedTestApp({ authentication: 'real' });
+        featuresRoutes(app);
+        machinesRoutes(app);
+        const closeSocket = startSocket(app);
+        async function closeApp() {
+            try {
+                await closeSocket();
+                await stopLocalMachinePresenceTimeout();
+            } finally {
+                await app.close();
+            }
+        }
         try {
-            machinesRoutes(app);
             const origin = await app.listen({ port: 0, host: '127.0.0.1' });
             return {
                 origin,
@@ -46,11 +59,11 @@ async function startRestrictedMachineHome(homeId) {
                     return sibling.id;
                 },
                 async close() {
-                    try { await app.close(); } finally { await harness.close(); }
+                    try { await closeApp(); } finally { await harness.close(); }
                 },
             };
         } catch (error) {
-            await app.close();
+            await closeApp();
             throw error;
         }
     } catch (error) {

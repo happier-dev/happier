@@ -12,7 +12,7 @@ import {
 } from '../../../../apps/cli/src/daemon/testkit/restrictedMachineStartup.testkit';
 import { withRestrictedMachineStartupHome } from '../../../../apps/server/sources/testkit/restrictedMachineStartupHarness.mjs';
 
-it('opens its own Restricted Machine during CLI startup and refuses a sibling at the CLI and Home', async () => {
+it('opens its own Restricted Machine during CLI startup, refuses a sibling and registers daemon control', async () => {
   await withRestrictedMachineStartupHome('srv_restricted_startup', async home => {
     await withRestrictedMachineStartupClient(async cli => {
       const { accountId, scope, signInId, token } = await home.createSignIn(cli.installationId);
@@ -39,7 +39,8 @@ it('opens its own Restricted Machine during CLI startup and refuses a sibling at
       });
       await cli.install({ binding, token, accountMlDsa65PublicKey });
       const startup = await cli.connect(home.origin, token);
-      await expect(startup.register(machineId, metadata)).resolves.toMatchObject({
+      const opened = await startup.register(machineId, metadata);
+      expect(opened).toMatchObject({
         machineId, didRotateMachineId: false,
         machine: { metadata, daemonState, encryptionMode: 'e2ee', encryptionKey: dataKey },
       });
@@ -49,6 +50,7 @@ it('opens its own Restricted Machine during CLI startup and refuses a sibling at
         expect(response.status).toBe(403);
         expect(await response.json()).toEqual({ error: 'present_user_required' });
       }
+      await startup.registerControl(opened.machine);
     });
   });
 });
