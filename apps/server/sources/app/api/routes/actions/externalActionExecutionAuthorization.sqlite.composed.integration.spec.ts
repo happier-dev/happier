@@ -3302,7 +3302,7 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
-    it('stores a signed Review import for the Machine guest and withholds it from the custodian', async () => {
+    it.each(['person', 'agent'] as const)('stores a signed Review import for the Machine guest and withholds it from the custodian (%s)', async requester => {
         const { createReviewRecordPortV1, REVIEW_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/reviews/reviewArtifactV1');
         const { encodeArtifactKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
         const fixture = await createFixture({ qualifiedPat: false });
@@ -3316,14 +3316,41 @@ describe("external Action execution authorization", () => {
             actorAccountId: fixture.account.id, machineId: fixture.machine.id,
             principal: { kind: 'team', teamId: fixture.team.id }, level: 'view',
         }))).toMatchObject({ kind: 'saved' });
+        const session = requester === 'agent' ? await db.session.create({ data: {
+            accountId: member.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}',
+        } }) : undefined;
+        if (session) await db.accessKey.create({ data: { accountId: member.id, machineId: fixture.machine.id,
+            sessionId: session.id, data: 'review-import-source' } });
         const tokenFor = (accountId: string) => auth.createToken(accountId, undefined, { signIn: { none: 'readiness' },
             kind: 'account', authority: 'present_user' });
-        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, artifactsRoutes);
+        const { app } = await createApp(fixture.team.id, false,
+            session ? async ({ sessionId }) => sessionId === session.id ? fixture.machine.id : null : undefined,
+            undefined, false, artifactsRoutes);
         try {
             const memberToken = await tokenFor(member.id);
             const engineId = 'deepsec';
-            const authorization = await mint(app, fixture, REVIEW_IMPORT_ACTION_ID_V1, { ...fixture.envelope,
-                input: { cwd: '/workspace', engineId, document: '{"findings":[]}' } }, memberToken);
+            const actionId = REVIEW_IMPORT_ACTION_ID_V1;
+            const envelope = { ...fixture.envelope, input: { cwd: '/workspace', engineId, document: '{"findings":[]}' } };
+            const authorization = await (async () => {
+                if (!session) return mint(app, fixture, actionId, envelope, memberToken);
+                const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId: envelope.requestId,
+                    sourceTurnId: 'review-import-turn', callerPermissionMode: 'default',
+                    causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+                    caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 } });
+                const source = { machineId: fixture.machine.id, installationId: fixture.machine.installationId! };
+                const installationProof = signMachineInstallationProof({ privateKey: fixture.keyPair.secretKey,
+                    payload: { version: 1, accountId: member.id, ...source, externalActionOrigin: {
+                        homeId: await getOrCreateServerIdentityId(), actionId, requestId: envelope.requestId,
+                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin,
+                    } } });
+                const response = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers: { authorization: `Bearer ${memberToken}` }, payload: { v: 1, machineId: fixture.machine.id, envelope,
+                        sessionActionOrigin: origin, sessionActionSource: source, installationProof } });
+                expect(response.statusCode, response.body).toBe(200);
+                const admitted = ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+                expect(admitted.binding).toMatchObject({ sessionActionOrigin: origin, sessionActionSource: source });
+                return admitted;
+            })();
             expect(authorization.binding).toMatchObject({ accountId: member.id, custodianAccountId: fixture.account.id });
             const reviewId = crypto.randomUUID();
             const records = createReviewRecordPortV1({
@@ -3344,7 +3371,7 @@ describe("external Action execution authorization", () => {
             });
             await records.start({ reviewId, title: 'Imported review fixture', subjectKind: 'repository',
                 sourceKind: 'direct', reviewerIds: [engineId], startedAt: Date.now(),
-                requestedBy: { actorKind: 'person', accountId: member.id } });
+                requestedBy: session ? { actorKind: 'agent', sessionId: session.id } : { actorKind: 'person', accountId: member.id } });
             expect(await db.artifact.findUnique({ where: { id: reviewId }, select: { accountId: true } }))
                 .toEqual({ accountId: member.id });
             const get = async (token: string) => app.inject({ method: 'GET', url: `/v1/artifacts/${reviewId}`,
