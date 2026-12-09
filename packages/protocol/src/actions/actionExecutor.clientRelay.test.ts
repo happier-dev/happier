@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { ACTION_INVOKE_ACTION_ID_V1 } from './actionIds.js';
+import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { WORKFLOW_AUTHORING_ACTION_ID } from './workflowAuthoringActionIds.js';
 import { ActionDefinitionSummaryV1Schema } from './actionDefinitionV1.js';
 import { UiActionChildExecuteRequestV1Schema, mountedWorkReadClientRpcMethod, isMountedWorkReadClientRpcMethod, clientActionUnavailable, UiActionDispatchRequestV1Schema, parseClientActionDispatchResult } from './clientDispatchV1.js';
@@ -86,6 +87,24 @@ describe('client placement delivery after canonical admission', () => {
       .toEqual({ ok: true, result: { status: 'unavailable', reason: 'noClient' } });
     expect(await createActionExecutor({} as ActionExecutorDeps).execute('session.pending.next', {}, { surface: 'ui' }))
       .toEqual({ ok: true, result: { status: 'unavailable', reason: 'no_navigation_host' } });
+  });
+  it('routes recovery rotation to the answering client and preserves the headless refusal', async () => {
+    const actionId = ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1;
+    const input = { serverId: 'home', accountId: 'account' };
+    const context = { surface: 'cli', authority: 'account_automation', bypassApprovals: true } as const;
+    const rotated = { ok: true, result: { status: 'rotated' } } as const;
+    const clientActionExecute: NonNullable<ActionExecutorDeps['clientActionExecute']> = async invocation => {
+      const request = UiActionDispatchRequestV1Schema.parse({ v: 1, actionId: invocation.actionId, input: invocation.input,
+        context: { surface: invocation.context.surface, authority: invocation.context.authority } });
+      expect(request).toMatchObject({ actionId, input, context: { surface: 'cli', authority: 'account_automation' } });
+      return parseClientActionDispatchResult(request.actionId, { v: 1, execution: rotated })
+        ?? { ok: false, errorCode: 'outcome_uncertain', error: 'outcome_uncertain' };
+    };
+    await expect(createActionExecutor({ clientActionExecute } as ActionExecutorDeps).execute(actionId, input, context))
+      .resolves.toEqual(rotated);
+    const absent: NonNullable<ActionExecutorDeps['clientActionExecute']> = async ({ actionId }) => clientActionUnavailable(actionId);
+    await expect(createActionExecutor({ clientActionExecute: absent } as ActionExecutorDeps).execute(actionId, input, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
   });
   it.each([
     { actionId: 'workspace.tabs.list', input: {}, result: { ok: true, tabs: [], groups: [], splits: [], rootNodeId: 'main', focusedGroupId: 'main', maximizedGroupId: null } },

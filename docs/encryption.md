@@ -4402,6 +4402,12 @@ password verifier. Automation that uses the revoked tokens needs new tokens, and
 terminals must be paired again. A concurrent password change or a stale binding
 rejects the mutation.
 
+In unreleased 0.3, the Account Security control submits the client-placed
+`account.recoveryKey.rotate` Action. The confirming app handles the password or
+device unlock and asks the person to save the new backup locally. The Action
+carries the target Home and Account and returns `rotated`, `cancelled`, or a typed
+refusal. Password proof and backup text stay inside the confirming app.
+
 The recovery key remains the Account’s root credential and can still recover a
 forgotten password. Someone with a copy of the key can use password recovery before
 rotating. Rotation protects against a copy of the previous key when the owner completes

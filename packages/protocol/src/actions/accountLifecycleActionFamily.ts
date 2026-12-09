@@ -1,4 +1,4 @@
-import { ACCOUNT_LIFECYCLE_ACTION_IDS } from './accountLifecycleActionIdsV1.js';
+import { ACCOUNT_LIFECYCLE_ACTION_IDS, ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 export { ACCOUNT_LIFECYCLE_ACTION_IDS } from './accountLifecycleActionIdsV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { AccountErasureResponseV1Schema } from '../auth/accountErasure.js';
@@ -8,6 +8,7 @@ export const ACCOUNT_LIFECYCLE_ACTION_INPUT_SCHEMAS = {
   'account.signOut': target,
   'account.credentials.forgetAll': (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(target, { scope: z.literal('all-credentials') })),
   'account.delete': target,
+  [ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1]: target,
 } as const;
 export const ACCOUNT_LIFECYCLE_ACTION_OUTPUT_SCHEMAS = {
   'account.signOut': z.union([
@@ -23,6 +24,7 @@ export const ACCOUNT_LIFECYCLE_ACTION_OUTPUT_SCHEMAS = {
     z.strictObject({ status: z.enum(['deleted_cleanup_pending', 'cancelled']) }),
     z.strictObject({ status: z.enum(['deleted', 'disabled_pending_completion', 'deleted_cleanup_pending']),
       manualRevokeNotice: z.string() })]),
+  [ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1]: z.strictObject({ status: z.enum(['rotated', 'cancelled']) }),
 } as const;
 export type AccountLifecycleActionInput = z.infer<(typeof ACCOUNT_LIFECYCLE_ACTION_INPUT_SCHEMAS)[AccountLifecycleActionId]>;
 export function isAccountLifecycleActionId(id: string): id is AccountLifecycleActionId {

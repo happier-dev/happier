@@ -1,4 +1,5 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from '../accountLifecycleActionIdsV1.js';
 import { ACCOUNT_LIFECYCLE_ACTION_INPUT_SCHEMAS as inputs, ACCOUNT_LIFECYCLE_ACTION_OUTPUT_SCHEMAS as outputs } from '../accountLifecycleActionFamily.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import type { AccountLifecycleActionId } from '../accountLifecycleActionFamily.js';
@@ -42,4 +43,10 @@ export const ACCOUNT_LIFECYCLE_ACTION_SPECS: readonly AccountLifecycleActionSpec
     description: 'Permanently erase your Account on this Home, reviewing retained resources before removing its local credentials.',
     safety: 'danger', sideEffectClass: 'danger', bindings: { mcpToolName: 'account_delete' },
     inputSchema: inputs['account.delete'], outputSchema: outputs['account.delete'] },
+  { ...common, id: ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1, approval: { result: 'required' },
+    approvalPolicy: { uiConfirmation: 'policy' }, irreversible: true,
+    accountAuthorityRetirementStatuses: ['rotated'], title: 'Rotate recovery key',
+    description: 'Replace your recovery key after you save the new backup. This signs out existing devices and revokes Account API tokens.',
+    safety: 'danger', sideEffectClass: 'danger', bindings: { mcpToolName: 'account_recovery_key_rotate' },
+    inputSchema: inputs[ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1], outputSchema: outputs[ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1] },
 ] as const satisfies readonly PreNormalizedActionSpec[]);

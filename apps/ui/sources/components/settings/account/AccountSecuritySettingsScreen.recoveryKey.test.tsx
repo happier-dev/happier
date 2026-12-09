@@ -82,6 +82,18 @@ async function renderSecurity() {
     return renderScreen(<AuthProvider initialCredentials={credentials}><AccountSecuritySettingsScreen /></AuthProvider>);
 }
 
+async function pressRotationReview(screen: Awaited<ReturnType<typeof renderSecurity>>, confirmed: boolean) {
+    await import('@/components/approvals/ActionConfirmationReview');
+    await screen.pressByTestIdAsync('settings-account-rotate-recovery-key');
+    await vi.waitFor(() => expect(modal.show).toHaveBeenCalledOnce());
+    const review = modal.show.mock.calls[0]?.[0] as {
+        chrome: { testID: string };
+        props: { onAnswer(confirmed: boolean): void };
+    };
+    expect(review.chrome.testID).toBe('actions.confirmation-review.modal');
+    await act(async () => review.props.onAnswer(confirmed));
+}
+
 it('reads the security projection once through the real mounted reader', async () => {
     await prepare();
     const screen = await renderSecurity();
@@ -230,16 +242,15 @@ it('offers rotation only after admitted projection and waits for explicit opt-in
     await prepare({ localSecret: true });
     const rotationPath = '/v1/account/encryption/recovery/rotation';
     homes.answer(homeId, '/v1/account/security', { body: { ...projection(), recoveryKeyRotation: 'available' } });
-    modal.confirm.mockResolvedValueOnce(false);
     const screen = await renderSecurity();
     await vi.waitFor(() => expect(homes.requestsFor('/v1/account/security')).toHaveLength(1));
     await vi.waitFor(() => expect(screen.findByTestId('settings-account-rotate-recovery-key')).not.toBeNull());
     expect(homes.requestsFor(rotationPath)).toHaveLength(0);
     expect(modal.show).not.toHaveBeenCalled();
-    await screen.pressByTestIdAsync('settings-account-rotate-recovery-key');
-    expect(modal.confirm).toHaveBeenCalledOnce();
+    await pressRotationReview(screen, false);
     expect(homes.requestsFor(rotationPath)).toHaveLength(0);
-    expect(modal.show).not.toHaveBeenCalled();
+    expect(modal.show).toHaveBeenCalledOnce();
+    expect(modal.confirm).not.toHaveBeenCalled();
 });
 
 
@@ -276,14 +287,14 @@ it.each([
                 return { body: { status: 'rotated' } };
         }
     } });
-    modal.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+    modal.confirm.mockResolvedValueOnce(true);
     const screen = await renderSecurity();
     await vi.waitFor(() => expect(screen.findByTestId('settings-account-rotate-recovery-key')).not.toBeNull());
-    await screen.pressByTestIdAsync('settings-account-rotate-recovery-key');
-    await vi.waitFor(() => expect(modal.show).toHaveBeenCalledOnce());
+    await pressRotationReview(screen, true);
+    await vi.waitFor(() => expect(modal.show).toHaveBeenCalledTimes(2));
     expect(homes.requestsFor(path).map(request => AccountRecoveryRotationRequestV1Schema.parse(request.input).operation))
         .toEqual(['read', 'challenge']);
-    const backup = modal.show.mock.calls[0]?.[0] as { props: { secret: string; onSaved(): Promise<void> } };
+    const backup = modal.show.mock.calls[1]?.[0] as { props: { secret: string; onSaved(): Promise<void> } };
     const parsed = parseRecoveryKey(backup.props.secret);
     expect(parsed).toMatchObject({ ok: true, locator });
     if (!parsed.ok) throw new Error('Expected the new tagged backup');
@@ -294,13 +305,13 @@ it.each([
     expect(homes.requestsFor(path).map(request => AccountRecoveryRotationRequestV1Schema.parse(request.input).operation))
         .toEqual(['read', 'challenge', 'commit']);
     if (reply === 'stale') {
-        expect(modal.alert).toHaveBeenCalledWith(
+        await vi.waitFor(() => expect(modal.alert).toHaveBeenCalledWith(
             'common.error',
             'settingsAccount.rotateRecoveryKeyBackupStale',
-        );
+        ));
         expect(getCurrentAuth()?.credentials).toEqual(priorCredentials);
     } else if (reply === 'lost') {
-        expect(modal.alert).toHaveBeenCalled();
+        await vi.waitFor(() => expect(modal.alert).toHaveBeenCalled());
         expect(getCurrentAuth()?.credentials).toEqual(priorCredentials);
     } else {
         await vi.waitFor(() => expect(getCurrentAuth()?.credentials).toBeNull());

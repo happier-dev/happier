@@ -1,5 +1,6 @@
 import React from 'react';
 import type { Pressable } from 'react-native';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { useAuth } from '@/auth/context/AuthContext';
@@ -10,7 +11,9 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { UnboundSessionHomeScopeCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
 import { SettingsCatalogPageChildren } from '@/components/settings/SettingsCatalogOverviewGroup';
-import { t } from '@/text';
+import { t, type TranslationKeyNoParams } from '@/text';
+import { Modal } from '@/modal';
+import { HappyError } from '@/utils/errors/errors';
 import { AccountEmailPasswordSection } from './AccountEmailPasswordSection';
 import { AccountEncryptedNotificationsSection } from './AccountEncryptedNotificationsSection';
 import { settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
@@ -36,8 +39,20 @@ import {
     ACCOUNT_SECURITY_EMAIL_PASSWORD_CONNECT_INTENT,
     openAccountSecurityForHome,
 } from './openAccountSecurityForHome';
-import { useAccountRecoveryKeyRotation } from './useAccountRecoveryKeyRotation';
+import type { AccountRecoveryRotationError } from './prepareAccountRecoveryKeyRotation';
 import { Icon } from '@/components/ui/icons/Icon';
+
+const rotationErrorMessages = {
+    invalid_backup: 'settingsAccount.rotateRecoveryKeyBackupInvalid',
+    stale_binding: 'settingsAccount.rotateRecoveryKeyBackupStale',
+    credential_revision_conflict: 'settingsAccount.rotateRecoveryKeyCredentialsChanged',
+    invalid_proof: 'settingsAccount.rotateRecoveryKeyProofRejected',
+    challenge_unavailable: 'settingsAccount.rotateRecoveryKeyTryAgain',
+    history_unavailable: 'settingsAccount.rotateRecoveryKeyHistoryUnavailable',
+    not_found: 'settingsAccount.rotateRecoveryKeyUnavailable',
+    present_user_required: 'settingsApiTokens.errors.presentUserRequired',
+    rotation_password_required: 'settingsAccount.nativePassword.currentPasswordRequired',
+} as const satisfies Record<AccountRecoveryRotationError['code'], TranslationKeyNoParams>;
 
 export const AccountSecuritySettingsScreen = React.memo(function AccountSecuritySettingsScreen() {
     const auth = useAuth();
@@ -151,12 +166,22 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
     }, [targetKey]);
 
     const recoveryKeyTriggerRef = React.useRef<React.ComponentRef<typeof Pressable> | null>(null);
-    const { canDisclose, open: openRecoveryKey, withRecoveryKey } = useRecoveryKeyDisclosure(recoveryEmail, recoveryKeyTriggerRef);
-    const onRotateRecoveryKey = useAccountRecoveryKeyRotation({
-        auth, router, recoveryEmail, withRecoveryKey,
-        isAvailable: routeTargetsActiveHome && routeTargetsActiveAccount && canDisclose
-            && projection?.recoveryKeyRotation === 'available',
-    });
+    const { canDisclose, open: openRecoveryKey } = useRecoveryKeyDisclosure(recoveryEmail, recoveryKeyTriggerRef);
+    const canRotateRecoveryKey = routeTargetsActiveHome && routeTargetsActiveAccount && canDisclose
+        && projection?.recoveryKeyRotation === 'available';
+    const onRotateRecoveryKey = () => {
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime || lifetime.scope.accountId !== authenticatedAccountId) return;
+        void securityClient.rotateRecoveryKey(lifetime.scope).catch(error => {
+            if (!lifetime.isCurrent()) return;
+            const code = error instanceof HappyError ? error.code : undefined;
+            if (code && (isActionApprovalDeclinedErrorCode(code) || code === 'action_in_progress')) return;
+            const message = code && Object.hasOwn(rotationErrorMessages, code)
+                ? rotationErrorMessages[code as AccountRecoveryRotationError['code']]
+                : 'settingsAccount.rotateRecoveryKeyFailed';
+            Modal.alert(t('common.error'), t(message));
+        });
+    };
     const [connectRequest, setConnectRequest] = React.useState<Readonly<{ accountId: string; serverId: string; count: number }> | null>(null);
     const openPasswordEnrollment = React.useCallback(() => {
         if (!securityAccountId) return;
@@ -232,7 +257,7 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
             <SettingSection section={ACCOUNT_SECURITY_SETTINGS.sectionRefs.backup}>
             {recoveryApplicable ? (
                 <ItemGroup title={t('settingsAccount.backup')}>
-                    {onRotateRecoveryKey ? (
+                    {canRotateRecoveryKey ? (
                         <Item testID="settings-account-rotate-recovery-key"
                             title={t('settingsAccount.rotateRecoveryKey')}
                             onPress={onRotateRecoveryKey}

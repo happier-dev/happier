@@ -16,6 +16,7 @@ export type AccountLifecycleActionInputById = {
         clientId?: string | undefined;
     };
     readonly "account.delete": ActionDtoShape_58d545bb7f90c5b0;
+    readonly "account.recoveryKey.rotate": ActionDtoShape_58d545bb7f90c5b0;
 };
 export type AccountLifecycleActionResultById = {
     readonly "account.signOut": {
@@ -39,5 +40,8 @@ export type AccountLifecycleActionResultById = {
         status: 'deleted';
     } | {
         status: 'disabled_pending_completion';
+    };
+    readonly "account.recoveryKey.rotate": {
+        status: 'cancelled' | 'rotated';
     };
 };

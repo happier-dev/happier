@@ -1,5 +1,7 @@
 import { AccountEmailChangeRequestResponseV1Schema, AccountPasswordMutationResponseV1Schema, AccountSecurityGetResponseV1Schema, type AccountEmailChangeRequestResponseV1, type AccountPasswordMutationResponseV1, type AccountPasswordChangeRequestV1, type AccountPasswordEnrollRequestV1, type AccountPasswordRemoveRequestV1, type AccountSecurityGetResponseV1 } from '@happier-dev/protocol/auth/accountSecurity';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
+import { ACCOUNT_LIFECYCLE_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/accountLifecycleActionFamily';
 
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -14,10 +16,12 @@ export type AccountSecurityActionId =
     | 'account.password.enroll'
     | 'account.password.change'
     | 'account.password.remove'
-    | 'account.email.change.request';
+    | 'account.email.change.request'
+    | typeof ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1;
 
 export type AccountSecurityActionClient = Readonly<{
     read(signal?: AbortSignal): Promise<AccountSecurityGetResponseV1>;
+    rotateRecoveryKey(scope: Readonly<{ serverId: string; accountId: string }>): Promise<Readonly<{ status: 'rotated' | 'cancelled' }>>;
     enrollPlainPassword(input: Extract<AccountPasswordEnrollRequestV1, Readonly<{ kind: 'plain' }>>, signal?: AbortSignal): Promise<AccountPasswordMutationResponseV1>;
     enrollE2eePassword(input: Extract<AccountPasswordEnrollRequestV1, Readonly<{ kind: 'e2ee' }>>, signal?: AbortSignal): Promise<AccountPasswordMutationResponseV1>;
     requestPasswordEnrollmentEmail(input: Readonly<{ email: string }>, signal?: AbortSignal): Promise<void>;
@@ -103,12 +107,14 @@ export function createAccountSecurityActionClient(dependencies: Readonly<{
         input: unknown,
         schema: Readonly<{ parse(value: unknown): T }>,
         signal?: AbortSignal,
+        scope?: Readonly<{ serverId: string; accountId: string }>,
     ): Promise<T> => {
         const result = await execute(actionId, input, {
             surface: 'ui',
             authority: 'present_user',
             actionCaller: { kind: 'host' },
-            serverId: resolveServerId(),
+            serverId: scope?.serverId ?? resolveServerId(),
+            ...(scope ? { expectedAccountId: scope.accountId } : {}),
             ...(signal ? { signal } : {}),
         });
         if (!result.ok) throw actionFailure(result);
@@ -130,6 +136,8 @@ export function createAccountSecurityActionClient(dependencies: Readonly<{
 
     return Object.freeze({
         read: async (signal) => await run('account.security.get', {}, AccountSecurityGetResponseV1Schema, signal),
+        rotateRecoveryKey: async (scope) => await run(ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1,
+            scope, ACCOUNT_LIFECYCLE_ACTION_OUTPUT_SCHEMAS[ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1], undefined, scope),
         enrollPlainPassword: async (input, signal) => await run(
             'account.password.enroll', input, AccountPasswordMutationResponseV1Schema, signal,
         ),

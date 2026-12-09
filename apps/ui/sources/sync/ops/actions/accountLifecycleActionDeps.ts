@@ -2,6 +2,7 @@ import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Sc
     openAccountErasureReviewV1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListResultV1Schema, DeploymentTargetUnlinkResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -61,6 +62,10 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
         }
         const auth = getCurrentAuth();
         if (!auth) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+        if (actionId === ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1) {
+            const { rotateAccountRecoveryKeyOnClient } = await import('@/components/settings/account/rotateAccountRecoveryKeyOnClient');
+            return await rotateAccountRecoveryKeyOnClient(account, auth, openRoute, context.signal);
+        }
         const target = { serverId: account.serverId, serverUrl: account.endpointUrl };
         const leave = async () => {
             if (areServerProfileIdentifiersEquivalent(getActiveServerSnapshot().serverId, account.serverId)) await openRoute('/');

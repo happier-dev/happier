@@ -4,7 +4,7 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 
 import { useAuth } from '@/auth/context/AuthContext';
-import { isLegacyAuthCredentials, type RecoveryKeyReminderTarget } from '@/auth/storage/tokenStorage';
+import { isLegacyAuthCredentials, type LegacyAuthCredentials, type RecoveryKeyReminderTarget } from '@/auth/storage/tokenStorage';
 import { SecretKeyBackupModal } from '@/components/account/SecretKeyBackupModal';
 import { RecoveryKeyUnlockModal } from '@/components/account/RecoveryKeyUnlockModal';
 import { recordRecoveryKeyHandled } from '@/components/account/useRecoveryKeyReminder';
@@ -31,6 +31,64 @@ export type RecoveryKeySource =
     }>;
 
 const HOME_SOURCE: RecoveryKeySource = Object.freeze({ kind: 'home' as const });
+
+type LocalRecoveryKey = LegacyAuthCredentials;
+
+async function useFormattedLocalRecoveryKey(credentials: LocalRecoveryKey, use: (key: string) => void | Promise<void>) {
+    if (!credentials.recoveryLocator) return await use(credentials.secret);
+    const bytes = decodeBase64(credentials.secret);
+    try {
+        await use(formatRecoveryKey(bytes, decodeBase64(credentials.recoveryLocator)));
+    } finally {
+        bytes.fill(0);
+    }
+}
+
+function usesPhoneUnlock() {
+    return Platform.OS === 'ios' || Platform.OS === 'android';
+}
+
+async function unlockPhoneRecoveryKey(isCurrent: () => boolean): Promise<'cancelled' | 'failed' | 'unlocked'> {
+    if (!isCurrent()) return 'cancelled';
+    let unlocked = false;
+    try {
+        const { authenticateAsync } = await import('expo-local-authentication');
+        if (!isCurrent()) return 'cancelled';
+        const result = await authenticateAsync({ promptMessage: t('settingsAccount.showRecoveryKey') });
+        if (!result.success && (result.error === 'user_cancel' || result.error === 'system_cancel' || result.error === 'app_cancel')) {
+            return 'cancelled';
+        }
+        unlocked = result.success;
+    } catch {
+        // A development build without the module cannot unlock the key.
+    }
+    if (!isCurrent()) return 'cancelled';
+    return unlocked ? 'unlocked' : 'failed';
+}
+
+/** Keeps the present-device unlock common to disclosure and recovery rotation. */
+export async function withLocalHomeRecoveryKey(
+    credentials: LocalRecoveryKey,
+    use: (key: string) => void | Promise<void>,
+    isCurrent: () => boolean,
+    signal: AbortSignal,
+    focusReturnRef?: FocusReturnRef,
+): Promise<boolean> {
+    const current = () => !signal.aborted && isCurrent();
+    if (!current()) return false;
+    if (usesPhoneUnlock()) {
+        const outcome = await unlockPhoneRecoveryKey(current);
+        if (outcome === 'failed') Modal.alert(t('settingsAccount.secretKey'), t('settingsAccount.phoneUnlockFailed'));
+        if (outcome !== 'unlocked') return false;
+    } else {
+        const confirmed = await Modal.confirm(t('settingsAccount.showRecoveryKey'), t('settingsAccount.backupDescription'), {
+            confirmText: t('settingsAccount.showRecoveryKey'), focusReturnRef, signal,
+        });
+        if (!confirmed || !current()) return false;
+    }
+    await useFormattedLocalRecoveryKey(credentials, use);
+    return true;
+}
 
 /**
  * Check before showing or copying the recovery key. `recoveryEmail` is the
@@ -73,15 +131,6 @@ export function useRecoveryKeyDisclosure(
     }, [reminderTarget, triggerRef]);
 
     const withRecoveryKey = React.useCallback(async (use: (secret: string | Uint8Array) => void | Promise<void>) => {
-        const useHomeKey = async (value: string) => {
-            if (!credentials?.recoveryLocator) return await use(value);
-            const bytes = decodeBase64(value);
-            try {
-                await use(formatRecoveryKey(bytes, decodeBase64(credentials.recoveryLocator)));
-            } finally {
-                bytes.fill(0);
-            }
-        };
         if (source.kind === 'account_service') {
             const controller = new AbortController();
             const request: ServerFetch = async (path, init, options) => {
@@ -101,57 +150,30 @@ export function useRecoveryKeyDisclosure(
             });
             return;
         }
-        const unlockOnPhone = secret !== null && (Platform.OS === 'ios' || Platform.OS === 'android');
         const lifetime = captureActiveServerAccountScopeCurrentness();
-        const phoneLifetime = unlockOnPhone ? captureActiveServerAccountScopeLifetime() : null;
-        const unlockWithPhone = unlockOnPhone ? async (
-            signal?: AbortSignal,
-            close?: () => void,
-        ): Promise<'cancelled' | 'failed' | 'unlocked'> => {
-            if (!phoneLifetime?.isCurrent() || signal?.aborted) return 'cancelled';
-            let unlocked = false;
-            try {
-                const { authenticateAsync } = await import('expo-local-authentication');
-                if (!phoneLifetime.isCurrent() || signal?.aborted) return 'cancelled';
-                const result = await authenticateAsync({ promptMessage: t('settingsAccount.showRecoveryKey') });
-                if (!result.success && (result.error === 'user_cancel' || result.error === 'system_cancel' || result.error === 'app_cancel')) {
-                    return 'cancelled';
-                }
-                unlocked = result.success;
-            } catch {
-                // A development build without the module cannot unlock the key.
-            }
-            if (!phoneLifetime.isCurrent() || signal?.aborted) return 'cancelled';
-            if (!unlocked) return 'failed';
-            close?.();
-            await useHomeKey(secret);
-            return 'unlocked';
-        } : undefined;
         if (!recoveryEmail) {
-            if (!secret) {
+            if (!credentials) {
                 Modal.alert(t('settingsAccount.secretKey'), t('settingsAccount.secretKeyMissing'));
-                return;
-            }
-            if (unlockWithPhone) {
-                if (await unlockWithPhone() === 'failed') {
-                    Modal.alert(t('settingsAccount.secretKey'), t('settingsAccount.phoneUnlockFailed'));
-                }
                 return;
             }
             const controller = new AbortController();
             const retirement = lifetime.onRetire(() => controller.abort());
             try {
-                const confirmed = await Modal.confirm(t('settingsAccount.showRecoveryKey'), t('settingsAccount.backupDescription'), {
-                    confirmText: t('settingsAccount.showRecoveryKey'),
-                    focusReturnRef: triggerRef,
-                    signal: controller.signal,
-                });
-                if (confirmed && lifetime.isCurrent()) await useHomeKey(secret);
+                await withLocalHomeRecoveryKey(credentials, use, () => lifetime.isCurrent(), controller.signal, triggerRef);
             } finally {
                 retirement.dispose();
             }
             return;
         }
+        const phoneLifetime = credentials && usesPhoneUnlock() ? captureActiveServerAccountScopeLifetime() : null;
+        const unlockWithPhone = credentials && phoneLifetime ? async (signal?: AbortSignal, close?: () => void) => {
+            const outcome = await unlockPhoneRecoveryKey(() => phoneLifetime.isCurrent() && !signal?.aborted);
+            if (outcome === 'unlocked') {
+                close?.();
+                await useFormattedLocalRecoveryKey(credentials, use);
+            }
+            return outcome;
+        } : undefined;
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
         const request = async (...args: Parameters<ServerFetch>) => {

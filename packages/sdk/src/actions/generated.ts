@@ -20,6 +20,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "account.public_profile.resume",
   "account.public_profile.unpublish",
   "account.public_profile.update",
+  "account.recoveryKey.rotate",
   "account.signOut",
   "account.username.release",
   "account.username.set",
@@ -74,6 +75,8 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "automation.run.result.redeliver",
   "billing.alwaysOn.addOns.set",
   "billing.checkout.open",
+  "billing.manage.open",
+  "billing.restore",
   "boards.apply",
   "browser.automation.answerDialog",
   "browser.automation.cancelActive",
@@ -1188,6 +1191,9 @@ export type GeneratedActions = Readonly<{
       readonly unpublish: (input: PublicActionInputById["account.public_profile.unpublish"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"account.public_profile.unpublish">>;
       readonly update: (input: PublicActionInputById["account.public_profile.update"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"account.public_profile.update">>;
     }> ;
+    readonly recoveryKey: Readonly<{
+      readonly rotate: (input: PublicActionInputById["account.recoveryKey.rotate"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"account.recoveryKey.rotate">>;
+    }> ;
     readonly security: Readonly<{
       readonly get: (input: PublicActionInputById["account.security.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"account.security.get">>;
     }> ;
@@ -1352,6 +1358,10 @@ export type GeneratedActions = Readonly<{
     readonly checkout: Readonly<{
       readonly open: (input: PublicActionInputById["billing.checkout.open"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"billing.checkout.open">>;
     }> ;
+    readonly manage: Readonly<{
+      readonly open: (input: PublicActionInputById["billing.manage.open"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"billing.manage.open">>;
+    }> ;
+    readonly restore: (input: PublicActionInputById["billing.restore"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"billing.restore">>;
   }> ;
   readonly boards: Readonly<{
     readonly apply: (input: PublicActionInputById["boards.apply"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"boards.apply">>;
@@ -4512,6 +4522,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         unpublish: (input: PublicActionInputById["account.public_profile.unpublish"], options?: ActionExecutionOptions) => execute("account.public_profile.unpublish", input, options),
         update: (input: PublicActionInputById["account.public_profile.update"], options?: ActionExecutionOptions) => execute("account.public_profile.update", input, options),
       },
+      recoveryKey: {
+        rotate: (input: PublicActionInputById["account.recoveryKey.rotate"], options?: ActionExecutionOptions) => execute("account.recoveryKey.rotate", input, options),
+      },
       security: {
         get: (input: PublicActionInputById["account.security.get"], options?: ActionExecutionOptions) => execute("account.security.get", input, options),
       },
@@ -4676,6 +4689,10 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
       checkout: {
         open: (input: PublicActionInputById["billing.checkout.open"], options?: ActionExecutionOptions) => execute("billing.checkout.open", input, options),
       },
+      manage: {
+        open: (input: PublicActionInputById["billing.manage.open"], options?: ActionExecutionOptions) => execute("billing.manage.open", input, options),
+      },
+      restore: (input: PublicActionInputById["billing.restore"], options?: ActionExecutionOptions) => execute("billing.restore", input, options),
     },
     boards: {
       apply: (input: PublicActionInputById["boards.apply"], options?: ActionExecutionOptions) => execute("boards.apply", input, options),
