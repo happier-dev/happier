@@ -17,7 +17,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { classifyAccountStorageReadFailure, resolveAccountStorageContext, resolveAccountStorageOpeningMaterial } from '@/sync/encryption/accountStorageContext';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
-import { readRetainedAccountSettingsRaw } from '@/sync/engine/settings/accountSettingsRawSnapshot';
+import { readCurrentAccountSettingsRawSnapshot, readRetainedAccountSettingsRaw } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
 import { fetchAndApplyProfile } from '@/sync/engine/account/syncAccount';
 import type { Profile } from '@/sync/domains/profiles/profile';
@@ -249,9 +249,17 @@ async function readConnectedMetadataCatalog(context: ConnectedMetadataAccountCon
                 rawSettings: readRetainedAccountSettingsRaw({ serverId: context.serverId, accountId: context.accountId }),
                 cleanupPending: publication?.sourceCleanupPending === true }),
             readSourceSnapshot: async () => {
-                const source = await readAccountSettingsBaseline({ credentials: context.credentials, encryption: (await context.resolveAccountEncryption()).encryption,
-                    accountMode: mode, request: (path, init) => context.request(path, init, { retry: 'none' }) });
-                context.assertCurrent(); return { raw: source.raw ?? {}, version: source.version };
+                const readBaseline = async () => {
+                    const source = await readAccountSettingsBaseline({ credentials: context.credentials, encryption: (await context.resolveAccountEncryption()).encryption,
+                        accountMode: mode, request: (path, init) => context.request(path, init, { retry: 'none' }) });
+                    context.assertCurrent(); return { raw: source.raw ?? {}, version: source.version };
+                };
+                const source = fresh
+                    ? await readBaseline()
+                    : await readCurrentAccountSettingsRawSnapshot({ serverId: context.serverId, accountId: context.accountId }, {
+                        credentials: context.credentials, request: context.request, signal, readBaseline,
+                    });
+                context.assertCurrent(); return source;
             },
             readInventory: () => readInventory(context),
             initializePresentation: input => writePresentation(context, input, signal, readInitializationAuthority),
