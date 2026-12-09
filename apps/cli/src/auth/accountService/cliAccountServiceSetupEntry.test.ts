@@ -740,7 +740,7 @@ describe('production CLI Account Service approval continuation', () => {
   });
 
   it('fails closed before enrollment when an E2EE Directory label lacks this reader envelope', async () => {
-    const encrypted = encryptedDirectoryLabelForAccountKey(new Uint8Array(32).fill(47));
+    const encrypted = await encryptedDirectoryLabelForAccountKey(new Uint8Array(32).fill(47));
     const harness = await configureProductionJourney({
       immediateRedemption: true,
       directoryLabel: { ...encrypted, recipientEnvelope: null },
