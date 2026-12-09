@@ -1538,7 +1538,9 @@ describe('accepted Project Service declaration starter', () => {
         if (!review.reviewedEffectDigest) throw new Error('Expected reviewed effect');
         const request = { ...h.request, expectedEffectDigest: review.reviewedEffectDigest };
         h.history.dismiss(request.targetId);
-        expect((await h.routes.getSnapshot()).targets).toEqual([]);
+        expect((await h.routes.getSnapshot()).targets).toMatchObject([
+            { id: request.targetId, declaration: request.declaration, serviceState: 'stopped', actions: ['start'] },
+        ]);
         const result = await h.routes.startTarget!(request, h.ingress, h.context);
         expect(result).toMatchObject({ status: 'succeeded', snapshot: { machineId: 'machine', targets: [expect.objectContaining({ serviceState: 'running' })] } });
         expect(h.history.isDismissed(request.targetId)).toBe(false);
@@ -1605,7 +1607,9 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
             .toMatchObject({ status: 'succeeded' });
         const handle = h.owner.listProjectServices()[0]!;
         h.history.dismiss(handle.serviceId);
-        expect((await h.routes.getSnapshot()).targets).toEqual([]);
+        expect((await h.routes.getSnapshot()).targets).toMatchObject([
+            { id: handle.serviceId, declaration: h.request.declaration, serviceState: 'stopped', actions: ['start'] },
+        ]);
         expect((await getBindings()).targets).toEqual([expect.objectContaining({
             source: 'managed_service', sourceClass: { kind: 'managed_service', managedServiceId: handle.instanceId },
             workspace: h.request.workspace, declaration: h.request.declaration, serviceState: 'running',

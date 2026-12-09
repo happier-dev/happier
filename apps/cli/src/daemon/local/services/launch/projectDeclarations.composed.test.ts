@@ -2179,7 +2179,9 @@ describe('accepted Project Service declaration starter', () => {
         if (!review.reviewedEffectDigest) throw new Error('Expected reviewed effect');
         const request = { ...h.request, expectedEffectDigest: review.reviewedEffectDigest };
         h.history.dismiss(request.targetId);
-        expect((await h.routes.getSnapshot()).targets).toEqual([]);
+        expect((await h.routes.getSnapshot()).targets).toMatchObject([
+            { id: request.targetId, declaration: request.declaration, serviceState: 'stopped', actions: ['start'] },
+        ]);
         const result = await h.routes.startTarget!(request, h.ingress, h.context);
         expect(result).toMatchObject({ status: 'succeeded', snapshot: { machineId: 'machine', targets: [expect.objectContaining({ serviceState: 'running' })] } });
         expect(h.history.isDismissed(request.targetId)).toBe(false);
@@ -2246,7 +2248,9 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
             .toMatchObject({ status: 'succeeded' });
         const handle = h.owner.listProjectServices()[0]!;
         h.history.dismiss(handle.serviceId);
-        expect((await h.routes.getSnapshot()).targets).toEqual([]);
+        expect((await h.routes.getSnapshot()).targets).toMatchObject([
+            { id: handle.serviceId, declaration: h.request.declaration, serviceState: 'stopped', actions: ['start'] },
+        ]);
         expect((await getBindings()).targets).toEqual([expect.objectContaining({
             source: 'managed_service', sourceClass: { kind: 'managed_service', managedServiceId: handle.instanceId },
             workspace: h.request.workspace, declaration: h.request.declaration, serviceState: 'running',
@@ -3571,7 +3575,10 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         expect(h.owner.listProjectServices()[0]?.instanceId).not.toBe(original.instanceId);
         expect(h.owner.listProjectServices()[0]?.snapshot().state).toBe('running');
     });
-    it('settles a refused Restart preparation without opening a generic approval or stopping the original Service', async () => {
+    it.each([
+        { status: 403, body: { error: 'forbidden' }, reasonCode: 'forbidden' },
+        { status: 503, body: {}, reasonCode: 'project_account_rows_unavailable' },
+    ])('settles a refused Restart preparation (HTTP $status) without opening a generic approval or stopping the original Service', async ({ status, body, reasonCode }) => {
         const h = await fixture();
         const review = await h.selectStart();
         expect(await h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context))
@@ -3587,8 +3594,8 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
                 browser: { enabled: true, viewTargets: { enabled: true } } }, capabilities: {} }) }) });
         await gate.refresh();
         const transport = h.post.getMockImplementation()!;
-        h.post.mockImplementation(async (url, body, options) => String(url).includes('/account/project-rows/')
-            ? { status: 403, data: { error: 'forbidden' } } : transport(url, body, options));
+        h.post.mockImplementation(async (url, requestBody, options) => String(url).includes('/account/project-rows/')
+            ? { status, data: body } : transport(url, requestBody, options));
         const approvals: string[] = [];
         const executor = createActionExecutor({
             ...createCliActionDeps({ token: h.runtime.credentials.token, credentials: h.runtime.credentials,
@@ -3604,9 +3611,9 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         const input = { ...request, confirmationNonce: createLocalServiceActionConfirmationNonceV1(request) };
         const preparation = await createLocalServicesDaemonRestartPreparation({ featureGate: gate,
             ingress: h.ingress, routes: { actionRoutes } })({ actionId: 'localServices.actions.restartManaged', input, context });
-        expect(preparation, JSON.stringify(preparation)).toMatchObject({ ok: true, result: { status: 'denied', reasonCode: 'project_account_rows_unavailable' } });
+        expect(preparation, JSON.stringify(preparation)).toMatchObject({ ok: true, result: { status: 'denied', reasonCode } });
         const result = await executor.execute('localServices.actions.restartManaged', input, context);
-        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'denied', reasonCode: 'project_account_rows_unavailable' } });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'denied', reasonCode } });
         expect(approvals).toEqual([]);
         expect(original.snapshot().state).toBe('running');
         await original.stop();
