@@ -8,16 +8,23 @@ import {
   sealPairingProvisioningResponse,
   type PairingProvisioningClaim,
   type RotatedTerminalProvisioningMaterial,
+  type PairingProvisioningInspection,
   type TerminalProvisioningResponse,
 } from './pairingProvisioning.js';
 
+type StandardTerminalProvisioningMaterial = Exclude<TerminalProvisioningResponse, { type: 'restricted' }>;
 export type TerminalProvisioningV2Response = TerminalProvisioningResponse;
 export type TerminalProvisioningVariantV2 = TerminalProvisioningV2Response['type'];
 
 export { TERMINAL_PROVISIONING_MAX_RESPONSE_BYTES } from './pairingProvisioning.js';
 
-export function inspectTerminalProvisioningV3Payload(payload: Uint8Array, allowAccountSigningKeyPin = true) {
-  return inspectPairingProvisioningPayload(payload, allowAccountSigningKeyPin);
+export function inspectTerminalProvisioningV3Payload(
+  payload: Uint8Array,
+  options: PairingProvisioningInspection | boolean = true,
+) {
+  return inspectPairingProvisioningPayload(payload, typeof options === 'boolean'
+    ? { allowAccountSigningKeyPin: options }
+    : { allowAccountSigningKeyPin: true, ...options });
 }
 
 type TerminalProvisioningV3Context = Readonly<{
@@ -47,7 +54,7 @@ export function isTerminalProvisioningV3Payload(payload: Uint8Array): boolean {
 export function resolveTerminalProvisioningVariantV2(input: Readonly<{
   encryptionMode: 'plain' | 'e2ee';
   rotatedBinding?: boolean;
-}>): TerminalProvisioningVariantV2 {
+}>): StandardTerminalProvisioningMaterial['type'] {
   if (input.encryptionMode === 'plain') return 'tokenOnly';
   return input.rotatedBinding ? 'rotatedContent' : 'dataKey';
 }
@@ -93,18 +100,40 @@ type OpenTerminalProvisioningV3Params = TerminalProvisioningV3Context & Readonly
   nowMs: number;
 }>;
 
-export function claimTerminalProvisioningV3Response(params: OpenTerminalProvisioningV3Params): PairingProvisioningClaim<TerminalProvisioningV2Response> {
+type RestrictedTerminalProvisioningOptIn = Readonly<{ supportsRestrictedMachine: true }>;
+
+export function claimTerminalProvisioningV3Response(
+  params: OpenTerminalProvisioningV3Params & RestrictedTerminalProvisioningOptIn,
+): PairingProvisioningClaim<TerminalProvisioningV2Response>;
+export function claimTerminalProvisioningV3Response(
+  params: OpenTerminalProvisioningV3Params,
+): PairingProvisioningClaim<StandardTerminalProvisioningMaterial>;
+export function claimTerminalProvisioningV3Response(
+  params: OpenTerminalProvisioningV3Params & Partial<RestrictedTerminalProvisioningOptIn>,
+): PairingProvisioningClaim<TerminalProvisioningV2Response> {
   // Check that the local pending keypair matches the request being claimed.
   if (params.recipientSecretKey.length !== tweetnacl.box.secretKeyLength) return { ok: false, reason: 'wrong_pairing_transcript' };
   const { publicKey } = tweetnacl.box.keyPair.fromSecretKey(params.recipientSecretKey);
   if (params.terminalEphemeralPublicKey.length !== publicKey.length || !tweetnacl.verify(publicKey, params.terminalEphemeralPublicKey)) {
     return { ok: false, reason: 'wrong_pairing_transcript' };
   }
-  return claimPairingProvisioningResponse(terminalProvisioningContext(params), params.payload, params.nowMs);
+  return claimPairingProvisioningResponse(
+    terminalProvisioningContext(params), params.payload, params.nowMs, params.supportsRestrictedMachine === true,
+  );
 }
 
-export function openTerminalProvisioningV3Response(params: OpenTerminalProvisioningV3Params): TerminalProvisioningV2Response | null {
-  const claim = claimTerminalProvisioningV3Response(params);
+export function openTerminalProvisioningV3Response(
+  params: OpenTerminalProvisioningV3Params & RestrictedTerminalProvisioningOptIn,
+): TerminalProvisioningV2Response | null;
+export function openTerminalProvisioningV3Response(
+  params: OpenTerminalProvisioningV3Params,
+): StandardTerminalProvisioningMaterial | null;
+export function openTerminalProvisioningV3Response(
+  params: OpenTerminalProvisioningV3Params & Partial<RestrictedTerminalProvisioningOptIn>,
+): TerminalProvisioningV2Response | null {
+  const claim = params.supportsRestrictedMachine === true
+    ? claimTerminalProvisioningV3Response({ ...params, supportsRestrictedMachine: true })
+    : claimTerminalProvisioningV3Response(params);
   return claim.ok ? claim.material : null;
 }
 

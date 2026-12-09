@@ -4369,6 +4369,13 @@ The Account importer verifies the signature through the Account-signed installat
 binding before opening the payload or writing the refreshed credential. Refresh import
 activation is pending.
 
+Restricted terminal provisioning has a terminal-v3 `HPM4` frame with plaintext tag
+`3` and the 32-byte SHA-256 digest of the current Account PQ binding signing input.
+The authenticated frame contains no Account secret. The claiming terminal must opt in
+to open it. Before saving Restricted custody, it verifies the digest against the public
+Account binding proof, verifies that proof, and checks the signed Machine installation
+against the verified Account signing key. Issuance remains pending.
+
 ### Account signing enrollment storage (unreleased 0.3)
 
 The PostgreSQL, MySQL and SQLite schemas reserve five nullable Account fields

@@ -87,6 +87,33 @@ describe('terminalProvisioningV3', () => {
     expect(openTerminalProvisioningV3Response({ ...open, payload: relabelledPayload })).toBeNull();
   });
 
+  it('authenticates Restricted custody only for an opted-in terminal', () => {
+    const material = {
+      type: 'restricted',
+      accountPqBindingDigest: new Uint8Array(32).fill(93),
+    } as const;
+    const payload = terminalProvisioning.sealTerminalProvisioningV3Response({
+      ...context,
+      randomBytes: deterministicRandomBytesFactory(),
+    }, material);
+    expect(payload.subarray(0, 4)).toEqual(new TextEncoder().encode('HPM4'));
+    expect(inspectTerminalProvisioningV3Payload(payload)).toBeNull();
+    expect(inspectTerminalProvisioningV3Payload(payload, { supportsRestrictedMachine: true })).toEqual({ type: 'restricted' });
+    const claimant = {
+      ...context,
+      payload,
+      recipientSecretKey: terminalSecretKey,
+      nowMs: 2_000,
+    };
+    expect(openTerminalProvisioningV3Response(claimant)).toBeNull();
+    expect(openTerminalProvisioningV3Response({ ...claimant, supportsRestrictedMachine: true })).toEqual(material);
+    expect(openTerminalProvisioningV3Response({
+      ...claimant,
+      supportsRestrictedMachine: true,
+      pairingSecret: new Uint8Array(32).fill(12),
+    })).toBeNull();
+  });
+
   it('keeps content material confidential when only the receiver box key is exposed', () => {
     const contentPrivateKey = new Uint8Array(32).fill(7);
     const payload = sealTerminalProvisioningV3Payload({

@@ -9,6 +9,7 @@ import { encodeCanonicalLengthDelimited } from './canonicalDigest.js';
 export const PAIRING_PROVISIONING_DATA_KEY_TAG = 0;
 export const PAIRING_PROVISIONING_TOKEN_ONLY_TAG = 1;
 const PAIRING_PROVISIONING_ROTATED_CONTENT_TAG = 2;
+const PAIRING_PROVISIONING_RESTRICTED_TAG = 3;
 
 export type PairingProvisioningResponse =
   | Readonly<{ type: 'dataKey'; key: Uint8Array; contentRoot: Uint8Array }>
@@ -20,8 +21,16 @@ export type RotatedTerminalProvisioningMaterial = Readonly<{
   recoveryLocator: Uint8Array;
 }>;
 
-export type TerminalProvisioningResponse = (PairingProvisioningResponse | RotatedTerminalProvisioningMaterial)
+type StandardTerminalProvisioningMaterial = (PairingProvisioningResponse | RotatedTerminalProvisioningMaterial)
   & Readonly<{ accountMlDsa65PublicKey?: Uint8Array }>;
+
+export type RestrictedTerminalProvisioningMaterial = Readonly<{
+  type: 'restricted';
+  accountPqBindingDigest: Uint8Array;
+  accountMlDsa65PublicKey?: never;
+}>;
+
+export type TerminalProvisioningResponse = StandardTerminalProvisioningMaterial | RestrictedTerminalProvisioningMaterial;
 
 export type PairingProvisioningFailure = 'unknown_pairing_envelope' | 'wrong_pairing_transcript' | 'expired';
 
@@ -51,6 +60,7 @@ type PairingProvisioningContext = Readonly<{
 
 const MAGIC = new Uint8Array([0x48, 0x50, 0x56, 0x34]); // HPV4
 const ROTATED_TERMINAL_MAGIC = new Uint8Array([0x48, 0x50, 0x52, 0x34]); // HPR4
+const RESTRICTED_TERMINAL_MAGIC = new Uint8Array([0x48, 0x50, 0x4d, 0x34]); // HPM4
 const KEY_BYTES = 32;
 const TOKEN_ONLY_PLAINTEXT_BYTES = 1;
 const CONTENT_ROOT_OFFSET = TOKEN_ONLY_PLAINTEXT_BYTES + KEY_BYTES;
@@ -86,15 +96,24 @@ function derivePairingProvisioningKey(context: PairingProvisioningContext): Uint
   ]));
 }
 
+export type PairingProvisioningInspection = Readonly<{
+  allowAccountSigningKeyPin?: boolean;
+  supportsRestrictedMachine?: boolean;
+}>;
+
 /** Relay-side structural inspection. Authentication requires the private pairing secret. */
 export function inspectPairingProvisioningPayload(
   payload: Uint8Array,
-  allowAccountSigningKeyPin = false,
+  options?: PairingProvisioningInspection,
 ): Readonly<{ type: TerminalProvisioningResponse['type'] }> | null {
-  const envelopeBytes = allowAccountSigningKeyPin && hasAccountSigningKeyPin(payload)
+  const envelopeBytes = options?.allowAccountSigningKeyPin === true && hasAccountSigningKeyPin(payload)
     ? payload.length - ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES : payload.length;
   if (ROTATED_TERMINAL_MAGIC.every((byte, index) => payload[index] === byte)) {
     return envelopeBytes === ENVELOPE_OVERHEAD + DATA_KEY_PLAINTEXT_BYTES ? { type: 'rotatedContent' } : null;
+  }
+  if (RESTRICTED_TERMINAL_MAGIC.every((byte, index) => payload[index] === byte)) {
+    return options?.supportsRestrictedMachine === true && payload.length === ENVELOPE_OVERHEAD + CONTENT_ROOT_OFFSET
+      ? { type: 'restricted' } : null;
   }
   if (!MAGIC.every((byte, index) => payload[index] === byte)) return null;
   if (envelopeBytes === ENVELOPE_OVERHEAD + TOKEN_ONLY_PLAINTEXT_BYTES) return { type: 'tokenOnly' };
@@ -133,9 +152,19 @@ export function sealPairingProvisioningResponse(
     plaintext[0] = PAIRING_PROVISIONING_ROTATED_CONTENT_TAG;
     plaintext.set(material.recoveryLocator, TOKEN_ONLY_PLAINTEXT_BYTES);
     plaintext.set(material.contentRoot, CONTENT_ROOT_OFFSET);
-  } else {
+  } else if (material.type === 'restricted') {
+    if (context.suite !== 'terminal-v3' || pin !== undefined || material.accountPqBindingDigest.length !== KEY_BYTES) {
+      throw new Error('Invalid Restricted terminal provisioning material');
+    }
+    magic = RESTRICTED_TERMINAL_MAGIC;
+    plaintext = new Uint8Array(CONTENT_ROOT_OFFSET);
+    plaintext[0] = PAIRING_PROVISIONING_RESTRICTED_TAG;
+    plaintext.set(material.accountPqBindingDigest, TOKEN_ONLY_PLAINTEXT_BYTES);
+  } else if (material.type === 'tokenOnly') {
     plaintext = new Uint8Array(TOKEN_ONLY_PLAINTEXT_BYTES + (pin?.length ?? 0));
     plaintext[0] = PAIRING_PROVISIONING_TOKEN_ONLY_TAG;
+  } else {
+    throw new Error('Unknown pairing provisioning material');
   }
   if (pin) plaintext.set(pin, plaintext.length - pin.length);
 
@@ -161,6 +190,7 @@ export function claimPairingProvisioningResponse(
   context: PairingProvisioningContext & Readonly<{ suite: 'terminal-v3' }>,
   payload: Uint8Array,
   nowMs: number,
+  supportsRestrictedMachine?: boolean,
 ): PairingProvisioningClaim<TerminalProvisioningResponse>;
 export function claimPairingProvisioningResponse(
   context: PairingProvisioningContext & Readonly<{ suite: 'home-qr-v2' }>,
@@ -171,11 +201,16 @@ export function claimPairingProvisioningResponse(
   context: PairingProvisioningContext,
   payload: Uint8Array,
   nowMs: number,
+  supportsRestrictedMachine = false,
 ): PairingProvisioningClaim<TerminalProvisioningResponse> {
   if (!Number.isSafeInteger(nowMs) || nowMs < context.issuedAtMs) return { ok: false, reason: 'wrong_pairing_transcript' };
   if (nowMs > context.expiresAtMs) return { ok: false, reason: 'expired' };
-  const variant = inspectPairingProvisioningPayload(payload, context.suite === 'terminal-v3');
-  if (!variant || variant.type === 'rotatedContent' && context.suite !== 'terminal-v3') {
+  const terminal = context.suite === 'terminal-v3';
+  const variant = inspectPairingProvisioningPayload(payload, {
+    allowAccountSigningKeyPin: terminal,
+    supportsRestrictedMachine: terminal && supportsRestrictedMachine,
+  });
+  if (!variant || (variant.type === 'rotatedContent' && !terminal)) {
     return { ok: false, reason: 'unknown_pairing_envelope' };
   }
 
@@ -209,6 +244,12 @@ export function claimPairingProvisioningResponse(
           recoveryLocator: plaintext.slice(TOKEN_ONLY_PLAINTEXT_BYTES, CONTENT_ROOT_OFFSET),
           contentRoot: plaintext.slice(CONTENT_ROOT_OFFSET, DATA_KEY_PLAINTEXT_BYTES),
           ...pin,
+        } };
+      }
+      if (variant.type === 'restricted' && plaintext[0] === PAIRING_PROVISIONING_RESTRICTED_TAG) {
+        return { ok: true, material: {
+          type: 'restricted',
+          accountPqBindingDigest: plaintext.slice(TOKEN_ONLY_PLAINTEXT_BYTES),
         } };
       }
       if (variant.type === 'tokenOnly' && plaintext[0] === PAIRING_PROVISIONING_TOKEN_ONLY_TAG) {
