@@ -320,6 +320,7 @@ type DaemonExternalActionApi = Readonly<{
   verifyPat: DaemonPatVerifier;
   readEncryptionAccess?: AccountServerPatEncryptionAccessReader;
   executor: ExternalActionExecutor;
+  approvalAcknowledgement?: Parameters<typeof executeExternalAction>[0]['approvalAcknowledgement'];
   executeOriginalAccountAction?: (request: SignedRootActionExecuteRequest & Readonly<{
     authority: 'present_user' | 'account_automation'; signal: AbortSignal;
   }>) => Promise<ActionExecuteResult>;
@@ -986,10 +987,13 @@ export function createDaemonControlApp({
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   const typed = app.withTypeProvider<ZodTypeProvider>();
+  const approvalAcknowledgement = externalActionApi?.approvalAcknowledgement ?? createSignedRootActionApprovalAcknowledgement();
   if (externalActionApi) {
+    if (!externalActionApi.approvalAcknowledgement) app.addHook('onClose', approvalAcknowledgement.close);
     registerDaemonExternalActionRoute(app, {
       currentMachineId: machineId,
       ...externalActionApi,
+      approvalAcknowledgement,
       get currentServerHttpBaseUrl() { return externalActionApi.currentServerHttpBaseUrl; },
     });
   }
@@ -1335,8 +1339,6 @@ export function createDaemonControlApp({
         for (const { choice } of continuation.choices) if (choice.kind === 'once') choice.value = '';
       }
     });
-    const approvalAcknowledgement = createSignedRootActionApprovalAcknowledgement();
-    app.addHook('onClose', async () => await approvalAcknowledgement.close());
     app.post(SIGNED_ROOT_ACTION_EXECUTE_PATH, { preHandler: requireAuth }, async (request, reply) => {
       const parsed = SignedRootActionExecuteRequestSchema.safeParse(request.body);
       if (!parsed.success) {

@@ -22,7 +22,7 @@ import { DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1 } from '@happier-dev/proto
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { MACHINE_CAPABILITIES_DETECT_ACTION_ID } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { describe, expect, it, vi } from 'vitest';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -36,6 +36,9 @@ import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/pr
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { sealExternalActionRequestV2, openExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
+import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
+import { createPersonalSavedSecretActionExecuteV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import { createSignedRootActionApprovalAcknowledgement } from '@/daemon/externalActions/signedRootActionApproval';
 
 import {
   registerExternalActionRpcHandler,
@@ -109,6 +112,130 @@ function expectPreparedRelayResponse(raw: unknown, response: unknown): void {
 }
 
 describe('registerExternalActionRpcHandler', () => {
+  it.each([
+    { disconnect: 'before', outcome: 'cancels an encrypted PAT Saved Secret Action when the caller disconnects before approval persistence' },
+    { disconnect: 'after', outcome: 'returns an encrypted PAT Saved Secret approval before the person decides and retains the original write' },
+  ] as const)('$outcome', async ({ disconnect }) => {
+    const { handlers, registrar } = registerHandlerForTest();
+    const approvalAcknowledgement = createSignedRootActionApprovalAcknowledgement();
+    const coordinator = createBlockingApprovalCoordinator();
+    const caller = new AbortController();
+    const actionId = 'secrets.create';
+    const artifactId = 'saved-secret-approval';
+    const syntheticValue = 'synthetic-private-sdk-secret';
+    const target = { kind: 'machine' as const, machineId: 'machine-1' };
+    const principal = { accountId: 'account-1', principalId: 'principal-1', credentialId: '00000000-0000-4000-8000-000000000001',
+      grant: API_TOKEN_FULL_GRANT_V1, authority: 'account_automation' as const };
+    const binding = { serverIdentityId: 'srv_saved_secret', accountId: principal.accountId, credentialId: principal.credentialId,
+      actionId, requestId: 'saved-secret-create', target };
+    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(24) };
+    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      binding, material, input: { name: 'SDK private fixture', kind: 'apiKey', value: syntheticValue }, randomBytes: tweetnacl.randomBytes });
+    const admitted = authorizedDispatch({ actionId, envelope, principal, placement: { machineId: target.machineId, target } });
+    const dispatch = { ...admitted, executionAuthorization: { ...admitted.executionAuthorization,
+      binding: { ...admitted.executionAuthorization.binding, serverIdentityId: binding.serverIdentityId,
+        accountEncryptionMode: 'e2ee' as const } } };
+    const writes: unknown[] = [];
+    let approval: ApprovalRequestV2 | undefined;
+    let waiting!: () => void;
+    const waiterReady = new Promise<void>(resolve => { waiting = resolve; });
+    let opening!: () => void;
+    const encryptionStarted = new Promise<void>(resolve => { opening = resolve; });
+    let resumeEncryption!: () => void;
+    const encryptionPaused = new Promise<void>(resolve => { resumeEncryption = resolve; });
+    // The test substitutes Home verification and storage, while both real
+    // Action owners and the encrypted daemon ingress admit the request.
+    const savedSecrets = createPersonalSavedSecretActionExecuteV1({
+      list: async () => [], update: async () => ({ revision: 2 }), delete: async () => {},
+      create: async input => {
+        writes.push(input);
+        return { secretId: 'saved-secret', secretRef: 'resource:saved-secret' };
+      },
+    });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      actionAutomations: createEmptyActionAutomationPort(principal.accountId),
+      personalSavedSecretActionExecute: ({ actionId, input }) => savedSecrets(actionId, input),
+      approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { artifactId }; },
+      approvalsGet: async () => approval ?? null,
+      approvalsUpdate: async ({ request }) => {
+        if (!approval) throw new Error('Missing approval');
+        const next = ApprovalRequestV2Schema.parse(request);
+        const transition = decideApprovalRequestTransition(approval, next);
+        if (!transition.ok) return transition;
+        approval = next;
+        return { ok: true };
+      },
+      approvalsWaitForDecision: args => {
+        const pending = coordinator.waitForDecision(args);
+        waiting();
+        return pending;
+      },
+      approvalsResolveBlockingDecision: args => coordinator.resolveBlockingDecision(args),
+      isApprovalExecutionOriginCurrent: async () => true,
+    });
+    registerExternalActionRpcHandler(registrar, { machineId: target.machineId, currentServerId: 'home-profile',
+      resolveAccountId: async () => principal.accountId, ...currentInstallationBoundary,
+      externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
+      resolveEncryption: async () => {
+        opening();
+        if (disconnect === 'before') await encryptionPaused;
+        return { serverIdentityId: binding.serverIdentityId, material };
+      },
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'fixture', encryption: null } }),
+      approvalAcknowledgement, executor,
+    });
+    const pending = handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!(dispatch, {
+      authorization: ACTION_API_SERVER_ORIGIN, signal: caller.signal,
+    });
+    try {
+      if (disconnect === 'before') {
+        await Promise.race([encryptionStarted, pending]);
+        caller.abort();
+        resumeEncryption();
+        const cancelled = await Promise.race([pending, waiterReady.then(() => null)]);
+        expect(cancelled).toMatchObject({ kind: 'invalid_request', errorCode: 'cancelled' });
+        expect(approval).toBeUndefined();
+        expect(writes).toEqual([]);
+        return;
+      }
+      const premature = await Promise.race([waiterReady.then(() => undefined), pending]);
+      if (premature !== undefined) {
+        const reply = parseExternalActionDaemonDispatchResult(premature);
+        const outcome = reply?.kind === 'response' && reply.prepared.response.v === 2
+          ? openExternalActionResponseV2({ envelope: reply.prepared.response, binding, request: envelope, material })
+          : reply ?? premature;
+        throw new Error(`The Action returned before reaching the approval wait: ${JSON.stringify(outcome)}`);
+      }
+      expect(approval).toMatchObject({ status: 'open', approval: { flow: 'blocking' }, actionId });
+      expect(JSON.stringify(approval)).not.toContain(syntheticValue);
+      expect(writes).toEqual([]);
+      const observed = await Promise.race([pending, new Promise(resolve => setImmediate(() => resolve(null)))]);
+      const response = parseExternalActionDaemonDispatchResult(observed);
+      expect(response?.kind, 'the persisted approval must settle the encrypted RPC before the decision').toBe('response');
+      if (response?.kind !== 'response') throw new Error('Missing encrypted approval response');
+      expect(response.prepared.response.v).toBe(2);
+      expect(response.prepared.body).not.toContain(syntheticValue);
+      expect(openExternalActionResponseV2({ envelope: response.prepared.response, binding, request: envelope, material }))
+        .toEqual({ ok: true, result: { kind: 'approval_request_created', artifactId, actionId } });
+      caller.abort();
+
+      const decision = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home-profile' });
+      expect(decision).toMatchObject({ ok: true, result: { status: 'approved' } });
+      await expect.poll(() => approval?.status).toBe('executed');
+      expect(writes).toEqual([{ name: 'SDK private fixture', kind: 'apiKey', value: syntheticValue }]);
+      expect(approval).toMatchObject({ status: 'executed', execution: { ok: true, result: { secretId: 'saved-secret' } } });
+      expect(JSON.stringify(approval)).not.toContain(syntheticValue);
+    } finally {
+      caller.abort();
+      resumeEncryption();
+      coordinator.dispose();
+      await pending;
+      await approvalAcknowledgement.close();
+    }
+  });
+
   it('admits a Home capture watch with the same Machine custody as its finite read', async () => {
     const machineId = 'machine-1';
     const accountId = 'account-1';

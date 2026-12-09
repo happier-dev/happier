@@ -37,6 +37,7 @@ export type ExternalActionRpcRegistrationOptions = Readonly<{
   resolveEncryption?: ResolveExternalActionEncryption;
   prepareRequesterAccountContext?: PrepareExternalActionRequesterAccountContext;
   invokeResource?: Parameters<typeof executeExternalAction>[0]['invokeResource'];
+  approvalAcknowledgement?: Parameters<typeof executeExternalAction>[0]['approvalAcknowledgement'];
   externalActionMachineRequestPrivateKey?: string | Uint8Array;
   acquirePluginRuntimeRegistryLease?: Parameters<typeof executeExternalAction>[0]['acquirePluginRuntimeRegistryLease'];
   resolvePluginExecutionOriginContext?: Parameters<typeof executeExternalAction>[0]['resolvePluginExecutionOriginContext'];
@@ -57,6 +58,7 @@ export type ExternalActionIngressOwner = Readonly<Pick<
   | 'resolvePluginExecutionOriginContext'
   | 'resolveAccountPluginExecutionSelection'
   | 'invokeResource'
+  | 'approvalAcknowledgement'
 >>;
 
 function forbidden() {
@@ -185,6 +187,7 @@ export function registerExternalActionRpcHandler(
       resolveEncryption: options.resolveEncryption,
       resolveTarget: options.resolveTarget,
       executor: options.executor,
+      approvalAcknowledgement: options.approvalAcknowledgement,
       ...(request.observeSessionBirth ? { observeSessionBirth: true } : {}),
       invokeResource: options.invokeResource,
       ...(sender ? { sendHostResourceWatchFrame: sender } : {}),

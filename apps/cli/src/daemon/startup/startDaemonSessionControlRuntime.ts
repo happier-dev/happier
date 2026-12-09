@@ -315,6 +315,7 @@ import {
   createDaemonExternalActionTargetResolver,
 } from '../externalActions/daemonExternalActionTargetResolver';
 import type { ExternalActionIngressOwner } from '@/rpc/handlers/externalAction';
+import { createSignedRootActionApprovalAcknowledgement } from '@/daemon/externalActions/signedRootActionApproval';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { readSettings, readStoredCredentialsForServerId, sameStoredCredentials, type StoredCredentials } from '@/persistence';
@@ -12096,6 +12097,7 @@ export async function startDaemonSessionControlRuntime(
       ? {
           currentServerId: params.serverId,
           get currentServerHttpBaseUrl() { return params.serverBaseUrl; },
+          approvalAcknowledgement: createSignedRootActionApprovalAcknowledgement(),
           invokeResource: async (method, request, context) => {
             const apiMachine = params.getApiMachineForSessions();
             if (!apiMachine) throw new PluginError({ code: 'service_admission_unavailable' });
@@ -12556,6 +12558,9 @@ export async function startDaemonSessionControlRuntime(
           await externalSessionHostOperationOwner.retire();
         },
       ],
+      ...(externalActionIngressOwner?.approvalAcknowledgement
+        ? [['external_action_approval_acknowledgement', externalActionIngressOwner.approvalAcknowledgement.close] as const]
+        : []),
       ...(externalActionTranscriptFollowLeaseRegistry
         ? [
             [

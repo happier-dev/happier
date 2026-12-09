@@ -132,6 +132,7 @@ export function registerDaemonExternalActionRoute(
     currentServerHttpBaseUrl?: string;
     verifyPat: DaemonPatVerifier;
     executor: ExternalActionExecutor;
+    approvalAcknowledgement?: Parameters<typeof executeExternalAction>[0]['approvalAcknowledgement'];
     invokeResource?: Parameters<typeof executeExternalAction>[0]['invokeResource'];
     acquirePluginRuntimeRegistryLease?: Parameters<typeof executeExternalAction>[0]['acquirePluginRuntimeRegistryLease'];
     resolvePluginExecutionOriginContext?: Parameters<typeof executeExternalAction>[0]['resolvePluginExecutionOriginContext'];
@@ -288,6 +289,7 @@ export function registerDaemonExternalActionRoute(
         prepareRequesterAccountContext: input.prepareRequesterAccountContext,
         resolveTarget: input.resolveTarget,
         executor: input.executor,
+        approvalAcknowledgement: input.approvalAcknowledgement,
         invokeResource: input.invokeResource,
         acquirePluginRuntimeRegistryLease: input.acquirePluginRuntimeRegistryLease,
         resolvePluginExecutionOriginContext: input.resolvePluginExecutionOriginContext,

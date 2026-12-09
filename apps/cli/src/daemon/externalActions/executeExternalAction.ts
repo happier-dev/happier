@@ -29,7 +29,7 @@ import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/rebootActionIdsV1';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { SIGNED_ROOT_ACTION_OUTPUT_SCHEMAS, PublicActionIdSchema, SignedRootActionIdSchema, isPluginProvenanceOnlyActionId } from '@happier-dev/protocol/actions/actionSpecs';
-import type { ActionExecuteResult, ActionExecutorContext, ExternalActionResponseEnvelopeV1, ExternalActionTargetV1, PreparedExternalActionResponseEnvelope, ExternalActionEncryptionBindingV2, ExternalActionExecutionAuthorizationV1, ExternalActionServerPrincipalV1, SignedRootActionId } from '@happier-dev/protocol/actions';
+import type { ActionExecuteResult, ActionExecutorContext, ExternalActionRequestEnvelope, ExternalActionResponseEnvelopeV1, ExternalActionTargetV1, PreparedExternalActionResponseEnvelope, ExternalActionEncryptionBindingV2, ExternalActionExecutionAuthorizationV1, ExternalActionServerPrincipalV1, SignedRootActionId } from '@happier-dev/protocol/actions';
 import type { ActionStartDiagnosticV1 } from '@happier-dev/protocol/actions/executor/actionStartDiagnostics';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -72,6 +72,7 @@ import { ManagedMachineControllerError } from '@/machines/managed/controllerErro
 import { logger } from '@/ui/logger';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { preparedResponse, beforeEffectResponse } from './response';
+import type { RetainedApprovalProgress, SignedRootActionApprovalAcknowledgement } from './signedRootActionApproval';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { sameMachineServiceLogsResourceInput, parseMachineServiceLogsResourceResponse } from './machineServiceLogsResource';
 import type { RpcHandlerContext } from '@/api/rpc/types';
@@ -190,7 +191,7 @@ export type ExecuteExternalActionResult = Readonly<
  * narrow the caller only after local runtime admission; it cannot supply Action
  * authority, trusted caller provenance, or execution context.
  */
-export async function executeExternalAction(input: Parameters<typeof executeExternalActionRequest>[0]): Promise<ExecuteExternalActionResult> {
+export async function executeExternalAction(input: ExecuteExternalActionInput): Promise<ExecuteExternalActionResult> {
   if (input.executionAuthorization?.binding.managedContinuation && readRecord(input.envelope).managedCreationCodec !== undefined) {
     return withScopedExternalActionAuthorizationVerification(() => executeExternalActionRequest(input));
   }
@@ -200,7 +201,7 @@ export async function executeExternalAction(input: Parameters<typeof executeExte
     input.executionAuthorization?.binding.approvalDecisionAdmission?.artifactId, input.transportRequestId);
 }
 
-async function executeExternalActionRequest(input: Readonly<{
+type ExecuteExternalActionInput = Readonly<{
   actionId: unknown;
   envelope: unknown;
   principal: ExternalActionPrincipal;
@@ -254,7 +255,10 @@ async function executeExternalActionRequest(input: Readonly<{
   signal?: AbortSignal;
   /** Receiving host progress sink; never accepted from an Action envelope. */
   operationOwnerUpdate?: ActionExecutorContext['operationOwnerUpdate'];
-}>): Promise<ExecuteExternalActionResult> {
+  approvalAcknowledgement?: SignedRootActionApprovalAcknowledgement;
+}>;
+
+async function executeExternalActionRequest(input: ExecuteExternalActionInput): Promise<ExecuteExternalActionResult> {
   // Keep both public HTTP origins deterministic: first accept the bounded path
   // scalar, then validate the transport envelope, and only then ask the
   // daemon-owned registry whether that scalar names a public Action.
@@ -289,11 +293,6 @@ async function executeExternalActionRequest(input: Readonly<{
   trace('daemon.admitted_envelope');
 
   const apiTokenPrincipal = 'credentialId' in input.principal ? input.principal : null;
-  const accountPrincipal = 'authentication' in input.principal ? input.principal : null;
-  const sessionActionOrigin = accountPrincipal && 'sessionActionOrigin' in accountPrincipal
-    ? accountPrincipal.sessionActionOrigin : null;
-  const workflowActionOrigin = accountPrincipal && 'workflowActionOrigin' in accountPrincipal
-    ? accountPrincipal.workflowActionOrigin : null;
   const actionId = apiTokenPrincipal
     ? PublicActionIdSchema.safeParse(externalActionId.data)
     : SignedRootActionIdSchema.safeParse(externalActionId.data);
@@ -305,6 +304,28 @@ async function executeExternalActionRequest(input: Readonly<{
     };
   }
 
+  const admitted = { actionId, envelope, apiTokenPrincipal, trace };
+  if (apiTokenPrincipal && input.approvalAcknowledgement) {
+    return input.approvalAcknowledgement.retain({
+      actionId: actionId.data, signal: input.signal,
+      run: (signal, acknowledge) => executeAdmittedExternalAction(acknowledge ? { ...input, signal } : input, admitted, acknowledge),
+    });
+  }
+  return executeAdmittedExternalAction(input, admitted);
+}
+
+async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, admitted: Readonly<{
+  actionId: Readonly<{ data: SignedRootActionId }>;
+  envelope: Readonly<{ data: ExternalActionRequestEnvelope }>;
+  apiTokenPrincipal: Extract<ExternalActionPrincipal, { credentialId: string }> | null;
+  trace(stage: string): void;
+}>, acknowledge?: RetainedApprovalProgress<ExecuteExternalActionResult>): Promise<ExecuteExternalActionResult> {
+  const { actionId, envelope, apiTokenPrincipal, trace } = admitted;
+  const accountPrincipal = 'authentication' in input.principal ? input.principal : null;
+  const sessionActionOrigin = accountPrincipal && 'sessionActionOrigin' in accountPrincipal
+    ? accountPrincipal.sessionActionOrigin : null;
+  const workflowActionOrigin = accountPrincipal && 'workflowActionOrigin' in accountPrincipal
+    ? accountPrincipal.workflowActionOrigin : null;
   const executionAuthorization = input.executionAuthorization === undefined
     ? undefined
     : ExternalActionExecutionAuthorizationV1Schema.safeParse(input.executionAuthorization);
@@ -1114,9 +1135,18 @@ async function executeExternalActionRequest(input: Readonly<{
   const logsReference = logsOperands.resourceContinuation?.params.resource;
   const logsGeneration = logsOperands.machineServiceLogsGeneration?.expectedGeneration
     ?? (logsReference?.hostRead === 'machines.services.logs' ? logsReference.expectedGeneration : undefined);
+  const operationOwnerUpdate: ActionExecutorContext['operationOwnerUpdate'] = acknowledge ? {
+    update: progress => {
+      input.operationOwnerUpdate?.update(progress);
+      acknowledge(progress, approval => prepare({
+        v: 1, actionId: actionId.data, requestId: envelope.data.requestId,
+        execution: { ok: true, result: approval },
+      }));
+    },
+  } : input.operationOwnerUpdate;
   const context: RpcActionExecutorContext = {
     ...(managedSessionCreationTag ? { managedContinuationSessionCreationTag: managedSessionCreationTag } : {}),
-    ...(input.operationOwnerUpdate ? { operationOwnerUpdate: input.operationOwnerUpdate } : {}),
+    ...(operationOwnerUpdate ? { operationOwnerUpdate } : {}),
     ...(!admittedAuthorization && !input.machineAdmission && !accountPrincipal && !apiTokenPrincipal
       && !pluginCaller
       // Session placement has already proved locality through resolveTarget.
