@@ -33,7 +33,7 @@ import { projectDaemonRequesterWorkAttribution } from './lifecycle/requesterWork
 import { createExecutionRunLiveWorkProducer } from './executionRunRegistry';
 import type { ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { createDaemonManagedMachinePolicyRuntime, readManagedMachinePolicyCensus } from './startup/managedMachinePolicyRuntime';
-import { reconcileRecoveredSessionMachineControl } from './sessions/reconcileRecoveredSessionMachineControl';
+import { createRecoveredSessionMachineControlReconciler } from './sessions/reconcileRecoveredSessionMachineControl';
 import { settleRequesterPendingSessionPreparationRefusal } from './sessions/pendingSessionActivationRecovery';
 import { readHttpStatus } from '@/api/client/httpStatusError';
 import type { ApiMachineClient, ApiMachineClientLifecycleDependencies } from '@/api/apiMachine';
@@ -1491,48 +1491,17 @@ export async function startDaemon(
         ? [...trackedSessionsByKey.values()].map(tracked => tracked.happySessionId).filter((id): id is string => Boolean(id))
         : null,
     }).catch(error => logger.warn('[DAEMON RUN] Skill store startup reconciliation unavailable', { error }));
-    const pendingSessionMachineAccessBindingIds = new Set(startupReattachResult.recoveredLiveSessionIds ?? []);
-    let sessionMachineAccessBindingReconcileInFlight: Promise<void> | null = null;
-    const reconcileSessionMachineAccessBindings = async (): Promise<void> => {
-      if (!apiMachineForSessions || pendingSessionMachineAccessBindingIds.size === 0) return;
-      if (sessionMachineAccessBindingReconcileInFlight) {
-        await sessionMachineAccessBindingReconcileInFlight;
-        if (!apiMachineForSessions || pendingSessionMachineAccessBindingIds.size === 0) return;
-      }
-
-      sessionMachineAccessBindingReconcileInFlight = (async () => {
-        const liveSessionsById = new Map<string, TrackedSession>();
-        for (const tracked of trackedSessionsByKey.values()) {
-          const sessionId = tracked.happySessionId?.trim();
-          if (sessionId) liveSessionsById.set(sessionId, tracked);
-        }
-        for (const sessionId of pendingSessionMachineAccessBindingIds) {
-          const tracked = liveSessionsById.get(sessionId);
-          if (!tracked) {
-            pendingSessionMachineAccessBindingIds.delete(sessionId);
-            continue;
-          }
-          try {
-            await reconcileRecoveredSessionMachineControl({
-              credentials,
-              sessionId,
-              machineId,
-              runnerPid: tracked.sessionRunnerPid ?? tracked.pid,
-            });
-            pendingSessionMachineAccessBindingIds.delete(sessionId);
-          } catch (error) {
-            logger.warn('[DAEMON RUN] Failed to reconcile recovered session machine control; will retry on reconnect', {
-              sessionId,
-              machineId,
-              error: serializeAxiosErrorForLog(error),
-            });
-          }
-        }
-      })().finally(() => {
-        sessionMachineAccessBindingReconcileInFlight = null;
-      });
-      await sessionMachineAccessBindingReconcileInFlight;
-    };
+    const sessionMachineControlRecovery = createRecoveredSessionMachineControlReconciler({
+      credentials, machineId,
+      recoveredSessionIds: startupReattachResult.recoveredLiveSessionIds ?? [],
+      getLiveSessions: () => trackedSessionsByKey.values(),
+      isMachineReady: () => Boolean(apiMachineForSessions),
+      onError: (error, sessionId) => {
+        logger.warn('[DAEMON RUN] Failed to reconcile recovered session machine control; will retry on reconnect', {
+          sessionId, machineId, error: serializeAxiosErrorForLog(error),
+        });
+      },
+    });
     pruneHappyCliRunnerSnapshots(
       resolveLiveRunnerSnapshotFingerprints(trackedSessionsByKey.values()),
     );
@@ -3092,8 +3061,7 @@ export async function startDaemon(
         heldAgentRespawnCandidates,
       },
       onAlreadyRunningSessionAdopted: async (sessionId) => {
-        pendingSessionMachineAccessBindingIds.add(sessionId);
-        await reconcileSessionMachineAccessBindings();
+        await sessionMachineControlRecovery.reconcileSession(sessionId);
       },
       connectedServiceGroupHomeCleanupScheduler,
       connectedServiceMaterializedHomeCleanupScheduler,
@@ -4827,7 +4795,7 @@ export async function startDaemon(
           void pluginRuntimeOwner.recoverAccountCensusAfterConnect();
           if (machineResourcesPolicy?.read().status === 'ready') recoverPluginDatabaseAllocations();
           else void machineResourcesPolicy?.reload().catch(error => logger.debug('[DAEMON RUN] Resources policy refresh failed', error));
-          await reconcileSessionMachineAccessBindings();
+          await sessionMachineControlRecovery.reconcilePending();
           await refreshServerFeaturesAndBrowserRouteOwners();
           pluginRuntimeOwner.reportCurrentAvailability();
           await connectedServiceQuotaRuntime?.flushInBandQuotaPersistence(0);
@@ -5159,7 +5127,8 @@ export async function startDaemon(
           machineActivity.notifyChanged();
           syncActivity.notifyChanged();
           sessionLiveWorkProducer.notifyChanged();
-          await reconcileSessionMachineAccessBindings();
+          // Recovery must not hold provider readiness behind an unrelated Session.
+          void sessionMachineControlRecovery.reconcilePending();
           providerOperationsProducer = attemptedProviderOperationsProducer;
           externalSessionPluginAdmissionOwner =
             attemptedExternalSessionPluginAdmissionOwner;

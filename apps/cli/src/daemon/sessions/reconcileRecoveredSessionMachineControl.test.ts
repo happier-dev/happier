@@ -9,7 +9,7 @@ import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { readSessionMetadataTupleWriterSnapshot } from '@/session/metadata/updateSessionMetadataWithRetry';
-import { reconcileRecoveredSessionMachineControl } from './reconcileRecoveredSessionMachineControl';
+import { createRecoveredSessionMachineControlReconciler, reconcileRecoveredSessionMachineControl } from './reconcileRecoveredSessionMachineControl';
 
 const http = vi.hoisted(() => ({
   fetch: vi.fn(), patch: vi.fn(), tuple: vi.fn(), currentness: vi.fn(),
@@ -101,6 +101,65 @@ describe('recovered runner machine control', () => {
     });
     expect(http.tuple).not.toHaveBeenCalled();
     expect(stored.ownerMetadata).toEqual(fields.ownerMetadata);
+  });
+
+  it('repairs an adopted session without waiting for unrelated blocked recovery', async () => {
+    const credentials: StoredCredentials = { token: 'scope-recovery-token', encryption: null };
+    http.currentness.mockResolvedValue({
+      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
+    });
+    let releaseBlocked!: () => void;
+    let markBlocked!: () => void;
+    const blocked = new Promise<void>(resolve => { markBlocked = resolve; });
+    const release = new Promise<void>(resolve => { releaseBlocked = resolve; });
+    const requests: string[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      const value = String(url);
+      const sessionId = value.includes('scope-blocked') ? 'scope-blocked' : 'scope-adopted';
+      if (value.includes('/access-keys/')) {
+        requests.push(sessionId);
+        if (sessionId === 'scope-blocked') { markBlocked(); await release; }
+        return { status: 200, data: { accessKey: { id: 'binding' } } };
+      }
+      throw new Error('Unexpected HTTP request: ' + String(url));
+    });
+    http.fetch.mockImplementation(async ({ sessionId }: { sessionId: string }) => {
+      const fields = buildSessionMetadataEnvelopeFields({
+        credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+        metadata: createTestMetadata({ machineId: 'scope-machine', hostPid: 2 }), agentState: null,
+      });
+      return createSessionRecordFixture({
+        id: sessionId, encryptionMode: 'plain', dataEncryptionKey: null,
+        metadataLayoutVersion: 1, share: null, metadataVersion: 1, agentStateVersion: 0,
+        metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: fields.agentState,
+      });
+    });
+    const failures: unknown[] = [];
+    const recovery = createRecoveredSessionMachineControlReconciler({
+      credentials, machineId: 'scope-machine', recoveredSessionIds: ['scope-blocked'],
+      getLiveSessions: () => [
+        { happySessionId: 'scope-blocked', pid: 1 },
+        { happySessionId: 'scope-adopted', pid: 2 },
+      ],
+      isMachineReady: () => true,
+      onError: error => { failures.push(error); },
+    });
+    const background = recovery.reconcilePending();
+    await blocked;
+    let repaired = false;
+    const adopted = recovery.reconcileSession('scope-adopted').then(() => { repaired = true; });
+    try {
+      // The HTTP boundary above resolves immediately for the adopted session;
+      // one event-loop turn drains those promise continuations without releasing A.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(repaired).toBe(true);
+      expect(failures).toEqual([]);
+    } finally {
+      releaseBlocked();
+      await Promise.all([background, adopted]);
+    }
+    expect(requests.filter(id => id === 'scope-adopted')).toHaveLength(1);
   });
 
 });

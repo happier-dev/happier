@@ -1,11 +1,13 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
+import { startHttpRequestRecordingProxy, type HttpRequestRecordingProxy } from '../../src/testkit/httpRequestRecordingProxy';
+import { fetchMachineIdentity } from '../../src/testkit/machineIdentity';
 import { readDaemonState, replaceTestDaemonWithoutStoppingSessions, startTestDaemon, stopDaemonFromHomeDir, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
@@ -69,8 +71,12 @@ describe('core e2e: daemon continuity reattaches the existing fake Claude sessio
     let daemon: StartedDaemon | null = null;
     let retiredDaemon: StartedDaemon | null = null;
     let daemonHomeDir: string | null = null;
+    let recoveryProxy: HttpRequestRecordingProxy | null = null;
+    let releaseRecovery: (() => void) | null = null;
 
     afterEach(async () => {
+        releaseRecovery?.();
+        releaseRecovery = null;
         const cleanupErrors: Error[] = [];
         await daemon?.stop().catch((error: unknown) => {
             cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
@@ -86,11 +92,15 @@ describe('core e2e: daemon continuity reattaches the existing fake Claude sessio
         }
         await server?.stop().catch(() => {});
         server = null;
+        await recoveryProxy?.stop();
+        recoveryProxy = null;
         if (cleanupErrors.length === 1) throw cleanupErrors[0];
         if (cleanupErrors.length > 1) throw new AggregateError(cleanupErrors, 'Daemon reattach teardown failed');
     });
 
     afterAll(async () => {
+        releaseRecovery?.();
+        await recoveryProxy?.stop();
         if (daemonHomeDir) {
             await stopDaemonFromHomeDir(daemonHomeDir).catch(() => {});
         }
@@ -103,14 +113,30 @@ describe('core e2e: daemon continuity reattaches the existing fake Claude sessio
         const testDir = run.testDir(`daemon-continuity-${randomUUID()}`);
         server = await startServerLight({ testDir, dbProvider: 'sqlite' });
         const auth = await createTestAuth(server.baseUrl);
+        let blockedRecoveryPath: string | null = null;
+        let blockedRecoveryStarted = false;
+        let releaseRecoveryRequest: () => void = () => undefined;
+        const recoveryGate = new Promise<void>(resolveGate => { releaseRecoveryRequest = resolveGate; });
+        releaseRecovery = releaseRecoveryRequest;
+        recoveryProxy = await startHttpRequestRecordingProxy({
+            targetBaseUrl: server.baseUrl,
+            delayRequestMs: async request => {
+                if (request.method === 'GET' && request.path === blockedRecoveryPath) {
+                    blockedRecoveryStarted = true;
+                    await recoveryGate;
+                }
+                return 0;
+            },
+        });
+        const daemonServerUrl = recoveryProxy.baseUrl;
 
         daemonHomeDir = resolve(join(testDir, 'daemon-home'));
         const workspaceDir = resolve(join(testDir, 'workspace'));
         await mkdir(daemonHomeDir, { recursive: true });
         await mkdir(workspaceDir, { recursive: true });
 
-        const secret = Uint8Array.from(randomBytes(32));
-        await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: server.baseUrl, auth, mode: 'legacy' });
+        const secret = auth.accountSigningSeed;
+        const { machineId } = await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: daemonServerUrl, auth, mode: 'legacy' });
 
         const fakeClaudePath = fakeClaudeFixturePath();
         const fakeLogPath = resolve(join(testDir, 'fake-claude.jsonl'));
@@ -120,7 +146,7 @@ describe('core e2e: daemon continuity reattaches the existing fake Claude sessio
             HAPPIER_VARIANT: 'dev',
             HAPPIER_DISABLE_CAFFEINATE: '1',
             HAPPIER_HOME_DIR: daemonHomeDir,
-            HAPPIER_SERVER_URL: server.baseUrl,
+            HAPPIER_SERVER_URL: daemonServerUrl,
             HAPPIER_WEBAPP_URL: server.baseUrl,
             HAPPIER_CLAUDE_PATH: fakeClaudePath,
             HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeLogPath,
@@ -205,6 +231,7 @@ describe('core e2e: daemon continuity reattaches the existing fake Claude sessio
         }
         expect(originalTrackedPid).toBeGreaterThan(0);
 
+        blockedRecoveryPath = `/v1/access-keys/${encodeURIComponent(sessionId)}/${encodeURIComponent(machineId)}`;
         const restartedDaemonState = await replaceTestDaemonWithoutStoppingSessions({
             testDir,
             happyHomeDir: daemonHomeDir,
@@ -214,6 +241,16 @@ describe('core e2e: daemon continuity reattaches the existing fake Claude sessio
         retiredDaemon = daemon;
         daemon = restartedDaemonState;
         expect(restartedDaemonState.state.pid).not.toBe(originalDaemonPid);
+        await waitFor(() => blockedRecoveryStarted, { timeoutMs: 30_000 });
+        const heartbeatAfter = Date.now();
+        await waitFor(async () => {
+            const machine = await fetchMachineIdentity({ baseUrl: server!.baseUrl, token: auth.token, machineId });
+            return machine.active === true && typeof machine.activeAt === 'number' && machine.activeAt >= heartbeatAfter;
+        }, { timeoutMs: 30_000, context: 'replacement daemon remains online while recovered-session access binding is blocked' });
+        expect(recoveryProxy.entries().some(request => request.path === blockedRecoveryPath && request.endedAtMs === null)).toBe(true);
+        blockedRecoveryPath = null;
+        releaseRecoveryRequest();
+        releaseRecovery = null;
         expect(await readDaemonState(daemonHomeDir)).toEqual(expect.objectContaining({
             pid: restartedDaemonState.state.pid,
             httpPort: restartedDaemonState.state.httpPort,
