@@ -20,10 +20,11 @@ describe('saved Review import through the finite Run host', () => {
         const runtime: AgentRuntime = { executionRuns };
         const host = createNativeAgentExecutionRunHostRuntime({
             runtime,
+            savedReviewDocument,
             lease: { pluginId: 'acme.review', pluginVersion: '1.0.0', agentId: 'acme.review/agents/default',
                 localAgentId: 'default', occurrenceId: 'review-import', isCurrent: () => true },
             options: { cwd: '/repo', runId: 'review-import', scope: 'detached', backendId: 'acme.review/agents/default',
-                permissionMode: 'read_only', start: { intent: 'review', intentInput: { savedReviewDocument } } },
+                permissionMode: 'read_only', start: { intent: 'review' } },
             supportsResume: false,
         });
         const messages: AgentMessage[] = [];

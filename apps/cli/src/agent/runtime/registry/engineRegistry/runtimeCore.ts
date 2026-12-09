@@ -50,6 +50,7 @@ import {
     type NativeAgentSessionContextLeaseFactory,
 } from '@/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
 import { decideExecutionRunRolePolicy } from '@/agent/runtime/bridges/executionRun/rolePolicy';
+import { readSavedReviewDocument } from '@/agent/executionRuns/profiles/review/savedReviewDocument';
 import { createLazyExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/hostRuntime/lazy';
 import type { ExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import { resolveAgentSessionRealtimeVoiceAuthority } from '@/agent/runtime/session/realtime/resolveAgentSessionRealtimeVoiceAuthority';
@@ -596,6 +597,17 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                             projectInvocations.clear();
                             await options.projectLaunchContext?.disposeNativeOperation?.();
                         });
+                        const savedReviewDocument = options.start?.intent === 'review'
+                            ? readSavedReviewDocument(options.start.intentInput) : undefined;
+                        if (savedReviewDocument !== undefined) {
+                            // The finite host only decodes admitted data. The native Agent's
+                            // workspace-write policy is required when opening its runtime.
+                            return retainProjectLaunch(createNativeAgentExecutionRunHostRuntime({
+                                runtime: nativeAgentRuntime, lease: runtimeLease, options,
+                                savedReviewDocument, supportsResume: false,
+                                ...(agentRetirementSignal ? { generationSignal: agentRetirementSignal } : {}),
+                            }));
+                        }
                         const invocationIdentity = engineEntry ?? nativeIdentity;
                         const executionRunCapabilities = readAgentExecutionRunCapabilities(
                             params.agent.richDefinition?.definition,

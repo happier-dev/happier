@@ -30,7 +30,6 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { createFiniteExecutionRunHostRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
-import { readSavedReviewDocument } from '@/agent/executionRuns/profiles/review/savedReviewDocument';
 import type { WorkStateService } from '@happier-dev/plugin-sdk/sessions/work-state';
 import { randomUUID } from 'node:crypto';
 import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
@@ -1006,6 +1005,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     runtime: AgentRuntime;
     /** Additive detached facet for a Session-primary Agent. */
     executionRunContextV1?: AgentSessionExecutionRunRuntimeFactoryV1;
+    /** Review Action input admitted to the finite host without opening a native Agent. */
+    savedReviewDocument?: string;
     /** Host-selected retained interaction; never changes the finite V1 facet. */
     retainedConversation?: boolean;
     lease: NativeAgentRuntimeLeaseIdentity;
@@ -1025,8 +1026,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     resolveStructuredInputForDispatch?: NativeAgentSessionContextLeaseFactory['resolveStructuredInputForDispatch'];
 }>): ExecutionRunHostRuntime {
     const directExecutionRuns = params.runtime.executionRuns;
-    const savedReviewDocument = params.options.start?.intent === 'review'
-        ? readSavedReviewDocument(params.options.start.intentInput) : undefined;
+    const { savedReviewDocument } = params;
     // Session-derived Runs receive intent through the host profile's prepared prompt.
     // Only the explicit executionRuns facet (e.g. native review engines) consumes
     // intent metadata as its own structured payload; Session media is separate.

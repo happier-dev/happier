@@ -288,6 +288,39 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     } finally { await host.dispose(); }
   });
 
+  it('imports saved Review output without requiring an engine that can enforce write denial for fresh Runs', async () => {
+    const { backend, agent } = createContributions(['newTurn'], { primary: 'executionRuns' });
+    const open = vi.fn(async (): Promise<never> => { throw new Error('Unexpected fresh vendor review'); });
+    const document = '{"native_summary":"A previously completed review"}';
+    const adapter = await resolveBackendRuntimeCore({
+      backend, agent, executionSurfaces: createEmptyBackendExecutionSurfaces(),
+      runtimeOwner: { backendId: AGENT_ID,
+        selected: { kind: 'plugin_engine', ownerId: AGENT_ID, provenance: 'external', pluginId: AGENT_ID }, candidates: [] },
+      nativeAgentRuntime: { executionRuns: { open, readSavedReview: input => {
+        expect(input).toBe(document);
+        return { summary: 'A previously completed review', reviewOutcome: 'complete', findings: [] };
+      } } },
+      nativeAgentRuntimeIdentity: { pluginId: AGENT_ID, pluginVersion: '1.0.0', agentId: AGENT_ID,
+        localAgentId: 'default', occurrenceId: 'saved-review', isCurrent: () => true },
+    });
+    const host = adapter!.runtimeCore.createExecutionRunBackend({
+      scope: 'detached', cwd: '/repo', runId: 'saved-review-run', backendId: AGENT_ID,
+      permissionMode: 'read_only', workspaceWrites: 'deny',
+      start: { intent: 'review', runClass: 'bounded', retentionPolicy: 'ephemeral', intentInput: { savedReviewDocument: document } },
+    });
+    if (!host) throw new Error('Expected the finite saved Review host');
+    const output: string[] = [];
+    host.subscribeMessages(message => {
+      if (message.type === 'model-output' && message.textDelta !== undefined) output.push(message.textDelta);
+    });
+    try {
+      await host.provisionRuntime({ initialPrompt: 'Import Review' });
+      await host.waitForTurnCompletion!();
+      expect(output.join('')).toContain('A previously completed review');
+      expect(open).not.toHaveBeenCalled();
+    } finally { await host.dispose(); }
+  });
+
   it('fails a Session-derived finite helper when a native question cannot be presented', async () => {
     // Without declared multi-turn delivery the Session adapter is finite;
     // bounded Session-owned Agents that declare newTurn retain their repair turn.
