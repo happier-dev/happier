@@ -12,7 +12,6 @@ import { Item } from '@/components/ui/lists/Item';
 import { SavedSecretAutomationScopeSharing } from './SavedSecretAutomationScopeSharing';
 import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
-import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     promotePersonalSavedSecretResource,
@@ -250,7 +249,6 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
             );
             if (!confirmed || currentTargetKey.current !== requestedTargetKey) return;
         }
-        const encryption = getSyncSingleton().encryption;
         const announceSavedAudience = () => announceShareGrantRemovals(
             Object.values(savedSecretAudiencePresentations(entry?.audience, props.scope.accountId, null)), draft);
         const finishApproved = async () => {
@@ -287,9 +285,6 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
                 expectedRevision: basis ?? entry!.revision!,
                 encryptionMode: entry!.encryptionMode!,
                 ...savedSecretGrantInputs(draft),
-                decryptDataKeyEnvelope: (value) => encryption
-                    ? encryption.decryptEncryptionKey(value, props.scope)
-                    : Promise.resolve(null),
                 onApprovalSucceeded: finishApproved,
                 onApprovalFailed,
             });

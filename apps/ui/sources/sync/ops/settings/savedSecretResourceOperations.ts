@@ -2051,23 +2051,38 @@ export async function setSavedSecretResourceGrants(params: Readonly<{
         accountGrants: readonly string[];
         teamGrants: readonly string[];
         groupGrants: readonly string[];
-        decryptDataKeyEnvelope: (encryptedDataKey: string) => Promise<Uint8Array | null>;
     }>
 ) & SavedSecretApprovalHandlers<SavedSecretMutationOutput>): Promise<SavedSecretResourceOperationResult> {
     let resourceDataKey: Uint8Array | null = null;
     try {
         if (!params.automationScope && params.encryptionMode === 'e2ee') {
-            const catalog = await readSavedSecretCatalog(params.scope);
-            if (!catalog.ok) return { ok: false, reason: 'unavailable' };
-            const resource = catalog.resources.find((candidate): candidate is HealthySavedSecretResourceMaterialV1 => (
-                isHealthySavedSecretResourceMaterialV1(candidate)
-                && candidate.resourceId === params.resourceId
-            ));
-            if (!resource?.recipientEnvelope || resource.entry.revision !== params.expectedRevision) {
-                return { ok: false, reason: resource ? 'changed' : 'unavailable' };
-            }
-            resourceDataKey = await params.decryptDataKeyEnvelope(resource.recipientEnvelope.encryptedDataKey);
-            if (!resourceDataKey) return { ok: false, reason: 'unavailable' };
+            const opened = await withProfileAccount(params.scope, undefined, async (context) => {
+                const catalog = await readSavedSecretCatalogInContext(context, undefined,
+                    { resourceId: params.resourceId, expectedRevision: params.expectedRevision });
+                context.assertCurrent();
+                if (!catalog.ok) return projectSavedSecretResourceOperationFailure(catalog.failure);
+                const resource = catalog.resources.find((candidate): candidate is HealthySavedSecretResourceMaterialV1 =>
+                    isHealthySavedSecretResourceMaterialV1(candidate) && candidate.resourceId === params.resourceId);
+                if (!resource) return { ok: false as const, reason: 'unavailable' as const };
+                if (resource.entry.revision !== params.expectedRevision) return { ok: false as const, reason: 'changed' as const };
+                if (!resource.recipientEnvelope) {
+                    return { ok: false as const, reason: 'unavailable' as const,
+                        failure: { code: 'credential_unavailable', context: { materialStatus: resource.entry.materialStatus } } };
+                }
+                const { encryption } = await context.resolveAccountEncryption();
+                const dataKey = await encryption?.decryptEncryptionKey(resource.recipientEnvelope.encryptedDataKey, {
+                    ...params.scope, dataKeyPurpose: 'saved-secret', workClass: 'interactive',
+                    shouldContinue: context.accountLifetime.isCurrent,
+                });
+                if (!context.accountLifetime.isCurrent()) {
+                    dataKey?.fill(0);
+                    return { ok: false as const, reason: 'changed' as const };
+                }
+                return dataKey ? { ok: true as const, dataKey }
+                    : { ok: false as const, reason: 'unavailable' as const, failure: { code: 'credential_unavailable' } };
+            }, 'identity');
+            if (!opened.ok) return opened;
+            resourceDataKey = opened.dataKey;
         }
 
         const finishApproved = async (value: SavedSecretMutationOutput) => {
@@ -2076,7 +2091,6 @@ export async function setSavedSecretResourceGrants(params: Readonly<{
                     scope: params.scope,
                     resourceId: params.resourceId,
                     expectedRevision: value.revision,
-                    decryptDataKeyEnvelope: params.decryptDataKeyEnvelope,
                 }).catch(() => undefined);
             }
             await params.onApprovalSucceeded?.(value);

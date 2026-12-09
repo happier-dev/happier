@@ -3947,8 +3947,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         account.materialRow(input.resourceId, mode, input.storedContent, 1, key ?? undefined);
         account.setEffect((_path, body) => Response.json({ resourceId: Reflect.get(body as object, 'resourceId'), revision: 2 }));
         if (mode === 'e2ee') expect(await setSavedSecretResourceGrants({ scope: account.scope, resourceId: input.resourceId, expectedRevision: 1,
-            encryptionMode: mode, accountGrants: [], teamGrants: ['team-a'], groupGrants: [],
-            decryptDataKeyEnvelope: async () => key?.slice() ?? null })).toEqual({ ok: true });
+            encryptionMode: mode, accountGrants: [], teamGrants: ['team-a'], groupGrants: [] })).toEqual({ ok: true });
         expect(account.writes.filter(write => write.path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.grants.set'])).toHaveLength(mode === 'e2ee' ? 1 : 0);
         const resource = account.resources.get(input.resourceId);
         if (!resource || !('resourceId' in resource)) throw new Error('Expected the created external Resource');
@@ -4406,8 +4405,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         const account = await openAccount();
         account.setEffect(() => { throw new TypeError('Network connection lost after commit'); });
         expect(await setSavedSecretResourceGrants({ scope: account.scope, resourceId: 'resource-a', expectedRevision: 3,
-            encryptionMode: 'plain', accountGrants: ['account-b'], teamGrants: ['team-a'], groupGrants: ['group-a'],
-            decryptDataKeyEnvelope: async () => null })).toEqual({ ok: false, reason: 'outcome_unknown', failure: {
+            encryptionMode: 'plain', accountGrants: ['account-b'], teamGrants: ['team-a'], groupGrants: ['group-a'] })).toEqual({ ok: false, reason: 'outcome_unknown', failure: {
                 code: 'outcome_unknown', context: { kind: 'outcome_unknown' }, actionFailure: {
                     ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', requestId: expect.any(String),
                 },
@@ -4452,7 +4450,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         });
         if (phase === 'grants') expect(await setSavedSecretResourceGrants({ scope: account.scope, resourceId: 'resource-a', expectedRevision: 3,
             encryptionMode: 'e2ee', accountGrants: ['plain-recipient', 'ready-recipient'], teamGrants: [], groupGrants: [],
-            decryptDataKeyEnvelope: async () => key })).toEqual({ ok: true });
+        })).toEqual({ ok: true });
         else if (phase === 'explicit-ui') {
             // The real Home catalog publishes the resource mode; old partial
             // material fixtures omit it and decode to an unavailable editor.
@@ -4525,8 +4523,8 @@ describe('Saved Secret operations through their real Account and Action owners',
         if (phase.startsWith('explicit-')) {
             // Explicit recovery never replaces the already-approved audience.
             expect(account.writes).toHaveLength(1);
-        } else if (phase === 'already-prepared') {
-            // Nothing owed: the owner's data key is never opened.
+        } else if (phase === 'already-prepared' || phase === 'grants') {
+            // Grant opening owns a decoded key. The custody sweep skips the opener when nothing is owed.
             expect(key).toEqual(new Uint8Array(32).fill(9));
         } else expect(key).toEqual(new Uint8Array(32));
     });
@@ -4670,7 +4668,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
         try {
             const result = await setSavedSecretResourceGrants({ scope: account.scope, resourceId: 'resource-a', expectedRevision: 3,
-                encryptionMode: 'plain', accountGrants: ['account-b'], teamGrants: [], groupGrants: [], decryptDataKeyEnvelope: async () => null });
+                encryptionMode: 'plain', accountGrants: ['account-b'], teamGrants: [], groupGrants: [] });
             expect(confirm).toHaveBeenCalled();
             expect(result).toMatchObject({ ok: false });
             expect(account.artifacts).toEqual([]);

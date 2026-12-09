@@ -18,6 +18,8 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { openPlainAccountSettingsDbValue } from "@/app/encryption/accountSettingsStorage";
 import * as accountCurrentness from "@/app/encryption/accountContentKeyAdmission";
+import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
+import { sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 
 import {
     SavedSecretResourceTransactionAbort,
@@ -59,7 +61,9 @@ import { mutatePromptLibraryRowInTx, readPromptLibraryRowInTx } from '@/app/acco
 import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { SavedSecretResourceContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { decodeSensitiveContentFromAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
+import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
+import { SavedSecretResourceStoredContentV1Schema } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
+import { decodeSensitiveContentFromAtRestStorage, encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 
 import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import {
@@ -2396,6 +2400,49 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             groupGrants: [],
         }));
         expect(added).toEqual({ ok: true, value: { resourceId: "resource_grant_cas", revision: 2 } });
+    });
+
+    it("reads a Saved Secret with the rotated Account recipient and keeps predecessor rows available", async () => {
+        const owner = await createRotatedE2eeAccount();
+        const current = await inTx(tx => accountCurrentness.readCurrentAccountResourceRecipientsInTx(tx, [owner.accountId]));
+        const recipient = current.get(owner.accountId)?.recipient;
+        if (!recipient) throw new Error("Expected a verified rotated recipient");
+        const resourceId = "rotated-saved-secret";
+        const dataKey = tweetnacl.randomBytes(32);
+        const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId, mode: "e2ee", resourceDataKey: dataKey,
+            content: { v: 1, name: "Rotated secret", kind: "token", value: "fixture-value" }, randomBytes: tweetnacl.randomBytes });
+        const envelope = await sealAccountRecipientDataKey({ recipient: { kind: "other", recipient },
+            purpose: "saved-secret", dataKey, randomBytes: tweetnacl.randomBytes });
+        const currentEnvelope = {
+            encryptedDataKey: Buffer.from(envelope.encryptedDataKey, "base64"),
+            recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
+        };
+        // This is a stored-wire read test. The switch can be off after an OTHER row has been persisted.
+        await db.savedSecretResource.create({ data: {
+            id: resourceId, ownerAccountId: owner.accountId, displayName: "Rotated secret",
+            kind: "token", encryptionMode: "e2ee", storedContent: encodeSensitiveContentForAtRestStorage({
+                contentMode: "e2ee", keyPath: ["storage", "saved_secret_resource", resourceId, "v1"],
+                content: storedContent, contentSchema: SavedSecretResourceStoredContentV1Schema,
+            }),
+            keyEnvelopes: { create: { recipientAccountId: owner.accountId, ...currentEnvelope } },
+        } });
+        const read = () => inTx(tx => listSavedSecretResourceMaterialsForAccountInTx(tx, owner.accountId, undefined, [resourceId]));
+        await expect(read()).resolves.toMatchObject([{ entry: { materialStatus: "ready" },
+            encryptedDataKey: expect.any(Uint8Array), recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint }]);
+        await expect(inTx(tx => listSavedSecretResourcePageForAccountInTx(tx, { actorAccountId: owner.accountId, limit: 10 })))
+            .resolves.toMatchObject({ ok: true, value: { resources: [{ materialStatus: "ready" }] } });
+        await expect(inTx(tx => resourceService.readSavedSecretResourcesForAccountInTx(tx, owner.accountId, undefined, [resourceId])))
+            .resolves.toMatchObject([{ materialStatus: "ready" }]);
+
+        const where = { resourceId_recipientAccountId: { resourceId, recipientAccountId: owner.accountId } };
+        const legacyFingerprint = computeContentPublicKeyFingerprint(owner.retiredContent.publicKey);
+        await db.savedSecretResourceKeyEnvelope.update({ where, data: { recipientContentPublicKeyFingerprint: legacyFingerprint } });
+        await expect(read()).resolves.toMatchObject([{ entry: { materialStatus: "preparing_encrypted_access" }, encryptedDataKey: null }]);
+        await db.savedSecretResourceKeyEnvelope.update({ where, data: {
+            encryptedDataKey: Buffer.from(sealTestDataKey(owner.retiredContent.publicKey)),
+            recipientContentPublicKeyFingerprint: legacyFingerprint,
+        } });
+        await expect(read()).resolves.toMatchObject([{ entry: { materialStatus: "ready" }, encryptedDataKey: expect.any(Uint8Array) }]);
     });
 
     it("degrades a mixed E2EE audience per recipient without rejecting its Plain recipient", async () => {

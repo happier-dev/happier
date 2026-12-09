@@ -316,6 +316,7 @@ describe('SavedSecret catalog captured request boundary', () => {
             : { token: createAccountTokenForTests('account-a'), secret: encodeBase64(new Uint8Array(32).fill(11), 'base64url') };
         let current = true;
         let wrongMode = false;
+        let materialStatus = "ready";
         const materialReads: string[] = [];
         const context = { serverId: 'home-a', accountId: 'account-a',
             credentials,
@@ -329,7 +330,7 @@ describe('SavedSecret catalog captured request boundary', () => {
                 return Response.json({ resources: [{ resourceId: 'ssh-password', encryptionMode: wrongMode ? 'e2ee' : 'plain',
                     recipientEnvelope: null, storedContent: { t: 'plain', v: { v: 1, name: 'SSH', kind: 'password', value: 'private-password' } },
                     entry: { ref, source: 'shared_resource', relationship: 'owner', name: 'SSH', kind: 'password', revision: 1,
-                        materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] });
+                        materialStatus, capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] });
             }) satisfies ServerFetch,
         };
         const read = 'readSavedSecretReferenceInContext' in catalog ? catalog.readSavedSecretReferenceInContext : undefined;
@@ -340,6 +341,10 @@ describe('SavedSecret catalog captured request boundary', () => {
         wrongMode = true;
         await expect(read(context, ref)).resolves.toMatchObject({ ok: false, reason: 'unavailable',
             failure: { kind: 'invalid', httpStatus: 200 } });
+        wrongMode = false;
+        materialStatus = 'temporarily_unavailable';
+        await expect(read(context, ref)).resolves.toEqual({ ok: false, reason: 'unavailable',
+            diagnosticCode: 'temporarily_unavailable' });
         current = false;
         await expect(read(context, ref)).resolves.toEqual({ ok: false, reason: 'changed' });
     });

@@ -122,7 +122,7 @@ export async function readSavedSecretCatalogInContext(
 
 export type SavedSecretReferenceReadResult =
     | Readonly<{ ok: true; value: string; revision: number }>
-    | Readonly<{ ok: false; reason: 'unavailable' | 'changed'; failure?: HomeDomainFailure }>;
+    | Readonly<{ ok: false; reason: 'unavailable' | 'changed'; failure?: HomeDomainFailure; diagnosticCode?: string }>;
 
 type SavedSecretReferenceMaterial = Readonly<{ value: string; revision: number; name: string; kind: SavedSecret['kind'] }>;
 
@@ -265,8 +265,12 @@ export async function readSavedSecretContentsInContext(
         if (!result.ok) return { ok: false, reason: result.failure.kind === 'conflict' ? 'changed' : 'unavailable', failure: result.failure };
         const resources = result.resources.filter((row): row is Extract<SavedSecretResourceMaterialV1, { resourceId: string }> =>
             'resourceId' in row && references.includes(row.entry.ref));
-        if (resources.length !== references.length || resources.some(resource => resource.entry.materialStatus !== 'ready' || !resource.entry.capabilities.use
-            || resource.entry.revision === null)) return { ok: false, reason: 'unavailable' };
+        if (resources.length !== references.length) return { ok: false, reason: 'unavailable' };
+        const blocked = resources.find(resource => resource.entry.materialStatus !== 'ready');
+        if (blocked) return { ok: false, reason: 'unavailable', diagnosticCode: blocked.entry.materialStatus };
+        if (resources.some(resource => !resource.entry.capabilities.use || resource.entry.revision === null)) {
+            return { ok: false, reason: 'unavailable' };
+        }
         if (admission && resources.some(resource => resource.entry.revision !== admission.expectedRevision)) return { ok: false, reason: 'changed' };
         if (admission?.requireManage && resources.some(resource => !resource.entry.capabilities.manageAccess)) return { ok: false, reason: 'unavailable' };
         if (admission?.requireExternalSource && resources.some(resource => resource.entry.storage?.kind !== 'external')) {
@@ -285,7 +289,7 @@ export async function readSavedSecretContentsInContext(
         const needsAccountEncryption = resources.some(resource => resource.encryptionMode === 'e2ee');
         if (needsAccountEncryption && !resolveCurrentAccountScopedCryptoMaterialSnapshot({
             credentials: context.credentials, accountCurrentness: accountIdentity,
-        })) return { ok: false, reason: 'unavailable' };
+        })) return { ok: false, reason: 'unavailable', diagnosticCode: 'credential_unavailable' };
         const encryption = needsAccountEncryption ? await createEncryptionFromAuthCredentials(context.credentials) : null;
         assertDisclosureCurrent();
 
@@ -302,7 +306,10 @@ export async function readSavedSecretContentsInContext(
         for (const resource of resources) {
             const content = opened.contents.get(resource.entry.ref);
             const entry = opened.entries.find(row => row.ref === resource.entry.ref);
-            if (!content || entry?.materialStatus !== 'ready' || !entry.capabilities.use) return { ok: false, reason: 'unavailable' };
+            if (!content || entry?.materialStatus !== 'ready' || !entry.capabilities.use) {
+                const diagnosticCode = opened.materialErrors[resource.entry.ref]?.code;
+                return { ok: false, reason: 'unavailable', ...(diagnosticCode ? { diagnosticCode } : {}) };
+            }
             contents.set(resource.entry.ref, { content, revision: resource.entry.revision!, entry });
         }
         return { ok: true, contents };

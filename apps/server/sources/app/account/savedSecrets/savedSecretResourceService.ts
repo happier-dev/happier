@@ -8,7 +8,7 @@ import { formatSharedSavedSecretRefV1, SHARED_SAVED_SECRET_REF_V1_PREFIX } from 
 import { isSessionEncryptionModeAllowedByStoragePolicy } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { isTeamPrincipalRoleV1, TeamRoleV1Schema } from '@happier-dev/protocol/teams';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { captureSavedSecretRecipientCurrentnessInTx, type EncryptedSavedSecretMaterialStatus } from './savedSecretCurrentness';
 import { SavedSecretCatalogEntryV1Schema, type SavedSecretCatalogEntryV1, type SavedSecretCatalogCorruptEntryV1, type SavedSecretCatalogResultV1, type SavedSecretResourceEnvelopeCensusRecipientV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { describeSavedSecretResourceContentV1, SavedSecretResourceStoredContentV1Schema, type SavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { HostedTermsAcceptance, HostedTermsOptInContext } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
@@ -73,7 +73,6 @@ import type { SharedSavedSecretPromoteInputV1 as SharedSavedSecretPromoteWireInp
 import type { AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { readPromptLibraryRowInTx, mutatePromptLibraryRowInTx } from '@/app/account/prompts/promptLibraryRows';
 import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublication, markAccountsChanged } from "@/app/changes/markAccountChanged";
-import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import {
     RESOURCE_RECIPIENT_ACCOUNT_SELECT,
     attachResourceRecipientPqBindingsInTx,
@@ -777,51 +776,6 @@ function readSavedSecretMetadata(row: Pick<StoredResourceRow, 'id' | 'storedCont
     return { stored, encryptionMode, kind, storage };
 }
 
-type EncryptedMaterialStatus =
-    | "ready"
-    | "preparing_encrypted_access"
-    | "recipient_mode_unsupported"
-    | "update_required";
-
-/**
- * The stored recipient envelope, but only when its bytes still parse as a V1
- * envelope.
- *
- * One answer to "is this persisted envelope usable", shared by the material
- * status, the owner census and the material projection. They used to decide it
- * separately, so the projection kept emitting the very bytes the status had
- * already classified `update_required` — and because the wire schema refines
- * those bytes to an exact canonical length, one damaged row failed the whole
- * materials response instead of only itself.
- */
-function readUsableRecipientEnvelope<TEnvelope extends Readonly<{ encryptedDataKey: Uint8Array }>>(
-    envelope: TEnvelope | null,
-): TEnvelope | null {
-    if (!envelope) return null;
-    return parseEncryptedDataKeyEnvelopeV1(new Uint8Array(envelope.encryptedDataKey)) === null
-        ? null
-        : envelope;
-}
-
-function resolveEncryptedMaterialStatus(
-    readiness: AccountRecipientEnvelopeReadiness | null,
-    envelope: StoredResourceRow["keyEnvelopes"] extends readonly (infer T)[] | undefined ? T | null : never,
-): EncryptedMaterialStatus {
-    if (!readiness) return "update_required";
-    if (readiness.status === "unavailable") {
-        if (readiness.reason === "plain_account") return "recipient_mode_unsupported";
-        if (readiness.reason === "encryption_setup_required") return "preparing_encrypted_access";
-        return "update_required";
-    }
-    if (!envelope) return "preparing_encrypted_access";
-    const usable = readUsableRecipientEnvelope(envelope);
-    if (!usable) return "update_required";
-    return usable.recipientContentPublicKeyFingerprint
-        === readiness.binding.contentPublicKeyFingerprint
-        ? "ready"
-        : "preparing_encrypted_access";
-}
-
 function projectCorruptRow(
     row: StoredResourceRow,
     accountId: string,
@@ -853,7 +807,7 @@ function projectCorruptRow(
 function projectRow(
     row: StoredResourceRow,
     accountId: string,
-    encryptedMaterialStatus: EncryptedMaterialStatus,
+    encryptedMaterialStatus: EncryptedSavedSecretMaterialStatus,
     qualifiedTeamIds: ReadonlySet<string>,
     includeHostedWorkerConsents = false,
 ): SavedSecretCatalogResultV1 | null {
@@ -1043,10 +997,10 @@ export async function listSavedSecretResourcePageForAccountInTx(tx: Tx, input: S
         where: { id: input.actorAccountId },
         select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
     }) : null;
-    const readiness = account ? deriveAccountRecipientEnvelopeReadinessFromRow(account) : null;
+    const projectEnvelope = await captureSavedSecretRecipientCurrentnessInTx(tx, input.actorAccountId, account, rows);
     const resources = rows.flatMap(row => {
         const entry = projectRow(row, input.actorAccountId,
-            resolveEncryptedMaterialStatus(readiness, row.keyEnvelopes?.[0] ?? null), qualifiedTeamIds, input.includeHostedWorkerConsents);
+            projectEnvelope(row.keyEnvelopes?.[0] ?? null).status, qualifiedTeamIds, input.includeHostedWorkerConsents);
         if (!entry) return [];
         const sharedWithTeamScope = catalogScope?.shareScopes.get(row.id);
         const ownsGrant = input.actorAccountId === row.ownerAccountId;
@@ -1146,14 +1100,12 @@ export async function readSavedSecretResourcesForAccountInTx(
         },
     })]);
     const authorized = await retainQualifiedSavedSecretRowsInTx(tx, { rows, accountId, authentication });
-    const readiness = account && authorized.rows.length > 0
-        ? deriveAccountRecipientEnvelopeReadinessFromRow(account)
-        : null;
+    const projectEnvelope = await captureSavedSecretRecipientCurrentnessInTx(tx, accountId, account, authorized.rows);
     return authorized.rows.flatMap((row) => {
         const projected = projectRow(
             row,
             accountId,
-            resolveEncryptedMaterialStatus(readiness, row.keyEnvelopes[0] ?? null),
+            projectEnvelope(row.keyEnvelopes[0] ?? null).status,
             authorized.qualifiedTeamIds,
         );
         return projected ? [projected] : [];
@@ -1675,16 +1627,15 @@ export async function listSavedSecretResourceMaterialsForAccountInTx(
     const authorized = await retainQualifiedSavedSecretRowsInTx(tx, { rows, accountId, authentication });
     const deploymentReferences = includeReferenceCensus
         ? await readDeploymentSavedSecretReferenceStatesInTx(tx, authorized.rows.map(row => row.id)) : null;
-    const readiness = account && authorized.rows.length > 0
-        ? deriveAccountRecipientEnvelopeReadinessFromRow(account)
-        : null;
+    const projectEnvelope = await captureSavedSecretRecipientCurrentnessInTx(tx, accountId, account, authorized.rows);
     const projectedRows: SavedSecretResourceMaterialProjection[] = [];
     for (const row of authorized.rows) {
         const envelope = row.keyEnvelopes?.[0] ?? null;
+        const { status, encryptedDataKey } = projectEnvelope(envelope);
         const entry = projectRow(
             row,
             accountId,
-            resolveEncryptedMaterialStatus(readiness, envelope),
+            status,
             authorized.qualifiedTeamIds,
         );
         if (!entry) continue;
@@ -1693,15 +1644,14 @@ export async function listSavedSecretResourceMaterialsForAccountInTx(
             projectedRows.push({ ...facts, entry });
             continue;
         }
-        const usableEnvelope = readUsableRecipientEnvelope(envelope);
         projectedRows.push({
             ...facts,
             resourceId: row.id,
             entry: deploymentReferences ? { ...entry, deploymentReferenceState: deploymentReferences.get(row.id) ?? 'unavailable' } : entry,
             encryptionMode: row.encryptionMode === "plain" ? "plain" : "e2ee",
             storedContent: readStoredContent(row.id, row.storedContent),
-            encryptedDataKey: usableEnvelope?.encryptedDataKey ?? null,
-            recipientContentPublicKeyFingerprint: usableEnvelope?.recipientContentPublicKeyFingerprint ?? null,
+            encryptedDataKey,
+            recipientContentPublicKeyFingerprint: encryptedDataKey && envelope ? envelope.recipientContentPublicKeyFingerprint : null,
         });
     }
     return projectedRows;
