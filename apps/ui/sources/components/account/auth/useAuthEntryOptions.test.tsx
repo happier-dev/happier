@@ -68,6 +68,23 @@ afterEach(() => {
 });
 
 describe('useAuthEntryOptions', () => {
+    it('names the active Home by the address the person kept while signed audiences stay canonical', async () => {
+        const advertised = 'https://home.tailnet.example.ts.net:53443';
+        const entered = 'http://127.0.0.1:53288';
+        const identity = 'srv_kept_address';
+        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        const kept = await adoptHomeProfile({
+            descriptor: { serverUrl: advertised, canonicalServerUrl: advertised, homeServerIdentityId: identity },
+            source: 'url',
+            addressSelection: { serverIdentityId: identity, enteredUrl: entered, canonicalServerUrl: advertised, useCanonical: false },
+        });
+        await setActiveServer({ serverId: kept.id });
+        const hook = await mount();
+        await settle();
+        expect(hook.getCurrent()).toMatchObject({ homeAddress: entered, serverUrlForCopy: advertised });
+        await hook.unmount();
+    });
+
     it('uses current auth-entry presentation for a dynamic provider absent from static features', async () => {
         features = () => Response.json(createRootLayoutFeaturesResponse({ capabilities: {
             serverIdentity: { serverIdentityId: 'srv_current' }, auth: { methods: [], keyChallenge: { v2: true } }, oauth: { providers: {} },

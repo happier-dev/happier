@@ -32,7 +32,7 @@ import {
     projectAuthenticationMethodCapabilities,
     type HomeAuthenticationAction,
 } from '@/auth/capabilities/authMethodCapabilities';
-import { resolveHomeDisplayLabel, resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayAddress, resolveHomeDisplayLabel, resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useAccountServiceEntryOptions, type AccountServiceEntryOptions } from './useAccountServiceEntryOptions';
 
@@ -63,7 +63,10 @@ export type AuthEntryOptions = Readonly<{
      */
     authEntryUnavailable: boolean;
     authEntryRefusal?: HomeAuthEntryRefusal;
+    /** The Home's canonical address: its identity and signed audience, never what the person is shown. */
     serverUrlForCopy: string;
+    /** The address the person is shown for the active Home: the one they chose to connect at. */
+    homeAddress?: string;
     showAuthActions: boolean;
     /** What the Home deletes, or that it could not be checked; never absent once the Home answered. */
     retentionDisclosure?: RelayRetentionDisclosureState | null;
@@ -547,6 +550,7 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                 ? { requestedHomeTarget: { kind: 'saved_profile', profileRef: activeServerSnapshot.serverId } as const }
                 : {}),
             homeLabel: resolveHomeDisplayLabel(activeProfile, activeServerSnapshot.serverId),
+            ...(activeProfile ? { homeAddress: resolveHomeDisplayAddress(activeProfile) } : {}),
             ...(activeHomeName ? { homeName: activeHomeName } : {}),
             ...(isServerProfilePersonalHomeBootstrapCompleted(activeProfile)
                 ? { isPersonalHome: true as const }

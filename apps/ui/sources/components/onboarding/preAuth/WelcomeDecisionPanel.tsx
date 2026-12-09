@@ -97,8 +97,9 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
     const accountServiceEntry = props.accountServiceEntry;
     const requestedHomeTarget = options.requestedHomeTarget;
     const homeTarget = options.homeTarget;
+    const shownHomeAddress = options.homeAddress ?? options.serverUrlForCopy;
     const customHomeUrl = requestedHomeTarget && !isHappierCloudServerUrl(options.serverUrlForCopy)
-        ? canonicalizeServerUrl(options.serverUrlForCopy) : null;
+        ? canonicalizeServerUrl(shownHomeAddress) : null;
     // A build without a default Home has nothing to report on: status lines about "this Home" would
     // describe a Home nobody chose.
     const hasHome = homeTarget != null && options.serverUrlForCopy.trim().length > 0;
@@ -203,7 +204,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
     const viewModel = model ? projectWelcomeEntryViewModel(model, {
         options: retrying && blockedVerdict.current ? blockedVerdict.current.options : options,
         retrying,
-        ...(hasHome ? { homeAddress: readHomeAddress(options.serverUrlForCopy) } : {}),
+        ...(hasHome ? { homeAddress: readHomeAddress(shownHomeAddress) } : {}),
         showGreeting: !props.restoreWays && props.showGreeting !== false,
         terminalWaiting,
         returningGreeting,

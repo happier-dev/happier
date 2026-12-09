@@ -11,10 +11,20 @@ import {
     subscribeActiveServer,
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
+import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 
 export type HomeDisplayProfile = Pick<ServerProfile,
-    'id' | 'name' | 'serverUrl' | 'serverIdentityId' | 'canonicalServerUrl' | 'publicServerUrl' | 'personalHomeBootstrapCompleted'>;
+    'id' | 'name' | 'serverUrl' | 'serverIdentityId' | 'canonicalServerUrl' | 'publicServerUrl' | 'personalHomeBootstrapCompleted'
+    | 'addressSelection'>;
+
+/**
+ * The address this device shows for a Home: the one it connects at, which honours a Keep of the entered
+ * address (`resolveHomeConnectionAddress`), so a screen never names an address the person declined.
+ */
+export function resolveHomeDisplayAddress(profile: HomeDisplayProfile): string {
+    return toServerUrlDisplay(resolveHomeConnectionAddress(profile));
+}
 
 /**
  * How the app names a Home to a person: the name the Home itself publishes (`homePresentation`, set
@@ -88,7 +98,7 @@ function resolveHomeLabel(
     if (profile?.id === currentId || areServerProfileIdentifiersEquivalent(homeId, currentId)) {
         return form === 'sentence' ? t('settingsAccount.thisHome') : t('settingsAccount.thisHomeTitle');
     }
-    return (profile ? toServerUrlDisplay(profile.serverUrl) : '') || t('common.homeProductName');
+    return (profile ? resolveHomeDisplayAddress(profile) : '') || t('common.homeProductName');
 }
 
 /** `resolveHomeDisplayName` for a mounted surface; null while the Home has no name. */

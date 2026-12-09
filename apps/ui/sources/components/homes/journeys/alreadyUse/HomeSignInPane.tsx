@@ -11,13 +11,12 @@ import { WelcomeWayButton } from '@/components/onboarding/preAuth/WelcomeActionC
 import { WelcomeEntryView } from '@/components/onboarding/preAuth/WelcomeEntryView';
 import type { WelcomeActionAdmission } from '@/components/onboarding/preAuth/WelcomeActionList';
 import { projectWelcomeEntryViewModel } from '@/components/onboarding/preAuth/welcomeEntryViewModel';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useHasCompletedAuthOnce, useLastSignInMethod } from '@/sync/domains/state/onboardingUiState';
 import { isServerProfilePersonalHomeBootstrapCompleted, type ServerProfile } from '@/sync/domains/server/serverProfiles';
-import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { JourneyPanePresentationContext, type JourneyPanePrimary } from './journeyPaneKit';
@@ -44,7 +43,7 @@ export function HomeSignInPane(props: Readonly<{
     const { profile } = props;
     const catalog = useExactSavedHomeAuthenticationCatalog(profile);
     const label = resolveHomeDisplayLabel(profile, profile.id);
-    const address = toServerUrlDisplay(profile.canonicalServerUrl ?? profile.serverUrl);
+    const address = resolveHomeDisplayAddress(profile);
     const paneBack = props.backControl !== 'host';
     // In the Add a Home sheet the head says "Sign in" for this Home; the view draws no greeting of its own.
     const inSheet = React.useContext(JourneyPanePresentationContext) === 'sheet';

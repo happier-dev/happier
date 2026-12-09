@@ -109,6 +109,21 @@ it('renders the same display model live and in an inert opening replica', async 
     expect(replica.findByTestId('welcome-retention')).toBeTruthy();
 });
 
+it('names the Home by the address the person kept, not the one the Home advertises', async () => {
+    const publish = vi.fn<(model: WelcomeEntryViewModel) => void>();
+    await renderScreen(
+        <FirstOpenWelcomeModelContext.Provider value={publish}>
+            <WelcomeDecisionPanel
+                authEntryOptions={{ ...baseOptions, serverUrlForCopy: 'https://home.tailnet.example.ts.net:53443', homeAddress: 'http://127.0.0.1:53288' }}
+                onOpenRestore={vi.fn()} onOpenSecretKeyLogin={vi.fn()} onChangeRelay={vi.fn()}
+                onConnectHomeDirectly={vi.fn()} onContinueWithHomeAuthentication={vi.fn()} />
+        </FirstOpenWelcomeModelContext.Provider>,
+    );
+    const [published] = publish.mock.calls[0] ?? [];
+    expect(published?.selfHosting?.display.title).toBe('127.0.0.1:53288');
+    expect(JSON.stringify(published)).not.toContain('tailnet');
+});
+
 it('explains when this build locks the Home choice', async () => {
     const screen = await renderScreen(
         <WelcomeDecisionPanel authEntryOptions={baseOptions} canChangeHome={false}

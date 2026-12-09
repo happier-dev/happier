@@ -167,3 +167,23 @@ describe('resolveHomeDisplayLabel', () => {
         expect(resolveHomeSentenceLabel(profile({ name: 'Studio' }), 'home-a', 'home-a')).toBe('Studio');
     });
 });
+
+describe('resolveHomeDisplayAddress', () => {
+    const advertised = 'https://home.tailnet.example.ts.net:53443';
+    const entered = 'http://127.0.0.1:53288';
+    const advertisedHome = (useCanonical: boolean) => profile({
+        id: 'srv_kept', serverUrl: advertised, canonicalServerUrl: advertised, serverIdentityId: 'srv_kept',
+        addressSelection: { serverIdentityId: 'srv_kept', enteredUrl: entered, canonicalServerUrl: advertised, useCanonical },
+    });
+
+    it('shows the address the person kept, and the advertised one only when they chose it', async () => {
+        const { resolveHomeDisplayAddress } = await import('./homeDisplayName');
+        expect(resolveHomeDisplayAddress(advertisedHome(false))).toBe(entered);
+        expect(resolveHomeDisplayAddress(advertisedHome(true))).toBe(advertised);
+    });
+
+    it('labels an unnamed peer by the address this device connects at', async () => {
+        const { resolveHomeDisplayLabel } = await import('./homeDisplayName');
+        expect(resolveHomeDisplayLabel(advertisedHome(false), 'srv_kept', 'home-a')).toBe(entered);
+    });
+});
