@@ -1,4 +1,9 @@
-import type { ProviderContribution as ProviderContributionV1 } from '@happier-dev/plugin-sdk/providers';
+import { buildProviderReasoningModelOptions, type ProviderContribution } from '@happier-dev/plugin-sdk/providers';
+
+const alwaysThinking = {
+  capabilities: { reasoningControls: 'supported' as const },
+  modelOptions: [...buildProviderReasoningModelOptions({ supportedLevels: ['low', 'high', 'max'], defaultEffort: 'max' })],
+};
 
 export const ZAI_PROVIDER_CONTRIBUTION = {
   v: 1,
@@ -26,7 +31,7 @@ export const ZAI_PROVIDER_CONTRIBUTION = {
         streaming: 'supported',
         toolRoundTrips: 'supported',
         statefulResponses: 'unknown',
-        reasoningControls: 'unknown',
+        reasoningControls: 'supported',
       },
     },
   ],
@@ -46,9 +51,9 @@ export const ZAI_PROVIDER_CONTRIBUTION = {
     source: 'static',
     manualModelPolicy: 'allowed',
     staticModels: [
-      { id: 'glm-5.4', name: 'GLM-5.4', contextWindowTokens: 1_000_000, upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5.4' } },
-      { id: 'glm-5.3', name: 'GLM-5.3', contextWindowTokens: 1_000_000, upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5.3' } },
-      { id: 'glm-5.3-flash', name: 'GLM-5.3-Flash', contextWindowTokens: 1_000_000, upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5.3-flash' } },
+      { id: 'glm-5.4', name: 'GLM-5.4', ...alwaysThinking, contextWindowTokens: 1_000_000, upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5.4' } },
+      { id: 'glm-5.3', name: 'GLM-5.3', ...alwaysThinking, contextWindowTokens: 1_000_000, upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5.3' } },
+      { id: 'glm-5.3-flash', name: 'GLM-5.3-Flash', ...alwaysThinking, contextWindowTokens: 1_000_000, upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5.3-flash' } },
       { id: 'glm-5.2', name: 'GLM-5.2', upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5.2' } },
       { id: 'glm-5-turbo', name: 'GLM-5 Turbo', upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5-turbo' } },
       { id: 'glm-4.7', name: 'GLM-4.7', upstreamRef: { vendor: 'zai', vendorModelId: 'glm-4.7' } },
@@ -75,4 +80,4 @@ export const ZAI_PROVIDER_CONTRIBUTION = {
       { name: 'ANTHROPIC_DEFAULT_HAIKU_MODEL', value: '${Z_AI_HAIKU_MODEL:-GLM-4.5-Air}' },
     ],
   }],
-} satisfies ProviderContributionV1;
+} satisfies ProviderContribution;

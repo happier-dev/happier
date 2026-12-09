@@ -4010,9 +4010,12 @@ reference only when the producer supplies one.
 The native catalogs declare exact upstream IDs for DeepSeek V4 Pro, the
 listed MiniMax models in both regions, and the current Z.AI Coding Plan
 models GLM-5.4, GLM-5.3 and GLM-5.3-Flash. Each of those three GLM model
-entries declares the vendor's 1M-token context window. DeepSeek Flash remains
-a separate route because its moving alias does not establish equivalence to
-another catalog's pinned model.
+entries declares the vendor's 1M-token context window. The Coding Plan Chat
+declaration exposes Low, High and Max thinking with Max as the default. These
+three GLM models always use thinking. [Z.AI Chat Completion API](https://docs.z.ai/api-reference/llm/chat-completion)
+
+DeepSeek Flash remains a separate route because its moving alias does not
+establish equivalence to another catalog's pinned model.
 
 In 0.3 development, probe rows and resolved model descriptors share the same
 model fields and validation. A probe row can omit its display name and carry
