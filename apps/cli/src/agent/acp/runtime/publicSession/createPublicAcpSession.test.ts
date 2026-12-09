@@ -106,9 +106,10 @@ import { resolveAntigravityLaunch } from '../../../../../../../packages/plugins/
 import { configuredAcpRuntimeConfiguration } from '@/agent/acp/runtime/definition/configured';
 import { resolveConfiguredAcpBackendFromAccountSettings } from '@/agent/acp/catalog/configured/resolveBackend';
 import { createHostDeclarativeAcpAgentRuntimeFactory } from '@/plugins/runtime/runner/createHostDeclarativeAcpAgentRuntimeFactory';
+import { ingestBundledPluginManifest, readBundledPluginManifestInput } from '@/plugins/projection/registry/builtIn/manifestFile';
+import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import { PLUGIN_MANIFEST as ANTIGRAVITY_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/antigravity/src/manifest';
 import { QWEN_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/qwen/src/agent/acp/definition';
-import { DEVIN_ACP_RUNTIME_DECLARATION } from '../../../../../../../packages/plugins/devin/src/agent/acp/runtimeDeclaration';
 import { normalizePluginDeclarativeAcpRuntime } from '../definition/plugin';
 
 import {
@@ -6630,7 +6631,12 @@ describe('createPublicAcpSession', () => {
       const fixture = createFixture(dir, `sidechain-devin-${scope}`);
       const sessionId = 'host-devin-parent';
       const turnId = 'devin-turn';
-      const runtime = normalizePluginDeclarativeAcpRuntime(DEVIN_ACP_RUNTIME_DECLARATION);
+      const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(plugin => plugin.pluginId === 'happier.agent.devin')!;
+      const bundled = ingestBundledPluginManifest(locator, readBundledPluginManifestInput(locator));
+      if (!bundled.ok) throw new Error('Bundled Devin manifest was refused');
+      const declaration = bundled.manifest.contributes.agents?.find(agent => agent.id === 'devin')?.runtime;
+      if (declaration?.kind !== 'acp') throw new Error('Bundled Devin ACP runtime missing');
+      const runtime = normalizePluginDeclarativeAcpRuntime(declaration);
       const session = await createPublicAcpSession({ kind: 'create', sessionId, cwd: dir }, {
         ...runtime,
         transport: fixture.options.transport,

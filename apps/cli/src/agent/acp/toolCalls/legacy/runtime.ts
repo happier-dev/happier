@@ -30,6 +30,10 @@ function isGenericToolName(value: string): boolean {
     return GENERIC_TOOL_NAMES.has(value.trim().toLowerCase());
 }
 
+function isRunningNativeChild(call: MergedAcpToolCall | null): boolean {
+    return call?.status === 'running' && call.toolMetadata?.nativeSubagent?.kind === 'launch';
+}
+
 function inferGenericToolNameFromInput(input: unknown): string | null {
     if (!Array.isArray(input) || input.length === 0) return null;
 
@@ -268,8 +272,12 @@ export class LegacyAcpToolRuntime {
 
     readRunningNativeChild(toolCallId: string): Readonly<{ fromPriorTurn: boolean }> | null {
         const { turnId, known } = this.resolveCorrelationTurnAndKnown({ sessionUpdate: 'tool_call_update', toolCallId });
-        return known?.status === 'running' && known.toolMetadata?.nativeSubagent?.kind === 'launch'
+        return isRunningNativeChild(known)
             ? { fromPriorTurn: turnId !== this.options.turnId() } : null;
+    }
+
+    listRunningNativeChildIds(): readonly string[] {
+        return this.activeCalls().filter(isRunningNativeChild).map(call => call.toolCallId);
     }
 
     diagnostics(): Readonly<{

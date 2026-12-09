@@ -2211,10 +2211,13 @@ export class AcpBackend implements CatalogAcpBackend {
     }
     if (this.providerTurns?.isActive() && source !== 'provider' && isPromptTurnSessionUpdate(params.update)) return;
     const raw = asRecord(params) ?? {};
+    let retainedNativeChildUpdates: Set<unknown> | undefined;
     const filteredNotification = (() => {
       if (replayCapture) return params;
       const dropClosedTurnUpdates = !this.waitingForResponse && this.isCurrentTurnGenerationClosed();
-      if (!dropClosedTurnUpdates && this.prePromptResponseUpdateGuard === 'none' && !this.dropPromptTurnUpdatesUntilPromptResponse) return params;
+      const needsTurnUpdateFiltering = dropClosedTurnUpdates || this.prePromptResponseUpdateGuard !== 'none'
+        || this.dropPromptTurnUpdatesUntilPromptResponse;
+      if (!needsTurnUpdateFiltering && !this.options.nativeChildCapabilities) return params;
       const sourceUpdates = raw.update !== undefined
         ? (Array.isArray(raw.update) ? raw.update : [raw.update])
         : (Array.isArray(raw.updates) ? raw.updates : []);
@@ -2225,9 +2228,13 @@ export class AcpBackend implements CatalogAcpBackend {
         const record = asRecord(update);
         const sessionUpdateType = typeof record?.sessionUpdate === 'string' ? record.sessionUpdate : undefined;
         if (this.options.nativeChildCapabilities && this.isRetainedNativeChildUpdate(update)) {
-          processable.push(update);
-          continue;
+          (retainedNativeChildUpdates ??= new Set()).add(update);
+          if (needsTurnUpdateFiltering) {
+            processable.push(update);
+            continue;
+          }
         }
+        if (!needsTurnUpdateFiltering) continue;
         const isRetainedClosedTurnToolUpdate =
           dropClosedTurnUpdates
           && sessionUpdateType === 'tool_call_update'
@@ -2283,6 +2290,7 @@ export class AcpBackend implements CatalogAcpBackend {
         }
       }
 
+      if (!needsTurnUpdateFiltering) return params;
       if (processable.length === 0) {
         logger.debug('[AcpBackend] Dropping prompt-turn session/update before current prompt response');
         return null;
@@ -2340,9 +2348,7 @@ export class AcpBackend implements CatalogAcpBackend {
       ...(this.options.readMessageLaunchToolCallId
         ? { readMessageLaunchToolCallId: this.options.readMessageLaunchToolCallId }
         : {}),
-      ...(this.options.nativeChildCapabilities
-        ? { isRetainedNativeChildUpdate: (update: unknown) => this.isRetainedNativeChildUpdate(update) }
-        : {}),
+      retainedNativeChildUpdates,
       ...(this.options.prepareToolUpdate
         ? { prepareToolUpdate: this.options.prepareToolUpdate }
         : {}),
@@ -2752,10 +2758,9 @@ export class AcpBackend implements CatalogAcpBackend {
       retainToolCallIds = this.providerTurns.onForegroundTurnFinished(foregroundOutcome);
     }
     if (outcome.kind === 'completed' && this.options.nativeChildCapabilities) {
-      const liveChildren = this.toolCalls.activeCalls()
-        .filter(call => call.status === 'running' && call.toolMetadata?.nativeSubagent?.kind === 'launch');
-      if (liveChildren.length > 0) {
-        retainToolCallIds = [...(retainToolCallIds ?? []), ...liveChildren.map(call => call.toolCallId)];
+      const liveChildIds = this.toolCalls.listRunningNativeChildIds();
+      if (liveChildIds.length > 0) {
+        retainToolCallIds = [...(retainToolCallIds ?? []), ...liveChildIds];
       }
     }
     this.clearTurnTimers();
