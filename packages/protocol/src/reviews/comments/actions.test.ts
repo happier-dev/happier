@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import * as publicationActions from './actions.js';
 
 import {
   buildReviewPublicationSummaryV1,
@@ -23,6 +24,33 @@ import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema
 import Ajv from 'ajv';
 
 describe('review comment operation contracts', () => {
+  it('omits private review destinations unless publication supplies a shareable application base', () => {
+    const input = {
+      verdict: { kind: 'requestChanges' as const, body: 'Please fix the finding.' },
+      headRevision: '4f2c1a9',
+      reviewId: 'private/review',
+      findings: [{ title: 'Fix this', severity: 'blocker' as const, happierCommentId: 'thread 1' }],
+    };
+    expect(serializeReviewPublicationSummaryForForgeV1(buildReviewPublicationSummaryV1(input)))
+      .not.toMatch(/Open in Happier|Fix in Happier|\/artifacts\//);
+    const publicSummary = buildReviewPublicationSummaryV1({ ...input, shareableBaseUrl: 'https://reviews.example.test/client/' });
+    expect(publicSummary.footerMarkdown).toContain('https://reviews.example.test/client/artifacts/private%2Freview?thread=thread%201');
+  });
+
+  it('indexes canonical publication markers once and counts matching rows rather than occurrences', () => {
+    const marker = publicationActions.formatReviewCommentPublicationMarkerV1('entry', 'E'.repeat(43));
+    const verdict = publicationActions.formatReviewCommentPublicationMarkerV1('verdict', 'V'.repeat(43));
+    const rows = [
+      { externalRef: '1', body: `${marker}\n${marker}\n${verdict}` },
+      { externalRef: '2', body: verdict },
+    ];
+    expect(publicationActions).toHaveProperty('indexReviewCommentPublicationMarkersV1');
+    const match = publicationActions.indexReviewCommentPublicationMarkersV1(rows, row => row.externalRef);
+    for (const exact of [marker, verdict, publicationActions.formatReviewCommentPublicationMarkerV1('entry', 'X'.repeat(43))]) {
+      expect(match(exact)).toEqual(publicationActions.matchReviewCommentPublicationMarkerV1(rows, exact));
+    }
+  });
+
   it('formats one verdict summary as Markdown and a separate Walkthrough from the selected Review evidence', () => {
     const reviewers = [{ displayName: 'Claude', score: 2 }, { displayName: 'Codex', score: 5 }];
     const summary = buildReviewPublicationSummaryV1({
@@ -35,6 +63,7 @@ describe('review comment operation contracts', () => {
       walkthrough: [{ title: 'Back off', explanationMarkdown: 'Retries wait longer. Later attempts also use jitter.' }],
       quality: { aggregation: 'median', score: 3.5, reviewers },
       reviewId: 'review-1',
+      shareableBaseUrl: 'https://reviews.example.test/',
     });
     expect(summary).toEqual({
       headingMarkdown: '**Request changes · 2 findings**',
@@ -47,7 +76,7 @@ describe('review comment operation contracts', () => {
       ].join('\n\n'),
       walkthrough: { title: 'Walkthrough · 1 stop', markdown: '- **Back off.** Retries wait longer.' },
       footerMarkdown: [
-        '[Open in Happier](https://cloud.happier.dev/artifacts/review-1) · [Fix in Happier](https://cloud.happier.dev/artifacts/review-1?thread=finding-7)',
+        '[Open in Happier](https://reviews.example.test/artifacts/review-1) · [Fix in Happier](https://reviews.example.test/artifacts/review-1?thread=finding-7)',
         'Reviewed with Happier',
       ].join('\n\n'),
     });
@@ -71,7 +100,7 @@ Quality: 3/5 (median of 2). Reviewer scores: Claude 2, Codex 5.
 
 </details>
 
-[Open in Happier](https://cloud.happier.dev/artifacts/review-1) · [Fix in Happier](https://cloud.happier.dev/artifacts/review-1?thread=finding-7)
+[Open in Happier](https://reviews.example.test/artifacts/review-1) · [Fix in Happier](https://reviews.example.test/artifacts/review-1?thread=finding-7)
 
 Reviewed with Happier`);
   });

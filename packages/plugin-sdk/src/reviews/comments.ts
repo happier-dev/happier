@@ -233,6 +233,7 @@ export { createReviewCommentLinkedIssueIdV1 };
 export { buildReviewCommentPublicationEntryV1 };
 export {
     buildReviewPublicationSummaryV1,
+    indexReviewCommentPublicationMarkersV1,
     serializeReviewPublicationSummaryForForgeV1,
     type ReviewPublicationSummaryInputV1,
     type ReviewPublicationSummaryPartsV1,

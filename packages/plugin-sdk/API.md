@@ -3393,6 +3393,7 @@
 | `./reviews` | `defineReviewCommentRevisionedSingleEntryPublicationPlanV1ProtocolSchema` | value | any |
 | `./reviews` | `formatReviewCommentPublicationMarkerV1` | value | any |
 | `./reviews` | `hasReviewCommentPublicationMarkerV1` | value | any |
+| `./reviews` | `indexReviewCommentPublicationMarkersV1` | value | any |
 | `./reviews` | `matchReviewCommentPublicationMarkerV1` | value | any |
 | `./reviews` | `parseReviewCommentPublicationPlanV1` | value | any |
 | `./reviews` | `parseReviewFindingsV2` | value | daemon |

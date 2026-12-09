@@ -3,7 +3,6 @@ import { z } from '../../zodRuntimePolicy.js';
 import { ACTION_ID_FAMILIES_V1 } from '../../actions/actionIds.js';
 import { REVIEW_FINDING_SUMMARY_PLACEMENT_V1, type ReviewFindingSeverity } from '../reviewFindingClassification.js';
 import { presentReviewRoundQualityV1, type ReviewRoundQualityScoresV1 } from '../reviewQualityPresentationV1.js';
-import { HAPPIER_HOSTED_WEBAPP_URL_V1 } from '../../server/urls/hostedWebappUrl.js';
 
 import {
   ReviewCommentAttachEvidenceRequestV1Schema,
@@ -333,6 +332,8 @@ export type ReviewPublicationSummaryInputV1 = Readonly<{
   findings: readonly Readonly<{ title: string; severity: ReviewFindingSeverity; happierCommentId?: string; href?: string }>[];
   walkthrough?: readonly ReviewPublicationWalkthroughStopV1[];
   reviewId?: string;
+  /** Application base expressly approved by the caller for disclosure in the forge summary. */
+  shareableBaseUrl?: string;
   quality?: ReviewRoundQualityScoresV1 | null;
 }>;
 
@@ -370,7 +371,8 @@ export function buildReviewPublicationSummaryV1(input: ReviewPublicationSummaryI
     const title = publicationText(stop.title).replace(/[.!?]$/u, '');
     return `- **${title}.** ${publicationText(firstSentence)}`;
   }) ?? [];
-  const openHref = input.reviewId && `${HAPPIER_HOSTED_WEBAPP_URL_V1}/artifacts/${encodeURIComponent(input.reviewId)}`;
+  const openHref = input.reviewId && input.shareableBaseUrl
+    ? reviewPublicationArtifactUrl(input.shareableBaseUrl, input.reviewId) : null;
   const firstFix = blockers.find(finding => finding.happierCommentId)?.happierCommentId
     ?? shouldFix.find(finding => finding.happierCommentId)?.happierCommentId;
   const fixHref = openHref && firstFix ? `${openHref}?thread=${encodeURIComponent(firstFix)}` : null;
@@ -392,6 +394,19 @@ export function buildReviewPublicationSummaryV1(input: ReviewPublicationSummaryI
     } : null,
     footerMarkdown: [links, 'Reviewed with Happier'].filter(Boolean).join('\n\n'),
   };
+}
+
+function reviewPublicationArtifactUrl(baseUrl: string, reviewId: string): string | null {
+  try {
+    const url = new URL(baseUrl);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    url.pathname = `${url.pathname.replace(/\/+$/u, '')}/artifacts/${encodeURIComponent(reviewId)}`;
+    url.search = '';
+    url.hash = '';
+    return url.href;
+  } catch {
+    return null;
+  }
 }
 
 /** What a forge posts: the heading, the whole reviewed head, the body, the folded Walkthrough, then the footer. */
@@ -529,9 +544,11 @@ export function formatReviewCommentPublicationMarkerV1(
   return `<!-- happier-review-${kind === 'entry' ? 'comment' : 'verdict'}:v1:${correlation} -->`;
 }
 
+const REVIEW_COMMENT_PUBLICATION_MARKER_V1_PATTERN = /<!-- happier-review-(?:comment|verdict):v1:[A-Za-z0-9_-]{43} -->/gu;
+
 /** A marker suppresses reflected provider content; it never establishes authorship or authority. */
 export function hasReviewCommentPublicationMarkerV1(body: string): boolean {
-  return /<!-- happier-review-(?:comment|verdict):v1:[A-Za-z0-9_-]{43} -->/u.test(body);
+  return body.search(REVIEW_COMMENT_PUBLICATION_MARKER_V1_PATTERN) !== -1;
 }
 
 export type ReviewCommentPublicationMarkerMatchV1 = Readonly<
@@ -539,6 +556,22 @@ export type ReviewCommentPublicationMarkerMatchV1 = Readonly<
   | { kind: 'unique'; externalRef: string }
   | { kind: 'duplicate' }
 >;
+
+/** One pass over provider rows; a repeated marker in the same row counts once. */
+export function indexReviewCommentPublicationMarkersV1<Row extends Readonly<{ body: string }>>(
+  rows: readonly Row[],
+  externalRef: (row: Row) => string,
+): (exactMarker: string) => ReviewCommentPublicationMarkerMatchV1 {
+  const index = new Map<string, { firstRow: number; result: ReviewCommentPublicationMarkerMatchV1 }>();
+  rows.forEach((row, rowIndex) => {
+    for (const [marker] of row.body.matchAll(REVIEW_COMMENT_PUBLICATION_MARKER_V1_PATTERN)) {
+      const previous = index.get(marker);
+      if (!previous) index.set(marker, { firstRow: rowIndex, result: { kind: 'unique', externalRef: externalRef(row) } });
+      else if (previous.firstRow !== rowIndex) previous.result = { kind: 'duplicate' };
+    }
+  });
+  return (marker) => index.get(marker)?.result ?? { kind: 'absent' };
+}
 
 /** Refuses to attribute an effect when one exact marker names several rows. */
 export function matchReviewCommentPublicationMarkerV1(

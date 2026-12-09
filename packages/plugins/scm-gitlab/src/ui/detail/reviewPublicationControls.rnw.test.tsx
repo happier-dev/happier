@@ -487,8 +487,7 @@ describe('mounted GitLab Review publication controls', () => {
     expect(preview).toContain(`Head: ${HEAD.slice(0, 7)}`);
     expect(preview).not.toContain(HEAD);
     expect(preview).toContain('Reviewed with Happier');
-    expect(preview).toContain('[Open in Happier](https://cloud.happier.dev/artifacts/selected-review)');
-    expect(preview).toContain('[Fix in Happier](https://cloud.happier.dev/artifacts/selected-review?thread=review-comment-1)');
+    expect(preview).not.toMatch(/Open in Happier|Fix in Happier/);
     expect(preview).not.toContain('<details>');
 
     await act(async () => detail.controls.press('Publish 1 comment'));
@@ -499,7 +498,6 @@ describe('mounted GitLab Review publication controls', () => {
       '**Should fix**\n- Keep retry state consistent',
       'Quality: 3/5 (median of 2). Reviewer scores: Claude 2, Codex 5.',
       ...(withWalkthrough ? [`<details>\n<summary>${walkthroughLabel}</summary>\n\n- **Retry ownership.** The new scheduler owns retries.\n\n</details>`] : []),
-      '[Open in Happier](https://cloud.happier.dev/artifacts/selected-review) · [Fix in Happier](https://cloud.happier.dev/artifacts/selected-review?thread=review-comment-1)',
       'Reviewed with Happier',
     ].join('\n\n');
     expect(recorded.at(-1)).toMatchObject({

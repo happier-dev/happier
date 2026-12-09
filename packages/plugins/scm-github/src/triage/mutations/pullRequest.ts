@@ -8,6 +8,7 @@ import type {
 } from '@happier-dev/plugin-sdk/reviews';
 import {
   formatReviewCommentPublicationMarkerV1,
+  indexReviewCommentPublicationMarkersV1,
   matchReviewCommentPublicationMarkerV1,
   preflightReviewCommentPublicationRoutingV1,
   validateReviewCommentPublicationResultAgainstPlanV1,
@@ -357,37 +358,6 @@ function publicationResponseRecord(body: unknown, marker: string | null): Readon
   return matched.kind === 'unique' ? { providerId: id, body: row.body } : undefined;
 }
 
-const GITHUB_PUBLICATION_MARKER_PATTERN = /<!-- happier-review-(?:comment|verdict):v1:[A-Za-z0-9_-]{43} -->/gu;
-
-/** Single-pass O(M) marker index for batch review publication reconciliation (replaces O(E * M) rescans). */
-export function createGithubPublicationMarkerMatcher(
-  records: readonly Readonly<{ providerId: string; body: string }>[],
-): (marker: string) => Readonly<{ kind: 'absent' } | { kind: 'unique'; externalRef: string } | { kind: 'duplicate' }> {
-  const index = new Map<string, { externalRef: string; count: number; lastRowIndex: number }>();
-  for (let rowIndex = 0; rowIndex < records.length; rowIndex += 1) {
-    const record = records[rowIndex]!;
-    const body = record.body;
-    if (!body.includes('<!-- happier-review-')) continue;
-    GITHUB_PUBLICATION_MARKER_PATTERN.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = GITHUB_PUBLICATION_MARKER_PATTERN.exec(body)) !== null) {
-      const marker = match[0];
-      const existing = index.get(marker);
-      if (existing === undefined) {
-        index.set(marker, { externalRef: record.providerId, count: 1, lastRowIndex: rowIndex });
-      } else if (existing.lastRowIndex !== rowIndex) {
-        existing.count += 1;
-        existing.lastRowIndex = rowIndex;
-      }
-    }
-  }
-  return (marker: string) => {
-    const entry = index.get(marker);
-    if (entry === undefined) return { kind: 'absent' };
-    return entry.count === 1 ? { kind: 'unique', externalRef: entry.externalRef } : { kind: 'duplicate' };
-  };
-}
-
 export function publicationRestResponseRecord(response: GithubApiResponseV1, marker: string | null) {
   try {
     return publicationResponseRecord(decodeGithubJsonResponse(response), marker);
@@ -573,10 +543,10 @@ export async function publishGithubPullRequestReview(
       }, dependencies),
     ]);
     const matchComment = confirmedComments.failure === null && !confirmedComments.incomplete
-      ? createGithubPublicationMarkerMatcher(confirmedComments.comments)
+      ? indexReviewCommentPublicationMarkersV1(confirmedComments.comments, row => row.providerId)
       : null;
     const matchReview = reviewRead.failure === null && !reviewRead.incomplete
-      ? createGithubPublicationMarkerMatcher(reviewRead.reviews)
+      ? indexReviewCommentPublicationMarkersV1(reviewRead.reviews, row => row.providerId)
       : null;
     const publication = validateReviewCommentPublicationResultAgainstPlanV1(
       input.publicationPlan,

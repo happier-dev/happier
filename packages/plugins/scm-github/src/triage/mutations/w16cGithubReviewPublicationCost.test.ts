@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { GithubApiClientV1, GithubApiResponseV1 } from '../../observations/githubApiClient.js';
 import {
   formatReviewCommentPublicationMarkerV1,
+  indexReviewCommentPublicationMarkersV1,
   type ReviewCommentClaimPublicationDispatchResponseV1,
   type ReviewCommentPublicationPlanV1,
 } from '@happier-dev/plugin-sdk/reviews';
@@ -15,7 +16,6 @@ import {
 import { buildGithubCollisionScope } from '../identity.js';
 import { createGithubRepositoryReader } from '../repositories.js';
 import { publishGithubIssueComment } from './issue.js';
-import { createGithubPublicationMarkerMatcher } from './pullRequest.js';
 
 const ROUTE = Object.freeze({ owner: GITHUB_FIXTURE_OWNER, name: GITHUB_FIXTURE_REPOSITORY });
 const COLLISION_SCOPE = buildGithubCollisionScope(GITHUB_FIXTURE_REPOSITORY_ID);
@@ -158,7 +158,7 @@ describe('W16-C GitHub review/comment publication cost contracts', () => {
     expect(commentListGetCalls).toBe(0);
   });
 
-  it('createGithubPublicationMarkerMatcher indexes M=1,000 comments once in O(M) instead of O(E * M) scans per batch review reconciliation', () => {
+  it('indexes 1,000 comments once through the public SDK for batch review reconciliation', () => {
     const M = 1_000;
     const E = 50;
     const corrId = (i: number) => `G${String(i).padStart(42, '0')}`;
@@ -176,7 +176,7 @@ describe('W16-C GitHub review/comment publication cost contracts', () => {
       };
     });
 
-    const match = createGithubPublicationMarkerMatcher(records);
+    const match = indexReviewCommentPublicationMarkersV1(records, row => row.providerId);
     for (let i = 0; i < E; i += 1) {
       const marker = formatReviewCommentPublicationMarkerV1('entry', corrId(i));
       expect(match(marker)).toEqual({ kind: 'unique', externalRef: String(5000 + i) });
