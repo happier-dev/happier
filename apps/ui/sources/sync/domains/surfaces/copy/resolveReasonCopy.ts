@@ -503,6 +503,7 @@ const PLUGIN_RUNTIME_KEYS = {
     required_permission_missing: 'pluginRuntime.missingRequirement',
     entry_missing: 'pluginRuntime.missingRequirement',
     plugin_machine_unreachable: 'pluginSurfaces.originReason.home_unreachable',
+    contextual_target_unavailable: 'pluginSurfaces.originReason.home_unreachable',
     runtime_mismatch: 'pluginRuntime.missingRequirement',
     artifact_source_integrity_invalid: 'pluginRuntime.integrityFailed',
     artifact_graph_mismatch: 'pluginRuntime.integrityFailed',

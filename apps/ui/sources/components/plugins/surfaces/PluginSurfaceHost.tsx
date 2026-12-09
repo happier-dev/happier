@@ -2861,6 +2861,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         };
     }, [appShellPluginUiProjection]);
     const subscribeClientExecutableAdmission = appShellPluginUiProjection.subscribe;
+    const contextualTargetRefusal = needsMachineExecution ? pluginExecution.selection.contextualTargetRefusal : undefined;
     const controllerFacts = Object.freeze({
         ...baseControllerFacts,
         isHostCurrent: pluginRetired ? isDisabledPluginSurfaceCurrent : baseControllerFacts.isHostCurrent,
@@ -2883,9 +2884,12 @@ function PluginSurfaceHostMount(props: Readonly<(
         isDaemonConnectionPending: () => machinePrerequisitesPending,
         readClientExecutableAdmission,
         subscribeClientExecutableAdmission,
-        daemonConnectionFailure: !needsMachineExecution || pluginExecution.selection.state.kind === 'selected'
-            ? daemonConnectionFailure && { ...daemonConnectionFailure, layer: 'target', phase: 'admission',
-                retryable: mountedTargetRetryable } satisfies NonNullable<BoundPluginSurfaceFacts['daemonConnectionFailure']> : undefined,
+        daemonConnectionFailure: contextualTargetRefusal
+            ? { code: contextualTargetRefusal.code, reasonCode: contextualTargetRefusal.code, layer: 'executionSelection',
+                phase: 'admission', retryable: contextualTargetRefusal.retryable } satisfies NonNullable<BoundPluginSurfaceFacts['daemonConnectionFailure']>
+            : !needsMachineExecution || pluginExecution.selection.state.kind === 'selected'
+                ? daemonConnectionFailure && { ...daemonConnectionFailure, layer: 'target', phase: 'admission',
+                    retryable: mountedTargetRetryable } satisfies NonNullable<BoundPluginSurfaceFacts['daemonConnectionFailure']> : undefined,
         resolveContributedAction,
         ...(currentUiContextReader
             ? { readCurrentUiContext: currentUiContextReader.readCurrentUiContext }

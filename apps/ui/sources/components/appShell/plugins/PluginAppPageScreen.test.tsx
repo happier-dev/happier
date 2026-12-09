@@ -1002,13 +1002,14 @@ describe('plugin app page host route (EU-5b)', () => {
         { name: 'the addressed Machine', installationId: 'installation-a', revoked: false, ready: true },
         { name: 'a replaced installation', installationId: 'replaced-installation', revoked: false, ready: false },
         { name: 'a revoked Machine', installationId: 'installation-a', revoked: true, ready: false },
-    ])('honors a cold App page Machine qualifier for $name', async ({ installationId, revoked, ready }) => {
+        { name: 'a shared resource on a Machine outside the viewer’s inventory', installationId: 'installation-a', revoked: false, ready: false, missing: true },
+    ])('honors a cold App page Machine qualifier for $name', async ({ installationId, revoked, ready, missing }) => {
         const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
         const { act } = await import('react-test-renderer');
         const fallback = { ...storage.getState().machines['machine-1']!, activeAt: Date.now() };
         const addressed = createMachineFixture({ id: 'machine-a', installationId: 'installation-a', activeAt: Date.now(),
             ...(revoked ? { revokedAt: 1 } : {}) });
-        await publishMachineInventoryForTest(pluginSurfaceAccountLifetime.value!.scope, [fallback, addressed]);
+        await publishMachineInventoryForTest(pluginSurfaceAccountLifetime.value!.scope, missing ? [fallback] : [fallback, addressed]);
         storage.setState({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1: { [`plugin.runOn:${NOTES_PLUGIN_ID}`]: {
                 serverIdentityId: 'srv_account_one', machineId: fallback.id,
             } } } });
@@ -1032,7 +1033,7 @@ describe('plugin app page host route (EU-5b)', () => {
         const location = parsePluginAppPageRoutePath(`${route}/detail`);
         if (!location) throw new Error('Expected an App page route');
         const render = await createPageRenderer({ ...location, machineId: null, serverId: null });
-        const model = composeAppProjection(projectionFor(fallback.id), 'server-1', projectionFor(addressed.id));
+        const model = composeAppProjection(projectionFor(fallback.id), 'server-1', missing ? undefined : projectionFor(addressed.id));
         expect(model.actionsById[`${NOTES_PLUGIN_ID}/refresh`]).toMatchObject({
             occurrenceId: `${NOTES_PLUGIN_ID}-generation-10`, available: false,
         });
@@ -1064,7 +1065,14 @@ describe('plugin app page host route (EU-5b)', () => {
             expect(routerReplacements).toEqual([`${route}/next`]);
         } else {
             expect(header.findByTestId(headerAction)?.props.disabled).toBe(true);
-            await expect(api.readResource('connection', { input: { operation: 'describe' } })).rejects.toThrow();
+            const read = api.readResource('connection', { input: { operation: 'describe' } });
+            if (missing) {
+                await expect(read).rejects.toMatchObject({ code: 'contextual_target_unavailable',
+                    message: 'pluginSurfaces.originReason.home_unreachable', retryable: false,
+                    details: { layer: 'executionSelection' } });
+            } else {
+                await expect(read).rejects.toThrow();
+            }
             await expect(api.executeAction('refresh', {})).rejects.toThrow();
             expect(targetedContributionsReadMock).not.toHaveBeenCalled();
             expect(reads).toEqual([]);

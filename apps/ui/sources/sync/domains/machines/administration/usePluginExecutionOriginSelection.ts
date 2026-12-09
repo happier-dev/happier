@@ -5,7 +5,7 @@ import type { CurrentUiContextPluginExecutionOriginCommand } from '@/components/
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { type PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { PluginExecutionOriginActionOutputSchemas, type PluginExecutionOriginActionId } from '@happier-dev/protocol/actions/pluginExecutionOriginActionFamily';
+import { PluginExecutionOriginActionOutputSchemas, type PluginExecutionOriginActionId, type PluginExecutionOriginUnavailableResult } from '@happier-dev/protocol/actions/pluginExecutionOriginActionFamily';
 
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
@@ -276,6 +276,8 @@ function sameFreshPluginExecutionOriginInputs(left: readonly unknown[], right: r
 }
 
 const readInstallationId = (machine: Machine | null) => machine?.installationId;
+const CONTEXTUAL_TARGET_UNAVAILABLE = Object.freeze({ code: 'contextual_target_unavailable', phase: 'selection',
+    retryable: false } as const satisfies PluginExecutionOriginUnavailableResult['reason']);
 
 function matchesContextualInstallation(target: PluginExecutionOriginContextualTarget | null | undefined,
     installationId: ReturnType<typeof readInstallationId>): boolean {
@@ -312,6 +314,8 @@ export type PluginMachineExecutionOriginSelectionV1 = Readonly<{
     projectionTarget?: MachineAdministrationTargetV1 | null;
     /** Explicit device/Home Machine intent survives an unavailable current source. */
     storedTarget?: MachineAdministrationTargetV1 | null;
+    /** A route fixed to an exact installation could not establish that installation. */
+    contextualTargetRefusal?: typeof CONTEXTUAL_TARGET_UNAVAILABLE;
     /** Account availability has not been read yet: "no Machine" is not yet an answer. */
     loading: boolean;
     canExecute: boolean;
@@ -411,6 +415,7 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
         : null;
     const contextualTarget = hasContextualChoice ? undefined
         : matchesContextualInstallation(fixedTarget, installationId) ? params.contextualTarget : null;
+    const contextualTargetRefusal = fixedTarget && contextualTarget === null ? CONTEXTUAL_TARGET_UNAVAILABLE : undefined;
     const selectionRevisionRef = React.useRef<PluginExecutionOriginSelectionRevisionState>({
         pluginId: params.pluginId,
         origin: storedOrigin,
@@ -465,7 +470,7 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
             kind: 'pluginExecutionOrigin', pluginId: params.pluginId, account, target,
             read: () => {
                 const current = facts();
-                if (!current) return { status: 'unavailable', reason: { code: 'contextual_target_unavailable', phase: 'selection', retryable: false } };
+                if (!current) return { status: 'unavailable', reason: CONTEXTUAL_TARGET_UNAVAILABLE };
                 const choice = contextualChoiceRef.current;
                 const storedOrigin = choice?.accountLifetime === account && choice.pluginId === params.pluginId
                     && choice.target.serverIdentityId === target.serverIdentityId && choice.target.machineId === target.machineId
@@ -599,6 +604,7 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
         state,
         storedTarget,
         projectionTarget,
+        contextualTargetRefusal,
         loading,
         selectedOrigin: enabled ? state.kind === 'selected' ? state.origin : state.kind === 'unavailable' ? state.storedOrigin : storedOrigin : null,
         get canExecute() { return readCanExecute(); },
@@ -617,6 +623,7 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
         storedOrigin,
         storedTarget,
         projectionTarget,
+        contextualTargetRefusal,
         loading,
     ]);
 }
