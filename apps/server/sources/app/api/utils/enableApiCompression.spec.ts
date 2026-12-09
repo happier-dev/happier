@@ -46,6 +46,25 @@ describe('API response compression', () => {
         });
     });
 
+    it('compresses the finite Usage Session evidence stream with exact frame parity', async () => {
+        await withApp(async app => {
+            const url = '/v2/usage/session-evidence';
+            const frames = [{ requests: [{ sessionIds: sessionList.sessions.map(row => row.id) }] },
+                ...sessionList.sessions.map(({ id }) => ({ sessionId: id,
+                    workFacts: { records: [{ kind: 'work', content: { t: 'plain', v: { intervals: [{ startMs: 100, endMs: 200 }] } } }] },
+                }))];
+            const lines = frames.map(frame => JSON.stringify(frame) + '\n');
+            app.post(url, (_request, reply) => reply.type('application/x-ndjson').send(Readable.from(lines)));
+            const identity = await app.inject({ method: 'POST', url, headers: { 'accept-encoding': 'identity' } });
+            const compressed = await app.inject({ method: 'POST', url, headers: { 'accept-encoding': 'br' } });
+            expect(identity.body).toBe(lines.join(''));
+            expect(compressed.statusCode).toBe(200);
+            expect(compressed.headers['content-encoding']).toBe('br');
+            expect(compressed.rawPayload.byteLength).toBeLessThan(identity.rawPayload.byteLength);
+            expect(brotliDecompressSync(compressed.rawPayload)).toEqual(identity.rawPayload);
+        });
+    });
+
     it.each(['gzip', 'br'] as const)('negotiates %s, reduces bytes and preserves encrypted rows exactly', async (encoding) => {
         await withApp(async (app) => {
             app.post('/v2/usage/query-batch', () => sessionList);

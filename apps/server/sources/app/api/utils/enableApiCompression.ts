@@ -13,7 +13,7 @@ export async function enableApiCompression<Logger extends FastifyBaseLogger>(
             || route.url === '/v1/updates'
             || route.url.startsWith('/v1/updates/')) {
             route.compress = false;
-        } else if (route.url === '/v2/usage/query-batch' && route.compress !== false) {
+        } else if ((route.url === '/v2/usage/query-batch' || route.url === '/v2/usage/session-evidence') && route.compress !== false) {
             // Finite Usage batches carry JSON lines, which the MIME database
             // does not classify as compressible. Other API types keep defaults.
             route.compress = {
