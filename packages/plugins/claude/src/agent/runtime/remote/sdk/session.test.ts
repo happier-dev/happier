@@ -1404,6 +1404,39 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     }
   });
 
+  it('applies model and effort settings to an already-running Claude query', async () => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
+      exec: exec.service, sessionHooks: createSessionHooksFixture().service,
+    });
+    const operations = createClaudeAgentSdkProviderOperations({
+      ctx, directory: '/tmp/claude-project', launchEnv: {}, permissionMode: 'default',
+      happierSessionId: 'live-settings', initialModelId: 'opus',
+    });
+    try {
+      operations.beginProviderTurn();
+      await expect(operations.sendProviderTurnPrompt('first prompt')).resolves.toEqual({ kind: 'accepted' });
+      await exec.emit({ type: 'system', subtype: 'init', session_id: 'live-settings-native' });
+      const readRequest = () => exec.written.find(record => record !== null && typeof record === 'object'
+        && Reflect.get(record, 'type') === 'control_request'
+        && Reflect.get(record, 'request')?.subtype === 'apply_flag_settings');
+      const update = operations.updateProviderConfiguration({
+        modelId: 'sonnet', configOption: { id: 'reasoning_effort', value: 'high' },
+      });
+      const request = await vi.waitFor(() => {
+        const record = readRequest();
+        expect(record).toMatchObject({ request: { settings: { model: 'sonnet', effortLevel: 'high' } } });
+        return record;
+      });
+      await exec.emit({ type: 'control_response', response: {
+        subtype: 'success', request_id: Reflect.get(request as object, 'request_id'),
+      } });
+      await expect(update).resolves.toEqual({ status: 'applied', timing: 'current_window' });
+      expect(operations.isTurnInFlight()).toBe(true);
+      expect(exec.spawnClient).toHaveBeenCalledTimes(1);
+    } finally { await operations.disposeProviderSession(); }
+  });
+
   it('keeps one Claude process for consecutive successful turns of a Session', async () => {
     const exec = createSdkExecFixture();
     const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {

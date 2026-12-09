@@ -57,6 +57,7 @@ import { ClaudeSdkQuery, type ClaudeSdkPromptTransportOutcome } from '../../../s
 import type {
     CanCallToolCallback,
     PermissionResult,
+    QueryOptions,
     SDKAssistantMessage,
     SDKMessage,
     SDKResultMessage,
@@ -143,7 +144,6 @@ import {
 import { createClaudePermissionHookHandler } from '../../shared/permissionHookHandler.js';
 import { isClaudePrimaryNativeActivity } from '../../nativeActivity.js';
 import { buildClaudeHookSettingsOverlay } from '../../../hooks/settings.js';
-import type { ClaudeSettingSourceV2 } from '@happier-dev/protocol/agents/claude/settings-policy';
 import { readClaudeNativeCommands } from '../../../transcripts/nativeCommands.js';
 import { resolveClaudeLaunchSettingsOverlayArgs, type ClaudeProviderSettingsEnv } from '../../launchSettings.js';
 import { buildClaudePluginDirArgs } from '../../pluginDirArgs.js';
@@ -769,7 +769,7 @@ export type ClaudeAgentSdkTurnOperationsParams = Readonly<{
     launchEnv: Readonly<Record<string, string>>;
     providerSettingsEnv?: ClaudeProviderSettingsEnv;
     advancedOptions?: ClaudeRemoteAdvancedOptions;
-    settingSources?: readonly ClaudeSettingSourceV2[];
+    settingSources?: QueryOptions['settingSources'];
     permissionMode: string;
     allowedTools?: readonly string[];
     unlistedTools?: 'ask' | 'deny';
@@ -3136,18 +3136,37 @@ export function createClaudeAgentSdkTurnOperations(
 
             const ultracodeWasActive = currentUltracode && isClaudeUltracodeSupportedModelId(currentModelId, currentProviderModel);
             const modelId = readClaudeRuntimeConfigModelUpdate(update.modelId, effectiveProviderModel);
+            const fallbackModel = readClaudeRuntimeConfigModelUpdate(update.fallbackModel, effectiveProviderModel);
+            const effort = readEffortFromRuntimeConfigUpdate(update);
+            const ultracode = readUltracodeFromRuntimeConfigUpdate(update);
+            const changesModel = modelId !== undefined && modelId !== currentModelId;
+            const changesEffort = effort !== undefined && effort !== currentEffort;
+            if (turnInFlight && activeQuery && nextProviderModel === undefined
+                && fallbackModel === undefined && ultracode === undefined && !currentUltracode
+                && (changesModel || changesEffort)) {
+                try {
+                    await activeQuery.applyFlagSettings({
+                        ...(changesModel ? { model: modelId } : {}),
+                        ...(changesEffort ? { effortLevel: effort } : {}),
+                    }, params.abortSignal);
+                } catch (error) {
+                    return { status: 'failed' as const, reason: 'claude_live_settings_refused',
+                        failureCause: projectSessionRuntimeFailureCause(error, 'turn_start', 'agent.turn') };
+                }
+                if (changesModel) currentModelId = modelId;
+                if (changesEffort) currentEffort = effort;
+                return { status: 'applied' as const, timing: 'current_window' as const };
+            }
             if (modelId !== undefined) {
                 launchSettingsChanged ||= currentModelId !== modelId;
                 currentModelId = modelId;
             }
 
-            const fallbackModel = readClaudeRuntimeConfigModelUpdate(update.fallbackModel, effectiveProviderModel);
             if (fallbackModel !== undefined) {
                 launchSettingsChanged ||= currentFallbackModel !== fallbackModel;
                 currentFallbackModel = fallbackModel;
             }
 
-            const effort = readEffortFromRuntimeConfigUpdate(update);
             if (effort) {
                 launchSettingsChanged ||= currentEffort !== effort;
                 currentEffort = effort;
@@ -3156,7 +3175,6 @@ export function createClaudeAgentSdkTurnOperations(
                 currentEffort = null;
             }
 
-            const ultracode = readUltracodeFromRuntimeConfigUpdate(update);
             if (ultracode !== undefined) {
                 currentUltracode = ultracode;
             }
