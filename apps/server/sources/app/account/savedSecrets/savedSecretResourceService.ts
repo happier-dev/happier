@@ -16,7 +16,7 @@ import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError } from '@/app
 import { type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import { acceptsManagedResourceDispositions, readManagedResourceDependenciesInTx } from '@/app/machines/managed/managedRead';
 import { resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
-import type { SavedSecretBackupRekeyRequiredV1, SharedSavedSecretListInputV1, SharedHostedCredentialListInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import type { SavedSecretBackupRekeyRequiredV1, SavedSecretGrantAutomationScopeInputV1, SharedSavedSecretListInputV1, SharedHostedCredentialListInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { deleteObsoleteSavedSecretInstallationGrantsInTx } from '@/app/deployments/environmentSecretGrantRepository';
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
@@ -226,14 +226,16 @@ const ACTIVE_SAVED_SECRET_PRINCIPAL_MEMBERSHIP_WHERE = {
 } as const;
 
 /** Rows this Account can currently reach through any one of its four grant arms. */
-function authorizedSavedSecretRowWhere(accountId: string): Prisma.SavedSecretResourceWhereInput {
+function authorizedSavedSecretRowWhere(accountId: string, automationOnly = false): Prisma.SavedSecretResourceWhereInput {
+    const scope = automationOnly ? { allowTeamAutomations: true } : {};
     return {
         OR: [
             { ownerAccountId: accountId },
-            { accountGrants: { some: { accountId } } },
+            { accountGrants: { some: { accountId, ...scope } } },
             {
                 teamGrants: {
                     some: {
+                        ...scope,
                         team: {
                             archivedAt: null,
                             memberships: { some: { accountId, ...ACTIVE_SAVED_SECRET_PRINCIPAL_MEMBERSHIP_WHERE } },
@@ -244,6 +246,7 @@ function authorizedSavedSecretRowWhere(accountId: string): Prisma.SavedSecretRes
             {
                 groupGrants: {
                     some: {
+                        ...scope,
                         teamGroup: {
                             archivedAt: null,
                             team: { archivedAt: null },
@@ -268,16 +271,15 @@ function authorizedSavedSecretRowWhere(accountId: string): Prisma.SavedSecretRes
  * own membership rows on each effective arm. Retention, provenance and material
  * disclosure therefore always read the same arms.
  */
-function authorizedSavedSecretRowSelect(accountId: string) {
+function authorizedSavedSecretGrantSelect(accountId: string, automationOnly = false) {
+    const scope = automationOnly ? { allowTeamAutomations: true } : {};
     return {
-        id: true, ownerAccountId: true, displayName: true, kind: true,
-        encryptionMode: true, revision: true, storedContent: true,
-        owner: { select: ACCOUNT_DISPLAY_PROFILE_SELECT },
-        accountGrants: { select: { accountId: true, account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT } } },
+        accountGrants: { where: scope, select: { accountId: true, allowTeamAutomations: true, account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT } } },
         teamGrants: {
-            where: ACTIVE_SAVED_SECRET_TEAM_GRANT_WHERE,
+            where: { ...ACTIVE_SAVED_SECRET_TEAM_GRANT_WHERE, ...scope },
             select: {
                 teamId: true,
+                allowTeamAutomations: true,
                 team: {
                     select: {
                         id: true,
@@ -291,9 +293,10 @@ function authorizedSavedSecretRowSelect(accountId: string) {
             },
         },
         groupGrants: {
-            where: ACTIVE_SAVED_SECRET_GROUP_GRANT_WHERE,
+            where: { ...ACTIVE_SAVED_SECRET_GROUP_GRANT_WHERE, ...scope },
             select: {
                 teamGroupId: true,
+                allowTeamAutomations: true,
                 teamGroup: {
                     select: {
                         id: true,
@@ -308,11 +311,40 @@ function authorizedSavedSecretRowSelect(accountId: string) {
                 },
             },
         },
+    } as const;
+}
+
+function authorizedSavedSecretRowSelect(accountId: string) {
+    return {
+        id: true, ownerAccountId: true, displayName: true, kind: true,
+        encryptionMode: true, revision: true, storedContent: true,
+        owner: { select: ACCOUNT_DISPLAY_PROFILE_SELECT },
+        ...authorizedSavedSecretGrantSelect(accountId),
         keyEnvelopes: {
             where: { recipientAccountId: accountId },
             select: { encryptedDataKey: true, recipientContentPublicKeyFingerprint: true },
         },
     } as const;
+}
+
+/** Use the current ordinary audience decision with the purpose restricted to opted-in grant rows. */
+export async function allowSavedSecretAutomationUsesInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    resources: readonly Readonly<{ resourceId: string; ownerAccountId: string }>[];
+}>): Promise<boolean> {
+    const ids = [...new Set(input.resources.map(resource => resource.resourceId))];
+    const allowed = new Map<string, string>();
+    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 16 })) {
+        const rows = await tx.savedSecretResource.findMany({
+            where: { id: { in: [...chunk] }, ...authorizedSavedSecretRowWhere(input.accountId, true) },
+            select: { id: true, ownerAccountId: true, ...authorizedSavedSecretGrantSelect(input.accountId, true) },
+        });
+        const qualified = await retainQualifiedSavedSecretRowsInTx(tx, {
+            accountId: input.accountId, rows, authentication: { authenticationAuthority: 'account_automation' },
+        });
+        for (const row of qualified.rows) allowed.set(row.id, row.ownerAccountId);
+    }
+    return input.resources.every(resource => allowed.get(resource.resourceId) === resource.ownerAccountId);
 }
 
 /**
@@ -1879,6 +1911,54 @@ export type SetSavedSecretResourceGrantsInput = Readonly<{
     keyEnvelopes?: readonly SavedSecretRecipientEnvelopeInput[];
 }>;
 
+export async function setSavedSecretGrantAutomationScopeInTx(tx: Tx, input: SavedSecretGrantAutomationScopeInputV1 & Readonly<{
+    accountId: string;
+    authentication: TeamOperationAuthenticationContext;
+}>): Promise<SavedSecretResourceServiceResult<{ resourceId: string; revision: number }>> {
+    const { resourceId, expectedRevision, accountId, authentication, automationScope: { grant, allowed } } = input;
+    const resource = await tx.savedSecretResource.findUnique({
+        where: { id: resourceId }, select: { ownerAccountId: true, revision: true },
+    });
+    if (!resource) return { ok: false, error: 'resource_not_found' };
+    if (resource.ownerAccountId !== accountId) {
+        const actor = grant.kind === 'account' || !await isServerFeatureEnabledForHome('teams', { tx })
+            ? null : await resolveTeamActorContextInTx(tx, { teamId: grant.teamId, actorAccountId: accountId });
+        if (!actor || !resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).manageCredentials
+            || !(await qualifyTeamOperationAuthenticationInTx(tx, { ...authentication, context: actor })).ok) {
+            return { ok: false, error: 'forbidden' };
+        }
+    }
+    if (resource.revision !== expectedRevision) return { ok: false, error: 'resource_changed' };
+    const readAudience = async () => [accountId, ...await listAuthorizedAccountIdsForResourceInTx(tx, resourceId)];
+    const recheckAudience = await acquireSavedSecretPublicationAccountsInTx(tx, resource.ownerAccountId, readAudience, 'serializing');
+    const locked = await tx.savedSecretResource.updateMany({
+        where: { id: resourceId, ownerAccountId: resource.ownerAccountId, revision: expectedRevision },
+        data: { revision: expectedRevision },
+    });
+    if (locked.count !== 1) return { ok: false, error: 'resource_changed' };
+    await recheckAudience();
+    const data = { allowTeamAutomations: allowed };
+    const where = { resourceId, allowTeamAutomations: { not: allowed } };
+    const changed = grant.kind === 'account'
+        ? await tx.savedSecretAccountGrant.updateMany({ where: { ...where, accountId: grant.accountId }, data })
+        : grant.kind === 'team'
+            ? await tx.savedSecretTeamGrant.updateMany({ where: { ...where, teamId: grant.teamId }, data })
+            : await tx.savedSecretGroupGrant.updateMany({
+                where: { ...where, teamGroupId: grant.groupId, teamGroup: { teamId: grant.teamId } }, data,
+            });
+    if (changed.count > 0) {
+        await markAccountsChanged(tx, { accountIds: await readAudience(), kind: 'savedSecretResource', entityId: resourceId });
+    } else {
+        const existing = grant.kind === 'account'
+            ? await tx.savedSecretAccountGrant.count({ where: { resourceId, accountId: grant.accountId } })
+            : grant.kind === 'team'
+                ? await tx.savedSecretTeamGrant.count({ where: { resourceId, teamId: grant.teamId } })
+                : await tx.savedSecretGroupGrant.count({ where: { resourceId, teamGroupId: grant.groupId, teamGroup: { teamId: grant.teamId } } });
+        if (existing === 0) return { ok: false, error: 'resource_not_found' };
+    }
+    return { ok: true, value: { resourceId, revision: expectedRevision } };
+}
+
 export async function setSavedSecretResourceGrantsInTx(
     tx: Tx,
     input: SetSavedSecretResourceGrantsInput,
@@ -1940,30 +2020,41 @@ export async function setSavedSecretResourceGrantsInTx(
     });
     if (updated.count !== 1) return { ok: false, error: "resource_changed" };
     await recheckAudience();
+    const [existingAccounts, existingTeams, existingGroups] = await Promise.all([
+        tx.savedSecretAccountGrant.findMany({ where: { resourceId: input.resourceId }, select: { accountId: true } }),
+        tx.savedSecretTeamGrant.findMany({ where: { resourceId: input.resourceId }, select: { teamId: true } }),
+        tx.savedSecretGroupGrant.findMany({ where: { resourceId: input.resourceId }, select: { teamGroupId: true } }),
+    ]);
     await Promise.all([
-        tx.savedSecretAccountGrant.deleteMany({ where: { resourceId: input.resourceId } }),
-        tx.savedSecretTeamGrant.deleteMany({ where: { resourceId: input.resourceId } }),
-        tx.savedSecretGroupGrant.deleteMany({ where: { resourceId: input.resourceId } }),
+        tx.savedSecretAccountGrant.deleteMany({ where: { resourceId: input.resourceId, accountId: { notIn: accountIds } } }),
+        tx.savedSecretTeamGrant.deleteMany({ where: { resourceId: input.resourceId, teamId: { notIn: teamIds } } }),
+        tx.savedSecretGroupGrant.deleteMany({ where: { resourceId: input.resourceId, teamGroupId: { notIn: groupIds } } }),
         tx.savedSecretResourceKeyEnvelope.deleteMany({
             where: { resourceId: input.resourceId, recipientAccountId: { notIn: [...after] } },
         }),
     ]);
-    if (accountIds.length > 0) await tx.savedSecretAccountGrant.createMany({
-        data: accountIds.map((accountId) => ({
+    const retainedAccountIds = new Set(existingAccounts.map(row => row.accountId));
+    const retainedTeamIds = new Set(existingTeams.map(row => row.teamId));
+    const retainedGroupIds = new Set(existingGroups.map(row => row.teamGroupId));
+    const addedAccounts = accountIds.filter(id => !retainedAccountIds.has(id));
+    const addedTeams = teamIds.filter(id => !retainedTeamIds.has(id));
+    const addedGroups = groupIds.filter(id => !retainedGroupIds.has(id));
+    if (addedAccounts.length > 0) await tx.savedSecretAccountGrant.createMany({
+        data: addedAccounts.map((accountId) => ({
             resourceId: input.resourceId,
             accountId,
             createdByAccountId: input.accountId,
         })),
     });
-    if (teamIds.length > 0) await tx.savedSecretTeamGrant.createMany({
-        data: teamIds.map((teamId) => ({
+    if (addedTeams.length > 0) await tx.savedSecretTeamGrant.createMany({
+        data: addedTeams.map((teamId) => ({
             resourceId: input.resourceId,
             teamId,
             createdByAccountId: input.accountId,
         })),
     });
-    if (groupIds.length > 0) await tx.savedSecretGroupGrant.createMany({
-        data: groupIds.map((teamGroupId) => ({
+    if (addedGroups.length > 0) await tx.savedSecretGroupGrant.createMany({
+        data: addedGroups.map((teamGroupId) => ({
             resourceId: input.resourceId,
             teamGroupId,
             createdByAccountId: input.accountId,

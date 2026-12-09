@@ -1,5 +1,6 @@
 import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import {
     AccountArmedWorkflowGrantV1Schema,
     type AccountArmedWorkflowGrantV1,
@@ -10,16 +11,17 @@ import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } fr
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 
+import { areSavedSecretRevisionsCurrentInTx } from '@/app/account/savedSecrets/savedSecretCurrentness';
+import { allowSavedSecretAutomationUsesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { readQualifiedConnectedAccountSourceIdentitiesInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
 import { persistentMachineWhere } from '@/app/machines/machineSelection';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { Tx } from '@/storage/inTx';
-import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 import { fetchAutomationAccountCurrentnessWitnessTx } from './automationAccountCurrentness';
-import { readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
+import { hasExplicitAutomationRunTarget, readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
 import { AutomationValidationError } from './automationValidation';
 
 async function readGrantCredentialEpochInTx(
@@ -38,23 +40,23 @@ async function readGrantCredentialEpochInTx(
 }
 
 async function selectedResourceRefusalInTx(tx: Tx, accountId: string, selected: AutomationArmingGrantV1['resources']): Promise<
-    'automation_resource_owner_not_supported' | 'automation_rearm_required' | null
+    'automation_resource_consent_required' | 'automation_rearm_required' | null
 > {
-    // Restricted arming currently accepts only resources the Automation Account owns.
-    if (selected.some(resource => resource.ownerAccountId !== accountId)) return 'automation_resource_owner_not_supported';
     const saved = selected.filter(resource => resource.kind === 'savedSecret');
-    const revisions = new Map<string, number>();
-    const savedIds = [...new Set(saved.map(resource => resource.resourceId))];
-    for (const chunk of portableQueryChunks({ values: savedIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-        const rows = await tx.savedSecretResource.findMany({
-            where: { ownerAccountId: accountId, id: { in: [...chunk] } },
-            select: { id: true, revision: true },
-        });
-        for (const row of rows) revisions.set(row.id, row.revision);
+    const savedByOwner = new Map<string, typeof saved>();
+    for (const resource of saved) {
+        const selection = savedByOwner.get(resource.ownerAccountId) ?? [];
+        selection.push(resource);
+        savedByOwner.set(resource.ownerAccountId, selection);
     }
-    if (saved.some(resource => revisions.get(resource.resourceId) !== resource.resourceRevision)) return 'automation_rearm_required';
+    const shared = saved.filter(resource => resource.ownerAccountId !== accountId);
+    if (!await allowSavedSecretAutomationUsesInTx(tx, { accountId, resources: shared })) return 'automation_resource_consent_required';
+    for (const [ownerAccountId, resources] of savedByOwner) {
+        if (!await areSavedSecretRevisionsCurrentInTx(tx, ownerAccountId, resources)) return 'automation_rearm_required';
+    }
 
     const connected = selected.filter(resource => resource.kind === 'connectedService');
+    if (connected.some(resource => resource.ownerAccountId !== accountId)) return 'automation_resource_consent_required';
     const identities = await readQualifiedConnectedAccountSourceIdentitiesInTx(tx, connected.map(resource => ({
         accountId, ref: resource.ref,
     })));
@@ -62,7 +64,7 @@ async function selectedResourceRefusalInTx(tx: Tx, accountId: string, selected: 
         && identity.credentialRevision === connected[index]?.credentialRevision) ? null : 'automation_rearm_required';
 }
 
-async function hasFullControllerInTx(
+export async function hasFullControllerInTx(
     tx: Tx, accountId: string, controllerMachineId: string, controllerInstallationId?: string,
 ): Promise<boolean> {
     return await tx.machine.findFirst({
@@ -129,21 +131,30 @@ type FrozenArmedWorkflowRunInputs = Readonly<{
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
 }>;
 
-export async function readCurrentArmedWorkflowGrantForRunInTx(
-    tx: Tx,
-    pin: AutomationArmingRunPinV1,
-    replay?: Readonly<{ machineId: string; now: Date; state?: "running" }>,
-): Promise<typeof rearmRequired | Readonly<{
+type ArmedWorkflowStartPlacement = Readonly<{
+    homeId: string;
+    presetId: string | null;
+    controllerMachineId: string | null;
+    controllerInstallationId: string | null;
+}>;
+type ArmedWorkflowRunReplay = Readonly<{ machineId: string; now: Date; state?: 'running' }>;
+type AvailableArmedWorkflowStart = Readonly<{
     status: 'available';
     grant: AccountArmedWorkflowGrantV1;
     frozenInputs: FrozenArmedWorkflowRunInputs;
-}>> {
-    if (pin.templateVersion === undefined || pin.automationRunId !== pin.runId) return rearmRequired;
+}>;
+
+/** Currentness for both cold enrollment and an ordinary first claim, against the queued input. */
+export async function readArmedWorkflowStartForRunInTx(
+    tx: Tx,
+    input: Readonly<{ accountId: string; runId: string; placedTarget?: ArmedWorkflowStartPlacement }>,
+    replay?: ArmedWorkflowRunReplay,
+): Promise<typeof rearmRequired | AvailableArmedWorkflowStart | Readonly<{ status: 'no_run' | 'unarmed' }>> {
+    const { accountId, runId, placedTarget } = input;
     const run = await tx.automationRun.findFirst({
-        where: { id: pin.runId, accountId: pin.accountId, automationId: pin.automationId,
-            OR: [{ state: 'queued', attempt: 0 }, ...(replay ? [{ state: replay.state ?? 'claimed' as const, attempt: 1,
-                claimedByMachineId: replay.machineId, leaseExpiresAt: { gt: replay.now } }] : [])] },
+        where: { id: runId, accountId },
         select: {
+            automationId: true, state: true, attempt: true, claimedByMachineId: true, leaseExpiresAt: true,
             admittedPresetPlacement: true,
             executionInputEnvelope: true,
             triggerEvidenceEnvelope: true,
@@ -154,29 +165,49 @@ export async function readCurrentArmedWorkflowGrantForRunInTx(
             } },
         },
     });
-    const row = run?.automation;
-    if (!run || !row?.enabled || row.deletedAt !== null || row.templateVersion !== pin.templateVersion) return rearmRequired;
-    const placement = readAutomationRunPresetPlacement({ admittedPresetPlacement: run.admittedPresetPlacement, automation: row });
-    if (placement?.homeId !== pin.homeId || placement.presetId !== pin.presetId
-        || placement.controllerMachineId !== pin.controllerMachineId
-        || placement.controllerInstallationId !== pin.controllerInstallationId
-        || placement.templateVersion !== pin.templateVersion
-        || !await hasFullControllerInTx(tx, pin.accountId, pin.controllerMachineId, pin.controllerInstallationId)) return rearmRequired;
+    if (!run) return { status: 'no_run' };
+    const row = run.automation;
+    if (!row || row.armedWorkflowGrant === null) return { status: 'unarmed' };
+    const firstStart = run.state === 'queued' && run.attempt === 0;
+    const sameClaim = replay !== undefined
+        && run.state === (replay.state ?? 'claimed') && run.attempt === 1
+        && run.claimedByMachineId === replay.machineId && run.leaseExpiresAt !== null && run.leaseExpiresAt > replay.now;
+    if ((!firstStart && !sameClaim) || !row.enabled || row.deletedAt !== null || !run.executionInputEnvelope) {
+        return rearmRequired;
+    }
+
     const parsed = AccountArmedWorkflowGrantV1Schema.safeParse(row.armedWorkflowGrant);
     if (!parsed.success) return rearmRequired;
     const grant = parsed.data;
-    if (grant.homeId !== pin.homeId || grant.accountId !== pin.accountId
-        || grant.automationId !== pin.automationId || grant.templateVersion !== pin.templateVersion
-        || await readGrantCredentialEpochInTx(tx, pin.accountId, grant) !== grant.tokenEpoch
-        || await selectedResourceRefusalInTx(tx, pin.accountId, grant.resources) !== null) return rearmRequired;
-    if (!run.executionInputEnvelope) return rearmRequired;
+    const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(row.templateCiphertext);
+    if (grant.accountId !== accountId || grant.automationId !== run.automationId || grant.templateVersion !== row.templateVersion
+        || recipe.kind !== 'available' || recipe.recipe.templateVersion !== grant.templateVersion
+        || createCanonicalJsonSigningInput(recipe.recipe.workflow) !== run.executionInputEnvelope) return rearmRequired;
+    const preset = recipe.recipe.presetTarget;
+    if (!preset?.controllerMachineId || preset.homeId !== grant.homeId) return rearmRequired;
+
+    const placement = readAutomationRunPresetPlacement({ admittedPresetPlacement: run.admittedPresetPlacement });
+    if (placement) {
+        if (placement.homeId !== preset.homeId || placement.presetId !== preset.presetId
+            || placement.controllerMachineId !== preset.controllerMachineId || !placement.controllerInstallationId
+            || placement.templateVersion !== grant.templateVersion) return rearmRequired;
+        if (placedTarget && (placedTarget.homeId !== placement.homeId || placedTarget.presetId !== placement.presetId
+            || placedTarget.controllerMachineId !== placement.controllerMachineId
+            || placedTarget.controllerInstallationId !== placement.controllerInstallationId)) return rearmRequired;
+    } else if (placedTarget || !hasExplicitAutomationRunTarget(run.admittedPresetPlacement)) {
+        return rearmRequired;
+    }
+    if (!await hasFullControllerInTx(tx, accountId, preset.controllerMachineId, placement?.controllerInstallationId)
+        || await readGrantCredentialEpochInTx(tx, accountId, grant) !== grant.tokenEpoch
+        || await selectedResourceRefusalInTx(tx, accountId, grant.resources) !== null) return rearmRequired;
+
     const [accountCurrentness, trigger] = await Promise.all([
-        fetchAutomationAccountCurrentnessWitnessTx(tx, pin.accountId),
+        fetchAutomationAccountCurrentnessWitnessTx(tx, accountId),
         run.triggerId === null || run.causeTriggerRevision === null
             ? Promise.resolve(null)
             : tx.automationTrigger.findFirst({
                 where: {
-                    id: run.triggerId, automationId: pin.automationId, deletedAt: null, revision: run.causeTriggerRevision,
+                    id: run.triggerId, automationId: grant.automationId, deletedAt: null, revision: run.causeTriggerRevision,
                 },
                 select: { definitionEnvelope: true },
             }),
@@ -186,14 +217,27 @@ export async function readCurrentArmedWorkflowGrantForRunInTx(
         status: 'available',
         grant,
         frozenInputs: {
-            runId: pin.runId,
-            automationRunId: pin.automationRunId,
+            runId,
+            automationRunId: runId,
             definitionEnvelope: run.executionInputEnvelope,
             triggerEvidenceEnvelope: run.triggerEvidenceEnvelope,
             triggerDefinitionEnvelope: trigger?.definitionEnvelope ?? null,
             accountCurrentness,
         },
     };
+}
+
+export async function readCurrentArmedWorkflowGrantForRunInTx(
+    tx: Tx,
+    pin: AutomationArmingRunPinV1,
+    replay?: ArmedWorkflowRunReplay,
+): Promise<typeof rearmRequired | AvailableArmedWorkflowStart> {
+    if (pin.templateVersion === undefined || pin.automationRunId !== pin.runId) return rearmRequired;
+    const current = await readArmedWorkflowStartForRunInTx(tx, {
+        accountId: pin.accountId, runId: pin.runId, placedTarget: pin,
+    }, replay);
+    return current.status === 'available' && current.grant.automationId === pin.automationId
+        && current.grant.templateVersion === pin.templateVersion ? current : rearmRequired;
 }
 
 /** Validates the exact placed first Run under its existing claim fences. */

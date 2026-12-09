@@ -7,8 +7,7 @@ import { deriveManagedRestrictedMachineIdV1, type ManagedRestrictedEnrollmentAct
 import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
 import { auth } from '@/app/auth/auth';
 import { createAccountSignInInTx } from '@/app/auth/accountSignIns';
-import { readCurrentArmedWorkflowGrantForRunInTx } from '@/app/automations/automationArmingGrant';
-import { readAutomationRunPresetPlacement } from '@/app/automations/automationRunPresetPlacement';
+import { hasFullControllerInTx, readArmedWorkflowStartForRunInTx } from '@/app/automations/automationArmingGrant';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import type { Tx } from '@/storage/inTx';
 import { ManagedMachineError, readManagedEnrollmentAccountId, type StoredManagedMachine } from './managedRows';
@@ -25,32 +24,21 @@ export async function readRestrictedControllerEnrollmentInTx(tx: Tx, row: Stored
         throw new ManagedMachineError('permission_denied');
     }
     const accountId = row.custodianAccountId;
+    const current = await readArmedWorkflowStartForRunInTx(tx, {
+        accountId, runId: requestId, placedTarget: row,
+    });
+    if (current.status === 'automation_rearm_required') throw new ManagedMachineError(current.status);
+
     const account = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { cloudMachineDefaultAccess: true } });
     if (account.cloudMachineDefaultAccess === 'full') return { kind: 'full' as const };
     if (!pqcWriterActivationEnabled) throw new ManagedMachineError('admission_unavailable');
-    const fullController = await tx.machine.findFirst({ where: {
-        id: controller.machineId, installationId: controller.installationId, accountId, accessClass: 'full',
-        revokedAt: null, replacedByMachineId: null,
-    }, select: { id: true } });
-    if (!fullController) throw new ManagedMachineError('no_trusted_machine_online');
-    const run = await tx.automationRun.findFirst({ where: { id: requestId, accountId },
-        select: { automationId: true, admittedPresetPlacement: true, state: true, attempt: true } });
     const accountBinding = await readCurrentAccountPqBindingInTx(tx, accountId);
-    if (!run) {
-        if (!accountBinding) throw new ManagedMachineError('no_trusted_machine_online');
+    if (current.status === 'no_run') {
+        if (!accountBinding || !await hasFullControllerInTx(tx, accountId, controller.machineId, controller.installationId)) {
+            throw new ManagedMachineError('no_trusted_machine_online');
+        }
         return { kind: 'machine' as const, accountBinding: accountBinding.proof };
     }
-    const placement = readAutomationRunPresetPlacement(run);
-    if (run.state !== 'queued' || run.attempt !== 0 || !run.automationId || !placement
-        || !row.presetId || !row.controllerMachineId || !row.controllerInstallationId
-        || placement.homeId !== row.homeId || placement.presetId !== row.presetId
-        || placement.controllerMachineId !== row.controllerMachineId || placement.controllerInstallationId !== row.controllerInstallationId) {
-        throw new ManagedMachineError('permission_denied');
-    }
-    const current = await readCurrentArmedWorkflowGrantForRunInTx(tx, {
-        homeId: row.homeId, accountId, presetId: row.presetId, automationId: run.automationId, runId: requestId, automationRunId: requestId,
-        templateVersion: placement.templateVersion, controllerMachineId: row.controllerMachineId, controllerInstallationId: row.controllerInstallationId,
-    });
     if (current.status !== 'available' || !accountBinding) throw new ManagedMachineError('automation_rearm_required');
     return { kind: 'restricted' as const, grant: current.grant,
         accountBinding: accountBinding.proof, frozenInputs: current.frozenInputs };

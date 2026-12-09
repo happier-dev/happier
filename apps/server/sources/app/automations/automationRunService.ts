@@ -1123,7 +1123,7 @@ export async function failInvalidAutomationRunBeforeClaimTx(params: {
     runRevision: number;
     executionInputEnvelope: string | null;
     workflowCustodyState?: "pending" | null;
-    errorCode?: "invalid_template" | "source_unavailable";
+    errorCode?: "invalid_template" | "source_unavailable" | "automation_rearm_required";
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
     now: Date;
 }): Promise<AutomationRunItem | null> {

@@ -24,6 +24,11 @@ export function projectAdmittedAutomationPresetPlacement(target: AdmittedManaged
     };
 }
 
+export function hasExplicitAutomationRunTarget(admittedPresetPlacement: unknown): boolean {
+    const parsed = storedPlacement.safeParse(admittedPresetPlacement);
+    return parsed.success && parsed.data.kind === 'none';
+}
+
 export function readAutomationRunPresetPlacement(run: Readonly<{
     admittedPresetPlacement: unknown;
     automation?: { templateCiphertext: string } | null;

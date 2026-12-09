@@ -23,6 +23,7 @@ import {
     readOwnedHostedCredentialPinInTx,
     repairSavedSecretResourceKeyEnvelopesInTx,
     SavedSecretResourceTransactionAbort,
+    setSavedSecretGrantAutomationScopeInTx,
     setSavedSecretResourceGrantsInTx,
     updateSavedSecretResourceInTx,
     type SavedSecretResourceServiceError,
@@ -439,16 +440,28 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
                 200: SharedSavedSecretMutationOutputV1Schema,
                 400: SavedSecretResourceActionErrorV1Schema,
                 403: z.union([PresentUserRequiredResponseSchema, SavedSecretResourceActionErrorV1Schema]),
+                404: SavedSecretResourceActionErrorV1Schema,
                 409: SavedSecretResourceActionErrorV1Schema,
             },
         },
     }, async (request, reply) => {
         const parsed = SharedSavedSecretGrantsSetInputV1Schema.safeParse(request.body);
         if (!parsed.success) return reply.code(400).send({ error: "invalid_resource" });
-        const keyEnvelopes = decodeEnvelopes(parsed.data.keyEnvelopes);
-        if (!keyEnvelopes) return reply.code(400).send({ error: "invalid_resource" });
-        const { keyEnvelopes: _encodedEnvelopes, ...body } = parsed.data;
         const authentication = readTeamOperationAuthenticationFromRequest(request);
+        const { automationScope, keyEnvelopes: encodedEnvelopes, ...body } = parsed.data;
+        if (automationScope !== undefined) {
+            if (body.accountGrants.length || body.teamGrants.length || body.groupGrants.length || encodedEnvelopes !== undefined) {
+                return reply.code(400).send({ error: "invalid_resource" });
+            }
+            const result = await inTx(tx => setSavedSecretGrantAutomationScopeInTx(tx, {
+                resourceId: body.resourceId, expectedRevision: body.expectedRevision,
+                automationScope, accountId: request.userId, authentication,
+            }), { isolationLevel: 'Serializable' });
+            if (!result.ok) return reply.code(savedSecretResourceErrorHttpStatus(result.error, 404)).send({ error: result.error });
+            return reply.send(result.value);
+        }
+        const keyEnvelopes = decodeEnvelopes(encodedEnvelopes);
+        if (!keyEnvelopes) return reply.code(400).send({ error: "invalid_resource" });
         const result = await inTx((tx) => setSavedSecretResourceGrantsInTx(tx, {
             accountId: request.userId,
             authentication,

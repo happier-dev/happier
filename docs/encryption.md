@@ -680,6 +680,13 @@ refuses the reference as `reference_forbidden`, even when the binding pins a
 revision. The descriptor follows the Account-mode and Home-managed edit rules below;
 Plain Accounts remain keyless.
 
+In the 0.3 development source, a Saved Secret owner or an eligible Team admin
+can allow unattended automations through an existing share. The scope belongs
+to that share. Home checks it when arming and checks it again before a queued
+Run starts, including when cloud policy selects a Full Machine. Revoking the
+scope blocks new starts and leaves the ordinary share in place. Home's
+hosted-worker permissions still govern whether Home can read a secret.
+
 Imported software passkeys use one `SavedSecretResource` per key, through the
 same `secrets.create` writer and envelope. Their `v: 2` source contains the RP id,
 credential id, user handle, PKCS#8 private key, ES256 algorithm, source signature

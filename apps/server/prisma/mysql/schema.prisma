@@ -953,6 +953,7 @@ model SavedSecretResource {
 }
 
 model SavedSecretAccountGrant {
+    allowTeamAutomations Boolean @default(false)
     resourceId String
     accountId String
     createdByAccountId String
@@ -967,6 +968,7 @@ model SavedSecretAccountGrant {
 }
 
 model SavedSecretTeamGrant {
+    allowTeamAutomations Boolean @default(false)
     resourceId String
     teamId String
     createdByAccountId String
@@ -981,6 +983,7 @@ model SavedSecretTeamGrant {
 }
 
 model SavedSecretGroupGrant {
+    allowTeamAutomations Boolean @default(false)
     resourceId String
     teamGroupId String
     createdByAccountId String

@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ManagedResourceDependencyV1Schema, ManagedResourceDispositionV1Schema } from '../../machines/managed/managedDependencyV1.js';
 import { HostedTermsAcceptanceSchema } from '../../auth/hostedTermsAcceptance.js';
+import { PrincipalRefV1Schema } from '../../teams/principal.js';
 
 import { AccountSettingsStoredContentEnvelopeSchema } from './accountSettingsStoredContentEnvelope.js';
 import { SavedSecretCatalogAccountSummaryV1Schema, SavedSecretCatalogResultV1Schema, SavedSecretResourceRecipientEnvelopeV1Schema,
@@ -476,6 +477,9 @@ export const SharedSavedSecretPromoteInputV1Schema = lazyZodSchema(() => (<T ext
 })));
 export type SharedSavedSecretPromoteInputV1 = z.infer<typeof SharedSavedSecretPromoteInputV1Schema>;
 
+const SavedSecretGrantAutomationScopeV1Schema = lazyZodSchema(() =>
+  z.strictObject({ grant: PrincipalRefV1Schema, allowed: z.boolean() }));
+
 export const SharedSavedSecretGrantsSetInputV1Schema = lazyZodSchema(() => z.strictObject({
   resourceId: ResourceIdSchema,
   expectedRevision: z.number().check(z.int(), z.nonnegative()),
@@ -484,7 +488,14 @@ export const SharedSavedSecretGrantsSetInputV1Schema = lazyZodSchema(() => z.str
   groupGrants: z.array(GrantIdSchema),
   /** Complete current E2EE recipient envelopes for the replacement audience. */
   keyEnvelopes: z.optional(z.array(SavedSecretResourceRecipientEnvelopeInputV1Schema)),
+  /** A scope-only write requires empty audience lists and no replacement key envelopes. */
+  automationScope: z.optional(SavedSecretGrantAutomationScopeV1Schema),
 }));
+
+type SharedSavedSecretGrantsSetInputV1 = z.infer<typeof SharedSavedSecretGrantsSetInputV1Schema>;
+export type SavedSecretGrantAutomationScopeInputV1 =
+  Pick<SharedSavedSecretGrantsSetInputV1, 'resourceId' | 'expectedRevision'>
+  & { automationScope: z.infer<typeof SavedSecretGrantAutomationScopeV1Schema> };
 
 /** Internal owner transport; explicit recovery exposes only resource identity/revision. */
 export const SavedSecretResourceEnvelopeRepairInputV1Schema = lazyZodSchema(() => z.strictObject({

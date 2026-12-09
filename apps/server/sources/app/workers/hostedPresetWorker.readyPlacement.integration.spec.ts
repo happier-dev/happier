@@ -9,6 +9,8 @@ import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-de
 import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
+import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -30,7 +32,7 @@ import { WORKFLOW_RUN_CIPHERTEXT_PREFIX } from '@happier-dev/protocol/workflows/
 import { bindPresetAcquiredMachineToAutomationRunInTx } from '@/app/machines/managed/managedWake';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { db } from '@/storage/db';
-import { inTx } from '@/storage/inTx';
+import { inTx, type Tx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { ManagedMachineError, storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
@@ -176,6 +178,9 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             wakeOnAcceptedMessage: false,
         } });
         const prepare = () => inTx(tx => readRestrictedControllerEnrollmentInTx(tx, row, requestId, controller));
+        await db.machine.update({ where: { id: controller.machineId }, data: { kind: 'ephemeral_session_runner' } });
+        await expect(prepare()).rejects.toMatchObject({ code: 'no_trusted_machine_online' });
+        await db.machine.update({ where: { id: controller.machineId }, data: { kind: 'persistent' } });
         const context = await prepare();
         expect(context).toMatchObject({ kind: 'machine', accountBinding: {
             binding: { homeId, accountId: account.accountId },
@@ -208,8 +213,9 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         await expect(prepare()).resolves.toEqual({ kind: 'full' });
     });
 
-    it('arms an Account-sealed Workflow grant in the definition write and withdraws it on disarm', async () => {
+    it.each(['restricted', 'full'] as const)('checks current armed resource consent before %s placement', async (cloudMachineDefaultAccess) => {
         writerSelection.enabled = true;
+        process.env.HAPPIER_FEATURE_TEAMS__ENABLED = '1';
         const plainAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
         const presetId = randomUUID();
         const controllerInstallationId = randomUUID();
@@ -235,8 +241,8 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             ownerAccountId: account.accountId, displayName: 'Selected resource', kind: 'value',
             encryptionMode: 'e2ee', storedContent: 'opaque-value',
         } });
-        const sealArm = async (templateVersion: number) => {
-            const scope = { homeId, automationId, templateVersion, armingGrantId: randomUUID() };
+        const sealArm = async (templateVersion: number, targetAutomationId = automationId) => {
+            const scope = { homeId, automationId: targetAutomationId, templateVersion, armingGrantId: randomUUID() };
             const sealedContent = await sealMachineSecretGrantBoxV1({
                 plaintext: new TextEncoder().encode('arm-secret-sentinel'),
                 recipientXWingPublicKey: account.currentRecipient.publicKey,
@@ -250,6 +256,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
 
         const app = createAuthenticatedTestApp();
         registerAutomationV3Routes(app);
+        registerSavedSecretResourceRoutes(app);
         await app.ready();
         try {
             const headers = { 'x-test-user-id': account.accountId };
@@ -270,23 +277,89 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 ownerAccountId: foreignOwner.id, displayName: 'Another Account resource', kind: 'value',
                 encryptionMode: 'e2ee', storedContent: 'opaque-value',
             } });
+            const foreignAutomationId = randomUUID();
+            const foreignArm = await sealArm(1, foreignAutomationId);
             const armWithForeignResource = () => app.inject({ method: 'POST', url: '/v3/automations', headers, payload: {
-                ...input, restrictedArmingGrant: { ...input.restrictedArmingGrant, resources: [{
+                ...input, automationId: foreignAutomationId, restrictedArmingGrant: { ...foreignArm, resources: [{
                     kind: 'savedSecret', ownerAccountId: foreignOwner.id, resourceId: shared.id, resourceRevision: shared.revision,
                 }] },
             } });
             const assertForeignResourceRefusal = async () => {
                 const refusal = await armWithForeignResource();
                 expect(refusal.statusCode, refusal.body).toBe(400);
-                expect(refusal.json()).toEqual({ error: 'automation_resource_owner_not_supported' });
-                expect(await db.automation.count({ where: { id: automationId } })).toBe(0);
+                expect(refusal.json()).toEqual({ error: 'automation_resource_consent_required' });
+                expect(await db.automation.count({ where: { id: foreignAutomationId } })).toBe(0);
             };
             await assertForeignResourceRefusal();
 
             const team = await db.team.create({ data: { name: 'Resource sharing Team' } });
             await db.teamMembership.create({ data: { teamId: team.id, accountId: account.accountId, role: 'member' } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: foreignOwner.id, role: 'owner' } });
+            const admin = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: admin.id, role: 'admin' } });
             await db.savedSecretTeamGrant.create({ data: { resourceId: shared.id, teamId: team.id, createdByAccountId: foreignOwner.id } });
             await assertForeignResourceRefusal();
+
+            const setScope = (actorAccountId: string, allowed: boolean) => app.inject({
+                method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.grants.set', 'POST'),
+                headers: { 'x-test-user-id': actorAccountId }, payload: { resourceId: shared.id,
+                    expectedRevision: shared.revision, accountGrants: [], teamGrants: [], groupGrants: [],
+                    automationScope: { grant: { kind: 'team', teamId: team.id }, allowed } },
+            });
+            const member = await setScope(account.accountId, true);
+            expect(member.statusCode, member.body).toBe(403);
+            await assertForeignResourceRefusal();
+            const consent = await setScope(admin.id, true);
+            expect(consent.statusCode, consent.body).toBe(200);
+            const foreignArmed = await armWithForeignResource();
+            expect(foreignArmed.statusCode, foreignArmed.body).toBe(200);
+            await db.account.update({ where: { id: account.accountId }, data: { cloudMachineDefaultAccess } });
+            const queueForeignRun = async (tx: Tx, runTargetMachineId?: string) => {
+                const now = new Date();
+                const admission = await admitAutomationRunTx({
+                    tx, accountId: account.accountId, automationId: foreignAutomationId, runTargetMachineId,
+                    cause: { kind: 'manual', invokedAt: now.getTime() }, triggerEvidenceEnvelope: null,
+                    manualIdempotencyKey: randomUUID(), now, recipeFeaturePolicy: { workflowsEnabled: true },
+                });
+                if (admission.kind !== 'admitted') throw new Error('Expected admitted Workflow Run');
+                return admission.run.id;
+            };
+            const queueColdStart = async () => inTx(async tx => {
+                const requestId = await queueForeignRun(tx);
+                const row = await tx.managedMachine.create({ data: {
+                    homeId, presetId, custodianAccountId: account.accountId, controllerMachineId: controller.id,
+                    controllerInstallationId, admittedActionRequestId: requestId, admittedInput: {},
+                    allocation: 'bound', launch: {}, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+                } });
+                return () => inTx(startTx => readRestrictedControllerEnrollmentInTx(startTx, row, requestId, {
+                    machineId: controller.id, installationId: controllerInstallationId,
+                }));
+            });
+            const claimWithFullMachine = () => claimAutomationRun({
+                accountId: account.accountId, machineId: controller.id, scope: 'workflow', leaseDurationMs: 30_000,
+                verifiedMachine: { accountId: account.accountId, kind: controller.kind, installationId: controllerInstallationId,
+                    encryptionMode: 'e2ee' },
+                recipeFeaturePolicy: { workflowsEnabled: true },
+            });
+            const startWithConsent = await queueColdStart();
+            await expect(startWithConsent()).resolves.toMatchObject({ kind: cloudMachineDefaultAccess });
+            const startAfterRevocation = await queueColdStart();
+            let queuedFullRun: string | undefined;
+            if (cloudMachineDefaultAccess === 'full') {
+                const claimable = await inTx(tx => queueForeignRun(tx, controller.id));
+                await expect(claimWithFullMachine()).resolves.toMatchObject({ run: { id: claimable } });
+                queuedFullRun = await inTx(tx => queueForeignRun(tx, controller.id));
+            }
+            const revoke = await setScope(foreignOwner.id, false);
+            expect(revoke.statusCode, revoke.body).toBe(200);
+            if (queuedFullRun) {
+                await expect(claimWithFullMachine()).resolves.toMatchObject({ run: null });
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: queuedFullRun },
+                    select: { attempt: true, state: true, errorCode: true } }))
+                    .toMatchObject({ attempt: 0, state: 'failed', errorCode: 'automation_rearm_required' });
+            }
+            await expect(startAfterRevocation()).rejects.toMatchObject({ code: 'automation_rearm_required' });
+            await db.account.update({ where: { id: account.accountId }, data: { cloudMachineDefaultAccess: 'restricted' } });
 
             const armed = await app.inject({ method: 'POST', url: '/v3/automations', headers, payload: input });
             expect(armed.statusCode, armed.body).toBe(200);

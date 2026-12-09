@@ -11,13 +11,13 @@ import {
 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 
+import { areSavedSecretRevisionsCurrentInTx } from '@/app/account/savedSecrets/savedSecretCurrentness';
 import { readQualifiedConnectedAccountSourceIdentitiesInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { hasCurrentSessionScopedMachineAccessInTx, readCurrentAttachedRunMachineAdmissionInTx } from '@/app/api/socket/sessionScopedBinding';
 import { machineSecretGrantStorageKey } from '@/app/deployments/environmentSecretGrantRepository';
 import { readMachineInstallationRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { acquireAccountAndSessionFencesInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import type { Tx } from '@/storage/inTx';
-import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 type GrantRow = NonNullable<Awaited<ReturnType<Tx['machineSecretGrant']['findUnique']>>>;
 
@@ -68,16 +68,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{ ac
 
         const credentials = request.grants.map(grant => grant.credential);
         const saved = credentials.filter(credential => credential.kind === 'savedSecret');
-        const resourceIds = [...new Set(saved.map(credential => credential.resourceId))];
-        const revisions = new Map<string, number>();
-        for (const chunk of portableQueryChunks({ values: resourceIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-            const resources = await tx.savedSecretResource.findMany({
-                where: { ownerAccountId: actorAccountId, id: { in: [...chunk] } },
-                select: { id: true, revision: true },
-            });
-            for (const resource of resources) revisions.set(resource.id, resource.revision);
-        }
-        if (saved.some(credential => revisions.get(credential.resourceId) !== credential.resourceRevision)) return failure('grant_invalid');
+        if (!await areSavedSecretRevisionsCurrentInTx(tx, actorAccountId, saved)) return failure('grant_invalid');
         const connected = credentials.filter(credential => credential.kind === 'connectedService');
         const sources = await readQualifiedConnectedAccountSourceIdentitiesInTx(tx, connected.map(({ service, accountId }) => ({
             accountId: actorAccountId, ref: { service, accountId },

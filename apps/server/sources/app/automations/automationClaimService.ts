@@ -31,7 +31,7 @@ import {
     leasedAutomationRunClaimWhere,
     readAutomationRunClaimEligibilityWhereInTx,
 } from './automationRunClaimEligibility';
-import { verifyRestrictedWorkflowClaimGrantInTx } from "./automationArmingGrant";
+import { readArmedWorkflowStartForRunInTx, verifyRestrictedWorkflowClaimGrantInTx } from "./automationArmingGrant";
 import { expectedRunTriggerCauseWhere, tryClaimAutomationRunInTx } from './automationRunClaim';
 import {
     fetchAutomationAccountCurrentnessWitnessTx,
@@ -1387,6 +1387,21 @@ export async function claimAutomationRun(params: {
                     if (candidateState !== "queued") invalidateCandidateOccupancyCaches(candidate);
                 }
                 continue;
+            }
+
+            if (!restrictedGrant && candidateState === "queued" && candidate.attempt === 0
+                && candidate.workflowCustodyState === "pending" && candidate.automationId !== null) {
+                const arm = await readArmedWorkflowStartForRunInTx(tx, { accountId: params.accountId, runId: candidate.id });
+                if (arm.status === "automation_rearm_required") {
+                    await failInvalidAutomationRunBeforeClaimTx({
+                        tx, accountId: params.accountId, automationId: candidate.automationId,
+                        runId: candidate.id, state: candidateState, runRevision: candidate.revision,
+                        executionInputEnvelope: candidate.executionInputEnvelope,
+                        workflowCustodyState: candidate.workflowCustodyState,
+                        errorCode: arm.status, accountCurrentness: preclaimCurrentness, now,
+                    });
+                    continue;
+                }
             }
 
             const updated = await tryClaimAutomationRunInTx({
