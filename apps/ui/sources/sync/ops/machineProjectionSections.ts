@@ -57,6 +57,21 @@ export function waitForDaemonProjectionIdle(signal?: AbortSignal): Promise<void>
 const DIGEST_JSON_BYTES = 2 + 64;
 
 /**
+ * Wire sizing constants derived from `contributionRegistryProjectionSections.ts`:
+ * - A peer entry `{"digest":"<64 hex>","body":<spans>}` adds 85 wrapper bytes to the raw spans JSON.
+ * - A carrier reply `{"protocolVersion":1,"sectionBody":true,"digest":"<64 hex>","offset":0,"chunk":"...","nextOffset":null}`
+ *   plus `,"bodies":[]` adds ~160 envelope bytes, and serializing the raw spans JSON inside the
+ *   `chunk` string escapes every `"` and `\` (~25% expansion on structured plugin declarations).
+ * - Multi-page carriers reserve only `offset + 1` on page 1 (~176 bytes), leaving the rest of the
+ *   48 KiB frame for whole peers.
+ */
+const PEER_ENVELOPE_BYTES = 85;
+const CARRIER_REPLY_ENVELOPE_BYTES = 160;
+const CARRIER_MULTIPAGE_BASE_BYTES = 176;
+const CARRIER_ESCAPE_NUMERATOR = 5;
+const CARRIER_ESCAPE_DENOMINATOR = 4;
+
+/**
  * Packs omitted peer digests into one section-read request within the frame
  * budget: the longest candidate prefix whose complete request fits. Only the
  * digest array grows, by one fixed-width digest plus a separator per peer, so
@@ -108,9 +123,31 @@ export async function readDeferredProjection(params: Readonly<{
         const carrierBytes = peerBytes.get(carrier);
         if (carrierBytes === undefined) return peers;
         // A carrier larger than a frame pages after its peers and reserves only progress.
-        let used = carrierBytes > DAEMON_PROJECTION_SECTION_FRAME_BYTES ? 0 : carrierBytes;
+        // Single-frame carriers travel inside JSON-escaped `chunk`, plus the reply envelope;
+        // budgeting that overhead prevents over-packing parallel frames into staggered tail RPCs.
+        let used: number;
+        if (carrierBytes > DAEMON_PROJECTION_SECTION_FRAME_BYTES) {
+            used = CARRIER_MULTIPAGE_BASE_BYTES;
+        } else {
+            const carrierTextBytes = Math.max(0, carrierBytes - PEER_ENVELOPE_BYTES);
+            const estimatedCarrierWireBytes = CARRIER_REPLY_ENVELOPE_BYTES
+                + Math.ceil((carrierTextBytes * CARRIER_ESCAPE_NUMERATOR) / CARRIER_ESCAPE_DENOMINATOR);
+            used = Math.min(estimatedCarrierWireBytes, DAEMON_PROJECTION_SECTION_FRAME_BYTES);
+        }
+        // First-fit decreasing packs large bodies as unescaped `bodies[]` peers beside small
+        // carriers so large bodies avoid `chunk` JSON-escaping bloat and never spill over 48 KiB.
+        const orderedPeers = peers.length > 1
+            ? [...peers].sort((left, right) => {
+                const leftBytes = peerBytes.get(left);
+                const rightBytes = peerBytes.get(right);
+                if (leftBytes === rightBytes) return 0;
+                if (leftBytes === undefined) return 1;
+                if (rightBytes === undefined) return -1;
+                return rightBytes - leftBytes;
+            })
+            : peers;
         const named: string[] = [];
-        for (const peer of peers) {
+        for (const peer of orderedPeers) {
             const bytes = peerBytes.get(peer);
             if (bytes !== undefined) {
                 if (used + bytes + 1 > DAEMON_PROJECTION_SECTION_FRAME_BYTES) continue;
@@ -291,7 +328,22 @@ export async function readDeferredProjection(params: Readonly<{
         if (held) bodies.set(digest, held);
         else missingDigests.push(digest);
     }
-    await Promise.all(missingDigests.map(digest => body(digest, missingDigests)));
+    // Dispatch multi-page carriers first (their page 1 carries ~47.8 KiB of whole peers),
+    // then smallest single-frame bodies as carriers so large bodies ride as unescaped peers.
+    const orderedMissingDigests = missingDigests.length > 1 && peerBytes.size > 0
+        ? [...missingDigests].sort((left, right) => {
+            const leftBytes = peerBytes.get(left);
+            const rightBytes = peerBytes.get(right);
+            const leftMulti = leftBytes !== undefined && leftBytes > DAEMON_PROJECTION_SECTION_FRAME_BYTES;
+            const rightMulti = rightBytes !== undefined && rightBytes > DAEMON_PROJECTION_SECTION_FRAME_BYTES;
+            if (leftMulti !== rightMulti) return leftMulti ? -1 : 1;
+            if (leftBytes === rightBytes) return 0;
+            if (leftBytes === undefined) return 1;
+            if (rightBytes === undefined) return -1;
+            return leftMulti ? rightBytes - leftBytes : leftBytes - rightBytes;
+        })
+        : missingDigests;
+    await Promise.all(orderedMissingDigests.map(digest => body(digest, orderedMissingDigests)));
     for (const [section, framed] of frames) {
         const idle = params.deferSectionWork ? waitForDaemonProjectionIdle(params.signal) : undefined;
         if (idle) await idle;

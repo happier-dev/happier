@@ -93,11 +93,199 @@ function actionFailure(result: ActionExecuteFailure): unknown {
 
 // UI callers supply schema inputs; the Action executor owns parsing and branded output.
 type ProviderActionInput<Id extends keyof typeof PROVIDER_ACTION_INPUT_SCHEMAS_V1> = z.input<(typeof PROVIDER_ACTION_INPUT_SCHEMAS_V1)[Id]>;
+type ProviderDescribeOutput = z.output<(typeof outputs)['providers.connections.describe']>;
 export type ProviderConnectionActionInputV1 = ProviderActionInput<(typeof PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1)[keyof typeof PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1]>;
 export type ProviderModelSettingsActionInputV1 = ProviderActionInput<(typeof PROVIDER_MODEL_SETTINGS_ACTION_ID_BY_OPERATION_V1)[keyof typeof PROVIDER_MODEL_SETTINGS_ACTION_ID_BY_OPERATION_V1]>;
+
+type DescribeFlight = {
+    key: string;
+    controller: AbortController;
+    promise: Promise<ProviderDescribeOutput>;
+    waiters: number;
+    dispatched: boolean;
+    dispatchedListeners: Set<() => void>;
+    approvalPendingListeners: Set<(registration: ActionApprovalRegistration) => void>;
+};
+const inFlightDescribeFlights = new Map<string, DescribeFlight>();
+
+function describeAbortError(signal: AbortSignal): unknown {
+    return signal.reason ?? Object.assign(new Error('Provider connections describe aborted'), { name: 'AbortError' });
+}
+
+function attachToDescribeFlight(
+    flight: DescribeFlight,
+    borrower: Readonly<{
+        signal?: AbortSignal;
+        onDispatched?: () => void;
+        onApprovalPending?: (registration: ActionApprovalRegistration) => void;
+    }>,
+): Promise<ProviderDescribeOutput> {
+    if (borrower.signal?.aborted) return Promise.reject(describeAbortError(borrower.signal));
+    flight.waiters += 1;
+    if (borrower.onDispatched) {
+        if (flight.dispatched) borrower.onDispatched();
+        else flight.dispatchedListeners.add(borrower.onDispatched);
+    }
+    if (borrower.onApprovalPending) flight.approvalPendingListeners.add(borrower.onApprovalPending);
+    return new Promise<ProviderDescribeOutput>((resolve, reject) => {
+        let settled = false;
+        const detach = () => {
+            if (settled) return;
+            settled = true;
+            if (borrower.onDispatched) flight.dispatchedListeners.delete(borrower.onDispatched);
+            if (borrower.onApprovalPending) flight.approvalPendingListeners.delete(borrower.onApprovalPending);
+            borrower.signal?.removeEventListener('abort', onAbort);
+            flight.waiters -= 1;
+            if (flight.waiters <= 0) {
+                if (inFlightDescribeFlights.get(flight.key) === flight) inFlightDescribeFlights.delete(flight.key);
+                flight.controller.abort();
+            }
+        };
+        const onAbort = () => {
+            if (settled || !borrower.signal) return;
+            const reason = describeAbortError(borrower.signal);
+            detach();
+            reject(reason);
+        };
+        borrower.signal?.addEventListener('abort', onAbort, { once: true });
+        flight.promise.then(
+            value => { detach(); resolve(value); },
+            error => { detach(); reject(error); },
+        );
+    });
+}
+
+function startDescribeFlight(
+    key: string,
+    request: ProviderActionInput<'providers.connections.describe'>,
+    serverId: string | null,
+    accountId: string,
+    approval: ProviderActionApprovalOptions | undefined,
+): DescribeFlight {
+    const controller = new AbortController();
+    const dispatchedListeners = new Set<() => void>();
+    const approvalPendingListeners = new Set<(registration: ActionApprovalRegistration) => void>();
+    const flight: DescribeFlight = {
+        key,
+        controller,
+        promise: Promise.resolve() as unknown as Promise<ProviderDescribeOutput>,
+        waiters: 0,
+        dispatched: false,
+        dispatchedListeners,
+        approvalPendingListeners,
+    };
+    const sharedApproval: ProviderActionApprovalOptions | undefined = approval
+        ? {
+            ...approval,
+            signal: controller.signal,
+            onApprovalPending: registration => {
+                for (const listener of [...approvalPendingListeners]) listener(registration);
+            },
+        }
+        : undefined;
+    // Register before invoking so concurrent same-tick callers join synchronously.
+    inFlightDescribeFlights.set(key, flight);
+    flight.promise = invoke(
+        'providers.connections.describe',
+        request,
+        outputs['providers.connections.describe'],
+        {
+            serverId,
+            accountId,
+            signal: controller.signal,
+            onDispatched: () => {
+                flight.dispatched = true;
+                for (const listener of [...dispatchedListeners]) listener();
+                dispatchedListeners.clear();
+            },
+        },
+        sharedApproval,
+    ).finally(() => {
+        if (inFlightDescribeFlights.get(key) === flight) inFlightDescribeFlights.delete(key);
+    });
+    // Prevent unhandled rejections if every borrower aborts before the physical promise settles.
+    void flight.promise.catch(() => {});
+    return flight;
+}
+
+/**
+ * Pure in-flight coalescing for identical and rail-collection -> detail `providers.connections.describe`
+ * reads within the exact same `(serverId, accountId, machineId, interactivePresentation)` scope.
+ * Never caches after settlement; Refresh always issues a fresh live read.
+ */
 export const describeProviderConnections = async (input: ProviderActionInput<'providers.connections.describe'> & InvocationScope, approval?: ProviderActionApprovalOptions) => {
     const { serverId, signal, accountId, onDispatched, ...request } = input;
-    return invoke('providers.connections.describe', request, outputs['providers.connections.describe'], { serverId, signal, accountId, onDispatched }, approval);
+    if (approval && (serverId && !areServerProfileIdentifiersEquivalent(serverId, approval.scope.serverId)
+        || accountId && accountId !== approval.scope.accountId)) {
+        throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
+    }
+    const resolvedServerId = approval?.scope.serverId ?? serverId ?? null;
+    const resolvedAccountId = accountId ?? approval?.scope.accountId ?? null;
+    const canCoalesce = Boolean(resolvedServerId)
+        && Boolean(resolvedAccountId)
+        && request.authoringPreview === undefined
+        && approval?.confirmed !== true
+        && approval?.retainInvocationSignal === undefined;
+    if (!canCoalesce || !resolvedServerId || !resolvedAccountId) {
+        return invoke('providers.connections.describe', request, outputs['providers.connections.describe'], { serverId, signal, accountId, onDispatched }, approval);
+    }
+    const merged = mergeAbortSignals([signal, approval?.signal]);
+    const borrowerSignal = merged.signal;
+    try {
+        if (borrowerSignal?.aborted) throw describeAbortError(borrowerSignal);
+        const partitionKey = JSON.stringify([
+            resolvedServerId,
+            resolvedAccountId,
+            request.machineId,
+            approval?.interactivePresentation ?? null,
+        ]);
+        const connectionId = request.connectionId;
+        const exactKey = JSON.stringify([partitionKey, connectionId ?? null]);
+        const collectionKey = JSON.stringify([partitionKey, null]);
+
+        const existingExact = inFlightDescribeFlights.get(exactKey);
+        if (existingExact && !existingExact.controller.signal.aborted) {
+            return await attachToDescribeFlight(existingExact, {
+                signal: borrowerSignal,
+                onDispatched,
+                onApprovalPending: approval?.onApprovalPending,
+            });
+        }
+        if (connectionId !== undefined) {
+            const existingCollection = inFlightDescribeFlights.get(collectionKey);
+            if (existingCollection && !existingCollection.controller.signal.aborted) {
+                const shared = await attachToDescribeFlight(existingCollection, {
+                    signal: borrowerSignal,
+                    onDispatched,
+                    onApprovalPending: approval?.onApprovalPending,
+                });
+                if (shared.status === 'success') {
+                    const matched = shared.connections.find(row => row.connectionId === connectionId);
+                    if (matched) {
+                        return { ...shared, connections: [matched], deletedConnection: null };
+                    }
+                }
+                if (borrowerSignal?.aborted) throw describeAbortError(borrowerSignal);
+                // Connection was absent from the collection (e.g. deleted tombstone) or returned a
+                // machine-level error: fall through to an exact detail describe so semantics stay fail-closed.
+                return await invoke(
+                    'providers.connections.describe',
+                    request,
+                    outputs['providers.connections.describe'],
+                    { serverId, signal: borrowerSignal, accountId, onDispatched },
+                    approval,
+                );
+            }
+        }
+        const flight = startDescribeFlight(exactKey, request, serverId, resolvedAccountId, approval);
+        return await attachToDescribeFlight(flight, {
+            signal: borrowerSignal,
+            onDispatched,
+            onApprovalPending: approval?.onApprovalPending,
+        });
+    } finally {
+        merged.dispose();
+    }
 };
 export const mutateProviderConnection = (input: Readonly<{ serverId: string | null; request: ProviderConnectionActionInputV1 }>, approval?: ProviderActionApprovalOptions) => invoke(
     PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1[input.request.action], input.request,
