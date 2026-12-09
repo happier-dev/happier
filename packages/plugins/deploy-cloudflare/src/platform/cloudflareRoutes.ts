@@ -123,16 +123,14 @@ export async function reconcileOwnedCloudflareRoutes(input: (CloudflareRouteRequ
   const dnsUrl = `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(input.zoneId)}/dns_records`;
   let attempted = false, changed = false, exactTunnelAbsent = false;
   let pendingWrites = 0;
-  let operation = '';
   let connector: Readonly<{ connector: unknown }> | undefined;
   const ownership = new Map(input.dnsOwnership.map(row => [row.hostname, row.recordId]));
-  function readRecord(value: ProtocolJsonValue, path = 'result', op = operation): NativeObject {
+  function readRecord(value: ProtocolJsonValue, op: string, path = 'result'): NativeObject {
     if (!object(value)) throw invalidOutput(op, path, 'object');
     return value;
   }
-  async function request(method: RouteMethod, url: string, body?: ProtocolJsonValue): Promise<NativeObject> {
-    const op = cloudflareResponseOperation(method, url);
-    operation = op;
+  async function request(method: RouteMethod, url: string, body?: ProtocolJsonValue): Promise<Readonly<{ operation: string; body: NativeObject }>> {
+    const operation = cloudflareResponseOperation(method, url);
     input.signal.throwIfAborted();
     if (method !== 'GET') { attempted = true; pendingWrites += 1; }
     const response = await input.http.request({ method, url, redirect: 'error', credentialBinding: input.credentialBindings[method],
@@ -147,37 +145,36 @@ export async function reconcileOwnedCloudflareRoutes(input: (CloudflareRouteRequ
     if (response.status === 404 && method === 'GET' && input.desired.length === 0
       && 'tunnelId' in input && url === `${collectionUrl}/${encodeURIComponent(input.tunnelId)}`) {
       exactTunnelAbsent = true;
-      return {};
+      return { operation, body: {} };
     }
     if (response.status < 200 || response.status >= 300) throw new CloudflareProviderRefusal('provider_unavailable');
-    const decoded = readCloudflareResponse(response.body, op);
+    const decoded = readCloudflareResponse(response.body, operation);
     if (method !== 'GET') { changed = true; if (--pendingWrites === 0) attempted = false; }
     input.signal.throwIfAborted();
-    return decoded;
+    return { operation, body: decoded };
   }
   async function configuration(configurationUrl: string) {
     // Both result and config are optional in the successful GET contract.
     // A successful real GET also returns config:null for an unconfigured tunnel
     // (observed 2026-11-07). Other explicit malformed values still refuse.
-    const result = (await request('GET', configurationUrl)).result;
-    const native: NativeObject = result === undefined ? {} : readRecord(result);
+    const { operation, body: { result } } = await request('GET', configurationUrl);
+    const native: NativeObject = result === undefined ? {} : readRecord(result, operation);
     if (native.config !== undefined && native.config !== null && !object(native.config)) throw invalidOutput(operation, 'result.config', 'object');
     return { config: native.config ?? {} };
   }
   async function dnsRecords(hostname: string) {
-    const dnsListOp = 'GET /zones/{zone_id}/dns_records';
     const result: NativeObject[] = [];
     for (let page = 1; ; page += 1) {
       const query = new URLSearchParams({ name: hostname, page: String(page) });
-      const response = await request('GET', `${dnsUrl}?${query}`);
-      if (!Array.isArray(response.result)) throw invalidOutput(dnsListOp, 'result', 'array');
+      const { operation, body: response } = await request('GET', `${dnsUrl}?${query}`);
+      if (!Array.isArray(response.result)) throw invalidOutput(operation, 'result', 'array');
       for (const [index, entry] of response.result.entries()) {
-        const record = readRecord(entry, `result[${index}]`, dnsListOp);
-        if (record.name !== hostname) throw invalidOutput(dnsListOp, `result[${index}].name`, 'requested hostname string');
-        if (typeof record.id !== 'string') throw invalidOutput(dnsListOp, `result[${index}].id`, 'string');
+        const record = readRecord(entry, operation, `result[${index}]`);
+        if (record.name !== hostname) throw invalidOutput(operation, `result[${index}].name`, 'requested hostname string');
+        if (typeof record.id !== 'string') throw invalidOutput(operation, `result[${index}].id`, 'string');
         result.push(record);
       }
-      if (!cloudflareHasNextPage(response, page, dnsListOp)) return result;
+      if (!cloudflareHasNextPage(response, page, operation)) return result;
     }
   }
   function sameOwnedRecord(record: NativeObject, hostname: string, recordId: string, cname: string) {
@@ -195,10 +192,10 @@ export async function reconcileOwnedCloudflareRoutes(input: (CloudflareRouteRequ
       // every native page and select the reviewed name ourselves, never create.
       for (let page = 1; ; page += 1) {
         const query = new URLSearchParams({ name: input.tunnelName, is_deleted: 'false', page: String(page) });
-        const response = await request('GET', `${collectionUrl}?${query}`);
+        const { operation, body: response } = await request('GET', `${collectionUrl}?${query}`);
         if (!Array.isArray(response.result)) throw invalidOutput(operation, 'result', 'array');
         for (const [index, entry] of response.result.entries()) {
-          const candidate = readRecord(entry, `result[${index}]`);
+          const candidate = readRecord(entry, operation, `result[${index}]`);
           if (typeof candidate.id !== 'string' || candidate.id.length === 0) throw invalidOutput(operation, `result[${index}].id`, 'nonempty string');
           if (typeof candidate.name !== 'string') throw invalidOutput(operation, `result[${index}].name`, 'string');
           if (candidate.name === input.tunnelName) {
@@ -214,9 +211,9 @@ export async function reconcileOwnedCloudflareRoutes(input: (CloudflareRouteRequ
       tunnelId = tunnel.id as string;
     } else {
       tunnelId = input.tunnelId;
-      const response = await request('GET', `${collectionUrl}/${encodeURIComponent(tunnelId)}`);
+      const { operation, body: response } = await request('GET', `${collectionUrl}/${encodeURIComponent(tunnelId)}`);
       if (!exactTunnelAbsent) {
-        tunnel = readRecord(response.result);
+        tunnel = readRecord(response.result, operation);
         // Cloudflare may retain a deleted tunnel's exact-ID tombstone.
         exactTunnelAbsent = input.desired.length === 0 && tunnel.id === tunnelId && tunnel.account_tag === input.accountId
           && typeof tunnel.deleted_at === 'string' && tunnel.deleted_at.length > 0;
@@ -271,12 +268,14 @@ export async function reconcileOwnedCloudflareRoutes(input: (CloudflareRouteRequ
       const recordId = ownership.get(hostname);
       if (retained && records.length === 0 && input.desired.some(route => route.hostname === hostname)) {
         if ((await dnsRecords(hostname)).length !== 0) throw new CloudflareProviderRefusal('plan_changed');
-        const record = readRecord((await request('POST', dnsUrl, { type: 'CNAME', name: hostname, content: cname, proxied: true })).result, 'result', 'POST /zones/{zone_id}/dns_records');
+        const { operation, body } = await request('POST', dnsUrl, { type: 'CNAME', name: hostname, content: cname, proxied: true });
+        const record = readRecord(body.result, operation);
         if (typeof record.id !== 'string' || !sameOwnedRecord(record, hostname, record.id, cname)) throw new CloudflareProviderRefusal('outcome_unknown');
         // The validated POST acknowledgement establishes the created record.
         return { kind: 'set' as const, hostname, recordId: record.id };
       } else if (!retained && recordId) {
-        const removed = readRecord((await request('DELETE', `${dnsUrl}/${encodeURIComponent(recordId)}`)).result, 'result', 'DELETE /zones/{zone_id}/dns_records/{record_id}');
+        const { operation, body } = await request('DELETE', `${dnsUrl}/${encodeURIComponent(recordId)}`);
+        const removed = readRecord(body.result, operation);
         if (removed.id !== recordId) throw new CloudflareProviderRefusal('outcome_unknown');
         return { kind: 'delete' as const, hostname };
       }
@@ -312,10 +311,10 @@ export async function reconcileOwnedCloudflareRoutes(input: (CloudflareRouteRequ
             async observeAbsent() {
               for (let page = 1; ; page += 1) {
                 const query = new URLSearchParams({ uuid: tunnelId, is_deleted: 'false', page: String(page) });
-                const response = await request('GET', `${collectionUrl}?${query}`);
+                const { operation, body: response } = await request('GET', `${collectionUrl}?${query}`);
                 if (!Array.isArray(response.result)) throw invalidOutput(operation, 'result', 'array');
                 for (const [index, value] of response.result.entries()) {
-                  const row = readRecord(value, `result[${index}]`);
+                  const row = readRecord(value, operation, `result[${index}]`);
                   if (typeof row.id !== 'string' || row.id.length === 0) throw invalidOutput(operation, `result[${index}].id`, 'nonempty string');
                   if (row.id === tunnelId) return false;
                 }
