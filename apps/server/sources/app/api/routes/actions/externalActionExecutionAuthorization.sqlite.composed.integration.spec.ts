@@ -3294,6 +3294,14 @@ describe("external Action execution authorization", () => {
                 expect(refused.statusCode, refused.body).toBe(403);
                 expect(refused.json()).toMatchObject({ error: 'credential_scope_denied' });
             }
+            const { updateSavedSecretResourceInTx } = await import('@/app/account/savedSecrets/savedSecretResourceService');
+            expect(await inTx(tx => updateSavedSecretResourceInTx(tx, {
+                accountId: requester.id, resourceId, expectedRevision: 1, displayName: 'Token', kind: 'token',
+                storedContent: { t: 'plain', v: { v: 1, name: 'Token', kind: 'token', value: 'rotated-session-test-value' } },
+            }))).toMatchObject({ ok: true, value: { revision: 2 } });
+            const retiredGrant = await installed('POST', grantPath, grantRead(sessionId));
+            expect(retiredGrant.statusCode, retiredGrant.body).toBe(200);
+            expect(SessionSecretGrantResultV1Schema.parse(retiredGrant.json())).toEqual({ ok: true, grants: [] });
             const archivedAt = new Date();
             await db.session.update({ where: { id: sessionId }, data: { archivedAt } });
             for (const refused of [await installed('POST', '/v1/sessions', birth), await installed('GET', envelopePath),
