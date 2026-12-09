@@ -46,8 +46,16 @@ function parseOpenAiModels(input: unknown): ParsedProviderCatalogResponse {
       const connectedAccountPurposes = purposeProperty
         ? ProviderCatalogProbeModelV1Schema.shape.connectedAccountPurposes.parse(purposeProperty.value)
         : undefined;
+      const architecture = providerCatalogFields.optionalData(row, 'architecture');
+      const inputModalities = providerCatalogFields.optionalData(architecture, 'input_modalities');
+      const imageInput: NonNullable<ProviderCatalogProbeModelV1['capabilities']>['imageInput'] =
+        Array.isArray(inputModalities) && inputModalities.length > 0
+        && inputModalities.every((modality: unknown) => typeof modality === 'string' && modality.trim() !== '')
+        ? (inputModalities.includes('image') ? 'supported' : 'unsupported')
+        : undefined;
       return { id, ...(name === undefined ? {} : { name }),
         ...(upstream ? { upstreamRef: { vendor: upstream[1]!, vendorModelId: upstream[2]! } } : {}),
+        ...(imageInput === undefined ? {} : { capabilities: { imageInput } }),
         ...(connectedAccountPurposes === undefined ? {} : { connectedAccountPurposes }) };
     })),
     loadStates: [],

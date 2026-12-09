@@ -206,12 +206,13 @@ export function mergeProviderCatalogV1(input: Readonly<{
 
   const emit = (id: string, descriptor: ProviderModelDescriptorV1, confidence: ProviderMergedCatalogRowV1['confidence']) => {
     const manual = manualById.get(id);
+    const probe = probeById.get(id);
     if (manual?.reasoningEffortLevels) {
       // Explicit source facts (including unsupported) outrank a user's declaration.
       // Dependent controls travel with their reasoning option, never with a losing source.
       const isReasoningOption = (option: AgentModelOption) => option.id === PROVIDER_REASONING_EFFORT_OPTION_ID
         || option.overridesWhenOn?.optionIds.includes(PROVIDER_REASONING_EFFORT_OPTION_ID) === true;
-      const source = [probeById.get(id), staticById.get(id)].find(model => model
+      const source = [probe, staticById.get(id)].find(model => model
         && (model.capabilities?.reasoningControls !== undefined || model.modelOptions?.some(isReasoningOption)));
       const reasoningControls = source ? source.capabilities?.reasoningControls : 'supported';
       const { reasoningControls: _previous, ...otherCapabilities } = descriptor.capabilities ?? {};
@@ -225,16 +226,18 @@ export function mergeProviderCatalogV1(input: Readonly<{
         ],
       };
     }
-    const upstreamRef = probeById.get(id)?.upstreamRef ?? descriptor.upstreamRef ?? staticById.get(id)?.upstreamRef;
-    const contextWindowTokens = descriptor.contextWindowTokens ?? probeById.get(id)?.contextWindowTokens ?? manual?.contextWindowTokens;
+    const upstreamRef = probe?.upstreamRef ?? descriptor.upstreamRef ?? staticById.get(id)?.upstreamRef;
+    const contextWindowTokens = descriptor.contextWindowTokens ?? probe?.contextWindowTokens ?? manual?.contextWindowTokens;
+    const imageInput = probe?.capabilities?.imageInput;
     rows.push({
       descriptor: { ...descriptor, ...(upstreamRef ? { upstreamRef } : {}),
         ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
+        ...(imageInput === undefined ? {} : { capabilities: { ...descriptor.capabilities, imageInput } }),
         name: manual?.name ?? resolveModelDisplayName(descriptor, modelNameCatalog) },
-      sources: { manual: Boolean(manual), static: staticById.has(id), probe: probeById.has(id) },
+      sources: { manual: Boolean(manual), static: staticById.has(id), probe: probe !== undefined },
       confidence,
       catalogStale,
-      ...(probeById.get(id)?.connectedAccountPurposes ? { connectedAccountPurposes: probeById.get(id)!.connectedAccountPurposes } : {}),
+      ...(probe?.connectedAccountPurposes ? { connectedAccountPurposes: probe.connectedAccountPurposes } : {}),
     });
     emitted.add(id);
   };

@@ -109,6 +109,7 @@ export type ProviderModelDescriptorV1 = Readonly<{
   extendedContextModelId?: string;
   modelOptions?: readonly AgentModelOption[];
   capabilities?: Readonly<{
+    imageInput?: z.infer<typeof CapabilitySupportSchema>;
     toolRoundTrips?: z.infer<typeof CapabilitySupportSchema>;
     reasoningControls?: z.infer<typeof CapabilitySupportSchema>;
     structuredOutput?: z.infer<typeof CapabilitySupportSchema>;
@@ -131,6 +132,7 @@ export const ProviderModelSourceDescriptorV1Schema = z.strictObject({
   extendedContextModelId: z.optional(ProviderModelIdSchema),
   modelOptions: z.optional(z.array(AgentModelOptionSchema)),
   capabilities: z.optional(z.strictObject({
+    imageInput: z.optional(CapabilitySupportSchema),
     toolRoundTrips: z.optional(CapabilitySupportSchema),
     reasoningControls: z.optional(CapabilitySupportSchema),
     structuredOutput: z.optional(CapabilitySupportSchema),

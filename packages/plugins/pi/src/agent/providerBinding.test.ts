@@ -12,13 +12,15 @@ describe('Pi selected Provider binding', () => {
       source: { bindingKey: 'connected_account:' + JSON.stringify({ consumer: museProvider, purpose: 'meta-upstream' }) },
       contributionKey: 'happier.provider.cliproxyapi/cliproxyapi',
       modelId: 'muse-spark-1.3-contributor',
+      imageInput: undefined,
     },
     {
       source: { connectionId: 'pc_fixture' },
       contributionKey: null,
       modelId: 'meta/muse-spark-1.3-contributor',
+      imageInput: 'supported' as const,
     },
-  ])('serializes the exact selected Responses model $modelId', async ({ source, contributionKey, modelId }) => {
+  ])('serializes the exact selected Responses model $modelId', async ({ source, contributionKey, modelId, imageInput }) => {
     const fixture = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     onTestFinished(() => fixture.dispose());
     const adapter = fixture.registration('agents', 'pi')?.providerBinding;
@@ -33,7 +35,7 @@ describe('Pi selected Provider binding', () => {
         model: { id: modelId, name: 'Selected model' } }),
       binding: { v: 1, agentTargetKey: 'agent-target', contributionKey,
         selection: { ...source, model: { id: modelId, name: 'Selected model',
-          capabilities: { reasoningControls: 'supported' }, contextWindowTokens: 65536 } },
+          capabilities: { reasoningControls: 'supported', ...(imageInput ? { imageInput } : {}) }, contextWindowTokens: 65536 } },
         endpoint: { endpointTemplateId: 'responses', normalizedUrl: 'http://127.0.0.1:7777/v1',
           protocol: 'openai-responses', publicHeaders: { 'x-source': 'selected', 'x-literal': '!do-not-execute $HOME' } },
         runtimeCredentialTransport: transport, compatibilityFingerprint: 'admitted' },
@@ -49,7 +51,8 @@ describe('Pi selected Provider binding', () => {
     expect(JSON.parse(modelsJson)).toEqual({ providers: { 'happier-provider': {
       api: 'openai-responses', baseUrl: input.binding.endpoint.normalizedUrl,
       apiKey: '${HAPPIER_PI_PROVIDER_API_KEY}', headers: { 'x-source': 'selected', 'x-literal': '$!do-not-execute $$HOME' },
-      models: [{ id: modelId, name: 'Selected model', reasoning: true, contextWindow: 65536 }],
+      models: [{ id: modelId, name: 'Selected model', reasoning: true, contextWindow: 65536,
+        ...(imageInput ? { input: ['text', 'image'] } : {}) }],
     } } });
     expect(materialized.env).toContainEqual({ name: 'HAPPIER_PI_PROVIDER_API_KEY', value: 'fake-downstream-only', source: 'provider' });
     expect(materialized.env).toContainEqual({ name: 'META_API_KEY', value: null, source: 'provider' });

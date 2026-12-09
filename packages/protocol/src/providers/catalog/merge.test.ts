@@ -27,6 +27,22 @@ describe('provider catalog merge', () => {
     expect(rows.find(row => row.descriptor.id === 'custom/gpt-4')?.descriptor.upstreamRef).toBeUndefined();
   });
 
+  it('preserves image input only when the exact Provider model declares it', () => {
+    const { models } = parseProviderCatalogResponse('openai-models', { data: [
+      { id: 'vision', architecture: { input_modalities: ['text', 'image', 'audio'] } },
+      { id: 'text-only', architecture: { input_modalities: ['text'] } },
+      { id: 'malformed', architecture: { input_modalities: 'image' } },
+      { id: 'unknown' },
+    ] });
+    const probeState = applyProviderCatalogRefreshV1({ snapshot: null, staleProbeModels: [] }, {
+      status: 'success', observedAt: 1, models,
+    });
+    const { rows } = mergeProviderCatalogV1({ staticModels: [], manualModels: [{ id: 'vision', addedAt: 1 }], probeState });
+    expect(Object.fromEntries(rows.map(({ descriptor }) => [descriptor.id, descriptor.capabilities?.imageInput]))).toEqual({
+      vision: 'supported', 'text-only': 'unsupported', malformed: undefined, unknown: undefined,
+    });
+  });
+
   it.each(['augment', 'probe-authoritative'] as const)('uses manual reasoning declarations only without source facts (%s)', (membershipPolicy) => {
     const effort = (value: string) => ({ id: 'reasoning_effort', name: 'Thinking', type: 'select', currentValue: value,
       options: [{ value, name: value }] });

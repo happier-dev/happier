@@ -30,7 +30,14 @@ export const PI_PROVIDER_BINDING_ADAPTER = {
         api: 'openai-responses', baseUrl: input.binding.endpoint.normalizedUrl,
         apiKey: '${HAPPIER_PI_PROVIDER_API_KEY}',
         headers: Object.fromEntries(Object.entries(input.binding.endpoint.publicHeaders).map(([name,value]) => [name,nativeLiteral(value)])),
-        models: [{ id: model.id, name: model.name, ...(model.capabilities?.reasoningControls === 'supported' ? { reasoning: true } : model.capabilities?.reasoningControls === 'unsupported' ? { reasoning: false } : {}), ...(model.contextWindowTokens === undefined ? {} : { contextWindow: model.contextWindowTokens }) }],
+        models: [{
+          id: model.id,
+          name: model.name,
+          ...(model.capabilities?.imageInput === 'supported' ? { input: ['text', 'image'] } : {}),
+          ...(model.capabilities?.reasoningControls === 'supported' ? { reasoning: true }
+            : model.capabilities?.reasoningControls === 'unsupported' ? { reasoning: false } : {}),
+          ...(model.contextWindowTokens === undefined ? {} : { contextWindow: model.contextWindowTokens }),
+        }],
       } } }) }],
     };
   },

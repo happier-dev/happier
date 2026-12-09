@@ -3968,6 +3968,14 @@ The canonical model catalog merges sources in this order:
 4. live probe observations;
 5. unknown metadata, which remains unknown rather than guessed.
 
+In 0.3 development, an OpenAI-format catalog can declare image input for an
+exact model through its input modalities. That evidence stays with the model
+when a manual display name or a static entry shares its ID. Pi uses the
+resolved model's image-input declaration in its native configuration for a
+bound Provider connection. Earlier records without the field still load.
+This uses the unpublished 0.3 direct cut, so load the catalog producer and
+strict readers from matching development builds.
+
 In 0.3 development, a catalog model may carry an upstream reference with
 `vendor` and `vendorModelId` when the source establishes both. The picker can
 group exact matches while keeping each route independently selectable, with
