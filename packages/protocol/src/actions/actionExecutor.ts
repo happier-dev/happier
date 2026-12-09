@@ -200,7 +200,7 @@ import { getWorkflowStarterExamplesV1, materializeWorkflowStarterExample } from 
 import { WorkflowStartersResolveInputV1Schema } from '../workflows/builtins/starterActionsV1.js';
 import { WorkflowAnomalyBacktestInputV1Schema } from '../workflows/workflowAnomalyBacktestV1.js';
 import { WorkflowMetricSeriesV1Schema, WorkflowMetricSeriesUnavailableV1Schema } from '../workflows/workflowMetricSeriesV1.js';
-import { backtestMetricAnomaly, deriveMetricSeriesRange, isWorkflowPercentChangePolicy } from '../workflows/workflowMetricAnomalyV1.js';
+import { backtestMetricAnomaly, deriveMetricSeriesRange } from '../workflows/workflowMetricAnomalyV1.js';
 import { resolveReviewEngineInventoryTarget } from './executor/reviewEngineInventoryTarget.js';
 import { MemoryWindowRequestV1Schema } from '../memory/memoryWindow.js';
 import { isWorkflowAuthoringActionId, WORKFLOW_AUTHORING_ACTION_ID } from './workflowAuthoringActionIds.js';
@@ -7575,11 +7575,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (unavailable.success) return completeActionResult({ kind: 'unavailable', reason: unavailable.data.unavailable });
           const series = WorkflowMetricSeriesV1Schema.safeParse(source.result);
           if (!series.success) return { ok: false, errorCode: 'invalid_action_result', error: 'invalid_action_result' };
-          const requiresCompleteHistory = !isWorkflowPercentChangePolicy(input);
           const points = backtestMetricAnomaly(series.data.periods, input, previewRange).map(point => ({
             ...point,
             evaluation: !series.data.provenance.completeness.complete
-              || (requiresCompleteHistory && series.data.missingPeriods?.some(missing => missing.from < point.period.to))
               || (series.data.truncatedTail && series.data.truncatedTail.from < point.period.to)
               ? { kind: 'incomplete' as const } : point.evaluation,
           }));

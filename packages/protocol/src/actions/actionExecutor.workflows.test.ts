@@ -14,6 +14,7 @@ import { workflowDefinitionPreviewStepsV1 } from '../workflows/workflowStepLabel
 import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } from './actionIds.js';
 import { resolveExternalActionTargetFromInputV1 } from './externalActionTargetSelectors.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from './workflowTriggerActionIds.js';
+import { evaluateMetricAnomaly } from '../workflows/workflowMetricAnomalyV1.js';
 
 function workflowWithIngressBoundary(resolveIngressContext: NonNullable<Parameters<typeof createWorkflowActionExecutor>[0]['resolveIngressContext']>) {
   const unexpected = (): never => { throw new Error('unexpected_workflow_effect'); };
@@ -29,26 +30,27 @@ function workflowWithIngressBoundary(resolveIngressContext: NonNullable<Paramete
 
 describe('createActionExecutor (Workflow family)', () => {
   it.each([['cli', 'anomaly'], ['mcp', 'anomaly'], ['cli', 'percent_change']] as const)(
-    'backtests %s %s through one admitted Data View series Action', async (surface, kind) => {
+    'backtests %s %s through one admitted Data View series Action with an interior gap', async (surface, kind) => {
     const day = 86_400_000;
     const previewTo = 80 * day;
     const viewRef = { artifactId: 'view-1', revision: { headerVersion: 1, bodyVersion: 2 } };
     const periods = Array.from({ length: 36 }, (_, index) => ({ period: {
       from: (44 + index) * day, to: (45 + index) * day },
     value: index === 35 ? 40 : kind === 'percent_change' && index === 8 ? 0 : 10 }));
-    const missingPeriods = kind === 'percent_change' ? [periods[1]!.period] : [];
+    const missingPeriod = periods[10]!.period;
+    const measuredPeriods = periods.filter(point => point.period !== missingPeriod);
     const calls: Parameters<NonNullable<ActionExecutorDeps['invokeContributedAction']>>[0][] = [];
     const executor = createActionExecutor({ invokeContributedAction: async request => {
       calls.push(request);
-      return { ok: true, result: { periods: periods.filter(point => !missingPeriods.includes(point.period)),
-        missingPeriods, provenance: { queryRef: { rowId: 'query-1' },
+      return { ok: true, result: { periods: measuredPeriods,
+        missingPeriods: [missingPeriod], provenance: { queryRef: { rowId: 'query-1' },
         completeness: { complete: true } } } };
     } });
     const context = { surface, authority: 'account_automation' as const,
       runtimeAccountId: 'requester', serverId: 'home', actionCaller: { kind: 'host' as const }, bypassApprovals: true };
     const input = {
-      viewRef, previewTo, granularity: 'day', seasonality: 'none',
-      ...(kind === 'anomaly' ? { robustScoreThreshold: 3 } : { kind, direction: 'increase', percentThreshold: 200 }),
+      viewRef, previewTo, granularity: 'day', seasonality: 'none' as const,
+      ...(kind === 'anomaly' ? { robustScoreThreshold: 3 } : { kind, direction: 'increase' as const, percentThreshold: 200 }),
       minAbsoluteChange: 5, minPercentChange: 10,
       ...(surface === 'mcp' ? { machineId: 'executing-machine' } : {}),
     };
@@ -59,11 +61,13 @@ describe('createActionExecutor (Workflow family)', () => {
     const result = await executor.execute(WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, input, context);
     expect(result).toMatchObject({ ok: true, result: { kind: 'available',
       previewRange: { from: 50 * day, to: previewTo } } });
-    expect(result.ok && (result.result as { points: unknown[] }).points).toHaveLength(30);
+    expect(result.ok && (result.result as { points: unknown[] }).points).toHaveLength(29);
     expect(result.ok && (result.result as { points: unknown[] }).points[0]).toMatchObject({
       period: { from: 50 * day, to: 51 * day }, evaluation: { kind: 'normal' },
     });
-    expect(result.ok && (result.result as { points: { evaluation: { kind: string } }[] }).points.at(-1)?.evaluation.kind).toBe('anomaly');
+    const liveEvaluation = evaluateMetricAnomaly(measuredPeriods, input);
+    expect(liveEvaluation.kind).toBe('anomaly');
+    expect(result.ok && (result.result as { points: { evaluation: unknown }[] }).points.at(-1)?.evaluation).toEqual(liveEvaluation);
     if (kind === 'percent_change' && result.ok) {
       const output = getActionSpec(WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1).outputSchema?.parse(result.result);
       expect(output).toMatchObject({ kind: 'available' });
