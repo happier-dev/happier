@@ -13,7 +13,14 @@ const enabled = (value) => value === true || value === 'true';
  * gates: { mysql: string; platform: string; trustRoots: string };
  * sourceSha: string; validatedSourceSha: string; ciGateResult: string }} input
  */
+const RELEASE_ENVIRONMENTS = new Set(['dev', 'alpha', 'production']);
+
 export function admitRelease(input) {
+  // Channel expressions in release-channel.yml map anything other than dev/alpha to stable/main,
+  // so an unknown environment is refused here before any of them is evaluated.
+  if (!RELEASE_ENVIRONMENTS.has(input.environment)) {
+    throw new Error(`release environment must be dev, alpha or production (got '${input.environment}')`);
+  }
   if (!/^[0-9a-f]{40}$/u.test(input.sourceSha) || input.sourceSha !== input.validatedSourceSha) {
     throw new Error('shared source validation must match the exact planned source SHA');
   }

@@ -71,7 +71,7 @@ test('the statically expanded release tree stays within the approved expansion b
     return calls;
   }
   const count = await expandedCalls('release.yml');
-  assert.ok(count <= 100, `${count} expanded reusable calls exceed the release loader budget (94 worked; 151 failed)`);
+  assert.ok(count <= 94, `${count} expanded reusable calls exceed the proven release loader budget (94 worked; 151 failed)`);
 });
 
 

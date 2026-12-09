@@ -364,7 +364,7 @@ jobs:
           echo "CMAKE_C_COMPILER_LAUNCHER=$ccache_executable" >> "$GITHUB_ENV"
           echo "CMAKE_CXX_COMPILER_LAUNCHER=$ccache_executable" >> "$GITHUB_ENV"
           ccache --version
-      # These are self-validating Gradle/ccache stores, not reusable app binaries.
+      # Gradle/ccache stores are restored into signed builds without being re-verified against source.
       # Snapshot on native configuration/source changes, rather than JS lock churn.
       - name: Restore Android native build inputs
         id: android_native_cache
