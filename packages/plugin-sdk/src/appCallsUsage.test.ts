@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { projectAppCallsUsageV1 as project, projectAppCallsUsageSourcesV1 as projectSources, projectAppCallsCostMetricSeriesV1 as toSeries,
 } from './appCallsUsage.js';
 import type { AppCallsUsageWindowV1 } from './appCallsUsage.js';
-import { UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFacts';
 import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
+import { readAppCallsOperandsV1, readUsageAppCallsAccounting } from './appCallsUsageRead.js';
 
 const catalog: UsageModelPriceCatalog = { v: 1, models: { model: {
     inputUsdPerMillion: 2, outputUsdPerMillion: 4, cacheReadUsdPerMillion: 1, cacheWriteUsdPerMillion: 3,
@@ -17,6 +18,33 @@ const raw = { since: 1000, until: 3_600_000, items: [row], coverage: { callCount
         reportedCostCallCount: 0, lostObservations: 0, reason: null } } satisfies AppCallsUsageWindowV1;
 
 describe('App calls Usage projection', () => {
+    it('demands only the selected Environment headers for App calls accounting', async () => {
+        const headerSelections: unknown[] = [];
+        await expect(readUsageAppCallsAccounting({
+            execute: async (action, input) => {
+                if (action !== 'deployments.environments.list') throw new Error('No collector was returned.');
+                headerSelections.push(input);
+                return { ok: true, items: [], nextCursor: null };
+            },
+            serverId: 'home',
+            request: UsageAnalyticsQueryRequestSchema.parse({}),
+            environmentIds: ['production', 'staging'],
+            readCatalog: async () => { throw new Error('No App calls were returned.'); },
+            readOverrides: () => ({}),
+        })).rejects.toMatchObject({ code: 'telemetry_collector_unavailable' });
+        expect(headerSelections).toEqual([{ serverId: 'home', environmentIds: ['production', 'staging'] }]);
+    });
+
+    it('retains the collector failure details when reading App calls operands', async () => {
+        const refusal = {
+            ok: false, status: 'failed', code: 'telemetry_collector_unavailable', reason: 'installation_missing',
+            cause: { source: 'transport', code: 'machine_unavailable', message: 'Machine is offline' },
+        };
+        await expect(readAppCallsOperandsV1(async () => refusal, 'collector', {
+            source: { kind: 'environment', serverId: 'home', environmentId: 'production' }, since: 0, until: 1,
+        })).rejects.toMatchObject(refusal);
+    });
+
     it('exposes viewer-priced cost in the shared Metric interval shape and leaves unpriced values absent', () => {
         expect(toSeries(project(raw, catalog, {}, { granularity: 'hour' }))).toEqual([
             { since: 1000, until: 3_600_000, value: 6, unit: 'USD', count: 2 },

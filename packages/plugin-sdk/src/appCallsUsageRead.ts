@@ -34,6 +34,7 @@ export async function listUsageAppEnvironments(
   execute: UsageAppCallsExecute,
   serverId: string,
   signal?: AbortSignal,
+  environmentIds?: readonly string[],
 ): Promise<readonly UsageAppEnvironment[]> {
   const environments: UsageAppEnvironment[] = [];
   let cursor: string | null = null;
@@ -41,7 +42,7 @@ export async function listUsageAppEnvironments(
     const read = DeploymentEnvironmentListResultV1Schema.parse(
       await execute(
         'deployments.environments.list',
-        { serverId, ...(cursor ? { cursor } : {}) },
+        { serverId, ...(environmentIds === undefined ? {} : { environmentIds }), ...(cursor ? { cursor } : {}) },
         signal ? { signal } : undefined,
       ),
     );
@@ -97,7 +98,7 @@ export async function readAppCallsOperandsV1(
     { action: costsAction, input },
     { externalActionTarget: { kind: 'machine', machineId }, ...(signal ? { signal } : {}) },
   ));
-  if (!read.ok) throw failure(read.code);
+  if (!read.ok) throw Object.assign(new Error(read.code), read);
   return read;
 }
 
@@ -123,6 +124,7 @@ export async function readUsageAppCallsAccounting(
         input.execute,
         input.serverId,
         input.signal,
+        input.environmentIds,
       )
     ).map((environment) => [environment.environmentId, environment]),
   );
