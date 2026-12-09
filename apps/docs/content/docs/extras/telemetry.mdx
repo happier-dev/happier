@@ -79,6 +79,19 @@ refuse agents if access to launch-time secret values is lost. Keep credentials a
 sensitive application data out of logs and exports. [Sampling and retention settings](/extras/deploy-an-app#production-telemetry-in-development)
 affect which traces are still available when you investigate.
 
+## Read Hosted Product Analytics
+
+When Hosted Analytics is configured and included in the Environment owner's plan,
+enable **Product events** in the Environment's Telemetry setup. Open **Telemetry**
+to read event trends, breakdowns, retention, live activity, and saved funnels.
+You can read Hosted Analytics without assigning a collector Machine.
+
+The CLI command `happier deployments environments analytics query` and the
+`deployments.environments.analytics.query` Action read the same Environment data.
+Select the Home with `--server-id` in the CLI and supply the Home identity and
+Environment ID in the query input. Agents, SDK callers, and MCP clients use
+the same Action and the same Environment access rules.
+
 ## Related
 
 - [Deploy an app on your Machine](/extras/deploy-an-app)
