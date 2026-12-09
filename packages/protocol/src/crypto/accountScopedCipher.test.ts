@@ -29,6 +29,7 @@ import {
   deriveDeploymentEnvironmentCreateCommitmentV1,
 } from './accountScopedCipher.js';
 import {
+  ACCOUNT_SCOPED_KIND_BYTE,
   getAccountScopedBlobKindByte,
   getAccountScopedBlobCiphertextBase64LengthV1 as getCanonicalAccountScopedBlobCiphertextBase64LengthV1,
   isAccountScopedBlobCiphertextForKind as isCanonicalAccountScopedBlobCiphertextForKind,
@@ -366,28 +367,194 @@ const FROZEN_CANONICAL_ACCOUNT_SCOPED_VECTORS = [
     ciphertext: 'oSAhIiMkJSYnKCkqKywtLi8wMTIzNDU2NzhZ3EmA5gxwc+JOzpctA3uXpKF8rplPZpeCbyddzuTfR6ppDwcAW417kskfdskvZqtj3WpZZJ9wzlGctgFQRhrXaDI=',
     payload: { slot: 32, source: 'ephemeral-session-runner-v1' },
   },
+  {
+    kind: 'external_action_transport',
+    kindByte: 27,
+    ciphertext: 'oRshIiMkJSYnKCkqKywtLi8wMTIzNDU2NzgksHZk2/WnTRhubjXDgDoo0/5SYlDqCZ2LqMyBozEq0a0mVRAFqJnDEbysKq505yx3RBEMgiTo7YtliOmj3WqK0kxu',
+    payload: { slot: 27, source: 'external-action-transport-v1' },
+  },
+  {
+    kind: 'project_account_row',
+    kindByte: 34,
+    ciphertext: 'oSIhIiMkJSYnKCkqKywtLi8wMTIzNDU2NzjXGv9+WW9+j1RDh73QYppuwdlXmII9VuPKMkTPNUnZ2g4cI9Viu890USQOKTMknPBYbmm9uHD9rur91NZh',
+    payload: { slot: 34, source: 'project-account-row-v1' },
+  },
+  {
+    kind: 'workspace_execution_config',
+    kindByte: 35,
+    ciphertext: 'oSMhIiMkJSYnKCkqKywtLi8wMTIzNDU2NzjDMPJx1aWvG3IvvUt1cgJlsCUT3vv5dFh9sPCYEO56i6oXk8Qny/Di1iBzfk7JlDg9Fku23c/OfrVeJdF0/boz+IaQSw==',
+    payload: { slot: 35, source: 'workspace-execution-config-v1' },
+  },
+  {
+    kind: 'project_setup_trust',
+    kindByte: 36,
+    ciphertext: 'oSQhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzi52DU5cD72jxhzwEPTHoAGtmH3WQG3+EBHtyJ9lFZZXXFuoIn+Uleu0penYX8aLxkf3QnLocX8nyb1OODu',
+    payload: { slot: 36, source: 'project-setup-trust-v1' },
+  },
+  {
+    kind: 'account_profile_record',
+    kindByte: 37,
+    ciphertext: 'oSUhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzjljc1ebLUnoIVE9AoULHsZjeuJEObnQUWNIe+ataHjb+xvccvjNXa5Jr0qyV0hSo9TbmkVR3q7NYM6kGQNVwc8',
+    payload: { slot: 37, source: 'account-profile-record-v1' },
+  },
+  {
+    kind: 'account_profile_transfer',
+    kindByte: 39,
+    ciphertext: 'oSchIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzga7kJZ8rCB8heg0QC/v5er9XUjqegefxOjgyPxztOhovWtmvPIiYdlD5EzcdipYXBvH73Ea27DsD6yJ/OjZjU1hDs=',
+    payload: { slot: 39, source: 'account-profile-transfer-v1' },
+  },
+  {
+    kind: 'account_provider_connections',
+    kindByte: 40,
+    ciphertext: 'oSghIiMkJSYnKCkqKywtLi8wMTIzNDU2NzidtECVyUH/QsrnmeobyfvjjhYCf21cf/mO0186mmXXGX2ZqagkJg7uhX4J/xkhqKARdZhgU8XQk1dMhgxoL0JGSDGo5eUm',
+    payload: { slot: 40, source: 'account-provider-connections-v1' },
+  },
+  {
+    kind: 'account_connected_configuration',
+    kindByte: 41,
+    ciphertext: 'oSkhIiMkJSYnKCkqKywtLi8wMTIzNDU2NziEhyWxoFity2d8B3v/UA5AQwgUoM/7DtCDvsoPx4jaLVA1e1ixpOrps98jcAbaMnNq/Izp3yKQpUHu84/TFTbjqt3/fJEknDNP',
+    payload: { slot: 41, source: 'account-connected-configuration-v1' },
+  },
+  {
+    kind: 'account_connected_purposes',
+    kindByte: 42,
+    ciphertext: 'oSohIiMkJSYnKCkqKywtLi8wMTIzNDU2NzjAolKW+UowptMsq6uRZLAgxviJEWQ5Jsik9TxkLt0gzQbb311l8VLU3F4b5TF/iVQgQPs9AGweVFUnCM4d3/6QP6/D1g==',
+    payload: { slot: 42, source: 'account-connected-purposes-v1' },
+  },
+  {
+    kind: 'account_mcp_catalog',
+    kindByte: 43,
+    ciphertext: 'oSshIiMkJSYnKCkqKywtLi8wMTIzNDU2NzhFsXBhLK8TBMcfOiPgs6iQ/YF8HZEcIyuGU1wh2t1MAoWS2PEOX0bWj2+eZds9KeqoiphiVvhuxke1bp/x',
+    payload: { slot: 43, source: 'account-mcp-catalog-v1' },
+  },
+  {
+    kind: 'account_acp_catalog',
+    kindByte: 44,
+    ciphertext: 'oSwhIiMkJSYnKCkqKywtLi8wMTIzNDU2NzgV3UDkGJjGfWUmuO9n/+RfGjXmY4kUHqZ0qCmiEiPgrvf7Zqit59lae6B7tY/YIsmP9y98WL38Cw1vXZqU',
+    payload: { slot: 44, source: 'account-acp-catalog-v1' },
+  },
+  {
+    kind: 'account_remote_host_catalog',
+    kindByte: 45,
+    ciphertext: 'oS0hIiMkJSYnKCkqKywtLi8wMTIzNDU2NziBCiN0X/DDjeD2J5GOnwI5v8LZ8riy/Zy+wOvEc5vwURN6gEPYug4dReyM4PHS+yHrahnn3R+2fqU7idunFQ73SNestdM=',
+    payload: { slot: 45, source: 'account-remote-host-catalog-v1' },
+  },
+  {
+    kind: 'account_notification_channels',
+    kindByte: 46,
+    ciphertext: 'oS4hIiMkJSYnKCkqKywtLi8wMTIzNDU2NzgJ2u6uQ1LG6ydm7cED79gX2I/LmUqB6kSBwErPY9bNXlVDfbqcUOX2pbfqHgYmB1ug2dDUFNhGaDzmkoMbMvupJCP9yogdDQ==',
+    payload: { slot: 46, source: 'account-notification-channels-v1' },
+  },
+  {
+    kind: 'account_connected_presentation_catalog',
+    kindByte: 47,
+    ciphertext: 'oS8hIiMkJSYnKCkqKywtLi8wMTIzNDU2NziP8xhX1InJ+WK8jqNLkYQ/H3sBKYwytwy9kwe61Lg46ZjQXy5FYRQ6au1yNeF0kv6Y3b5IvFoC4smA5oEQEU/yW99TxfoxP5DCAm6OXJFuJA==',
+    payload: { slot: 47, source: 'account-connected-presentation-catalog-v1' },
+  },
+  {
+    kind: 'account_connected_acknowledgement_catalog',
+    kindByte: 48,
+    ciphertext: 'oTAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzh2FaN/5rNVarUe1VUZOwPL7iOoDkzfnFS9YWt7WXMdSsDUDr83ZLBGNRydes+eGRQrYJ3OU1u2ba8QxsNwZVp+OKg+3dI2ul5YeCYHKeWxdtuHRw==',
+    payload: { slot: 48, source: 'account-connected-acknowledgement-catalog-v1' },
+  },
+  {
+    kind: 'provider_account_usage_page_projection',
+    kindByte: 49,
+    ciphertext: 'oTEhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzht676vF87ZdB7saZ2zCTgACrFjGXLSJ8eAipUkkpicb166n92TMcZ/0uPJ/rEzKsvs8qtYTPL0CuMleiw4Lkj42pBinbQe+y+CEjbkDKCi3Q==',
+    payload: { slot: 49, source: 'provider-account-usage-page-projection-v1' },
+  },
+  {
+    kind: 'provider_account_usage_day_summary',
+    kindByte: 52,
+    ciphertext: 'oTQhIiMkJSYnKCkqKywtLi8wMTIzNDU2NzgPfVIFC+WWi+GLJ7aGJJErtb3JqynG2wjCACGFM5vy6F5c4z5xjsZ6D7FCghQkrrml7uz4bs+RjcVz8IOkQQJAkRrdTYZUPv6zi7t5',
+    payload: { slot: 52, source: 'provider-account-usage-day-summary-v1' },
+  },
+  {
+    kind: 'account_pet_metadata',
+    kindByte: 53,
+    ciphertext: 'oTUhIiMkJSYnKCkqKywtLi8wMTIzNDU2NzjUX3dSMnQYLEE7bSCbxj7I2YmZDWmtkYPKQ9oZjG5a7x+DkA/F06ttYaROiFgf9MPcLVETsWyEjXcuPQJ95Q==',
+    payload: { slot: 53, source: 'account-pet-metadata-v1' },
+  },
+  {
+    kind: 'account_pet_spritesheet',
+    kindByte: 54,
+    ciphertext: 'oTYhIiMkJSYnKCkqKywtLi8wMTIzNDU2NziZQLB9AraECmu5pdDbfh9AZVvPakRYvaauofl2jl1GRH0e0IEBua2Cy/NcWEOPqc4KYj69klP0heu/Z5RADZghlg==',
+    payload: { slot: 54, source: 'account-pet-spritesheet-v1' },
+  },
 ] as const;
 
 const TEST_FILE_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const PROTOCOL_PACKAGE_DIRECTORY = resolve(TEST_FILE_DIRECTORY, '..', '..');
 const REPOSITORY_ROOT = resolve(PROTOCOL_PACKAGE_DIRECTORY, '..', '..');
 
-const RELEASED_CLI_ACCOUNT_SCOPED_READER_ARTIFACTS = [
+const RELEASED_ACCOUNT_SCOPED_READER_ARTIFACTS = [
   {
     tag: 'cli-v0.2.0',
     commit: '526aa0db60a36db0f05ba4566ea443e397486424',
+    readableCurrentKinds: [
+      'account_settings',
+      'automation_template_payload',
+      'connected_service_credential',
+      'connected_service_quota_snapshot',
+    ],
   },
   {
     tag: 'cli-v0.2.1',
     commit: 'b1d15a8a9c241737d1ca9b167459901e6259173a',
+    readableCurrentKinds: [
+      'account_settings',
+      'automation_template_payload',
+      'connected_service_credential',
+      'connected_service_quota_snapshot',
+    ],
   },
   {
     tag: 'cli-v0.2.2-preview.1775586717.26498',
     commit: '4913c1e533c872a0712ba1c25b3104fd470aacc2',
+    readableCurrentKinds: [
+      'account_settings',
+      'automation_template_payload',
+      'connected_service_credential',
+      'connected_service_quota_snapshot',
+    ],
   },
-] as const;
+  {
+    tag: 'cli-v0.2.26',
+    commit: '59cc5917bcf338f9df7dacf8341f1859eb0fca6e',
+    readableCurrentKinds: [
+      'account_settings',
+      'automation_template_payload',
+      'connected_service_credential',
+      'connected_service_quota_snapshot',
+      'session_respawn_environment',
+      'provider_account_usage_snapshot',
+      'session_organization_display',
+      'session_first_intent',
+      'account_session_draft_private_payload',
+    ],
+  },
+  {
+    tag: 'server-v0.2.27',
+    commit: '59cc5917bcf338f9df7dacf8341f1859eb0fca6e',
+    readableCurrentKinds: [
+      'account_settings',
+      'automation_template_payload',
+      'connected_service_credential',
+      'connected_service_quota_snapshot',
+      'session_respawn_environment',
+      'provider_account_usage_snapshot',
+      'session_organization_display',
+      'session_first_intent',
+      'account_session_draft_private_payload',
+    ],
+  },
+] as const satisfies readonly Readonly<{
+  tag: string;
+  commit: string;
+  readableCurrentKinds: readonly AccountScopedBlobKind[];
+}>[];
 
-const RELEASED_CLI_ACCOUNT_SCOPED_READER_SOURCE_FILES = [
+const RELEASED_ACCOUNT_SCOPED_READER_SOURCE_FILES = [
   'packages/protocol/src/crypto/accountScopedCipher.ts',
   'packages/protocol/src/crypto/base64.ts',
   'packages/protocol/src/crypto/keyDerivation.ts',
@@ -400,8 +567,8 @@ const RELEASED_CLI_ACCOUNT_SCOPED_READER_SOURCE_FILES = [
  * A shallow checkout does not retain released tags, so its unit lane skips the
  * artifact execution; the release/full-history compatibility lane owns it.
  */
-function hasReleasedCliAccountScopedReaderArtifacts(): boolean {
-  return RELEASED_CLI_ACCOUNT_SCOPED_READER_ARTIFACTS.every(({ tag }) => (
+function hasReleasedAccountScopedReaderArtifacts(): boolean {
+  return RELEASED_ACCOUNT_SCOPED_READER_ARTIFACTS.every(({ tag }) => (
     spawnSync('git', ['rev-parse', '--verify', '--quiet', `${tag}^{}`], {
       cwd: REPOSITORY_ROOT,
       stdio: 'ignore',
@@ -410,7 +577,7 @@ function hasReleasedCliAccountScopedReaderArtifacts(): boolean {
 }
 
 function executeReleasedAccountScopedReaderVectors(
-  reader: (typeof RELEASED_CLI_ACCOUNT_SCOPED_READER_ARTIFACTS)[number],
+  reader: (typeof RELEASED_ACCOUNT_SCOPED_READER_ARTIFACTS)[number],
 ): readonly Readonly<{ kind: AccountScopedBlobKind; value: unknown | null }>[] {
   const resolvedCommit = execFileSync(
     'git',
@@ -419,7 +586,7 @@ function executeReleasedAccountScopedReaderVectors(
   ).trim();
   if (resolvedCommit !== reader.commit) {
     throw new Error(
-      `Released CLI reader tag ${reader.tag} resolved to ${resolvedCommit}, expected ${reader.commit}`,
+      `Released reader tag ${reader.tag} resolved to ${resolvedCommit}, expected ${reader.commit}`,
     );
   }
 
@@ -427,7 +594,7 @@ function executeReleasedAccountScopedReaderVectors(
     join(PROTOCOL_PACKAGE_DIRECTORY, '.released-account-scoped-reader-'),
   );
   try {
-    for (const sourcePath of RELEASED_CLI_ACCOUNT_SCOPED_READER_SOURCE_FILES) {
+    for (const sourcePath of RELEASED_ACCOUNT_SCOPED_READER_SOURCE_FILES) {
       const destination = join(artifactDirectory, sourcePath);
       mkdirSync(dirname(destination), { recursive: true });
       writeFileSync(
@@ -517,7 +684,7 @@ process.stdout.write(JSON.stringify(results));
     );
     if (result.error || result.status !== 0) {
       throw new Error(
-        `Released CLI reader ${reader.tag} failed to execute: ${result.error?.message ?? ''}\n${result.stderr}\n${result.stdout}`,
+        `Released reader ${reader.tag} failed to execute: ${result.error?.message ?? ''}\n${result.stderr}\n${result.stdout}`,
       );
     }
     return JSON.parse(result.stdout) as readonly Readonly<{
@@ -672,6 +839,82 @@ const CURRENT_ACCOUNT_SCOPED_KIND_ROLLBACK_DISPOSITIONS = {
     productionOwner: 'Session Account-private owner display envelope',
     remoteDev165A: 'rollback_blocking',
   },
+  external_action_transport: {
+    productionOwner: 'External Action transport envelope',
+    remoteDev165A: 'rollback_blocking',
+  },
+  project_account_row: {
+    productionOwner: 'Project Account row envelope',
+    remoteDev165A: 'rollback_blocking',
+  },
+  workspace_execution_config: {
+    productionOwner: 'Workspace execution configuration envelope',
+    remoteDev165A: 'rollback_blocking',
+  },
+  project_setup_trust: {
+    productionOwner: 'Project setup trust envelope',
+    remoteDev165A: 'rollback_blocking',
+  },
+  account_profile_record: {
+    productionOwner: 'Account profile record envelope',
+    remoteDev165A: 'rollback_blocking',
+  },
+  account_profile_transfer: {
+    productionOwner: 'Account profile transfer envelope',
+    remoteDev165A: 'rollback_blocking',
+  },
+  account_provider_connections: {
+    productionOwner: 'Account provider-connections envelope',
+    remoteDev165A: 'rollback_blocking',
+  },
+  account_connected_configuration: {
+    productionOwner: 'Connected Account configuration envelope',
+    remoteDev165A: 'rollback_blocking',
+  },
+  account_connected_purposes: {
+    productionOwner: 'Connected Account purposes envelope',
+    remoteDev165A: 'rollback_blocking',
+  },
+  account_mcp_catalog: {
+    productionOwner: 'Account MCP catalog envelope',
+    remoteDev165A: 'rollback_blocking',
+  },
+  account_acp_catalog: {
+    productionOwner: 'Account ACP catalog envelope',
+    remoteDev165A: 'rollback_blocking',
+  },
+  account_remote_host_catalog: {
+    productionOwner: 'Account remote-host catalog envelope',
+    remoteDev165A: 'rollback_blocking',
+  },
+  account_notification_channels: {
+    productionOwner: 'Account notification-channels envelope',
+    remoteDev165A: 'rollback_blocking',
+  },
+  account_connected_presentation_catalog: {
+    productionOwner: 'Connected Account presentation catalog envelope',
+    remoteDev165A: 'rollback_blocking',
+  },
+  account_connected_acknowledgement_catalog: {
+    productionOwner: 'Connected Account acknowledgement catalog envelope',
+    remoteDev165A: 'rollback_blocking',
+  },
+  provider_account_usage_page_projection: {
+    productionOwner: 'Provider Account usage page projection envelope',
+    remoteDev165A: 'rollback_blocking',
+  },
+  provider_account_usage_day_summary: {
+    productionOwner: 'Provider Account usage day summary envelope',
+    remoteDev165A: 'rollback_blocking',
+  },
+  account_pet_metadata: {
+    productionOwner: 'Account pet metadata envelope',
+    remoteDev165A: 'rollback_blocking',
+  },
+  account_pet_spritesheet: {
+    productionOwner: 'Account pet spritesheet envelope',
+    remoteDev165A: 'rollback_blocking',
+  },
 } as const satisfies Record<AccountScopedBlobKind, AccountScopedKindRollbackDisposition>;
 
 describe('accountScopedCipher', () => {
@@ -686,9 +929,11 @@ describe('accountScopedCipher', () => {
     const dispositionKinds = Object.keys(
       CURRENT_ACCOUNT_SCOPED_KIND_ROLLBACK_DISPOSITIONS,
     ).sort();
+    const canonicalKinds = Object.keys(ACCOUNT_SCOPED_KIND_BYTE).sort();
 
     expect(frozenKindSet.size).toBe(frozenKinds.length);
-    expect([...frozenKindSet].sort()).toEqual(dispositionKinds);
+    expect([...frozenKindSet].sort()).toEqual(canonicalKinds);
+    expect(dispositionKinds).toEqual(canonicalKinds);
   });
 
   it('freezes canonical E2EE Account mode and content-key fingerprint vectors with the exact crypto material', () => {
@@ -975,16 +1220,17 @@ describe('accountScopedCipher', () => {
     );
   });
 
-  const releasedReaderTest = hasReleasedCliAccountScopedReaderArtifacts()
+  const releasedReaderTest = hasReleasedAccountScopedReaderArtifacts()
     ? it
     : it.skip;
 
-  releasedReaderTest('executes the immutable released CLI readers against every current canonical vector', () => {
-    for (const reader of RELEASED_CLI_ACCOUNT_SCOPED_READER_ARTIFACTS) {
+  releasedReaderTest('executes the immutable released readers against every current canonical vector', () => {
+    for (const reader of RELEASED_ACCOUNT_SCOPED_READER_ARTIFACTS) {
+      const readableCurrentKinds = reader.readableCurrentKinds as readonly AccountScopedBlobKind[];
       expect(executeReleasedAccountScopedReaderVectors(reader)).toEqual(
         FROZEN_CANONICAL_ACCOUNT_SCOPED_VECTORS.map((vector) => ({
           kind: vector.kind,
-          value: vector.kindByte <= 4 ? vector.payload : null,
+          value: readableCurrentKinds.includes(vector.kind) ? vector.payload : null,
         })),
       );
     }
@@ -1197,16 +1443,7 @@ describe('accountScopedCipher', () => {
         // Byte 16 was the retired Automation reply-handoff receipt domain and
         // byte 25 was never allocated. Neither is reissued.
         ...Array.from({ length: 24 }, (_, index) => index + 1).filter((byte) => byte !== 16),
-        26,
-        28,
-        29,
-        30,
-        31,
-        32,
-        33,
-        38,
-        50,
-        51,
+        ...Array.from({ length: 29 }, (_, index) => index + 26),
       ],
     );
   });

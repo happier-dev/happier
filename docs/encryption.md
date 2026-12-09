@@ -3253,6 +3253,16 @@ Settings and Automation secretboxes, and `enc-v1` secrets remain readable. An
 untagged secretbox establishes integrity under the legacy key. Its purpose comes
 from the trusted Home storage field. Structural admission requires a typed header.
 
+The released 0.2 Action snapshot event can carry an `a1` envelope with kind byte
+`9`. The server accepts that allocation on the released event shape and forwards
+the ciphertext unchanged. The Account reader authenticates the Action purpose
+before opening it. Current Action snapshot writers use kind byte `23`. Current
+v1 and v2 qualified connected-account configuration envelopes use byte `9` and
+retain that allocation in the general structural predicate. The ingress fixture
+comes from the source commit tagged `cli-v0.2.26` and `server-v0.2.27`. Those
+exact readers open nine of the 52 current domain vectors. The other domains
+require current readers.
+
 The `accountScopedWriteV2At` Account currentness fact selects the E2EE writer.
 An absent or null value uses the predecessor writer. The 0.3 cipher and currentness
 reader are independently usable. The Settings, raw Account JSON KV, and sealed
