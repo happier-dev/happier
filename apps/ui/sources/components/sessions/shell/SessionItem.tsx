@@ -384,18 +384,14 @@ const stylesheet = StyleSheet.create((theme) => ({
     // hover fill. Insets scale with the row height; the ink hairline keeps pale customs visible.
     appearanceStripe: {
         position: 'absolute',
-        left: theme.space.s4,
+        left: theme.space.s2,
         top: '28%',
         bottom: '28%',
-        width: 3,
+        // Account for both inside edges so the sidebar keeps a 2px coloured fill.
+        width: 2 + 2 * StyleSheet.hairlineWidth,
         borderRadius: 2,
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: theme.colors.border.default,
-    },
-    // Minimal rows sit tight to the identity; hug the edge and thin the pill so it keeps breathing room.
-    appearanceStripeMinimal: {
-        left: theme.space.s2,
-        width: 2,
     },
     // Rows lie flat on the column's plane (lab `clflat`): a group is its label and its rows, apart from
     // the next group by space alone. The row draws no sheet, border or shadow; its fill is its own.
@@ -1808,7 +1804,6 @@ const SessionItemContent = React.memo(
                             importantForAccessibility="no-hide-descendants"
                             style={[
                                 styles.appearanceStripe,
-                                styles.appearanceStripeMinimal,
                                 { backgroundColor: appearanceStripeColor },
                             ]}
                         />
