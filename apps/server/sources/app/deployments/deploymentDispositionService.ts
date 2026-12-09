@@ -234,32 +234,18 @@ async function admitDispositionMachinesInTx(tx: Tx, actorAccountId: string, load
     activeLinks: readonly Link[],
 ): Promise<Readonly<{ ok: true; installations: ReadonlyMap<string, string | null> }> | DeploymentFailure> {
     const { row, admission: { owner } } = loaded;
-    const machines = projectDeploymentDefinitionMachines(row, activeLinks);
     const machineInstallations = new Map<string, string | null>();
-    if (!detachKeepRunning) {
-        const admitted = await admitDeploymentDefinitionMachinesWithResultInTx(tx, actorAccountId, owner, machines);
-        if (!admitted.ok) return admitted;
-        for (const [id, admission] of admitted.admissions) {
-            if (admission.kind === 'admitted') machineInstallations.set(id, admission.installationId);
+    if (detachKeepRunning) {
+        // Explicit detach only releases Home's records and executes nothing on
+        // any Machine; manage rights on the Environment are the authority.
+        if (row.buildMachineId) {
+            const builder = await tx.machine.findUnique({ where: { id: row.buildMachineId }, select: { installationId: true } });
+            if (builder) machineInstallations.set(row.buildMachineId, builder.installationId);
         }
         return { ok: true, installations: machineInstallations };
     }
-    // Explicit detach only releases Home's records. An admitted Source manager
-    // can release revoked placements on this disposition target even though those
-    // Machines cannot admit work, while non-revoked Machines still require admission.
-    const revoked = new Set<string>();
-    const machineIds = [...new Set(machines.map(machine => machine.machineId))];
-    for (const ids of portableQueryChunks({ values: machineIds, bindingsPerValue: 1 })) {
-        const rows = await tx.machine.findMany({ where: {
-            id: { in: [...ids] }, revokedAt: { not: null },
-        }, select: { id: true, installationId: true } });
-        for (const machine of rows) {
-            revoked.add(machine.id);
-            machineInstallations.set(machine.id, machine.installationId);
-        }
-    }
-    const admitted = await admitDeploymentDefinitionMachinesWithResultInTx(tx, actorAccountId, owner,
-        machines.filter(machine => !revoked.has(machine.machineId)));
+    const machines = projectDeploymentDefinitionMachines(row, activeLinks);
+    const admitted = await admitDeploymentDefinitionMachinesWithResultInTx(tx, actorAccountId, owner, machines);
     if (!admitted.ok) return admitted;
     for (const [id, admission] of admitted.admissions) {
         if (admission.kind === 'admitted') machineInstallations.set(id, admission.installationId);
@@ -406,11 +392,11 @@ export async function removeAdmittedDeploymentEnvironmentInTx(tx: Tx, input: Rea
     forwardManagedWebhook?: ForwardManagedPluginWebhookOperation;
 }>): Promise<number | DeploymentFailure> {
     const { environment, now } = input;
-    const clearedAnalytics = await eraseHostedAnalyticsForEnvironmentInTx(tx, {
+    const analyticsScope = {
         environmentId: environment.id, source: sourceOwner(input.source),
         sourceCreatorAccountId: input.source.createdByAccountId,
-    }, process.env);
-    if (!clearedAnalytics) return deploymentFailure('deployment_conflict');
+    };
+    if (await hasInFlightHostedAnalyticsForEnvironmentInTx(tx, analyticsScope)) return deploymentFailure('deployment_conflict');
     const knownAccountIds = input.knownAccountIds ?? await resolveProjectSourceAudienceInTx(tx, [input.source]);
     const revokeAppMachines = input.revokeAppMachines ?? await prepareDeploymentAppMachineRevocationInTx(tx, {
         environmentId: environment.id,

@@ -669,7 +669,6 @@ describe('current Source deployment authority', () => {
         ['plain', 'builder'], ['e2ee', 'builder'],
         ['plain', 'controller'], ['e2ee', 'controller'],
         ['plain', 'target'], ['e2ee', 'target'], ['e2ee', 'bindings'], ['e2ee', 'template'], ['e2ee', 'backup'],
-        ['plain', 'detach'], ['e2ee', 'detach'], ['plain', 'delete'], ['e2ee', 'delete'],
         ['plain', 'unlinkEmpty'], ['e2ee', 'unlinkEmpty'], ['plain', 'deleteEmpty'], ['e2ee', 'deleteEmpty'],
         ['plain', 'config'], ['plain', 'bindingValues'], ['plain', 'grant'],
         ['plain', 'placedController'], ['e2ee', 'placedController'],
@@ -723,7 +722,7 @@ describe('current Source deployment authority', () => {
         if (!created.ok) throw new Error(created.error);
         let targetLinkId: string | undefined;
         if (writer === 'definition' || writer === 'bindings' || writer === 'template' || writer === 'backup'
-            || writer === 'detach' || writer === 'delete' || writer === 'unlinkEmpty' || writer === 'deleteEmpty'
+            || writer === 'unlinkEmpty' || writer === 'deleteEmpty'
             || writer === 'config' || writer === 'bindingValues' || writer === 'grant' || writer === 'placedController') {
             // The runtime placement is deliberately a different Machine from the controller/builder.
             const link = await db.deploymentTargetLink.create({ data: {
@@ -758,13 +757,13 @@ describe('current Source deployment authority', () => {
                 })] });
             if (writer === 'template') return setDeploymentEnvironmentTemplateInTx(tx, accountId, { ...base, ...candidate });
             if (writer === 'backup') return setDeploymentEnvironmentBackupInTx(tx, accountId, { ...base, ...candidate });
-            if (writer === 'detach' || writer === 'unlinkEmpty') {
+            if (writer === 'unlinkEmpty') {
                 if (!targetLinkId) throw new Error('Expected placed target');
                 return unlinkDeploymentTargetInTx(tx, accountId, { ...base, targetLinkId, expectedTargetLinkRevision: 1,
-                    requestKey: crypto.randomUUID(), ...(writer === 'detach' ? { detachKeepRunning: true } : {}) });
+                    requestKey: crypto.randomUUID() });
             }
-            if (writer === 'delete' || writer === 'deleteEmpty') return deleteDeploymentEnvironmentInTx(tx, accountId, {
-                ...base, requestKey: crypto.randomUUID(), ...(writer === 'delete' ? { detachKeepRunning: true } : {}) });
+            if (writer === 'deleteEmpty') return deleteDeploymentEnvironmentInTx(tx, accountId, {
+                ...base, requestKey: crypto.randomUUID() });
             return updateDeploymentEnvironmentInTx(tx, accountId, { ...base,
                 ...(writer === 'builder' ? initial : candidate), ...(writer === 'config' ? { patch: { ownServer: configuration } } : {}),
                 ...(writer === 'builder' ? { patch: { buildMachineId: target.id },
