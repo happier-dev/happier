@@ -2000,15 +2000,22 @@ demand attempt until an explicit user action or active-surface reconnect. An in-
 with workspace Agent placement uses its own holder in the guest, independently
 of the Project's panel channel.
 
-With controller Agent placement, the provider process and its credentials stay
+With controller Agent placement, the Agent process and its credentials stay
 on the selected Machine. The admitted Session recipe supplies the guest
 checkout address. The daemon gives the runner a relay bound to that exact
-workspace holder command and root. The Agent's provider adapter admits only
-the Session workspace file Actions and denies unlisted tools. A provider with
-no enforceable tool policy returns `controller_workspace_agent_unavailable`
-before guest acquisition. After a daemon restart the runner marker identifies
-the local holder and relay socket, and the accepted recipe supplies the address
-again.
+workspace holder command and root. Agents advertise support through
+`capabilities.sessions.controllerWorkspace: true` in their manifest. The daemon
+carries the declaration in its V2 Agent projection and uses the selected
+Agent's runtime hook to restrict tools to the Session workspace file Actions.
+A missing declaration or unavailable tool policy yields
+`controller_workspace_agent_unavailable` before guest acquisition. After a
+daemon restart the runner marker identifies the local holder and relay socket,
+and the accepted recipe supplies the address again.
+
+This optional declaration is part of the unreleased 0.3 Session capability
+schema. A reader that understands the field treats omission as unsupported.
+An earlier strict reader requires matching Protocol and manifest builds to
+accept an affirmative declaration.
 
 Applying a saved Session workspace Return to a managed Project reads the
 requester's accepted workspace row, then uses that Account's registered

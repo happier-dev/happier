@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { PluginAgentSessionCapabilitiesV2Schema, supportsAgentNativeFunctionTools } from './agentSessionCapabilities.js';
+import { PluginAgentSessionCapabilitiesV2Schema, supportsAgentControllerWorkspace, supportsAgentNativeFunctionTools } from './agentSessionCapabilities.js';
 
 const sessions = { open: ['create'], delivery: ['newTurn'], cancel: true };
 
@@ -43,5 +43,15 @@ describe('Agent Session compaction declaration', () => {
       { events: true, idle: { mode: 'host', defaultEnabled: false, defaultMinContextTokens: 0.5 } },
       { events: true, idle: { mode: 'native', defaultEnabled: false, cacheWindowMs: 1000 } },
     ]) expect(PluginAgentSessionCapabilitiesV2Schema.safeParse({ ...sessions, compaction }).success).toBe(false);
+  });
+});
+
+describe('Agent Session controller-workspace declaration', () => {
+  it('offers the controller only for an affirmative declaration', () => {
+    expect(supportsAgentControllerWorkspace(PluginAgentSessionCapabilitiesV2Schema.parse({ ...sessions, controllerWorkspace: true }))).toBe(true);
+    expect(PluginAgentSessionCapabilitiesV2Schema.safeParse({ ...sessions, controllerWorkspace: false }).success).toBe(false);
+    for (const capabilities of [undefined, null, PluginAgentSessionCapabilitiesV2Schema.parse(sessions)]) {
+      expect(supportsAgentControllerWorkspace(capabilities)).toBe(false);
+    }
   });
 });

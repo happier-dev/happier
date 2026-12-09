@@ -420,6 +420,7 @@ export const CLAUDE_PLUGIN = definePlugin({
             cancel: true,
             configuration: true,
             workspaceWrites: 'deny',
+            controllerWorkspace: true,
             catalog: { active: ['skills'] },
             goals: {
               active: {

@@ -899,10 +899,11 @@ describe('executeSpawnSessionRequest', () => {
   });
 
   it.each([
-    { agent: 'workspace', provider: 'codex' },
-    { agent: 'controller', provider: 'codex' },
-    { agent: 'controller', provider: 'claude' },
-  ] as const)('resumes the exact accepted guest checkout in $agent mode with $provider', async ({ agent, provider }) => {
+    { agent: 'workspace', provider: 'codex', declared: false },
+    { agent: 'controller', provider: 'codex', declared: false },
+    { agent: 'controller', provider: 'claude', declared: false },
+    { agent: 'controller', provider: 'claude', declared: true },
+  ] as const)('resumes the accepted guest checkout in $agent mode with $provider (controller support declared=$declared)', async ({ agent, provider, declared }) => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-spawn-in-place-'));
     hoisted.activeServerDir = activeServerDir;
     try {
@@ -914,10 +915,28 @@ describe('executeSpawnSessionRequest', () => {
         const { resolveClaudeControllerWorkspaceToolPolicy } = await import(
           '../../../../../packages/plugins/claude/src/agent/runtime/launchSettings'
         );
+        const owners = { claude: 'happier.agent.claude' };
+        const contributes = createRegistryWithBackendOwners(owners);
+        const contribution = contributes.agentDefinitionsById.get('claude')!;
+        contributes.agentDefinitionsById.set('claude', {
+          ...contribution,
+          richDefinition: {
+            ...contribution.richDefinition,
+            definition: {
+              ...contribution.richDefinition.definition,
+              capabilities: {
+                sessions: {
+                  ...contribution.richDefinition.definition.capabilities.sessions,
+                  ...(declared ? { controllerWorkspace: true as const } : {}),
+                },
+              },
+            },
+          },
+        });
         // Model the admitted Plugin lease while exercising the vendor's actual policy.
         hoisted.acquireAuthoritativePluginRuntimeRegistryLease.mockResolvedValueOnce({
           registry: {
-            ...createAdmittedRuntimeRegistry({ claude: 'happier.agent.claude' }),
+            ...createAdmittedRuntimeRegistry(owners, contributes),
             acquireAgentCatalogEntry: vi.fn(async () => ({
               resolveControllerWorkspaceToolPolicy: resolveClaudeControllerWorkspaceToolPolicy,
             })),
@@ -993,7 +1012,7 @@ describe('executeSpawnSessionRequest', () => {
         organizationPolicy: { status: 'absent' },
         openManagedSessionTarget,
       });
-      if (agent === 'controller' && provider === 'codex') {
+      if (agent === 'controller' && !declared) {
         expect(result).toMatchObject({ type: 'error', errorDetail: { code: 'controller_workspace_agent_unavailable' } });
         expect(openManagedSessionTarget).not.toHaveBeenCalled();
         expect(routeSpawnModeAndWaitForWebhook).not.toHaveBeenCalled();

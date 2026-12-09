@@ -82,6 +82,12 @@ export const PluginAgentSessionCapabilitiesV2Schema = lazyZodSchema(() => z.stri
   functionTools: z.optional(z.literal(true)),
   /** Native filesystem enforcement of configuration.workspaceWrites='deny'. Absence is unsupported. */
   workspaceWrites: z.optional(z.literal('deny')),
+  /**
+   * The Agent can run on a remote workspace's controller while its files, shell and builds stay in the workspace
+   * (`in_place` placement with `agent: 'controller'`). The host honors it only with the Agent's
+   * `sessionStartup.resolveControllerWorkspaceToolPolicy`. Absence is unsupported.
+   */
+  controllerWorkspace: z.optional(z.literal(true)),
   /** Native fork keeps the source workspace and cannot open in a separate allocation. */
   forkWorkspace: z.optional(z.literal('source')),
   compaction: z.optional(PluginAgentSessionCompactionCapabilityV2Schema),
@@ -112,6 +118,13 @@ export function supportsAgentNativeFunctionTools(capabilities: Readonly<{
 }> | null | undefined): boolean {
   return capabilities?.sessions?.functionTools === true
     && capabilities.sessions.open?.includes('create') === true;
+}
+
+/** Whether this Agent can run on a remote workspace's controller (the composer offers "From <controller>"). */
+export function supportsAgentControllerWorkspace(
+  capabilities: Readonly<{ controllerWorkspace?: true }> | null | undefined,
+): boolean {
+  return capabilities?.controllerWorkspace === true;
 }
 
 /** Whether the selected native execution surface can enforce workspace-write denial. */

@@ -25,6 +25,8 @@ import { invalidateVerifiedAgentIsolationMemberReadiness } from '@/daemon/agentI
 import { SESSION_TARGET_PLACEMENT_ENV_KEY, type SessionTargetPlacement } from '@/subprocess/supervision/sessionTargetRelay';
 import { registerManagedWorkspaceTarget, registerSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
 import { readControllerWorkspaceActionToolNames } from '@/daemon/agentRuntime/sessionWorkspaceFileActions';
+import { supportsAgentControllerWorkspace } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
+import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { persistSessionProjectFilesOrigin, retainImplicitManagedProjectFilesOrigin,
     retainManagedGitCheckoutWorkspace, persistSessionManagedGitCheckout } from '@/daemon/sessions/sessionProjectFilesOrigin';
 import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
@@ -1296,6 +1298,9 @@ export async function executeSpawnSessionRequest(
                 return await refuseSpawn(projectSessionTargetLaunchFailure());
             }
             const controllerWorkspaceToolPolicy = controllerWorkspace && catalogAgentId
+                && supportsAgentControllerWorkspace(readAgentSessionCapabilities(
+                    appliedPluginRuntimeLease.registry.contributes.agentDefinitionsById.get(catalogAgentId)?.richDefinition?.definition,
+                ))
                 ? (await appliedPluginRuntimeLease.registry.acquireAgentCatalogEntry?.(catalogAgentId))
                     ?.resolveControllerWorkspaceToolPolicy?.(readControllerWorkspaceActionToolNames())
                 : undefined;
