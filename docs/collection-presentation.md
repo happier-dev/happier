@@ -281,9 +281,10 @@ declared unit, with null points representing gaps. The public SDK exports the
 input and result schemas from `@happier-dev/plugin-sdk/ui`.
 
 A Resource-backed `byline: true` field uses the same demand batch and scalar
-admission. It reads `facts[field.id]` in both placements. If no keyed fact
-exists, a field with a column declaration uses the row's top-level scalar
-and provenance. Collection gives `byline` and `bylineLead` the displayed
+admission in the byline and the column. A declaration with `source.fact`
+reads that named entry from the row's `facts` map. A missing entry displays
+as unknown. A declaration that omits `source.fact` reads the row's top-level
+scalar and provenance. Collection gives `byline` and `bylineLead` the displayed
 `layout.shownColumnKeys` after preferences and width fit. Services uses those
 keys to omit duplicates on the wide byline. The folded Services row keeps its
 shipped facts and appends up to two declared facts in declaration order,
