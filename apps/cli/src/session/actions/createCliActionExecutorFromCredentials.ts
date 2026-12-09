@@ -59,6 +59,7 @@ import { rejectMissingOrArchivedSessionInputV1, requiresMachineAdmissionForSessi
 export { resolveProtectedSessionInputActionTarget } from '@/session/services/sessionInputAdmissionIdentity';
 import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { getActionSpec, hasDeclaredActionDaemonIngress, resolveActionExecutionPlacementForInput, PublicActionIdSchema, SignedRootActionIdSchema, projectSessionSpawnNewApiRequest, SessionSendMessageInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindCallerInput } from '@happier-dev/protocol/actions/actionExecutor';
@@ -1753,6 +1754,11 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         if (!transport.ok) {
           throw createActionExecuteFailureError({ ok: false, errorCode: transport.code, error: transport.code });
         }
+        const snapshotAccess =
+          transport.rawSession.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
+          && readSessionAccessProjectionRoleV1(transport.rawSession) === 'recipient'
+            ? { metadataAuthority: 'shared_editor' as const, accountEncryptionCurrentness: null }
+            : { credentials, accountEncryptionCurrentness: transport.accountEncryptionCurrentness };
         return createServerBackedSessionTranscriptStore({
           token: credentials.token,
           sessionId: transport.sessionId,
@@ -1761,8 +1767,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             reason: 'session-action',
             token: credentials.token,
             sessionId: transport.sessionId,
-            credentials,
-            accountEncryptionCurrentness: transport.accountEncryptionCurrentness,
+            ...snapshotAccess,
             currentMetadataLayoutVersion: transport.rawSession.metadataLayoutVersion ?? 0,
             currentMetadataVersion: versions.sharedMetadataVersion,
             currentAgentStateVersion: versions.agentStateVersion,

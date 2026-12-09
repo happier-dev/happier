@@ -4,6 +4,7 @@ import type { FileBackedTranscriptSessionStore } from '@/api/session/fileBackedT
 import type { SessionTranscriptActionItem } from '@/api/session/sessionTranscriptActionInput';
 import { createSessionTranscriptFollowLeaseRegistry } from '@/api/session/transcriptQueries';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 import { createPluginInvocationServiceBinding } from './factory';
 import { createPluginActionCallerMaterializationFixture } from './actionCaller.testkit';
@@ -22,6 +23,8 @@ vi.mock('@/session/services/resolveSessionTransportContext', () => ({
         sessionId: idOrPrefix,
         mode: 'plain' as const,
         ctx: null,
+        rawSession: createSessionRecordFixture({ id: idOrPrefix, encryptionMode: 'plain' }),
+        accountEncryptionCurrentness: createAccountEncryptionCurrentnessFixture(),
     })),
 }));
 
