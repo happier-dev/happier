@@ -798,8 +798,7 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
     } });
     if (changed.count !== 1) throw new Error('Locked deployment receipt changed during transition');
     if (deliveredTelemetry) {
-        await stampDeploymentTelemetryAssignmentInTx(tx, loaded.row.id, deliveredTelemetry, undefined,
-            pendingVercelTelemetry ? { clearPending: true } : undefined);
+        await stampDeploymentTelemetryAssignmentInTx(tx, loaded.row.id, deliveredTelemetry, undefined, { clearPending: true });
         await publishDeploymentTelemetryMachinesInTx(tx, [deliveredTelemetry.machineId],
             telemetryPublicationAccountIds ? new Map([[deliveredTelemetry.machineId, telemetryPublicationAccountIds]]) : undefined);
     }

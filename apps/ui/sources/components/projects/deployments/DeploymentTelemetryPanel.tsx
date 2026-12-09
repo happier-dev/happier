@@ -657,7 +657,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
       window={{ label: windowTabs.find(entry => entry.id === windowId)?.label ?? '', ms: WINDOW_MS[windowId] }}
       refreshKey={collectorStatus?.pending === 'initial' ? undefined : status?.capabilityLastSampleAt?.events ?? null}
       lifetime={lifetime} createResourceClient={createResourceClient} servingDeploymentId={hostedServingDeploymentId}
-      collectorReadiness={readiness === 'redeploy_required' ? 'redeploy_required' : null}
+      collectorReadiness={waitsForDeploy ? 'redeploy_required' : null}
       endpoint={props.eventsEndpoint} canEditFunnel={environment.capabilities.manage} />
   ) : tab === 'metrics' && reads ? (
     <TelemetryMetrics key={JSON.stringify([lifetime?.scope, environment.id, collectorId])}

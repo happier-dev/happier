@@ -1368,10 +1368,14 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
         if (updated.count !== 1) throw new Error('Locked deployment TargetLink changed during binding CAS');
     }
     // Acknowledged Vercel variables are consumed by a build of this exact Link revision.
+    // Native rotation keeps the serving bearer live until redeploy while marking the current Link pending.
     const pendingTelemetry = !workersLink && linkCandidate && syncAcknowledgement && !firstTelemetryStamp
         && syncAcknowledgement.telemetryTokenHash !== loaded.row.telemetryTokenHash
         ? { telemetryPendingTokenHash: syncAcknowledgement.telemetryTokenHash, telemetryPendingTargetLinkId: linkCandidate.targetLinkId,
             telemetryPendingTargetLinkRevision: linkCandidate.expectedTargetLinkRevision + 1 }
+        : !platformRuntime && telemetryRotated && !telemetryChanged && link && loaded.row.telemetryTokenHash !== null
+            ? { telemetryPendingTokenHash: null, telemetryPendingTargetLinkId: link.id,
+                telemetryPendingTargetLinkRevision: link.revision }
         : !workersCandidate && (telemetryChanged || syncAcknowledgement || (linkCandidate && previousWorkersCandidate))
             ? clearedDeploymentTelemetryPendingAssignment : {};
     const data = { ...deploymentContentReference(input), ...(telemetryChanged ? { telemetryMachineId, telemetryTokenHash: null } : {}),

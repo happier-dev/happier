@@ -8594,19 +8594,40 @@ describe('deployment children retain their controller Action authority', () => {
                     expect(response.statusCode, response.body).toBe(200);
                 }
 
+                const { readDeploymentReadAuthorizationInTx } = await import('@/app/deployments/deploymentReadAuthorization');
+                const { DATABASE_CAPTURE_STATUS_ACTION_ID_V1 } = await import('@happier-dev/database-protocol');
+                const { ACTION_INVOKE_ACTION_ID_V1, parseQualifiedPluginActionId } = await import('@happier-dev/protocol/actions');
+                async function expectAssignmentStamped(machineId: string, expected: boolean) {
+                    const read = await inTx(tx => readDeploymentReadAuthorizationInTx(tx, {
+                        serverIdentityId: serverId, accountId: f.account.id, machineId,
+                        installationId: f.member.installationId, actionId: ACTION_INVOKE_ACTION_ID_V1,
+                        target: { kind: 'machine', machineId }, requestId: crypto.randomUUID(),
+                        authentication,
+                    } as never, {
+                        actionId: ACTION_INVOKE_ACTION_ID_V1,
+                        action: parseQualifiedPluginActionId(DATABASE_CAPTURE_STATUS_ACTION_ID_V1),
+                        telemetryCollector: { serverId, environmentIds: [environmentId] },
+                    }, authentication));
+                    expect(read).toMatchObject({ ok: true, deploymentTelemetryRead: [{ environmentId, assignmentStamped: expected }] });
+                }
+
                 const ownServer = await db.deployment.update({ where: { id: f.receipt.id }, data: { state: 'running' } });
                 await changeBinding(f.environmentRevision, { collector: { machineId: f.member.id }, confirmDelete: true }, f.member.id);
+                await expectAssignmentStamped(f.member.id, false);
                 await settle(ownServer, f.link.revision, oldBearer);
                 await verifyBearer(f.member.id, oldBearer, true);
+                await expectAssignmentStamped(f.member.id, true);
                 await changeBinding(f.environmentRevision + 1, { rotate: true }, f.member.id);
                 await verifyBearer(f.member.id, oldBearer, true);
                 await verifyBearer(f.member.id, newBearer, false);
+                await expectAssignmentStamped(f.member.id, false);
 
                 const redeploy = await db.deployment.create({ data: { ...ownServer, id: crypto.randomUUID(), requestKey: crypto.randomUUID(),
                     actionOperationId: crypto.randomUUID(), ...await f.content('deployment-receipt.v1') } });
                 await settle(redeploy, f.link.revision + 1, newBearer);
                 await verifyBearer(f.member.id, newBearer, true);
                 await verifyBearer(f.member.id, oldBearer, false);
+                await expectAssignmentStamped(f.member.id, true);
 
                 await changeBinding(f.environmentRevision + 2, { collector: { machineId: f.builder.id }, confirmDelete: true }, f.builder.id);
                 await verifyBearer(f.member.id, newBearer, false);

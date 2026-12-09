@@ -61,6 +61,21 @@ export const DeploymentEnvironmentTelemetry = React.memo(function DeploymentEnvi
     const hosted = runtime?.source.kind === 'plugin';
     const activeReceipt = servingReceipt?.deployment.id === activeId ? servingReceipt : null;
     const members = activeReceipt?.content?.machineResults;
+    const managedCredential = detail.content?.bindings.find(binding =>
+        binding.purpose === 'variable' && binding.phase === 'runtime'
+        && binding.managedBy === 'telemetry' && binding.name === 'OTEL_EXPORTER_OTLP_HEADERS'
+        && binding.source.kind === 'secret');
+    const runningBindings = activeReceipt?.content?.ownServer?.approvedInputBasis?.bindings;
+    const runningCredential = runningBindings?.find(binding =>
+        binding.purpose === 'variable' && binding.phase === 'runtime'
+        && binding.name === 'OTEL_EXPORTER_OTLP_HEADERS' && binding.source.kind === 'secret');
+    const managedCredentialPending = detail.secretRevisions.some(member => member.facts.some(fact =>
+        fact.phase === 'runtime' && fact.name === 'OTEL_EXPORTER_OTLP_HEADERS' && fact.status === 'redeploy_required'))
+        || (managedCredential !== undefined && runningBindings !== undefined && (
+            !runningCredential
+            || runningCredential.source.ref !== managedCredential.source.ref
+            || runningCredential.source.resourceRevision !== managedCredential.source.resourceRevision
+        ));
     const sampling = React.useMemo(() => members?.flatMap(member => {
         const version = detail.memberVersions[member.machineId];
         return member.currentDeploymentId === activeId && version?.state === 'active' && !version.uncertain
@@ -80,7 +95,7 @@ export const DeploymentEnvironmentTelemetry = React.memo(function DeploymentEnvi
         appCollectorServices={collectorServices}
         servicesWithoutOtlp={servicesWithoutOtlp}
         hostedServingDeploymentId={hosted ? activeId : undefined}
-        telemetryApplied={hosted ? undefined : activeId === null ? false : members?.some(member =>
+        telemetryApplied={hosted ? undefined : activeId === null || managedCredentialPending ? false : members?.some(member =>
             member.activation === 'succeeded' && member.currentDeploymentId === activeId
             && member.telemetryMachineId === detail.environment.telemetryMachineId && Boolean(member.telemetryTokenHash))}
     />;

@@ -162,13 +162,15 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
             const includeEnvironmentContent = actionId === TELEMETRY_FUNNEL_READ_ACTION_ID_V1
                 || actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1;
             const rows = new Map<string, Parameters<typeof projectDeploymentTelemetryCapabilities>[0]
-                & { projectSourceId: string; revision: number; telemetryTokenHash?: string | null }
+                & { projectSourceId: string; revision: number; telemetryTokenHash?: string | null;
+                    telemetryPendingTokenHash?: string | null; telemetryPendingTargetLinkId?: string | null }
                 & Partial<DeploymentContentReference>>();
             for (const ids of portableQueryChunks({ values: environmentIds, bindingsPerValue: 1, fixedBindings: 1 })) {
                 for (const row of await tx.deploymentEnvironment.findMany({
                     where: { id: { in: [...ids] }, telemetryMachineId: binding.machineId, deletedAt: null },
                     select: { id: true, projectSourceId: true, revision: true,
                         ...deploymentTelemetryCapabilitiesSelect, telemetryTokenHash: includeAssignment,
+                        telemetryPendingTokenHash: includeAssignment, telemetryPendingTargetLinkId: includeAssignment,
                         contentArtifactId: includeEnvironmentContent, contentHeaderVersion: includeEnvironmentContent,
                         contentBodyVersion: includeEnvironmentContent },
                 })) rows.set(row.id, row);
@@ -188,7 +190,8 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                 return { environmentId, revision: row.revision, capabilities: projectDeploymentTelemetryCapabilities(row),
                     ...(contentArtifactId && contentHeaderVersion !== undefined && contentBodyVersion !== undefined
                         ? { environmentContent: { contentArtifactId, contentHeaderVersion, contentBodyVersion } } : {}),
-                    ...(includeAssignment ? { assignmentStamped: typeof row.telemetryTokenHash === 'string' } : {}) };
+                    ...(includeAssignment ? { assignmentStamped: typeof row.telemetryTokenHash === 'string'
+                        && row.telemetryPendingTokenHash === null && row.telemetryPendingTargetLinkId === null } : {}) };
             });
             return facts.every(fact => fact !== null) ? { ok: true, artifactIds: [], deploymentTelemetryRead: facts } : null;
         }

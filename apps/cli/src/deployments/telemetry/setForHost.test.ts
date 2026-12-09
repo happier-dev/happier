@@ -408,7 +408,7 @@ describe('Cloudflare collector exporter', () => {
     expect(invoked).toEqual([]);
   });
 
-  it('retains the admitted personal collector and hosted endpoint on capability-only updates without reading project default', async () => {
+  it.each(['implicit', 'explicit'] as const)('retains the hosted endpoint for an %s selection of the current collector', async selection => {
     const detail = createDeploymentEnvironmentDetailV1();
     detail.environment.owner = { kind: 'account', accountId: 'owner' };
     detail.environment.telemetryMachineId = 'selected';
@@ -495,6 +495,7 @@ describe('Cloudflare collector exporter', () => {
       serverId: 'home',
       environmentId: detail.environment.id,
       expectedRevision: detail.environment.revision,
+      ...(selection === 'explicit' ? { collector: { machineId: 'selected' } } : {}),
       capabilities: { metrics: true },
     }, context);
     expect(result).toMatchObject({ ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1 });

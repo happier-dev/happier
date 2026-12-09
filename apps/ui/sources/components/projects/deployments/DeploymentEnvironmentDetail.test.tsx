@@ -784,6 +784,95 @@ it.each([false, true])('offers the existing telemetry setup for a flagged servin
   } finally { await screen.unmount(); controller.retire(); }
 });
 
+it('shows redeploy pending instead of Receiving after rotating the native telemetry credential until redeploy', async () => {
+  const { AppPresentationPlatformProvider } = await import('@/components/ui/presentation/AppPresentationPlatformProvider');
+  const { TelemetryCaptureFixtureProvider } = await import('@/dev/testkit/fixtures/telemetryCaptureFixtures');
+  const { createDeploymentVariableBindingV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+  const { t } = await import('@/text');
+  const collectorId = 'collector';
+  const previousSecret = {
+    ...createDeploymentVariableBindingV1({
+      phase: 'runtime', name: 'OTEL_EXPORTER_OTLP_HEADERS',
+      source: { kind: 'secret', ref: 'happier:shared-secret:v1:previous-telemetry-secret', resourceRevision: 1 },
+    }),
+    managedBy: 'telemetry' as const,
+    valueFormat: 'otelAuthorizationHeader' as const,
+  };
+  const rotatedSecret = {
+    ...createDeploymentVariableBindingV1({
+      phase: 'runtime', name: 'OTEL_EXPORTER_OTLP_HEADERS',
+      source: { kind: 'secret', ref: 'happier:shared-secret:v1:rotated-telemetry-secret', resourceRevision: 1 },
+    }),
+    managedBy: 'telemetry' as const,
+    valueFormat: 'otelAuthorizationHeader' as const,
+  };
+  const baseDetail = environmentDetailForHome({ environment: environmentHeaderForHome({ telemetryMachineId: collectorId }) });
+  const detail = {
+    ...baseDetail,
+    content: { ...baseDetail.content, bindings: [rotatedSecret] },
+  };
+  const servingId = detail.targetLinks.find(row => row.targetLink.id === detail.environment.runtimeTargetLinkId)?.targetLink.activeDeploymentId;
+  if (!servingId) throw new Error('Expected a serving receipt in the fixture');
+  const fixture = createDeploymentReceiptDetailV1();
+  if (fixture.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
+  const makeReceipt = (deploymentId: string, binding: typeof previousSecret, tokenHash: string) => createDeploymentReceiptDetailV1({
+    deployment: { ...fixture.deployment, id: deploymentId },
+    content: {
+      ...fixture.content,
+      machineResults: fixture.content.machineResults.map(member => ({
+        ...member, activation: 'succeeded', currentDeploymentId: deploymentId,
+        telemetryMachineId: collectorId, telemetryTokenHash: tokenHash,
+      })),
+      ownServer: {
+        approvedInputBasis: {
+          v: 1, environmentId: detail.environment.id, environmentRevision: detail.environment.revision,
+          targetLinkId: fixture.deployment.targetLinkId, targetLinkRevision: 1, sourceIntent: fixture.content.sourceIntent,
+          manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1',
+          services: ['app'], profiles: [], members: [{ machineId: 'machine-a', installationId: 'installation-a' }],
+          bindings: [binding], images: fixture.content.images,
+        },
+      },
+    },
+  });
+  const preRedeploy = makeReceipt(servingId, previousSecret, 'a'.repeat(64));
+  const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+  const source = { kind: 'environment', serverId: scope.serverId, environmentId: detail.environment.id };
+  const invoke = vi.fn(async ({ actionId }: { actionId: string }) => actionId.endsWith('/capture/status')
+    ? { ok: true, source, coverage: { lostObservations: 0, reason: null }, lastReceivedAt: 1_700_000_000_000 }
+    : { ok: true, source, items: [] });
+  const receivingText = t('deploymentTelemetry.recording.receiving', {
+    time: new Intl.DateTimeFormat('en', { hour: 'numeric', minute: '2-digit' }).format(1_700_000_000_000),
+  });
+
+  // Before redeploy: serving receipt still holds the pre-rotation credential on the same collector.
+  const before = controllerFor({ detail, receipt: preRedeploy });
+  const screenBefore = await renderScreen(<AppPresentationPlatformProvider><TelemetryCaptureFixtureProvider invoke={invoke}>
+    <DeploymentEnvironmentDetail controller={before.controller} environmentId={detail.environment.id} demand={shown}
+      accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null} review={noReview}
+      onOpenReceipt={() => {}} lifetime={lifetime} />
+    </TelemetryCaptureFixtureProvider></AppPresentationPlatformProvider>);
+  try {
+    await selectEnvironmentTab(screenBefore, 'telemetry');
+    await waitForContent(screenBefore, 'project-deployments.telemetry.collector');
+    expect(screenBefore.getTextContent()).toContain(t('deploymentTelemetry.recording.nextDeploy'));
+    expect(screenBefore.getTextContent()).not.toContain(receivingText);
+  } finally { await screenBefore.unmount(); before.controller.retire(); }
+
+  // After redeploy: serving receipt holds the rotated credential on the same collector.
+  const redeployed = makeReceipt(servingId, rotatedSecret, 'b'.repeat(64));
+  const after = controllerFor({ detail, receipt: redeployed });
+  const screenAfter = await renderScreen(<AppPresentationPlatformProvider><TelemetryCaptureFixtureProvider invoke={invoke}>
+    <DeploymentEnvironmentDetail controller={after.controller} environmentId={detail.environment.id} demand={shown}
+      accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null} review={noReview}
+      onOpenReceipt={() => {}} lifetime={lifetime} />
+    </TelemetryCaptureFixtureProvider></AppPresentationPlatformProvider>);
+  try {
+    await selectEnvironmentTab(screenAfter, 'telemetry');
+    await waitForHomeGovernance(() => expect(screenAfter.getTextContent()).toContain(receivingText));
+    expect(screenAfter.getTextContent()).not.toContain(t('deploymentTelemetry.recording.nextDeploy'));
+  } finally { await screenAfter.unmount(); after.controller.retire(); }
+});
+
 it.each([true, false])('shows app-controlled telemetry only for a serving member (serving: %s)', async current => {
   const { AppPresentationPlatformProvider } = await import('@/components/ui/presentation/AppPresentationPlatformProvider');
   const { ModalProvider } = await import('@/modal');
