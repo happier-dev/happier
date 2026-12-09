@@ -7,6 +7,7 @@ import { createExpoRouterMock } from './testkit/mocks/router';
 const { module: routerModule } = createExpoRouterMock();
 
 export const Redirect = routerModule.Redirect;
+export const Slot = routerModule.Slot;
 export const Link = routerModule.Link;
 export const Stack = routerModule.Stack;
 export const useRouter = routerModule.useRouter;

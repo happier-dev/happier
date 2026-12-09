@@ -53,6 +53,7 @@ export function createExpoRouterMock(options: ExpoRouterMockOptions = {}) {
         },
         module: {
             Redirect: (props: Record<string, unknown>) => React.createElement('Redirect', props),
+            Slot: runtime.module.Slot,
             Link: runtime.module.Link as any,
             Stack: runtime.module.Stack,
             useRouter: runtime.module.useRouter,

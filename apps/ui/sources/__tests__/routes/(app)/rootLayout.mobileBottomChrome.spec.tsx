@@ -1,4 +1,5 @@
 import React from 'react';
+import { act } from 'react-test-renderer';
 import { MobileBottomChromeHost } from '@/components/navigation/mobile/chrome/MobileBottomChromeHost';
 import { AuthenticatedAppRuntimeMounts } from '@/components/appShell/runtime/AuthenticatedAppRuntimeMounts';
 import { DesktopMainWindowRuntimes } from '@/desktop/DesktopMainWindowRuntimes';
@@ -65,6 +66,7 @@ describe('RootLayout mobile bottom chrome wiring', () => {
     it('renders the mobile bottom chrome host after the stack so only its capsule wins pointer hit-testing', async () => {
         const RootLayout = (await import('@/app/(app)/_layout')).default;
         const screen = await renderRootLayoutRoute(RootLayout);
+        await act(async () => { await vi.dynamicImportSettled(); });
 
         const stack = screen.tree.findByType('Stack' as never);
         const mobileChrome = screen.tree.findByType(MobileBottomChromeHost.type);
@@ -92,13 +94,15 @@ describe('RootLayout mobile bottom chrome wiring', () => {
         const screen = await renderRootLayoutRoute(RootLayout);
 
         expect(screen.tree.findAllByType(AuthenticatedAppRuntimeMounts.type)).toHaveLength(0);
-        expect(screen.tree.findAllByType('Stack' as never)).toHaveLength(1);
+        expect(screen.tree.findAllByType('Slot' as never)).toHaveLength(1);
+        expect(screen.tree.findAllByType('Stack' as never)).toHaveLength(0);
     });
 
     it('keeps the desktop main window\'s tray and Quit handoff mounted in the main window, never in an overlay window (R13C-F3)', async () => {
         hoistedState.desktopHost = true;
         const RootLayout = (await import('@/app/(app)/_layout')).default;
         const screen = await renderRootLayoutRoute(RootLayout);
+        await act(async () => { await vi.dynamicImportSettled(); });
         expect(screen.tree.findAllByType(DesktopMainWindowRuntimes)).toHaveLength(1);
 
         await screen.unmount();

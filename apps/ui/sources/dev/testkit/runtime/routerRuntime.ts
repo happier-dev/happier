@@ -268,6 +268,7 @@ export function createExpoRouterRuntime(
         resetParams,
         module: {
             Redirect: (props: Record<string, unknown>) => React.createElement('Redirect', props),
+            Slot: (props: Record<string, unknown>) => React.createElement('Slot', props),
             Link: 'Link' as unknown,
             Stack: Object.assign(
                 function Stack(props: { children?: React.ReactNode }) {
