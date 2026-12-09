@@ -15,7 +15,9 @@ import type { SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
-import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import { DesignWorkV1Schema, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import { DESIGN_FRAME_PRESETS } from '../../artifacts/designFramePresets.js';
+import { createPresetDesignWork } from './designNativeActions.js';
 import { DESIGN_STUDIO_ID } from '../designPage.js';
 import { renderSurface as renderHome } from './DesignHomeSurface.js';
 
@@ -102,6 +104,14 @@ async function mountHome(rows: readonly Record<string, unknown>[]) {
 }
 
 describe('DESIGN-C2 unified 7-starter and initial preset entry flow', () => {
+  it('creates a schema-valid Work with its preset frame reachable from the root', () => {
+    for (const preset of DESIGN_FRAME_PRESETS) {
+      const work = DesignWorkV1Schema.parse(createPresetDesignWork(preset.id));
+      expect(work.nodes[work.roots[0]!]!.children).toContain('frame-1');
+      expect(work.frames['frame-1']!.viewportId).toBe(preset.id);
+    }
+  });
+
   it('exposes all 7 starters on empty Home and creates an Instagram feed portrait Work only after choosing the preset', async () => {
     const view = await mountHome([]);
     const body = view.text();

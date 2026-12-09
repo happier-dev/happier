@@ -62,9 +62,9 @@ export function createPresetDesignWork(presetId: DesignFramePresetId): DesignWor
   return {
     v: 1,
     kind: 'design_work.v1',
-    rootIds: ['page-1'],
+    roots: ['page-1'],
     nodes: {
-      'page-1': { kind: 'page', title: 'Page 1', children: ['frame-1'] },
+      'page-1': { kind: 'screen', title: 'Page 1', children: ['frame-1'] },
       'frame-1': { kind: 'frame', title: preset.name, children: [] },
     },
     frames: {
