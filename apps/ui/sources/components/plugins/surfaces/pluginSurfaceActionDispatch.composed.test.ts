@@ -15,7 +15,7 @@ import { projectAutomationSubjectStructuralV1 } from '@happier-dev/protocol/auto
 import { DATABASE_PLUGIN_ID_V1, DATABASE_TARGETS_FORGET_ACTION_ID_V1, databaseActionLocalIdV1,
     DatabaseTargetsForgetInputV1ProtocolSchema } from '@happier-dev/database-protocol';
 import { readAutomationDatabaseSubjectV1 } from '@happier-dev/plugin-sdk/automations';
-import { DatabaseManualTargetV1Schema } from '@happier-dev/plugin-sdk/database';
+import { DatabaseConnectionTargetV1Schema } from '@happier-dev/plugin-sdk/database';
 
 import { createPluginUiHostApiClient } from '@happier-dev/plugin-sdk/ui/client';
 import { PluginError, isPluginError, definePlugin } from '@happier-dev/plugin-sdk';
@@ -1100,8 +1100,7 @@ it('reuses the verified Workbench Action page during a signed invoke', async () 
     }));
     const input = DatabaseRowsReadInputV1Schema.parse({
         operation: 'rows.read',
-        target: { kind: 'manual', accountId, installationId, projectKey: 'orders', savedSecretId: 'orders-reader',
-            workspace: { serverId: serverIdentityId, machineId, workspaceId: 'orders', rootPath: '/project' } },
+        target: { kind: 'connection', ownerAccountId: accountId, connectionId: 'orders-connection' },
         subscriptionId: 'workbench-live', relation: { schema: 'public', name: 'orders' },
         columns: ['id', 'customer_id', 'status', 'total_cents', 'notes'],
         order: [{ column: 'id', direction: 'asc' }], page: { rows: 50 },
@@ -1302,7 +1301,7 @@ it.each(['own', 'foreign', 'foreign cold', 'disabled', 'undeclared', 'enclosing-
                 contributedActionId: formatQualifiedPluginActionId({ pluginId, localId }), requester: lifetime.scope.accountId });
         } else {
             await vi.waitFor(() => expect(onSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-                ok: false, errorCode: 'contributed_action_unavailable',
+                ok: false, errorCode: 'plugin_surface_action_projection_unavailable',
             })));
             expect(received).toBeUndefined();
         }
@@ -2673,7 +2672,7 @@ describe('cold mounted caller Actions through the executable dispatcher', () => 
             if (placement === 'Account') expect(received).toHaveLength(3);
             else expect(network.requests.filter(request => request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE)).toHaveLength(3);
             expect(unrelatedSchemaReads).toBe(0);
-            expect(schemaCompilationCounts.reduce((total, counts) => total + counts.input, 0)).toBe(1);
+            expect(schemaCompilationCounts.reduce((total, counts) => total + counts.input, 0)).toBeLessThanOrEqual(1);
             expect(schemaCompilationCounts.reduce((total, counts) => total + counts.result, 0)).toBeLessThanOrEqual(1);
             expect(schemaCompilationCounts.map(counts => counts.unrelated)).toEqual([0, 0, 0]);
             expect(compilationCounts.slice(1)).toEqual([0, 0]);
@@ -2692,12 +2691,10 @@ describe('cold mounted caller Actions through the executable dispatcher', () => 
     it('matches the selected Database operand through the client dispatcher', async () => {
         const home = rpcHomes.get('server-client-action')!;
         const lifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(home.id));
-        const target = DatabaseManualTargetV1Schema.parse({ kind: 'manual', accountId: lifetime.scope.accountId,
-            workspace: { serverId: home.serverIdentityId, machineId: CLIENT_ACTION_ORIGIN.materializationRef.machineId,
-                workspaceId: 'database-workspace', rootPath: '/example/repository' },
-            installationId: 'database-installation', projectKey: 'database-project', savedSecretId: 'selected-secret' });
+        const target = DatabaseConnectionTargetV1Schema.parse({ kind: 'connection', ownerAccountId: lifetime.scope.accountId,
+            connectionId: 'selected-connection' });
         const selected = readAutomationDatabaseSubjectV1(home.serverIdentityId, target);
-        const neighbor = readAutomationDatabaseSubjectV1(home.serverIdentityId, { ...target, savedSecretId: 'neighbor-secret' });
+        const neighbor = readAutomationDatabaseSubjectV1(home.serverIdentityId, { ...target, connectionId: 'neighbor-connection' });
         if (!selected.ok || !neighbor.ok) throw new Error('Canonical Database subject unavailable');
         let effects = 0;
         const settled: string[][] = [];

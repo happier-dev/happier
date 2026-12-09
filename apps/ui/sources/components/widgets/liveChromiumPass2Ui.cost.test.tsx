@@ -25,8 +25,9 @@ describe('W19-A live Chromium UI pass 2 cost contracts', () => {
             },
         };
         const paint = vi.fn();
+        let motion: Parameters<typeof useGlyphClock>[0] = null;
         function Clock() {
-            useGlyphClock(null, 'still', paint, false, viewport, false);
+            useGlyphClock(motion, 'still', paint, false, viewport, false);
             return null;
         }
         const screen = await renderScreen(
@@ -44,7 +45,7 @@ describe('W19-A live Chromium UI pass 2 cost contracts', () => {
             });
             expect(paint).toHaveBeenCalledTimes(1);
 
-            // Real visibility transition (all -> hidden -> all) still repaints once upon returning visible.
+            // Returning visible retains the identical still sample without another paint.
             await act(async () => {
                 state = 'hidden';
                 listeners.forEach(listener => listener());
@@ -54,7 +55,13 @@ describe('W19-A live Chromium UI pass 2 cost contracts', () => {
                 state = 'all';
                 listeners.forEach(listener => listener());
             });
+            expect(paint).toHaveBeenCalledTimes(1);
+
+            // A changed sample after returning visible must reach the painter.
+            motion = { kind: 'sequence', readTimeS: () => 1, continues: () => false };
+            await screen.update(<PluginSurfaceFocusEligibilityProvider active={true}><Clock /></PluginSurfaceFocusEligibilityProvider>);
             expect(paint).toHaveBeenCalledTimes(2);
+            expect(paint).toHaveBeenLastCalledWith(1, 0);
         } finally {
             await screen.unmount();
         }

@@ -566,9 +566,8 @@ describe('plugin private presentation carrier in BaseModal', () => {
             await act(async () => {
                 menuTrigger?.click();
             });
-            const menu = document.querySelector<HTMLElement>('[role="menu"]');
-            const menuItem = menu?.querySelector<HTMLButtonElement>('[role="menuitem"]');
-            expect(menu).not.toBeNull();
+            // The host renders public Menu rows through the shared DropdownMenu.
+            const menuItem = document.querySelector<HTMLElement>('[data-testid="dropdown-option-refresh"][role="button"]');
             expect(menuItem).not.toBeNull();
             expect(document.activeElement).toBe(menuItem);
             await act(async () => {
@@ -582,7 +581,7 @@ describe('plugin private presentation carrier in BaseModal', () => {
                 menuTrigger?.click();
                 await Promise.resolve();
             });
-            expect(document.querySelector('[role="menu"]')).not.toBeNull();
+            expect(document.querySelector('[data-testid="dropdown-option-refresh"][role="button"]')).not.toBeNull();
             await act(async () => {
                 outsideTarget.focus();
                 outsideTarget.dispatchEvent(new MouseEvent('pointerdown', {
@@ -599,7 +598,9 @@ describe('plugin private presentation carrier in BaseModal', () => {
                 selfCheckAction?.click();
                 await Promise.resolve();
             });
-            expect(executeActionSpy).toHaveBeenCalledWith(INSPECTOR_SELF_CHECK_ACTION_ID, undefined, undefined);
+            expect(executeActionSpy).toHaveBeenCalledWith(INSPECTOR_SELF_CHECK_ACTION_ID, undefined, {
+                onIssued: expect.any(Function),
+            });
 
             const listedBeforeContextSelection = countActionCalls(executeActionSpy, 'plugins.list');
             await act(async () => {
@@ -608,10 +609,10 @@ describe('plugin private presentation carrier in BaseModal', () => {
                     cancelable: true,
                 }));
             });
-            const contextMenu = document.querySelector<HTMLElement>('[role="menu"]');
-            expect(contextMenu).not.toBeNull();
+            const contextMenuItem = document.querySelector<HTMLElement>('[data-testid="dropdown-option-refresh"][role="button"]');
+            expect(contextMenuItem).not.toBeNull();
             await act(async () => {
-                contextMenu?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.click();
+                contextMenuItem?.click();
                 await Promise.resolve();
             });
             expect(countActionCalls(executeActionSpy, 'plugins.list')).toBeGreaterThan(listedBeforeContextSelection);
@@ -649,32 +650,45 @@ describe('plugin private presentation carrier in BaseModal', () => {
 
             const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
             const portalHost = document.querySelector<HTMLElement>('[data-happy-modal-portal-host]');
-            const menu = document.querySelector<HTMLElement>('[role="menu"]');
-            const menuItem = menu?.querySelector<HTMLButtonElement>('[role="menuitem"]');
+            const menuItem = document.querySelector<HTMLElement>('[data-testid="dropdown-option-refresh"][role="button"]');
 
             expect(dialog).not.toBeNull();
-            expect(portalHost?.contains(menu ?? null)).toBe(true);
+            expect(portalHost?.contains(menuItem ?? null)).toBe(true);
             expect(dialog?.contains(menuItem ?? null)).toBe(true);
             expect(trigger).not.toBeNull();
             expect(menuItem).not.toBeNull();
 
             expect(document.activeElement).toBe(menuItem);
 
-            // The actual Inspector has focusable controls after this trigger,
-            // so a browser normally advances there first. Focus the shell's
-            // final button to exercise the modal's boundary logic directly:
-            // its dynamically opened portal must be the first trapped target.
+            // Moving to a shell control dismisses the dropdown through its real
+            // focus-out owner before the modal's next keyboard interaction.
             const lastFocusable = Array.from(dialog?.querySelectorAll<HTMLButtonElement>('button:not([disabled])') ?? []).at(-1);
             expect(lastFocusable).toBeDefined();
+            expect(portalHost?.contains(lastFocusable ?? null)).toBe(false);
             await act(async () => {
                 lastFocusable?.focus();
-                document.dispatchEvent(new KeyboardEvent('keydown', {
+            });
+            expect(menuItem?.isConnected).toBe(false);
+            expect(document.activeElement).toBe(lastFocusable);
+
+            await act(async () => {
+                trigger?.click();
+            });
+            const reopenedMenuItem = document.querySelector<HTMLElement>('[data-testid="dropdown-option-refresh"][role="button"]');
+            expect(reopenedMenuItem).not.toBeNull();
+            expect(document.activeElement).toBe(reopenedMenuItem);
+
+            // The portal is the first trapped target. Reverse Tab from it must
+            // wrap to the shell's final control, preserving modal containment.
+            await act(async () => {
+                reopenedMenuItem?.dispatchEvent(new KeyboardEvent('keydown', {
                     key: 'Tab',
+                    shiftKey: true,
                     bubbles: true,
                     cancelable: true,
                 }));
             });
-            expect(document.activeElement).toBe(menuItem);
+            expect(document.activeElement).toBe(lastFocusable);
             expect(dialog?.contains(document.activeElement)).toBe(true);
             expect(document.activeElement).not.toBe(background);
         } finally {
