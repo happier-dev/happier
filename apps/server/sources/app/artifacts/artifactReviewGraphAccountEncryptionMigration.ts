@@ -1,13 +1,13 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { Prisma as PrismaTypes } from '@prisma/client';
 import { ArtifactReviewGraphAccountEncryptionMigrationV1Schema, type ArtifactReviewGraphAccountEncryptionMigrationV1 } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
-import { BoundReviewCommentEventSensitiveEnvelopeV1Schema, openReviewCommentSensitiveEnvelopeV1, openReviewCommentEventSensitiveEnvelopeV1 } from '@happier-dev/protocol/reviews/comments/content';
+import { openReviewCommentSensitiveEnvelopeV1, openReviewCommentEventSensitiveEnvelopeV1 } from '@happier-dev/protocol/reviews/comments/content';
 import { openReviewVerdictContentV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import type { StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import type { Tx } from '@/storage/inTx';
 import { prismaRuntime as Prisma } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { isReviewCommentCanonicalSensitiveLayout, buildStoredReviewCommentFromStorageRow, buildReviewCommentStoredEventFromStorageRow,
+import { buildStoredReviewCommentFromStorageRow, buildReviewCommentStoredEventFromStorageRow,
     type ReviewCommentMigrationStorageCommentRow, type ReviewCommentMigrationStorageEventRow } from '@/app/reviews/comments/accountEncryptionMigrationPersistence';
 
 type Graph = ArtifactReviewGraphAccountEncryptionMigrationV1;
@@ -31,24 +31,26 @@ export async function readArtifactReviewGraphsInTx(tx: Tx, rows: readonly Artifa
     }
     const eventsByComment = new Map<string, Graph['comments'][number]['events']>();
     for (const row of events) {
-        BoundReviewCommentEventSensitiveEnvelopeV1Schema.parse(JSON.parse(row.event_envelope_json));
-        const item = buildReviewCommentStoredEventFromStorageRow(row);
+        const item = buildReviewCommentStoredEventFromStorageRow(row, { requireBoundEnvelope: true });
         const list = eventsByComment.get(row.comment_id) ?? [];
         list.push({ event: item.event, sensitiveEnvelope: item.sensitiveEnvelope });
         eventsByComment.set(row.comment_id, list);
     }
-    const graphs = new Map<string, Graph>();
+    const rawGraphs = new Map<string, { comments: Graph['comments']; verdicts: readonly unknown[] }>();
     for (const row of rows) {
         if (!row.reviewComments?.length && !row.reviewVerdicts?.length) continue;
-        graphs.set(row.id, ArtifactReviewGraphAccountEncryptionMigrationV1Schema.parse({ comments: [], verdicts: [...row.reviewVerdicts ?? []] }));
+        rawGraphs.set(row.id, { comments: [], verdicts: [...row.reviewVerdicts ?? []] });
     }
     for (const row of comments) {
-        const graph = row.review_id && graphs.get(row.review_id);
+        const graph = row.review_id ? rawGraphs.get(row.review_id) : undefined;
         if (!graph) throw new Error('review_comment_migration_inventory_mismatch');
-        if (!isReviewCommentCanonicalSensitiveLayout(row)) throw new Error('review_comment_legacy_sensitive_layout');
         graph.comments.push({ stored: buildStoredReviewCommentFromStorageRow(row), events: eventsByComment.get(row.id) ?? [] });
     }
-    return new Map([...graphs].map(([id, graph]) => [id, ArtifactReviewGraphAccountEncryptionMigrationV1Schema.parse(graph)]));
+    const graphs = new Map<string, Graph>();
+    for (const [id, graph] of rawGraphs) {
+        graphs.set(id, ArtifactReviewGraphAccountEncryptionMigrationV1Schema.parse(graph));
+    }
+    return graphs;
 }
 
 function identities(graph: Graph) {
@@ -89,21 +91,66 @@ export async function artifactReviewGraphReplacementValid(reviewId: string, sour
 /** The Account transition fence holds the validated graph stable through the parent CAS and these writes. */
 export async function writeArtifactReviewGraphInTx(tx: Tx, reviewId: string, source: Graph, target: Graph): Promise<void> {
     const conflict = () => { throw new Error('review_comment_migration_inventory_mismatch'); };
+    if (source.comments.length !== target.comments.length || source.verdicts.length !== target.verdicts.length) {
+        conflict();
+    }
+    const commentUpdates = source.comments.map((item, index) => {
+        const next = target.comments[index]!;
+        const stored = item.stored;
+        return {
+            id: stored.structural.id,
+            serverRevision: stored.structural.serverRevision,
+            bodyVersion: stored.structural.bodyVersion,
+            expectedBodyEnvelopeJson: JSON.stringify(stored.sensitiveEnvelope),
+            nextBodyEnvelopeJson: JSON.stringify(next.stored.sensitiveEnvelope),
+        };
+    });
+    // CASE uses 2 binds per row; the exact CAS predicate uses 4 binds per row; review_id is 1 fixed bind.
+    for (const chunk of portableQueryChunks({ values: commentUpdates, bindingsPerValue: 6, fixedBindings: 1 })) {
+        const affected = await tx.$executeRaw(Prisma.sql`
+            UPDATE review_comments
+            SET body_envelope_json = CASE id ${Prisma.join(chunk.map(entry =>
+                Prisma.sql`WHEN ${entry.id} THEN ${entry.nextBodyEnvelopeJson}`), ' ')} END
+            WHERE review_id = ${reviewId}
+                AND (${Prisma.join(chunk.map(entry => Prisma.sql`
+                    (id = ${entry.id} AND server_revision = ${entry.serverRevision}
+                        AND body_version = ${entry.bodyVersion}
+                        AND body_envelope_json = ${entry.expectedBodyEnvelopeJson})`), ' OR ')})
+        `);
+        if (affected !== chunk.length) conflict();
+    }
+    const eventUpdates: Array<Readonly<{
+        eventId: string;
+        commentId: string;
+        expectedEventEnvelopeJson: string;
+        nextEventEnvelopeJson: string;
+    }>> = [];
     for (let index = 0; index < source.comments.length; index++) {
         const item = source.comments[index]!;
         const next = target.comments[index]!;
-        const stored = item.stored;
-        const updated = await tx.reviewComment.updateMany({ where: { reviewId, id: stored.structural.id,
-            serverRevision: stored.structural.serverRevision, bodyVersion: stored.structural.bodyVersion,
-            bodyEnvelopeJson: JSON.stringify(stored.sensitiveEnvelope) }, data: { bodyEnvelopeJson: JSON.stringify(next.stored.sensitiveEnvelope) } });
-        if (updated.count !== 1) conflict();
+        if (item.events.length !== next.events.length) conflict();
+        const commentId = item.stored.structural.id;
         for (let eventIndex = 0; eventIndex < item.events.length; eventIndex++) {
             const event = item.events[eventIndex]!;
-            const replaced = await tx.reviewCommentEvent.updateMany({ where: { eventId: event.event.eventId,
-                commentId: stored.structural.id, eventEnvelopeJson: JSON.stringify(event.sensitiveEnvelope) },
-                data: { eventEnvelopeJson: JSON.stringify(next.events[eventIndex]!.sensitiveEnvelope) } });
-            if (replaced.count !== 1) conflict();
+            eventUpdates.push({
+                eventId: event.event.eventId,
+                commentId,
+                expectedEventEnvelopeJson: JSON.stringify(event.sensitiveEnvelope),
+                nextEventEnvelopeJson: JSON.stringify(next.events[eventIndex]!.sensitiveEnvelope),
+            });
         }
+    }
+    // CASE uses 2 binds per event; the exact CAS predicate uses 3 binds per event.
+    for (const chunk of portableQueryChunks({ values: eventUpdates, bindingsPerValue: 5, fixedBindings: 0 })) {
+        const affected = await tx.$executeRaw(Prisma.sql`
+            UPDATE review_comment_events
+            SET event_envelope_json = CASE event_id ${Prisma.join(chunk.map(entry =>
+                Prisma.sql`WHEN ${entry.eventId} THEN ${entry.nextEventEnvelopeJson}`), ' ')} END
+            WHERE ${Prisma.join(chunk.map(entry => Prisma.sql`
+                (event_id = ${entry.eventId} AND comment_id = ${entry.commentId}
+                    AND event_envelope_json = ${entry.expectedEventEnvelopeJson})`), ' OR ')}
+        `);
+        if (affected !== chunk.length) conflict();
     }
     for (let index = 0; index < source.verdicts.length; index++) {
         const item = source.verdicts[index]!;

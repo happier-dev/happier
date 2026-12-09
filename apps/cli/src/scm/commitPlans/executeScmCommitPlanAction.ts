@@ -66,23 +66,35 @@ async function applyRemaining(input: Readonly<{ store: ScmCommitPlanResultStore;
       steps: result.application!.steps.map((step, index) => index === result.application!.nextGroupIndex
         ? { ...step, state: 'not_published', errorCode: 'selection_conflict', error: error instanceof Error ? error.message : 'Selection cannot be materialized' } : step) }));
   }
+  const planGroupsById = new Map(plan.groups.map((group) => [group.id, group]));
+  const filePathsByOccurrenceId = new Map<string, readonly string[]>();
+  for (const file of comparison.inventory.files) {
+    const filePaths = file.previousPath ? [file.path, file.previousPath] : [file.path];
+    for (const occurrence of file.occurrences) {
+      filePathsByOccurrenceId.set(occurrence.id, filePaths);
+    }
+  }
+  let materializedStepsByGroupId = new Map(materialized.steps.map((candidate) => [candidate.groupId, candidate]));
   let expectedSourceTree = comparison.endpoints.after!;
   // Retained hook amendments are exact tree deltas. Reconstruct them before admitting any later step.
-  for (const step of initialApplication.steps) {
-    if ((step.state === 'published' || initialApplication.steps[initialApplication.nextGroupIndex] === step)
+  for (let stepIndex = 0; stepIndex < initialApplication.steps.length; stepIndex += 1) {
+    const step = initialApplication.steps[stepIndex]!;
+    if ((step.state === 'published' || stepIndex === initialApplication.nextGroupIndex)
       && step.acceptedHookTreeOid && step.targetTreeOid) {
-      const stepIndex = initialApplication.steps.indexOf(step);
       await validateScmCommitPlanHookSelections({ cwd: scope.cwd, comparison, originalTreeOid: step.targetTreeOid,
         acceptedHookTreeOid: step.acceptedHookTreeOid, remainingSteps: materialized.steps.slice(stepIndex + 1).map((candidate) => ({
-          ...candidate, changeRefs: plan.groups.find((group) => group.id === candidate.groupId)!.changeRefs,
+          ...candidate, changeRefs: planGroupsById.get(candidate.groupId)!.changeRefs,
         })) });
       expectedSourceTree = (await mergeScmCommitPlanHookTree({ cwd: scope.cwd, originalTreeOid: step.targetTreeOid,
         acceptedHookTreeOid: step.acceptedHookTreeOid, targetTreeOid: expectedSourceTree })).targetTreeOid;
-      if (step.state === 'published') materialized = { ...materialized, steps: await Promise.all(materialized.steps.map(async (candidate, index) => ({ ...candidate,
-        targetTreeOid: index < stepIndex ? candidate.targetTreeOid
-          : candidate.groupId === step.groupId ? step.acceptedHookTreeOid!
-          : (await mergeScmCommitPlanHookTree({ cwd: scope.cwd, originalTreeOid: step.targetTreeOid!,
-            acceptedHookTreeOid: step.acceptedHookTreeOid!, targetTreeOid: candidate.targetTreeOid })).targetTreeOid }))) };
+      if (step.state === 'published') {
+        materialized = { ...materialized, steps: await Promise.all(materialized.steps.map(async (candidate, index) => ({ ...candidate,
+          targetTreeOid: index < stepIndex ? candidate.targetTreeOid
+            : candidate.groupId === step.groupId ? step.acceptedHookTreeOid!
+            : (await mergeScmCommitPlanHookTree({ cwd: scope.cwd, originalTreeOid: step.targetTreeOid!,
+              acceptedHookTreeOid: step.acceptedHookTreeOid!, targetTreeOid: candidate.targetTreeOid })).targetTreeOid }))) };
+        materializedStepsByGroupId = new Map(materialized.steps.map((candidate) => [candidate.groupId, candidate]));
+      }
     }
   }
   while (true) {
@@ -97,22 +109,29 @@ async function applyRemaining(input: Readonly<{ store: ScmCommitPlanResultStore;
     // Interrupted in-flight writer admission is unresolved, never replayed by accept/recover.
     if (step.state === 'writing' || step.state === 'unknown') return store.mutateApplication(scope, (result) => ({
       ...result.application!, status: 'unknown', reason: 'outcome_unknown' }));
-    const group = plan.groups.find((candidate) => candidate.id === step.groupId)!;
+    const group = planGroupsById.get(step.groupId)!;
     const expectedParent = index === 0 ? application.acceptance.expectedHeadOid : application.steps[index - 1]?.commitSha;
     if (expectedParent === undefined) return failure('application_unavailable', 'The preceding commit has no verified publication.');
     const expectedIndexTreeOid = index === 0 ? materialized.indexTreeOid : application.steps[index - 1]?.publication?.indexTreeOid;
     if (!expectedIndexTreeOid) return store.mutateApplication(scope, (result) => ({ ...result.application!,
       status: 'failed', reason: 'staging_conflict', steps: result.application!.steps.map((entry, position) => position === index
         ? { ...entry, state: 'not_published', error: 'The previous publication has no verified reconciled index. Capture a fresh pending proposal before continuing.' } : entry) }));
-    const remainingRefs = new Set(plan.groups.slice(index).flatMap((candidate) => candidate.changeRefs));
-    const paths = [...new Set(comparison.inventory.files.filter((file) => file.occurrences.some((occurrence) => remainingRefs.has(occurrence.id)))
-      .flatMap((file) => [file.path, ...(file.previousPath ? [file.previousPath] : [])]))];
     const observedSourceTree = await captureScmPendingTree(scope.cwd);
-    const sourceCheck = await readGitComparisonFiles({ cwd: scope.cwd, before: expectedSourceTree, after: observedSourceTree });
-    if (!sourceCheck?.enumerationComplete || sourceCheck.files.some((file) => paths.includes(file.path) || (file.previousPath && paths.includes(file.previousPath)))) {
-      return store.mutateApplication(scope, (result) => ({ ...result.application!, status: 'failed', reason: 'source_changed' }));
+    if (observedSourceTree !== expectedSourceTree) {
+      const paths = new Set<string>();
+      for (let remainingIndex = index; remainingIndex < plan.groups.length; remainingIndex += 1) {
+        for (const changeRef of plan.groups[remainingIndex]!.changeRefs) {
+          const entryPaths = filePathsByOccurrenceId.get(changeRef);
+          if (!entryPaths) continue;
+          for (const path of entryPaths) paths.add(path);
+        }
+      }
+      const sourceCheck = await readGitComparisonFiles({ cwd: scope.cwd, before: expectedSourceTree, after: observedSourceTree });
+      if (!sourceCheck?.enumerationComplete || sourceCheck.files.some((file) => paths.has(file.path) || (file.previousPath ? paths.has(file.previousPath) : false))) {
+        return store.mutateApplication(scope, (result) => ({ ...result.application!, status: 'failed', reason: 'source_changed' }));
+      }
     }
-    const candidate = materialized.steps.find((entry) => entry.groupId === step.groupId)!;
+    const candidate = materializedStepsByGroupId.get(step.groupId)!;
     const previousTreeOid = expectedParent ? await git(scope.cwd, ['--no-replace-objects', 'rev-parse', `${expectedParent}^{tree}`]) : materialized.baseTreeOid;
     if (previousTreeOid === candidate.targetTreeOid) throw new Error('The accepted group has no remaining exact changes; reselect it before accepting.');
     const writing: ScmDiffSummaryResultResponse = await store.mutateApplication(scope, (result) => {
@@ -158,6 +177,7 @@ async function applyRemaining(input: Readonly<{ store: ScmCommitPlanResultStore;
       materialized = { ...materialized, steps: await Promise.all(materialized.steps.map(async (entry, position) => position <= index ? entry : ({ ...entry,
         targetTreeOid: (await mergeScmCommitPlanHookTree({ cwd: scope.cwd, originalTreeOid: candidate.targetTreeOid,
           acceptedHookTreeOid: step.acceptedHookTreeOid!, targetTreeOid: entry.targetTreeOid })).targetTreeOid }))) };
+      materializedStepsByGroupId = new Map(materialized.steps.map((entry) => [entry.groupId, entry]));
     }
   }
 }

@@ -24,20 +24,18 @@ export async function deleteTaskDiscussionInTx(tx: Tx, input: Readonly<{
         select: {
             id: true,
             ownerAccountId: true,
-            messages: {
-                select: {
-                    attachments: {
-                        where: { removedByAccountId: null },
-                        select: { storageKey: true },
-                    },
-                },
-            },
         },
     });
     if (!discussion || discussion.ownerAccountId !== input.ownerAccountId) return false;
 
-    const attachmentStorageKeys = discussion.messages.flatMap(message =>
-        message.attachments.map(attachment => attachment.storageKey));
+    const attachments = await tx.discussionAttachment.findMany({
+        where: {
+            removedByAccountId: null,
+            message: { discussionId: discussion.id },
+        },
+        select: { storageKey: true },
+    });
+    const attachmentStorageKeys = attachments.map(attachment => attachment.storageKey);
 
     await withdrawDiscussionInputRepliesInTx(tx, { discussionId: discussion.id });
     await detachDiscussionFollowSourceInTx(tx, { discussionId: discussion.id });

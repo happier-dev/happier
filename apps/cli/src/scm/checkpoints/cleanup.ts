@@ -1,6 +1,9 @@
 import { REPOSITORY_CHECKPOINT_RECEIPT_IDS } from './receipts';
-import { isRepositoryCheckpointRollbackBackupRef, parseRepositoryCheckpointRef } from './refs';
-import { buildRepositoryCheckpointRef } from './refs';
+import {
+    buildRepositoryCheckpointRef,
+    createRepositoryCheckpointScopeMatcher,
+    type parseRepositoryCheckpointRef,
+} from './refs';
 import { runGitCheckpointCommand } from './gitCheckpointCommands';
 import type { RepositoryCheckpointRef } from './types';
 import type {
@@ -39,19 +42,20 @@ export async function pruneRepositoryCheckpointRefs(
     const nowMs = input.nowMs ?? Date.now();
     const maxAgeMs = input.maxAgeMs ?? DEFAULT_MAX_AGE_MS;
     const maxFinalizedTurns = input.maxFinalizedTurns ?? DEFAULT_MAX_FINALIZED_TURNS;
-    const parsedRefs = input.refs
-        .map((listedRef) => ({
-            listedRef,
-            parsed: parseRepositoryCheckpointRef({ scopeId: input.scopeId, ref: listedRef.ref }),
-        }))
-        .filter((entry): entry is {
-            listedRef: RepositoryCheckpointListedRef;
-            parsed: NonNullable<ReturnType<typeof parseRepositoryCheckpointRef>>;
-        } => entry.parsed !== null);
-
-    const rollbackBackupRefs = input.refs.filter((listedRef) =>
-        isRepositoryCheckpointRollbackBackupRef({ scopeId: input.scopeId, ref: listedRef.ref }),
-    );
+    const matcher = createRepositoryCheckpointScopeMatcher(input.scopeId);
+    const parsedRefs: Array<{
+        listedRef: RepositoryCheckpointListedRef;
+        parsed: NonNullable<ReturnType<typeof parseRepositoryCheckpointRef>>;
+    }> = [];
+    const rollbackBackupRefs: RepositoryCheckpointListedRef[] = [];
+    for (const listedRef of input.refs) {
+        const parsed = matcher.parseRef(listedRef.ref);
+        if (parsed !== null) {
+            parsedRefs.push({ listedRef, parsed });
+        } else if (matcher.isRollbackBackupRef(listedRef.ref)) {
+            rollbackBackupRefs.push(listedRef);
+        }
+    }
 
     const finalizedRefs = parsedRefs
         .filter((entry) => entry.parsed.phase === 'turn-final')

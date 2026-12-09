@@ -21,27 +21,33 @@ function assertNonEmpty(value: string, label: string): void {
     }
 }
 
-function assertSafeCheckpointId(value: string, label: string): void {
-    assertNonEmpty(value, label);
-    const segments = value.split('/');
+const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+
+function isSafeCheckpointId(value: string): boolean {
     if (
-        value.startsWith('/')
+        value.trim().length === 0
+        || value.startsWith('/')
         || value.endsWith('/')
         || value.includes('//')
         || value === '@'
         || value.includes('..')
         || value.includes('@{')
         || INVALID_GIT_REF_SUFFIX_CHARS.test(value)
-        || segments.some((segment) => (
+    ) {
+        return false;
+    }
+    for (const segment of value.split('/')) {
+        if (
             segment === '.'
             || segment === '..'
             || segment.startsWith('.')
             || segment.endsWith('.')
             || segment.endsWith('.lock')
-        ))
-    ) {
-        throw new Error(`${label} is not a safe checkpoint ref id`);
+        ) {
+            return false;
+        }
     }
+    return true;
 }
 
 function assertSupportedCheckpointPhase(value: string): asserts value is RepositoryCheckpointCapturePhase {
@@ -52,14 +58,12 @@ function assertSupportedCheckpointPhase(value: string): asserts value is Reposit
 
 function buildCheckpointRefSuffix(phase: RepositoryCheckpointCapturePhase, checkpointId: string): string {
     assertNonEmpty(checkpointId, 'checkpointId');
-    try {
-        assertSafeCheckpointId(checkpointId, 'checkpointId');
+    if (isSafeCheckpointId(checkpointId)) {
         return `${phase}/${checkpointId}`;
-    } catch {
-        // A separate root cannot collide with any supported phase/id ref.
-        // UTF-16 preserves the opaque JavaScript identity without replacement.
-        return `encoded/${phase}/${Buffer.from(checkpointId, 'utf16le').toString('base64url')}`;
     }
+    // A separate root cannot collide with any supported phase/id ref.
+    // UTF-16 preserves the opaque JavaScript identity without replacement.
+    return `encoded/${phase}/${Buffer.from(checkpointId, 'utf16le').toString('base64url')}`;
 }
 
 export function encodeRepositoryCheckpointScope(scopeId: string): string {
@@ -75,21 +79,30 @@ export function buildRepositoryCheckpointScopePrefix(scopeId: string): string {
     return `${CHECKPOINT_REF_ROOT}/${encodeRepositoryCheckpointScope(scopeId)}/`;
 }
 
+function buildRepositoryCheckpointRefWithEncodedScope(input: {
+    scopeId: string;
+    encodedScope: string;
+    phase: RepositoryCheckpointCapturePhase;
+    checkpointId: string;
+}): RepositoryCheckpointRef {
+    assertSupportedCheckpointPhase(input.phase);
+    const suffix = buildCheckpointRefSuffix(input.phase, input.checkpointId);
+    return {
+        scopeId: input.scopeId,
+        encodedScope: input.encodedScope,
+        phase: input.phase,
+        checkpointId: input.checkpointId,
+        ref: `${CHECKPOINT_REF_ROOT}/${input.encodedScope}/${suffix}`,
+    };
+}
+
 export function buildRepositoryCheckpointRef(input: {
     scopeId: string;
     phase: RepositoryCheckpointCapturePhase;
     checkpointId: string;
 }): RepositoryCheckpointRef {
     const encodedScope = encodeRepositoryCheckpointScope(input.scopeId);
-    assertSupportedCheckpointPhase(input.phase);
-    const suffix = buildCheckpointRefSuffix(input.phase, input.checkpointId);
-    return {
-        scopeId: input.scopeId,
-        encodedScope,
-        phase: input.phase,
-        checkpointId: input.checkpointId,
-        ref: `${CHECKPOINT_REF_ROOT}/${encodedScope}/${suffix}`,
-    };
+    return buildRepositoryCheckpointRefWithEncodedScope({ ...input, encodedScope });
 }
 
 export function buildRepositoryCheckpointRefs(input: {
@@ -102,22 +115,25 @@ export function buildRepositoryCheckpointRefs(input: {
         scopeId: input.scopeId,
         encodedScope,
         messageStart: input.messageId
-            ? buildRepositoryCheckpointRef({
+            ? buildRepositoryCheckpointRefWithEncodedScope({
                 scopeId: input.scopeId,
+                encodedScope,
                 phase: 'message-start',
                 checkpointId: input.messageId,
             })
             : undefined,
         turnStart: input.turnId
-            ? buildRepositoryCheckpointRef({
+            ? buildRepositoryCheckpointRefWithEncodedScope({
                 scopeId: input.scopeId,
+                encodedScope,
                 phase: 'turn-start',
                 checkpointId: input.turnId,
             })
             : undefined,
         turnFinal: input.turnId
-            ? buildRepositoryCheckpointRef({
+            ? buildRepositoryCheckpointRefWithEncodedScope({
                 scopeId: input.scopeId,
+                encodedScope,
                 phase: 'turn-final',
                 checkpointId: input.turnId,
             })
@@ -125,50 +141,67 @@ export function buildRepositoryCheckpointRefs(input: {
     };
 }
 
+export type RepositoryCheckpointScopeMatcher = Readonly<{
+    encodedScope: string;
+    parseRef: (ref: string) => Pick<RepositoryCheckpointRef, 'encodedScope' | 'phase' | 'checkpointId' | 'ref' | 'scopeId'> | null;
+    isRollbackBackupRef: (ref: string) => boolean;
+}>;
+
+/** Precomputes the scope prefix once for batch ref classification (e.g., cleanup pruning). */
+export function createRepositoryCheckpointScopeMatcher(scopeId: string): RepositoryCheckpointScopeMatcher {
+    const encodedScope = encodeRepositoryCheckpointScope(scopeId);
+    const scopePrefix = `${CHECKPOINT_REF_ROOT}/${encodedScope}/`;
+    const rollbackPrefix = `${scopePrefix}rollback-backup/`;
+    return {
+        encodedScope,
+        parseRef(ref: string) {
+            if (!ref.startsWith(scopePrefix)) return null;
+
+            const suffix = ref.slice(scopePrefix.length);
+            const encoded = suffix.startsWith('encoded/');
+            const rest = encoded ? suffix.slice('encoded/'.length) : suffix;
+            const slashIndex = rest.indexOf('/');
+            if (slashIndex <= 0) return null;
+
+            const phase = rest.slice(0, slashIndex);
+            if (!SUPPORTED_CHECKPOINT_CAPTURE_PHASES.has(phase as RepositoryCheckpointCapturePhase)) {
+                return null;
+            }
+            const typedPhase = phase as RepositoryCheckpointCapturePhase;
+
+            const idSuffix = rest.slice(slashIndex + 1);
+            let checkpointId = idSuffix;
+            if (encoded) {
+                if (!BASE64URL_RE.test(idSuffix)) return null;
+                const bytes = Buffer.from(idSuffix, 'base64url');
+                if (bytes.length % 2 !== 0 || bytes.toString('base64url') !== idSuffix) return null;
+                checkpointId = bytes.toString('utf16le');
+                if (checkpointId.trim().length === 0) return null;
+                if (buildCheckpointRefSuffix(typedPhase, checkpointId) !== suffix) return null;
+            } else if (!isSafeCheckpointId(checkpointId)) {
+                return null;
+            }
+
+            return {
+                scopeId,
+                encodedScope,
+                phase: typedPhase,
+                checkpointId,
+                ref,
+            };
+        },
+        isRollbackBackupRef(ref: string): boolean {
+            if (!ref.startsWith(rollbackPrefix)) return false;
+            return isSafeCheckpointId(ref.slice(rollbackPrefix.length));
+        },
+    };
+}
+
 export function parseRepositoryCheckpointRef(input: {
     scopeId: string;
     ref: string;
 }): Pick<RepositoryCheckpointRef, 'encodedScope' | 'phase' | 'checkpointId' | 'ref' | 'scopeId'> | null {
-    const encodedScope = encodeRepositoryCheckpointScope(input.scopeId);
-    const prefix = `${CHECKPOINT_REF_ROOT}/${encodedScope}/`;
-    if (!input.ref.startsWith(prefix)) return null;
-
-    const suffix = input.ref.slice(prefix.length);
-    const encoded = suffix.startsWith('encoded/');
-    const rest = encoded ? suffix.slice('encoded/'.length) : suffix;
-    const slashIndex = rest.indexOf('/');
-    if (slashIndex <= 0) return null;
-
-    const phase = rest.slice(0, slashIndex);
-    try {
-        assertSupportedCheckpointPhase(phase);
-    } catch {
-        return null;
-    }
-
-    const idSuffix = rest.slice(slashIndex + 1);
-    let checkpointId = idSuffix;
-    try {
-        if (encoded) {
-            if (!/^[A-Za-z0-9_-]+$/.test(idSuffix)) return null;
-            const bytes = Buffer.from(idSuffix, 'base64url');
-            if (bytes.length % 2 !== 0 || bytes.toString('base64url') !== idSuffix) return null;
-            checkpointId = bytes.toString('utf16le');
-            if (buildRepositoryCheckpointRef({ scopeId: input.scopeId, phase, checkpointId }).ref !== input.ref) return null;
-        } else {
-            assertSafeCheckpointId(checkpointId, 'checkpointId');
-        }
-    } catch {
-        return null;
-    }
-
-    return {
-        scopeId: input.scopeId,
-        encodedScope,
-        phase,
-        checkpointId,
-        ref: input.ref,
-    };
+    return createRepositoryCheckpointScopeMatcher(input.scopeId).parseRef(input.ref);
 }
 
 /**
@@ -181,14 +214,5 @@ export function isRepositoryCheckpointRollbackBackupRef(input: {
     scopeId: string;
     ref: string;
 }): boolean {
-    const encodedScope = encodeRepositoryCheckpointScope(input.scopeId);
-    const prefix = `${CHECKPOINT_REF_ROOT}/${encodedScope}/rollback-backup/`;
-    if (!input.ref.startsWith(prefix)) return false;
-    const rollbackId = input.ref.slice(prefix.length);
-    try {
-        assertSafeCheckpointId(rollbackId, 'rollbackId');
-        return true;
-    } catch {
-        return false;
-    }
+    return createRepositoryCheckpointScopeMatcher(input.scopeId).isRollbackBackupRef(input.ref);
 }

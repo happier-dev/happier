@@ -3,7 +3,57 @@ import type { ScmComparison } from '@happier-dev/protocol/scm/comparison';
 import type { ScmDiffSummaryCommitPlan } from '@happier-dev/protocol/scm/diffSummary';
 
 import { locateComparisonOccurrences, type LocatedOccurrence } from '@happier-dev/protocol/scm/comparisonOccurrences';
-import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
+
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+const HUNK_HEADER_RE = /^\s*@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)\r?$/;
+const NO_EOL_MARKER = '\\ No newline at end of file';
+const NO_EOL_MARKER_CR = '\\ No newline at end of file\r';
+
+function countHunkDelta(unifiedDiff: string): Readonly<{ added: number; removed: number }> {
+    let added = 0;
+    let removed = 0;
+    let inHunk = false;
+    let expectedOldLines = 0;
+    let expectedNewLines = 0;
+    let oldCount = 0;
+    let newCount = 0;
+    let start = 0;
+    const len = unifiedDiff.length;
+    while (start <= len) {
+        const nl = unifiedDiff.indexOf('\n', start);
+        const end = nl === -1 ? len : nl;
+        const line = unifiedDiff.slice(start, end);
+        start = nl === -1 ? len + 1 : nl + 1;
+        if (!inHunk || line.startsWith('@@ ') || (oldCount >= expectedOldLines && newCount >= expectedNewLines)) {
+            const header = HUNK_HEADER_RE.exec(line);
+            if (header) {
+                inHunk = true;
+                expectedOldLines = Number(header[2] ?? 1);
+                expectedNewLines = Number(header[4] ?? 1);
+                oldCount = 0;
+                newCount = 0;
+                continue;
+            }
+        }
+        if (line.startsWith('diff --git ')) {
+            inHunk = false;
+            continue;
+        }
+        if (!inHunk || line === NO_EOL_MARKER || line === NO_EOL_MARKER_CR) continue;
+        const code = line.charCodeAt(0);
+        if (code === 43 /* '+' */) {
+            added += 1;
+            newCount += 1;
+        } else if (code === 45 /* '-' */) {
+            removed += 1;
+            oldCount += 1;
+        } else if (code === 32 /* ' ' */) {
+            oldCount += 1;
+            newCount += 1;
+        }
+    }
+    return { added, removed };
+}
 
 /**
  * The Commits view's projection of one commit proposal over its exact pending comparison (Walkthrough lab
@@ -105,19 +155,23 @@ function changesFor(refs: readonly string[], occurrences: ReturnType<typeof loca
     return [...byPath.values()].map((entries) => {
         const file = entries[0]!.file;
         const hunks = occurrences.hunksByPath.get(file.path) ?? [];
-        const lines = entries.reduce((sum, entry) => {
-            if (entry.hunkIndex === null) return sum;
-            const body = parseUnifiedDiffHunks(hunks[entry.hunkIndex] ?? '').flatMap((hunk) => hunk.lines);
-            const next = { added: body.filter((line) => line.kind === 'add').length, removed: body.filter((line) => line.kind === 'remove').length };
-            return { added: sum.added + next.added, removed: sum.removed + next.removed };
-        }, { added: 0, removed: 0 });
+        let added = 0;
+        let removed = 0;
+        for (const entry of entries) {
+            if (entry.hunkIndex === null) continue;
+            const hunkText = hunks[entry.hunkIndex];
+            if (!hunkText) continue;
+            const delta = countHunkDelta(hunkText);
+            added += delta.added;
+            removed += delta.removed;
+        }
         const of = file.occurrences.length;
         return {
             key: file.path,
             path: file.path,
             changeKind: file.changeKind,
-            added: lines.added,
-            removed: lines.removed,
+            added,
+            removed,
             changeRefs: entries.map((entry) => entry.occurrence.id),
             part: entries.length < of ? { count: entries.length, of } : null,
             lockfile: file.lockfile,
@@ -127,13 +181,14 @@ function changesFor(refs: readonly string[], occurrences: ReturnType<typeof loca
     });
 }
 
-/** The latest step for a group; a renewed acceptance appends after the landed prefix. */
-function stepFor(application: ScmCommitPlanApplication | null, groupId: string): ScmCommitPlanStep | null {
-    if (!application) return null;
-    for (let index = application.steps.length - 1; index >= 0; index -= 1) {
-        if (application.steps[index]!.groupId === groupId) return application.steps[index]!;
+/** Pre-index the latest step for each group; a renewed acceptance appends after the landed prefix. */
+function indexLatestStepsByGroupId(application: ScmCommitPlanApplication | null): ReadonlyMap<string, ScmCommitPlanStep> {
+    const byGroupId = new Map<string, ScmCommitPlanStep>();
+    if (!application) return byGroupId;
+    for (const step of application.steps) {
+        byGroupId.set(step.groupId, step);
     }
-    return null;
+    return byGroupId;
 }
 
 function groupState(application: ScmCommitPlanApplication | null, step: ScmCommitPlanStep | null, current: boolean): CommitProposalGroupState {
@@ -190,22 +245,37 @@ export function buildCommitProposal(input: CommitProposalInput): CommitProposal 
     const application = input.application;
     const locked = isScmCommitPlanApplicationLocked(application ?? undefined);
     const currentStep = application && application.status !== 'complete' ? application.steps[application.nextGroupIndex] ?? null : null;
-    const hookPaths = new Set(currentStep?.hookContentChanges?.changes.map((change) => change.path) ?? []);
+    const hookPaths = currentStep?.hookContentChanges?.changes.length
+        ? new Set(currentStep.hookContentChanges.changes.map((change) => change.path))
+        : EMPTY_STRING_SET;
+    const latestStepsByGroupId = indexLatestStepsByGroupId(application);
+    let landedCount = 0;
+    const committed = new Set<string>();
+    const emptyGroupIds: string[] = [];
     const groups = input.plan.groups.map((group, index): CommitProposalGroup => {
-        const step = stepFor(application, group.id);
+        const step = latestStepsByGroupId.get(group.id) ?? null;
         const current = currentStep?.groupId === group.id;
         const state = groupState(application, step, current);
-        const changes = changesFor(group.changeRefs, occurrences, current ? hookPaths : new Set());
+        const changes = changesFor(group.changeRefs, occurrences, current ? hookPaths : EMPTY_STRING_SET);
         const landedSha = state === 'landed' ? step?.commitSha ?? step?.publication?.candidateOid ?? null : null;
         const actualMessage = step?.actualMessage ?? step?.publication?.actualMessage ?? null;
+        let groupAdded = 0;
+        let groupRemoved = 0;
+        for (const change of changes) {
+            groupAdded += change.added;
+            groupRemoved += change.removed;
+            committed.add(change.path);
+        }
+        if (state === 'landed') landedCount += 1;
+        else if (changes.length === 0) emptyGroupIds.push(group.id);
         return {
             id: group.id,
             number: index + 1,
             message: group.message,
             rationale: group.rationale,
             changes,
-            added: changes.reduce((sum, change) => sum + change.added, 0),
-            removed: changes.reduce((sum, change) => sum + change.removed, 0),
+            added: groupAdded,
+            removed: groupRemoved,
             state,
             step,
             landedSha,
@@ -215,11 +285,9 @@ export function buildCommitProposal(input: CommitProposalInput): CommitProposal 
             editable: !locked && application?.status !== 'complete' && state !== 'landed',
         };
     });
-    const landedCount = groups.filter((group) => group.state === 'landed').length;
-    const committed = new Set(groups.flatMap((group) => group.changes.map((change) => change.path)));
     return {
         groups,
-        leftOut: changesFor(input.plan.leftOutChangeRefs, occurrences, new Set()),
+        leftOut: changesFor(input.plan.leftOutChangeRefs, occurrences, EMPTY_STRING_SET),
         committedFileCount: committed.size,
         totalFileCount: input.comparison.inventory.files.length,
         application,
@@ -229,6 +297,6 @@ export function buildCommitProposal(input: CommitProposalInput): CommitProposal 
         landedCount,
         currentGroupId: locked ? currentStep?.groupId ?? null : null,
         outcome: application ? resolveOutcome(application, currentStep, landedCount, groups.length - landedCount) : null,
-        emptyGroupIds: groups.filter((group) => group.changes.length === 0 && group.state !== 'landed').map((group) => group.id),
+        emptyGroupIds,
     };
 }

@@ -4,7 +4,7 @@ import { ScmComparisonSchema } from '@happier-dev/protocol/scm';
 import { buildCapturedComparisonFiles } from './capturedComparisonFiles';
 
 describe('captured Files evidence projection', () => {
-    it('parses only files missing line counts and preserves supplied zero counts', () => {
+    it('counts missing line deltas without allocating parsed hunks and preserves supplied zero counts', () => {
         const comparison = ScmComparisonSchema.parse({ id: 'counts', source: { kind: 'commit', commit: 'oid' },
             repository: { rootPath: '/repo' }, endpoints: {}, inventory: { state: 'complete', reasons: [],
                 files: ['known.ts', 'missing.ts'].map(path => ({ path, changeKind: 'modified', binary: false,
@@ -14,7 +14,7 @@ describe('captured Files evidence projection', () => {
         try {
             const result = buildCapturedComparisonFiles(comparison);
             expect(result.files.map(file => [file.linesAdded, file.linesRemoved])).toEqual([[0, 7], [3, 1]]);
-            expect(parse).toHaveBeenCalledTimes(1);
+            expect(parse).toHaveBeenCalledTimes(0);
         } finally { parse.mockRestore(); }
     });
 

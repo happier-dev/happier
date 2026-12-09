@@ -129,8 +129,9 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
         items, keyOf, groups, window, openKey, onOpenChange: open,
     });
     // The Artifact owner opens sealed headers; the collection only presents those exact titles.
+    const { titles } = view;
     const anatomy = React.useMemo((): CollectionAnatomy<ReviewRow> => {
-        const titleOf = (item: ReviewRow) => view.titles.get(item.reviewId) || reviewLabel;
+        const titleOf = (item: ReviewRow) => titles.get(item.reviewId) || reviewLabel;
         const ageOf = (item: ReviewRow) => formatShortRelativeTimeAt(item.createdAt, Date.now());
         const roundOf = (item: ReviewRow) => item.currentRoundOrdinal > 1
             ? t('reviewWalkthrough.detail.round', { round: item.currentRoundOrdinal }) : undefined;
@@ -148,7 +149,7 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
             </WorkspaceDestinationRow>,
             glyph: () => null, loadingGlyph: false, title: titleOf,
             // Until its sealed title opens, the title's place holds the skeleton bar, never "Review" (U8 R8 L3).
-            titlePending: item => view.titles.has(item.reviewId) && view.titles.get(item.reviewId) === undefined,
+            titlePending: item => titles.has(item.reviewId) && titles.get(item.reviewId) === undefined,
             columnTitles: { title: reviewLabel },
             accessibilityLabel: item => [titleOf(item), reviewRowFact(item)?.label, bylineOf(item), ageOf(item)]
                 .filter(Boolean).join(' · '),
@@ -157,11 +158,21 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
             age: ageOf,
             testID: item => `${surface === 'hub' ? 'reviews:home:row' : surface === 'column' ? 'reviews:column:row' : 'reviews:row'}:${item.reviewId}`,
         };
-    }, [narrowRows, reviewLabel, scope, surface, view]);
+    }, [narrowRows, reviewLabel, scope, surface, titles]);
+    const rowSecondaryActions = React.useMemo((): readonly ReviewRowSecondaryAction[] => {
+        const actions: ReviewRowSecondaryAction[] = [
+            ...view.spaces.filter(space => reviewSpaceTakesMembers(space) && space.id !== view.activeSpace?.id).map(space => ({
+                id: `add:${space.id}`, label: t('reviewWalkthrough.collection.addToSpace', { space: space.name }),
+            })),
+            ...(reviewSpaceTakesMembers(view.activeSpace) ? [{ id: `remove:${view.activeSpace.id}`,
+                label: t('reviewWalkthrough.collection.removeFromSpace') }] : []),
+        ];
+        return actions.length === 0 ? EMPTY_ROW_SECONDARY_ACTIONS : actions;
+    }, [view.activeSpace, view.spaces]);
     const failure = list.error ? <SurfaceStateCard kind="error" title={t('common.error')}
         diagnosticCode={list.error.code ?? undefined} action={{ label: t('common.retry'), onPress: list.refresh }}
         {...(list.items?.length ? { size: 'line' as const } : { replacesContent: true })} /> : null;
-    const collection = <ReviewRowActionsContext.Provider value={view}><Collection model={model} anatomy={anatomy} presentation="list" detail="none"
+    const collection = <ReviewRowActionsContext.Provider value={rowSecondaryActions}><Collection model={model} anatomy={anatomy} presentation="list" detail="none"
         accessibilityLabel={t('homeSettings.groups.reviews')} useRowActions={useReviewRowActions}
         scroll={surface === 'column' ? 'collection' : groups ? 'page-virtualized' : 'page'} minListWidth={0} minDetailWidth={0} preferredListRatio={1}
         loading={list.items === null && list.error === null} testID={surface === 'hub' ? 'reviews:home' : surface === 'column' ? 'reviews:column' : 'reviews:list'}
@@ -274,23 +285,20 @@ function ReviewsControls({ view, layout, startReview }: Readonly<{
     </>;
 }
 
-/** The mounted Reviews view, for each row's own menu (the Collection calls `useRowActions` per row). */
-const ReviewRowActionsContext = React.createContext<ReviewsCollectionView | null>(null);
+type ReviewRowSecondaryAction = NonNullable<CollectionRowActions['secondaryActions']>[number];
+const EMPTY_ROW_SECONDARY_ACTIONS: readonly ReviewRowSecondaryAction[] = Object.freeze([]);
+const EMPTY_ROW_ACTIONS: CollectionRowActions = Object.freeze({});
+
+/** Memoized space-membership actions shared by every mounted row without waking rows on search or title updates. */
+const ReviewRowActionsContext = React.createContext<readonly ReviewRowSecondaryAction[]>(EMPTY_ROW_SECONDARY_ACTIONS);
 
 /**
  * A row's spaces in its "…" (the touch and keyboard way to do what dragging onto a tab does). The shared row overflow
  * shows it on hover and focus and keeps it on touch and in the row's context menu; a row at rest carries no "…".
  */
 function useReviewRowActions(item: ReviewRow): CollectionRowActions {
-    const view = React.useContext(ReviewRowActionsContext);
+    const secondaryActions = React.useContext(ReviewRowActionsContext);
     const setMembership = useReviewSpaceMembership();
-    const secondaryActions = React.useMemo(() => view === null ? [] : [
-        ...view.spaces.filter(space => reviewSpaceTakesMembers(space) && space.id !== view.activeSpace?.id).map(space => ({
-            id: `add:${space.id}`, label: t('reviewWalkthrough.collection.addToSpace', { space: space.name }),
-        })),
-        ...(reviewSpaceTakesMembers(view.activeSpace) ? [{ id: `remove:${view.activeSpace.id}`,
-            label: t('reviewWalkthrough.collection.removeFromSpace') }] : []),
-    ], [view]);
     const onSecondaryAction = React.useCallback((id: string) => {
         const [operation, spaceId] = id.split(/:(.*)/s) as ['add' | 'remove', string];
         void setMembership({ resourceKind: 'artifact', resourceId: item.reviewId, operation, spaceId })
@@ -301,7 +309,7 @@ function useReviewRowActions(item: ReviewRow): CollectionRowActions {
                     requestId: result.requestId, context: readSafeFailureDetails(result.details) });
             });
     }, [item.reviewId, setMembership]);
-    return React.useMemo((): CollectionRowActions => secondaryActions.length === 0 ? {} : {
+    return React.useMemo((): CollectionRowActions => secondaryActions.length === 0 ? EMPTY_ROW_ACTIONS : {
         secondaryActions, onSecondaryAction, secondaryActionAccessibilityLabel: t('reviewWalkthrough.collection.rowOptions'),
     }, [onSecondaryAction, secondaryActions]);
 }

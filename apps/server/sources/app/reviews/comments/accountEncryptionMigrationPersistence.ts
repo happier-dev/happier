@@ -18,6 +18,12 @@ import type {
 export const REVIEW_COMMENT_CANONICAL_SENSITIVE_LAYOUT_MARKER_JSON =
     '{"v":1,"layout":"review_comment_sensitive_in_body_v1"}';
 
+const STORED_REVIEW_COMMENT_ANCHOR_SCHEMA = createStoredReadSchema(ReviewCommentAnchorV1Schema);
+const STORED_REVIEW_COMMENT_STRUCTURAL_SCHEMA = createStoredReadSchema(ReviewCommentStructuralV1Schema);
+const STORED_REVIEW_COMMENT_ANCHOR_INDEX_SCHEMA = createStoredReadSchema(ReviewCommentAnchorIndexV1Schema);
+const STORED_REVIEW_COMMENT_MIGRATION_SOURCE_SCHEMA = createStoredReadSchema(ReviewCommentSensitiveMigrationSourceV1Schema);
+const STORED_REVIEW_COMMENT_EVENT_SCHEMA = createStoredReadSchema(ReviewCommentEventV1Schema);
+
 export type ReviewCommentMigrationStorageCommentRow = {
     id: string;
     account_id: string;
@@ -107,25 +113,26 @@ function canonicalJson(value: unknown): string {
         .join(",")}}`;
 }
 
-function exactJson(left: unknown, right: unknown): boolean {
-    return canonicalJson(left) === canonicalJson(right);
-}
+const CANONICAL_SENSITIVE_LAYOUT_MARKER_CANONICAL_JSON = canonicalJson(
+    parseJson(REVIEW_COMMENT_CANONICAL_SENSITIVE_LAYOUT_MARKER_JSON),
+);
 
 export function isReviewCommentCanonicalSensitiveLayout(
     row: ReviewCommentMigrationStorageCommentRow,
 ): boolean {
+    if (row.snapshot_envelope_json === REVIEW_COMMENT_CANONICAL_SENSITIVE_LAYOUT_MARKER_JSON) {
+        return true;
+    }
     try {
-        return exactJson(
-            parseJson(row.snapshot_envelope_json),
-            parseJson(REVIEW_COMMENT_CANONICAL_SENSITIVE_LAYOUT_MARKER_JSON),
-        );
+        return canonicalJson(parseJson(row.snapshot_envelope_json))
+            === CANONICAL_SENSITIVE_LAYOUT_MARKER_CANONICAL_JSON;
     } catch {
         return false;
     }
 }
 
 function anchorIndexFromLegacy(value: unknown): ReviewCommentAnchorIndexV1 {
-    const anchor = createStoredReadSchema(ReviewCommentAnchorV1Schema).parse(value);
+    const anchor = STORED_REVIEW_COMMENT_ANCHOR_SCHEMA.parse(value);
     return ReviewCommentAnchorIndexV1Schema.parse({
         kind: anchor.kind,
     });
@@ -180,9 +187,10 @@ function fingerprintIndex(value: unknown): unknown {
 
 export function buildReviewCommentStructuralFromStorageRow(
     row: ReviewCommentMigrationStorageCommentRow,
+    canonicalLayout?: boolean,
 ): ReviewCommentStructuralV1 {
-    const current = isReviewCommentCanonicalSensitiveLayout(row);
-    return createStoredReadSchema(ReviewCommentStructuralV1Schema).parse({
+    const current = canonicalLayout ?? isReviewCommentCanonicalSensitiveLayout(row);
+    return STORED_REVIEW_COMMENT_STRUCTURAL_SCHEMA.parse({
         v: 1,
         id: row.id,
         accountId: row.account_id,
@@ -200,7 +208,7 @@ export function buildReviewCommentStructuralFromStorageRow(
         engineId: row.engine_id ?? undefined,
         findingId: row.finding_id ?? undefined,
         anchorIndex: current
-            ? createStoredReadSchema(ReviewCommentAnchorIndexV1Schema).parse(parseJson(row.anchor_json))
+            ? STORED_REVIEW_COMMENT_ANCHOR_INDEX_SCHEMA.parse(parseJson(row.anchor_json))
             : anchorIndexFromLegacy(parseJson(row.anchor_json)),
         bodyVersion: toNumber(row.body_version),
         editHistory: structuralEditHistory(parseJson(row.edits_json)),
@@ -223,8 +231,9 @@ export function buildReviewCommentStructuralFromStorageRow(
 
 export function readReviewCommentMigrationSourceFromStorageRow(
     row: ReviewCommentMigrationStorageCommentRow,
+    canonicalLayout?: boolean,
 ): ReviewCommentSensitiveMigrationSourceV1 {
-    if (isReviewCommentCanonicalSensitiveLayout(row)) {
+    if (canonicalLayout ?? isReviewCommentCanonicalSensitiveLayout(row)) {
         return ReviewCommentSensitiveMigrationSourceV1Schema.parse({
             v: 1,
             layout: "canonical_v1",
@@ -236,7 +245,7 @@ export function readReviewCommentMigrationSourceFromStorageRow(
     if (snapshotEnvelope.t !== bodyEnvelope.t) {
         throw new Error("review_comment_migration_envelope_mismatch");
     }
-    return createStoredReadSchema(ReviewCommentSensitiveMigrationSourceV1Schema).parse({
+    return STORED_REVIEW_COMMENT_MIGRATION_SOURCE_SCHEMA.parse({
         v: 1,
         layout: "legacy_split_v1",
         sourceMode: bodyEnvelope.t === "encrypted" ? "e2ee" : "plain",
@@ -257,13 +266,16 @@ export function readReviewCommentMigrationSourceFromStorageRow(
 export function buildStoredReviewCommentFromStorageRow(
     row: ReviewCommentMigrationStorageCommentRow,
 ): StoredReviewCommentV1 {
-    const source = readReviewCommentMigrationSourceFromStorageRow(row);
+    if (!isReviewCommentCanonicalSensitiveLayout(row)) {
+        throw new Error("review_comment_legacy_sensitive_layout");
+    }
+    const source = readReviewCommentMigrationSourceFromStorageRow(row, true);
     if (source.layout !== "canonical_v1") {
         throw new Error("review_comment_legacy_sensitive_layout");
     }
     return StoredReviewCommentV1Schema.parse({
         v: 1,
-        structural: buildReviewCommentStructuralFromStorageRow(row),
+        structural: buildReviewCommentStructuralFromStorageRow(row, true),
         sensitiveEnvelope: source.envelope,
     });
 }
@@ -272,7 +284,7 @@ function eventFromStorageRow(
     row: ReviewCommentMigrationStorageEventRow,
     details: Record<string, unknown>,
 ): ReviewCommentEventV1 {
-    return createStoredReadSchema(ReviewCommentEventV1Schema).parse({
+    return STORED_REVIEW_COMMENT_EVENT_SCHEMA.parse({
         eventId: row.event_id,
         commentId: row.comment_id,
         accountId: row.account_id,
@@ -292,9 +304,12 @@ function eventFromStorageRow(
 
 export function buildReviewCommentStoredEventFromStorageRow(
     row: ReviewCommentMigrationStorageEventRow,
+    options?: Readonly<{ requireBoundEnvelope?: boolean }>,
 ): ReviewCommentAccountEncryptionMigrationStoredEvent {
     const raw = parseJson(row.event_envelope_json);
-    const current = BoundReviewCommentEventSensitiveEnvelopeV1Schema.safeParse(raw);
+    const current = options?.requireBoundEnvelope
+        ? { success: true as const, data: BoundReviewCommentEventSensitiveEnvelopeV1Schema.parse(raw) }
+        : BoundReviewCommentEventSensitiveEnvelopeV1Schema.safeParse(raw);
     if (current.success) {
         const event = eventFromStorageRow(
             row,
@@ -385,13 +400,14 @@ export function buildReviewCommentAccountEncryptionMigrationInventory(params: Re
             throw new Error("review_comment_migration_inventory_mismatch");
         }
         seen.add(row.id);
+        const canonical = isReviewCommentCanonicalSensitiveLayout(row);
         return {
             commentId: row.id,
             accountId: row.account_id,
             serverRevision: toNumber(row.server_revision),
             bodyVersion: toNumber(row.body_version),
-            structural: buildReviewCommentStructuralFromStorageRow(row),
-            sensitiveSource: readReviewCommentMigrationSourceFromStorageRow(row),
+            structural: buildReviewCommentStructuralFromStorageRow(row, canonical),
+            sensitiveSource: readReviewCommentMigrationSourceFromStorageRow(row, canonical),
             events: eventsByCommentId.get(row.id) ?? [],
         };
     });
@@ -510,8 +526,12 @@ export function createReviewCommentAccountEncryptionMigrationPersistenceInTx(
     tx: Tx,
 ): ReviewCommentAccountEncryptionMigrationPersistence {
     // Keep the exact storage bytes read for admission, including legacy JSON
-    // serialization, so batched writes retain the original compare-and-swap.
-    let commentsById = new Map<string, ReviewCommentMigrationStorageCommentRow>();
+    // serialization, alongside the already-parsed structural record so batched
+    // writes retain the original compare-and-swap without re-parsing rows.
+    let commentsById = new Map<string, Readonly<{
+        row: ReviewCommentMigrationStorageCommentRow;
+        structural: ReviewCommentStructuralV1;
+    }>>();
     let eventsById = new Map<string, ReviewCommentMigrationStorageEventRow>();
     return {
         async readInventory(accountId) {
@@ -521,11 +541,16 @@ export function createReviewCommentAccountEncryptionMigrationPersistenceInTx(
                 WHERE account_id = ${accountId} AND review_id IS NULL
                 ORDER BY id ASC
             `);
+            if (commentRows.length === 0) {
+                commentsById = new Map();
+                eventsById = new Map();
+                return [];
+            }
             const eventRows = await tx.$queryRaw<ReviewCommentMigrationStorageEventRow[]>(Prisma.sql`
                 SELECT ${Prisma.raw(EVENT_MIGRATION_SELECT_COLUMNS)}
                 FROM review_comment_events
                 WHERE account_id = ${accountId}
-                    AND comment_id IN (SELECT id FROM review_comments WHERE review_id IS NULL)
+                    AND comment_id IN (SELECT id FROM review_comments WHERE account_id = ${accountId} AND review_id IS NULL)
                 ORDER BY comment_id ASC, server_revision ASC, event_id ASC
             `);
             const inventory = buildReviewCommentAccountEncryptionMigrationInventory({
@@ -533,7 +558,7 @@ export function createReviewCommentAccountEncryptionMigrationPersistenceInTx(
                 commentRows,
                 eventRows,
             });
-            commentsById = new Map(commentRows.map(row => [row.id, row]));
+            commentsById = new Map(commentRows.map((row, index) => [row.id, { row, structural: inventory[index]!.structural }]));
             eventsById = new Map(eventRows.map(row => [row.event_id, row]));
             return inventory;
         },
@@ -544,15 +569,15 @@ export function createReviewCommentAccountEncryptionMigrationPersistenceInTx(
                 SELECT COUNT(*) AS count
                 FROM review_comment_publication_correlations
                 WHERE account_id = ${accountId}
-                    AND (comment_id IS NULL OR comment_id IN (SELECT id FROM review_comments WHERE review_id IS NULL))
+                    AND (comment_id IS NULL OR comment_id IN (SELECT id FROM review_comments WHERE account_id = ${accountId} AND review_id IS NULL))
             `);
             return toNumber(rows[0]?.count ?? 0);
         },
         async rewriteSensitiveEnvelopes(params) {
             const comments = params.items.map(item => {
-                const row = commentsById.get(item.commentId)!;
-                return { item, row, values: buildReviewCommentCanonicalStorageValues({
-                    row, targetSensitiveEnvelope: item.targetSensitiveEnvelope,
+                const entry = commentsById.get(item.commentId)!;
+                return { item, row: entry.row, values: buildReviewCommentCanonicalStorageValues({
+                    structural: entry.structural, targetSensitiveEnvelope: item.targetSensitiveEnvelope,
                 }) };
             });
             // Six CASE columns use two binds per row; the CAS uses five.

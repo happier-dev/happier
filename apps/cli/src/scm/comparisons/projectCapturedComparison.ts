@@ -1,9 +1,48 @@
 import type { ScmComparisonCaptureInput, ScmComparisonCaptureOutput, ScmDiffSummaryGenerateOutput } from '@happier-dev/protocol/scm/diffSummary';
 import type { ScmComparisonFile } from '@happier-dev/protocol/scm/comparison';
 import { WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES } from '@happier-dev/protocol/machines/workspaceFiles';
-import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
 import { resolve } from 'node:path';
 import type { CapturedScmComparison } from './captureScmComparison';
+
+const HUNK_HEADER_RE = /^\s*@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)\r?$/;
+const NO_EOL_MARKER = '\\ No newline at end of file';
+const NO_EOL_MARKER_CR = '\\ No newline at end of file\r';
+
+function countUnifiedDiffLines(unifiedDiff: string): Readonly<{ linesAdded: number; linesRemoved: number }> {
+  let linesAdded = 0;
+  let linesRemoved = 0;
+  let inHunk = false;
+  let expectedOldLines = 0;
+  let expectedNewLines = 0;
+  let oldCount = 0;
+  let newCount = 0;
+  let start = 0;
+  const len = unifiedDiff.length;
+  while (start <= len) {
+    const nl = unifiedDiff.indexOf('\n', start);
+    const end = nl === -1 ? len : nl;
+    const line = unifiedDiff.slice(start, end);
+    start = nl === -1 ? len + 1 : nl + 1;
+    if (!inHunk || line.startsWith('@@ ') || (oldCount >= expectedOldLines && newCount >= expectedNewLines)) {
+      const header = HUNK_HEADER_RE.exec(line);
+      if (header) {
+        inHunk = true;
+        expectedOldLines = Number(header[2] ?? 1);
+        expectedNewLines = Number(header[4] ?? 1);
+        oldCount = 0;
+        newCount = 0;
+        continue;
+      }
+    }
+    if (line.startsWith('diff --git ')) { inHunk = false; continue; }
+    if (!inHunk || line === NO_EOL_MARKER || line === NO_EOL_MARKER_CR) continue;
+    const code = line.charCodeAt(0);
+    if (code === 43 /* '+' */) { linesAdded += 1; newCount += 1; }
+    else if (code === 45 /* '-' */) { linesRemoved += 1; oldCount += 1; }
+    else if (code === 32 /* ' ' */) { oldCount += 1; newCount += 1; }
+  }
+  return { linesAdded, linesRemoved };
+}
 
 export function findCapturedComparisonFile(captured: Pick<CapturedScmComparison, 'comparison'>, path: string): ScmComparisonFile | undefined {
   const root = captured.comparison.repository.rootPath;
@@ -13,14 +52,9 @@ export function findCapturedComparisonFile(captured: Pick<CapturedScmComparison,
 
 export function projectCapturedComparisonFileIndex(file: ScmComparisonFile): ScmComparisonFile {
   if (file.evidence.state === 'deferred') return file;
-  let linesAdded = 0;
-  let linesRemoved = 0;
-  if (file.evidence.unifiedDiff !== undefined) {
-    for (const hunk of parseUnifiedDiffHunks(file.evidence.unifiedDiff)) for (const line of hunk.lines) {
-      if (line.kind === 'add') linesAdded++;
-      if (line.kind === 'remove') linesRemoved++;
-    }
-  }
+  const { linesAdded, linesRemoved } = file.evidence.unifiedDiff !== undefined
+    ? countUnifiedDiffLines(file.evidence.unifiedDiff)
+    : { linesAdded: 0, linesRemoved: 0 };
   return { ...file, linesAdded, linesRemoved,
     evidence: file.evidence.state === 'unavailable' && typeof file.evidence.unifiedDiff !== 'string'
       ? { state: 'unavailable', reason: file.evidence.reason }
