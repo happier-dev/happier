@@ -735,6 +735,7 @@ async function waitForAuthentication(
                         const { prepareTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
                         const { persist } = await prepareTerminalEnrollmentCredential({
                             token, opened, runtimeOrigin: params.runtime.runtimeOrigin, signal: params.signal,
+                            ...(remainingRequestTimeoutMs() === undefined ? {} : { timeoutMs: remainingRequestTimeoutMs() }),
                         });
                         if (params.deferCredentialPersistence) {
                             const credentials = await prepareCredentialsTokenOnlyForServerId(configuration.activeServerId, { token });
@@ -762,6 +763,7 @@ async function waitForAuthentication(
                         // Current rotation custody requires this exact consumed pairing sign-in for the Machine ACK.
                         const { credentials, persist } = await prepareTerminalEnrollmentCredential({
                             token, opened, runtimeOrigin: params.runtime.runtimeOrigin, signal: params.signal,
+                            ...(remainingRequestTimeoutMs() === undefined ? {} : { timeoutMs: remainingRequestTimeoutMs() }),
                         });
                         return params.deferCredentialPersistence ? { credentials, persist, accountMlDsa65PublicKey }
                             : { credentials: await persist(), accountMlDsa65PublicKey };
@@ -769,6 +771,7 @@ async function waitForAuthentication(
                     const { prepareTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
                     const { credentials, persist } = await prepareTerminalEnrollmentCredential({
                         token: persistedToken, opened, runtimeOrigin: params.runtime.runtimeOrigin, signal: params.signal,
+                        ...(remainingRequestTimeoutMs() === undefined ? {} : { timeoutMs: remainingRequestTimeoutMs() }),
                     });
                     return params.deferCredentialPersistence ? { credentials, persist, accountMlDsa65PublicKey }
                         : { credentials: await persist(), accountMlDsa65PublicKey };

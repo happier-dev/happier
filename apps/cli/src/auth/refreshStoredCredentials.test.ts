@@ -41,6 +41,30 @@ describe('stored CLI refresh credential', () => {
     if (process.platform !== 'win32') expect((await stat(configuration.privateKeyFile)).mode & 0o077).toBe(0);
   });
 
+  it.each(['abort', 'deadline'] as const)('keeps the saved bearer when paired bootstrap transport stalls (%s)', async (cause) => {
+    const { readStoredCredentials, writeCredentialsTokenOnly } = await import('@/persistence');
+    const { renewStoredCredentialsForActiveHome } = await import('./refreshStoredCredentials');
+    const old = token(Math.floor(Date.now() / 1000) + 3600);
+    await writeCredentialsTokenOnly({ token: old });
+    const controller = new AbortController();
+    let requestStarted!: () => void;
+    const started = new Promise<void>((resolve) => { requestStarted = resolve; });
+    const pending = renewStoredCredentialsForActiveHome({
+      signal: controller.signal,
+      timeoutMs: cause === 'deadline' ? 1_000 : 5_000,
+      request: async (_path, init) => await new Promise<Response>((_resolve, reject) => {
+        requestStarted();
+        init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+      }),
+    });
+    await started;
+    if (cause === 'abort') controller.abort();
+    const result = await Promise.race([pending, new Promise<'stalled'>((resolve) => setTimeout(() => resolve('stalled'), 1_500))]);
+    expect(result).not.toBe('stalled');
+    expect(result).toMatchObject({ token: old });
+    await expect(readStoredCredentials()).resolves.toMatchObject({ token: old });
+  });
+
   it('renews an expired stored sign-in before a one-shot API client uses it', async () => {
     const { readStoredCredentials, writeCredentialsTokenOnly } = await import('@/persistence');
     const { ApiClient } = await import('@/api/api');

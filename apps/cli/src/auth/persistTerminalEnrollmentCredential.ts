@@ -32,6 +32,7 @@ type TerminalEnrollmentCredentialInput = Readonly<{
   previousAccountId?: string | null;
   runtimeOrigin?: string;
   signal?: AbortSignal;
+  timeoutMs?: number;
 }>;
 
 type TerminalEnrollmentCredential = Readonly<{
@@ -76,8 +77,11 @@ export async function prepareTerminalEnrollmentCredential(
     }
     const credentials = await readStoredCredentialCustodyForServerId(serverId);
     if (!credentials || credentials.token !== params.token) throw new Error('Stored credential changed during terminal enrollment');
-    return await renewStoredCredentialsForServerId(serverId,
-      params.runtimeOrigin ? { serverHttpBaseUrl: params.runtimeOrigin } : {}) ?? credentials;
+    return await renewStoredCredentialsForServerId(serverId, {
+      ...(params.runtimeOrigin ? { serverHttpBaseUrl: params.runtimeOrigin } : {}),
+      ...(params.signal ? { signal: params.signal } : {}),
+      ...(params.timeoutMs === undefined ? {} : { timeoutMs: params.timeoutMs }),
+    }) ?? credentials;
   } };
 }
 
@@ -130,7 +134,10 @@ export async function registerAndPersistManagedTerminalEnrollmentCredential(para
   // first so a tokenless historical key can never be rebound to a new Account.
   const previousAccountId = (await readMachineRegistration()).accountId ?? null;
   params.assertCurrent();
-  const prepared = await prepareTerminalEnrollmentCredential({ ...params, previousAccountId });
+  const prepared = await prepareTerminalEnrollmentCredential({ ...params, previousAccountId,
+    ...(params.homeRetry.signal ? { signal: params.homeRetry.signal } : {}),
+    timeoutMs: Math.max(1, params.homeRetry.deadlineMs - Date.now()),
+  });
   const credentials = prepared.encryptionType === 'tokenOnly'
     ? await prepareCredentialsTokenOnlyForServerId(configuration.activeServerId, { token: params.token }, { previousAccountId })
     : prepared.credentials;

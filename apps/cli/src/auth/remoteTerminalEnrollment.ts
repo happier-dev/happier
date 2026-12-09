@@ -319,7 +319,8 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
             homeRetry,
             assertCurrent: () => throwIfStopped(params.signal, deadlineMs) });
         }
-        const persisted = await persistTerminalEnrollmentCredential({ token, opened });
+        const persisted = await persistTerminalEnrollmentCredential({ token, opened,
+          runtimeOrigin: acquired.runtime.runtimeOrigin, signal: params.signal, timeoutMs: remainingMs(deadlineMs) });
         const machineId = await registerTerminalEnrollmentMachine(persisted.credentials, acquired.runtime.runtimeOrigin, undefined, homeRetry);
         throwIfStopped(params.signal, deadlineMs);
         return { machineId, encryptionType: persisted.encryptionType };

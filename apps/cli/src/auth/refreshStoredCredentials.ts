@@ -18,9 +18,14 @@ import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/ma
 import { signPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { logger } from '@/ui/logger';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { withAbortTimeout } from '@/diagnostics/httpClient';
 import { readStoredCredentialsForServerId, replaceStoredCredentialsForServerIdIfCurrent, type StoredCredentials } from '@/persistence';
 
 const RENEW_BEFORE_EXPIRY_SECONDS = 5 * 60;
+// Match the existing stored-bearer validation request window; refresh is best effort.
+const REFRESH_REQUEST_TIMEOUT_MS = 5_000;
+
+type RefreshResponse = Readonly<{ ok: boolean; status: number; data: unknown }>;
 
 export function tokenExpiresSoon(token: string): boolean {
   const exp = decodeJwtPayload(token)?.exp;
@@ -36,7 +41,7 @@ function readPredecessorMachineClaim(claims: Record<string, unknown> | null) {
 async function bootstrapRetainedTerminal(
   serverId: string,
   current: StoredCredentials,
-  request: (path: string, init: RequestInit) => Promise<Response>,
+  request: (path: string, init: RequestInit) => Promise<RefreshResponse | null>,
 ): Promise<StoredCredentials | null> {
   const claims = decodeJwtPayload(current.token);
   const accountId = readAccountIdFromToken(current.token);
@@ -60,13 +65,13 @@ async function bootstrapRetainedTerminal(
       [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: signed,
     },
     body: JSON.stringify(body),
-  }).catch(() => null);
+  });
   if (!response?.ok) {
     // Older Homes do not offer this mode. Keep their existing reconnect behavior.
     if (response?.status !== 404) logger.warn('[AUTH] Retained Machine credential bootstrap unavailable', { status: response?.status });
     return current;
   }
-  const parsed = AccountMachineRefreshBootstrapResponseV1Schema.safeParse(await response.json().catch(() => null));
+  const parsed = AccountMachineRefreshBootstrapResponseV1Schema.safeParse(response.data);
   if (!parsed.success) return current;
   const token = parsed.data.token;
   const scoped = readPredecessorMachineClaim(decodeJwtPayload(token));
@@ -78,9 +83,12 @@ async function bootstrapRetainedTerminal(
 export async function renewStoredCredentialsForServerId(serverId: string, input: Readonly<{
   request?: (path: string, init: RequestInit) => Promise<Response>;
   serverHttpBaseUrl?: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
 }> = {}): Promise<StoredCredentials | null> {
   const current = await readStoredCredentialsForServerId(serverId);
   if (!current) return null;
+  if (input.signal?.aborted) return current;
   if (readRestrictedMachineCredentialScope(current.token) !== undefined) return current;
   const refreshCredential = current.refreshCredential;
   if (refreshCredential && !tokenExpiresSoon(current.token)) return current;
@@ -88,26 +96,35 @@ export async function renewStoredCredentialsForServerId(serverId: string, input:
   const request = input.request ?? ((path: string, init: RequestInit) =>
     fetchWithCredentialRedirectRefusal(`${serverHttpBaseUrl}${path}`, init,
       undefined, new Set(['authorization', PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1])));
+  const readResponse = async (path: string, init: RequestInit): Promise<RefreshResponse | null> =>
+    await withAbortTimeout(Math.min(input.timeoutMs ?? REFRESH_REQUEST_TIMEOUT_MS, REFRESH_REQUEST_TIMEOUT_MS), async (signal) => {
+      const response = await request(path, { ...init, signal });
+      return { ok: response.ok, status: response.status,
+        data: response.ok ? await response.json().catch(() => null) : null };
+    }, input.signal).catch(() => null);
   if (!refreshCredential && !readAccountSignInIdFromToken(current.token)) {
-    return await bootstrapRetainedTerminal(serverId, current, request);
+    return await bootstrapRetainedTerminal(serverId, current, readResponse);
   }
   if (!refreshCredential && current.encryption?.type === 'legacy') return current;
-  const response = await request(refreshCredential ? ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1
+  const response = await readResponse(refreshCredential ? ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1
     : ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json',
       ...(!refreshCredential ? { Authorization: `Bearer ${current.token}` } : {}) },
     body: JSON.stringify(refreshCredential ? { refreshCredential } : {}),
-  }).catch(() => null);
+  });
   if (!response?.ok) return current;
-  const parsed = AccountRefreshCredentialResponseV1Schema.safeParse(await response.json().catch(() => null));
+  const parsed = AccountRefreshCredentialResponseV1Schema.safeParse(response.data);
   if (!parsed.success) return current;
+  if (input.signal?.aborted) return current;
   return await replaceStoredCredentialsForServerIdIfCurrent(serverId, current,
     { ...current, token: parsed.data.token, refreshCredential: parsed.data.refreshCredential });
 }
 
 export async function renewStoredCredentialsForActiveHome(input: Readonly<{
   request?: (path: string, init: RequestInit) => Promise<Response>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
 }> = {}): Promise<StoredCredentials | null> {
   return await renewStoredCredentialsForServerId(configuration.activeServerId, input);
 }
