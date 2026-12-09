@@ -14,6 +14,7 @@ import { registerVoicePresencePosition } from './voiceCompanionSectionReveal';
 
 /** Held, a floating container lifts 6 % (lab I/Id), the same lift the orb has always had. */
 const LIFT_SCALE = 0.06;
+const HOST_FILL_STYLE = Object.freeze({ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 } as const);
 
 /** Web DOM hooks for the shared pointer-drag session: the capsule is the handle, controls are not. */
 export const VOICE_PRESENCE_POINTER_SELECTORS = Object.freeze({
@@ -140,20 +141,40 @@ export const VoicePresenceFloat = React.memo(function VoicePresenceFloat(props: 
             { translateY: translateY.get() },
             { scale: 1 + dragProgress.get() * LIFT_SCALE },
         ],
-    }));
+    }), [dragProgress, translateX, translateY]);
+
+    const handleHostLayout = React.useCallback((event: Readonly<{ nativeEvent: Readonly<{ layout: Readonly<{ width: number; height: number }> }> }>) => {
+        const { width: nextWidth, height: nextHeight } = event.nativeEvent.layout;
+        setHost((current) => (current.w === Math.round(nextWidth) && current.h === Math.round(nextHeight)
+            ? current
+            : { w: Math.round(nextWidth), h: Math.round(nextHeight) }));
+    }, []);
+    const handleBodyLayout = React.useCallback((event: Readonly<{ nativeEvent: Readonly<{ layout: Readonly<{ width: number; height: number }> }> }>) => {
+        const { width: physicalWidth, height: nextHeight } = event.nativeEvent.layout;
+        const nextWidth = Math.max(0, physicalWidth - 2 * interactionPadding);
+        setContainerSize((current) => current?.width === nextWidth && current.height === nextHeight
+            ? current : { width: nextWidth, height: nextHeight });
+    }, [interactionPadding]);
+    const hostStyle = React.useMemo(
+        () => (passthrough.webStyle ? [HOST_FILL_STYLE, passthrough.webStyle] : HOST_FILL_STYLE),
+        [passthrough.webStyle],
+    );
+    const bodyFrameStyle = React.useMemo(
+        () => ({ position: 'absolute' as const, left: -interactionPadding, top: 0, width: props.width + 2 * interactionPadding, height: props.height }),
+        [interactionPadding, props.height, props.width],
+    );
+    const bodyStyle = React.useMemo(
+        () => [bodyFrameStyle, interactive.webStyle, style],
+        [bodyFrameStyle, interactive.webStyle, style],
+    );
 
     const measured = host.w > 0 && host.h > 0;
     return (
         <View
             testID={props.testID}
             pointerEvents={passthrough.nativePointerEvents}
-            style={[{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 }, passthrough.webStyle]}
-            onLayout={(event) => {
-                const { width, height } = event.nativeEvent.layout;
-                setHost((current) => (current.w === Math.round(width) && current.h === Math.round(height)
-                    ? current
-                    : { w: Math.round(width), h: Math.round(height) }));
-            }}
+            style={hostStyle}
+            onLayout={handleHostLayout}
         >
             {measured ? (
                 <GestureDetector gesture={gesture}>
@@ -161,17 +182,8 @@ export const VoicePresenceFloat = React.memo(function VoicePresenceFloat(props: 
                         testID="voice-presence-float-body"
                         ref={drag.dragTargetRef}
                         pointerEvents={interactive.nativePointerEvents}
-                        onLayout={(event) => {
-                            const { width: physicalWidth, height } = event.nativeEvent.layout;
-                            const width = Math.max(0, physicalWidth - 2 * interactionPadding);
-                            setContainerSize((current) => current?.width === width && current.height === height
-                                ? current : { width, height });
-                        }}
-                        style={[
-                            { position: 'absolute', left: -interactionPadding, top: 0, width: props.width + 2 * interactionPadding, height: props.height },
-                            interactive.webStyle,
-                            style,
-                        ]}
+                        onLayout={handleBodyLayout}
+                        style={bodyStyle}
                         {...(Platform.OS === 'web' ? { dataSet: { voicePresenceHandle: 'true' } } : {})}
                         {...drag.pointerHandlers}
                     >

@@ -54,17 +54,29 @@ const NO_DESTINATIONS: readonly CockpitTabBarTabDefinition<string>[] = [];
 export const MainAppTabBar = React.memo((props: MainAppTabBarProps) => {
     const allDefinitions = useMainAppTabDefinitions();
     const mainTabKeys = props.destinations?.mainTabKeys;
-    const definitions = mainTabKeys ? mainTabKeys.flatMap((key) => allDefinitions.filter((tab) => tab.key === key)) : allDefinitions;
+    const definitions = React.useMemo(
+        () => (mainTabKeys ? mainTabKeys.flatMap((key) => allDefinitions.filter((tab) => tab.key === key)) : allDefinitions),
+        [allDefinitions, mainTabKeys],
+    );
     const visitorKey = props.destinations?.mainVisitorKey ?? null;
-    const visitor = visitorKey ? allDefinitions.find((tab) => tab.key === visitorKey) ?? null : null;
+    const visitor = React.useMemo(
+        () => (visitorKey ? allDefinitions.find((tab) => tab.key === visitorKey) ?? null : null),
+        [allDefinitions, visitorKey],
+    );
     const windowWidth = useWindowDimensions().width;
     const localChrome = React.useContext(WorkspaceLocalChromeContext);
     const size = useSetting('tabBarSize');
     const showLabels = useSetting('tabBarShowLabels');
-    const baseMetrics = resolveTabBarMetrics(localChrome?.settings.tabBarSize ?? size, localChrome?.settings.tabBarShowLabels ?? showLabels);
+    const resolvedSize = localChrome?.settings.tabBarSize ?? size;
+    const resolvedShowLabels = localChrome?.settings.tabBarShowLabels ?? showLabels;
+    const baseMetrics = React.useMemo(
+        () => resolveTabBarMetrics(resolvedSize, resolvedShowLabels),
+        [resolvedShowLabels, resolvedSize],
+    );
     const destinations = props.destinations?.tabs ?? NO_DESTINATIONS;
     const accessorySize = baseMetrics.iconSize + baseMetrics.tabPaddingVertical * 2;
-    const slots = definitions.length + destinations.length + (visitor ? 1 : 0) + (props.more ? 1 : 0);
+    const hasMore = props.more !== undefined;
+    const slots = definitions.length + destinations.length + (visitor ? 1 : 0) + (hasMore ? 1 : 0);
     // The "+" keeps its square and only its centring mirror gives way, so the items have the rest. Icons squeeze to
     // the touch target before the bar scrolls: six icons at 390 pt get 49 of their 50 pt rather than a track that
     // clips one (DESIGN-ACCEPT-OWNED-1202 D2). Labelled tabs keep their width.
@@ -74,25 +86,47 @@ export const MainAppTabBar = React.memo((props: MainAppTabBarProps) => {
         windowWidth, maxWidth: layout.maxWidth, tabMinWidth: fitWidth, accessorySize,
     });
     // Fitting icons share what the "+" and its mirror leave; scrolling tabs keep their own width.
-    const metrics = baseMetrics.showLabels || scrolls ? baseMetrics : { ...baseMetrics, tabMinWidth: resolveFloatingTabBarAccessorySlotWidth({
-        windowWidth, maxWidth: layout.maxWidth, accessorySize, slots, tabMinWidth: baseMetrics.tabMinWidth,
-    }) };
-    const mainTab = (tab: (typeof allDefinitions)[number]): CockpitTabBarTabDefinition<string> => ({
-        id: tab.key, label: tab.label, icon: tab.icon, accessibilityLabel: tab.accessibilityLabel, badge: tab.badge,
-    });
-    const tabs: readonly CockpitTabBarTabDefinition<string>[] = [...definitions.map(mainTab), ...destinations, ...(visitor ? [mainTab(visitor)] : [])];
+    const metrics = React.useMemo(() => (
+        baseMetrics.showLabels || scrolls ? baseMetrics : {
+            ...baseMetrics,
+            tabMinWidth: resolveFloatingTabBarAccessorySlotWidth({
+                windowWidth, maxWidth: layout.maxWidth, accessorySize, slots, tabMinWidth: baseMetrics.tabMinWidth,
+            }),
+        }
+    ), [accessorySize, baseMetrics, scrolls, slots, windowWidth]);
+    const cockpitTabs = React.useMemo<readonly CockpitTabBarTabDefinition<string>[]>(() => {
+        const toMainTab = (tab: (typeof allDefinitions)[number]): CockpitTabBarTabDefinition<string> => {
+            const base: CockpitTabBarTabDefinition<string> = {
+                id: tab.key, label: tab.label, icon: tab.icon, accessibilityLabel: tab.accessibilityLabel, badge: tab.badge,
+            };
+            return { ...base, commandId: appDestinationKeyboardCommandId(base) };
+        };
+        const resolvedDestinations = destinations.map((tab) =>
+            tab.commandId !== undefined ? tab : { ...tab, commandId: appDestinationKeyboardCommandId(tab) },
+        );
+        return [
+            ...definitions.map(toMainTab),
+            ...resolvedDestinations,
+            ...(visitor ? [toMainTab(visitor)] : []),
+        ];
+    }, [definitions, destinations, visitor]);
     const onHold = props.destinations?.onTabLongPress;
-    const onTabLongPress = onHold ? (id: string, anchor: unknown) => onHold(id, anchor, tabs.find((tab) => tab.id === id)?.label ?? id) : undefined;
-    const onPress = (id: string) => {
+    const onTabLongPress = React.useMemo(
+        () => (onHold ? (id: string, anchor: unknown) => onHold(id, anchor, cockpitTabs.find((tab) => tab.id === id)?.label ?? id) : undefined),
+        [cockpitTabs, onHold],
+    );
+    const onTabPress = props.onTabPress;
+    const onDestinationPress = props.destinations?.onPress;
+    const onPress = React.useCallback((id: string) => {
         const tab = allDefinitions.find((definition) => definition.key === id);
-        if (tab) props.onTabPress(tab.key);
-        else props.destinations?.onPress(id);
-    };
+        if (tab) onTabPress(tab.key);
+        else onDestinationPress?.(id);
+    }, [allDefinitions, onDestinationPress, onTabPress]);
     return (
         <CockpitTabBar
             activeSurface={props.selectedDestinationId ?? props.activeTab}
             barTestId="main-app-tabbar"
-            tabs={tabs.map(tab => ({ ...tab, commandId: tab.commandId ?? appDestinationKeyboardCommandId(tab) }))}
+            tabs={cockpitTabs}
             tabTestIdPrefix="tabbar-tab-"
             layout={scrolls ? 'scroll' : 'fit'}
             metrics={metrics}

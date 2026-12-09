@@ -50,7 +50,7 @@ export function useMainAppTabDefinitions(): readonly MainAppTabDefinition[] {
     const inboxBadgeEnabled = useSetting('tabBarInboxBadgeEnabled');
     const sessionsBadgeEnabled = useSetting('tabBarSessionsBadgeEnabled');
     const showSessionsAttentionBadge = sessionsBadgeEnabled && sessionsHaveAttention;
-    return keys.map(key => ({
+    return React.useMemo(() => keys.map(key => ({
         key, label: t(MAIN_TAB_FACTS[key].label), icon: MAIN_TAB_FACTS[key].icon,
         sfSymbol: MAIN_TAB_FACTS[key].sfSymbol,
         accessibilityLabel: t(key === 'sessions' && showSessionsAttentionBadge ? 'tabs.sessionsNeedsAttention' : MAIN_TAB_FACTS[key].label),
@@ -58,5 +58,5 @@ export function useMainAppTabDefinitions(): readonly MainAppTabDefinition[] {
         badge: key === 'sessions' && showSessionsAttentionBadge ? DOT_BADGE
             : key === 'inbox' && inboxBadgeEnabled && inboxSignal ? (inboxSignal.tone === 'attention' ? ATTENTION_BADGE : DOT_BADGE)
             : undefined,
-    }));
+    })), [inboxBadgeEnabled, inboxSignal, keys, showSessionsAttentionBadge]);
 }

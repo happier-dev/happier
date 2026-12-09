@@ -48,13 +48,13 @@ const blurOverlayStyle: ViewStyle = {
     ...StyleSheet.absoluteFillObject,
 };
 
-export function SlideTransitionBlurLayer(props: SlideTransitionBlurLayerProps): React.ReactElement | null {
+export const SlideTransitionBlurLayer = React.memo(function SlideTransitionBlurLayer(props: SlideTransitionBlurLayerProps): React.ReactElement | null {
     if (Platform.OS === 'web') {
         return <SlideTransitionBlurLayerWeb {...props} />;
     }
     if (!isNativeBlurAvailable()) return null;
     return <SlideTransitionBlurLayerNative {...props} />;
-}
+});
 
 /**
  * Web-only style augmentation: React Native's `ViewStyle` does not type the
@@ -67,13 +67,14 @@ type WebBackdropFilterStyle = Pick<ViewStyle, 'opacity'> & Readonly<{
     WebkitBackdropFilter?: string;
 }>;
 
-function SlideTransitionBlurLayerWeb(props: SlideTransitionBlurLayerProps): React.ReactElement {
+const SlideTransitionBlurLayerWeb = React.memo(function SlideTransitionBlurLayerWeb(props: SlideTransitionBlurLayerProps): React.ReactElement {
+    const { role, progress, distance, maxBlurPx } = props;
     const animatedStyle = useAnimatedStyle(() => {
         const layer = resolveSlideLayerStyle({
-            role: props.role,
-            progress: props.progress.value,
-            distance: props.distance,
-            maxBlur: props.maxBlurPx,
+            role,
+            progress: progress.value,
+            distance,
+            maxBlur: maxBlurPx,
         });
         // Use `backdrop-filter` (not `filter`). `filter: blur` blurs the
         // overlay's own descendants — the overlay has none, so it would do
@@ -87,30 +88,32 @@ function SlideTransitionBlurLayerWeb(props: SlideTransitionBlurLayerProps): Reac
             opacity: layer.blurPx === 0 ? 0 : 1,
         };
         return style;
-    });
+    }, [distance, maxBlurPx, progress, role]);
+    const overlayStyle = React.useMemo(() => [blurOverlayStyle, animatedStyle], [animatedStyle]);
 
     return (
         <Animated.View
             pointerEvents="none"
-            style={[blurOverlayStyle, animatedStyle]}
+            style={overlayStyle}
             testID={props.testID}
         />
     );
-}
+});
 
-function SlideTransitionBlurLayerNative(props: SlideTransitionBlurLayerProps): React.ReactElement | null {
+const SlideTransitionBlurLayerNative = React.memo(function SlideTransitionBlurLayerNative(props: SlideTransitionBlurLayerProps): React.ReactElement | null {
     const AnimatedBlurView = getAnimatedNativeBlurComponent();
+    const { role, progress, distance, maxBlurPx, nativeBlurIntensityScale } = props;
 
     const animatedProps = useAnimatedProps(() => {
         const layer = resolveSlideLayerStyle({
-            role: props.role,
-            progress: props.progress.value,
-            distance: props.distance,
-            maxBlur: props.maxBlurPx,
+            role,
+            progress: progress.value,
+            distance,
+            maxBlur: maxBlurPx,
         });
-        const intensity = Math.min(100, Math.max(0, layer.blurPx * props.nativeBlurIntensityScale));
+        const intensity = Math.min(100, Math.max(0, layer.blurPx * nativeBlurIntensityScale));
         return { intensity };
-    });
+    }, [distance, maxBlurPx, nativeBlurIntensityScale, progress, role]);
 
     if (!AnimatedBlurView) return null;
     return (
@@ -120,4 +123,4 @@ function SlideTransitionBlurLayerNative(props: SlideTransitionBlurLayerProps): R
             testID={props.testID}
         />
     );
-}
+});

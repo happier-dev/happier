@@ -114,7 +114,7 @@ type SlideTransitionLayerProps = Readonly<{
     blurTestID?: string;
 }>;
 
-function SlideTransitionLayer(props: SlideTransitionLayerProps): React.ReactElement {
+const SlideTransitionLayer = React.memo(function SlideTransitionLayer(props: SlideTransitionLayerProps): React.ReactElement {
     // React children may contain cyclic Context objects. Only motion inputs belong in the worklet.
     const { role, progress, distance, maxBlurPx } = props;
     const layerStyle = useAnimatedStyle(() => {
@@ -128,16 +128,20 @@ function SlideTransitionLayer(props: SlideTransitionLayerProps): React.ReactElem
             transform: [{ translateX: style.translateX }],
             opacity: style.opacity,
         };
-    });
+    }, [distance, maxBlurPx, progress, role]);
 
     const containerStyle: StyleProp<ViewStyle> = props.overlay
-        ? [stylesheet.overlayLayer]
-        : [stylesheet.layer];
+        ? stylesheet.overlayLayer
+        : stylesheet.layer;
+    const animatedViewStyle = React.useMemo(
+        () => [containerStyle, layerStyle],
+        [containerStyle, layerStyle],
+    );
 
     return (
         <Animated.View
             pointerEvents={props.overlay ? 'none' : 'auto'}
-            style={[containerStyle, layerStyle]}
+            style={animatedViewStyle}
             testID={props.testID}
         >
             {props.children}
@@ -153,4 +157,4 @@ function SlideTransitionLayer(props: SlideTransitionLayerProps): React.ReactElem
             ) : null}
         </Animated.View>
     );
-}
+});

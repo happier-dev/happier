@@ -72,22 +72,37 @@ function VirtualizedItemListInner<T>(props: VirtualizedItemListProps<T>, ref: Re
     }, [ref]);
     const { onWheel: pageOnWheel, ...handlers } = page.handlers;
     const bottom = (presentation === 'page' ? HAPPIER_PAGE_METRICS.pagePaddingBottomPx : BASE_CONTENT_PADDING_BOTTOM) + page.bottomChromeHeight + (bottomOverlay ? overlayHeight : 0);
+    const listStyle = React.useMemo(() => [FILL, ...page.style], [page.style]);
+    const groupedSheetInset = page.contained && presentation === 'grouped';
+    const mergedContentContainerStyle = React.useMemo(() => [
+        groupedSheetInset ? GROUPED_SHEET_INSET_STYLE : null,
+        { paddingBottom: bottom },
+        contentContainerStyle,
+    ], [bottom, contentContainerStyle, groupedSheetInset]);
+    const webScrollHandlers = React.useMemo(
+        () => (pageOnWheel || onTouchMove ? { onWheel: pageOnWheel, onTouchMove } : undefined),
+        [onTouchMove, pageOnWheel],
+    );
+    const overlayStyle = React.useMemo(
+        () => [styles.overlay, { bottom: page.bottomChromeHeight }],
+        [page.bottomChromeHeight],
+    );
+    const handleOverlayLayout = React.useCallback((event: Readonly<{ nativeEvent: Readonly<{ layout: Readonly<{ height: number }> }> }>) => {
+        const next = Math.round(event.nativeEvent.layout.height);
+        setOverlayHeight((current) => (current === next ? current : next));
+    }, []);
     const list = (
         <VirtualizedList<T>
             {...listProps}
             ref={setRefs}
             horizontal={horizontal}
-            style={[FILL, ...page.style]}
-            contentContainerStyle={[
-                page.contained && presentation === 'grouped' ? { paddingHorizontal: HAPPIER_PAGE_METRICS.sheetInsetPx } : null,
-                { paddingBottom: bottom },
-                contentContainerStyle,
-            ]}
+            style={listStyle}
+            contentContainerStyle={mergedContentContainerStyle}
             onScroll={handlers.onScroll}
             onLayout={handlers.onLayout as VirtualizedListProps<T>['onLayout']}
             onContentSizeChange={handlers.onContentSizeChange}
             scrollEventThrottle={handlers.scrollEventThrottle}
-            webScrollHandlers={pageOnWheel || onTouchMove ? { onWheel: pageOnWheel, onTouchMove } : undefined}
+            webScrollHandlers={webScrollHandlers}
         />
     );
     // One stable tree whether or not an overlay is shown, so the list never remounts when a dock appears.
@@ -95,8 +110,8 @@ function VirtualizedItemListInner<T>(props: VirtualizedItemListProps<T>, ref: Re
         <View style={styles.body}>
             {list}
             {bottomOverlay ? (
-                <View pointerEvents="box-none" style={[styles.overlay, { bottom: page.bottomChromeHeight }]}
-                    onLayout={(event) => setOverlayHeight(Math.round(event.nativeEvent.layout.height))}>
+                <View pointerEvents="box-none" style={overlayStyle}
+                    onLayout={handleOverlayLayout}>
                     {bottomOverlay}
                 </View>
             ) : null}
@@ -119,6 +134,7 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 const FILL: ViewStyle = Platform.OS === 'web' ? { flex: 1, minHeight: 0 } : { flex: 1 };
+const GROUPED_SHEET_INSET_STYLE: ViewStyle = Object.freeze({ paddingHorizontal: HAPPIER_PAGE_METRICS.sheetInsetPx });
 
 /**
  * The recycler's own scroll owner as the page's scroll target: the native ScrollView (its content view for

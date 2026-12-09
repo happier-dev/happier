@@ -173,7 +173,7 @@ export function useRectFlight() {
             ],
             transformOrigin: 'left center',
         };
-    });
+    }, [clock, from, to]);
 
     return { active, play, style };
 }
@@ -273,7 +273,10 @@ export function useRectFlip(options: Readonly<{ reducedMotion?: boolean; initial
         }
     }, [backdropFrom, closing, fades, from, progress, reducedMotion, to]);
 
-    const frame = useDerivedValue(() => interpolateRectFlip(from.value, to.value, rectFlipLegProgress(progress.value, closing.value, backdropFrom.value)));
+    const frame = useDerivedValue(
+        () => interpolateRectFlip(from.value, to.value, rectFlipLegProgress(progress.value, closing.value, backdropFrom.value)),
+        [backdropFrom, closing, from, progress, to],
+    );
     const style = useAnimatedStyle<ViewStyle>(() => {
         const transform = rectFlipTransform(frame.value.imageRect, target.value);
         return {
@@ -286,7 +289,7 @@ export function useRectFlip(options: Readonly<{ reducedMotion?: boolean; initial
                 { scaleY: transform.scaleY },
             ],
         };
-    });
+    }, [fades, frame, progress, target]);
     const clipStyle = useAnimatedStyle<ViewStyle>(() => ({
         position: 'absolute', left: target.value.x, top: target.value.y,
         width: target.value.width, height: target.value.height, overflow: 'hidden',
@@ -298,7 +301,7 @@ export function useRectFlip(options: Readonly<{ reducedMotion?: boolean; initial
             { scaleX: frame.value.clipRect.width / target.value.width },
             { scaleY: frame.value.clipRect.height / target.value.height },
         ],
-    }));
+    }), [fades, frame, progress, target]);
     const clippedImageStyle = useAnimatedStyle<ViewStyle>(() => ({
         transformOrigin: 'left top',
         transform: [
@@ -307,7 +310,7 @@ export function useRectFlip(options: Readonly<{ reducedMotion?: boolean; initial
             { scaleX: frame.value.imageRect.width / frame.value.clipRect.width },
             { scaleY: frame.value.imageRect.height / frame.value.clipRect.height },
         ],
-    }));
+    }), [frame, target]);
     return { progress, style, clipStyle, clippedImageStyle, frame, openFrom, closeTo, from, to, backdropFrom };
 }
 
@@ -421,7 +424,10 @@ export function useEnterFromRect(origin: WindowFlightRect | null, options: Reado
         target.value = union;
         offsets.value = rects.map((rect) => rect ? { x: rect.x - union.x, y: rect.y - union.y } : NO_OFFSET);
     }, [mode, offsets, target]);
-    const contentStyle = useAnimatedStyle<ViewStyle>(() => ({ opacity: enterFromRectContentOpacity(mode, armed.value, progress.value) }));
+    const contentStyle = useAnimatedStyle<ViewStyle>(
+        () => ({ opacity: enterFromRectContentOpacity(mode, armed.value, progress.value) }),
+        [armed, mode, progress],
+    );
     const group = React.useMemo(() => ({ mode, progress, armed, from, target, offsets }), [armed, from, mode, offsets, progress, target]);
     return { group, onTargets, retarget, contentStyle };
 }
@@ -476,5 +482,5 @@ export function useEnterFromRectMember(group: ReturnType<typeof useEnterFromRect
     const { mode, armed, progress, from, target, offsets } = group;
     return useAnimatedStyle<ViewStyle>(() => enterFromRectMemberStyle({
         mode, armed: armed.value, progress: progress.value, from: from.value, target: target.value, offset: offsets.value[index] ?? NO_OFFSET,
-    }) as ViewStyle);
+    }) as ViewStyle, [armed, from, index, mode, offsets, progress, target]);
 }

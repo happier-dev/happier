@@ -87,6 +87,19 @@ export function useVoicePresenceDrag(input: Readonly<{
     const avoidRects = input.avoidRects;
     const snapMotion = input.motionPolicy === 'snap';
 
+    const resolveNativeReleaseTarget = React.useCallback((release: Readonly<{ projected: CompanionPoint; bounds: CompanionDragBounds }>) => {
+        'worklet';
+        return resolveVoicePresenceReleaseTarget({ projected: release.projected, bounds: release.bounds, anchors, containerSize, avoidRects });
+    }, [anchors, avoidRects, containerSize]);
+
+    const handleNativeDragRelease = React.useCallback((release: Readonly<{ velocityX: number; velocityY: number; target: CompanionPoint }>) => {
+        onDragRelease({
+            velocityX: release.velocityX,
+            velocityY: release.velocityY,
+            point: release.target,
+        });
+    }, [onDragRelease]);
+
     const pan = useCompanionNativePanGesture({
         bounds,
         initialPoint,
@@ -94,15 +107,8 @@ export function useVoicePresenceDrag(input: Readonly<{
         releaseMotion: VOICE_ORB_RELEASE_MOTION,
         motionPolicy: input.motionPolicy,
         positionPublication: 'release',
-        resolveReleaseTarget: (release) => {
-            'worklet';
-            return resolveVoicePresenceReleaseTarget({ projected: release.projected, bounds: release.bounds, anchors, containerSize, avoidRects });
-        },
-        onDragRelease: (release) => onDragRelease({
-            velocityX: release.velocityX,
-            velocityY: release.velocityY,
-            point: release.target,
-        }),
+        resolveReleaseTarget: resolveNativeReleaseTarget,
+        onDragRelease: handleNativeDragRelease,
     });
 
     // The web session reports pointer deltas on the JS thread, so the orb keeps its own position

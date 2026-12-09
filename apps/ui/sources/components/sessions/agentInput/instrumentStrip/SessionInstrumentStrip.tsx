@@ -474,7 +474,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
  * One-shot fade + 4px rise entrance, staggered per index via kit tokens (T5.1). Leaving fades over the same
  * duration, so a badge whose work ends (a created machine joining) settles instead of blinking out (lab af-create).
  */
-function InstrumentEntrance(props: Readonly<{ index: number; enabled: boolean; yields: boolean; leading: boolean; children: React.ReactNode }>) {
+const InstrumentEntrance = React.memo(function InstrumentEntrance(props: Readonly<{ index: number; enabled: boolean; yields: boolean; leading: boolean; children: React.ReactNode }>) {
     const progress = useSharedValue(props.enabled ? 0 : 1);
     // An instrument that renders nothing (an empty plugin region) measures zero wide and drops its gap.
     const [hasContent, setHasContent] = React.useState(true);
@@ -496,16 +496,25 @@ function InstrumentEntrance(props: Readonly<{ index: number; enabled: boolean; y
     const style = useAnimatedStyle(() => ({
         opacity: progress.value,
         transform: [{ translateY: (1 - progress.value) * 4 }],
-    }));
+    }), [progress]);
+    const exiting = React.useMemo(
+        () => (props.enabled ? FadeOut.duration(INSTRUMENT_DURATIONS.entrance) : undefined),
+        [props.enabled],
+    );
+    const frameStyle = React.useMemo(
+        () => [
+            props.yields ? instrumentStripStyles.instrumentEntranceYielding : instrumentStripStyles.instrumentEntrance,
+            !props.leading && hasContent ? instrumentStripStyles.instrumentSpaced : null,
+            style,
+        ],
+        [hasContent, props.leading, props.yields, style],
+    );
     return (
-        <InstrumentFrame onLayout={handleLayout}
-            style={[props.yields ? instrumentStripStyles.instrumentEntranceYielding : instrumentStripStyles.instrumentEntrance,
-                !props.leading && hasContent ? instrumentStripStyles.instrumentSpaced : null, style]}
-            exiting={props.enabled ? FadeOut.duration(INSTRUMENT_DURATIONS.entrance) : undefined}>
+        <InstrumentFrame onLayout={handleLayout} style={frameStyle} exiting={exiting}>
             {props.children}
         </InstrumentFrame>
     );
-}
+});
 
 /** Overflow collapse (<300px): a "•••" chip opening a full-size instrument list. */
 function CollapsedInstrumentsChip(props: Readonly<{ instruments: StripInstrument[] }>) {

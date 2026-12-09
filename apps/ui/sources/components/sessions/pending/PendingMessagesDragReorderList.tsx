@@ -34,6 +34,52 @@ export type PendingMessagesDragReorderListProps = Readonly<{
 
 function durableId(message: PendingMessage): string { return message.localId ?? message.id; }
 const pendingRowKey = (row: PendingMessagePresentation) => durableId(row.message);
+const ORGANIZE_CONTROL_STYLE = Object.freeze({ alignSelf: 'flex-end' } as const);
+
+const PendingMessagesVirtualizedBody = React.memo(function PendingMessagesVirtualizedBody(props: Readonly<{
+    listRef: React.RefObject<VirtualizedListRef | null>;
+    scroll: PendingMessagesDragReorderListProps['scroll'];
+    rows: readonly PendingMessagePresentation[];
+    itemsById: ReadonlyMap<string, PendingMessagePresentation>;
+    order: readonly string[];
+    retainedItemKeys: ReadonlySet<string>;
+    organizeControl: React.ReactNode;
+    footer?: React.ReactElement;
+    onScroll: NonNullable<PendingMessagesDragReorderListProps['scroll']['onScroll']>;
+    onContentSizeChange: (width: number, height: number) => void;
+    renderListItem: (info: { item: PendingMessagePresentation }) => React.ReactElement;
+}>) {
+    const { rows, itemsById, order, organizeControl, footer } = props;
+    // Ineligible rows keep their normal positions while the saved order catches up.
+    const data = React.useMemo(
+        () => (order.length === rows.length && order.some((id, index) => id !== pendingRowKey(rows[index]!))
+            ? order.map(id => itemsById.get(id)!) : rows),
+        [itemsById, order, rows],
+    );
+    const listFooter = React.useMemo(
+        () => (organizeControl || footer
+            ? <>{organizeControl && <View style={ORGANIZE_CONTROL_STYLE}>{organizeControl}</View>}{footer}</>
+            : null),
+        [footer, organizeControl],
+    );
+    return (
+        <VirtualizedList
+            {...props.scroll}
+            ref={props.listRef}
+            testID="pendingMessages.scroll"
+            nestedScrollEnabled
+            scrollEventThrottle={16}
+            data={data}
+            keyExtractor={pendingRowKey}
+            retainedItemKeys={props.retainedItemKeys}
+            recycleItems={false}
+            onScroll={props.onScroll}
+            onContentSizeChange={props.onContentSizeChange}
+            ListFooterComponent={listFooter}
+            renderItem={props.renderListItem}
+        />
+    );
+});
 
 /** The queue's recycler owns row geometry; the reorder realm retains the full eligible inventory. */
 export const PendingMessagesDragReorderList = React.memo<PendingMessagesDragReorderListProps>((props) => {
@@ -88,36 +134,33 @@ export const PendingMessagesDragReorderList = React.memo<PendingMessagesDragReor
         notifyContentSize?.(width, height);
     }, [contentHeight, notifyContentSize]);
     const itemsById = React.useMemo(() => new Map(presentation.shownRows.map(row => [pendingRowKey(row), row])), [presentation]);
+    const renderItemRef = React.useRef(props.renderItem);
+    renderItemRef.current = props.renderItem;
+    const renderListItem = React.useCallback(({ item: { message, index, canReorder } }: { item: PendingMessagePresentation }) => (
+        <EntityFlatReorderRow id={durableId(message)} reorderable={canReorder}>
+            {({ renderHandle, isDragging }) => renderItemRef.current({ message, index, isDragging,
+                renderDragHandle: args => renderHandle(args.testID) })}
+        </EntityFlatReorderRow>
+    ), []);
 
     return (
         <EntityFlatReorderList binding={binding} testID="pendingMessages.reorder"
             scrollRef={listRef} scrollMetrics={scrollMetrics} onScrollToOffset={scrollToOffset}>
-            {({ order, retainedItemKeys, organizeControl }) => {
-                const rows = presentation.shownRows;
-                // Ineligible rows keep their normal positions while the saved order catches up.
-                const data = order.length === rows.length && order.some((id, index) => id !== pendingRowKey(rows[index]!))
-                    ? order.map(id => itemsById.get(id)!) : rows;
-                return <VirtualizedList
-                    {...props.scroll}
-                    ref={listRef}
-                    testID="pendingMessages.scroll"
-                    nestedScrollEnabled
-                    scrollEventThrottle={16}
-                    data={data}
-                    keyExtractor={pendingRowKey}
+            {({ order, retainedItemKeys, organizeControl }) => (
+                <PendingMessagesVirtualizedBody
+                    listRef={listRef}
+                    scroll={props.scroll}
+                    rows={presentation.shownRows}
+                    itemsById={itemsById}
+                    order={order}
                     retainedItemKeys={retainedItemKeys}
-                    recycleItems={false}
+                    organizeControl={organizeControl}
+                    footer={props.footer}
                     onScroll={onScroll}
                     onContentSizeChange={onContentSizeChange}
-                    ListFooterComponent={<>{organizeControl && <View style={{ alignSelf: 'flex-end' }}>{organizeControl}</View>}{props.footer}</>}
-                    renderItem={({ item: { message, index, canReorder } }) => (
-                        <EntityFlatReorderRow id={durableId(message)} reorderable={canReorder}>
-                            {({ renderHandle, isDragging }) => props.renderItem({ message, index, isDragging,
-                                renderDragHandle: args => renderHandle(args.testID) })}
-                        </EntityFlatReorderRow>
-                    )}
-                />;
-            }}
+                    renderListItem={renderListItem}
+                />
+            )}
         </EntityFlatReorderList>
     );
 });

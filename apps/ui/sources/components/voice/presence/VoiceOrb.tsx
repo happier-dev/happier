@@ -64,7 +64,15 @@ export const VoiceOrb = React.memo(function VoiceOrb(props: Readonly<{
         translateX.get() + VOICE_ORB_BODY_SIZE / 2 > hostWidth / 2
             ? { right: captionInset, left: 'auto' as const, justifyContent: 'flex-end' as const }
             : { left: captionInset, right: 'auto' as const, justifyContent: 'flex-start' as const }
-    ));
+    ), [captionInset, hostWidth, translateX]);
+    const captionEntering = React.useMemo(() => (reduced ? undefined : FadeIn.duration(160)), [reduced]);
+    const captionExiting = React.useMemo(() => (reduced ? undefined : FadeOut.duration(120)), [reduced]);
+    const handleFocus = React.useCallback((event: { target?: unknown }) => {
+        setFocused(isHappierFocusVisible(event?.target));
+    }, []);
+    const handleBlur = React.useCallback(() => {
+        setFocused(false);
+    }, []);
 
     const stopReading = reading?.alone ? reading.readAloud.stop : null;
     const onPress = React.useCallback(() => {
@@ -98,8 +106,8 @@ export const VoiceOrb = React.memo(function VoiceOrb(props: Readonly<{
                 <Animated.View
                     testID={`${testID}-options-slot`}
                     pointerEvents={Platform.OS === 'web' ? 'auto' : 'box-none'}
-                    entering={reduced ? undefined : FadeIn.duration(160)}
-                    exiting={reduced ? undefined : FadeOut.duration(120)}
+                    entering={captionEntering}
+                    exiting={captionExiting}
                     style={[styles.captionSlot, captionSide]}
                     {...VOICE_PRESENCE_NO_DRAG_PROPS}
                 >
@@ -146,8 +154,8 @@ export const VoiceOrb = React.memo(function VoiceOrb(props: Readonly<{
                 onPress={onPress}
                 onLongPress={openSection}
                 // The ring is for keyboard focus only; a click focuses the orb too.
-                onFocus={(event) => setFocused(isHappierFocusVisible(event?.target))}
-                onBlur={() => setFocused(false)}
+                onFocus={handleFocus}
+                onBlur={handleBlur}
                 {...(Platform.OS === 'web' ? { onKeyDown, 'aria-keyshortcuts': OPTIONS_KEYS } : {})}
                 style={[
                     styles.body,
