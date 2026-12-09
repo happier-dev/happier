@@ -282,14 +282,16 @@ for (const width of [520, 200]) {
     const at = 480;
     const near = ['11', '12', '13', '14', '15', '16'];
     if (width === 520) near.push('31', '32', '33', '34', '35', '36');
-    const wheelToMiddle = async () => {
+    const wheelToMiddle = async (focused = null) => {
       const current = await scroller.evaluate(node => node.scrollTop);
-      assert.notEqual(current, at);
-      await scroller.hover({ position: { x: 120, y: 80 } });
-      await page.mouse.wheel(0, at - current);
+      if (current !== at) {
+        await scroller.hover({ position: { x: 120, y: 80 } });
+        await page.mouse.wheel(0, at - current);
+      }
       await page.waitForFunction(offset => document.querySelector('#scroller').scrollTop === offset
-        && window.nearItems?.[0] === '11', at);
-      assert.deepEqual(await page.evaluate(() => window.nearItems), near, 'pins never increase meter demand');
+        && window.nearItems?.includes('11'), at);
+      assert.deepEqual(await page.evaluate(() => window.nearItems), focused ? [focused, ...near] : near,
+        'only the focused endpoint can join meter demand');
     };
 
     await before.focus();
@@ -299,8 +301,11 @@ for (const width of [520, 200]) {
     await page.keyboard.press('Tab');
     assert.equal(await activeControl(page), '0-open');
     await page.waitForFunction(() => document.querySelector('[data-testid="0-activity"]').dataset.presented === 'true');
+    await wheelToMiddle('0');
+    assert.equal(await activeControl(page), '0-open');
     await page.keyboard.press('Shift+Tab');
     assert.equal(await activeControl(page), 'before-machines');
+    await wheelToMiddle();
 
     await after.focus();
     await wheelToMiddle();
@@ -334,10 +339,12 @@ for (const layout of ['flat', 'ordered']) {
     assert.equal(await activeControl(page), '1-action');
     assert.deepEqual(await snapshot(), before);
     await page.evaluate(() => window.position(640));
-    await page.waitForFunction(() => !window.nearItems.includes('1'));
+    await page.waitForFunction(() => window.nearItems.includes('16'));
     assert.equal(await activeControl(page), '1-action');
+    assert.ok((await snapshot()).near.includes('1'));
     await page.locator('#editor').focus();
     await page.getByTestId('1-action').waitFor({ state: 'detached' });
+    assert.ok(!(await snapshot()).near.includes('1'));
   });
 }
 
@@ -440,8 +447,12 @@ for (const width of [860, 390]) {
     await page.getByTestId('29-open').focus();
     await page.keyboard.press('Tab');
     assert.equal(await activeControl(page), '29-action', 'native order within the row');
-    await wheel(-await scroller.evaluate(node => node.scrollTop), () => !window.nearItems.includes('29'));
+    await wheel(-await scroller.evaluate(node => node.scrollTop), () => window.nearItems?.includes('0'));
     assert.equal(await activeControl(page), '29-action', 'wheel does not unmount the focused row');
+    assert.equal(await page.getByTestId('29-activity').getAttribute('data-presented'), 'true');
+    const ids = await page.evaluate(() => window.nearItems);
+    assert.equal(ids.filter(id => id === '29').length, 1, 'the focused row stays admitted exactly once');
+    assert.ok(ids.length < 15 && !ids.includes('329'), 'the passive tail stays cold');
     assert.equal(await page.getByTestId('30-open').count(), 0);
     await page.keyboard.press('Tab');
     assert.equal(await activeControl(page), '30-open', 'forward across the gap and day');

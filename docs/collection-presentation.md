@@ -73,8 +73,10 @@ Web Tab order runs down the leading column and continues at the top of the
 trailing column. When the next row is outside the window, the Collection reveals
 it by key and focuses its first control for Tab or its last control for
 Shift+Tab. Focus stays on the same row when a membership change moves it across
-the split. A focused row can remain mounted outside the viewport while meter
-demand follows the visible window.
+the split. The page window reports presented rows to Fleet and Machine Activity
+for their data reads. It includes rows held for ordered focus and reveal after
+they leave the draw range. Passive Tab endpoints stay mounted with their data
+reads inactive until they enter the draw range or receive focus.
 
 Range navigation skips ineligible rows. Escape leaves selection only while
 selection mode is active; otherwise it remains available to the enclosing pane.

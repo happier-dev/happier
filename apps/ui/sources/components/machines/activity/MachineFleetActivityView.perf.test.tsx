@@ -1,3 +1,4 @@
+/** @vitest-environment jsdom */
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -162,8 +163,11 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
         nextCursor: null, coverage: 'complete' } };
     },
   });
+  const avatarUrl = 'https://fleet-activity-paged.test/person-1.png';
   const person = (id: string, name = id.replace('activity-person-', 'Activity person ')) => ({
-    id, name, firstName: '', lastName: null, username: '', avatar: null, bio: null, status: 'none' as const, publicKey: null,
+    id, name, firstName: '', lastName: null, username: '',
+    avatar: id === 'activity-person-1' ? { path: '/person-1.png', url: avatarUrl } : null,
+    bio: null, status: 'none' as const, publicKey: null,
   });
   const profileVectors: string[][] = [];
   homes.answer(serverId, 'POST /v1/user/profiles', {
@@ -190,10 +194,27 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
   const scrollTo = vi.fn();
   let offset = 0;
   const rect = (height: number) => ({ getBoundingClientRect: () => ({ top: -offset, left: 0, width, height }) });
+  // The renderer owns the row content. Give the web focus bridge a DOM host for its platform events.
+  const timeline = document.createElement('div');
+  timeline.getBoundingClientRect = () => new DOMRect(0, -offset, width, 18_480);
+  const focusedRow = document.createElement('div');
+  focusedRow.dataset.collectionRow = 'receipt:release-1';
+  const focusLink = document.createElement('a');
+  focusLink.href = '#release-1';
+  focusedRow.append(focusLink);
+  timeline.append(focusedRow);
+  const outside = document.createElement('button');
+  document.body.append(timeline, outside);
+  const addSetMember = Set.prototype.add;
+  let closedWhoVisits = 0;
+  const membership = vi.spyOn(Set.prototype, 'add').mockImplementation(function (this: Set<unknown>, value: unknown) {
+    if (typeof value === 'string' && /^activity-person-(?![12]$)\d+$/.test(value)) closedWhoVisits++;
+    return Reflect.apply(addSetMember, this, [value]);
+  });
   const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active><MachineFleetActivityView /></PluginSurfaceFocusEligibilityProvider>, {
     createNodeMock: element => {
       if (String(element.type) === 'ScrollView') return { getInnerViewNode: () => rect(22_000), scrollTo };
-      if (element.props.testID === 'machines.activity.timeline') return rect(18_480);
+      if (element.props.testID === 'machines.activity.timeline') return timeline;
       return null;
     },
   });
@@ -290,6 +311,33 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
     expect.soft(titleHeaderBatches.slice(0, -1).reduce((total, count) => total + count, 0), 'overlapping admitted title headers are opened once')
       .toBe(new Set(namesVectors.slice(0, -1).flat()).size);
     console.info('Activity title header batches', { width, titleHeaderBatches });
+    const namedReceipt = 'machines.activity.receipt.release-1';
+    const hasAvatar = () => screen.findAll(node => typeof node.type === 'string' && node.props.source?.uri === avatarUrl).length > 0;
+    expect.soft(hasAvatar()).toBe(true);
+    await act(async () => focusLink.focus());
+    const beforeFocusWheel = namesVectors.length;
+    await scroll(56 * 200);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('History target 200'));
+    expect(document.activeElement).toBe(focusLink);
+    expect.soft(screen.getTextContent()).toContain('Renamed activity person');
+    expect.soft(screen.getTextContent()).toContain('History target 1');
+    expect.soft(hasAvatar()).toBe(true);
+    const focusedIds = namesVectors.slice(beforeFocusWheel).at(-1) ?? [];
+    expect.soft(focusedIds.filter(id => id === 'activity-environment-1')).toHaveLength(1);
+    expect.soft(focusedIds).not.toContain('activity-environment-0');
+    expect.soft(focusedIds).not.toContain('activity-environment-329');
+    expect.soft(focusedIds.length).toBeLessThan(40);
+    await act(async () => screen.pressByTestId(namedReceipt));
+    expect(push).toHaveBeenLastCalledWith(expect.objectContaining({
+      params: expect.objectContaining({ deployment: 'release-1', deploymentEnvironment: environments[1]!.id }),
+    }));
+    await scroll(56 * 3);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('History target 3'));
+    expect(document.activeElement).toBe(focusLink);
+    expect(hasAvatar()).toBe(true);
+    await act(async () => outside.focus());
+    membership.mockRestore();
+    expect.soft(closedWhoVisits, 'offscreen requester membership visits while Who is closed').toBe(0);
     const who = 'machines.activity.filter.who';
     await act(async () => screen.pressByTestId(who));
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('Activity person 300'));
@@ -300,10 +348,14 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
     await act(async () => screen.pressByTestId(`${who}:activity-person-2`));
     await vi.waitFor(() => expect(screen.findHostByTestId(who)?.props.accessibilityLabel).toContain('Activity person 2'));
     expect.soft(profileVectors).toHaveLength(2);
-    console.info('Activity Who profile demand', { width, profileVectorSizes: profileVectors.map(ids => ids.length) });
+    console.info('Activity viewport and Who demand', { width, focusedIds: focusedIds.length, closedWhoVisits,
+      profileVectorSizes: profileVectors.map(ids => ids.length) });
 
   } finally {
     await screen.unmount();
+    membership.mockRestore();
+    timeline.remove();
+    outside.remove();
     formats.mockRestore();
   }
 }, 45_000);

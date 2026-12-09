@@ -220,7 +220,7 @@ type PageCollectionVirtualizerProps<Item> = Readonly<{
   retainedKeys?: ReadonlySet<string>;
   /** A host may pause a retained widget independently of tab navigation. */
   active?: boolean;
-  /** Items in the prebuild range, excluding cells mounted only for a retained interaction. */
+  /** Presented items in the prebuild range or held for ordered focus and reveal. */
   onWindowItemsChange?(items: readonly Item[]): void;
 }>;
 
@@ -490,30 +490,37 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
   const tabStopPin = readInteractionPin(tabStopKey);
   const focusedPin = readInteractionPin(orderedTab.focused);
   const requestedPin = readInteractionPin(orderedTab.requested);
+  const presentedInteractionPins = useMemo(() => {
+    const pins: number[] = [];
+    if (focusedPin !== undefined) pins.push(focusedPin);
+    if (requestedPin !== undefined && requestedPin !== focusedPin) pins.push(requestedPin);
+    return pins;
+  }, [focusedPin, requestedPin]);
+  const rowPresented = useCallback((at: number) => !outsideWindow(at) || presentedInteractionPins.includes(at),
+    [outsideWindow, presentedInteractionPins]);
   const heldPins = useRef<readonly number[]>([]);
   const pinnedCells = useMemo(() => {
     const pinned = new Set(retainedPins);
     if (tabStopPin !== undefined) pinned.add(tabStopPin);
-    if (focusedPin !== undefined) pinned.add(focusedPin);
-    if (requestedPin !== undefined) pinned.add(requestedPin);
+    for (const at of presentedInteractionPins) pinned.add(at);
     const next = [...pinned].sort((left, right) => left - right);
     const previous = heldPins.current;
     if (previous.length === next.length && previous.every((at, index) => at === next[index])) return previous;
     heldPins.current = next;
     return next;
-  }, [focusedPin, requestedPin, retainedPins, tabStopPin]);
+  }, [presentedInteractionPins, retainedPins, tabStopPin]);
   const windowItems = useMemo(() => {
     if (onWindowItemsChange === undefined) return null;
-    const items: Item[] = [];
-    for (let at = first; at <= last; at += 1) items.push(...cells[at]!.items);
-    for (let at = firstTrailing; at <= lastTrailing; at += 1) items.push(...cells[at]!.items);
-    return items;
-  }, [cells, first, last, firstTrailing, lastTrailing, onWindowItemsChange]);
+    const indices = [...presentedInteractionPins];
+    for (let at = first; at <= last; at += 1) indices.push(at);
+    for (let at = firstTrailing; at <= lastTrailing; at += 1) indices.push(at);
+    if (presentedInteractionPins.length > 0) indices.sort((left, right) => left - right);
+    return indices.flatMap(at => cells[at]!.items);
+  }, [cells, first, last, firstTrailing, lastTrailing, onWindowItemsChange, presentedInteractionPins]);
   useLayoutEffect(() => {
     if (presented && windowItems !== null) onWindowItemsChange?.(windowItems);
   }, [onWindowItemsChange, presented, windowItems]);
   const content = useMemo(() => {
-    const rowPresented = (at: number) => !outsideWindow(at) || at === focusedPin || at === requestedPin;
     const renderCell = (at: number) => {
       const cell = cells[at]!;
       return (
@@ -625,9 +632,8 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
       if (totalHeight > renderedEnd) content.push(spacer('end', totalHeight - renderedEnd));
     }
     return content;
-  }, [cellIndex, cells, first, last, firstTrailing, lastTrailing, flatDirectory, authoredRowTabs, focusedPin, geometry.directory, halfColumnGap,
-    orderedColumns, orderedOffsetAt, outsideWindow, pinnedCells, placement, recordHeight, request, requestedPin,
-    rowTabs, sideBySide, split, totalHeight]);
+  }, [cellIndex, cells, first, last, firstTrailing, lastTrailing, flatDirectory, authoredRowTabs, geometry.directory, halfColumnGap,
+    orderedColumns, orderedOffsetAt, pinnedCells, placement, recordHeight, request, rowPresented, rowTabs, sideBySide, split, totalHeight]);
   // A flat list's own sheet (`renderRows`) holds its rows' collection element, beside the sheet's totals.
   const semantics = request.kind === 'flat' && request.renderRows !== undefined ? null : request;
   return (

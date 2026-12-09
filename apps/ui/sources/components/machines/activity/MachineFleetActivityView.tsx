@@ -150,6 +150,7 @@ export function MachineFleetActivityView() {
   );
   const [whoChooserOpen, setWhoChooserOpen] = React.useState(false);
   const whoAccountIds = React.useMemo(() => {
+    if (!whoChooserOpen) return undefined;
     const people = new Set<string>();
     const requesters = new Set<string>();
     if (actorAccountId) people.add(actorAccountId);
@@ -162,10 +163,10 @@ export function MachineFleetActivityView() {
     }
     for (const requester of requesters) people.add(requester);
     return [...people];
-  }, [actorAccountId, state.items]);
+  }, [actorAccountId, state.items, whoChooserOpen]);
   const whoScope = lifetime?.scope ?? NO_SCOPE;
   const chooserProfiles = useDiscussionParticipantProfiles({
-    scope: whoScope, roster: null, accountIds: whoChooserOpen ? whoAccountIds : undefined,
+    scope: whoScope, roster: null, accountIds: whoAccountIds,
     enabled: presented && whoChooserOpen, accountLifetime: lifetime,
   });
   const selectedWhoIds = React.useMemo(() => actorAccountId === null ? undefined : [actorAccountId], [actorAccountId]);
@@ -177,16 +178,16 @@ export function MachineFleetActivityView() {
   const selectedWhoLabel = selectedActor ? resolveAccountActorPresentation(selectedActor, whoScope).name
     : actorAccountId ? resolveUnknownAccountActorName('value') : t(`${s}.whoAnyone`);
   const whoOptions = React.useMemo(() => {
-    const people = whoChooserOpen ? whoAccountIds.flatMap(id => {
+    const people = whoAccountIds?.flatMap(id => {
       const actor = chooserProfiles.accounts.get(id);
       if (!actor) return [];
       const { name, isSelf } = resolveAccountActorPresentation(actor, whoScope);
       return [{ id, label: name, self: isSelf }];
-    }).sort((a, b) => Number(b.self) - Number(a.self)) : [];
+    }).sort((a, b) => Number(b.self) - Number(a.self)) ?? [];
     return [{ id: ANYONE, label: t(`${s}.whoAnyone`) }, ...people];
   // The text owner publishes language independently of the profile projection.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chooserProfiles.accounts, language, whoAccountIds, whoChooserOpen, whoScope]);
+  }, [chooserProfiles.accounts, language, whoAccountIds, whoScope]);
   const openReceipt = React.useCallback(
     (environmentId: string, projectSourceId: string, deploymentId: string) =>
       router.push(

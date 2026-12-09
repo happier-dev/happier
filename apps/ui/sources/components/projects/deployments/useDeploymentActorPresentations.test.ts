@@ -204,9 +204,11 @@ describe('deployment actor display through the existing scoped owners', () => {
             },
         });
         const definitions = new Map(ids.map(id => [id, definition(id, 1, id)]));
-        homes.answer(scope.serverId, `POST ${definitionRoute}`, { select: input => ({
-            body: { automations: (input as { automationIds: string[] }).automationIds.map(id => definitions.get(id)), nextCursor: null },
-        }) });
+        let failing = true;
+        homes.answer(scope.serverId, `POST ${definitionRoute}`, { select: input => failing
+            ? { status: 503, body: { error: 'storage_unavailable' } }
+            : { body: { automations: (input as { automationIds: string[] }).automationIds.map(id => definitions.get(id)), nextCursor: null } },
+        });
         const actors = Array.from({ length: 10 }, (_, index): ActionActorV1 => ({
             actorKind: 'workflow', runId: `run-${index}`, automationId: ids[index === 9 ? 3 : index % 3],
         }));
@@ -216,10 +218,15 @@ describe('deployment actor display through the existing scoped owners', () => {
             { initialProps: { start: 0 } });
         const vectors = () => homes.requestsFor(definitionRoute).map(request => request.input);
         try {
-            await vi.waitFor(() => expect(hook.getCurrent().map(actor => actor.displayName)).toEqual([ids[0], ids[1], ids[2], ids[0]]));
+            const firstThree = expect.objectContaining({ automationIds: ids.slice(0, 3) });
+            await vi.waitFor(() => expect(vectors()).toEqual([firstThree]));
+            await act(async () => {});
+            expect(hook.getCurrent().map(actor => actor.displayName)).toEqual([null, null, null, null]);
+            failing = false;
             await hook.rerender({ start: 3 });
+            await vi.waitFor(() => expect(hook.getCurrent().map(actor => actor.displayName)).toEqual([ids[0], ids[1], ids[2], ids[0]]));
             await hook.rerender({ start: 5 });
-            expect.soft(vectors()).toEqual([expect.objectContaining({ automationIds: ids.slice(0, 3) })]);
+            expect.soft(vectors()).toEqual([firstThree, firstThree]);
             await hook.rerender({ start: 6 });
             await vi.waitFor(() => expect(hook.getCurrent()[3]?.displayName).toBe(ids[3]));
             expect.soft(vectors().at(-1)).toEqual(expect.objectContaining({ automationIds: [ids[3]] }));
@@ -235,7 +242,7 @@ describe('deployment actor display through the existing scoped owners', () => {
                     origin: { kind: 'automation', automationId: ids[0]! } }),
                 { kind: 'available', value: { title: 'Accepted Run title' } })], scope));
             expect(hook.getCurrent()[0]?.displayName).toBe('Accepted Run title');
-            expect.soft(vectors()).toHaveLength(3);
+            expect.soft(vectors()).toHaveLength(4);
         } finally { await hook.unmount(); }
     });
 

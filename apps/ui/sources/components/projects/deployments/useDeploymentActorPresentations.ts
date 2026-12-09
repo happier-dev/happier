@@ -98,7 +98,7 @@ export function useDeploymentActorPresentations(input: Readonly<{
 }
 
 
-type AutomationDisplay = { observation: string; name: string | null; pending: boolean };
+type AutomationDisplay = { observation: string; name: string | null; status: 'pending' | 'admitted' | 'failed' };
 type ActorDisplaySelection = {
     abort: AbortController;
     runReads: Map<string, Promise<void>>;
@@ -157,7 +157,7 @@ function useAutomationActorDisplayNames(
             for (const [id, entry] of definitions) {
                 if (held.selected.has(id)) {
                     if (entry.name !== null) names.set(id, entry.name);
-                } else if (!entry.pending) definitions.delete(id);
+                } else if (entry.status !== 'pending') definitions.delete(id);
             }
             setPublished(previous => previous?.lifetime === lifetime && previous.names.size === names.size
                 && [...names].every(([id, name]) => previous.names.get(id) === name) ? previous : { lifetime, names });
@@ -176,8 +176,8 @@ function useAutomationActorDisplayNames(
                 if (!selected.has(id)) continue;
                 const observation = JSON.stringify([signals[index * 2], signals[index * 2 + 1]]);
                 const previous = definitions.get(id);
-                if (previous?.observation === observation) continue;
-                const entry = { observation, name: previous?.name ?? null, pending: true };
+                if (previous?.observation === observation && previous.status !== 'failed') continue;
+                const entry: AutomationDisplay = { observation, name: previous?.name ?? null, status: 'pending' };
                 definitions.set(id, entry);
                 pending.set(id, entry);
             }
@@ -193,7 +193,7 @@ function useAutomationActorDisplayNames(
             if (abort.signal.aborted) return;
             for (const [id, entry] of pending) {
                 if (definitions.get(id) !== entry) continue;
-                entry.pending = false;
+                entry.status = resolved ? 'admitted' : 'failed';
                 if (resolved) entry.name = resolved.get(id) ?? null;
             }
             publish();
