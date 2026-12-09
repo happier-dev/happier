@@ -176,18 +176,29 @@ describe('parseProviderCatalogResponse', () => {
     })).toThrow('capabilities');
   });
 
-  it('parses LM Studio native ids and only explicit loaded_instances state', () => {
+  it('publishes LM Studio model keys and distinct loaded instance routes with their configured context', () => {
     expect(parseCatalog('lmstudio-native-models', {
       models: [
         { key: 'publisher/model-a', display_name: 'Model A', type: 'llm', loaded_instances: [] },
-        { key: 'publisher/model-b', type: 'llm', loaded_instances: [{ id: 'instance-1' }] },
+        { key: 'publisher/model-b', type: 'llm', max_context_length: 32768, loaded_instances: [
+          { id: 'publisher/model-b', config: { context_length: 8192 } },
+          { id: 'instance-1', config: { context_length: 4096 } },
+          { id: 'instance-2' },
+        ] },
         { key: 'publisher/embed-only', type: 'embedding', loaded_instances: [] },
       ],
     })).toEqual({
-      models: [{ id: 'publisher/model-a', name: 'Model A' }, { id: 'publisher/model-b' }],
+      models: [
+        { id: 'publisher/model-a', name: 'Model A' },
+        { id: 'publisher/model-b', contextWindowTokens: 8192 },
+        { id: 'instance-1', contextWindowTokens: 4096 },
+        { id: 'instance-2' },
+      ],
       loadStates: [
         { modelId: 'publisher/model-a', loadState: 'unloaded' },
         { modelId: 'publisher/model-b', loadState: 'loaded' },
+        { modelId: 'instance-1', loadState: 'loaded' },
+        { modelId: 'instance-2', loadState: 'loaded' },
       ],
     });
   });

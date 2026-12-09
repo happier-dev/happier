@@ -798,8 +798,11 @@ Local providers are machine-aware. A detected Ollama or LM Studio service appear
 
 The LM Studio native catalog carries each language model's reported maximum
 context window, tool-training flag, and supported reasoning-effort tiers into
-the shared model catalog. Each Agent still determines which effort values its
-transport can apply. [LM Studio model list](https://lmstudio.ai/docs/developer/rest/list)
+the shared model catalog. A loaded instance with a custom API identifier appears
+as a selectable model using that identifier and the instance's configured context
+window when reported. Each Agent determines which effort values its transport can
+apply. [LM Studio model list](https://lmstudio.ai/docs/developer/rest/list) ·
+[Custom instance identifiers](https://lmstudio.ai/docs/cli/local-models/load)
 
 Ollama Cloud is a separate connection in the Ollama plugin. It uses `https://ollama.com/api/tags` for hosted model identifiers and the connection's saved API key for inference. Its native, OpenAI and Anthropic endpoints constrain credential delivery to `ollama.com`. The vendor serves the catalog publicly, so catalog success does not establish inference access. [Ollama Cloud models](https://docs.ollama.com/cloud/models) · [Ollama API authentication](https://docs.ollama.com/api/authentication)
 

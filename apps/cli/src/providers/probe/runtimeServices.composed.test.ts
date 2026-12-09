@@ -1979,14 +1979,17 @@ describe('runtime provider services', () => {
     const identity = { connectionId: localConnectionId, machineId: 'machine-a' };
 
     await expect(services.probe(identity)).resolves.toMatchObject({
-      status: 'success', models: [{ id: 'publisher/model-a', name: 'Model A' }],
+      status: 'success', models: [{ id: 'publisher/model-a', name: 'Model A' }, { id: 'instance-a' }],
     });
     expect(transport).toHaveBeenCalledTimes(1);
     const baseline = await services.runtimeStore.read();
     expect(baseline).toMatchObject({
       endpointHealth: [{ state: { status: 'available', observedAt: expect.any(Number) } }],
-      catalogs: [{ state: { snapshot: { models: [{ id: 'publisher/model-a' }] } } }],
-      modelLoadStates: [{ key: { modelId: 'publisher/model-a' }, loadState: 'loaded' }],
+      catalogs: [{ state: { snapshot: { models: [{ id: 'publisher/model-a' }, { id: 'instance-a' }] } } }],
+      modelLoadStates: expect.arrayContaining([
+        { key: expect.objectContaining({ modelId: 'publisher/model-a' }), loadState: 'loaded' },
+        { key: expect.objectContaining({ modelId: 'instance-a' }), loadState: 'loaded' },
+      ]),
     });
 
     transport.mockClear();
@@ -2001,7 +2004,10 @@ describe('runtime provider services', () => {
     ]);
     expect(modelsResult).toMatchObject({
       status: 'success',
-      models: [expect.objectContaining({ id: 'publisher/model-a', loadState: 'loaded' })],
+      models: expect.arrayContaining([
+        expect.objectContaining({ id: 'publisher/model-a', loadState: 'loaded' }),
+        expect.objectContaining({ id: 'instance-a', loadState: 'loaded' }),
+      ]),
     });
     expect(summaryResult).toMatchObject({ status: 'success' });
     await vi.waitFor(async () => {

@@ -117,7 +117,6 @@ export const parseLmStudioModels: ProviderCatalogParser = (input) => {
     if (type !== undefined && type !== 'llm') throw new TypeError('Unrecognized LM Studio model type');
     const id = providerCatalogFields.requiredString(row, 'key');
     const name = providerCatalogFields.optionalString(row, 'display_name');
-    const contextWindow = providerCatalogFields.contextWindowTokens(row, 'max_context_length');
     const capabilities = providerCatalogFields.optionalData(row, 'capabilities');
     const trainedForToolUse = providerCatalogFields.optionalData(capabilities, 'trained_for_tool_use') === true;
     const reasoning = providerCatalogFields.optionalData(capabilities, 'reasoning');
@@ -130,26 +129,47 @@ export const parseLmStudioModels: ProviderCatalogParser = (input) => {
     const loadedInstancesDescriptor = typeof row === 'object' && row !== null
       ? Object.getOwnPropertyDescriptor(row, 'loaded_instances')
       : undefined;
+    let instances: readonly unknown[] = [];
     if (loadedInstancesDescriptor) {
       if (!loadedInstancesDescriptor.enumerable || !('value' in loadedInstancesDescriptor)
         || !Array.isArray(loadedInstancesDescriptor.value)) {
         throw new TypeError('LM Studio loaded_instances must be an array');
       }
+      instances = loadedInstancesDescriptor.value;
       loadStates.push({
         modelId: id,
-        loadState: loadedInstancesDescriptor.value.length > 0 ? 'loaded' : 'unloaded',
+        loadState: instances.length > 0 ? 'loaded' : 'unloaded',
       });
     }
-    return [{
-      id,
-      ...(name === undefined ? {} : { name }),
-      ...(contextWindow === undefined ? {} : { contextWindowTokens: contextWindow }),
+    const instanceRoutes = instances.flatMap((instance) => {
+      const instanceId = providerCatalogFields.optionalString(instance, 'id');
+      if (instanceId === undefined) return [];
+      const config = providerCatalogFields.optionalData(instance, 'config');
+      return [{ id: instanceId, contextWindowTokens: providerCatalogFields.contextWindowTokens(config, 'context_length') }];
+    });
+    const contextWindow = instanceRoutes.find((route) => route.id === id)?.contextWindowTokens
+      ?? providerCatalogFields.contextWindowTokens(row, 'max_context_length');
+    const modelMetadata = {
       ...(trainedForToolUse || modelOptions.length > 0 ? { capabilities: {
         ...(trainedForToolUse ? { toolRoundTrips: 'supported' as const } : {}),
         ...(modelOptions.length ? { reasoningControls: 'supported' as const } : {}),
       } } : {}),
       ...(modelOptions.length ? { modelOptions } : {}),
-    }];
+    };
+    const customRoutes = instanceRoutes.filter((route) => route.id !== id).map((route) => {
+      loadStates.push({ modelId: route.id, loadState: 'loaded' });
+      return {
+        ...modelMetadata,
+        id: route.id,
+        ...(route.contextWindowTokens === undefined ? {} : { contextWindowTokens: route.contextWindowTokens }),
+      };
+    });
+    return [{
+      ...modelMetadata,
+      id,
+      ...(name === undefined ? {} : { name }),
+      ...(contextWindow === undefined ? {} : { contextWindowTokens: contextWindow }),
+    }, ...customRoutes];
   });
   return { models, loadStates };
 }
