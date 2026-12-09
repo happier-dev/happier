@@ -8426,6 +8426,8 @@ export const zhHans: TranslationStructure = {
       noWorktreeSectionTitle: "当前文件夹",
       existingWorktreesSectionTitle: "已链接 checkouts",
       newWorktree: "新建 worktree",
+      useOwnWorktree: "使用独立 worktree",
+      otherSessionWorkingHere: "另一个会话正在此处工作",
       newWorktreeSubtitle: "为此会话创建并使用一个新的 Git worktree。",
       pendingWorktreeSubtitle: ({ branch, path }: { branch: string; path: string }) => `来自 ${branch} · ${path}`,
       existingWorktree: "现有 worktree",

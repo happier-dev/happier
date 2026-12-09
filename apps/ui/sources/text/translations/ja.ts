@@ -9027,6 +9027,8 @@ localTailscale: {
         noWorktreeSectionTitle: "現在のフォルダー",
         existingWorktreesSectionTitle: "リンク済みチェックアウト",
         newWorktree: "新しいワークツリー",
+        useOwnWorktree: "専用のワークツリーを使用",
+        otherSessionWorkingHere: "別のセッションがここで作業中です",
         newWorktreeSubtitle: "このセッション用に新しい Git ワークツリーを作成して使用します。",
         pendingWorktreeSubtitle: ({ branch, path }: { branch: string; path: string }) => `${branch} から · ${path}`,
         existingWorktree: "既存のワークツリー",

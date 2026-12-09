@@ -8465,6 +8465,8 @@ export const ru: TranslationStructure = {
           noWorktreeSectionTitle: "Текущая папка",
 	          existingWorktreesSectionTitle: "Связанные checkouts",
 		      newWorktree: "Новый worktree",
+		      useOwnWorktree: "Использовать отдельный worktree",
+		      otherSessionWorkingHere: "Здесь уже работает другая сессия",
 		      newWorktreeSubtitle: "Создайте и используйте новый Git worktree для этой сессии.",
 		      pendingWorktreeSubtitle: ({ branch, path }: { branch: string; path: string }) => `Из ${branch} · ${path}`,
               existingWorktree: "Существующий worktree",

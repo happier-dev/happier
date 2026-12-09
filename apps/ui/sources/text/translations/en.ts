@@ -9322,6 +9322,8 @@ const enNewSession = {
     noWorktreeSectionTitle: 'No worktree',
     existingWorktreesSectionTitle: 'Existing worktrees',
     newWorktree: 'New worktree',
+    useOwnWorktree: 'Use its own worktree',
+    otherSessionWorkingHere: 'Another session is working here',
     newWorktreeSubtitle: 'Create and use a new Git worktree for this session.',
     pendingWorktreeSubtitle: ({
       branch,
