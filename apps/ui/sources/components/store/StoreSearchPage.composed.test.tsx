@@ -241,6 +241,8 @@ async function setup(qualifier = 'cursors', withFailure = false) {
                 url: 'https://failed-mcp.test', enabled: true, addedAt: 1 }] : [])] },
     }, 'updated', { handleExternalRequest: async href => {
         const url = new URL(href);
+        // Retry reads the failed source only; hold that HTTP response to observe warm loading.
+        if (url.hostname === 'failed-mcp.test') await pendingRead;
         if (url.hostname !== 'paged-mcp.test') return new Response(null, { status: 503 });
         const cursor = url.searchParams.get('cursor');
         cursors.push(cursor);

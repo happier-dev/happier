@@ -242,8 +242,8 @@ describe('InstalledWidgetSurface', () => {
             repair: { kind: 'type_unavailable' } }} testID="gone" onManagePlugin={manage} /></WidgetAboutContext.Provider>);
         const card = screen.tree.findByType(SurfaceStateCard);
         // Nothing here needs the viewer: an unavailable fact, not an amber warning (lab p-overview TEAM).
-        // One quiet line under the card's own title: the fact and its next steps, once.
-        expect(card.props).toMatchObject({ kind: 'unavailable', size: 'line', title: t('projects.widgets.pluginUnavailable') });
+        // The shared replacement state keeps the fact and its next steps together.
+        expect(card.props).toMatchObject({ kind: 'unavailable', replacesContent: true, title: t('projects.widgets.pluginUnavailable') });
         expect(card.props.reason).toBeUndefined();
         expect(screen.getTextContent()).not.toContain('Widgets');
         await screen.pressByTestIdAsync('gone-manage-plugin');

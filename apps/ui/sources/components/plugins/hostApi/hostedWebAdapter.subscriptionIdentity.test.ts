@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createCallerHostedHtmlHostApiBridgeHandler } from './hostedWebAdapter';
 import { createSessionCallerHostedHtmlRequestController } from '@/components/ui/surfaces/hostedHtml/sessionCallerHostedHtmlRequestController';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
+import { formatQualifiedPluginResourcePolicyId, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 
 /**
  * The wire envelope owns a Resource subscription's identity. The real bridge,
@@ -12,6 +13,11 @@ describe('hosted web bridge subscription identity', () => {
 it('keeps the wire subscription identity authoritative over guest payload and closes its real watch', async () => {
     const identity = { instanceId: 'review-frame', mountNonce: 'review-nonce' };
     const digest = `sha256:${'a'.repeat(64)}` as const;
+    const resource = { pluginId: 'acme.preview', localId: 'status' };
+    // Account Settings evidence is supplied at the controller's boundary; its real foreign-HTML policy still runs.
+    const settings = normalizeActionsSettingsV1({ v: 1, actions: {}, callerSurfacePolicies: {
+        foreign_session_html: { [formatQualifiedPluginResourcePolicyId(resource)]: 'allowed' },
+    } });
     const close = vi.fn(async () => undefined);
     const open = vi.fn(async () => ({
         supported: true as const,
@@ -20,6 +26,7 @@ it('keeps the wire subscription identity authoritative over guest payload and cl
     const controller = createSessionCallerHostedHtmlRequestController({
         sessionId: 'session-review', serverId: 'home-review', serverIdentityId: 'home-review', accountId: 'account-review',
         executeHostAction: async () => ({ ok: true, result: null }),
+        readActionsSettings: async () => settings,
         isAccountCurrent: () => true, isSessionCurrent: () => true,
         pluginTarget: {
             machineId: 'machine-review', serverId: 'home-review', isCurrent: () => true,
@@ -64,7 +71,7 @@ it('keeps the wire subscription identity authoritative over guest payload and cl
         const negotiated = await dispatch({ wireVersion: 1, kind: 'negotiate', identity, apiRange: '^1.0.0' });
         const subscribed = await dispatch({ wireVersion: 1, kind: 'subscribe', identity, requestId: 'watch-request',
             subscriptionId: 'wire-owned', method: 'watchResource',
-            payload: { subscriptionId: 'payload-override', resource: { pluginId: 'acme.preview', localId: 'status' } } });
+            payload: { subscriptionId: 'payload-override', resource } });
         const disposed = await dispatch({ wireVersion: 1, kind: 'disposeHostResource', identity,
             requestId: 'dispose-request', subscriptionId: 'wire-owned' });
         expect(negotiated).toMatchObject({ kind: 'result' });

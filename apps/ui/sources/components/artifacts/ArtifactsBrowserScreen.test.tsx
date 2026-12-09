@@ -22,6 +22,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import type { ReactTestInstance } from 'react-test-renderer';
 import { buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1 } from '@happier-dev/protocol/widgets';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { readActionFailureDetails } from '@/dev/testkit/fixtures/actionFailureDetails';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
     DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets';
@@ -393,7 +394,8 @@ describe('Artifacts browser row operations', () => {
         const details = buttons?.find(button => button.text === 'approvals.technicalDetails');
         expect(details).toBeDefined();
         await act(async () => { details?.onPress?.(); });
-        expect(Modal.alert).toHaveBeenLastCalledWith('approvals.technicalDetails', 'version_mismatch');
+        expect(Modal.alert).toHaveBeenLastCalledWith('approvals.technicalDetails', expect.any(String));
+        expect(readActionFailureDetails(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1])).toMatchObject({ code: 'version_mismatch' });
         expect(getStorage().getState().artifacts.document).toBeDefined();
         await hook.unmount();
     });

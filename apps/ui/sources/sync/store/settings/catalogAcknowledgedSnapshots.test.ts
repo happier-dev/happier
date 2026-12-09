@@ -16,7 +16,8 @@ describe('acknowledged catalog display evidence', () => {
         { domain: 'providers', subscribe: subscribeProviderCatalogSnapshots, publish: (revision: number, current: boolean) => applyAcknowledgedProviderCatalog(scope,
             DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, revision, current, null), read: () => getProviderCatalogSnapshot(scope) },
         { domain: 'acp', subscribe: subscribeAcpCatalogSnapshots, publish: (revision: number, current: boolean) => applyAcknowledgedAcpCatalog(scope,
-            { v: 1, definitions: [] }, revision, current), read: () => getAcpCatalogSnapshot(scope) },
+            { v: 1, definitions: [] }, revision, current), read: () => getAcpCatalogSnapshot(scope),
+            currentEvidence: { catalog: { status: 'ready' }, stale: false } },
         { domain: 'configurations', subscribe: subscribeConnectedAccountCatalogSnapshots, publish: (revision: number, current: boolean) => applyAcknowledgedConnectedAccountCatalog(scope,
             { key: 'configurations', value: { v: 1, entries: [] } }, revision, current), read: () => getConnectedAccountCatalogValue(scope, 'configurations') },
         { domain: 'purposes', subscribe: subscribeConnectedAccountCatalogSnapshots, publish: (revision: number, current: boolean) => applyAcknowledgedConnectedAccountCatalog(scope,
@@ -25,21 +26,22 @@ describe('acknowledged catalog display evidence', () => {
             [], revision, current), read: () => getNotificationChannelCatalogValue(scope) },
         { domain: 'acknowledgements', subscribe: subscribeConnectedMetadataCatalog, publish: (revision: number, current: boolean) => applyAcknowledgedConnectedMetadata(scope,
             { kind: 'acknowledgements', record: { v: 1, entries: [] } }, revision, current), read: () => getConnectedMetadataCatalog(scope),
-            staleEvidence: { acknowledgementsStale: true } },
+            currentEvidence: { acknowledgements: { status: 'ready' }, acknowledgementsStale: false } },
         { domain: 'presentation', subscribe: subscribeConnectedMetadataCatalog, publish: (revision: number, current: boolean) => applyAcknowledgedConnectedMetadata(scope,
             { kind: 'presentation', record: { v: 1, entries: [] } }, revision, current), read: () => getConnectedMetadataCatalog(scope),
             // The shared connected-metadata snapshot keeps one staleness flag per acknowledged kind.
-            staleEvidence: { presentationStale: true } },
+            currentEvidence: { presentation: { status: 'ready' }, presentationStale: false } },
         { domain: 'remote hosts', subscribe: subscribeRemoteHostCatalogSnapshots, publish: (revision: number, current: boolean) => applyAcknowledgedRemoteHostCatalog(scope,
-            [], revision, current), read: () => getRemoteHostCatalogSnapshot(scope) },
+            [], revision, current), read: () => getRemoteHostCatalogSnapshot(scope),
+            currentEvidence: { catalog: { status: 'ready' }, stale: false } },
     ];
-    it.each(cases)('keeps $domain evidence stale and suppresses equal, older or retired receipts', ({ publish, read, subscribe, staleEvidence }) => {
+    it.each(cases)('keeps $domain evidence current and suppresses equal, older or retired receipts', ({ publish, read, subscribe, currentEvidence }) => {
         publish(5, true);
         const acknowledged = read();
         const notify = vi.fn();
         const unsubscribe = subscribe(notify);
         onTestFinished(unsubscribe);
-        expect(acknowledged).toMatchObject(staleEvidence ?? { stale: true });
+        expect(acknowledged).toMatchObject(currentEvidence ?? { status: 'ready', stale: false });
         publish(4, true);
         expect(read()).toBe(acknowledged);
         publish(6, false);
@@ -66,7 +68,7 @@ describe('acknowledged catalog display evidence', () => {
         applyAcknowledgedAcpCatalog(account, { v: 1, definitions: [] }, 11, false);
         expect(getAcpCatalogSnapshot(account)).toBe(retained);
         applyAcknowledgedAcpCatalog(account, { v: 1, definitions: [] }, 11, true);
-        expect(getAcpCatalogSnapshot(account)).toMatchObject({ revision: 11, stale: true });
+        expect(getAcpCatalogSnapshot(account)).toMatchObject({ catalog: { status: 'ready' }, revision: 11, stale: false });
         expect(getAcpCatalogSnapshot({ ...account, accountId: 'foreign' })).toBeNull();
     });
 });

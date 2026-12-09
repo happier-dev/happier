@@ -1,12 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
+import 'fake-indexeddb/auto';
 
 import { ProseDiffViewer } from '@/components/ui/code/diff/prose/ProseDiffViewer';
 
 import { createPluginUiPrivatePresentationHost } from './pluginUiPrivatePresentationHost';
-import { act, renderHook, renderScreen } from '@/dev/testkit';
+import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { DiffViewer as AppDiffViewer } from '@/components/ui/code/diff/DiffViewer';
-import { getStorage } from '@/sync/domains/state/storageStore';
-import { loadLocalSettings } from '@/sync/domains/state/settingsPersistence';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { readCollectionRailWidths, writeCollectionRailWidth } from '@/sync/domains/state/paneGeometryUiState';
+import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+
+vi.mock('socket.io-client', async original =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
+installDisconnectedServerSocketBoundary();
 
 type FocusPresentationHost = Readonly<{
     focusTarget?(target: unknown): boolean;
@@ -14,30 +21,39 @@ type FocusPresentationHost = Readonly<{
 
 describe('createPluginUiPrivatePresentationHost focus transfer', () => {
     it('persists collection widths separately for plugins and host collections', async () => {
-        getStorage().getState().applyLocalSettings({ collectionRailWidthsV1: { inbox: 401 } });
-        const alpha = createPluginUiPrivatePresentationHost(undefined, { pluginId: 'alpha' });
-        const beta = createPluginUiPrivatePresentationHost(undefined, { pluginId: 'beta' });
-        expect(alpha.panelSizing).toBeDefined();
-        expect(createPluginUiPrivatePresentationHost(undefined).panelSizing).toBeUndefined();
-        const first = await renderHook(() => alpha.panelSizing!.useWidth('inbox'));
-        const otherPlugin = await renderHook(() => beta.panelSizing!.useWidth('inbox'));
-        expect(first.getCurrent().widthPx).toBeUndefined();
-        await act(async () => {
-            first.getCurrent().commit(355);
-            otherPlugin.getCurrent().commit(330);
-        });
-        expect(getStorage().getState().localSettings.collectionRailWidthsV1.inbox).toBe(401);
-        const persisted = loadLocalSettings().collectionRailWidthsV1;
-        expect(Object.values(persisted).sort()).toEqual([330, 355, 401]);
-        await first.unmount();
-        const restored = await renderHook(() => createPluginUiPrivatePresentationHost(undefined, { pluginId: 'alpha' })
-            .panelSizing!.useWidth('inbox'));
-        expect(restored.getCurrent().widthPx).toBe(355);
-        expect(otherPlugin.getCurrent().widthPx).toBe(330);
-        await act(async () => restored.getCurrent().reset());
-        expect(restored.getCurrent().widthPx).toBeUndefined();
-        expect(otherPlugin.getCurrent().widthPx).toBe(330);
-        expect(Object.values(loadLocalSettings().collectionRailWidthsV1).sort()).toEqual([330, 401]);
+        const account = await createSecretSettingsTestHarness({});
+        try {
+            writeCollectionRailWidth('inbox', 401);
+            const alpha = createPluginUiPrivatePresentationHost(undefined, { pluginId: 'alpha' });
+            const beta = createPluginUiPrivatePresentationHost(undefined, { pluginId: 'beta' });
+            expect(alpha.panelSizing).toBeDefined();
+            expect(createPluginUiPrivatePresentationHost(undefined).panelSizing).toBeUndefined();
+            const first = await renderHook(() => alpha.panelSizing!.useWidth('inbox'));
+            const otherPlugin = await renderHook(() => beta.panelSizing!.useWidth('inbox'));
+            expect(first.getCurrent().widthPx).toBeUndefined();
+            await act(async () => {
+                await first.getCurrent().commit(355);
+                await otherPlugin.getCurrent().commit(330);
+            });
+            expect(readCollectionRailWidths().inbox).toBe(401);
+            const persisted = readCollectionRailWidths();
+            expect(Object.values(persisted).sort()).toEqual([330, 355, 401]);
+            for (const [key, width] of Object.entries(persisted)) {
+                expect(getPersistenceStorage().getString(`ui-state:collection-rail-width-v1:${key}`)).toBe(JSON.stringify(width));
+            }
+            await first.unmount();
+            const restored = await renderHook(() => createPluginUiPrivatePresentationHost(undefined, { pluginId: 'alpha' })
+                .panelSizing!.useWidth('inbox'));
+            expect(restored.getCurrent().widthPx).toBe(355);
+            expect(otherPlugin.getCurrent().widthPx).toBe(330);
+            await act(async () => restored.getCurrent().reset());
+            expect(restored.getCurrent().widthPx).toBeUndefined();
+            expect(otherPlugin.getCurrent().widthPx).toBe(330);
+            expect(Object.values(readCollectionRailWidths()).sort()).toEqual([330, 401]);
+        } finally {
+            standardCleanup();
+            await account.dispose();
+        }
     });
 
     it('fails closed until the current layout fact permits it, then rechecks that fact on the same old host handle', () => {
