@@ -22,6 +22,7 @@ import {
 } from '@/mcp/server/createMcpActionEnablement';
 import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
 import { cacheMcpToolList } from '@/mcp/server/cacheMcpToolList';
+import { attachDualMcpProtocolBoundary } from '@/mcp/sdk/protocolBoundary';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createHostApprovalOriginCurrentness } from '@/session/actions/approvals/hostOriginCurrentness';
 import { readControllerDeploymentDispatch } from '@/session/actions/controllerDeploymentDispatch';
@@ -407,6 +408,9 @@ export function createExternalMcpServer(params: Readonly<{
     name: 'Happier MCP',
     version: '1.0.0',
   }, { capabilities: { resources: { subscribe: true } } });
+  attachDualMcpProtocolBoundary(mcp, {
+    serverInfo: { name: 'Happier MCP', version: '1.0.0' },
+  });
   cacheMcpToolList(mcp);
 
   const actionToolBridge = createActionToolExecutorBridge({

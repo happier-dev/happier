@@ -3,7 +3,13 @@ import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { listActionSpecMcpToolBindings } from "@happier-dev/protocol/actions/actionSpecs";
-import { MCP_PROTOCOL_VERSION_2025_11_25, MCP_PROTOCOL_VERSION_2026_07_28 } from "@happier-dev/protocol/mcp/protocol2026V1";
+import {
+    MCP_PROTOCOL_VERSION_2025_11_25,
+    MCP_PROTOCOL_VERSION_2026_07_28,
+    MCP_PROTOCOL_VERSION_META_KEY,
+    MCP_RESULT_TYPE_COMPLETE,
+    MCP_SERVER_INFO_META_KEY,
+} from "@happier-dev/protocol/mcp/protocol2026V1";
 
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { auth } from "@/app/auth/auth";
@@ -62,9 +68,16 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
             });
             expect(discover.statusCode).toBe(200);
             expect(discover.json().result).toMatchObject({
-                resultType: "server/discover",
+                resultType: MCP_RESULT_TYPE_COMPLETE,
                 supportedVersions: [MCP_PROTOCOL_VERSION_2026_07_28, MCP_PROTOCOL_VERSION_2025_11_25],
                 protocolVersion: MCP_PROTOCOL_VERSION_2026_07_28,
+                _meta: {
+                    [MCP_SERVER_INFO_META_KEY]: {
+                        name: "happier-home-mcp",
+                        title: "Happier Home MCP",
+                        version: "0.3.0",
+                    },
+                },
             });
 
             const list2026 = await app.inject({
@@ -77,8 +90,24 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
                 payload: { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
             });
             expect(list2026.statusCode).toBe(200);
-            expect(list2026.json().result.resultType).toBe("tools/list");
+            expect(list2026.json().result.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
             expect(Array.isArray(list2026.json().result.tools)).toBe(true);
+
+            // Protocol version carried via 2026 request _meta also negotiates 2026-07-28.
+            const ping2026Meta = await app.inject({
+                method: "POST",
+                url: "/mcp",
+                headers: { authorization: `Bearer ${token}` },
+                payload: {
+                    jsonrpc: "2.0",
+                    id: 21,
+                    method: "ping",
+                    params: { _meta: { [MCP_PROTOCOL_VERSION_META_KEY]: MCP_PROTOCOL_VERSION_2026_07_28 } },
+                },
+            });
+            expect(ping2026Meta.statusCode).toBe(200);
+            expect(ping2026Meta.headers["mcp-protocol-version"]).toBe(MCP_PROTOCOL_VERSION_2026_07_28);
+            expect(ping2026Meta.json().result.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
 
             const list2025 = await app.inject({
                 method: "POST",
@@ -159,7 +188,7 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
             });
             expect(askRes.statusCode).toBe(200);
             const askResult = askRes.json().result;
-            expect(askResult.resultType).toBe("tools/call");
+            expect(askResult.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
             expect(askResult.isError).toBe(true);
             const payload = JSON.parse(askResult.content[0].text);
             expect(payload.errorCode).toBe("approval_required");

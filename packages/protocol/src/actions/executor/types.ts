@@ -695,6 +695,8 @@ export type ActionExecutorContext = Readonly<{
   actionAutomationAdmission?: import('./actionSettlement.js').ActionAutomationInvocationV1;
   /** Admitted Run cause carried privately to its child Actions. */
   workflowAutomationCause?: import('../../automations/automationRunCause.js').AutomationRunCause;
+  /** Host-bound source Session project identity for scoped sessionAttention approval bounds. */
+  sessionAttentionProjectId?: string | null;
   /** Existing invocation's host transport, retained across contributed dispatch; never wire authority. */
   actionAutomationPort?: import('./actionAutomationAdmission.js').ActionAutomationPortV1;
   /** One lazy exact-Session origin projection shared by matching and any subsequent Ask. */

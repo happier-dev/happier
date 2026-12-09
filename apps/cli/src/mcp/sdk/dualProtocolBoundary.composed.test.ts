@@ -9,19 +9,27 @@ import {
   ResourceUpdatedNotificationSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod/mini';
+import { PassThrough } from 'node:stream';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
   MCP_EVENTS_EXTENSION_ID,
   MCP_PROTOCOL_VERSION_2025_11_25,
   MCP_PROTOCOL_VERSION_2026_07_28,
+  MCP_PROTOCOL_VERSION_META_KEY,
+  MCP_RESULT_TYPE_COMPLETE,
+  MCP_SERVER_INFO_META_KEY,
+  MCP_SUBSCRIPTION_ID_META_KEY,
   McpEventEnvelopeV1Schema,
   McpEventsListResultSchema,
   McpEventsPollResultSchema,
   McpEventsSubscribeRequestSchema,
   McpServerDiscoverResultSchema,
+  McpSubscriptionAcknowledgedNotificationSchema,
   McpSubscriptionUpdatedNotificationSchema,
   McpUntrustedExternalEventEnvelopeV1Schema,
   negotiateMcpProtocolVersion,
 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { connectMcpStdioTransport } from '@/cli/commands/mcp/deps';
 import {
   createActionExecutor,
   projectSessionAwarenessV1,
@@ -234,16 +242,40 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       if (!text || text.type !== 'text') throw new Error('Expected watch result text');
       const uri = JSON.parse(text.text).resourceUri as string;
 
-      // 2026-07-28 subscriptions/listen -> notifications/subscriptions/updated -> subscriptions/unlisten
-      const sub2026Updates: string[] = [];
-      client.setNotificationHandler(McpSubscriptionUpdatedNotificationSchema, n => { sub2026Updates.push(n.params.uri); });
-      await client.request({ method: 'subscriptions/listen', params: { uri } }, z.looseObject({}));
+      // 2026-07-28 subscriptions/listen (resourceSubscriptions) -> notifications/subscriptions/acknowledged
+      // -> notifications/resources/updated (with _meta["io.modelcontextprotocol/subscriptionId"]) -> subscriptions/unlisten
+      const acknowledged: Array<{ uris?: string[]; subId?: unknown }> = [];
+      const sub2026Updates: Array<{ uri: string; subId?: unknown }> = [];
+      client.setNotificationHandler(McpSubscriptionAcknowledgedNotificationSchema, (n) => {
+        acknowledged.push({
+          uris: n.params.resourceSubscriptions,
+          subId: n.params._meta?.[MCP_SUBSCRIPTION_ID_META_KEY],
+        });
+      });
+      client.setNotificationHandler(McpSubscriptionUpdatedNotificationSchema, (n) => {
+        sub2026Updates.push({
+          uri: n.params.uri,
+          subId: n.params._meta?.[MCP_SUBSCRIPTION_ID_META_KEY],
+        });
+      });
+      const listenRes = await client.request(
+        { method: 'subscriptions/listen', params: { resourceSubscriptions: [uri] } },
+        z.looseObject({}),
+      );
+      expect(listenRes.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
+      const subscriptionId = (listenRes._meta as Record<string, unknown> | undefined)?.[MCP_SUBSCRIPTION_ID_META_KEY];
+      expect(typeof subscriptionId).toBe('string');
+      await expect.poll(() => acknowledged).toEqual([{ uris: [uri], subId: subscriptionId }]);
       await expect.poll(() => listeners.size).toBe(1);
       active = false;
       revision++;
       for (const wake of [...listeners]) wake();
-      await expect.poll(() => sub2026Updates).toEqual([uri]);
-      await client.request({ method: 'subscriptions/unlisten', params: { uri } }, z.looseObject({}));
+      await expect.poll(() => sub2026Updates).toEqual([{ uri, subId: subscriptionId }]);
+      const unlistenRes = await client.request(
+        { method: 'subscriptions/unlisten', params: { subscriptionId: String(subscriptionId) } },
+        z.looseObject({}),
+      );
+      expect(unlistenRes.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
       await expect.poll(() => listeners.size).toBe(0);
 
       // 2025-11-25 resources/subscribe -> notifications/resources/updated -> resources/unsubscribe
@@ -329,6 +361,40 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       : JSON.parse(discoverText);
     const result = discoverJson.result as Record<string, unknown>;
     expect(result.supportedVersions).toEqual([MCP_PROTOCOL_VERSION_2026_07_28, MCP_PROTOCOL_VERSION_2025_11_25]);
-    expect(result.resultType).toBe('server/discover');
+    expect(result.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
+    expect((result._meta as Record<string, unknown> | undefined)?.[MCP_SERVER_INFO_META_KEY]).toMatchObject({
+      name: 'happier-2026-wire-test',
+      version: '1.0.0',
+    });
+    // Method-name resultType is rejected by the canonical 2026 schema.
+    expect(McpServerDiscoverResultSchema.safeParse({ ...result, resultType: 'server/discover' }).success).toBe(false);
+  });
+
+  it('MCP-R1-stdio: attaches the shared dual protocol boundary on stdio transport for server/discover', async () => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const server = new McpServer({ name: 'happier-stdio-2026', version: '1.2.3' }, { capabilities: { tools: {} } });
+    await connectMcpStdioTransport(server, new StdioServerTransport(stdin, stdout));
+
+    let received = '';
+    stdout.on('data', (chunk: Buffer) => { received += chunk.toString('utf8'); });
+
+    stdin.write(`${JSON.stringify({
+      jsonrpc: '2.0',
+      id: 'stdio-discover-1',
+      method: 'server/discover',
+      params: { _meta: { [MCP_PROTOCOL_VERSION_META_KEY]: MCP_PROTOCOL_VERSION_2026_07_28 } },
+    })}\n`);
+
+    await expect.poll(() => received.includes('\n')).toBe(true);
+    const parsed = JSON.parse(received.trim()) as { id: string; result: Record<string, unknown> };
+    expect(parsed.id).toBe('stdio-discover-1');
+    const discovered = McpServerDiscoverResultSchema.parse(parsed.result);
+    expect(discovered.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
+    expect(discovered._meta?.[MCP_SERVER_INFO_META_KEY]).toMatchObject({
+      name: 'happier-stdio-2026',
+      version: '1.2.3',
+    });
+    await server.close();
   });
 });

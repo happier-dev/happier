@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { WorkflowActionIdV1Schema } from '../../actions/actionIds.js';
 import { WorkflowActionInputSchemasV1 } from '../actionsV1.js';
 import { WorkflowActionFailureV1Schema } from '../workflowProgressV1.js';
-import { SessionTriggerListResultV1Schema, WorkflowTriggerRemoveResultV1Schema, WorkflowTriggerSummaryV1Schema, summarizeWorkflowTriggerRowsV1 } from './workflowTriggerActionsV1.js';
+import { SessionTriggerListResultV1Schema, WorkflowTriggerRemoveResultV1Schema, WorkflowTriggerSummaryInputV1Schema, WorkflowTriggerSummaryV1Schema, summarizeWorkflowTriggerInputsV1, summarizeWorkflowTriggerRowsV1 } from './workflowTriggerActionsV1.js';
 import { AutomationTriggerListItemSchema } from '../../automations/automationTriggerProjectionV1.js';
 import { AutomationDeleteResponseSchema } from '../../automations/automationApiV3.js';
 
@@ -89,5 +89,33 @@ describe('workflow trigger Action boundary', () => {
     const id = WorkflowActionIdV1Schema.parse('workflow.trigger.list');
     expect(WorkflowActionInputSchemasV1[id].parse({ scope: 'account_inline' })).toEqual({ scope: 'account_inline' });
     expect(WorkflowActionInputSchemasV1[id].safeParse({ scope: 'account_inline', workflow: 'builtin:keep-going' }).success).toBe(false);
+  });
+  it('D3-C4: projects filter (attentionKind) on sessionLifecycle trigger summaries', () => {
+    const filter = { v: 1 as const, all: [{ field: '/attentionKind', op: 'eq' as const, value: 'decision' }] };
+    const summarized = summarizeWorkflowTriggerInputsV1({
+      id: 'auto-1',
+      enabled: true,
+      triggers: [
+        {
+          id: 'trig-1',
+          enabled: true,
+          kind: 'sessionLifecycle',
+          events: ['userActionRequired'],
+          filter,
+        },
+      ],
+    });
+    expect(summarized.triggers).toEqual([
+      expect.objectContaining({
+        kind: 'sessionLifecycle',
+        events: ['userActionRequired'],
+        filter,
+      }),
+    ]);
+    expect(WorkflowTriggerSummaryInputV1Schema.parse(summarized.triggers[0])).toMatchObject({
+      kind: 'sessionLifecycle',
+      events: ['userActionRequired'],
+      filter,
+    });
   });
 });

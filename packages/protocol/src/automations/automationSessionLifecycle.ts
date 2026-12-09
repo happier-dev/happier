@@ -58,6 +58,21 @@ export const AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1 = [
 export type AutomationSessionLifecycleSignalEvent =
   (typeof AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1)[number];
 
+/**
+ * U2 session lifecycle signal events that do not yet have a live runtime producer.
+ * Stored definitions remain readable through `AutomationSessionLifecycleEventSchema`,
+ * while new trigger registrations fail closed until their producer is wired.
+ */
+export const AUTOMATION_SESSION_LIFECYCLE_UNPRODUCED_EVENTS_V1 = [
+  'contextNearLimit',
+  'costThresholdReached',
+  'sessionPrUpdated',
+  'turnTestsFailed',
+  'planProposed',
+] as const satisfies readonly AutomationSessionLifecycleEvent[];
+export const AUTOMATION_SESSION_LIFECYCLE_UNPRODUCED_EVENT_SET_V1: ReadonlySet<AutomationSessionLifecycleEvent> =
+  new Set(AUTOMATION_SESSION_LIFECYCLE_UNPRODUCED_EVENTS_V1);
+
 /** Authoring groups project the exact lifecycle event schema, never a matcher. */
 export const AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1 = {
   turnStarts: ['parentTurnStarted'],

@@ -37,10 +37,12 @@ import {
 } from "@happier-dev/protocol/machines/managed/actionsV1";
 import { evaluateApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import {
+    buildMcpServerDiscoverResultV1,
     MCP_PROTOCOL_VERSION_2025_11_25,
     MCP_PROTOCOL_VERSION_2026_07_28,
     SUPPORTED_MCP_PROTOCOL_VERSIONS,
-    negotiateMcpProtocolVersion,
+    readMcpRequestProtocolVersionV1,
+    wrapMcp2026ResultV1,
     type McpProtocolVersion,
 } from "@happier-dev/protocol/mcp/protocol2026V1";
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from "@happier-dev/protocol/server/http/requestBodyBoundsV1";
@@ -379,16 +381,18 @@ function getStandaloneRemoteMcpCatalog(): RemoteMcpCatalog {
     return cachedCatalog;
 }
 
-function readNegotiatedProtocolVersion(request: FastifyRequest, initializeRequested?: unknown): McpProtocolVersion {
+function readNegotiatedProtocolVersion(
+    request: FastifyRequest,
+    requestParams?: unknown,
+    initializeRequested?: unknown,
+): McpProtocolVersion {
     const rawHeader = request.headers["mcp-protocol-version"];
     const headerValue = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
-    if (typeof headerValue === "string" && headerValue.trim().length > 0) {
-        return negotiateMcpProtocolVersion(headerValue);
-    }
-    if (typeof initializeRequested === "string" && initializeRequested.trim().length > 0) {
-        return negotiateMcpProtocolVersion(initializeRequested);
-    }
-    return MCP_PROTOCOL_VERSION_2025_11_25;
+    return readMcpRequestProtocolVersionV1({
+        headerVersion: headerValue,
+        requestParams,
+        initializeProtocolVersion: initializeRequested,
+    });
 }
 
 async function resolveRemoteMcpActionTarget(
@@ -635,8 +639,17 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     }
 
     // Native Home handlers own their credential and content admission.
+    // Carry the exact admitted input into execution rather than raw args.
+    const admittedInput = parsedInput.data;
     if (placement === "account" && !homeAccountRead) {
-        const homeDomainResult = await tryExecuteHomeDomainAction(app, request, actionId, args);
+        const homeDomainResult = await tryExecuteHomeDomainAction(
+            app,
+            request,
+            actionId,
+            (admittedInput && typeof admittedInput === "object" && !Array.isArray(admittedInput)
+                ? admittedInput
+                : args) as Readonly<Record<string, unknown>>,
+        );
         if (homeDomainResult !== null) return homeDomainResult;
     }
     if (
@@ -666,7 +679,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         v: 1,
         requestId: randomUUID(),
         ...(target ? { target } : {}),
-        input: args,
+        input: admittedInput,
     };
 
     const result = await dispatch(
@@ -876,7 +889,10 @@ export function registerRemoteMcpRoutes(
         },
         async (request, reply) => {
             const parsed = JsonRpcRequestSchema.safeParse(request.body);
-            const fallbackVersion = readNegotiatedProtocolVersion(request);
+            const fallbackVersion = readNegotiatedProtocolVersion(
+                request,
+                parsed.success ? parsed.data.params : undefined,
+            );
             if (!parsed.success) {
                 return sendJsonRpcError(
                     reply,
@@ -907,7 +923,7 @@ export function registerRemoteMcpRoutes(
                     && "protocolVersion" in message.params
                         ? (message.params as { protocolVersion?: unknown }).protocolVersion
                         : undefined;
-                const protocolVersion = readNegotiatedProtocolVersion(request, requestedVersion);
+                const protocolVersion = readNegotiatedProtocolVersion(request, message.params, requestedVersion);
                 return sendJsonRpcResult(reply, protocolVersion, requestId, {
                     protocolVersion,
                     capabilities: REMOTE_MCP_CAPABILITIES,
@@ -916,17 +932,24 @@ export function registerRemoteMcpRoutes(
             }
 
             if (message.method === "server/discover") {
-                return sendJsonRpcResult(reply, MCP_PROTOCOL_VERSION_2026_07_28, requestId, {
-                    resultType: "server/discover",
-                    supportedVersions: [...SUPPORTED_MCP_PROTOCOL_VERSIONS],
-                    protocolVersion: MCP_PROTOCOL_VERSION_2026_07_28,
-                    capabilities: REMOTE_MCP_CAPABILITIES,
-                    serverInfo: REMOTE_MCP_SERVER_INFO,
-                });
+                return sendJsonRpcResult(
+                    reply,
+                    MCP_PROTOCOL_VERSION_2026_07_28,
+                    requestId,
+                    buildMcpServerDiscoverResultV1({
+                        capabilities: REMOTE_MCP_CAPABILITIES,
+                        serverInfo: REMOTE_MCP_SERVER_INFO,
+                    }),
+                );
             }
 
             if (message.method === "ping") {
-                return sendJsonRpcResult(reply, fallbackVersion, requestId, {});
+                return sendJsonRpcResult(
+                    reply,
+                    fallbackVersion,
+                    requestId,
+                    wrapMcp2026ResultV1(fallbackVersion, {}),
+                );
             }
 
             if (message.method === "tools/list") {
@@ -934,7 +957,7 @@ export function registerRemoteMcpRoutes(
                 const is2026 = fallbackVersion === MCP_PROTOCOL_VERSION_2026_07_28;
                 const prefixBuf = Buffer.from(
                     is2026
-                        ? `{"jsonrpc":"2.0","id":${JSON.stringify(requestId)},"result":{"resultType":"tools/list","tools":`
+                        ? `{"jsonrpc":"2.0","id":${JSON.stringify(requestId)},"result":{"resultType":"complete","tools":`
                         : `{"jsonrpc":"2.0","id":${JSON.stringify(requestId)},"result":{"tools":`,
                     "utf8",
                 );
@@ -996,12 +1019,11 @@ export function registerRemoteMcpRoutes(
                         dispatch,
                         signal: lifetime.signal,
                     });
-                    const is2026 = fallbackVersion === MCP_PROTOCOL_VERSION_2026_07_28;
                     return sendJsonRpcResult(
                         reply,
                         fallbackVersion,
                         requestId,
-                        is2026 ? { resultType: "tools/call", ...toolResult } : toolResult,
+                        wrapMcp2026ResultV1(fallbackVersion, toolResult),
                     );
                 } finally {
                     lifetime.dispose();

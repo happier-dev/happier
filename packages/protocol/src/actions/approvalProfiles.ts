@@ -129,6 +129,7 @@ export function resolveDefaultSessionApprovalProfileIdForSource(input: Readonly<
 export const ApprovalProfileSessionAttentionBoundsV1Schema = lazyZodSchema(() => z.strictObject({
   allowedAttentionKinds: z.optional(z.array(FollowNeedsYouTypeV1Schema)),
   allowDanger: z.optional(z.boolean()),
+  allowedProjectIds: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
 }));
 export type ApprovalProfileSessionAttentionBoundsV1 = z.infer<
   typeof ApprovalProfileSessionAttentionBoundsV1Schema
@@ -142,7 +143,8 @@ export type ApprovalProfileSessionAttentionDecisionV1 =
       | 'no_profile_rule'
       | 'action_disabled'
       | 'danger_requires_explicit_rule'
-      | 'attention_kind_not_allowed';
+      | 'attention_kind_not_allowed'
+      | 'project_not_allowed';
   }>;
 
 /**
@@ -356,6 +358,7 @@ export function evaluateApprovalProfileSessionAttentionAutoDecisionV1(params: Re
   actionId: 'session.permission.respond' | 'session.user_action.answer';
   attentionKind: z.infer<typeof FollowNeedsYouTypeV1Schema>;
   safety: 'safe' | 'danger';
+  projectId?: string | null;
 }>): ApprovalProfileSessionAttentionDecisionV1 {
   const row = params.profile?.actions?.[params.actionId];
   const bounds = row?.sessionAttention;
@@ -366,6 +369,12 @@ export function evaluateApprovalProfileSessionAttentionAutoDecisionV1(params: Re
   }
   if (bounds.allowedAttentionKinds !== undefined && !bounds.allowedAttentionKinds.includes(params.attentionKind)) {
     return { allowed: false, reason: 'attention_kind_not_allowed' };
+  }
+  if (bounds.allowedProjectIds !== undefined) {
+    const normalizedProjectId = typeof params.projectId === 'string' ? params.projectId.trim() : '';
+    if (!normalizedProjectId || !bounds.allowedProjectIds.includes(normalizedProjectId)) {
+      return { allowed: false, reason: 'project_not_allowed' };
+    }
   }
   return { allowed: true };
 }

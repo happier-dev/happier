@@ -4,7 +4,13 @@ import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { randomUUID } from 'node:crypto';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { type SessionActionRpcOriginV1 } from '@happier-dev/protocol/socketRpc';
-import { buildSessionPermissionRespondRpcParamsV1, buildSessionUserActionAnswerMap, buildSessionUserActionAnswerDetails, SessionUserActionPassUpRpcParamsV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import {
+  buildSessionPermissionRespondRpcParamsV1,
+  buildSessionUserActionAnswerMap,
+  buildSessionUserActionAnswerDetails,
+  SessionUserActionPassUpRpcParamsV1Schema,
+  type SessionPermissionAutomationAttributionV1,
+} from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import type { parsePermissionIntentAlias, PermissionIntent } from '@happier-dev/agents';
 import type { setSessionPermissionMode } from '@/session/services/setSessionPermissionMode';
@@ -30,6 +36,37 @@ function permissionRequestNotFoundResult(sessionId: string) {
     errorMessage: 'permission_request_not_found',
     sessionId,
   } as const;
+}
+
+function readAutomationPermissionAttribution(
+  context: ActionExecutorContext | undefined,
+): SessionPermissionAutomationAttributionV1 | undefined {
+  if (!context) return undefined;
+  const caller = context.actionCaller;
+  if (caller?.kind === 'workflowRun') {
+    const cause = caller.automation?.cause ?? context.workflowAutomationCause;
+    const triggerId = cause?.kind === 'trigger' ? cause.triggerId : undefined;
+    return {
+      workflowRunId: caller.runId,
+      ...(caller.definitionId ? { workflowDefinitionId: caller.definitionId } : {}),
+      ...(caller.automation?.automationId ? { automationId: caller.automation.automationId } : {}),
+      ...(triggerId ? { triggerId } : {}),
+    };
+  }
+  if (caller?.kind === 'automationRun') {
+    const triggerId = caller.cause?.kind === 'trigger' ? caller.cause.triggerId : undefined;
+    return {
+      automationId: caller.automationId,
+      ...(triggerId ? { triggerId } : {}),
+    };
+  }
+  if (context.authority === 'account_automation') {
+    const triggerId = context.workflowAutomationCause?.kind === 'trigger'
+      ? context.workflowAutomationCause.triggerId
+      : undefined;
+    return triggerId ? { triggerId } : {};
+  }
+  return undefined;
 }
 
 function isKnownCompletedRequestId(params: Readonly<{
@@ -352,6 +389,7 @@ export function createCliPermissionActionDeps(
         };
       }
       try {
+        const automationAttribution = readAutomationPermissionAttribution(context);
         const { callSessionRpc } = await import("@/session/transport/rpc/sessionRpc");
         const result = await callSessionRpc({
           ...transport,
@@ -377,6 +415,7 @@ export function createCliPermissionActionDeps(
             ...(Array.isArray(allowedTools) ? { allowedTools: [...allowedTools] } : {}),
             ...(typeof updatedPermissions !== 'undefined' ? { updatedPermissions } : {}),
             ...(typeof execPolicyAmendment !== 'undefined' ? { execPolicyAmendment } : {}),
+            ...(automationAttribution !== undefined ? { automationAttribution } : {}),
           }),
           ...(signal ? { signal } : {}),
         });
@@ -522,6 +561,7 @@ export function createCliPermissionActionDeps(
             ? 'abort'
             : 'approved';
       try {
+        const automationAttribution = readAutomationPermissionAttribution(context);
         const request = disposition === 'pass_up'
           ? SessionUserActionPassUpRpcParamsV1Schema.parse({ id: reqId, disposition,
               ...(reason ? { reason } : {}),
@@ -541,6 +581,7 @@ export function createCliPermissionActionDeps(
               ...(typeof updatedPermissions !== 'undefined' ? { updatedPermissions } : {}),
               ...(Array.isArray(allowedTools) ? { allowedTools } : {}),
               ...(typeof execPolicyAmendment !== 'undefined' ? { execPolicyAmendment } : {}),
+              ...(automationAttribution !== undefined ? { automationAttribution } : {}),
             }), ...(requestCreatedAt === undefined ? {} : { requestCreatedAt }) };
         const resumed = await resumeInactiveSessionTransport({ transport,
           localId: context?.actionRequestId ?? `session.user_action.answer:${randomUUID()}`,

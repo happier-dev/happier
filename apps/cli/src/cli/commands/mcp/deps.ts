@@ -5,6 +5,7 @@ import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { ensureMachineIdForCredentials } from '@/ui/auth';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { attachDualMcpProtocolBoundary } from '@/mcp/sdk/protocolBoundary';
 import { readDaemonPluginCatalog } from '@/daemon/controlClient';
 import { resolveLiveDaemonControlTargetForServer } from '@/daemon/multiDaemon';
 import {
@@ -44,9 +45,12 @@ export function resolveMcpCommandDeps(overrides?: Partial<McpCommandDeps>): McpC
 }
 
 export async function connectMcpStdioTransport(
-  server: Pick<McpServer, 'connect'>,
+  server: Pick<McpServer, 'connect'> & Partial<Pick<McpServer, 'server'>>,
   transport: StdioServerTransport,
 ): Promise<void> {
+  if (server.server) {
+    attachDualMcpProtocolBoundary(server as McpServer);
+  }
   await server.connect(transport);
   // stdin events fire outside dispatch's invocation context; every message keeps
   // the API Token this `mcp serve` invocation admitted (its local secret included).

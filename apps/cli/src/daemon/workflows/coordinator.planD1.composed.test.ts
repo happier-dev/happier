@@ -802,4 +802,167 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     expect(newRev.outcome.state).toBe('succeeded');
     expect(newRev.agentCalls).toEqual(['repair']);
   });
+
+  it('D3-C1-R003: routes approval-held stale attention receipts through the canonical stale mapper (skipped/stale, not failed)', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      executeStep: async () => ({ kind: 'completed', result: 'unused' }),
+      action: {
+        buildContext: async () => ({
+          surface: 'agent',
+          authority: 'account_automation',
+          serverId: 'home-1',
+        }),
+        executor: {
+          prepare: async () => ({
+            kind: 'ready',
+            invocation: {
+              run: async () => ({
+                ok: true,
+                result: {
+                  kind: 'approval_request_created',
+                  artifactId: 'art-stale-1',
+                  actionId: 'session.user_action.answer',
+                },
+              }),
+            },
+          }),
+        } as never,
+        observeApproval: async () => ({
+          ok: false,
+          errorCode: 'permission_request_not_found',
+          error: 'Already resolved by user',
+        }),
+        observeRun: async () => { throw new Error('unexpected observeRun'); },
+      },
+    });
+
+    const outcome = await coordinator.run({
+      runId: 'd3-c1-r003-approval-stale',
+      inputs: {},
+      definition: {
+        version: 1,
+        inputs: [],
+        defaults: {},
+        blocks: [
+          {
+            kind: 'action',
+            id: 'answer',
+            actionId: 'session.user_action.answer',
+            input: {
+              sessionId: { kind: 'literal', value: 'sess-1' },
+              requestId: { kind: 'literal', value: 'req-1' },
+              turnId: { kind: 'literal', value: 'turn-1' },
+              answers: { kind: 'literal', value: [{ question: 'Pick?', values: ['A'] }] },
+            },
+          },
+        ],
+      },
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+      automationCause: {
+        kind: 'trigger',
+        triggerId: 'trig-1',
+        triggerRevision: 1,
+        triggerKind: 'sessionLifecycle',
+        occurrenceKey: 'A'.repeat(43),
+        occurredAt: 1_000,
+        evidence: {
+          event: 'userActionRequired',
+          sourceSessionId: 'sess-1',
+          sourceTurnId: 'turn-1',
+          requestId: 'req-1',
+          requestKind: 'user_action',
+          attentionKind: 'decision',
+          policy: { kind: 'everyMatch' },
+        },
+      },
+    });
+
+    expect(outcome).toMatchObject({
+      state: 'skipped',
+      skippedReason: 'stale',
+    });
+  });
+
+  it('D3-C1-R003: abstain notification failure is recorded beside (never replaces) the abstain outcome', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      executeStep: async () => ({ kind: 'completed', result: 'unused' }),
+      action: {
+        buildContext: async () => ({
+          surface: 'agent',
+          authority: 'account_automation',
+          serverId: 'home-1',
+        }),
+        executor: {
+          prepare: async () => ({
+            kind: 'ready',
+            invocation: {
+              run: async () => ({
+                ok: false,
+                errorCode: 'notification_delivery_failed',
+                error: 'Push channel unavailable',
+              }),
+            },
+          }),
+        } as never,
+        observeRun: async () => { throw new Error('unexpected observeRun'); },
+      },
+    });
+
+    const outcome = await coordinator.run({
+      runId: 'd3-c1-r003-abstain-notify-fail',
+      inputs: {},
+      definition: {
+        version: 1,
+        inputs: [],
+        defaults: {},
+        blocks: [
+          {
+            kind: 'action',
+            id: 'notify-abstain',
+            actionId: 'notifications.notify_me',
+            input: {
+              title: { kind: 'literal', value: 'Decision needs your input' },
+              message: { kind: 'literal', value: 'High risk' },
+            },
+          },
+          {
+            kind: 'finish',
+            id: 'finish-abstain',
+            outcome: 'abstain',
+            runWhen: 'always',
+            summary: { kind: 'literal', value: 'High risk' },
+          },
+        ],
+      },
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    });
+
+    expect(outcome).toMatchObject({
+      state: 'skipped',
+      skippedReason: 'abstain',
+      skippedSummary: 'High risk',
+    });
+    const notifyRow = await store.readCurrent({
+      runId: 'd3-c1-r003-abstain-notify-fail',
+      blockId: 'notify-abstain',
+      scope: [],
+      memberOrdinal: '0',
+    });
+    expect(notifyRow?.lifecycle).toBe('failed');
+    expect(notifyRow?.reason).toBe('notification_delivery_failed');
+  });
 });

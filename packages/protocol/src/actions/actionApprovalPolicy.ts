@@ -399,9 +399,16 @@ function isSessionAttentionResponseActionId(actionId: ActionId): actionId is Ses
   return actionId === 'session.permission.respond' || actionId === 'session.user_action.answer';
 }
 
-function readSessionAttentionKindFromContext(
+type SessionAttentionTriggerEvidenceV1 = Readonly<{
+  sourceSessionId: string;
+  sourceTurnId?: string;
+  requestId?: string;
+  attentionKind: 'decision' | 'approval' | 'blocked';
+}>;
+
+function readSessionAttentionEvidenceFromContext(
   ctx: ResolveActionApprovalRoutingArgs['context'],
-): 'decision' | 'approval' | 'blocked' | undefined {
+): SessionAttentionTriggerEvidenceV1 | undefined {
   const cause = ctx?.actionCaller?.kind === 'automationRun'
     ? ctx.actionCaller.cause
     : ctx?.actionCaller?.kind === 'workflowRun'
@@ -411,10 +418,34 @@ function readSessionAttentionKindFromContext(
     cause?.kind === 'trigger'
     && cause.triggerKind === 'sessionLifecycle'
     && cause.evidence.event === 'userActionRequired'
+    && cause.evidence.attentionKind !== undefined
   ) {
-    return cause.evidence.attentionKind;
+    return {
+      sourceSessionId: cause.evidence.sourceSessionId,
+      ...(cause.evidence.sourceTurnId !== undefined ? { sourceTurnId: cause.evidence.sourceTurnId } : {}),
+      ...(cause.evidence.requestId !== undefined ? { requestId: cause.evidence.requestId } : {}),
+      attentionKind: cause.evidence.attentionKind,
+    };
   }
   return undefined;
+}
+
+function matchesSessionAttentionTriggerTarget(
+  evidence: SessionAttentionTriggerEvidenceV1,
+  actionInput: unknown,
+): boolean {
+  const record = readRecord(actionInput);
+  const responseSessionId = normalizeId(record.sessionId) || resolveSessionIdFromInput(actionInput);
+  if (!responseSessionId || responseSessionId !== evidence.sourceSessionId) {
+    return false;
+  }
+  if (evidence.requestId !== undefined && normalizeId(record.requestId) !== evidence.requestId) {
+    return false;
+  }
+  if (evidence.sourceTurnId !== undefined && normalizeId(record.turnId) !== evidence.sourceTurnId) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -553,27 +584,44 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   const sessionAttentionBounds = sessionAttentionActionId
     ? boundProfile?.actions?.[sessionAttentionActionId]?.sessionAttention
     : undefined;
+  const sessionAttentionEvidence = sessionAttentionActionId
+    ? readSessionAttentionEvidenceFromContext(args.context)
+    : undefined;
+  const isUnattendedSessionAttentionInvocation = Boolean(
+    sessionAttentionActionId
+    && !args.approvalReplay
+    && !directReviewInvocation
+    && !args.reviewAdmitted
+    && (
+      sessionAttentionBounds !== undefined
+      || sessionAttentionEvidence !== undefined
+      || args.context?.authority === 'account_automation'
+      || args.context?.actionCaller?.kind === 'automationRun'
+      || args.context?.actionCaller?.kind === 'workflowRun'
+    ),
+  );
   let effectiveRequiredByPolicy = requiredByPolicy;
-  if (sessionAttentionActionId && sessionAttentionBounds && !args.approvalReplay && !directReviewInvocation && !args.reviewAdmitted) {
-    const effectiveSafety = args.spec.safetyForInput?.(args.input) ?? args.defaultSafety ?? args.spec.safety;
-    const attentionKind = readSessionAttentionKindFromContext(args.context);
-    if (attentionKind !== undefined) {
+  if (isUnattendedSessionAttentionInvocation && sessionAttentionActionId) {
+    // Unattended attention responses require an explicit matching sessionAttention rule;
+    // generic surface waivers never bypass missing or mismatched bounds.
+    if (!sessionAttentionBounds || !sessionAttentionEvidence || !matchesSessionAttentionTriggerTarget(sessionAttentionEvidence, args.input)) {
+      effectiveRequiredByPolicy = true;
+    } else {
+      const effectiveSafety = args.spec.safetyForInput?.(args.input) ?? args.defaultSafety ?? args.spec.safety;
       const decision = evaluateApprovalProfileSessionAttentionAutoDecisionV1({
         profile: boundProfile,
         actionId: sessionAttentionActionId,
-        attentionKind,
+        attentionKind: sessionAttentionEvidence.attentionKind,
         safety: effectiveSafety,
+        ...(args.context?.sessionAttentionProjectId !== undefined
+          ? { projectId: args.context.sessionAttentionProjectId }
+          : {}),
       });
       if (!decision.allowed) {
         effectiveRequiredByPolicy = true;
       } else if (!args.context?.approvalProfileTeamOrGroupDerived && !isExternalRestricted && args.requiredByPolicy !== true) {
         effectiveRequiredByPolicy = false;
       }
-    } else if (
-      (effectiveSafety === 'danger' && sessionAttentionBounds.allowDanger !== true)
-      || sessionAttentionBounds.allowedAttentionKinds !== undefined
-    ) {
-      effectiveRequiredByPolicy = true;
     }
   }
   // Approval replay answers the admitted operation once; a profile is never a new authority.

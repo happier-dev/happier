@@ -6,12 +6,23 @@ import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondPayloadV1
   type SessionPermissionRespondActionDecisionV1 } from './nativeChoicesV1.js';
 export * from './nativeChoicesV1.js';
 
+const NonemptyAttributionId = z.string().check(z.trim(), z.minLength(1));
+
+export const SessionPermissionAutomationAttributionV1Schema = lazyZodSchema(() => z.strictObject({
+  workflowRunId: z.optional(NonemptyAttributionId),
+  workflowDefinitionId: z.optional(NonemptyAttributionId),
+  automationId: z.optional(NonemptyAttributionId),
+  triggerId: z.optional(NonemptyAttributionId),
+}));
+export type SessionPermissionAutomationAttributionV1 = z.infer<typeof SessionPermissionAutomationAttributionV1Schema>;
+
 const common = {
   ...SessionPermissionRespondPayloadV1Schema.shape,
   id: z.string(), turnId: z.optional(z.string()),
   answers: z.optional(StructuredQuestionAnswersV1Schema),
   answerDetails: z.optional(StructuredQuestionAnswerDetailsV1Schema),
   nativeChoice: z.optional(NativePermissionChoiceAnswerV1Schema),
+  automationAttribution: z.optional(SessionPermissionAutomationAttributionV1Schema),
 };
 /** Closed mutation carrier; approval authority remains with admission and the runtime. */
 export const SessionPermissionRespondRpcParamsV1Schema = lazyZodSchema(() => z.union([
@@ -52,6 +63,7 @@ export function buildSessionPermissionRespondRpcParamsV1(input: Readonly<
       id: input.id, nativeChoice: input.nativeChoice,
       ...(input.turnId === undefined ? {} : { turnId: input.turnId }),
       ...(input.answeringClientCategory === undefined ? {} : { answeringClientCategory: input.answeringClientCategory }),
+      ...(input.automationAttribution === undefined ? {} : { automationAttribution: input.automationAttribution }),
     });
   }
   const { decision, ...fields } = input;

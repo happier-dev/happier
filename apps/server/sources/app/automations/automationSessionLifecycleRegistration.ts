@@ -1,4 +1,5 @@
 import type { AutomationSessionLifecycleRegistrationErrorCode, AutomationSessionLifecycleStructuralTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { AUTOMATION_SESSION_LIFECYCLE_UNPRODUCED_EVENT_SET_V1 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 
 import { automationSubjectKeyV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 
@@ -63,6 +64,13 @@ export async function validateSessionLifecycleTriggerRegistrationTx(params: Read
     newbornSession?: AutomationSessionBirthContext;
 }>): Promise<ValidatedSessionLifecycleTriggerRegistration> {
     const { enabled: _enabled, ...definition } = params.input;
+    const unproducedEvent = definition.events.find((event) => AUTOMATION_SESSION_LIFECYCLE_UNPRODUCED_EVENT_SET_V1.has(event));
+    if (unproducedEvent) {
+        throw new AutomationSessionLifecycleRegistrationValidationError(
+            'unsupported_lifecycle_event',
+            `Session lifecycle event "${unproducedEvent}" is not yet produced for new trigger registrations`,
+        );
+    }
     validateSessionLifecycleExecutionTargetInequality(params);
     if (definition.events.includes('sessionStarted') && definition.subjectKind === 'session') {
         const birth = params.newbornSession;

@@ -156,12 +156,22 @@ const triageSessionQuestions: WorkflowDefinitionV1 = {
   ],
   blocks: [
     {
+      kind: 'action',
+      id: 'status',
+      name: 'Read pending session requests',
+      actionId: 'session.status.get',
+      input: {
+        sessionId: input('sourceSessionId'),
+        live: literal(true),
+      },
+    },
+    {
       kind: 'code',
       id: 'check',
       name: 'Check whether the decision ask needs triage',
-      code: 'const sourceSessionId = (Array.isArray(input) ? input[0] : undefined) ?? trigger?.sourceSessionId ?? trigger?.sessionId ?? ""; const requestId = (Array.isArray(input) ? input[1] : undefined) ?? trigger?.requestId ?? ""; const ready = Boolean(sourceSessionId && requestId); return { outcome: ready ? "continue" : "no_work", summary: ready ? "Decision ask ready for triage" : "Missing session or request context" };',
+      code: 'const sourceSessionId = (Array.isArray(input) ? input[0] : undefined) ?? trigger?.sourceSessionId ?? trigger?.sessionId ?? ""; const requestId = (Array.isArray(input) ? input[1] : undefined) ?? trigger?.requestId ?? ""; const sourceTurnId = (Array.isArray(input) ? input[2] : undefined) ?? trigger?.sourceTurnId ?? ""; const status = Array.isArray(input) ? input[3] : undefined; const pending = Array.isArray(status?.pendingRequests) ? status.pendingRequests : []; const matched = pending.find((candidate) => candidate && candidate.requestId === requestId && (!sourceTurnId || !candidate.turnId || candidate.turnId === sourceTurnId)); if (!sourceSessionId || !requestId || !matched) { return { outcome: "no_work", summary: !sourceSessionId || !requestId ? "Missing session or request context" : "Pending decision ask already resolved or superseded" }; } return { outcome: "continue", summary: "Decision ask ready for triage", pendingRequest: matched };',
       timeoutMs: 30_000,
-      input: [input('sourceSessionId'), input('requestId')],
+      input: [input('sourceSessionId'), input('requestId'), input('sourceTurnId'), result('status')],
       output: {
         kind: 'json',
         schema: {
@@ -171,6 +181,7 @@ const triageSessionQuestions: WorkflowDefinitionV1 = {
           properties: {
             outcome: { type: 'string', enum: ['no_work', 'continue'] },
             summary: { type: 'string' },
+            pendingRequest: { type: 'object', additionalProperties: true },
           },
         },
       },
@@ -201,7 +212,11 @@ const triageSessionQuestions: WorkflowDefinitionV1 = {
             'Triage the pending decision question',
             'scout',
             'Read-only first: inspect the pending decision question on the supplied session and requestId. If the ask is incomplete or missing required context or options, return disposition "request_changes" with a concise reason explaining what is missing. If the decision carries high risk, ambiguity, or uncertainty, fail closed by returning disposition "abstain" so the person decides. Only when low-risk, unambiguous, and within the Session ApprovalProfileV1 bounds, return disposition "answer" with structured answers.',
-            [input('sourceSessionId'), input('requestId')],
+            [
+              input('sourceSessionId'),
+              input('requestId'),
+              { ...result('check', ['pendingRequest']), producer: { blockId: 'check', scope: { kind: 'outer', levels: 1 } } },
+            ],
             true,
           ),
           result: {
@@ -257,6 +272,7 @@ const triageSessionQuestions: WorkflowDefinitionV1 = {
               id: 'finish-abstain',
               name: 'Abstained for human decision',
               outcome: 'abstain',
+              runWhen: 'always',
               summary: { ...result('triage', ['reason']), producer: { blockId: 'triage', scope: { kind: 'outer', levels: 1 } } },
             },
           ],

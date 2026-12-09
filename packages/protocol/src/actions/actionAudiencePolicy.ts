@@ -59,9 +59,11 @@ export function setApprovalProfileActionPolicyV1(account: ActionsSettingsV1, pro
   const { [actionId]: _priorWaiver, ...otherWaivers } = profile.approvalWaivedSurfaces ?? {};
   const approvalWaivedSurfaces = waived?.length ? { ...otherWaivers, [actionId]: waived } : otherWaivers;
   const { approvalWaivedSurfaces: _prior, ...rest } = profile;
+  const priorSessionAttention = profile.actions?.[actionId]?.sessionAttention;
   return { ...rest, actions: { ...profile.actions, [actionId]: {
     ...(row?.enabled === undefined ? {} : { enabled: row.enabled }),
     disabledSurfaces: row?.disabledSurfaces ?? [], approvalRequiredSurfaces: row?.approvalRequiredSurfaces ?? [],
+    ...(priorSessionAttention === undefined ? {} : { sessionAttention: priorSessionAttention }),
   } }, ...(Object.keys(approvalWaivedSurfaces).length > 0 ? { approvalWaivedSurfaces } : {}) };
 }
 

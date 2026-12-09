@@ -1,7 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { ResourceTemplate, type McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import { ErrorCode, McpError, SubscribeRequestSchema, UnsubscribeRequestSchema, type CallToolResult, type ServerRequest, type ServerNotification } from '@modelcontextprotocol/sdk/types.js';
 import {
+  MCP_RESULT_TYPE_COMPLETE,
+  MCP_SUBSCRIPTION_ID_META_KEY,
   McpSubscriptionsListenRequestSchema,
   McpSubscriptionsUnlistenRequestSchema,
 } from '@happier-dev/protocol/mcp/protocol2026V1';
@@ -33,30 +36,38 @@ const PREFIX = 'happier://watch/';
 type Snapshot = Readonly<{ target: WaitActionInputV1['target']; condition: WaitActionInputV1['condition']; snapshot: unknown }>;
 type Observation = Readonly<{ controller: AbortController; baseline: Promise<Snapshot>; done: Promise<void> }>;
 
-export type McpWatchNotificationKind = 'resource' | 'subscription';
+export type McpWatchNotificationOptions = Readonly<{
+  subscriptionId?: string;
+}>;
 
 export type McpWatchSession = {
   signal: AbortSignal;
   subscriptions: Map<string, Observation>;
-  attachNotificationStream(send: (uri: string, kind?: McpWatchNotificationKind) => Promise<void>): void;
-  notify(uri: string, kind?: McpWatchNotificationKind): Promise<void>;
+  subscriptionUris: Map<string, Set<string>>;
+  attachNotificationStream(send: (uri: string, options?: McpWatchNotificationOptions) => Promise<void>): void;
+  notify(uri: string, options?: McpWatchNotificationOptions): Promise<void>;
   close(): Promise<void>;
 };
 
 /** One passive feed set per MCP notification session; never a second wait owner. */
-export function createMcpWatchSession(initialNotify?: (uri: string, kind?: McpWatchNotificationKind) => Promise<void>): McpWatchSession {
+export function createMcpWatchSession(
+  initialNotify?: (uri: string, options?: McpWatchNotificationOptions) => Promise<void>,
+): McpWatchSession {
   const controller = new AbortController();
   const subscriptions = new Map<string, Observation>();
+  const subscriptionUris = new Map<string, Set<string>>();
   let notify = initialNotify;
   return {
     signal: controller.signal,
     subscriptions,
-    attachNotificationStream(send: (uri: string, kind?: McpWatchNotificationKind) => Promise<void>) { notify = send; },
-    async notify(uri: string, kind: McpWatchNotificationKind = 'resource') { if (!controller.signal.aborted) await notify?.(uri, kind); },
+    subscriptionUris,
+    attachNotificationStream(send: (uri: string, options?: McpWatchNotificationOptions) => Promise<void>) { notify = send; },
+    async notify(uri: string, options?: McpWatchNotificationOptions) { if (!controller.signal.aborted) await notify?.(uri, options); },
     async close() {
       controller.abort();
       const observations = [...subscriptions.values()];
       subscriptions.clear();
+      subscriptionUris.clear();
       for (const observation of observations) observation.controller.abort();
       await Promise.all(observations.map(observation => observation.done.catch(() => undefined)));
     },
@@ -81,14 +92,20 @@ function resourceInput(uri: string): WaitActionInputV1 {
 /** Connection-local MCP projection of the same passive Action sink as CLI watch. */
 export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
   const { server, execute } = options;
-  const session = options.session ?? createMcpWatchSession(async (uri, kind = 'resource') => {
-    if (kind === 'subscription') {
-      await server.server.notification({ method: 'notifications/subscriptions/updated', params: { uri } });
+  const session = options.session ?? createMcpWatchSession(async (uri, notifyOptions) => {
+    if (notifyOptions?.subscriptionId) {
+      await server.server.notification({
+        method: 'notifications/resources/updated',
+        params: {
+          uri,
+          _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: notifyOptions.subscriptionId },
+        },
+      });
       return;
     }
     await server.server.sendResourceUpdated({ uri });
   });
-  const { subscriptions } = session;
+  const { subscriptions, subscriptionUris } = session;
   const connection = new AbortController();
   const previousClose = server.server.onclose;
   server.server.onclose = () => {
@@ -171,7 +188,7 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
 
   const subscribeWatchUri = async (
     uri: string,
-    kind: McpWatchNotificationKind,
+    notifyOptions: McpWatchNotificationOptions | undefined,
     extra: RequestHandlerExtra<ServerRequest, ServerNotification>,
   ) => {
     if (options.supportsSubscriptions === false) {
@@ -188,7 +205,7 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
     const existing = subscriptions.get(uri);
     if (existing) { await existing.baseline; return {}; }
     const observation = observe(input, async () => {
-      if (!observation.controller.signal.aborted) await session.notify(uri, kind);
+      if (!observation.controller.signal.aborted) await session.notify(uri, notifyOptions);
     });
     subscriptions.set(uri, observation);
     const abort = () => observation.controller.abort();
@@ -214,13 +231,66 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
 
   // 2025-11-25 resource subscriptions
   server.server.setRequestHandler(SubscribeRequestSchema, async (request, extra) =>
-    subscribeWatchUri(request.params.uri, 'resource', extra));
+    subscribeWatchUri(request.params.uri, undefined, extra));
   server.server.setRequestHandler(UnsubscribeRequestSchema, async (request) =>
     unsubscribeWatchUri(request.params.uri));
 
   // 2026-07-28 subscriptions/listen & subscriptions/unlisten on the same McpWatchSession
-  server.server.setRequestHandler(McpSubscriptionsListenRequestSchema, async (request, extra) =>
-    subscribeWatchUri(request.params.uri, 'subscription', extra));
-  server.server.setRequestHandler(McpSubscriptionsUnlistenRequestSchema, async (request) =>
-    unsubscribeWatchUri(request.params.uri));
+  server.server.setRequestHandler(McpSubscriptionsListenRequestSchema, async (request, extra) => {
+    const uris = [
+      ...(request.params.resourceSubscriptions ?? []),
+      ...(request.params.uri ? [request.params.uri] : []),
+    ];
+    if (uris.length === 0) {
+      throw new McpError(ErrorCode.InvalidParams, 'subscriptions/listen requires at least one resourceSubscriptions URI');
+    }
+    const metaSubId = request.params._meta?.[MCP_SUBSCRIPTION_ID_META_KEY];
+    const subscriptionId = typeof metaSubId === 'string' && metaSubId.trim().length > 0
+      ? metaSubId.trim()
+      : randomUUID();
+    const subscribedUris: string[] = [];
+    try {
+      for (const uri of uris) {
+        await subscribeWatchUri(uri, { subscriptionId }, extra);
+        subscribedUris.push(uri);
+      }
+    } catch (error) {
+      for (const uri of subscribedUris) {
+        await unsubscribeWatchUri(uri);
+      }
+      throw error;
+    }
+    subscriptionUris.set(subscriptionId, new Set(subscribedUris));
+    await server.server.notification({
+      method: 'notifications/subscriptions/acknowledged',
+      params: {
+        resourceSubscriptions: subscribedUris,
+        _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: subscriptionId },
+      },
+    });
+    return {
+      resultType: MCP_RESULT_TYPE_COMPLETE,
+      _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: subscriptionId },
+    };
+  });
+  server.server.setRequestHandler(McpSubscriptionsUnlistenRequestSchema, async (request) => {
+    const uris = new Set<string>([
+      ...(request.params.resourceSubscriptions ?? []),
+      ...(request.params.uri ? [request.params.uri] : []),
+    ]);
+    const metaSubId = request.params._meta?.[MCP_SUBSCRIPTION_ID_META_KEY];
+    const subscriptionId = request.params.subscriptionId
+      ?? (typeof metaSubId === 'string' && metaSubId.trim().length > 0 ? metaSubId.trim() : undefined);
+    if (subscriptionId) {
+      const tracked = subscriptionUris.get(subscriptionId);
+      if (tracked) {
+        for (const uri of tracked) uris.add(uri);
+        subscriptionUris.delete(subscriptionId);
+      }
+    }
+    for (const uri of uris) {
+      await unsubscribeWatchUri(uri);
+    }
+    return { resultType: MCP_RESULT_TYPE_COMPLETE };
+  });
 }

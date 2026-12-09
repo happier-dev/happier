@@ -80,7 +80,7 @@ export const WorkflowTriggerSummaryInputV1Schema = lazyZodSchema(() => {
       remainingOccurrences: AutomationScheduleTriggerProjectionSchema.shape.remainingOccurrences,
     }),
     zMini.extend(zMini.pick(AutomationPluginEventTriggerProjectionSchema, { kind: true, eventRef: true }), historyIdentity),
-    zMini.extend(zMini.pick(AutomationSessionLifecycleTriggerProjectionSchema, { kind: true, events: true }), historyIdentity),
+    zMini.extend(zMini.pick(AutomationSessionLifecycleTriggerProjectionSchema, { kind: true, events: true, filter: true }), historyIdentity),
     zMini.extend(zMini.pick(AutomationRunLifecycleTriggerSchema, { kind: true, condition: true }), historyIdentity),
     z.strictObject({ kind: z.literal('prComment'), ...historyIdentity }),
     z.strictObject({ kind: z.literal('ciFailed'), ...historyIdentity }),
@@ -159,6 +159,7 @@ export type WorkflowTriggerSummarySourceTriggerV1 =
   | (WorkflowTriggerSummarySourceBaseV1 & Readonly<{
       kind: 'sessionLifecycle';
       events: Extract<WorkflowTriggerSummaryInputV1, { kind: 'sessionLifecycle' }>['events'];
+      filter?: Extract<WorkflowTriggerSummaryInputV1, { kind: 'sessionLifecycle' }>['filter'];
     }>)
   | (WorkflowTriggerSummarySourceBaseV1 & Readonly<{
       kind: 'runLifecycle';
@@ -196,7 +197,12 @@ export function summarizeWorkflowTriggerInputsV1(row: Readonly<{
           break;
         }
         case 'pluginEvent': summary.triggers.push({ ...historyIdentity, kind: trigger.kind, eventRef: trigger.eventRef }); break;
-        case 'sessionLifecycle': summary.triggers.push({ ...historyIdentity, kind: trigger.kind, events: trigger.events }); break;
+        case 'sessionLifecycle': summary.triggers.push({
+          ...historyIdentity,
+          kind: trigger.kind,
+          events: trigger.events,
+          ...(trigger.filter === undefined ? {} : { filter: trigger.filter }),
+        }); break;
         case 'runLifecycle': summary.triggers.push({ ...historyIdentity, kind: trigger.kind, condition: trigger.condition }); break;
         case 'prComment': case 'ciFailed': {
           summary.triggers.push({ ...historyIdentity, kind: trigger.kind });

@@ -3146,9 +3146,21 @@ async function executeActionBlock(
     }
     if (!settlement || settlement.kind === 'unresolved') throw new WorkflowControlBoundary('paused', settlement?.code ?? 'approval_unavailable');
     if (settlement.kind === 'outcome_uncertain') return await fail(settlement.code, 'outcome_uncertain');
-    if (settlement.kind !== 'completed') return await fail(settlement.code ?? 'action_failed', 'failed', true,
-      settlement.kind === 'failed' ? settlement.result : undefined, settlement.kind === 'failed' ? settlement.failureCause : undefined,
-      settlement.kind === 'failed' ? settlement.message : undefined);
+    if (settlement.kind !== 'completed') {
+      if (settlement.kind === 'failed') {
+        await trySettleStaleSessionAttentionFailure({
+          actionId,
+          context,
+          row,
+          errorCode: settlement.code,
+          errorMessage: settlement.message,
+          resultValue: settlement.result,
+        });
+      }
+      return await fail(settlement.code ?? 'action_failed', 'failed', true,
+        settlement.kind === 'failed' ? settlement.result : undefined, settlement.kind === 'failed' ? settlement.failureCause : undefined,
+        settlement.kind === 'failed' ? settlement.message : undefined);
+    }
     const completionContext = frozen.actionContract.completion ? await context.deps.action.buildContext({
       runId: context.runId, invocationRecordId: row.recordId, authorization: context.authorization,
       source: context.source,
@@ -3217,30 +3229,14 @@ async function executeActionBlock(
     throw new WorkflowLeafFailure('cancelled', completed.errorCode);
   }
   if (completed.kind !== 'completed') {
-    if (
-      (actionId === 'session.permission.respond' || actionId === 'session.user_action.answer')
-      && context.automationCause?.kind === 'trigger'
-      && context.automationCause.triggerKind === 'sessionLifecycle'
-      && context.automationCause.evidence.event === 'userActionRequired'
-    ) {
-      const attentionSettlement = settleSessionAttentionResponseV1({
-        ok: false,
-        errorCode: completed.errorCode,
-        ...(completed.kind === 'failed' && completed.error ? { error: completed.error } : {}),
-      });
-      if (attentionSettlement.state === 'skipped') {
-        await context.deps.store.commitFact({
-          key: row.key,
-          lifecycle: 'skipped',
-          reason: attentionSettlement.reason,
-          ...(completed.kind === 'failed' && completed.value !== undefined ? { result: completed.value } : {}),
-        });
-        throw new WorkflowFinishNoWorkTermination(
-          attentionSettlement.reason,
-          attentionSettlement.detail ?? 'Session attention request already resolved before automation ran',
-        );
-      }
-    }
+    await trySettleStaleSessionAttentionFailure({
+      actionId,
+      context,
+      row,
+      errorCode: completed.errorCode,
+      errorMessage: completed.kind === 'failed' ? completed.error : undefined,
+      resultValue: completed.kind === 'failed' ? completed.value : undefined,
+    });
     // Only the native start owner's explicit non-creation evidence proves failure. Otherwise
     // declaring Actions need persisted correspondence and terminal observation.
     const declaration = builtinActionId.success ? getActionSpec(builtinActionId.data).completion : undefined;
@@ -3311,6 +3307,42 @@ function canAdvanceCompletedFrontier(
   // still need their publication before the frontier moves.
   return !parentKey && scope.length === 0 && block.runWhen !== 'always' && !context.deps.onInvocationSettled
     && Number(memberOrdinal) < context.definition.blocks.length;
+}
+
+async function trySettleStaleSessionAttentionFailure(params: Readonly<{
+  actionId: string;
+  context: ExecutionContext;
+  row: Readonly<{ key: string }>;
+  errorCode?: string;
+  errorMessage?: string;
+  resultValue?: unknown;
+}>): Promise<void> {
+  if (
+    (params.actionId !== 'session.permission.respond' && params.actionId !== 'session.user_action.answer')
+    || params.context.automationCause?.kind !== 'trigger'
+    || params.context.automationCause.triggerKind !== 'sessionLifecycle'
+    || params.context.automationCause.evidence.event !== 'userActionRequired'
+  ) {
+    return;
+  }
+  const attentionSettlement = settleSessionAttentionResponseV1({
+    ok: false,
+    errorCode: params.errorCode,
+    ...(params.errorMessage ? { error: params.errorMessage } : {}),
+  });
+  if (attentionSettlement.state !== 'skipped') {
+    return;
+  }
+  await params.context.deps.store.commitFact({
+    key: params.row.key,
+    lifecycle: 'skipped',
+    reason: attentionSettlement.reason,
+    ...(params.resultValue !== undefined ? { result: params.resultValue } : {}),
+  });
+  throw new WorkflowFinishNoWorkTermination(
+    attentionSettlement.reason,
+    attentionSettlement.detail ?? 'Session attention request already resolved before automation ran',
+  );
 }
 
 async function executeWorkflowBlock(

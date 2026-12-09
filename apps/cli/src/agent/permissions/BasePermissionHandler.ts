@@ -144,6 +144,7 @@ export interface PermissionResponse {
     execPolicyAmendment?: {
         command: string[];
     };
+    automationAttribution?: import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').SessionPermissionAutomationAttributionV1;
 }
 
 /**
@@ -1636,7 +1637,7 @@ export abstract class BasePermissionHandler {
         responseAllowedTools: readonly string[] | undefined,
         updatedPermissions: unknown,
         requestSource: Readonly<{ toolName: string; input: unknown }>,
-        permissionDecisionActorV1?: SocketRpcSessionPermissionRespondAuthorizationContext['actor'],
+        permissionDecisionActorV1?: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionDecisionActorV1,
         remoteMediationSettlementId?: string,
     ): PermissionRequestCoordinatorCompletedRequest {
         const wantsDerivedAllowTools =
@@ -1899,9 +1900,17 @@ export abstract class BasePermissionHandler {
                     } as const;
                 }
             }
+            const effectiveDecisionActor: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionDecisionActorV1 =
+                response.automationAttribution
+                    ? {
+                        kind: 'automation',
+                        accountId: permissionDecisionActorV1.accountId,
+                        ...response.automationAttribution,
+                    }
+                    : permissionDecisionActorV1;
             const outcome = await this.handleIncomingPermissionResponse(response, {
                 ...(expectedRequestKind ? { expectedRequestKind } : {}),
-                permissionDecisionActorV1,
+                permissionDecisionActorV1: effectiveDecisionActor,
             });
             if (outcome.status === 'not_found') {
                 return {
@@ -2023,12 +2032,29 @@ export abstract class BasePermissionHandler {
             }
             permissionDecisionActorV1 ??= !nonPerson
                 ? this.resolvePresentUserPermissionActor(rpcContext) ?? undefined : undefined;
+            const effectiveDecisionActor: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionDecisionActorV1 | undefined =
+                response.automationAttribution && permissionDecisionActorV1
+                    ? {
+                        kind: 'automation',
+                        accountId: permissionDecisionActorV1.accountId,
+                        ...response.automationAttribution,
+                    }
+                    : permissionDecisionActorV1;
+            const effectiveAnsweredBy: SessionQuestionHandlerV1 | undefined =
+                !nonPerson && permissionDecisionActorV1
+                    ? response.automationAttribution
+                        ? {
+                            kind: 'automation',
+                            accountId: permissionDecisionActorV1.accountId,
+                            ...(response.automationAttribution.workflowRunId ? { workflowRunId: response.automationAttribution.workflowRunId } : {}),
+                            ...(response.automationAttribution.automationId ? { automationId: response.automationAttribution.automationId } : {}),
+                        }
+                        : { kind: 'person' as const, accountId: permissionDecisionActorV1.accountId }
+                    : undefined;
             const outcome = await this.handleIncomingPermissionResponse(response, {
                 expectedRequestKind: 'user_action',
-                ...(permissionDecisionActorV1 ? { permissionDecisionActorV1 } : {}),
-                ...(!nonPerson && permissionDecisionActorV1 ? { answeredBy: {
-                    kind: 'person' as const, accountId: permissionDecisionActorV1.accountId,
-                } } : {}),
+                ...(effectiveDecisionActor ? { permissionDecisionActorV1: effectiveDecisionActor } : {}),
+                ...(effectiveAnsweredBy ? { answeredBy: effectiveAnsweredBy } : {}),
                 ...(nonPerson ? { isCurrent: isTokenQuestionAnswerEligible } : {}),
             });
             if (outcome.status === 'not_found') {
@@ -3738,7 +3764,7 @@ export abstract class BasePermissionHandler {
         response: PermissionResponse,
         options?: Readonly<{
             expectedRequestKind?: 'permission' | 'user_action';
-            permissionDecisionActorV1?: SocketRpcSessionPermissionRespondAuthorizationContext['actor'];
+            permissionDecisionActorV1?: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionDecisionActorV1;
             answeredBy?: SessionQuestionHandlerV1;
             admittedRemoteRecord?: PermissionMediationStoredRecord;
             isCurrent?: () => boolean;
@@ -3856,7 +3882,7 @@ export abstract class BasePermissionHandler {
         response: PermissionResponse,
         options?: Readonly<{
             expectedRequestKind?: 'permission' | 'user_action';
-            permissionDecisionActorV1?: SocketRpcSessionPermissionRespondAuthorizationContext['actor'];
+            permissionDecisionActorV1?: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionDecisionActorV1;
             answeredBy?: SessionQuestionHandlerV1;
             admittedRemoteRecord?: PermissionMediationStoredRecord;
             isCurrent?: () => boolean;
@@ -3943,7 +3969,7 @@ export abstract class BasePermissionHandler {
         response: PermissionResponse;
         context: PermissionRequestCoordinatorContext;
         legacyPending: PendingRequest | undefined;
-        permissionDecisionActorV1?: SocketRpcSessionPermissionRespondAuthorizationContext['actor'];
+        permissionDecisionActorV1?: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionDecisionActorV1;
         answeredBy?: SessionQuestionHandlerV1;
         remoteMediationSettlementId?: string;
         isCurrent?: () => boolean;

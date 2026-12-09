@@ -63,6 +63,18 @@ export const SessionPermissionApprovalReviewerDecisionActorV1Schema = lazyZodSch
   kind: z.literal('approvalReviewer'),
 }));
 
+export const SessionPermissionAutomationDecisionActorV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('automation'),
+  accountId: SessionPermissionAccountIdV1Schema,
+  workflowRunId: z.optional(boundedNfcIdentifier(256, 'Workflow run ids')),
+  workflowDefinitionId: z.optional(boundedNfcIdentifier(256, 'Workflow definition ids')),
+  automationId: z.optional(boundedNfcIdentifier(256, 'Automation ids')),
+  triggerId: z.optional(boundedNfcIdentifier(256, 'Trigger ids')),
+}));
+export type SessionPermissionAutomationDecisionActorV1 = z.infer<
+  typeof SessionPermissionAutomationDecisionActorV1Schema
+>;
+
 /** A reviewer may answer this request once; it cannot grant future authority. */
 export const SessionPermissionApprovalReviewerClaimV1Schema = lazyZodSchema(() => z.strictObject({
   version: z.literal(1),
@@ -77,6 +89,7 @@ export const SessionPermissionDecisionActorV1Schema = lazyZodSchema(() => z.disc
   SessionPermissionAccountUserDecisionActorV1Schema,
   SessionPermissionExternalHumanDecisionActorV1Schema,
   SessionPermissionApprovalReviewerDecisionActorV1Schema,
+  SessionPermissionAutomationDecisionActorV1Schema,
 ]));
 export type SessionPermissionDecisionActorV1 = z.infer<typeof SessionPermissionDecisionActorV1Schema>;
 

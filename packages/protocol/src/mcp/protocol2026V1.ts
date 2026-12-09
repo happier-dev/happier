@@ -10,6 +10,17 @@ function mcpMethodLiteral<T extends string>(method: T) {
 export const MCP_PROTOCOL_VERSION_2025_11_25 = '2025-11-25' as const;
 export const MCP_PROTOCOL_VERSION_2026_07_28 = '2026-07-28' as const;
 
+export const MCP_PROTOCOL_VERSION_META_KEY = 'io.modelcontextprotocol/protocolVersion' as const;
+export const MCP_SERVER_INFO_META_KEY = 'io.modelcontextprotocol/serverInfo' as const;
+export const MCP_RESULT_TYPE_COMPLETE = 'complete' as const;
+export const MCP_RESULT_TYPE_INPUT_REQUIRED = 'input_required' as const;
+
+export const McpResultTypeV1Schema = z.enum([
+  MCP_RESULT_TYPE_COMPLETE,
+  MCP_RESULT_TYPE_INPUT_REQUIRED,
+]);
+export type McpResultTypeV1 = z.infer<typeof McpResultTypeV1Schema>;
+
 export const SUPPORTED_MCP_PROTOCOL_VERSIONS = [
   MCP_PROTOCOL_VERSION_2026_07_28,
   MCP_PROTOCOL_VERSION_2025_11_25,
@@ -31,6 +42,46 @@ export function negotiateMcpProtocolVersion(requested?: string | null): McpProto
   return MCP_PROTOCOL_VERSION_2025_11_25;
 }
 
+export function readMcpRequestMetaProtocolVersionV1(params: unknown): string | undefined {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return undefined;
+  const meta = (params as { _meta?: unknown })._meta;
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return undefined;
+  const raw = (meta as Record<string, unknown>)[MCP_PROTOCOL_VERSION_META_KEY];
+  return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : undefined;
+}
+
+export function readMcpRequestProtocolVersionV1(input?: Readonly<{
+  headerVersion?: string | null;
+  requestParams?: unknown;
+  initializeProtocolVersion?: unknown;
+}>): McpProtocolVersion {
+  if (typeof input?.headerVersion === 'string' && input.headerVersion.trim().length > 0) {
+    return negotiateMcpProtocolVersion(input.headerVersion);
+  }
+  const metaVersion = readMcpRequestMetaProtocolVersionV1(input?.requestParams);
+  if (metaVersion) {
+    return negotiateMcpProtocolVersion(metaVersion);
+  }
+  if (typeof input?.initializeProtocolVersion === 'string' && input.initializeProtocolVersion.trim().length > 0) {
+    return negotiateMcpProtocolVersion(input.initializeProtocolVersion);
+  }
+  return MCP_PROTOCOL_VERSION_2025_11_25;
+}
+
+export function wrapMcp2026ResultV1<T extends Readonly<Record<string, unknown>>>(
+  protocolVersion: McpProtocolVersion,
+  result: T,
+  resultType: McpResultTypeV1 = MCP_RESULT_TYPE_COMPLETE,
+): T & { resultType?: McpResultTypeV1 } {
+  if (protocolVersion !== MCP_PROTOCOL_VERSION_2026_07_28) {
+    return result;
+  }
+  return {
+    resultType,
+    ...result,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // MCP 2026-07-28 stateless discovery (`server/discover`)
 // ---------------------------------------------------------------------------
@@ -40,20 +91,53 @@ export const McpServerDiscoverRequestSchema = z.object({
   params: z.optional(z.record(z.string(), z.unknown())),
 });
 
+export const McpServerInfoV1Schema = z.object({
+  name: z.string(),
+  version: z.string(),
+  title: z.optional(z.string()),
+});
+export type McpServerInfoV1 = z.infer<typeof McpServerInfoV1Schema>;
+
 export const McpServerDiscoverResultSchema = z.object({
-  resultType: z.optional(z.literal('server/discover')),
+  resultType: z.optional(McpResultTypeV1Schema),
   supportedVersions: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
   protocolVersion: z.optional(z.string().check(z.minLength(1))),
   capabilities: z.record(z.string(), z.unknown()),
-  serverInfo: z.object({
-    name: z.string(),
-    version: z.string(),
-    title: z.optional(z.string()),
-  }),
+  serverInfo: z.optional(McpServerInfoV1Schema),
+  _meta: z.optional(z.record(z.string(), z.unknown())),
   instructions: z.optional(z.string()),
 });
 
 export type McpServerDiscoverResult = z.infer<typeof McpServerDiscoverResultSchema>;
+
+export function buildMcpServerDiscoverResultV1(input: Readonly<{
+  capabilities: Readonly<Record<string, unknown>>;
+  serverInfo?: Readonly<{ name?: string; version?: string; title?: string }> | null;
+  instructions?: string;
+}>): McpServerDiscoverResult {
+  const serverInfo: McpServerInfoV1 = {
+    name: typeof input.serverInfo?.name === 'string' && input.serverInfo.name.length > 0
+      ? input.serverInfo.name
+      : 'happier-mcp',
+    version: typeof input.serverInfo?.version === 'string' && input.serverInfo.version.length > 0
+      ? input.serverInfo.version
+      : '1.0.0',
+    ...(typeof input.serverInfo?.title === 'string' && input.serverInfo.title.length > 0
+      ? { title: input.serverInfo.title }
+      : {}),
+  };
+  return {
+    resultType: MCP_RESULT_TYPE_COMPLETE,
+    supportedVersions: [...SUPPORTED_MCP_PROTOCOL_VERSIONS],
+    protocolVersion: MCP_PROTOCOL_VERSION_2026_07_28,
+    capabilities: { ...input.capabilities },
+    serverInfo,
+    _meta: {
+      [MCP_SERVER_INFO_META_KEY]: serverInfo,
+    },
+    ...(typeof input.instructions === 'string' ? { instructions: input.instructions } : {}),
+  };
+}
 
 // ---------------------------------------------------------------------------
 // MCP 2026-07-28 subscriptions (`subscriptions/listen`, `subscriptions/unlisten`)
@@ -62,21 +146,42 @@ export type McpServerDiscoverResult = z.infer<typeof McpServerDiscoverResultSche
 export const McpSubscriptionsListenRequestSchema = z.object({
   method: mcpMethodLiteral('subscriptions/listen'),
   params: z.object({
-    uri: z.string().check(z.minLength(1)),
+    resourceSubscriptions: z.optional(z.array(z.string().check(z.minLength(1)))),
+    toolsListChanged: z.optional(z.boolean()),
+    promptsListChanged: z.optional(z.boolean()),
+    resourcesListChanged: z.optional(z.boolean()),
+    // Transitional single-URI field retained for compatibility
+    uri: z.optional(z.string().check(z.minLength(1))),
+    _meta: z.optional(z.record(z.string(), z.unknown())),
   }),
 });
 
 export const McpSubscriptionsUnlistenRequestSchema = z.object({
   method: mcpMethodLiteral('subscriptions/unlisten'),
   params: z.object({
-    uri: z.string().check(z.minLength(1)),
+    resourceSubscriptions: z.optional(z.array(z.string().check(z.minLength(1)))),
+    uri: z.optional(z.string().check(z.minLength(1))),
+    subscriptionId: z.optional(z.string().check(z.minLength(1))),
+    _meta: z.optional(z.record(z.string(), z.unknown())),
+  }),
+});
+
+export const McpSubscriptionAcknowledgedNotificationSchema = z.object({
+  method: mcpMethodLiteral('notifications/subscriptions/acknowledged'),
+  params: z.object({
+    resourceSubscriptions: z.optional(z.array(z.string().check(z.minLength(1)))),
+    toolsListChanged: z.optional(z.boolean()),
+    promptsListChanged: z.optional(z.boolean()),
+    resourcesListChanged: z.optional(z.boolean()),
+    _meta: z.optional(z.record(z.string(), z.unknown())),
   }),
 });
 
 export const McpSubscriptionUpdatedNotificationSchema = z.object({
-  method: mcpMethodLiteral('notifications/subscriptions/updated'),
+  method: mcpMethodLiteral('notifications/resources/updated'),
   params: z.object({
     uri: z.string().check(z.minLength(1)),
+    _meta: z.optional(z.record(z.string(), z.unknown())),
   }),
 });
 

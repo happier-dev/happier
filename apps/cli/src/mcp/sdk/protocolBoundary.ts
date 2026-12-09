@@ -2,12 +2,11 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import {
+  buildMcpServerDiscoverResultV1,
   isMcpProtocol2026OrNewer,
   MCP_PROTOCOL_VERSION_2025_11_25,
-  MCP_PROTOCOL_VERSION_2026_07_28,
   McpServerDiscoverRequestSchema,
-  negotiateMcpProtocolVersion,
-  SUPPORTED_MCP_PROTOCOL_VERSIONS,
+  readMcpRequestProtocolVersionV1,
   type McpProtocolVersion,
   type McpServerDiscoverResult,
 } from '@happier-dev/protocol/mcp/protocol2026V1';
@@ -83,18 +82,11 @@ export function attachDualMcpProtocolBoundary(
       : (internal._capabilities ?? {});
     const info = options?.serverInfo ?? internal._serverInfo;
     const instructions = options?.instructions ?? internal._instructions;
-    return {
-      resultType: 'server/discover',
-      supportedVersions: [...SUPPORTED_MCP_PROTOCOL_VERSIONS],
-      protocolVersion: MCP_PROTOCOL_VERSION_2026_07_28,
-      capabilities: { ...rawCapabilities },
-      serverInfo: {
-        name: typeof info?.name === 'string' && info.name.length > 0 ? info.name : 'happier-mcp',
-        version: typeof info?.version === 'string' && info.version.length > 0 ? info.version : '1.0.0',
-        ...(typeof info?.title === 'string' ? { title: info.title } : {}),
-      },
+    return buildMcpServerDiscoverResultV1({
+      capabilities: rawCapabilities,
+      serverInfo: info,
       ...(typeof instructions === 'string' ? { instructions } : {}),
-    };
+    });
   });
 }
 
@@ -113,11 +105,15 @@ export type DualProtocolHttpRequestGuard = Readonly<{
 export function prepareDualProtocolHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
+  requestParams?: unknown,
 ): DualProtocolHttpRequestGuard {
   const rawHeader = req.headers['mcp-protocol-version'];
   const headerValue = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
-  const is2026Client = isMcpProtocol2026OrNewer(headerValue);
-  const requestedProtocolVersion = negotiateMcpProtocolVersion(headerValue);
+  const requestedProtocolVersion = readMcpRequestProtocolVersionV1({
+    headerVersion: headerValue,
+    requestParams,
+  });
+  const is2026Client = isMcpProtocol2026OrNewer(requestedProtocolVersion);
   const savedRawHeaderIndices: Array<readonly [number, string]> = [];
 
   if (is2026Client) {

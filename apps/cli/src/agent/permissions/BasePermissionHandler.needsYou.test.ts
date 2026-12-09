@@ -305,4 +305,48 @@ describe('needs-you at the registered question owner', () => {
         } })).toMatchObject({ ok: false, errorCode: 'question_author_forbidden' });
         expect(session.state.requests).toEqual({});
     });
+
+    it('D3-FD3-2: records automation attribution (not person) on native decision audit when automationAttribution is carried', async () => {
+        const session = new QuestionSession();
+        new QuestionHandler(session as never);
+        const raised = await session.call({ ...form, mode: 'wait' }, origin);
+        expect(raised).toMatchObject({ ok: true });
+        const requestId = Object.keys(session.state.requests ?? {})[0]!;
+        const answer = session.rpcHandlerManager.handlers.get('session.user_action.answer');
+        expect(await answer?.({
+            id: requestId,
+            approved: true,
+            answers: { revision: ['main'] },
+            automationAttribution: {
+                workflowRunId: 'wf-run-42',
+                workflowDefinitionId: 'builtin:triage-session-questions',
+                automationId: 'auto-99',
+                triggerId: 'trig-7',
+            },
+        }, {
+            signal: new AbortController().signal,
+            authorization: {
+                kind: 'session.permission.respond',
+                sessionId: session.sessionId,
+                actor: { kind: 'accountUser', accountId: 'acct-owner', relationship: 'owner' },
+            },
+        })).toBeUndefined();
+        expect(session.state.completedRequests?.[requestId]).toMatchObject({
+            status: 'approved',
+            permissionDecisionActorV1: {
+                kind: 'automation',
+                accountId: 'acct-owner',
+                workflowRunId: 'wf-run-42',
+                workflowDefinitionId: 'builtin:triage-session-questions',
+                automationId: 'auto-99',
+                triggerId: 'trig-7',
+            },
+            answeredBy: {
+                kind: 'automation',
+                accountId: 'acct-owner',
+                workflowRunId: 'wf-run-42',
+                automationId: 'auto-99',
+            },
+        });
+    });
 });

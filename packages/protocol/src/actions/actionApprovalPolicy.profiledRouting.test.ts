@@ -164,10 +164,10 @@ describe('profile and admitted target inputs at the approval router', () => {
         [respondActionId]: ['agent'],
       },
     });
-    const safeAnswerInput = { sessionId: 'sess-1', requestId: 'req-1', answers: [{ question: 'Pick', values: ['A'] }] };
-    const dangerAnswerInput = { sessionId: 'sess-1', requestId: 'req-1', decision: 'approve', answers: [{ question: 'Pick', values: ['A'] }] };
-    const safeDenyInput = { sessionId: 'sess-1', requestId: 'req-1', decision: 'deny' };
-    const dangerAllowInput = { sessionId: 'sess-1', requestId: 'req-1', decision: 'allow' };
+    const safeAnswerInput = { sessionId: 'sess-1', requestId: 'req-1', turnId: 'turn-1', answers: [{ question: 'Pick', values: ['A'] }] };
+    const dangerAnswerInput = { sessionId: 'sess-1', requestId: 'req-1', turnId: 'turn-1', decision: 'approve', answers: [{ question: 'Pick', values: ['A'] }] };
+    const safeDenyInput = { sessionId: 'sess-1', requestId: 'req-1', turnId: 'turn-1', decision: 'deny' };
+    const dangerAllowInput = { sessionId: 'sess-1', requestId: 'req-1', turnId: 'turn-1', decision: 'allow' };
 
     // Allowed safe structured answer on decision attentionKind succeeds without approval even under strict Account Ask.
     expect(resolveActionApprovalRouting({
@@ -281,6 +281,87 @@ describe('profile and admitted target inputs at the approval router', () => {
         approvalProfileId: 'safe-questions',
         approvalProfile: safeOnlyProfile,
         approvalProfileTeamOrGroupDerived: true,
+        workflowAutomationCause: makeAttentionCause('decision'),
+      },
+    })).toMatchObject({ required: true });
+
+    // D3-C2-R002: generic surface waivers CANNOT bypass missing sessionAttention bounds.
+    expect(resolveActionApprovalRouting({
+      actionId: answerActionId,
+      spec: answerSpec,
+      input: safeAnswerInput,
+      settings: waivedAccountSettings,
+      context: {
+        surface: 'agent',
+        authority: 'account_automation',
+        workflowAutomationCause: makeAttentionCause('decision'),
+      },
+    })).toMatchObject({ required: true });
+
+    // D3-C2-R002: mismatched sessionId, requestId, or turnId must fail closed even with matching bounds.
+    for (const badInput of [
+      { ...safeAnswerInput, sessionId: 'sess-other' },
+      { ...safeAnswerInput, requestId: 'req-other' },
+      { ...safeAnswerInput, turnId: 'turn-other' },
+      { sessionId: 'sess-1', requestId: 'req-1', answers: [{ question: 'Pick', values: ['A'] }] },
+    ]) {
+      expect(resolveActionApprovalRouting({
+        actionId: answerActionId,
+        spec: answerSpec,
+        input: badInput,
+        settings: waivedAccountSettings,
+        context: {
+          surface: 'agent',
+          authority: 'account_automation',
+          approvalProfileId: 'safe-questions',
+          approvalProfile: safeOnlyProfile,
+          workflowAutomationCause: makeAttentionCause('decision'),
+        },
+      })).toMatchObject({ required: true });
+    }
+
+    // D3-C2-R002: allowedProjectIds bound enforces project scope on unattended attention responses.
+    const projectBoundedProfile: BoundApprovalProfileV1 = {
+      profile: {
+        id: 'project-bounded',
+        name: 'Project bounded',
+        actions: {
+          [answerActionId]: {
+            sessionAttention: {
+              allowedAttentionKinds: ['decision'],
+              allowDanger: false,
+              allowedProjectIds: ['proj-allowed'],
+            },
+          },
+        },
+      },
+      resolution: { status: 'available', requestedId: 'project-bounded' },
+    };
+    expect(resolveActionApprovalRouting({
+      actionId: answerActionId,
+      spec: answerSpec,
+      input: safeAnswerInput,
+      settings: strictAccountSettings,
+      context: {
+        surface: 'agent',
+        authority: 'account_automation',
+        approvalProfileId: 'project-bounded',
+        approvalProfile: projectBoundedProfile,
+        sessionAttentionProjectId: 'proj-allowed',
+        workflowAutomationCause: makeAttentionCause('decision'),
+      },
+    })).toMatchObject({ required: false });
+    expect(resolveActionApprovalRouting({
+      actionId: answerActionId,
+      spec: answerSpec,
+      input: safeAnswerInput,
+      settings: waivedAccountSettings,
+      context: {
+        surface: 'agent',
+        authority: 'account_automation',
+        approvalProfileId: 'project-bounded',
+        approvalProfile: projectBoundedProfile,
+        sessionAttentionProjectId: 'proj-other',
         workflowAutomationCause: makeAttentionCause('decision'),
       },
     })).toMatchObject({ required: true });

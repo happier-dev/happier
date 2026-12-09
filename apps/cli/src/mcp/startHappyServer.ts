@@ -43,6 +43,7 @@ import type { SessionMcpLocalTransportOptions } from './runtime/sessionMcpLocalT
 import { registerSessionMcpEndpointSession, type SessionMcpEndpointRegistration } from './runtime/sessionMcpHostEndpoint';
 import { createManagedMcpNativeRequestServer, type ManagedSessionMcpToolsBridge,
     type SessionMcpCustomToolsBridge } from './runtime/sessionMcpToolsBridge';
+import { MCP_SUBSCRIPTION_ID_META_KEY } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { createMcpWatchSession, type McpWatchSession } from './resources/watchSubscriptions';
 import { attachDualMcpProtocolBoundary, prepareDualProtocolHttpRequest } from './sdk/protocolBoundary';
 import { serveSessionMcpRelayConnection, serveSessionMcpRelayUpgrade } from './runtime/sessionMcpRelayEndpoint';
@@ -433,10 +434,16 @@ export async function startHappyServer(
 
         if (notificationSession && req.method === 'GET') {
             notificationSession.stream = res;
-            notificationSession.watch.attachNotificationStream(async (uri, kind = 'resource') => {
+            notificationSession.watch.attachNotificationStream(async (uri, notifyOptions) => {
                 if (!bridgeSignal.aborted) {
-                    if (kind === 'subscription') {
-                        await mcp.server.notification({ method: 'notifications/subscriptions/updated', params: { uri } });
+                    if (notifyOptions?.subscriptionId) {
+                        await mcp.server.notification({
+                            method: 'notifications/resources/updated',
+                            params: {
+                                uri,
+                                _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: notifyOptions.subscriptionId },
+                            },
+                        });
                     } else {
                         await mcp.server.sendResourceUpdated({ uri });
                     }

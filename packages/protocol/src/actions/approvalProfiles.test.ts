@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { setApprovalProfileActionPolicyV1 } from './actionAudiencePolicy.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import {
   applyApprovalProfileOverlayV1,
@@ -238,5 +239,53 @@ describe('approval profile overlay', () => {
         },
       },
     }).success).toBe(false);
+
+    // D3-C2-R002: allowedProjectIds bound enforces project scope and survives audience policy edits.
+    const projectProfile = ApprovalProfileV1Schema.parse({
+      id: 'proj-scoped',
+      name: 'Project scoped',
+      actions: {
+        'session.user_action.answer': {
+          sessionAttention: {
+            allowedAttentionKinds: ['decision'],
+            allowDanger: false,
+            allowedProjectIds: ['proj-1'],
+          },
+        },
+      },
+    });
+    expect(evaluateApprovalProfileSessionAttentionAutoDecisionV1({
+      profile: projectProfile,
+      actionId: 'session.user_action.answer',
+      attentionKind: 'decision',
+      safety: 'safe',
+      projectId: 'proj-1',
+    })).toEqual({ allowed: true });
+    expect(evaluateApprovalProfileSessionAttentionAutoDecisionV1({
+      profile: projectProfile,
+      actionId: 'session.user_action.answer',
+      attentionKind: 'decision',
+      safety: 'safe',
+      projectId: 'proj-2',
+    })).toEqual({ allowed: false, reason: 'project_not_allowed' });
+    expect(evaluateApprovalProfileSessionAttentionAutoDecisionV1({
+      profile: projectProfile,
+      actionId: 'session.user_action.answer',
+      attentionKind: 'decision',
+      safety: 'safe',
+    })).toEqual({ allowed: false, reason: 'project_not_allowed' });
+
+    const edited = setApprovalProfileActionPolicyV1(
+      normalizeActionsSettingsV1({ v: 1, actions: {} }),
+      projectProfile,
+      'session.user_action.answer',
+      'agent',
+      'ask_first',
+    );
+    expect(edited.actions?.['session.user_action.answer']?.sessionAttention).toEqual({
+      allowedAttentionKinds: ['decision'],
+      allowDanger: false,
+      allowedProjectIds: ['proj-1'],
+    });
   });
 });

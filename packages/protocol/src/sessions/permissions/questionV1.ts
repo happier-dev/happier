@@ -10,6 +10,12 @@ const NonemptyText = z.string().check(z.trim(), z.minLength(1));
 export const SessionQuestionHandlerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('person'), accountId: z.optional(sessionPermissions.SessionPermissionAccountIdV1Schema) }),
     z.strictObject({ kind: z.literal('session'), sessionId: NonemptyText }),
+    z.strictObject({
+        kind: z.literal('automation'),
+        accountId: z.optional(sessionPermissions.SessionPermissionAccountIdV1Schema),
+        workflowRunId: z.optional(NonemptyText),
+        automationId: z.optional(NonemptyText),
+    }),
 ]));
 export type SessionQuestionHandlerV1 = z.infer<typeof SessionQuestionHandlerV1Schema>;
 
