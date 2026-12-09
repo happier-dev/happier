@@ -80,13 +80,39 @@ export async function receiveResendEmail(
   }
   // Resend attests its own copy. A matching Message-ID does not confer that trust on independently fetched mailbox bytes.
   const trust = evaluateEmailTrust({ ...mail, strategy: config.trustStrategy });
-  if (!trust.trusted) return { kind: 'settled', disposition: 'ignored' };
-  const { entry } = projectEmailObservation({
+  const { entry, actor, endpointId } = projectEmailObservation({
     mail, mailbox: config.mailbox, trust, receivedAtMs: input.delivery.receivedAtMs,
     fallbackMessageId: messageId, transport: { kind: 'webhook', providerDeliveryId: input.delivery.providerDeliveryId },
   });
-  await context.services.actions.execute(
-    { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest },
-    { connectionId, authorityEpoch: connection.authorityEpoch, entry }, { signal: context.signal });
+  const candidate = mail.from === null ? null : normalizeEmailAddress(mail.from);
+  try {
+    await context.services.actions.execute(
+      { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest },
+      { connectionId, authorityEpoch: connection.authorityEpoch, entry }, { signal: context.signal });
+    if (candidate !== null && actor.kind === 'unknown' && !actor.isIntegrationSelf && trust.markersMissing) {
+      await context.services.actions.execute(
+        { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.transportFactReport },
+        {
+          connectionId,
+          authorityEpoch: connection.authorityEpoch,
+          senderEligibility: {
+            endpoint: { kind: 'thread', audience: 'direct', id: endpointId, parentId: config.mailbox },
+            principalId: candidate,
+          },
+          fact: {
+            kind: 'providerReadiness',
+            status: 'attention',
+            code: 'providerPermissionMissing',
+            diagnostic: 'Inbound mail lacks the authentication markers required by this connection’s trust strategy.',
+          },
+        },
+        { signal: context.signal },
+      );
+    }
+  } catch (error) {
+    if (context.signal.aborted || !isPluginError(error)) throw error;
+    return { kind: error.retryable || error.code === 'channels_ingress_stale_authority' ? 'retry' : 'deadLetter', code: error.code };
+  }
+  context.signal.throwIfAborted();
   return { kind: 'settled', disposition: 'accepted' };
 }

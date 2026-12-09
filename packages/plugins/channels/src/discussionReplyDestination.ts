@@ -22,8 +22,10 @@ async function readReplyAncestor<T extends ConversationDiscussionReplyAncestor>(
   messageId: string;
   readMessage: (messageId: string) => Promise<T | undefined>;
 }>, matches: (message: T) => boolean): Promise<T | undefined> {
+  const visited = new Set<string>();
   let messageId: string | undefined = input.messageId;
-  while (messageId !== undefined) {
+  while (messageId !== undefined && !visited.has(messageId)) {
+    visited.add(messageId);
     const message = await input.readMessage(messageId);
     if (!message) return undefined;
     if (matches(message)) return message;

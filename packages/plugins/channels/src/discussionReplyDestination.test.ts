@@ -57,6 +57,32 @@ it('names a nested reply destination from its original binding and current conne
     collection })).toEqual({ kind: 'none' });
 });
 
+it('terminates cleanly on cyclic reply-ancestor chains without infinite reads', async () => {
+  const { collection } = await destinationFixture();
+  const cyclic = new Map<string, ConversationDiscussionReplyAncestor>([
+    ['msg-a', { localId: 'ordinary-a', replyTarget: { kind: 'message', messageId: 'msg-b' } }],
+    ['msg-b', { localId: 'ordinary-b', replyTarget: { kind: 'message', messageId: 'msg-a' } }],
+    ['self', { localId: 'ordinary-self', replyTarget: { kind: 'message', messageId: 'self' } }],
+  ]);
+  const reads: string[] = [];
+  const readMessage = async (id: string) => {
+    reads.push(id);
+    if (reads.length > 10) throw new Error('Infinite reply-ancestor loop detected');
+    const message = cyclic.get(id);
+    return message ? { ...message, content: { v: 1 as const, parts: [{ t: 'text' as const, text: 'Loop' }] }, accountActor: null } : undefined;
+  };
+  expect(await readConversationDiscussionReplyDestination({
+    discussionId: 'discussion-id', messageId: 'msg-a', readMessage, collection,
+  })).toEqual({ kind: 'none' });
+  expect(reads).toEqual(['msg-a', 'msg-b']);
+
+  reads.length = 0;
+  expect(await readConversationDiscussionReplyDestination({
+    discussionId: 'discussion-id', messageId: 'self', readMessage, collection,
+  })).toEqual({ kind: 'none' });
+  expect(reads).toEqual(['self']);
+});
+
 it('names a shared reply destination without requiring the viewer to have a Machine, and refuses incomplete ancestry', async () => {
   expect(CHANNELS_PLUGIN.manifest.contributes.actions?.find(action => action.id === DISCUSSION_REPLY_DESTINATION_ACTION_ID_V1))
     .toMatchObject({ readOnly: true, execution: { target: 'account', invokingUi: true }, placementBindings: [], surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'] });

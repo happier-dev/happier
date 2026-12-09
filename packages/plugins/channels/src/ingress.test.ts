@@ -74,6 +74,7 @@ import {
 import {
   createConversationSessionProjectionCollectionStore,
   createConversationSessionProjectionFrontierRow,
+  createConversationSessionProjectionFrontierRowId,
 } from './sessionProjection.js';
 import {
   deleteConversationConnectionForInvocation,
@@ -8734,6 +8735,110 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
       expect(record(record(baselineObligation?.value.payload ?? {}).lifecycle).dueAt).toBeGreaterThan(1_000);
       expect(baselineWarn).toHaveBeenCalledWith('[Channels] /new rotation deferred for retry', expect.objectContaining({
         reason: 'baseline_not_ready',
+        sessionId: 'session-2',
+      }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('transitions post-spawn /new initial-prompt deferral and frontier mismatch to retryDue with backoff', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(1_000);
+      const promptHarness = createIngressHarness({
+        execute: async (actionId): Promise<JsonValue> => {
+          if (actionId === 'session.spawn_new') {
+            return {
+              type: 'success',
+              disposition: 'created',
+              sessionId: 'session-2',
+              executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
+              organizationPlacement: { sectionId: null, tagIds: [] },
+              initialInput: { status: 'notRequested' },
+            };
+          }
+          if (actionId === 'session.transcript.get') {
+            return {
+              ok: true,
+              projection: 'externalShareableV1',
+              sessionId: 'session-2',
+              items: [],
+              scannedThroughSeq: 0,
+              hasMore: false,
+            };
+          }
+          throw new Error(`Unexpected Action ${actionId}.`);
+        },
+      });
+      setBindingNewSessionEnabled(promptHarness.rows);
+      const promptWarn = vi.spyOn(promptHarness.context.services.logger, 'warn');
+      await expect(ingestConversationProviderObservationForInvocation(observation({
+        messageRevision: 'edit:1',
+        occurrenceId: 'telegram:update:9106',
+        messageText: '/new follow-up prompt',
+      }), promptHarness.context)).rejects.toMatchObject({ code: 'channels_ingress_admission_unsettled', retryable: true });
+      const promptObligation = [...promptHarness.rows.values()].find((row) => row.value['record-kind'] === 'ingress-obligation');
+      expect(promptObligation?.value.payload).toMatchObject({
+        lifecycle: { phase: 'attempting', attemptCount: 1 },
+      });
+      expect(promptWarn).toHaveBeenCalledWith('[Channels] /new rotation deferred for retry', expect.objectContaining({
+        reason: 'initial_prompt_not_admitted',
+        sessionId: 'session-2',
+      }));
+
+      const frontierHarness = createIngressHarness({
+        execute: async (actionId): Promise<JsonValue> => {
+          if (actionId === 'session.spawn_new') {
+            return {
+              type: 'success',
+              disposition: 'created',
+              sessionId: 'session-2',
+              executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
+              organizationPlacement: { sectionId: null, tagIds: [] },
+              initialInput: { status: 'notRequested' },
+            };
+          }
+          if (actionId === 'session.transcript.get') {
+            return {
+              ok: true,
+              projection: 'externalShareableV1',
+              sessionId: 'session-2',
+              items: [],
+              scannedThroughSeq: 0,
+              hasMore: false,
+            };
+          }
+          throw new Error(`Unexpected Action ${actionId}.`);
+        },
+      });
+      setBindingNewSessionEnabled(frontierHarness.rows);
+      const frontierRowId = createConversationSessionProjectionFrontierRowId('binding-1');
+      frontierHarness.rows.set(frontierRowId, {
+        rowId: frontierRowId,
+        revision: 1,
+        value: createConversationSessionProjectionFrontierRow({
+          bindingId: 'binding-1',
+          targetSessionId: 'session-other',
+          transcriptCursor: 'cursor-other',
+          lastScannedSeq: 0,
+          revision: 1,
+          now: 500,
+        }),
+      });
+      const frontierWarn = vi.spyOn(frontierHarness.context.services.logger, 'warn');
+      await expect(ingestConversationProviderObservationForInvocation(observation({
+        messageRevision: 'edit:1',
+        occurrenceId: 'telegram:update:9107',
+        messageText: '/new frontier-mismatch',
+      }), frontierHarness.context)).rejects.toMatchObject({ code: 'channels_ingress_admission_unsettled', retryable: true });
+      const frontierObligation = [...frontierHarness.rows.values()].find((row) => row.value['record-kind'] === 'ingress-obligation');
+      expect(frontierObligation?.value.payload).toMatchObject({
+        lifecycle: { phase: 'retryDue', attemptCount: 1, dueAt: expect.any(Number) },
+      });
+      expect(record(record(frontierObligation?.value.payload ?? {}).lifecycle).dueAt).toBeGreaterThan(1_000);
+      expect(frontierWarn).toHaveBeenCalledWith('[Channels] /new rotation deferred for retry', expect.objectContaining({
+        reason: 'rotation_frontier_target_mismatch',
         sessionId: 'session-2',
       }));
     } finally {

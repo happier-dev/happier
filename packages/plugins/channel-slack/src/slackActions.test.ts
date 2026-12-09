@@ -224,6 +224,57 @@ describe('Slack provider Actions', () => {
     });
     expect(archivedBoundary.request.mock.calls.map(([request]) => new URL(request.url).pathname)).toEqual(['/api/chat.postMessage']);
   });
+  it('starts a new Slack thread by posting a root message and returning the thread endpoint', async () => {
+    const channelEndpoint = { kind: 'shared', audience: 'shared', id: 'slack:T1:channel:C1', label: '#ops' } as const;
+    const good = boundary();
+    const result = await deliverSlackMessage({
+      ...connection,
+      endpoint: channelEndpoint,
+      content: { text: 'Morning brief' },
+      newThread: { recipients: ['slack:T1:user:U2'], subject: 'Daily check-in' },
+      deliveryKey: 'delivery-new-thread-1',
+      linkPreviewPolicy: 'suppress',
+    }, good.context);
+    expect(result).toEqual({
+      kind: 'delivered',
+      providerMessageIds: ['1700000000.000002'],
+      endpoint: {
+        kind: 'thread',
+        audience: 'shared',
+        id: 'slack:T1:channel:C1:thread:1700000000.000002',
+        parentId: 'slack:T1:channel:C1',
+        label: 'Daily check-in',
+        parentLabel: '#ops',
+      },
+    });
+    expect(good.effects).toMatchObject([{ channel: 'C1', text: 'Morning brief' }]);
+    expect(good.effects[0]).not.toHaveProperty('thread_ts');
+    expect(good.request.mock.calls.map(([request]) => new URL(request.url).pathname)).toEqual(['/api/chat.postMessage']);
+
+    for (const [invalid, b] of [
+      [{
+        ...connection,
+        endpoint: { kind: 'thread', audience: 'shared', id: 'slack:T1:channel:C1:thread:1700000000.000001', parentId: 'slack:T1:channel:C1' },
+        content: { text: 'Nested' },
+        newThread: { recipients: ['slack:T1:user:U2'], subject: 'Nested' },
+        deliveryKey: 'delivery-new-thread-2',
+        linkPreviewPolicy: 'suppress',
+      }, boundary()],
+      [{
+        ...connection,
+        endpoint: channelEndpoint,
+        content: { text: 'Contradictory' },
+        newThread: { recipients: ['slack:T1:user:U2'], subject: 'Contradictory' },
+        replyContext: { replyToMessageId: '1700000000.000001' },
+        deliveryKey: 'delivery-new-thread-3',
+        linkPreviewPolicy: 'suppress',
+      }, boundary()],
+    ] as const) {
+      expect(await deliverSlackMessage(invalid, b.context)).toMatchObject({ kind: 'notDelivered', retry: 'never' });
+      expect(b.effects).toEqual([]);
+      expect(b.request).not.toHaveBeenCalled();
+    }
+  });
 });
 
 it.each([

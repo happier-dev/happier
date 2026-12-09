@@ -16,6 +16,7 @@ import {
   ConversationSessionStatusInputV1Schema, type ConversationSessionStatusInputV1,
   ConversationEndpointResolveInputV1Schema, ConversationEndpointResolveResultV1Schema,
   ConversationPrincipalResolveInputV1Schema, ConversationPrincipalResolveResultV1Schema, ConversationProviderSetupResultV1Schema,
+  MAX_CONVERSATION_ENDPOINT_DISPLAY_LABEL_CODE_POINTS,
   type ConversationProviderFailureV1, type ConversationProviderSetupResultV1, type ConversationConnectionTestResultV1,
   type ConversationDeliveryResultV1, type ConversationEndpointResolveResultV1, type ConversationPrincipalResolveResultV1,
   type ConversationResolvedEndpointV1,
@@ -249,10 +250,13 @@ export async function deliverSlackMessage(input: unknown, context: PluginInvocat
 export async function deliverSlackHostMessage(input: unknown, context: PluginInvocationContext,
   attachments?: readonly Readonly<{ filename: string; mime: string; bytes: Uint8Array }>[]): Promise<ConversationDeliveryResultV1> {
   const request = ConversationDeliveryInputV1Schema.parse(input);
-  if (request.newThread !== undefined) return { kind: 'notReady', reason: 'unsupported' };
+  if (request.newThread !== undefined && attachments?.length) return { kind: 'notReady', reason: 'unsupported' };
   const ready = await readyDestination(context, request);
   if ('kind' in ready) return ready;
   const { selected } = ready;
+  if (request.newThread !== undefined && (selected.threadTs !== undefined || request.replyContext !== undefined)) {
+    return { kind: 'notDelivered', retry: 'never' };
+  }
   const reply = request.replyContext;
   const requestedThread = reply && 'threadId' in reply ? reply.threadId : undefined;
   const replyTo = reply && 'replyToMessageId' in reply ? reply.replyToMessageId : undefined;
@@ -268,7 +272,26 @@ export async function deliverSlackHostMessage(input: unknown, context: PluginInv
     channelId: selected.channelId, text: payload.text, files: attachments,
     ...(threadTs === undefined ? {} : { threadTs }),
   }, { signal: context.signal }));
-  return ConversationDeliveryResultV1Schema.parse(await ready.api.postMessage(payload, { signal: context.signal }));
+  const result = await ready.api.postMessage(payload, { signal: context.signal });
+  if (request.newThread !== undefined && result.kind === 'delivered') {
+    const rootTs = result.providerMessageIds[0];
+    if (rootTs === undefined) return { kind: 'outcomeUnknown' };
+    const threadIdentity = createSlackEndpointIdentity(
+      { teamId: selected.teamId },
+      { id: selected.channelId, isIm: selected.channelId.startsWith('D'), isMpim: false },
+      rootTs,
+    );
+    const label = Array.from(request.newThread.subject.trim()).slice(0, MAX_CONVERSATION_ENDPOINT_DISPLAY_LABEL_CODE_POINTS).join('');
+    return ConversationDeliveryResultV1Schema.parse({
+      ...result,
+      endpoint: {
+        ...threadIdentity,
+        ...(label ? { label } : request.endpoint.label ? { label: request.endpoint.label } : {}),
+        ...(request.endpoint.label ? { parentLabel: request.endpoint.label } : {}),
+      },
+    });
+  }
+  return ConversationDeliveryResultV1Schema.parse(result);
 }
 
 const sessionStatusText = {

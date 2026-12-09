@@ -3165,20 +3165,24 @@ async function dispatchNewSessionRotation(input: Readonly<{
   const target = input.obligation.value.payload.target;
   if (target === null || target.kind !== 'session' || target.newSession === null) return 'unsettled';
   let obligation = input.obligation;
+  const logDeferredRotation = (
+    reason: string,
+    details: Readonly<Record<string, unknown>> = {},
+  ): void => {
+    input.context.services.logger.warn('[Channels] /new rotation deferred for retry', {
+      obligationId: obligation.row.rowId,
+      connectionId: input.connectionId,
+      bindingId: input.bindingId,
+      attemptCount: obligation.value.payload.lifecycle.attemptCount,
+      reason,
+      ...details,
+    });
+  };
   const retryRotation = (
     reason?: string,
     details: Readonly<Record<string, unknown>> = {},
   ): Promise<IngressCheckpointOutcome> => {
-    if (reason !== undefined) {
-      input.context.services.logger.warn('[Channels] /new rotation deferred for retry', {
-        obligationId: obligation.row.rowId,
-        connectionId: input.connectionId,
-        bindingId: input.bindingId,
-        attemptCount: obligation.value.payload.lifecycle.attemptCount,
-        reason,
-        ...details,
-      });
-    }
+    if (reason !== undefined) logDeferredRotation(reason, details);
     return retryIngressObligation({ context: input.context, obligation });
   };
   const shell = ingressShell({ kind: 'fullText', observation: input.observation });
@@ -3310,6 +3314,9 @@ async function dispatchNewSessionRotation(input: Readonly<{
     if (frontier === undefined
       || frontier.value.payload.targetSessionId !== spawned.sessionId
       || frontier.value.payload.lastScannedSeq < baseline.lastScannedSeq) {
+      // Post-retarget recovery must remain in `attempting` so replay preserves
+      // the frozen target and authority instead of re-deriving from the mutated binding.
+      logDeferredRotation('retargeted_frontier_not_ready', { sessionId: spawned.sessionId });
       return 'unsettled';
     }
     // Another attempt may have committed the retarget while this spawn was
@@ -3318,14 +3325,22 @@ async function dispatchNewSessionRotation(input: Readonly<{
       obligation.row.rowId,
       { signal: input.context.signal },
     )) ?? null);
-    if (retained === undefined) return 'unsettled';
+    if (retained === undefined) {
+      logDeferredRotation('retargeted_obligation_unavailable', { sessionId: spawned.sessionId });
+      return 'unsettled';
+    }
     obligation = retained;
   } else if (currentBinding.value.payload.target.kind === 'session'
     && currentBinding.value.payload.target.sessionId === target.sessionId) {
     // The old target is the rotation witness. CAS the current binding and
     // frontier and prompt source together so unrelated policy/presentation
     // edits survive and the initial input names the retargeted authority.
-    if (frontier !== undefined && frontier.value.payload.targetSessionId !== target.sessionId) return 'unsettled';
+    if (frontier !== undefined && frontier.value.payload.targetSessionId !== target.sessionId) {
+      return retryRotation('rotation_frontier_target_mismatch', {
+        sessionId: spawned.sessionId,
+        frontierTargetSessionId: frontier.value.payload.targetSessionId,
+      });
+    }
     const transition = transitionConversationBinding({
       current: bindingState(currentBinding.value),
       requested: {
@@ -3336,7 +3351,12 @@ async function dispatchNewSessionRotation(input: Readonly<{
         },
       },
     });
-    if (transition.kind !== 'updated') return 'unsettled';
+    if (transition.kind !== 'updated') {
+      return retryRotation('rotation_binding_transition_not_updated', {
+        sessionId: spawned.sessionId,
+        transitionKind: transition.kind,
+      });
+    }
     const now = Date.now();
     const bindingValue = bindingValueForTransition({
       binding: currentBinding,
@@ -3380,7 +3400,12 @@ async function dispatchNewSessionRotation(input: Readonly<{
       },
       { kind: 'put', value: obligationValue, expectedRevision: obligation.row.revision },
     ], { signal: input.context.signal });
-    if (retargeted.status !== 'updated') return 'unsettled';
+    if (retargeted.status !== 'updated') {
+      return retryRotation('rotation_retarget_conflict', {
+        sessionId: spawned.sessionId,
+        batchStatus: retargeted.status,
+      });
+    }
     const bindingRevision = retargeted.results.find((entry) => entry.rowId === input.bindingId && !entry.deleted)?.revision;
     const retargetedBinding = bindingRevision === undefined
       ? undefined
@@ -3391,7 +3416,9 @@ async function dispatchNewSessionRotation(input: Readonly<{
     const retargetedObligation = obligationRevision === undefined
       ? undefined
       : asIngressObligation({ rowId: obligation.row.rowId, revision: obligationRevision, value: obligationValue });
-    if (retargetedBinding === undefined || retargetedObligation === undefined) return 'unsettled';
+    if (retargetedBinding === undefined || retargetedObligation === undefined) {
+      return retryRotation('rotation_retarget_result_incomplete', { sessionId: spawned.sessionId });
+    }
     obligation = retargetedObligation;
     current = { connection: current.connection, bindings: [retargetedBinding] };
     currentBinding = retargetedBinding;
@@ -3420,7 +3447,12 @@ async function dispatchNewSessionRotation(input: Readonly<{
     initialPrompt,
     providerDisplayName: input.source.providerDisplayName,
   });
-  if (!promptAdmitted.ready) return 'unsettled';
+  if (!promptAdmitted.ready) {
+    // Post-retarget initial prompt delivery is an uncertain effect: keep
+    // `attempting` so replay rejoins with the frozen target and authority.
+    logDeferredRotation('initial_prompt_not_admitted', { sessionId: spawned.sessionId });
+    return 'unsettled';
+  }
   const custody = await writeNewSessionControlResponseCustody({
     context: input.context,
     authority: current,
