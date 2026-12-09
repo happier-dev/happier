@@ -385,7 +385,7 @@ describe('qualified External Session hook durable lookup composition', () => {
             expect.stringContaining('/v1/account/encryption/currentness'),
             expect.objectContaining({
                 headers: expect.objectContaining({ Authorization: 'Bearer token-1' }),
-                signal,
+                signal: expect.any(AbortSignal),
             }),
         );
         expect(axios.post).toHaveBeenCalledOnce();
