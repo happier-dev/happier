@@ -1356,7 +1356,7 @@ function deferActionPort<T>(create: () => T): () => T {
     const sessionId = (reviewStart || sessionRollback) && demand?.target.kind === 'session' ? demand.target.sessionId : undefined;
     if (sessionRollback && !sessionId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
     const externalTarget = args.context.externalActionTarget;
-    if (sessionId && externalTarget?.kind === 'session' && externalTarget.sessionId !== sessionId) {
+    if (sessionRollback && externalTarget?.kind === 'session' && externalTarget.sessionId !== sessionId) {
       return { ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' };
     }
     if (sessionId && accountContext) {
