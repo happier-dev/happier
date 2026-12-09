@@ -3,7 +3,7 @@ import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machi
 import { readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { projectReviewNewRoundRunInvocationV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { CliActionDepsParams } from './types';
-import { ACTION_ID_FAMILIES_V1, ActionIdSchema, isWorkspaceSyncRelationshipWriteActionId, isLocalServiceStopActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, ActionIdSchema, SESSION_ROLLBACK_ACTION_ID_V1, isWorkspaceSyncRelationshipWriteActionId, isLocalServiceStopActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { isProjectWorkspaceSyncOpenActionV1, SESSION_CHECKOUT_REMOVAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { HandoffTargetReplacementPreflightV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -351,12 +351,29 @@ export function createCliMachineActionTransport(
       && managedBinding.accountId === managedBinding.custodianAccountId
       && managedBinding.target.kind === 'machine' && managedBinding.target.machineId === input.machineId
       && isQuotaRefreshPreparation(input);
+    const signedRollbackWake = externalRequest && input.effectActionId === SESSION_ROLLBACK_ACTION_ID_V1;
+    const rollbackSessionId = managedBinding?.target.kind === 'session' ? managedBinding.target.sessionId : undefined;
+    // Both resume phases run on the Machine that already admitted this Session
+    // Action. The resume owner derives and verifies the nonce for this Session.
+    const admittedRollbackWake = signedRollbackWake && boundToThisMachine && direct?.machineId === input.machineId
+      && managedBinding?.actionId === SESSION_ROLLBACK_ACTION_ID_V1
+      && managedBinding.installationId === params.externalActionMachineInstallationId
+      && rollbackSessionId !== undefined && input.authorization?.kind === 'session.write'
+      && input.authorization.sessionId === rollbackSessionId
+      && (input.method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE
+        || (input.method === RPC_METHODS.SPAWN_HAPPY_SESSION || input.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE)
+          && input.request !== null && typeof input.request === 'object'
+          && 'type' in input.request && input.request.type === 'resume-session'
+          && 'sessionId' in input.request && input.request.sessionId === rollbackSessionId);
+    if (signedRollbackWake && !admittedRollbackWake) {
+      throw new RpcError('The admitted rollback Session Machine is unavailable.', 'target_unavailable');
+    }
     const admittedLocalAction = Boolean(boundToThisMachine && managedBinding
       && managedBinding.installationId === params.externalActionMachineInstallationId
       && (guardUndoWayBack || (managedBinding.actionId === input.effectActionId
         || readSessionAgentReadinessChildActionV1(managedBinding, reviewedChild) === input.effectActionId)
       && (managedBinding.requesterOperationRead ? admittedRequesterOperation
-        : admittedMoveStatusRead || admittedQuotaRefreshPreparation
+        : admittedMoveStatusRead || admittedQuotaRefreshPreparation || admittedRollbackWake
           || resolveMachineRpcExternalActionEffectV1(input.method, managedBinding, undefined, reviewedChild) === input.effectActionId)));
     // This in-process admission was installed only after opening the exact
     // controller codec at Home. Reuse it for the two scoped reads; serializing

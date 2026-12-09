@@ -249,6 +249,8 @@ export function createCliSessionActionTransport(
         machineId: normalizeStringValue(input.transport.rawSession.machineId) ?? normalizeStringValue(metadata.machineId) ?? '',
         method, request, ...options, exactMachine: true, requireCurrentMachine: true,
         ...(input.context ? { context: input.context, authority: input.context.authority } : {}),
+        ...(input.effectActionId === SESSION_ROLLBACK_ACTION_ID_V1 && input.context?.externalActionExecutionAuthorization
+          ? { authorization: { kind: 'session.write', sessionId: input.transport.sessionId } } : {}),
         effectActionId: input.effectActionId,
       }),
     });

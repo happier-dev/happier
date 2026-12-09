@@ -6095,6 +6095,87 @@ describe('createCliActionDeps session lifecycle bindings', () => {
     await expect(createDeps().sessionRollback({ sessionId: 'session-1', target })).resolves.toEqual({ ok: true, target });
   });
 
+  it.each(['account-owner', 'foreign-requester'])('uses exact signed historical rewind admission for %s', async accountId => {
+    resolveSession(false, {
+      runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} }, claudeSessionId: 'provider-session-1',
+    }, [7]);
+    const { ExternalActionExecutionAuthorizationV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
+    const { SESSION_ROLLBACK_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/actions/actionIds');
+    const exactSession = { kind: 'session', sessionId: 'session-1' } as const;
+    const machineAdmission = {
+      actorAccountId: accountId, custodianAccountId: 'account-owner', machineId: 'machine-source',
+      installationId: 'installation-source', role: 'manage', encryptionMode: 'plain',
+    } as const;
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'rollback-root', binding: {
+      accountId: machineAdmission.actorAccountId, custodianAccountId: machineAdmission.custodianAccountId,
+      authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+      serverIdentityId: 'home', actionId, requestId: 'rewind-request', machineId: machineAdmission.machineId,
+      installationId: machineAdmission.installationId, target: exactSession, requestEnvelopeDigest: 'a'.repeat(43),
+    } });
+    const { authorizeMachineRpcRequest } = await import('@/api/machine/machineRpcAuthorization');
+    const { createSpawnNewSessionLifecycleActionHandler } = await import('./lifecycle/createSpawnNewSessionLifecycleActionHandler');
+    const { registerMachineSpawnSessionNonceRpcHandlers } = await import('@/api/machine/rpcHandlers.spawnSessionNonce');
+    const rpc = new (await import('@/api/rpc/RpcHandlerManager')).RpcHandlerManager({
+      scopePrefix: machineAdmission.machineId, encryptionMode: 'plain', logger: () => {},
+      authorizeRequest: input => authorizeMachineRpcRequest(input, {
+        machineId: machineAdmission.machineId, resolveInstallationId: () => machineAdmission.installationId,
+        resolveCustodianAccountId: async () => machineAdmission.custodianAccountId, verifyMachineAdmission: async () => true,
+      }),
+    });
+    let nonce: string | undefined;
+    let ready = false;
+    rpc.registerHandler(RPC_METHODS.SPAWN_HAPPY_SESSION, createSpawnNewSessionLifecycleActionHandler({
+      serverId: 'server-a',
+      awaitAgentSessionOpen: async ({ sessionId }) => ({
+        status: 'opened', request: { kind: 'resume', sessionId, providerSessionId: 'provider-session-1', cwd: '/repo' },
+      }),
+      stopSession: async () => { throw new Error('The opened Agent must not be retired'); },
+      spawnSession: async request => {
+        expect(request.existingSessionId).toBe(exactSession.sessionId);
+        expect(request.executionAuthorization).toBeUndefined();
+        expect(request.requesterWorkAttributionV1?.accountId).toBe(accountId);
+        nonce = request.spawnNonce;
+        return { type: 'success', sessionId: exactSession.sessionId, spawnNonce: nonce };
+      },
+    }));
+    registerMachineSpawnSessionNonceRpcHandlers({
+      rpcHandlerManager: rpc,
+      resolveSpawnSessionByNonce: async acceptedNonce => {
+        expect(nonce).toEqual(expect.any(String));
+        expect(acceptedNonce).toBe(nonce);
+        ready = true;
+        return { status: 'success', sessionId: exactSession.sessionId };
+      },
+    });
+    callExactMachineRpc.mockResolvedValue({ ok: false, errorCode: 'FORBIDDEN', errorMessage: 'Signed Machine effect refused' });
+    const target = { type: 'before_user_message', userMessageSeq: 7 } as const;
+    callSessionRpc.mockImplementation(async ({ request }) => {
+      expect(ready).toBe(true);
+      expect(SessionRollbackRpcParamsSchema.parse(request)).toEqual({ v: 1, target });
+      return { ok: true, target };
+    });
+    const deps = createCliActionDeps({
+      token: credentials.token, credentials, serverId: 'server-a', serverIdentityId: 'home',
+      serverHttpBaseUrl: 'https://server-a.example.test', sessionId: 'session-current', mode: 'plain', ctx: null,
+      externalActionMachineInstallationId: machineAdmission.installationId,
+      externalActionMachineRequestPrivateKey: new Uint8Array(64),
+      machineActionDirectTargetTransport: { machineId: machineAdmission.machineId,
+        invoke: (method, input, options) => rpc.invokeLocal(method, input, options) },
+    });
+    const response = await deps.sessionRollback({ sessionId: exactSession.sessionId, target }, {
+      surface: 'cli', authority: 'present_user', actionRequestId: 'rewind-request',
+      externalActionExecutionAuthorization: authorization, externalActionTarget: exactSession, machineAdmission,
+      verifyMachineAdmissionCurrent: async () => true,
+    });
+    if (accountId === machineAdmission.custodianAccountId) {
+      expect(response).toEqual({ ok: true, target });
+    } else {
+      expect(response).toMatchObject({ ok: false, errorCode: 'requester_machine_admission_unavailable' });
+      expect(nonce).toBeUndefined();
+      expect(ready).toBe(false);
+    }
+  });
+
   it('refuses an unpublished rewind point without waking the Session', async () => {
     resolveSession(false, { runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} }, claudeSessionId: 'provider-session-1' }, [7]);
     await expect(createDeps().sessionRollback({
