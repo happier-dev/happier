@@ -170,6 +170,9 @@ func generateRows(moduleDir string, families []familyRow) (map[string][]model, e
 	}
 	rows := map[string][]model{}
 	for _, family := range families {
+		if family.SDK.Catalog.ObservedOnly {
+			continue
+		}
 		provider := family.AuthEntry.Provider
 		key, builtinWrapper, err := accessorCatalog(functions[family.SDK.Catalog.Getter], fields)
 		if err != nil {

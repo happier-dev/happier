@@ -646,6 +646,15 @@ routing policy. The same binding preserves automatic-routing IDs such as
 `openrouter/auto` and `openrouter/auto-code` and the vendor's `:nitro`, `:floor`
 and `:exacto` model suffixes. [Presets](https://openrouter.ai/docs/guides/features/presets#using-presets), [model variants](https://openrouter.ai/docs/guides/routing/model-variants/overview)
 
+The managed CLIProxyAPI source in 0.3 development also accepts an explicitly
+bound OpenRouter API key Connected Account. The existing Provider catalog
+observation supplies eligible model IDs from `/api/v1/models/user` for that
+binding. The wrapper translates its Messages and Responses endpoints to OpenAI
+Chat Completions upstream and uses the existing per-request credential lease
+for OpenRouter. Connected Accounts verifies the inference key at `/api/v1/key`
+and only materializes its Authorization header for `https://openrouter.ai`.
+Team sharing uses the existing brokered and direct delivery policies.
+
 OpenRouter's Chat Completions, Responses and Messages endpoints declare optional
 `x-openrouter-cache` and `x-openrouter-cache-ttl` connection headers. OpenRouter
 owns caching, cache lifetime and precedence with saved presets. Enabling it lets

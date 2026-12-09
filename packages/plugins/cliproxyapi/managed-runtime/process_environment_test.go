@@ -67,3 +67,26 @@ func TestParseManagedPurposeConfigurationRejectsProviderConnectionPassThrough(t 
 		t.Fatal("ParseManagedPurposeConfiguration() accepted a Provider Connection launch")
 	}
 }
+
+func TestManagedPurposeConfigurationAdmitsOpenRouterUpstream(t *testing.T) {
+	t.Parallel()
+
+	configuration, err := ParseManagedPurposeConfiguration(`{
+		"v":3,"modelListEnabled":true,"purposes":[{
+			"id":"openrouter","provider":"openrouter",
+			"consumer":{"pluginId":"happier.provider.cliproxyapi","localId":"cliproxyapi"},
+			"purpose":"openrouter-upstream","allowedHttpsOrigins":["https://openrouter.ai"],
+			"protocols":["openai-chat","openai-responses","anthropic"]
+		}]
+	}`)
+	if err != nil {
+		t.Fatalf("OpenRouter managed purpose was refused: %v", err)
+	}
+	config, err := ImmutableGatewayConfig("127.0.0.1", 32123, "session-secret", t.TempDir(), configuration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(config.AuthEntries) != 1 || config.AuthEntries[0].Purpose.Purpose != "openrouter-upstream" {
+		t.Fatalf("expected the configured OpenRouter purpose, got %#v", config.AuthEntries)
+	}
+}

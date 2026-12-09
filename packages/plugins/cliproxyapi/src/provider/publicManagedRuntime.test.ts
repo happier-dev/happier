@@ -29,7 +29,16 @@ import { CLIPROXYAPI_STATIC_MODEL_SDK_VERSION } from './staticModels.generated.j
 
 type ManagedPurpose = typeof CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES[number]['purpose'];
 
-const managedPurposeFamilies = CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES.map((family) => ({
+const isOptInFamily = (family: typeof CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES[number]) => 'explicitOptIn' in family && family.explicitOptIn === true;
+const projectManagedPurposeFamily = (family: typeof CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES[number]) => ({
+  ...family.authEntry,
+  purpose: family.purpose,
+  allowedHttpsOrigins: family.origins,
+  protocols: family.protocols,
+  endpointTemplateIds: ['cliproxyapi-openai-responses', 'cliproxyapi-openai-chat', 'cliproxyapi-anthropic'],
+});
+// Opt-in upstreams are configured only while bound; these launch snapshots bind none of them.
+const managedPurposeFamilies = CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES.filter((family) => !isOptInFamily(family)).map((family) => ({
   ...family.authEntry,
   purpose: family.purpose,
   allowedHttpsOrigins: family.origins,
@@ -92,8 +101,11 @@ function connectedAccounts(boundPurposes: readonly ManagedPurpose[]): Readonly<{
   });
 }
 
-function healthyIdentity(_boundPurposes: readonly ManagedPurpose[]) {
-  const families = managedPurposeFamilies;
+function healthyIdentity(boundPurposes: readonly ManagedPurpose[]) {
+  // The wrapper reports every configured purpose: always-on families plus bound opt-in ones.
+  const families = CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES
+    .filter((family) => !isOptInFamily(family) || boundPurposes.includes(family.purpose))
+    .map(projectManagedPurposeFamily);
   return Object.freeze({
     v: 1,
     contractVersion: 'happier.cliproxyapi-managed/v3',
@@ -638,6 +650,30 @@ describe('CLIProxyAPI managed runtime bound-purpose launch snapshot', () => {
     expect(configuration.purposes.map((purpose: { purpose: string }) => purpose.purpose))
       .toEqual(managedPurposeFamilies.map((family) => family.purpose));
   });
+
+  it.each([
+    { boundPurpose: 'openai-upstream', expectedProtocols: undefined },
+    { boundPurpose: 'openrouter-upstream', expectedProtocols: ['openai-chat', 'openai-responses', 'anthropic'] },
+  ] as const)('configures the OpenRouter route according to the binding for $boundPurpose', async ({
+    boundPurpose, expectedProtocols,
+  }) => {
+    const boundPurposes = [boundPurpose];
+    const supervise = vi.fn<ManagedServices['supervise']>(async () => managedService(boundPurposes));
+    await CLIPROXYAPI_PUBLIC_MANAGED_PROVIDER_RUNTIME.start({
+      reason: 'explicitStartLocal',
+      endpointTemplateIds: requestedEndpointTemplateIds,
+    }, {
+      connectedAccounts: connectedAccounts(boundPurposes).service,
+      managedServices: { dependencies: {} as never, supervise },
+      signal: new AbortController().signal,
+    });
+    const spec = supervise.mock.calls[0]?.[0];
+    if (spec?.mode.kind !== 'spawn') throw new Error('Missing physical gateway spec');
+    const routes = readDeclaredPurposes(spec.mode.launch.env![MANAGED_PURPOSE_CONFIGURATION_ENV]!);
+    expect(routes.find(({ purpose }) => purpose === 'openrouter-upstream')?.protocols)
+      .toEqual(expectedProtocols);
+  });
+
   it.each([
     {
       name: 'OpenAI only',
@@ -708,7 +744,8 @@ describe('CLIProxyAPI managed runtime bound-purpose launch snapshot', () => {
       'anthropic-upstream',
       { signal },
     );
-    expect(accounts.getBinding).toHaveBeenCalledTimes(managedPurposeFamilies.length);
+    // Every family's binding is read, including opt-in upstreams that stay unconfigured while unbound.
+    expect(accounts.getBinding).toHaveBeenCalledTimes(CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES.length);
     expect(supervise).toHaveBeenCalledWith(expect.objectContaining({
       mode: expect.objectContaining({
         launch: expect.objectContaining({
@@ -847,6 +884,7 @@ describe('CLIProxyAPI managed runtime bound-purpose launch snapshot', () => {
             'registry.npmjs.org:443',
             'raw.githubusercontent.com:443',
             'models.router-for.me:443',
+            'antigravity-hub-auto-updater-974169037036.us-central1.run.app:443',
             ...CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES
               .filter((family) => family.authEntry.provider === 'antigravity')
               .flatMap((family) => family.origins.map((origin) => `${new URL(origin).host}:443`)),

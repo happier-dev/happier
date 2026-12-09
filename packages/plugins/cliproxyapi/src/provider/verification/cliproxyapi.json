@@ -1,7 +1,7 @@
 {
   "v": 1,
   "contributionKey": "happier.provider.cliproxyapi/cliproxyapi",
-  "reviewedAt": "2026-11-12",
+  "reviewedAt": "2026-12-09",
   "sources": [
     {"id": "upstream-overview", "kind": "official-doc", "url": "https://github.com/router-for-me/CLIProxyAPI/blob/f71ec0eb6776854457892452cf28c47f0d658251/README.md", "accessedAt": "2026-07-23", "revision": "v7.2.95-f71ec0eb6776854457892452cf28c47f0d658251"},
     {"id": "upstream-config", "kind": "official-doc", "url": "https://github.com/router-for-me/CLIProxyAPI/blob/f71ec0eb6776854457892452cf28c47f0d658251/config.example.yaml", "accessedAt": "2026-07-23", "revision": "v7.2.95-f71ec0eb6776854457892452cf28c47f0d658251"},
@@ -20,7 +20,9 @@
     {"id": "managed-family-contract", "kind": "repository-history", "locator": "packages/plugins/cliproxyapi/src/provider/managedContract.ts", "accessedAt": "2026-11-12", "revision": "cb66bae2f95682af3340c5f2c5178ff8f51bf5bc-SDK-v8.0.61-seven-family-owner"},
     {"id": "meta-family-conformance", "kind": "repository-history", "locator": "packages/plugins/cliproxyapi/managed-runtime/meta_conformance_test.go", "accessedAt": "2026-11-09", "revision": "SDK-v8.0.61-real-Meta-executor-headers-stream-tools-continuation"},
     {"id": "gemini-family-conformance", "kind": "repository-history", "locator": "packages/plugins/cliproxyapi/managed-runtime/gemini_conformance_test.go", "accessedAt": "2026-11-09", "revision": "SDK-v8.0.61-real-Gemini-key-executor-stream-tools-continuation"},
-    {"id": "header-only-family-conformance", "kind": "repository-history", "locator": "packages/plugins/cliproxyapi/managed-runtime/header_only_conformance_test.go", "accessedAt": "2026-11-12", "revision": "cb66bae2f95-SDK-v8.0.61-admitted-facts-and-late-credentials"}
+    {"id": "header-only-family-conformance", "kind": "repository-history", "locator": "packages/plugins/cliproxyapi/managed-runtime/header_only_conformance_test.go", "accessedAt": "2026-11-12", "revision": "cb66bae2f95-SDK-v8.0.61-admitted-facts-and-late-credentials"},
+    {"id": "upstream-openai-compatibility", "kind": "official-doc", "url": "https://help.router-for.me/configuration/provider/openai-compatibility", "accessedAt": "2026-12-09", "revision": "OpenAI Compatibility configuration viewed 2026-12-09"},
+    {"id": "openrouter-route-conformance", "kind": "repository-history", "locator": "packages/plugins/cliproxyapi/managed-runtime/source_models_test.go", "accessedAt": "2026-12-09", "revision": "SDK-v8.1.19-TestManagedOpenRouterRoutesOnlyTheConsumersObservedModels"}
   ],
   "facts": [
     {"path": "catalog.probes.cliproxyapi-openai-responses.openai-models", "sourceIds": ["upstream-v8-routes", "product-contract"], "status": "verified"},
@@ -82,6 +84,9 @@
     {"path": "connectedAccounts.kimi-upstream.materializationKinds.httpHeaders", "sourceIds": ["managed-family-contract", "header-only-family-conformance"], "status": "verified"},
     {"path": "connectedAccounts.kimi-upstream.required", "sourceIds": ["managed-family-contract", "header-only-family-conformance"], "status": "verified"},
     {"path": "connectedAccounts.kimi-upstream.service.happier.agent.kimi/kimi-code", "sourceIds": ["managed-family-contract", "header-only-family-conformance"], "status": "verified"},
+    {"path": "connectedAccounts.openrouter-upstream.materializationKinds.httpHeaders", "sourceIds": ["upstream-openai-compatibility", "openrouter-route-conformance"], "status": "verified"},
+    {"path": "connectedAccounts.openrouter-upstream.required", "sourceIds": ["upstream-openai-compatibility", "openrouter-route-conformance"], "status": "verified"},
+    {"path": "connectedAccounts.openrouter-upstream.service.happier.provider.openrouter/openrouter-api-key", "sourceIds": ["openrouter-route-conformance"], "status": "verified"},
     {"path": "connectedAccounts.xai-upstream.materializationKinds.httpHeaders", "sourceIds": ["managed-family-contract", "header-only-family-conformance"], "status": "verified"},
     {"path": "connectedAccounts.xai-upstream.required", "sourceIds": ["managed-family-contract", "header-only-family-conformance"], "status": "verified"},
     {"path": "connectedAccounts.xai-upstream.service.happier.agent.grok/xai", "sourceIds": ["managed-family-contract", "header-only-family-conformance"], "status": "verified"},
@@ -92,6 +97,9 @@
     {"path": "requestAuthUses.kimi-upstream.materialization.headerNames.x-msh-device-id", "sourceIds": ["managed-family-contract", "header-only-family-conformance"], "status": "verified"},
     {"path": "requestAuthUses.kimi-upstream.materialization.kind.httpHeaders", "sourceIds": ["managed-family-contract", "header-only-family-conformance"], "status": "verified"},
     {"path": "requestAuthUses.kimi-upstream.materialization.origin.https%3A%2F%2Fapi.kimi.com", "sourceIds": ["managed-family-contract", "header-only-family-conformance"], "status": "verified"},
+    {"path": "requestAuthUses.openrouter-upstream.materialization.headerNames.authorization", "sourceIds": ["openrouter-route-conformance"], "status": "verified"},
+    {"path": "requestAuthUses.openrouter-upstream.materialization.kind.httpHeaders", "sourceIds": ["openrouter-route-conformance"], "status": "verified"},
+    {"path": "requestAuthUses.openrouter-upstream.materialization.origin.https%3A%2F%2Fopenrouter.ai", "sourceIds": ["openrouter-route-conformance"], "status": "verified"},
     {"path": "requestAuthUses.xai-upstream.materialization.headerNames.authorization", "sourceIds": ["managed-family-contract", "header-only-family-conformance"], "status": "verified"},
     {"path": "requestAuthUses.xai-upstream.materialization.headerNames.x-xai-token-auth", "sourceIds": ["managed-family-contract", "header-only-family-conformance"], "status": "verified"},
     {"path": "requestAuthUses.xai-upstream.materialization.kind.httpHeaders", "sourceIds": ["managed-family-contract", "header-only-family-conformance"], "status": "verified"},

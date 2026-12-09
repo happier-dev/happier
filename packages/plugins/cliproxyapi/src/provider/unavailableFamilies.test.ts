@@ -27,15 +27,15 @@ describe('managed header-only families', () => {
       unavailableFamilies.map((family) => ({ ...family, status: 'unavailable' })),
     );
     expect(presentation.filter((family) => family.status === 'available').map((family) => family.purpose).sort())
-      .toEqual(['anthropic-upstream', 'antigravity-upstream', 'gemini-upstream', 'kimi-upstream', 'meta-upstream', 'openai-upstream', 'xai-upstream']);
+      .toEqual(['anthropic-upstream', 'antigravity-upstream', 'gemini-upstream', 'kimi-upstream', 'meta-upstream', 'openai-upstream', 'openrouter-upstream', 'xai-upstream']);
     const xaiFamily = presentation.find(family => family.purpose === 'xai-upstream')!;
     expect(xaiFamily.service.pluginId).toBe(GROK_MANIFEST.id);
     expect(GROK_MANIFEST.contributes.connectedAccountDescriptors.some(service => service.id === xaiFamily.service.localId)).toBe(true);
     expect(GROK_MANIFEST.contributes.agents[0]!.connectedAccounts).toEqual(expect.arrayContaining([
       expect.objectContaining({ service: xaiFamily.service.localId }),
     ]));
-    expect(declarations[0]!.definition.connectedAccounts).toHaveLength(7);
-    expect(declarations[0]!.definition.requestAuthUses).toHaveLength(7);
+    expect(declarations[0]!.definition.connectedAccounts).toHaveLength(8);
+    expect(declarations[0]!.definition.requestAuthUses).toHaveLength(8);
   });
 
   it.each([
@@ -52,6 +52,7 @@ describe('managed header-only families', () => {
 
   it.each([
     ['openai-upstream', { pluginId: 'happier.agent.codex', localId: 'openai-codex' }],
+    ['openrouter-upstream', { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' }],
     ['kimi-upstream', { pluginId: 'happier.agent.kimi', localId: 'kimi-code' }],
     ['xai-upstream', { pluginId: 'happier.agent.grok', localId: 'xai' }],
     ['antigravity-upstream', { pluginId: 'happier.agent.antigravity', localId: 'antigravity-account' }],

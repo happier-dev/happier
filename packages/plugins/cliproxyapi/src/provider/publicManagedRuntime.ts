@@ -180,14 +180,16 @@ async function resolveManagedPurposeSnapshot(
   wireProjection: boolean,
 ): Promise<ManagedPurposeSnapshot> {
   throwIfAborted(context.signal);
-  const families = CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES;
-  const bindings = await Promise.all(families.map(
+  const bindings = await Promise.all(CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES.map(
     family => context.connectedAccounts.getBinding(family.purpose, { signal: context.signal }),
   ));
   throwIfAborted(context.signal);
   if (!bindings.some(binding => binding !== null)) {
     throw new Error('CLIProxyAPI managed runtime requires an exact upstream source');
   }
+  // An opt-in upstream stays out of the runtime until the person binds an account to it.
+  const families = CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES.filter((family, index) =>
+    bindings[index] !== null || !('explicitOptIn' in family && family.explicitOptIn));
   // Physical configuration declares supported translation families. The host's
   // per-consumer capability registry, rather than this union, grants access.
   const protocols = Object.freeze([...new Set(families.flatMap((family) => [

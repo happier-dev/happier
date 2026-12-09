@@ -74,8 +74,9 @@ describe('CLIPROXYAPI_PROVIDER_CONTRIBUTION', () => {
     expect(codexModels.filter((model) => model.capabilities?.toolRoundTrips === 'unsupported')
       .map((model) => model.id).sort()).toEqual(imageModelIds);
     for (const family of families) {
-      expect(new Set(family.staticModels?.map((model) => model.id)).size).toBe(family.staticModels?.length);
-      for (const model of family.staticModels ?? []) {
+      const models = family.staticModels ?? [];
+      expect(new Set(models.map((model) => model.id)).size).toBe(models.length);
+      for (const model of models) {
         expect(model.capabilities).toMatchObject({
           toolRoundTrips: imageModelIds.includes(model.id) ? 'unsupported' : 'unknown',
           reasoningControls: model.modelOptions?.some(option => option.id === 'reasoning_effort') ? 'supported' : 'unknown',
@@ -84,6 +85,19 @@ describe('CLIPROXYAPI_PROVIDER_CONTRIBUTION', () => {
       }
     }
     expect(parsed.catalog.source).toBe('probe');
+  });
+
+  it('uses the exact OpenRouter Connected Account catalog without advertising static model IDs', () => {
+    const contribution = ProviderContributionV1Schema.parse(CLIPROXYAPI_PROVIDER_CONTRIBUTION);
+    expect(contribution.connectedAccounts?.find(family => family.purpose === 'openrouter-upstream')).toEqual({
+      purpose: 'openrouter-upstream',
+      title: { key: 'managedPurpose.openrouter.title', fallback: 'OpenRouter API key account' },
+      endpointTemplateIds: ['cliproxyapi-openai-chat', 'cliproxyapi-openai-responses', 'cliproxyapi-anthropic'],
+      service: { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' },
+      catalogObservation: { provider: { pluginId: 'happier.provider.openrouter', localId: 'openrouter' } },
+      required: false,
+      materializationKinds: ['httpHeaders'],
+    });
   });
 
   it('publishes exact pinned-SDK effort choices without borrowing levels for budget-only or image models', () => {

@@ -36,6 +36,10 @@ const healthySnapshot = Object.freeze({
   diagnosticsTruncated: false,
 } satisfies ManagedServiceSnapshot);
 
+// These activations bind no opt-in upstream, so the wrapper is configured without them.
+const CONFIGURED_PURPOSE_FAMILIES = CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES
+  .filter((family) => !('explicitOptIn' in family && family.explicitOptIn === true));
+
 const healthyIdentity = Object.freeze({
   v: 1,
   contractVersion: 'happier.cliproxyapi-managed/v3',
@@ -46,7 +50,7 @@ const healthyIdentity = Object.freeze({
     'openai-responses',
     'anthropic',
   ]),
-  purposes: CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES.map((family) => ({
+  purposes: CONFIGURED_PURPOSE_FAMILIES.map((family) => ({
     consumer: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
     purpose: family.purpose,
   })),
@@ -57,7 +61,7 @@ const healthyIdentity = Object.freeze({
 const fullyBoundPurposeConfiguration = JSON.stringify({
   v: 3,
   modelListEnabled: true,
-  purposes: CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES.map((family) => ({
+  purposes: CONFIGURED_PURPOSE_FAMILIES.map((family) => ({
     ...family.authEntry,
     consumer: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
     purpose: family.purpose,

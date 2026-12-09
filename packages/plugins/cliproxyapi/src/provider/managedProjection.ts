@@ -25,7 +25,9 @@ export const CLIPROXYAPI_MANAGED_CONNECTED_ACCOUNTS = Object.freeze(
     endpointTemplateIds: resolveManagedEndpointTemplateIds(family.protocols),
     ...family.connectedAccount,
     // SDK compatibility rows project Meta capability facts from Muse at generation.
-    staticModels: CLIPROXYAPI_STATIC_MODELS[family.authEntry.provider],
+  ...(family.authEntry.provider in CLIPROXYAPI_STATIC_MODELS
+    ? { staticModels: CLIPROXYAPI_STATIC_MODELS[family.authEntry.provider as keyof typeof CLIPROXYAPI_STATIC_MODELS] }
+    : {}),
   })),
 );
 

@@ -64,10 +64,10 @@ export const CLIPROXYAPI_PROVIDER_CONTRIBUTION = {
     availabilityProbe: CLIPROXYAPI_CATALOG_PROBE,
   },
   connectedAccounts: CLIPROXYAPI_MANAGED_CONNECTED_ACCOUNTS.map(
-      (declaration) => ({
+      ({ staticModels, ...declaration }) => ({
         ...declaration,
         endpointTemplateIds: [...declaration.endpointTemplateIds],
-        staticModels: [...declaration.staticModels],
+        ...(staticModels ? { staticModels: [...staticModels] } : {}),
         service: { ...declaration.service },
         materializationKinds: [
           ...declaration.materializationKinds,

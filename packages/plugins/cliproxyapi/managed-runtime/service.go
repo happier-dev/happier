@@ -118,7 +118,7 @@ func newGateway(
 				if modelsRegisteredLatch.Load() {
 					return true
 				}
-				if managedModelsRegistered(config) {
+				if managedUpstreamsReady(config, manager) {
 					modelsRegisteredLatch.Store(true)
 					return true
 				}
@@ -165,10 +165,18 @@ func newGateway(
 	}, nil
 }
 
-func managedModelsRegistered(config Config) bool {
+func managedUpstreamsReady(config Config, manager *coreauth.Manager) bool {
 	for _, entry := range config.AuthEntries {
-		models := cliproxy.GlobalModelRegistry().GetAvailableModelsByProvider(string(entry.Provider))
 		family, _ := managedFamilyForProvider(entry.Provider)
+		if family.ObservedCatalog {
+			// The executor is ready before any consumer arrives. The source's
+			// admitted observation supplies its model IDs at consumer admission.
+			if _, ready := manager.Executor(string(entry.Provider)); !ready {
+				return false
+			}
+			continue
+		}
+		models := cliproxy.GlobalModelRegistry().GetAvailableModelsByProvider(string(entry.Provider))
 		if config.ConsumerAccessPath != "" && family.StaticCatalog {
 			models = managedCompatibilityModels(entry)
 		}

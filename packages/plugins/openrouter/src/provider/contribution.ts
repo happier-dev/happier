@@ -9,17 +9,20 @@ const responseCacheHeaderHints = {
 // accept requests on the synchronous Chat, Responses or Messages routes.
 const synchronousModelIdPattern = '^(?!.*:batch$).+$';
 
+export const OPENROUTER_KEY_USAGE_PATH = '/api/v1/key';
+export const OPENROUTER_ORIGIN = 'https://openrouter.ai';
+
 export const OPENROUTER_PROVIDER_CONTRIBUTION = {
   v: 1,
   id: 'openrouter',
   name: 'OpenRouter',
-  websiteUrl: 'https://openrouter.ai',
+  websiteUrl: OPENROUTER_ORIGIN,
   kind: 'aggregator',
   endpointTemplates: [
     {
       id: 'openrouter-openai-chat',
       protocol: 'openai-chat',
-      baseUrl: 'https://openrouter.ai/api/v1',
+      baseUrl: `${OPENROUTER_ORIGIN}/api/v1`,
       modelIdPattern: synchronousModelIdPattern,
       publicHeaderHints: responseCacheHeaderHints,
       capabilities: {
@@ -32,7 +35,7 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
     {
       id: 'openrouter-openai-responses',
       protocol: 'openai-responses',
-      baseUrl: 'https://openrouter.ai/api/v1',
+      baseUrl: `${OPENROUTER_ORIGIN}/api/v1`,
       modelIdPattern: synchronousModelIdPattern,
       publicHeaderHints: responseCacheHeaderHints,
       capabilities: {
@@ -45,7 +48,7 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
     {
       id: 'openrouter-anthropic',
       protocol: 'anthropic',
-      baseUrl: 'https://openrouter.ai/api',
+      baseUrl: `${OPENROUTER_ORIGIN}/api`,
       modelIdPattern: synchronousModelIdPattern,
       publicHeaderHints: responseCacheHeaderHints,
       capabilities: {
@@ -60,7 +63,7 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
     kind: 'apiKey',
     slotId: 'apiKey',
     required: true,
-    keyUrl: 'https://openrouter.ai/keys',
+    keyUrl: `${OPENROUTER_ORIGIN}/keys`,
     transports: [{
       id: 'openrouter-http-bearer',
       protocols: ['openai-chat', 'openai-responses', 'anthropic'],
@@ -74,9 +77,9 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
     probes: [{ endpointTemplateId: 'openrouter-openai-responses', path: '/api/v1/models/user', parser: 'openai-models' }],
   },
   usageSources: [
-    { id: 'key-usage', endpointTemplateId: 'openrouter-openai-chat', path: '/api/v1/key', parser: 'openrouter-key-usage' },
+    { id: 'key-usage', endpointTemplateId: 'openrouter-openai-chat', path: OPENROUTER_KEY_USAGE_PATH, parser: 'openrouter-key-usage' },
     { id: 'account-credits', endpointTemplateId: 'openrouter-openai-chat', path: '/api/v1/credits', parser: 'openrouter-account-credits',
-      billingCredential: { slotId: 'managementKey', title: 'Management key', keyUrl: 'https://openrouter.ai/settings/management-keys',
+      billingCredential: { slotId: 'managementKey', title: 'Management key', keyUrl: `${OPENROUTER_ORIGIN}/settings/management-keys`,
         destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } },
   ],
   quotaTelemetry: {

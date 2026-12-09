@@ -1,14 +1,91 @@
 package managedruntime
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	cliproxy "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy"
 )
+
+func TestManagedOpenRouterRoutesOnlyTheConsumersObservedModels(t *testing.T) {
+	runtimeDir := t.TempDir()
+	accessPath := filepath.Join(runtimeDir, "consumers.json")
+	purpose := testPurpose("openrouter-upstream")
+	const gptModel = "openai/gpt-oss-20b"
+	const claudeModel = "anthropic/claude-haiku-5.5"
+	capability := testCapability(91)
+	writeConsumerAccess(t, accessPath, map[string]any{
+		"token": capability, "capabilityPath": filepath.Join(runtimeDir, "capability.json"),
+		"purposes": []QualifiedPurpose{purpose},
+		"modelCatalogs": []map[string]any{{"purpose": purpose, "sourceRevision": "observed-openrouter-models",
+			"models": []map[string]any{{"id": gptModel}, {"id": claudeModel}}}},
+	})
+	cfg := Config{Host: "127.0.0.1", Port: reserveLoopbackPort(t), RuntimeDir: runtimeDir,
+		DownstreamBearer: "physical-health-only", ConsumerAccessPath: accessPath,
+		AuthEntries: []AuthEntry{{ID: "openrouter", Provider: "openrouter", Purpose: purpose, AllowedHTTPSOrigins: []string{"https://openrouter.ai"}}},
+		Protocols:   []ProviderProtocol{ProtocolAnthropic, ProtocolOpenAIResponses}, ModelListEnabled: true}
+	broker := &sequenceBroker{leases: []RequestAuthHeaders{validLease("router-first", nil), validLease("router-second", nil)}}
+	receivedModels := make(chan string, 2)
+	upstream := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if request.URL.String() != "https://openrouter.ai/api/v1/chat/completions" {
+			t.Errorf("unexpected upstream route: %s", request.URL)
+		}
+		var payload struct{ Model string }
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+			t.Errorf("read translated request: %v", err)
+		}
+		select {
+		case receivedModels <- payload.Model:
+		default:
+			t.Error("an unexpected request reached OpenRouter")
+		}
+		wantAuth := "Bearer router-first"
+		if payload.Model == claudeModel {
+			wantAuth = "Bearer router-second"
+		}
+		if request.Header.Get("Authorization") != wantAuth {
+			t.Error("upstream did not receive the current leased bearer")
+		}
+		body := `{"id":"chat-fixture","object":"chat.completion","created":1,"model":"` + payload.Model + `","choices":[{"index":0,"message":{"role":"assistant","content":"router-reply"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	gateway, err := NewGateway(cfg, testRuntimeIdentity(), broker, upstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel, result := runGateway(t, gateway)
+	defer stopGateway(t, cancel, result)
+	awaitManagedHealthIdentity(t, cfg)
+	consumer := cfg
+	consumer.DownstreamBearer = capability
+	for _, testCase := range []struct{ path, request, model string }{
+		{"/v1/messages", `{"model":"` + gptModel + `","max_tokens":16,"messages":[{"role":"user","content":"fixture"}]}`, gptModel},
+		{"/v1/responses", `{"model":"` + claudeModel + `","input":"fixture"}`, claudeModel},
+	} {
+		response := postJSON(t, consumer, testCase.path, testCase.request)
+		body := readResponse(t, response)
+		if response.StatusCode != http.StatusOK || !strings.Contains(body, "router-reply") || !strings.Contains(body, testCase.model) {
+			t.Fatalf("%s did not return the exact model and translated reply: %d %s", testCase.path, response.StatusCode, body)
+		}
+	}
+	response := postJSON(t, consumer, "/v1/responses", `{"model":"google/not-admitted","input":"must not route"}`)
+	_ = response.Body.Close()
+	var models []string
+	for len(receivedModels) > 0 {
+		models = append(models, <-receivedModels)
+	}
+	if response.StatusCode == http.StatusOK || !slices.Equal(models, []string{gptModel, claudeModel}) {
+		t.Fatalf("unexpected upstream model selection: denied status %d, received %v", response.StatusCode, models)
+	}
+	if lookups := broker.purposes(); len(lookups) != 2 || lookups[0] != purpose || lookups[1] != purpose {
+		t.Fatalf("unexpected credential purposes: %#v", lookups)
+	}
+}
 
 // Characterize the pinned public SDK before connecting the host observation.
 // Both the HTTP router/executor and its final transport remain real; only the

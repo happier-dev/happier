@@ -27,8 +27,9 @@ type familyRow struct {
 	SDK struct {
 		StripHeaderNames []string `json:"stripHeaderNames"`
 		Catalog          struct {
-			Getter     string `json:"getter"`
-			StaticOnly bool   `json:"staticOnly"`
+			Getter       string `json:"getter"`
+			StaticOnly   bool   `json:"staticOnly"`
+			ObservedOnly bool   `json:"observedOnly"`
 		} `json:"catalog"`
 		Seed struct {
 			Attributes map[string]string `json:"attributes"`
@@ -46,7 +47,8 @@ func readFamilies(reader io.Reader) ([]familyRow, error) {
 	}
 	seen := map[string]bool{}
 	for _, family := range families {
-		if family.AuthEntry.ID == "" || family.AuthEntry.Provider == "" || seen[family.AuthEntry.Provider] || family.SDK.Catalog.Getter == "" {
+		if family.AuthEntry.ID == "" || family.AuthEntry.Provider == "" || seen[family.AuthEntry.Provider] ||
+			(family.SDK.Catalog.Getter == "") != family.SDK.Catalog.ObservedOnly {
 			return nil, fmt.Errorf("invalid or duplicate managed family %q", family.AuthEntry.Provider)
 		}
 		seen[family.AuthEntry.Provider] = true
@@ -64,6 +66,7 @@ func generateFamilies(families []familyRow) ([]byte, error) {
 type managedFamilyDescriptor struct {
  ID string
  StaticCatalog bool
+ ObservedCatalog bool
  Provider Provider
  Origins []string
  HeaderNames []string
@@ -84,7 +87,7 @@ func managedFamilyForProvider(provider Provider) (managedFamilyDescriptor, bool)
 	}
 	fmt.Fprintln(&output, ")\nvar managedFamilies = map[Provider]managedFamilyDescriptor{")
 	for _, family := range families {
-		fmt.Fprintf(&output, "%q: {ID:%q, StaticCatalog:%t, Provider:%q, Origins:%#v, HeaderNames:%#v, StripHeaderNames:%#v, FactAttributes:%#v, FactMetadata:%#v, SeedAttributes:%#v, SeedMetadata:%#v},\n", family.AuthEntry.Provider, family.AuthEntry.ID, family.SDK.Catalog.StaticOnly, family.AuthEntry.Provider, family.Origins, family.RequestAuth.Materialization.HeaderNames, family.SDK.StripHeaderNames, family.SDK.FactAttributes, family.SDK.FactMetadata, family.SDK.Seed.Attributes, family.SDK.Seed.Metadata)
+		fmt.Fprintf(&output, "%q: {ID:%q, StaticCatalog:%t, ObservedCatalog:%t, Provider:%q, Origins:%#v, HeaderNames:%#v, StripHeaderNames:%#v, FactAttributes:%#v, FactMetadata:%#v, SeedAttributes:%#v, SeedMetadata:%#v},\n", family.AuthEntry.Provider, family.AuthEntry.ID, family.SDK.Catalog.StaticOnly, family.SDK.Catalog.ObservedOnly, family.AuthEntry.Provider, family.Origins, family.RequestAuth.Materialization.HeaderNames, family.SDK.StripHeaderNames, family.SDK.FactAttributes, family.SDK.FactMetadata, family.SDK.Seed.Attributes, family.SDK.Seed.Metadata)
 	}
 	fmt.Fprintln(&output, "}")
 	return format.Source(output.Bytes())

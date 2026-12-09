@@ -3,6 +3,12 @@ import type { ProviderContribution } from '@happier-dev/plugin-sdk/providers';
 
 type AvailableManagedGatewayFamily = Readonly<{
   availability: 'available';
+  /**
+   * Off by default: the managed runtime configures this upstream only while the person has
+   * explicitly bound an account to the purpose (its service reads a provider account service
+   * whose access the person must choose).
+   */
+  explicitOptIn?: true;
   purpose: string;
   title: Readonly<{ key: string; fallback: string }>;
   authEntry: Readonly<{ id: string; provider: string }>;
@@ -19,7 +25,7 @@ type AvailableManagedGatewayFamily = Readonly<{
     kind: 'httpHeaders'; origin: string; headerNames: readonly string[];
   }> }>;
   sdk: Readonly<{
-    catalog: Readonly<{ getter: string; staticOnly?: true }>;
+    catalog: Readonly<{ getter: string; staticOnly?: true } | { observedOnly: true }>;
     stripHeaderNames: readonly string[];
     seed: Readonly<{
       attributes: Readonly<Record<string, string>>;
@@ -199,6 +205,31 @@ export const CLIPROXYAPI_MANAGED_FAMILIES = Object.freeze([
       catalog: { getter: 'GetGeminiModels' },
       stripHeaderNames: ['authorization', 'x-goog-api-key'],
       seed: { attributes: { api_key: 'happier-registration-sentinel', websockets: 'false' }, metadata: {} },
+    },
+  }),
+  Object.freeze({
+    availability: 'available',
+    explicitOptIn: true,
+    purpose: 'openrouter-upstream',
+    title: Object.freeze({ key: 'managedPurpose.openrouter.title', fallback: 'OpenRouter API key account' }),
+    authEntry: Object.freeze({ id: 'openrouter', provider: 'openrouter' }),
+    origins: Object.freeze(['https://openrouter.ai']),
+    protocols: Object.freeze(['openai-chat', 'openai-responses', 'anthropic']),
+    connectedAccount: Object.freeze({
+      service: Object.freeze({ pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' }),
+      catalogObservation: Object.freeze({ provider: Object.freeze({ pluginId: 'happier.provider.openrouter', localId: 'openrouter' }) }),
+      required: false,
+      materializationKinds: Object.freeze(['httpHeaders'] as const),
+    }),
+    requestAuth: Object.freeze({ materialization: Object.freeze({
+      kind: 'httpHeaders' as const,
+      origin: 'https://openrouter.ai',
+      headerNames: Object.freeze(['authorization']),
+    }) }),
+    sdk: {
+      catalog: { observedOnly: true as const },
+      stripHeaderNames: ['authorization', 'x-api-key'],
+      seed: { attributes: { base_url: 'https://openrouter.ai/api/v1', auth_kind: 'apikey' }, metadata: {} },
     },
   }),
   Object.freeze({
